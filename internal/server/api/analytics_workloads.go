@@ -126,7 +126,7 @@ type WorkloadSavingsReport struct {
 	// Workloads is one page of the matching rows.
 	Workloads []WorkloadSavings `json:"workloads"`
 	// Total is the number of matching rows over all pages.
-	Total int `json:"total"`
+	Total  int `json:"total"`
 	Offset int `json:"offset"`
 	Limit  int `json:"limit"`
 	// NextOffset is the offset of the next page; null on the last page.
@@ -626,7 +626,12 @@ func (h *Handler) GetWorkloadSavings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	q, err := parseWorkloadQuery(r.URL.Query())
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "malformed query string: "+err.Error())
+		return
+	}
+	q, err := parseWorkloadQuery(query)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
