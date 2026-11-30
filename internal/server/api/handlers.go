@@ -94,6 +94,11 @@ type TailoringSummary struct {
 	NextAnalysisTime string `json:"nextAnalysisTime,omitempty"`
 	// ConsecutiveFailures counts the failed analyses since the last successful one.
 	ConsecutiveFailures int32 `json:"consecutiveFailures"`
+	// AutoscalerKinds lists HPA, KEDA and VPA, in this order, when detected;
+	// an HPA owned by a KEDA ScaledObject counts as KEDA.
+	AutoscalerKinds []string `json:"autoscalerKinds"`
+	// AutoscalerConflicts is the number of entries in status.scaling.conflicts.
+	AutoscalerConflicts int `json:"autoscalerConflicts"`
 }
 
 // AtelierSummary is a summary of an Atelier resource.
@@ -189,6 +194,7 @@ func (h *Handler) ListTailorings(w http.ResponseWriter, r *http.Request) {
 			TargetFound: t.Status.TargetFound,
 			VPADetected: t.Status.VPADetected,
 		}
+		summary.AutoscalerKinds, summary.AutoscalerConflicts = autoscalerSummary(&t.Status)
 
 		if t.Status.LastAnalysis != nil {
 			summary.LastAnalysis = t.Status.LastAnalysis.Timestamp.Format("2006-01-02T15:04:05Z")
@@ -1754,6 +1760,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	// Analytics
 	mux.HandleFunc("/api/v1/analytics/savings", h.GetSavings)
+	mux.HandleFunc("/api/v1/analytics/savings/workloads", h.GetWorkloadSavings)
 	mux.HandleFunc("/api/v1/analytics/top-gains", h.GetTopGains)
 
 	// FitProfiles

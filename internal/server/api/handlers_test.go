@@ -199,8 +199,14 @@ func TestHandler_ListTailorings_AnalysisHealth(t *testing.T) {
 		},
 		{
 			name:   "never analyzed",
-			want:   map[string]interface{}{"consecutiveFailures": 0.0},
+			want:   map[string]interface{}{"consecutiveFailures": 0.0, "autoscalerKinds": []interface{}{}, "autoscalerConflicts": 0.0},
 			absent: []string{"analyzedCondition", "analyzedReason", "analyzedMessage", "nextAnalysisTime"},
+		},
+		{
+			name: "autoscalers with a conflict",
+			status: withAutoscalers(autoscalingv1alpha1.Tailoring{}, 1,
+				hpa("keda-hpa-my-app", "my-app"), scaledObject("my-app"), vpa("my-app")).Status,
+			want: map[string]interface{}{"autoscalerKinds": []interface{}{"KEDA", "VPA"}, "autoscalerConflicts": 1.0},
 		},
 	}
 	for _, tt := range tests {
