@@ -68,7 +68,8 @@ func signalQueries(sel podSelector, window time.Duration) (cpu, mem, replicas st
 	w := formatDuration(window)
 	usage := func(pod string) string {
 		busiest := "max by (container) (" + pod + ")"
-		total := "sum by (container) (" + pod + ")"
+		// Duplicate cAdvisor series of one pod must count once in the sum.
+		total := "sum by (container) (max by (namespace, pod, container) (" + pod + "))"
 		return strings.Join([]string{
 			tag(fmt.Sprintf(`quantile_over_time(0.5, (%s)[%s:5m])`, busiest, w), aggLabel, aggP50),
 			tag(fmt.Sprintf(`max_over_time((%s)[%s:5m])`, busiest, w), aggLabel, aggMax),
