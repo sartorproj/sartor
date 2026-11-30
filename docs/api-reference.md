@@ -22,6 +22,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/dashboard/stats` | Dashboard statistics |
 | `GET /api/v1/recommendations/{namespace}/{tailoring}` | Last analysis of a Tailoring |
 | `GET /api/v1/analytics/savings` | [Request savings across all Tailorings](#savings), with optional cost figures |
+| `GET /api/v1/analytics/savings/workloads` | [Request savings per workload](#workload-savings), filtered, sorted and paginated |
 | `GET /api/v1/analytics/top-gains` | [Containers with the largest reclaimable requests](#top-gains) |
 | `GET /api/v1/fitprofiles`, `GET /api/v1/fitprofiles/{namespace}/{name}` | FitProfiles |
 | `GET /api/v1/strategies`, `GET /api/v1/strategies/{name}` | Recommendation strategies and their parameter schemas |
@@ -43,6 +44,8 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | `analyzedMessage` | Message of the `Analyzed` condition |
 | `nextAnalysisTime` | When the next analysis is scheduled (RFC 3339, UTC); absent when none is scheduled |
 | `consecutiveFailures` | Failed analyses since the last successful one (`0` when healthy); retries back off exponentially |
+| `autoscalerKinds` | Autoscaler kinds detected at the last analysis, from `status.autoscalers`: `HPA`, `KEDA` and `VPA`, in this order (`[]` when none). An HPA owned by a KEDA ScaledObject (`managedBy` set) counts as `KEDA`, not `HPA`; unknown kinds are left out. |
+| `autoscalerConflicts` | Number of entries in `status.scaling.conflicts` (`0` when none) |
 
 ## Tailoring Status Fields
 
@@ -184,6 +187,137 @@ With no Tailorings the response is `200` with zero totals, `netPercent: null`, a
 ```bash
 curl -H "X-API-Key: $API_KEY" \
   "http://localhost:8080/api/v1/analytics/savings?cpuPricePerCoreHour=0.04&memPricePerGiBHour=0.005"
+```
+
+## Workload Savings
+
+`GET /api/v1/analytics/savings/workloads` drills the [savings](#savings) down to one row per Tailoring (one workload), with the same inclusion rules and math: the `cpu`, `memory` and `cost` figures of the included rows of a cluster add up to its `byCluster` entry, those of a cluster and workload namespace to its `byNamespace` entry, and all of them to `totals`. Excluded Tailorings are listed too, with the reason, so a UI can show them.
+
+### Parameters
+
+All parameters are optional; unknown parameters are ignored. Filters combine with AND. List filters accept several values, comma-separated or repeated (`direction=over,mixed` or `direction=over&direction=mixed`), and match any of them; an empty list filter does not filter. Enum values, `kind` and `sort` are case-insensitive. The other parameters may be given at most once.
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `cluster` | | List: `spec.target.cluster` values |
+| `namespace` | | List: **workload** namespaces (`workloadNamespace`, the namespace `byNamespace` groups by); Kubernetes namespace names |
+| `kind` | | List: workload kinds, for example `Deployment`, `StatefulSet`, `DaemonSet` |
+| `direction` | | List: `over`, `under`, `unchanged`, `mixed`. Excluded rows have no direction and never match. |
+| `autoscalerKind` | | List: `HPA`, `KEDA`, `VPA`, or `none` for workloads without autoscalers. A row matches when it has any of the listed kinds. |
+| `conflicts` | | `true`: only rows with autoscaler conflicts; `false`: only rows without |
+| `included` | | `true`: only included rows; `false`: only excluded rows |
+| `search` | | Case-insensitive substring of the Tailoring name or the workload name, up to 253 characters; empty does not filter |
+| `sort` | `cluster` | A row field: `cluster`, `namespace`, `tailoring`, `workloadKind`, `workloadName`, `workloadNamespace`, `replicas`, `cpu.currentPerPodCores`, `cpu.recommendedPerPodCores`, `cpu.totalRequestedCores`, `cpu.totalRecommendedCores`, `cpu.reclaimableCores`, `cpu.increaseCores`, `cpu.netCores`, `cpu.netPercent`, the same eight `memory.*GiB`/`memory.netPercent` fields, `cost.reclaimablePerHour`, `cost.increasePerHour`, `cost.netPerHour` (only with a price parameter), `autoscalerConflicts` |
+| `order` | `asc` | `asc` or `desc` |
+| `limit` | `50` | Rows per page, an integer from 1 to 500 |
+| `offset` | `0` | Rows to skip, an integer from 0 to 2147483647 |
+| `cpuPricePerCoreHour`, `memPricePerGiBHour` | | As for the [savings](#savings): add `cost` to the rows and the totals |
+
+Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: null`) come last in either order. Ties, and every sort, are then ordered by `cluster`, `workloadNamespace`, `namespace` and `tailoring`, ascending, so the order is stable across pages. Page through with `offset = nextOffset` until `nextOffset` is `null`.
+
+### Response
+
+```json
+{
+  "success": true,
+  "data": {
+    "workloads": [
+      {
+        "cluster": "example-cluster",
+        "namespace": "example-namespace",
+        "tailoring": "example-app",
+        "workloadKind": "Deployment",
+        "workloadName": "example-app",
+        "workloadNamespace": "example-namespace",
+        "included": true,
+        "excludedReason": null,
+        "replicas": 3,
+        "direction": "over",
+        "cpu": {
+          "currentPerPodCores": 1, "recommendedPerPodCores": 0.5,
+          "totalRequestedCores": 3, "totalRecommendedCores": 1.5,
+          "reclaimableCores": 1.5, "increaseCores": 0, "netCores": 1.5, "netPercent": 50
+        },
+        "memory": {
+          "currentPerPodGiB": 1, "recommendedPerPodGiB": 0.5,
+          "totalRequestedGiB": 3, "totalRecommendedGiB": 1.5,
+          "reclaimableGiB": 1.5, "increaseGiB": 0, "netGiB": 1.5, "netPercent": 50
+        },
+        "cost": {"reclaimablePerHour": 0.0675, "increasePerHour": 0, "netPerHour": 0.0675},
+        "autoscalerKinds": ["HPA"],
+        "autoscalerConflicts": 0
+      },
+      {
+        "cluster": "example-cluster",
+        "namespace": "example-namespace",
+        "tailoring": "example-worker",
+        "workloadKind": "Deployment",
+        "workloadName": "example-worker",
+        "workloadNamespace": "example-namespace",
+        "included": false,
+        "excludedReason": "noReplicas",
+        "replicas": null,
+        "direction": null,
+        "cpu": null,
+        "memory": null,
+        "autoscalerKinds": ["KEDA", "VPA"],
+        "autoscalerConflicts": 1
+      }
+    ],
+    "total": 2,
+    "offset": 0,
+    "limit": 50,
+    "nextOffset": null,
+    "sort": "cluster",
+    "order": "asc",
+    "totals": {
+      "cpu": {"reclaimableCores": 1.5, "increaseCores": 0, "netCores": 1.5, "totalRequestedCores": 3, "netPercent": 50},
+      "memory": {"reclaimableGiB": 1.5, "increaseGiB": 0, "netGiB": 1.5, "totalRequestedGiB": 3, "netPercent": 50},
+      "cost": {"reclaimablePerHour": 0.0675, "increasePerHour": 0, "netPerHour": 0.0675}
+    },
+    "tailorings": {"total": 2, "included": 1, "skippedNoAnalysis": 0, "skippedNoReplicas": 1, "skippedNoCurrentRequest": 0},
+    "pricing": {"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005}
+  }
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `namespace`, `tailoring` | The Tailoring (use with `GET /api/v1/tailorings/{namespace}/{name}`) |
+| `cluster`, `workloadKind`, `workloadName`, `workloadNamespace` | The target workload; the kind is passed through as written in the Tailoring |
+| `included` | Whether the row counts in the savings totals |
+| `excludedReason` | `null` when included; otherwise the first that applies: `noAnalysis` (no last analysis yet), `noReplicas` (no replica count), `noCurrentRequest` (no container with both a current and a recommended CPU or memory request) |
+| `replicas` | `status.lastAnalysis.replicas`, also for excluded rows; `null` when unknown |
+| `direction` | From the sign of the per-pod net CPU and memory change: `over` (requests go down; one resource may be unchanged), `under` (requests go up), `mixed` (one goes down, the other up), `unchanged` (no net change). It does not depend on the replica count, so a workload scaled to zero still has one. `null` for excluded rows. |
+| `cpu.currentPerPodCores`, `memory.currentPerPodGiB` | Sum of the current requests of one pod (containers with a valid current request) |
+| `cpu.recommendedPerPodCores`, `memory.recommendedPerPodGiB` | The same with the recommendation applied; a container without both requests keeps its current request, so `current - recommended` is the net change |
+| `cpu.totalRequestedCores`, `cpu.totalRecommendedCores`, `memory.totalRequestedGiB`, `memory.totalRecommendedGiB` | The per-pod figures x `replicas` |
+| `cpu.reclaimableCores`, `cpu.increaseCores`, `cpu.netCores`, `cpu.netPercent` (and the `memory` equivalents) | As in the savings groups: the decreases and increases of the containers (not netted against each other), their difference, and the difference as a percentage of the requested total: positive when requests shrink, negative when they grow, `null` when the requested total is zero (zero replicas or zero current requests) |
+| `cpu`, `memory` | `null` for excluded rows |
+| `cost` | Only with a price, and only for included rows |
+| `autoscalerKinds`, `autoscalerConflicts` | As in the [Tailoring list](#tailoring-list) |
+| `total` | Number of rows matching the filters, over all pages |
+| `nextOffset` | Offset of the next page; `null` on the last page or beyond it |
+| `sort`, `order` | The sort applied, with the field name as listed above |
+| `totals`, `tailorings` | Savings totals and Tailoring counts of all rows matching the filters, over all pages. Without filters they equal the savings `totals` and `tailorings`. |
+| `pricing` | The prices used; absent without a price parameter |
+
+An empty result, or an offset beyond the end, is a `200` with `"workloads": []`, `nextOffset: null`, and the `total` and `totals` of the matching rows.
+
+### Status Codes
+
+| Status | When |
+|--------|------|
+| `200` | A page of rows, possibly empty |
+| `400` | Malformed query string; an unknown `direction`, `autoscalerKind`, `sort` or `order` value; `conflicts` or `included` not `true` or `false`; an invalid `namespace` or `kind`; `search` longer than 253 characters; `limit` or `offset` out of range or not an integer; a `cost.*` sort without a price; a single-value parameter given more than once; an invalid price |
+| `405` | Method other than `GET` |
+| `500` | Tailorings cannot be listed |
+
+### Example
+
+```bash
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8080/api/v1/analytics/savings/workloads?cluster=example-cluster&namespace=example-namespace&direction=over,mixed&sort=cpu.netCores&order=desc&limit=25"
 ```
 
 ## Top Gains
