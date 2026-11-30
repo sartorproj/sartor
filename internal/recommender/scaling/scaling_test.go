@@ -46,11 +46,25 @@ func i32(v int32) *int32 { return &v }
 // perPod returns a per-pod recommendation of 300m/400Mi requests with
 // 600m/800Mi limits for container app.
 func perPod() []strategy.Recommendation {
-	return []strategy.Recommendation{{
+	return withSourceSteps([]strategy.Recommendation{{
 		ContainerName: "app",
 		Requests:      strategy.ResourceValues{CPU: q("300m"), Memory: q("400Mi")},
 		Limits:        strategy.ResourceValues{CPU: q("600m"), Memory: q("800Mi")},
-	}}
+	}})
+}
+
+// withSourceSteps records a step for every value of recs, as the strategy
+// does.
+func withSourceSteps(recs []strategy.Recommendation) []strategy.Recommendation {
+	for i := range recs {
+		for _, v := range strategy.Values {
+			if val := v.Get(&recs[i]); val != nil {
+				recs[i].Explanation.Add(v, strategy.NewStep("p95", "P95 usage of the busiest pod",
+					autoscalingv1alpha1.StepBasisBusiestPod, strategy.QuantityValue("", v.Resource(), val)))
+			}
+		}
+	}
+	return recs
 }
 
 // steadySignals: 4 replicas typical (2-8), summed cpu 1.4 cores (350m per
@@ -563,6 +577,7 @@ func assertSane(t *testing.T, recs []strategy.Recommendation, s *autoscalingv1al
 			assert.False(t, math.IsNaN(v) || math.IsInf(v, 0), what)
 		}
 	}
+	assertExplained(t, recs)
 	for _, r := range recs {
 		nonNegative("cpu request", r.Requests.CPU)
 		nonNegative("memory request", r.Requests.Memory)

@@ -349,17 +349,23 @@ func (a *applier) target(container, res string) *autoscalingv1alpha1.Utilization
 // vpaPolicy returns the policy of the selected VPA that controls the
 // container's res, or nil when the VPA leaves it alone.
 func (a *applier) vpaPolicy(container, res string) *VPAPolicy {
-	if a.vpa == nil {
+	return policyFor(a.vpa, container, res)
+}
+
+// policyFor returns the policy of v that controls the container's res, or
+// nil when v is nil or leaves it alone.
+func policyFor(v *VPA, container, res string) *VPAPolicy {
+	if v == nil {
 		return nil
 	}
 	var p *VPAPolicy
-	for i := range a.vpa.Policies {
-		switch a.vpa.Policies[i].ContainerName {
+	for i := range v.Policies {
+		switch v.Policies[i].ContainerName {
 		case container:
-			p = &a.vpa.Policies[i]
+			p = &v.Policies[i]
 		case "*":
 			if p == nil {
-				p = &a.vpa.Policies[i]
+				p = &v.Policies[i]
 			}
 		}
 	}
@@ -392,69 +398,126 @@ func (a *applier) alignHPA(rec *strategy.Recommendation, res string, rs *autosca
 		rs.Reason = fmt.Sprintf("%s %s: the workload is typically scaled to zero: sized per pod.", h.Kind, h.Name)
 		return
 	}
-	perPodUsage, source := a.perPodUsage(rec.ContainerName, res, a.replicas.Typical)
-	if perPodUsage <= 0 {
+	pu := a.perPodUsage(rec.ContainerName, res, a.replicas)
+	if pu.usage <= 0 {
 		rs.Reason = fmt.Sprintf("%s %s targets %d%% %s Utilization but no %s usage is known: sized per pod.", h.Kind, h.Name, pct, res, res)
 		return
 	}
-	aligned := a.clamp(res, perPodUsage*100/float64(pct))
-	aligned = a.oomFloor(rec.ContainerName, res, aligned)
+	raw := pu.usage * 100 / float64(pct)
+	steps := append(pu.steps, strategy.NewStep("divideByTargetUtilization",
+		fmt.Sprintf("Divided by the %d%% %s Utilization target of %s %s", pct, res, h.Kind, h.Name),
+		pu.basis, strategy.AmountValue("", res, raw),
+		strategy.AmountValue("usage", res, pu.usage), strategy.PercentValue("targetUtilization", float64(pct))))
+	aligned := a.clamp(res, raw, &steps)
+	aligned = a.oomFloor(rec.ContainerName, res, aligned, &steps)
 	setRequest(rec, res, aligned)
-	usage := quantity(res, perPodUsage)
+	rec.Explanation.Reset(strategy.RequestValue(res), steps...)
+	usage := quantity(res, pu.usage)
 	rs.Sizing = autoscalingv1alpha1.ScalingSizingHPAUtilization
 	rs.PerPodUsage = usage
 	rs.Request = copyQ(aligned)
 	a.aligned[res] = true
 	rs.Reason = fmt.Sprintf("Sized so the %d%% %s Utilization target of %s %s matches the typical per-pod usage (%s, %s) at %d replicas%s.",
-		pct, res, h.Kind, h.Name, usage.String(), source, a.replicas.Typical, otherMetrics(h))
+		pct, res, h.Kind, h.Name, usage.String(), pu.source, a.replicas.Typical, otherMetrics(h))
+}
+
+// perPodUsageResult is the typical per-pod usage an HPA-aligned request is
+// sized from, with the steps that computed it.
+type perPodUsageResult struct {
+	usage  float64
+	source string
+	basis  autoscalingv1alpha1.StepBasis
+	steps  []autoscalingv1alpha1.CalculationStep
 }
 
 // perPodUsage returns the median usage summed over pods divided by the
 // typical replica count, else the median usage of the busiest pod.
-func (a *applier) perPodUsage(container, res string, typical int32) (float64, string) {
+func (a *applier) perPodUsage(container, res string, replicas *autoscalingv1alpha1.ReplicaRange) perPodUsageResult {
 	if a.in.Signals == nil {
-		return 0, ""
+		return perPodUsageResult{}
 	}
 	u, ok := a.in.Signals.Containers[container]
 	if !ok {
-		return 0, ""
+		return perPodUsageResult{}
 	}
 	st := u.CPU
 	if res == ResourceMemory {
 		st = u.Memory
 	}
 	if total := valid(st.TotalMedian); total != nil && *total > 0 {
-		return *total / float64(typical), "median of the summed usage per replica"
+		perPod := *total / float64(replicas.Typical)
+		which := "median replica count over the analysis window"
+		if replicas.Source == autoscalingv1alpha1.ReplicaSourceCurrent {
+			which = "current replica count"
+		}
+		return perPodUsageResult{
+			usage: perPod, source: "median of the summed usage per replica", basis: autoscalingv1alpha1.StepBasisAveragePerPod,
+			steps: []autoscalingv1alpha1.CalculationStep{
+				strategy.NewStep("totalMedian", "Median over the analysis window of the "+res+" usage summed over all pods",
+					autoscalingv1alpha1.StepBasisTotal, strategy.AmountValue("", res, *total)),
+				strategy.NewStep("divideByReplicas",
+					fmt.Sprintf("Divided by %d typical replicas (the %s, within the bounds of %s %s)", replicas.Typical, which, a.hpa.Kind, a.hpa.Name),
+					autoscalingv1alpha1.StepBasisAveragePerPod, strategy.AmountValue("", res, perPod),
+					strategy.AmountValue("total", res, *total), strategy.ReplicasValue("typicalReplicas", replicas.Typical)),
+			},
+		}
 	}
 	if p50 := valid(st.P50); p50 != nil {
-		return *p50, "median of the busiest pod"
+		return perPodUsageResult{
+			usage: *p50, source: "median of the busiest pod", basis: autoscalingv1alpha1.StepBasisBusiestPod,
+			steps: []autoscalingv1alpha1.CalculationStep{
+				strategy.NewStep("busiestPodMedian", "Median over the analysis window of the "+res+" usage of the busiest pod (the summed usage is not known)",
+					autoscalingv1alpha1.StepBasisBusiestPod, strategy.AmountValue("", res, *p50)),
+			},
+		}
 	}
-	return 0, ""
+	return perPodUsageResult{}
 }
 
-func (a *applier) clamp(res string, v float64) *resource.Quantity {
+// clamp converts v (cores or bytes) to a quantity, rounded up to whole
+// millicores or MiB and kept within the minimum value and the safety rails.
+// When steps is not nil, every rule that changed the value is appended.
+func (a *applier) clamp(res string, v float64, steps *[]autoscalingv1alpha1.CalculationStep) *resource.Quantity {
+	value := strategy.RequestValue(res)
+	add := func(s autoscalingv1alpha1.CalculationStep) {
+		if steps != nil {
+			*steps = append(*steps, s)
+		}
+	}
 	q := quantity(res, v)
+	unit, floor, floorText := "millicores", resource.NewMilliQuantity(1, resource.DecimalSI), "1m"
 	minQ, maxQ := a.in.Rails.MinCPU, a.in.Rails.MaxCPU
-	floor := resource.NewMilliQuantity(1, resource.DecimalSI)
+	exact := float64(q.MilliValue()) / 1000
 	if res == ResourceMemory {
+		unit, floor, floorText = "MiB", resource.NewQuantity(1<<20, resource.BinarySI), "1Mi"
 		minQ, maxQ = a.in.Rails.MinMemory, a.in.Rails.MaxMemory
-		floor = resource.NewQuantity(1<<20, resource.BinarySI)
+		exact = float64(q.Value())
+	}
+	if raw, rounded := strategy.AmountValue("value", res, v), strategy.QuantityValue("", res, q); raw.Value != rounded.Value {
+		key, label := "roundUp", "Rounded up to whole "+unit
+		if exact < v {
+			key, label = "maxValue", "Bounded to the largest supported value"
+		}
+		add(strategy.NewStep(key, label, autoscalingv1alpha1.StepBasisRule, rounded, raw))
 	}
 	if q.Cmp(*floor) < 0 {
+		add(strategy.RuleStep(value, "minimumValue", "Raised to the "+floorText+" minimum", q, floor, "minimum", floor))
 		q = floor
 	}
 	if minQ != nil && q.Cmp(*minQ) < 0 {
+		add(strategy.RailStep(value, "min", q, minQ))
 		q = copyQ(minQ)
 	}
 	if maxQ != nil && q.Cmp(*maxQ) > 0 {
+		add(strategy.RailStep(value, "max", q, maxQ))
 		q = copyQ(maxQ)
 	}
 	return q
 }
 
 // oomFloor keeps the memory of an OOM-killed container at least at its
-// current request.
-func (a *applier) oomFloor(container, res string, q *resource.Quantity) *resource.Quantity {
+// current request, appending the step to steps when it applies.
+func (a *applier) oomFloor(container, res string, q *resource.Quantity, steps *[]autoscalingv1alpha1.CalculationStep) *resource.Quantity {
 	if res != ResourceMemory || !contains(a.in.OOMKilled, container) {
 		return q
 	}
@@ -462,6 +525,7 @@ func (a *applier) oomFloor(container, res string, q *resource.Quantity) *resourc
 	if cur.Requests == nil || cur.Requests.Memory == nil || q.Cmp(*cur.Requests.Memory) >= 0 {
 		return q
 	}
+	*steps = append(*steps, strategy.OOMFloorStep(strategy.MemoryRequest, q, cur.Requests.Memory))
 	return copyQ(cur.Requests.Memory)
 }
 
@@ -488,8 +552,16 @@ func (a *applier) sizeForVPA(
 	}
 	a.spiky[res] = true
 	perPod := request(rec, res)
-	base := a.oomFloor(rec.ContainerName, res, a.clamp(res, *baseline*(1+baselineBufferPercent/100.0)))
-	maxAllowed := a.clamp(res, *peak*(1+peakHeadroomPercent/100.0))
+	buffered := *baseline * (1 + baselineBufferPercent/100.0)
+	baseSteps := []autoscalingv1alpha1.CalculationStep{
+		strategy.NewStep("baselineP50", "Median (P50) "+res+" usage of the busiest pod over the analysis window",
+			autoscalingv1alpha1.StepBasisBusiestPod, strategy.AmountValue("", res, *baseline)),
+		strategy.NewStep("baselineBuffer", fmt.Sprintf("Added the %d%% baseline buffer", baselineBufferPercent),
+			autoscalingv1alpha1.StepBasisBusiestPod, strategy.AmountValue("", res, buffered),
+			strategy.AmountValue("usage", res, *baseline), strategy.PercentValue("buffer", baselineBufferPercent)),
+	}
+	base := a.oomFloor(rec.ContainerName, res, a.clamp(res, buffered, &baseSteps), &baseSteps)
+	maxAllowed := a.clamp(res, *peak*(1+peakHeadroomPercent/100.0), nil)
 	for _, floor := range []*resource.Quantity{perPod, base} {
 		if floor != nil && maxAllowed.Cmp(*floor) < 0 {
 			maxAllowed = copyQ(floor)
@@ -505,7 +577,11 @@ func (a *applier) sizeForVPA(
 		rs.Reason = fmt.Sprintf("Spiky %s usage%s; VPA %s (updateMode %s) only sets requests at pod creation, so the request stays sized per pod; VPA bounds recommended.",
 			res, ratioText(rs.PeakToBaseline), v.Name, v.UpdateMode)
 	case perPod != nil && base.Cmp(*perPod) < 0:
+		baseSteps = append(baseSteps, strategy.RuleStep(strategy.RequestValue(res), "lowerToBaseline",
+			fmt.Sprintf("Lowered from the per-pod request to the baseline, because VPA %s (updateMode %s) covers the peaks", v.Name, v.UpdateMode),
+			perPod, base, "baseline", base))
 		setRequest(rec, res, base)
+		rec.Explanation.Reset(strategy.RequestValue(res), baseSteps...)
 		rs.Sizing = autoscalingv1alpha1.ScalingSizingVPABaseline
 		rs.Request = copyQ(base)
 		rs.Reason = fmt.Sprintf("Spiky %s usage%s: request lowered to the baseline; VPA %s (updateMode %s) covers peaks up to maxAllowed %s.",
