@@ -243,8 +243,14 @@ func (h *Handler) GetTailoring(w http.ResponseWriter, r *http.Request) {
 
 	// Extract namespace and name from path
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/tailorings/"), "/")
-	if len(parts) != 2 {
-		writeError(w, http.StatusBadRequest, "Invalid path. Expected /api/v1/tailorings/{namespace}/{name}")
+	explanation := len(parts) == 3 && parts[2] == "explanation"
+	if (len(parts) != 2 && !explanation) || parts[0] == "" || parts[1] == "" {
+		writeError(w, http.StatusBadRequest,
+			"Invalid path. Expected /api/v1/tailorings/{namespace}/{name} or /api/v1/tailorings/{namespace}/{name}/explanation")
+		return
+	}
+	if explanation && r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 	namespace, name := parts[0], parts[1]
@@ -255,10 +261,55 @@ func (h *Handler) GetTailoring(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var data any = tailoring
+	if explanation {
+		data = buildExplanationResponse(tailoring)
+	}
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Data:    tailoring,
+		Data:    data,
 	})
+}
+
+// ExplanationResponse is the data returned by
+// GET /api/v1/tailorings/{namespace}/{name}/explanation: how each recommended
+// value of the last analysis was calculated, and advice on which autoscaler
+// fits each resource. Containers is empty, with a Reason, when there is no
+// explanation yet.
+type ExplanationResponse struct {
+	Namespace  string                                     `json:"namespace"`
+	Name       string                                     `json:"name"`
+	AnalyzedAt *metav1.Time                               `json:"analyzedAt,omitempty"`
+	Window     string                                     `json:"analysisWindow,omitempty"`
+	Strategy   string                                     `json:"strategy,omitempty"`
+	Containers []autoscalingv1alpha1.ContainerExplanation `json:"containers"`
+	// AutoscalingFit is advice only: Sartor never creates or modifies autoscalers.
+	AutoscalingFit *autoscalingv1alpha1.AutoscalingFit `json:"autoscalingFit,omitempty"`
+	Reason         string                              `json:"reason,omitempty"`
+}
+
+func buildExplanationResponse(t *autoscalingv1alpha1.Tailoring) ExplanationResponse {
+	out := ExplanationResponse{Namespace: t.Namespace, Name: t.Name, Containers: []autoscalingv1alpha1.ContainerExplanation{}}
+	analysis := t.Status.LastAnalysis
+	switch {
+	case analysis == nil:
+		out.Reason = "The Tailoring has not been analyzed yet."
+		return out
+	case analysis.Explanation == nil:
+		out.Reason = "The last analysis did not record an explanation; it is recorded from the next analysis on."
+	default:
+		out.Strategy = analysis.Explanation.Strategy
+		out.AutoscalingFit = analysis.Explanation.AutoscalingFit
+		if len(analysis.Explanation.Containers) > 0 {
+			out.Containers = analysis.Explanation.Containers
+		} else {
+			out.Reason = "The last analysis found no usage samples for any container of the workload."
+		}
+	}
+	ts := analysis.Timestamp
+	out.AnalyzedAt = &ts
+	out.Window = analysis.AnalysisWindow.Duration.String()
+	return out
 }
 
 // GetAtelier returns the Atelier configuration.
@@ -920,16 +971,78 @@ func parseContainerQuery(r *http.Request, defaultWindow time.Duration) (containe
 	return q, nil
 }
 
+// includePodCount is the include value of GetPrometheusMetrics that adds the
+// pod count series.
+const includePodCount = "podCount"
+
+// usageSeriesOptions are the GetPrometheusMetrics parameters that select the
+// aggregated response. Unset, the legacy response is returned.
+type usageSeriesOptions struct {
+	aggregation string
+	podCount    bool
+}
+
+func parseUsageSeriesOptions(r *http.Request) (*usageSeriesOptions, error) {
+	query := r.URL.Query()
+	if !query.Has("aggregation") && !query.Has("include") {
+		return nil, nil
+	}
+	opts := &usageSeriesOptions{aggregation: query.Get("aggregation")}
+	if opts.aggregation == "" {
+		opts.aggregation = prometheus.AggregationMax
+	}
+	if !prometheus.ValidAggregation(opts.aggregation) {
+		return nil, fmt.Errorf("aggregation must be max, avg or sum")
+	}
+	for _, values := range query["include"] {
+		for v := range strings.SplitSeq(values, ",") {
+			switch strings.TrimSpace(v) {
+			case includePodCount:
+				opts.podCount = true
+			case "":
+			default:
+				return nil, fmt.Errorf("include must be %s", includePodCount)
+			}
+		}
+	}
+	return opts, nil
+}
+
+// UsageSeriesResponse is the data returned by GetPrometheusMetrics when
+// aggregation or include is set. Points has one entry per step and is null
+// at steps without samples; PodCount is the number of pods with samples at
+// each step and is null unless include=podCount. Both are empty, with a
+// Reason, when no pod has samples in the window.
+type UsageSeriesResponse struct {
+	Aggregation  string                       `json:"aggregation"`
+	ResourceType string                       `json:"resourceType"`
+	Unit         string                       `json:"unit"`
+	RateWindow   string                       `json:"rateWindow,omitempty"`
+	StepSeconds  int64                        `json:"stepSeconds"`
+	Points       []prometheus.NullablePoint   `json:"points"`
+	PodCount     []prometheus.TimeSeriesPoint `json:"podCount"`
+	Reason       string                       `json:"reason,omitempty"`
+}
+
 // GetPrometheusMetrics returns Prometheus time series metrics for a specific container.
 // Query parameters: namespace, name (or legacy podNamePrefix), kind
 // (Deployment, StatefulSet or DaemonSet; default Deployment), containerName,
 // resourceType (cpu or memory), window and cluster (required when the Atelier
 // sets prometheus.clusterLabel).
+//
+// Without aggregation or include, the response is the legacy array of the
+// busiest pod's usage. With aggregation (max, avg or sum; default max) or
+// include=podCount, it is a UsageSeriesResponse.
 func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	q, err := parseContainerQuery(r, time.Hour)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	opts, err := parseUsageSeriesOptions(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -950,6 +1063,31 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	promClient, err := h.createPrometheusClient(ctx, atelier)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to create Prometheus client: %v", err))
+		return
+	}
+
+	if opts != nil {
+		series, err := promClient.GetUsageSeries(ctx, q.namespace, q.workload, q.containerName, q.resourceType,
+			opts.aggregation, q.window, opts.podCount)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get time series metrics: %v", err))
+			return
+		}
+		resp := UsageSeriesResponse{
+			Aggregation:  series.Aggregation,
+			ResourceType: q.resourceType,
+			Unit:         "cores",
+			StepSeconds:  int64(series.Step / time.Second),
+			Points:       series.Points,
+			PodCount:     series.PodCount,
+			Reason:       series.Reason,
+		}
+		if q.resourceType == prometheus.ResourceTypeCPU {
+			resp.RateWindow = prometheus.UsageRateWindow.String()
+		} else {
+			resp.Unit = "MiB"
+		}
+		writeJSON(w, http.StatusOK, Response{Success: true, Data: resp})
 		return
 	}
 
