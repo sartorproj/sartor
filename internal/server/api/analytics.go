@@ -125,6 +125,10 @@ type SavingsPricing struct {
 	MemPricePerGiBHour  *float64 `json:"memPricePerGiBHour,omitempty"`
 }
 
+func (p SavingsPricing) priced() bool {
+	return p.CPUPricePerCoreHour != nil || p.MemPricePerGiBHour != nil
+}
+
 // SavingsReport is the data returned by GetSavings.
 type SavingsReport struct {
 	Totals      SavingsAmounts  `json:"totals"`
@@ -176,57 +180,98 @@ type containerSaving struct {
 
 // tailoringSavings groups the container savings of one included Tailoring.
 // requestedMilli and requestedBytes sum the current requests x replicas of
-// all its containers with a valid current request, recommended or not.
+// all its containers with a valid current request, recommended or not. The
+// perPod sums are the same for one pod: the current requests, and the net
+// change (current - recommended) of the containers with both requests.
 type tailoringSavings struct {
-	tailoring                      *autoscalingv1alpha1.Tailoring
-	containers                     []containerSaving
-	requestedMilli, requestedBytes float64
+	tailoring                                  *autoscalingv1alpha1.Tailoring
+	containers                                 []containerSaving
+	requestedMilli, requestedBytes             float64
+	perPodRequestedMilli, perPodRequestedBytes float64
+	perPodNetMilli, perPodNetBytes             float64
 }
 
-// collectSavings computes the container savings of every Tailoring that has
-// a last analysis, a replica count and at least one container with both a
-// current and a recommended request, and counts the others.
+// Reasons a Tailoring is excluded from the savings, checked in this order.
+const (
+	excludedNoAnalysis       = "noAnalysis"
+	excludedNoReplicas       = "noReplicas"
+	excludedNoCurrentRequest = "noCurrentRequest"
+)
+
+// evaluateSavings computes the container savings of a Tailoring that has a
+// last analysis, a replica count and at least one container with both a
+// current and a recommended request. Otherwise it returns the reason the
+// Tailoring is excluded.
+func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string) {
+	analysis := t.Status.LastAnalysis
+	switch {
+	case analysis == nil:
+		return tailoringSavings{}, excludedNoAnalysis
+	case analysis.Replicas == nil || *analysis.Replicas < 0:
+		return tailoringSavings{}, excludedNoReplicas
+	}
+	replicas := *analysis.Replicas
+	ts := tailoringSavings{tailoring: t}
+	for j := range analysis.Containers {
+		c := &analysis.Containers[j]
+		s := containerSaving{
+			tailoring: t,
+			replicas:  replicas,
+			rec:       c,
+			cpuMilli:  requestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, replicas),
+			memBytes:  requestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, replicas),
+		}
+		if s.cpuMilli != nil || s.memBytes != nil {
+			ts.containers = append(ts.containers, s)
+		}
+		if d := requestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, 1); d != nil {
+			ts.perPodNetMilli += *d
+		}
+		if d := requestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, 1); d != nil {
+			ts.perPodNetBytes += *d
+		}
+		if v, ok := requestValue(cpuRequest(c.Current), true); ok {
+			ts.perPodRequestedMilli += float64(v)
+			ts.requestedMilli += float64(v) * float64(replicas)
+		}
+		if v, ok := requestValue(memoryRequest(c.Current), false); ok {
+			ts.perPodRequestedBytes += float64(v)
+			ts.requestedBytes += float64(v) * float64(replicas)
+		}
+	}
+	if len(ts.containers) == 0 {
+		return tailoringSavings{}, excludedNoCurrentRequest
+	}
+	return ts, ""
+}
+
+// add counts a Tailoring with the exclusion reason returned by
+// evaluateSavings ("" when included).
+func (c *SavingsCounts) add(reason string) {
+	c.Total++
+	switch reason {
+	case "":
+		c.Included++
+	case excludedNoAnalysis:
+		c.SkippedNoAnalysis++
+	case excludedNoReplicas:
+		c.SkippedNoReplicas++
+	case excludedNoCurrentRequest:
+		c.SkippedNoCurrentRequest++
+	}
+}
+
+// collectSavings computes the container savings of every included Tailoring
+// and counts the others.
 func collectSavings(items []autoscalingv1alpha1.Tailoring) ([]tailoringSavings, SavingsCounts) {
-	counts := SavingsCounts{Total: len(items)}
+	var counts SavingsCounts
 	var out []tailoringSavings
 	for i := range items {
-		t := &items[i]
-		analysis := t.Status.LastAnalysis
-		switch {
-		case analysis == nil:
-			counts.SkippedNoAnalysis++
-			continue
-		case analysis.Replicas == nil || *analysis.Replicas < 0:
-			counts.SkippedNoReplicas++
-			continue
+		ts, reason := evaluateSavings(&items[i])
+		counts.add(reason)
+		if reason == "" {
+			out = append(out, ts)
 		}
-		replicas := *analysis.Replicas
-		ts := tailoringSavings{tailoring: t}
-		for j := range analysis.Containers {
-			c := &analysis.Containers[j]
-			s := containerSaving{
-				tailoring: t,
-				replicas:  replicas,
-				rec:       c,
-				cpuMilli:  requestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, replicas),
-				memBytes:  requestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, replicas),
-			}
-			if s.cpuMilli != nil || s.memBytes != nil {
-				ts.containers = append(ts.containers, s)
-			}
-			if v, ok := requestValue(cpuRequest(c.Current), true); ok {
-				ts.requestedMilli += float64(v) * float64(replicas)
-			}
-			if v, ok := requestValue(memoryRequest(c.Current), false); ok {
-				ts.requestedBytes += float64(v) * float64(replicas)
-			}
-		}
-		if len(ts.containers) == 0 {
-			counts.SkippedNoCurrentRequest++
-			continue
-		}
-		counts.Included++
-		out = append(out, ts)
 	}
 	return out, counts
 }
@@ -325,7 +370,7 @@ func (a *savingsAccumulator) amounts(p SavingsPricing) SavingsAmounts {
 			NetPercent:        percentOf(a.reclaimBytes-a.increaseBytes, a.requestedBytes),
 		},
 	}
-	if p.CPUPricePerCoreHour == nil && p.MemPricePerGiBHour == nil {
+	if !p.priced() {
 		return out
 	}
 	price := func(cores, gib float64) float64 {
@@ -384,7 +429,7 @@ func buildSavingsReport(items []autoscalingv1alpha1.Tailoring, pricing SavingsPr
 		ByNamespace: make([]SavingsGroup, 0, len(namespaces)),
 		Tailorings:  counts,
 	}
-	if pricing.CPUPricePerCoreHour != nil || pricing.MemPricePerGiBHour != nil {
+	if pricing.priced() {
 		report.Pricing = &pricing
 	}
 	for cluster, acc := range clusters {
@@ -492,6 +537,20 @@ func parsePrice(query url.Values, name string) (*float64, error) {
 	return &v, nil
 }
 
+// parsePricing reads the optional cpuPricePerCoreHour and memPricePerGiBHour
+// parameters.
+func parsePricing(query url.Values) (SavingsPricing, error) {
+	var pricing SavingsPricing
+	var err error
+	if pricing.CPUPricePerCoreHour, err = parsePrice(query, "cpuPricePerCoreHour"); err != nil {
+		return SavingsPricing{}, err
+	}
+	if pricing.MemPricePerGiBHour, err = parsePrice(query, "memPricePerGiBHour"); err != nil {
+		return SavingsPricing{}, err
+	}
+	return pricing, nil
+}
+
 // parseTopGainsLimit reads the limit parameter: an integer from 1 to
 // maxTopGainsLimit, defaultTopGainsLimit when absent.
 func parseTopGainsLimit(query url.Values) (int, error) {
@@ -528,14 +587,8 @@ func (h *Handler) GetSavings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	query := r.URL.Query()
-	var pricing SavingsPricing
-	var err error
-	if pricing.CPUPricePerCoreHour, err = parsePrice(query, "cpuPricePerCoreHour"); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if pricing.MemPricePerGiBHour, err = parsePrice(query, "memPricePerGiBHour"); err != nil {
+	pricing, err := parsePricing(r.URL.Query())
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
