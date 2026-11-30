@@ -197,14 +197,14 @@ func TestApplyScaling(t *testing.T) {
 
 	t.Run("no autoscalers: no signal query", func(t *testing.T) {
 		f := &fakeSignals{signals: spiky}
-		s := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeRaw), f, &workloadView{}, metrics, scalingRecs(), recommender.SafetyRails{}, time.Hour, logr.Discard())
+		s, _ := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeRaw), f, &workloadView{}, metrics, scalingRecs(), recommender.SafetyRails{}, time.Hour, logr.Discard())
 		assert.Zero(t, f.calls)
 		assert.Empty(t, s.Autoscalers)
 	})
 	t.Run("raw write-back writes the VPA bounds", func(t *testing.T) {
 		f := &fakeSignals{signals: spiky}
 		recs := scalingRecs()
-		s := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeRaw), f, vpaView, metrics, recs, recommender.SafetyRails{}, time.Hour, logr.Discard())
+		s, _ := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeRaw), f, vpaView, metrics, recs, recommender.SafetyRails{}, time.Hour, logr.Discard())
 		assert.Equal(t, 1, f.calls)
 		require.Len(t, s.VPA, 1)
 		assert.True(t, s.VPA[0].WriteBack)
@@ -212,7 +212,7 @@ func TestApplyScaling(t *testing.T) {
 	})
 	t.Run("other write-back types only recommend the bounds", func(t *testing.T) {
 		f := &fakeSignals{signals: spiky}
-		s := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeHelm), f, vpaView, metrics, scalingRecs(), recommender.SafetyRails{}, time.Hour, logr.Discard())
+		s, _ := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeHelm), f, vpaView, metrics, scalingRecs(), recommender.SafetyRails{}, time.Hour, logr.Discard())
 		require.Len(t, s.VPA, 1)
 		assert.False(t, s.VPA[0].WriteBack)
 		assert.Contains(t, s.VPA[0].Reason, "Only raw write-back edits VPA objects")
@@ -220,7 +220,7 @@ func TestApplyScaling(t *testing.T) {
 	t.Run("signal errors keep per-pod sizing", func(t *testing.T) {
 		f := &fakeSignals{err: errors.New("backend down")}
 		recs := scalingRecs()
-		s := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeRaw), f, vpaView, metrics, recs, recommender.SafetyRails{}, time.Hour, logr.Discard())
+		s, _ := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeRaw), f, vpaView, metrics, recs, recommender.SafetyRails{}, time.Hour, logr.Discard())
 		assert.Equal(t, "300m", recs[0].Requests.CPU.String())
 		assert.Empty(t, s.VPA)
 		assert.NotEmpty(t, s.Reason)
@@ -322,6 +322,24 @@ func TestMetricsMode_HPAAlignedRequests(t *testing.T) {
 	assert.Equal(t, "150m", s.Containers[0].CPU.Request.String())
 	assert.Equal(t, autoscalingv1alpha1.ScalingSizingHPAUtilization, s.Containers[0].CPU.Sizing)
 	assert.Contains(t, s.Reason, "Requests for cpu sized for the Utilization target of HorizontalPodAutoscaler keda-hpa-web at 3 replicas (2-6)")
+
+	require.NotNil(t, tl.Status.LastAnalysis.Explanation)
+	ex := tl.Status.LastAnalysis.Explanation
+	require.Len(t, ex.Containers, 1)
+	cpu := ex.Containers[0].CPU
+	assert.Equal(t, "150m", cpu.Request.Value.String())
+	keys := make([]string, 0, len(cpu.Request.Steps))
+	for _, st := range cpu.Request.Steps {
+		keys = append(keys, st.Key+"="+st.Output.Value+":"+string(st.Basis))
+	}
+	assert.Equal(t, []string{
+		"totalMedian=270:total", "divideByReplicas=90:averagePerPod", "divideByTargetUtilization=150:averagePerPod",
+	}, keys)
+	assert.Equal(t, s.Containers[0].CPU.Reason, cpu.Reason)
+	require.NotNil(t, ex.AutoscalingFit)
+	assert.Equal(t, autoscalingv1alpha1.ControllerKindKEDA, ex.AutoscalingFit.CPU.CurrentController.Kind)
+	assert.Equal(t, autoscalingv1alpha1.ControllerKindVPA, ex.AutoscalingFit.Memory.CurrentController.Kind, "a VPA in Off mode still targets memory")
+	assert.False(t, ex.AutoscalingFit.Memory.Change)
 
 	file, ok := fx.git.File("sartor/apps/web", mmPath)
 	require.True(t, ok)

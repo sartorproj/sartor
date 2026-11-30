@@ -438,6 +438,193 @@ func (c *Client) GetTimeSeriesMetrics(ctx context.Context, namespace string, wor
 	return points, nil
 }
 
+// Aggregations of GetUsageSeries over the pods of a workload.
+const (
+	// AggregationMax is the usage of the busiest pod at each step.
+	AggregationMax = "max"
+	// AggregationAvg is the usage summed over the pods with samples at each
+	// step, divided by the number of those pods.
+	AggregationAvg = "avg"
+	// AggregationSum is the usage summed over the pods with samples at each step.
+	AggregationSum = "sum"
+)
+
+// UsageRateWindow is the CPU rate window of GetUsageSeries, the same as the
+// analysis queries.
+const UsageRateWindow = 5 * time.Minute
+
+// usageSeriesPoints is the approximate number of steps of GetUsageSeries.
+const usageSeriesPoints = 200
+
+// NullablePoint is a sample whose value is null when there is none.
+type NullablePoint struct {
+	Timestamp int64    `json:"timestamp"`
+	Value     *float64 `json:"value"`
+}
+
+// UsageSeries is a container's usage over time, aggregated over the pods of
+// a workload. Points and PodCount have one entry per step; both are empty
+// when no pod has samples in the window, and Reason says so.
+type UsageSeries struct {
+	Aggregation string
+	Step        time.Duration
+	// Points is null at steps where no pod has samples. CPU is in cores,
+	// memory in MiB.
+	Points []NullablePoint
+	// PodCount is the number of pods with samples at each step; only filled
+	// when requested.
+	PodCount []TimeSeriesPoint
+	Reason   string
+}
+
+// ValidAggregation reports whether agg is an aggregation of GetUsageSeries.
+func ValidAggregation(agg string) bool {
+	return agg == AggregationMax || agg == AggregationAvg || agg == AggregationSum
+}
+
+// usageSeriesQueries returns the usage of a container aggregated with agg
+// over the pods of sel, and the number of pods with samples. Each pod's
+// usage is reduced with max first, so duplicate cAdvisor series of one pod
+// count once.
+func usageSeriesQueries(sel podSelector, containerName, resourceType, agg string) (usage, podCount string, err error) {
+	if !ValidAggregation(agg) {
+		return "", "", fmt.Errorf("unsupported aggregation %q: must be max, avg or sum", agg)
+	}
+	containerMatch := "container=" + promString(containerName)
+	var expr string
+	switch resourceType {
+	case ResourceTypeCPU:
+		expr = fmt.Sprintf(`rate(container_cpu_usage_seconds_total{%s}[%s])`, sel.matchers(containerMatch), formatDuration(UsageRateWindow))
+	case ResourceTypeMemory:
+		expr = fmt.Sprintf(`container_memory_working_set_bytes{%s}`, sel.matchers(containerMatch))
+	default:
+		return "", "", fmt.Errorf("unsupported resource type: %s", resourceType)
+	}
+	perPod := "max by (namespace, pod) (" + sel.scope(expr) + ")"
+	return agg + "(" + perPod + ")", "count(" + perPod + ")", nil
+}
+
+// usageSeriesRange returns about usageSeriesPoints steps of whole seconds
+// covering window up to now, aligned to the step so that every sample falls
+// on the grid.
+func usageSeriesRange(now time.Time, window time.Duration) promv1.Range {
+	step := (window / usageSeriesPoints).Truncate(time.Second)
+	if step < 15*time.Second {
+		step = 15 * time.Second
+	}
+	stepSec := int64(step / time.Second)
+	end := time.Unix(now.Unix()-now.Unix()%stepSec, 0)
+	steps := (window + step - 1) / step
+	return promv1.Range{Start: end.Add(-steps * step), End: end, Step: step}
+}
+
+// GetUsageSeries queries a container's usage over time across all pods of
+// the workload, aggregated with agg (max, avg or sum) at about 200 steps.
+// CPU uses a 5m rate window. With podCount, the number of pods with samples
+// at each step is returned as well.
+func (c *Client) GetUsageSeries(
+	ctx context.Context,
+	namespace string,
+	workload Workload,
+	containerName, resourceType, agg string,
+	window time.Duration,
+	podCount bool,
+) (*UsageSeries, error) {
+	if window <= 0 {
+		return nil, fmt.Errorf("window must be positive")
+	}
+	if resourceType != ResourceTypeCPU && resourceType != ResourceTypeMemory {
+		return nil, fmt.Errorf("unsupported resource type: %s", resourceType)
+	}
+	if !ValidAggregation(agg) {
+		return nil, fmt.Errorf("unsupported aggregation %q: must be max, avg or sum", agg)
+	}
+	if containerName == "" {
+		return nil, fmt.Errorf("container name is required")
+	}
+	if err := ValidateQueryTarget(namespace, workload, containerName); err != nil {
+		return nil, err
+	}
+	sel, err := c.newSelector(ctx, namespace, workload)
+	if err != nil {
+		return nil, err
+	}
+	usageQ, countQ, err := usageSeriesQueries(sel, containerName, resourceType, agg)
+	if err != nil {
+		return nil, err
+	}
+	r := usageSeriesRange(time.Now(), window)
+
+	scale := 1.0
+	if resourceType == ResourceTypeMemory {
+		scale = 1.0 / (1024 * 1024)
+	}
+	usage, err := c.rangeValues(ctx, usageQ, r)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query usage: %w", err)
+	}
+	var counts map[int64]float64
+	if podCount {
+		if counts, err = c.rangeValues(ctx, countQ, r); err != nil {
+			return nil, fmt.Errorf("failed to query pod count: %w", err)
+		}
+	}
+
+	out := &UsageSeries{Aggregation: agg, Step: r.Step, Points: []NullablePoint{}}
+	if podCount {
+		out.PodCount = []TimeSeriesPoint{}
+	}
+	if len(usage) == 0 {
+		out.Reason = fmt.Sprintf("No %s samples of container %s of %s %s/%s in the last %s.",
+			resourceType, containerName, workload.Kind, namespace, workload.Name, window)
+		return out, nil
+	}
+	for t := r.Start; !t.After(r.End); t = t.Add(r.Step) {
+		ts := t.Unix()
+		p := NullablePoint{Timestamp: ts}
+		if v, ok := usage[ts]; ok {
+			v *= scale
+			p.Value = &v
+		}
+		out.Points = append(out.Points, p)
+		if podCount {
+			out.PodCount = append(out.PodCount, TimeSeriesPoint{Timestamp: ts, Value: counts[ts]})
+		}
+	}
+	return out, nil
+}
+
+// rangeValues runs a range query and returns its finite, non-negative
+// samples by unix timestamp, keeping the largest when a backend returns
+// several series.
+func (c *Client) rangeValues(ctx context.Context, query string, r promv1.Range) (map[int64]float64, error) {
+	result, warnings, _, err := c.api.QueryRange(ctx, query, r)
+	if err != nil {
+		return nil, err
+	}
+	if len(warnings) > 0 {
+		fmt.Printf("Prometheus query warnings: %v\n", warnings)
+	}
+	matrix, ok := result.(model.Matrix)
+	if !ok {
+		return nil, fmt.Errorf("unexpected result type: %T", result)
+	}
+	out := map[int64]float64{}
+	for _, series := range matrix {
+		for _, s := range series.Values {
+			v := float64(s.Value)
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+				continue
+			}
+			ts := s.Timestamp.Unix()
+			if cur, ok := out[ts]; !ok || v > cur {
+				out[ts] = v
+			}
+		}
+	}
+	return out, nil
+}
+
 // MaxHistoryPoints bounds the samples per series of GetContainerHistory,
 // below the 11,000 points per series a Prometheus range query allows.
 const MaxHistoryPoints = 10000

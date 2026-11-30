@@ -45,8 +45,9 @@ type scalingSignalsReader interface {
 }
 
 // applyScaling adjusts recs to the workload's autoscalers and returns the
-// scaling summary for the status. Signals are only read when an autoscaler
-// is detected; without them the recommendation stays per pod.
+// scaling summary for the status and the autoscaling advice. Signals are
+// only read when an autoscaler is detected; without them the recommendation
+// stays per pod.
 func applyScaling(
 	ctx context.Context,
 	t *autoscalingv1alpha1.Tailoring,
@@ -57,7 +58,7 @@ func applyScaling(
 	rails recommender.SafetyRails,
 	window time.Duration,
 	logger logr.Logger,
-) *autoscalingv1alpha1.ScalingSummary {
+) (*autoscalingv1alpha1.ScalingSummary, *autoscalingv1alpha1.AutoscalingFit) {
 	in := scaling.Input{
 		WorkloadKind:    t.Spec.Target.Kind,
 		Current:         view.current,
@@ -85,7 +86,7 @@ func applyScaling(
 			}
 		}
 	}
-	return summary
+	return summary, scaling.Fit(in, summary)
 }
 
 // horizontalAutoscalers returns the HPAs, plus the ScaledObjects whose HPA

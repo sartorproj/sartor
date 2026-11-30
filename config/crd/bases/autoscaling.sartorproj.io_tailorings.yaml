@@ -478,6 +478,731 @@ spec:
                       - recommended
                       type: object
                     type: array
+                  explanation:
+                    description: |-
+                      Explanation records the calculation steps of every recommended value
+                      and advice on the workload's autoscalers.
+                    properties:
+                      autoscalingFit:
+                        description: AutoscalingFit is advice on the autoscalers of
+                          the workload.
+                        properties:
+                          cpu:
+                            description: ResourceFit is the autoscaling advice for
+                              one resource.
+                            properties:
+                              change:
+                                description: Change is true when the suggested controller
+                                  differs from the current one.
+                                type: boolean
+                              currentController:
+                                description: |-
+                                  ControllerRef describes the autoscaler that controls, or is suggested to
+                                  control, one resource of a workload.
+                                properties:
+                                  containers:
+                                    description: |-
+                                      Containers lists the containers a VPA controls this resource of,
+                                      when it does not control it for all of them.
+                                    items:
+                                      type: string
+                                    type: array
+                                  controlledResources:
+                                    description: ControlledResources are the resources
+                                      a VPA controls.
+                                    items:
+                                      type: string
+                                    type: array
+                                  kind:
+                                    description: Kind is hpa, vpa, keda or none.
+                                    enum:
+                                    - hpa
+                                    - vpa
+                                    - keda
+                                    - none
+                                    type: string
+                                  metric:
+                                    description: |-
+                                      Metric is what a horizontal autoscaler scales on for this resource,
+                                      for example "cpu Utilization" or "cpu AverageValue".
+                                    type: string
+                                  name:
+                                    description: Name is the autoscaler name; empty
+                                      for a suggestion or none.
+                                    type: string
+                                  targetUtilization:
+                                    description: |-
+                                      TargetUtilization is the Utilization target in percent of the
+                                      requests, when the metric has one.
+                                    format: int32
+                                    type: integer
+                                  updateMode:
+                                    description: UpdateMode is the VPA update mode
+                                      (Off, Initial, Recreate, Auto, ...).
+                                    type: string
+                                required:
+                                - kind
+                                type: object
+                              evidence:
+                                description: FitEvidence is the usage pattern an autoscaling
+                                  suggestion is based on.
+                                properties:
+                                  container:
+                                    description: Container is the container with that
+                                      ratio.
+                                    type: string
+                                  peakToBaseline:
+                                    description: |-
+                                      PeakToBaseline is the highest ratio of the P99 to the P50 usage of
+                                      the busiest pod over the containers, as a decimal string such as
+                                      "1.40". For memory it is the memory variability. Unset when unknown.
+                                    type: string
+                                  spikeThreshold:
+                                    description: SpikeThreshold is the ratio from
+                                      which usage counts as spiky.
+                                    type: string
+                                  steady:
+                                    description: |-
+                                      Steady is true when no container's usage is spiky, false when one is,
+                                      and unset when it is not known.
+                                    type: boolean
+                                type: object
+                              reason:
+                                description: Reason explains the suggestion in one
+                                  sentence.
+                                type: string
+                              suggestedController:
+                                description: |-
+                                  ControllerRef describes the autoscaler that controls, or is suggested to
+                                  control, one resource of a workload.
+                                properties:
+                                  containers:
+                                    description: |-
+                                      Containers lists the containers a VPA controls this resource of,
+                                      when it does not control it for all of them.
+                                    items:
+                                      type: string
+                                    type: array
+                                  controlledResources:
+                                    description: ControlledResources are the resources
+                                      a VPA controls.
+                                    items:
+                                      type: string
+                                    type: array
+                                  kind:
+                                    description: Kind is hpa, vpa, keda or none.
+                                    enum:
+                                    - hpa
+                                    - vpa
+                                    - keda
+                                    - none
+                                    type: string
+                                  metric:
+                                    description: |-
+                                      Metric is what a horizontal autoscaler scales on for this resource,
+                                      for example "cpu Utilization" or "cpu AverageValue".
+                                    type: string
+                                  name:
+                                    description: Name is the autoscaler name; empty
+                                      for a suggestion or none.
+                                    type: string
+                                  targetUtilization:
+                                    description: |-
+                                      TargetUtilization is the Utilization target in percent of the
+                                      requests, when the metric has one.
+                                    format: int32
+                                    type: integer
+                                  updateMode:
+                                    description: UpdateMode is the VPA update mode
+                                      (Off, Initial, Recreate, Auto, ...).
+                                    type: string
+                                required:
+                                - kind
+                                type: object
+                            required:
+                            - change
+                            - currentController
+                            - reason
+                            - suggestedController
+                            type: object
+                          memory:
+                            description: ResourceFit is the autoscaling advice for
+                              one resource.
+                            properties:
+                              change:
+                                description: Change is true when the suggested controller
+                                  differs from the current one.
+                                type: boolean
+                              currentController:
+                                description: |-
+                                  ControllerRef describes the autoscaler that controls, or is suggested to
+                                  control, one resource of a workload.
+                                properties:
+                                  containers:
+                                    description: |-
+                                      Containers lists the containers a VPA controls this resource of,
+                                      when it does not control it for all of them.
+                                    items:
+                                      type: string
+                                    type: array
+                                  controlledResources:
+                                    description: ControlledResources are the resources
+                                      a VPA controls.
+                                    items:
+                                      type: string
+                                    type: array
+                                  kind:
+                                    description: Kind is hpa, vpa, keda or none.
+                                    enum:
+                                    - hpa
+                                    - vpa
+                                    - keda
+                                    - none
+                                    type: string
+                                  metric:
+                                    description: |-
+                                      Metric is what a horizontal autoscaler scales on for this resource,
+                                      for example "cpu Utilization" or "cpu AverageValue".
+                                    type: string
+                                  name:
+                                    description: Name is the autoscaler name; empty
+                                      for a suggestion or none.
+                                    type: string
+                                  targetUtilization:
+                                    description: |-
+                                      TargetUtilization is the Utilization target in percent of the
+                                      requests, when the metric has one.
+                                    format: int32
+                                    type: integer
+                                  updateMode:
+                                    description: UpdateMode is the VPA update mode
+                                      (Off, Initial, Recreate, Auto, ...).
+                                    type: string
+                                required:
+                                - kind
+                                type: object
+                              evidence:
+                                description: FitEvidence is the usage pattern an autoscaling
+                                  suggestion is based on.
+                                properties:
+                                  container:
+                                    description: Container is the container with that
+                                      ratio.
+                                    type: string
+                                  peakToBaseline:
+                                    description: |-
+                                      PeakToBaseline is the highest ratio of the P99 to the P50 usage of
+                                      the busiest pod over the containers, as a decimal string such as
+                                      "1.40". For memory it is the memory variability. Unset when unknown.
+                                    type: string
+                                  spikeThreshold:
+                                    description: SpikeThreshold is the ratio from
+                                      which usage counts as spiky.
+                                    type: string
+                                  steady:
+                                    description: |-
+                                      Steady is true when no container's usage is spiky, false when one is,
+                                      and unset when it is not known.
+                                    type: boolean
+                                type: object
+                              reason:
+                                description: Reason explains the suggestion in one
+                                  sentence.
+                                type: string
+                              suggestedController:
+                                description: |-
+                                  ControllerRef describes the autoscaler that controls, or is suggested to
+                                  control, one resource of a workload.
+                                properties:
+                                  containers:
+                                    description: |-
+                                      Containers lists the containers a VPA controls this resource of,
+                                      when it does not control it for all of them.
+                                    items:
+                                      type: string
+                                    type: array
+                                  controlledResources:
+                                    description: ControlledResources are the resources
+                                      a VPA controls.
+                                    items:
+                                      type: string
+                                    type: array
+                                  kind:
+                                    description: Kind is hpa, vpa, keda or none.
+                                    enum:
+                                    - hpa
+                                    - vpa
+                                    - keda
+                                    - none
+                                    type: string
+                                  metric:
+                                    description: |-
+                                      Metric is what a horizontal autoscaler scales on for this resource,
+                                      for example "cpu Utilization" or "cpu AverageValue".
+                                    type: string
+                                  name:
+                                    description: Name is the autoscaler name; empty
+                                      for a suggestion or none.
+                                    type: string
+                                  targetUtilization:
+                                    description: |-
+                                      TargetUtilization is the Utilization target in percent of the
+                                      requests, when the metric has one.
+                                    format: int32
+                                    type: integer
+                                  updateMode:
+                                    description: UpdateMode is the VPA update mode
+                                      (Off, Initial, Recreate, Auto, ...).
+                                    type: string
+                                required:
+                                - kind
+                                type: object
+                            required:
+                            - change
+                            - currentController
+                            - reason
+                            - suggestedController
+                            type: object
+                          rule:
+                            description: |-
+                              Rule names the rule that produced the suggestion; noChange when no
+                              rule suggests a change.
+                            type: string
+                        required:
+                        - cpu
+                        - memory
+                        - rule
+                        type: object
+                      containers:
+                        description: Containers explains every analysed container,
+                          sorted by name.
+                        items:
+                          description: |-
+                            ContainerExplanation is how the recommendation of one container was
+                            calculated.
+                          properties:
+                            cpu:
+                              description: |-
+                                ResourceExplanation is how the request and limit of one resource were
+                                calculated.
+                              properties:
+                                limit:
+                                  description: ValueDerivation is how one recommended
+                                    value was calculated.
+                                  properties:
+                                    reason:
+                                      description: Reason explains why no value is
+                                        recommended.
+                                      type: string
+                                    steps:
+                                      description: |-
+                                        Steps are the calculation steps in the order they ran; the output of
+                                        the last step is Value.
+                                      items:
+                                        description: CalculationStep is one step of
+                                          the calculation of a recommended value.
+                                        properties:
+                                          basis:
+                                            description: Basis says what the output
+                                              is based on.
+                                            enum:
+                                            - total
+                                            - averagePerPod
+                                            - busiestPod
+                                            - rule
+                                            type: string
+                                          inputs:
+                                            description: Inputs are the values the
+                                              step used.
+                                            items:
+                                              description: StepValue is a number used
+                                                or produced by a calculation step.
+                                              properties:
+                                                name:
+                                                  description: Name identifies an
+                                                    input, for example usage or typicalReplicas.
+                                                  type: string
+                                                unit:
+                                                  description: Unit is millicores,
+                                                    bytes, percent or replicas.
+                                                  type: string
+                                                value:
+                                                  description: Value is a decimal
+                                                    number in Unit, for example "39"
+                                                    or "433.333".
+                                                  type: string
+                                              required:
+                                              - unit
+                                              - value
+                                              type: object
+                                            type: array
+                                          key:
+                                            description: |-
+                                              Key identifies the kind of step, for example p95, requestsBuffer,
+                                              divideByReplicas or minCPU.
+                                            type: string
+                                          label:
+                                            description: Label describes the step
+                                              in plain English.
+                                            type: string
+                                          output:
+                                            description: Output is the value the step
+                                              produced.
+                                            properties:
+                                              name:
+                                                description: Name identifies an input,
+                                                  for example usage or typicalReplicas.
+                                                type: string
+                                              unit:
+                                                description: Unit is millicores, bytes,
+                                                  percent or replicas.
+                                                type: string
+                                              value:
+                                                description: Value is a decimal number
+                                                  in Unit, for example "39" or "433.333".
+                                                type: string
+                                            required:
+                                            - unit
+                                            - value
+                                            type: object
+                                        required:
+                                        - basis
+                                        - key
+                                        - label
+                                        - output
+                                        type: object
+                                      type: array
+                                    value:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Value is the recommended value.
+                                        Unset when none is recommended.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  type: object
+                                reason:
+                                  description: |-
+                                    Reason explains how the workload's autoscalers affected the request
+                                    (status.scaling); empty without autoscalers.
+                                  type: string
+                                request:
+                                  description: ValueDerivation is how one recommended
+                                    value was calculated.
+                                  properties:
+                                    reason:
+                                      description: Reason explains why no value is
+                                        recommended.
+                                      type: string
+                                    steps:
+                                      description: |-
+                                        Steps are the calculation steps in the order they ran; the output of
+                                        the last step is Value.
+                                      items:
+                                        description: CalculationStep is one step of
+                                          the calculation of a recommended value.
+                                        properties:
+                                          basis:
+                                            description: Basis says what the output
+                                              is based on.
+                                            enum:
+                                            - total
+                                            - averagePerPod
+                                            - busiestPod
+                                            - rule
+                                            type: string
+                                          inputs:
+                                            description: Inputs are the values the
+                                              step used.
+                                            items:
+                                              description: StepValue is a number used
+                                                or produced by a calculation step.
+                                              properties:
+                                                name:
+                                                  description: Name identifies an
+                                                    input, for example usage or typicalReplicas.
+                                                  type: string
+                                                unit:
+                                                  description: Unit is millicores,
+                                                    bytes, percent or replicas.
+                                                  type: string
+                                                value:
+                                                  description: Value is a decimal
+                                                    number in Unit, for example "39"
+                                                    or "433.333".
+                                                  type: string
+                                              required:
+                                              - unit
+                                              - value
+                                              type: object
+                                            type: array
+                                          key:
+                                            description: |-
+                                              Key identifies the kind of step, for example p95, requestsBuffer,
+                                              divideByReplicas or minCPU.
+                                            type: string
+                                          label:
+                                            description: Label describes the step
+                                              in plain English.
+                                            type: string
+                                          output:
+                                            description: Output is the value the step
+                                              produced.
+                                            properties:
+                                              name:
+                                                description: Name identifies an input,
+                                                  for example usage or typicalReplicas.
+                                                type: string
+                                              unit:
+                                                description: Unit is millicores, bytes,
+                                                  percent or replicas.
+                                                type: string
+                                              value:
+                                                description: Value is a decimal number
+                                                  in Unit, for example "39" or "433.333".
+                                                type: string
+                                            required:
+                                            - unit
+                                            - value
+                                            type: object
+                                        required:
+                                        - basis
+                                        - key
+                                        - label
+                                        - output
+                                        type: object
+                                      type: array
+                                    value:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Value is the recommended value.
+                                        Unset when none is recommended.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  type: object
+                              required:
+                              - limit
+                              - request
+                              type: object
+                            memory:
+                              description: |-
+                                ResourceExplanation is how the request and limit of one resource were
+                                calculated.
+                              properties:
+                                limit:
+                                  description: ValueDerivation is how one recommended
+                                    value was calculated.
+                                  properties:
+                                    reason:
+                                      description: Reason explains why no value is
+                                        recommended.
+                                      type: string
+                                    steps:
+                                      description: |-
+                                        Steps are the calculation steps in the order they ran; the output of
+                                        the last step is Value.
+                                      items:
+                                        description: CalculationStep is one step of
+                                          the calculation of a recommended value.
+                                        properties:
+                                          basis:
+                                            description: Basis says what the output
+                                              is based on.
+                                            enum:
+                                            - total
+                                            - averagePerPod
+                                            - busiestPod
+                                            - rule
+                                            type: string
+                                          inputs:
+                                            description: Inputs are the values the
+                                              step used.
+                                            items:
+                                              description: StepValue is a number used
+                                                or produced by a calculation step.
+                                              properties:
+                                                name:
+                                                  description: Name identifies an
+                                                    input, for example usage or typicalReplicas.
+                                                  type: string
+                                                unit:
+                                                  description: Unit is millicores,
+                                                    bytes, percent or replicas.
+                                                  type: string
+                                                value:
+                                                  description: Value is a decimal
+                                                    number in Unit, for example "39"
+                                                    or "433.333".
+                                                  type: string
+                                              required:
+                                              - unit
+                                              - value
+                                              type: object
+                                            type: array
+                                          key:
+                                            description: |-
+                                              Key identifies the kind of step, for example p95, requestsBuffer,
+                                              divideByReplicas or minCPU.
+                                            type: string
+                                          label:
+                                            description: Label describes the step
+                                              in plain English.
+                                            type: string
+                                          output:
+                                            description: Output is the value the step
+                                              produced.
+                                            properties:
+                                              name:
+                                                description: Name identifies an input,
+                                                  for example usage or typicalReplicas.
+                                                type: string
+                                              unit:
+                                                description: Unit is millicores, bytes,
+                                                  percent or replicas.
+                                                type: string
+                                              value:
+                                                description: Value is a decimal number
+                                                  in Unit, for example "39" or "433.333".
+                                                type: string
+                                            required:
+                                            - unit
+                                            - value
+                                            type: object
+                                        required:
+                                        - basis
+                                        - key
+                                        - label
+                                        - output
+                                        type: object
+                                      type: array
+                                    value:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Value is the recommended value.
+                                        Unset when none is recommended.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  type: object
+                                reason:
+                                  description: |-
+                                    Reason explains how the workload's autoscalers affected the request
+                                    (status.scaling); empty without autoscalers.
+                                  type: string
+                                request:
+                                  description: ValueDerivation is how one recommended
+                                    value was calculated.
+                                  properties:
+                                    reason:
+                                      description: Reason explains why no value is
+                                        recommended.
+                                      type: string
+                                    steps:
+                                      description: |-
+                                        Steps are the calculation steps in the order they ran; the output of
+                                        the last step is Value.
+                                      items:
+                                        description: CalculationStep is one step of
+                                          the calculation of a recommended value.
+                                        properties:
+                                          basis:
+                                            description: Basis says what the output
+                                              is based on.
+                                            enum:
+                                            - total
+                                            - averagePerPod
+                                            - busiestPod
+                                            - rule
+                                            type: string
+                                          inputs:
+                                            description: Inputs are the values the
+                                              step used.
+                                            items:
+                                              description: StepValue is a number used
+                                                or produced by a calculation step.
+                                              properties:
+                                                name:
+                                                  description: Name identifies an
+                                                    input, for example usage or typicalReplicas.
+                                                  type: string
+                                                unit:
+                                                  description: Unit is millicores,
+                                                    bytes, percent or replicas.
+                                                  type: string
+                                                value:
+                                                  description: Value is a decimal
+                                                    number in Unit, for example "39"
+                                                    or "433.333".
+                                                  type: string
+                                              required:
+                                              - unit
+                                              - value
+                                              type: object
+                                            type: array
+                                          key:
+                                            description: |-
+                                              Key identifies the kind of step, for example p95, requestsBuffer,
+                                              divideByReplicas or minCPU.
+                                            type: string
+                                          label:
+                                            description: Label describes the step
+                                              in plain English.
+                                            type: string
+                                          output:
+                                            description: Output is the value the step
+                                              produced.
+                                            properties:
+                                              name:
+                                                description: Name identifies an input,
+                                                  for example usage or typicalReplicas.
+                                                type: string
+                                              unit:
+                                                description: Unit is millicores, bytes,
+                                                  percent or replicas.
+                                                type: string
+                                              value:
+                                                description: Value is a decimal number
+                                                  in Unit, for example "39" or "433.333".
+                                                type: string
+                                            required:
+                                            - unit
+                                            - value
+                                            type: object
+                                        required:
+                                        - basis
+                                        - key
+                                        - label
+                                        - output
+                                        type: object
+                                      type: array
+                                    value:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Value is the recommended value.
+                                        Unset when none is recommended.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  type: object
+                              required:
+                              - limit
+                              - request
+                              type: object
+                            name:
+                              description: Name is the container name.
+                              type: string
+                          required:
+                          - cpu
+                          - memory
+                          - name
+                          type: object
+                        type: array
+                      strategy:
+                        description: Strategy is the strategy that produced the per-pod
+                          recommendation.
+                        type: string
+                    type: object
                   replicas:
                     description: |-
                       Replicas is the target workload's desired replica count at analysis

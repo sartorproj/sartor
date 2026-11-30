@@ -258,7 +258,8 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	applyOOMFloor(recommendations, currentResources, view.oomKilled)
-	tailoring.Status.Scaling = applyScaling(ctx, tailoring, promClient, view, metrics, recommendations, safetyRails, analysisWindow, logger)
+	var fit *autoscalingv1alpha1.AutoscalingFit
+	tailoring.Status.Scaling, fit = applyScaling(ctx, tailoring, promClient, view, metrics, recommendations, safetyRails, analysisWindow, logger)
 	r.setConflictCondition(tailoring)
 	r.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
 
@@ -269,6 +270,8 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	analysisResult := r.buildAnalysisResult(metrics, legacyRecommendations, currentResources, analysisWindow)
 	analysisResult.Timestamp = metav1.NewTime(r.clock())
 	analysisResult.Replicas = view.replicas
+	analysisResult.Explanation = buildExplanation(strategyName, recommendations, currentResources,
+		tailoring.Spec.ExcludeContainers, tailoring.Status.Scaling, fit)
 	tailoring.Status.LastAnalysis = &analysisResult
 	tailoring.Status.ObservedGeneration = tailoring.Generation
 	tailoring.Status.ConsecutiveFailures = 0

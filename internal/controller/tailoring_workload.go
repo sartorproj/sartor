@@ -533,13 +533,28 @@ func applyOOMFloor(recs []strategy.Recommendation, current map[string]autoscalin
 		}
 		cur := current[recs[i].ContainerName]
 		if cur.Requests != nil {
-			recs[i].Requests.Memory = maxQuantity(recs[i].Requests.Memory, cur.Requests.Memory)
+			floorMemory(&recs[i], strategy.MemoryRequest, &recs[i].Requests.Memory, cur.Requests.Memory)
 		}
 		if cur.Limits != nil {
-			recs[i].Limits.Memory = maxQuantity(recs[i].Limits.Memory, cur.Limits.Memory)
+			floorMemory(&recs[i], strategy.MemoryLimit, &recs[i].Limits.Memory, cur.Limits.Memory)
 		}
 		strategy.EnsureLimitsCoverRequests(&recs[i])
 	}
+}
+
+// floorMemory raises the memory value v of rec to floor and records the step.
+func floorMemory(rec *strategy.Recommendation, v strategy.Value, q **resource.Quantity, floor *resource.Quantity) {
+	raised := maxQuantity(*q, floor)
+	switch {
+	case raised == *q:
+	case *q == nil:
+		rec.Explanation.Add(v, strategy.NewStep("oomFloor", "Set to the current "+v.String()+" because the container was OOM-killed",
+			autoscalingv1alpha1.StepBasisRule, strategy.QuantityValue("", v.Resource(), raised),
+			strategy.QuantityValue("current", v.Resource(), raised)))
+	default:
+		rec.Explanation.Add(v, strategy.OOMFloorStep(v, *q, raised))
+	}
+	*q = raised
 }
 
 func maxQuantity(rec, floor *resource.Quantity) *resource.Quantity {

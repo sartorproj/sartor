@@ -121,6 +121,7 @@ func TestDSPStrategy_Calculate(t *testing.T) {
 				t.Fatalf("unexpected recommendations: %+v", recs)
 			}
 			tt.check(t, recs[0])
+			assertExplained(t, recs[0])
 		})
 	}
 }

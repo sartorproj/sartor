@@ -172,6 +172,11 @@ type AnalysisResult struct {
 	// SavingsEstimate is the estimated monthly cost savings (if OpenCost is enabled).
 	// +optional
 	SavingsEstimate string `json:"savingsEstimate,omitempty"`
+
+	// Explanation records the calculation steps of every recommended value
+	// and advice on the workload's autoscalers.
+	// +optional
+	Explanation *RecommendationExplanation `json:"explanation,omitempty"`
 }
 
 // TailoringSpec defines the desired state of Tailoring.

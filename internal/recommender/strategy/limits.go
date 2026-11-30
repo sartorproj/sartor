@@ -35,14 +35,18 @@ func EnsureLimitsCoverRequests(rec *Recommendation) {
 		request *resource.Quantity
 		limit   **resource.Quantity
 		key     string
+		value   Value
 	}{
-		{rec.Requests.CPU, &rec.Limits.CPU, MetadataCPULimitRaisedToRequest},
-		{rec.Requests.Memory, &rec.Limits.Memory, MetadataMemoryLimitRaisedToRequest},
+		{rec.Requests.CPU, &rec.Limits.CPU, MetadataCPULimitRaisedToRequest, CPULimit},
+		{rec.Requests.Memory, &rec.Limits.Memory, MetadataMemoryLimitRaisedToRequest, MemoryLimit},
 	} {
 		if r.request == nil || *r.limit == nil || (*r.limit).Cmp(*r.request) >= 0 {
 			continue
 		}
 		raised := r.request.DeepCopy()
+		rec.Explanation.recordRule(r.value, "limitCoversRequest",
+			"Raised to the request, because Kubernetes rejects a limit below the request",
+			*r.limit, &raised, "request", &raised)
 		*r.limit = &raised
 		if rec.Metadata == nil {
 			rec.Metadata = make(map[string]interface{})

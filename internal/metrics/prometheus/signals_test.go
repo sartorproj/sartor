@@ -46,7 +46,8 @@ func TestSignalQueries_AreValidAndScoped(t *testing.T) {
 		assert.Contains(t, cpu, `"`+agg+`"`)
 		assert.Contains(t, mem, `"`+agg+`"`)
 	}
-	assert.Contains(t, cpu, "sum by (container)")
+	assert.Contains(t, cpu, "sum by (container) (max by (namespace, pod, container) (", "duplicate series of a pod are summed once")
+	assert.Contains(t, mem, "sum by (container) (max by (namespace, pod, container) (")
 	assert.Contains(t, replicas, "min_over_time")
 	assert.Contains(t, replicas, `deployment="web"`)
 }
