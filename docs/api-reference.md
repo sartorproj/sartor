@@ -18,6 +18,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | Path | Description |
 |------|-------------|
 | `GET /api/v1/tailorings`, `GET /api/v1/tailorings/{namespace}/{name}` | Tailorings (optional `namespace` filter on the list); see [Tailoring list](#tailoring-list) |
+| `GET /api/v1/tailorings/{namespace}/{name}/explanation` | [How each recommended value was calculated, and autoscaler advice](#recommendation-explanation) |
 | `GET /api/v1/atelier` | Atelier summary |
 | `GET /api/v1/dashboard/stats` | Dashboard statistics |
 | `GET /api/v1/recommendations/{namespace}/{tailoring}` | Last analysis of a Tailoring |
@@ -58,6 +59,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured. |
 | `status.autoscalers[]` | Detected HPAs, VPAs and KEDA ScaledObjects. Besides `kind`, `name`, `updateMode`, `utilizationResources` and `managedBy`: `minReplicas`/`maxReplicas` (KEDA defaults 0/100 when unset), `utilizationTargets` (`resource`, optional `container`, `averageUtilization` in percent) and `otherMetrics` (the other metrics or triggers, for example `External queue_depth`, `cpu AverageValue`, `rabbitmq`). |
 | `status.scaling` | How the recommendation was combined with the autoscalers; see [Scaling summary](#scaling-summary). |
+| `status.lastAnalysis.explanation` | The calculation steps of every recommended value and the autoscaling advice; see [Recommendation explanation](#recommendation-explanation). Unset for analyses made before it was introduced. |
 | `AutoscalerConflict` condition | `True` (reason `AutoscalersConflict`) when two autoscalers act on the same resource (for example a VPA that is not `Off` and an HPA with a Utilization target on cpu) or several HPAs or VPAs target the workload; the message lists them. `False` (reason `NoConflict`) otherwise; absent without autoscalers. |
 | `ScalingPointShifted` condition | `True` when a request an HPA Utilization target is relative to changes and nothing keeps the scaling point. `False` with reason `SizedForUtilizationTarget` when the only changed requests are the ones sized for the target. |
 
@@ -119,6 +121,156 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `vpa[]` | Recommended bounds per VPA and container (`minAllowed`, `maxAllowed`, and the current `currentMinAllowed`/`currentMaxAllowed` when known), `updateMode`, whether write-back applies them (`writeBack`) and why |
 | `conflicts[]` | `resource` (empty for several autoscalers of one kind), the `autoscalers` involved and a `message` |
 | `reason` | One-sentence summary |
+
+## Recommendation Explanation
+
+`GET /api/v1/tailorings/{namespace}/{name}/explanation` returns, for each container and resource, the ordered steps that produced the recommended request and limit in the last analysis, and advice on which autoscaler fits each resource. The steps are recorded by the strategy, the OOM floor and the autoscaler adjustment while they run, and stored in `status.lastAnalysis.explanation`; the endpoint reads that field and queries nothing. The same field is part of the `GET /api/v1/tailorings/{namespace}/{name}` response.
+
+Only `GET` is allowed (`405` otherwise). An unknown Tailoring returns `404`. A Tailoring that was not analyzed yet, or whose last analysis predates this field, returns `200` with `"containers": []` and a `reason`.
+
+### Example
+
+An HPA scales `example-api` in namespace `apps` on cpu at 60%. Over the analysis window all pods together used a median of 780m, at a median of 20 replicas: 39m per pod. At 60% that is 65m, which the 100m `minCPU` rail raises. Memory is not an HPA target, so it is sized from the busiest pod.
+
+```json
+{
+  "success": true,
+  "data": {
+    "namespace": "apps",
+    "name": "example-api",
+    "analyzedAt": "2026-01-05T10:00:00Z",
+    "analysisWindow": "168h0m0s",
+    "strategy": "percentile",
+    "containers": [
+      {
+        "name": "app",
+        "cpu": {
+          "request": {
+            "value": "100m",
+            "steps": [
+              {"key": "totalMedian", "label": "Median over the analysis window of the cpu usage summed over all pods", "basis": "total",
+               "output": {"value": "780", "unit": "millicores"}},
+              {"key": "divideByReplicas", "label": "Divided by 20 typical replicas (the median replica count over the analysis window, within the bounds of HorizontalPodAutoscaler example-api)", "basis": "averagePerPod",
+               "inputs": [{"name": "total", "value": "780", "unit": "millicores"}, {"name": "typicalReplicas", "value": "20", "unit": "replicas"}],
+               "output": {"value": "39", "unit": "millicores"}},
+              {"key": "divideByTargetUtilization", "label": "Divided by the 60% cpu Utilization target of HorizontalPodAutoscaler example-api", "basis": "averagePerPod",
+               "inputs": [{"name": "usage", "value": "39", "unit": "millicores"}, {"name": "targetUtilization", "value": "60", "unit": "percent"}],
+               "output": {"value": "65", "unit": "millicores"}},
+              {"key": "minCPU", "label": "Raised to the MinCPU safety rail", "basis": "rule",
+               "inputs": [{"name": "value", "value": "65", "unit": "millicores"}, {"name": "rail", "value": "100", "unit": "millicores"}],
+               "output": {"value": "100", "unit": "millicores"}}
+            ]
+          },
+          "limit": {
+            "value": "123m",
+            "steps": [
+              {"key": "p99", "label": "P99 CPU usage of the busiest pod over the analysis window", "basis": "busiestPod",
+               "output": {"value": "95", "unit": "millicores"}},
+              {"key": "limitsBuffer", "label": "Added the 30% limits buffer", "basis": "busiestPod",
+               "inputs": [{"name": "usage", "value": "95", "unit": "millicores"}, {"name": "buffer", "value": "30", "unit": "percent"}],
+               "output": {"value": "123", "unit": "millicores"}}
+            ]
+          },
+          "reason": "Sized so the 60% cpu Utilization target of HorizontalPodAutoscaler example-api matches the typical per-pod usage (39m, median of the summed usage per replica) at 20 replicas."
+        },
+        "memory": {
+          "request": {
+            "value": "480Mi",
+            "steps": [
+              {"key": "p95", "label": "P95 memory working set of the busiest pod over the analysis window", "basis": "busiestPod",
+               "output": {"value": "419430400", "unit": "bytes"}},
+              {"key": "requestsBuffer", "label": "Added the 20% requests buffer", "basis": "busiestPod",
+               "inputs": [{"name": "usage", "value": "419430400", "unit": "bytes"}, {"name": "buffer", "value": "20", "unit": "percent"}],
+               "output": {"value": "503316480", "unit": "bytes"}}
+            ]
+          },
+          "limit": {
+            "value": "559Mi",
+            "steps": [
+              {"key": "p99", "label": "P99 memory working set of the busiest pod over the analysis window", "basis": "busiestPod",
+               "output": {"value": "450887680", "unit": "bytes"}},
+              {"key": "limitsBuffer", "label": "Added the 30% limits buffer", "basis": "busiestPod",
+               "inputs": [{"name": "usage", "value": "450887680", "unit": "bytes"}, {"name": "buffer", "value": "30", "unit": "percent"}],
+               "output": {"value": "586153984", "unit": "bytes"}}
+            ]
+          },
+          "reason": "HorizontalPodAutoscaler example-api does not scale on memory Utilization: sized per pod."
+        }
+      }
+    ],
+    "autoscalingFit": {
+      "rule": "hpaCPUWithSteadyMemory",
+      "cpu": {
+        "currentController": {"kind": "hpa", "name": "example-api", "metric": "cpu Utilization", "targetUtilization": 60},
+        "suggestedController": {"kind": "hpa", "name": "example-api", "metric": "cpu Utilization", "targetUtilization": 60},
+        "change": false,
+        "reason": "Keep HPA example-api scaling on cpu Utilization; a VPA must not also control cpu, because it would change the requests the HPA utilization is relative to.",
+        "evidence": {"peakToBaseline": "2.11", "container": "app", "spikeThreshold": "2.00", "steady": false}
+      },
+      "memory": {
+        "currentController": {"kind": "none"},
+        "suggestedController": {"kind": "vpa", "controlledResources": ["memory"]},
+        "change": true,
+        "reason": "Memory has no autoscaler and is steady (P99/P50 1.13, spiky from 2.00): a VPA with controlledResources [memory] can size the memory requests alongside HPA example-api, which keeps scaling on cpu.",
+        "evidence": {"peakToBaseline": "1.13", "container": "app", "spikeThreshold": "2.00", "steady": true}
+      }
+    }
+  }
+}
+```
+
+### Fields
+
+| Field | Description |
+|-------|-------------|
+| `analyzedAt`, `analysisWindow` | When the last analysis ran and the window it used |
+| `strategy` | Strategy of the FitProfile that produced the recommendation (`percentile`, `dsp`, `arima`) |
+| `containers[]` | One entry per container, sorted by name. Containers of the workload without usage samples, or excluded by `spec.excludeContainers`, are listed without values and with a `reason`. |
+| `containers[].cpu`, `containers[].memory` | `request` and `limit` derivations, and the `reason` of the autoscaler adjustment from `status.scaling` (absent without autoscalers) |
+| `request`, `limit` | `value` (the recommended quantity) and its `steps`. Without a recommendation, `value` and `steps` are absent and `reason` says why, for example when no usage was measured. |
+| `steps[]` | In the order they ran. The `output` of the last step is `value`. |
+| `steps[].key` | Stable identifier of the step; see the table below |
+| `steps[].label` | Plain-English description |
+| `steps[].basis` | `total` (summed over all pods), `averagePerPod` (the total divided by the replica count, or a value derived from it), `busiestPod` (usage of the pod with the highest usage at each step), or `rule` (a bound, rounding or policy, not usage) |
+| `steps[].inputs[]`, `steps[].output` | `value` as a decimal string with its `unit`: `millicores`, `bytes`, `percent` or `replicas`. Inputs have a `name`. Raw values keep up to three decimals; quantities are whole millicores or bytes. |
+| `autoscalingFit` | Advice only: Sartor never creates or modifies autoscalers. Absent when no container was analyzed. |
+| `autoscalingFit.rule` | The rule that suggests a change, or `noChange` |
+| `autoscalingFit.cpu`, `autoscalingFit.memory` | `currentController` and `suggestedController` (`kind` `hpa`, `keda`, `vpa` or `none`; `name`; `metric` and `targetUtilization` for horizontal autoscalers; `updateMode`, `controlledResources` and, when it does not control every container, `containers` for a VPA), whether they differ (`change`), a `reason`, and the `evidence` |
+| `evidence` | `peakToBaseline`: the highest P99/P50 usage ratio over the containers and the `container` it belongs to; `spikeThreshold`: the ratio from which usage is spiky; `steady`: `true` when every container's ratio is known and below the threshold, `false` when one is at or above it, absent when unknown. Only measured when an autoscaler targets the workload. |
+| `reason` | Present when there is nothing to explain |
+
+### Steps
+
+| Key | Basis | Recorded by |
+|-----|-------|-------------|
+| `p95`, `p99` | `busiestPod` | Percentile strategy (requests from P95, limits from P99), and the ARIMA strategy when it falls back to percentiles |
+| `forecastUpperBound` | `busiestPod` | ARIMA strategy: the highest upper bound of the forecast's prediction interval |
+| `dspPrediction`, `dspPredictionMax` | `busiestPod` | DSP strategy: requests and limits predicted from a series built from the P95 usage |
+| `requestsBuffer`, `limitsBuffer` | `busiestPod` | Percentile and ARIMA strategies: the FitProfile buffer |
+| `maxChange` | `rule` | Percentile and ARIMA strategies: the change from the current value limited to `maxChangePercent` |
+| `minCPU`, `maxCPU`, `minMemory`, `maxMemory` | `rule` | Safety rails (the DSP strategy applies the minimum to requests and the maximum to limits only) |
+| `resourceQuota` | `rule` | Capped at the namespace ResourceQuota |
+| `totalMedian` | `total` | HPA alignment: median over the window of the usage summed over all pods |
+| `divideByReplicas` | `averagePerPod` | HPA alignment: divided by the typical replica count (the median of the replica history clamped to the HPA bounds, else the current count) |
+| `busiestPodMedian` | `busiestPod` | HPA alignment when the summed usage is not known |
+| `divideByTargetUtilization` | `averagePerPod` or `busiestPod` | HPA alignment: divided by the Utilization target; the basis of the usage it divides |
+| `baselineP50`, `baselineBuffer` | `busiestPod` | VPA sizing of spiky usage: the busiest pod's median plus 20% |
+| `lowerToBaseline` | `rule` | VPA sizing: the per-pod request replaced by the baseline |
+| `roundUp`, `maxValue`, `minimumValue` | `rule` | HPA and VPA sizing: rounded up to whole millicores or MiB, bounded to the largest quantity, or raised to 1m / 1Mi |
+| `oomFloor` | `rule` | Memory of an OOM-killed container kept at its current value |
+| `limitCoversRequest` | `rule` | A limit raised to the request, because Kubernetes rejects a limit below the request |
+
+Without an HPA Utilization adjustment (no HPA, an HPA on other metrics, fixed replicas, a workload typically scaled to zero, or no replica history) no step has the `averagePerPod` basis: the values come from the busiest pod.
+
+### Autoscaling Fit Rules
+
+Rules are tried in order; the first whose conditions all hold applies. When none does, every resource keeps its current controller and the reason names the first unmet condition of the first rule.
+
+| Rule | Conditions | Suggestion |
+|------|-----------|------------|
+| `hpaCPUWithSteadyMemory` | Not a DaemonSet; exactly one HPA or KEDA ScaledObject, and it scales on cpu (a Utilization target or another cpu metric); no autoscaler acts on memory; no VPA targets the workload; memory usage is steady | Keep the horizontal autoscaler on cpu, and add a VPA with `controlledResources: [memory]` |
+
+A VPA is never suggested for cpu while a horizontal autoscaler scales on cpu, as the two would fight over the cpu request. A VPA counts as the current controller of a resource in any `updateMode`, including `Off`, when one of its container policies controls that resource for at least one container. An HPA owned by a KEDA ScaledObject is reported as `keda` with the ScaledObject's name.
 
 ## Savings
 
@@ -377,7 +529,7 @@ curl -H "X-API-Key: $API_KEY" \
 
 ## Container Usage Time Series
 
-`GET /api/v1/prometheus/metrics` returns the CPU or memory usage of one container over time, reduced with `max` over all pods of the workload, at about 200 points per window.
+`GET /api/v1/prometheus/metrics` returns the CPU or memory usage of one container over time across all pods of the workload, at about 200 points per window. By default it is the usage of the busiest pod (`max`); `aggregation` selects another aggregation and `include=podCount` adds the number of pods.
 
 | Parameter | Required | Default | Description |
 |-----------|----------|---------|-------------|
@@ -388,10 +540,38 @@ curl -H "X-API-Key: $API_KEY" \
 | `kind` | no | `Deployment` | `Deployment`, `StatefulSet` or `DaemonSet` |
 | `window` | no | `1h` | Go duration (`30m`, `24h`, `168h`), more than 0 and at most `744h` (31 days) |
 | `cluster` | when the Atelier sets `prometheus.clusterLabel` | | Value of the cluster label; must be empty when no cluster label is set |
+| `aggregation` | no | `max` | How the pods are combined at each step: `max` (the busiest pod), `avg` (the sum over the pods with samples divided by their number at that step) or `sum` (all pods together) |
+| `include` | no | | `podCount` adds the number of pods with samples at each step |
 
-Namespace, workload and container names must be valid Kubernetes names. Invalid or missing parameters return `400` without querying Prometheus.
+Namespace, workload and container names must be valid Kubernetes names. Invalid or missing parameters, including an unknown `aggregation` or `include` value, return `400` without querying Prometheus.
 
-`data` is a list of `{"timestamp": <unix seconds>, "value": <number>}`. CPU is in **cores**, memory in **MiB**.
+Without `aggregation` and `include`, `data` is a list of `{"timestamp": <unix seconds>, "value": <number>}` of the busiest pod, with CPU as a 1m rate. CPU is in **cores**, memory in **MiB**.
+
+With `aggregation` or `include`, `data` is an object:
+
+```json
+{
+  "aggregation": "avg",
+  "resourceType": "cpu",
+  "unit": "cores",
+  "rateWindow": "5m0s",
+  "stepSeconds": 3024,
+  "points": [{"timestamp": 1767606624, "value": 0.039}, {"timestamp": 1767609648, "value": null}],
+  "podCount": [{"timestamp": 1767606624, "value": 20}, {"timestamp": 1767609648, "value": 0}]
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `aggregation` | The aggregation used |
+| `unit` | `cores` or `MiB` |
+| `rateWindow` | CPU only: the rate window, the same 5 minutes as the analysis |
+| `stepSeconds` | Step between points: the window divided by 200, in whole seconds, at least 15. Points are aligned to multiples of the step. |
+| `points` | One point per step. `value` is `null` at steps where no pod has samples, for example while the workload is scaled to zero, so `avg` is never a division by zero. |
+| `podCount` | Number of pods with samples at each step (`0` when none); `null` unless `include=podCount` |
+| `reason` | Present when no pod has samples in the window; `points` and `podCount` are then empty |
+
+Each pod's usage is reduced with `max` before the pods are combined, so duplicate cAdvisor series of one pod count once, and old and new pods that overlap during a rollout each count as a pod. The pod selector and cluster label matcher are the same as in the default query.
 
 ## Container Usage Forecast
 
