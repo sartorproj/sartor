@@ -136,6 +136,28 @@ func (s *PercentileStrategy) getIntentConfigFromParameters(config StrategyConfig
 	return intentConfig
 }
 
+// usageSource is the usage a recommended value is calculated from, and the
+// calculation step that describes it.
+type usageSource struct {
+	q     *resource.Quantity
+	key   string
+	label string
+}
+
+// percentileSources returns the P95 (requests) and P99 (limits) usage of m.
+func percentileSources(m prometheus.ContainerMetrics) [numValues]usageSource {
+	return [numValues]usageSource{
+		CPURequest:    {m.P95CPU, "p95", "P95 CPU usage of the busiest pod over the analysis window"},
+		CPULimit:      {m.P99CPU, "p99", "P99 CPU usage of the busiest pod over the analysis window"},
+		MemoryRequest: {m.P95Memory, "p95", "P95 memory working set of the busiest pod over the analysis window"},
+		MemoryLimit:   {m.P99Memory, "p99", "P99 memory working set of the busiest pod over the analysis window"},
+	}
+}
+
+var percentileMetadataKeys = [numValues]string{
+	CPURequest: "cpu_p95", CPULimit: "cpu_p99", MemoryRequest: "memory_p95", MemoryLimit: "memory_p99",
+}
+
 // calculateForContainer computes recommendation for a single container.
 func (s *PercentileStrategy) calculateForContainer(
 	metrics prometheus.ContainerMetrics,
@@ -143,49 +165,68 @@ func (s *PercentileStrategy) calculateForContainer(
 	intentConfig IntentConfig,
 	config StrategyConfig,
 ) Recommendation {
+	return s.calculateFromSources(metrics.ContainerName, percentileSources(metrics), current, intentConfig, config)
+}
+
+// calculateFromSources sizes every value with a source: requests are the
+// source plus the requests buffer, limits the source plus the limits buffer,
+// each then limited to maxChangePercent from its current value, kept within
+// the safety rails and capped at the quota.
+func (s *PercentileStrategy) calculateFromSources(
+	containerName string,
+	sources [numValues]usageSource,
+	current autoscalingv1alpha1.ResourceRequirements,
+	intentConfig IntentConfig,
+	config StrategyConfig,
+) Recommendation {
 	rec := Recommendation{
-		ContainerName: metrics.ContainerName,
+		ContainerName: containerName,
 		Method:        StrategyNamePercentile,
 		Confidence:    0.8, // Default confidence for percentile method
 		Metadata:      make(map[string]interface{}),
 	}
 
-	// Calculate CPU requests (P95 + buffer)
-	if metrics.P95CPU != nil {
-		cpuRequests := applyBuffer(metrics.P95CPU, intentConfig.RequestsBufferPercent)
-		cpuRequests = s.applyGradualChange(cpuRequests, getCPU(current.Requests), intentConfig.MaxChangePercent)
-		cpuRequests = s.applySafetyRails(cpuRequests, config.SafetyRails.MinCPU, config.SafetyRails.MaxCPU, &rec)
-		rec.Requests.CPU = cpuRequests
-		rec.Metadata["cpu_p95"] = metrics.P95CPU.String()
-		rec.Metadata["requests_buffer_percent"] = intentConfig.RequestsBufferPercent
-	}
+	for _, v := range Values {
+		src := sources[v]
+		if src.q == nil {
+			continue
+		}
+		res := v.Resource()
+		buffer, bufferKey, bufferName := intentConfig.RequestsBufferPercent, "requestsBuffer", "requests"
+		currentValue, minQ, maxQ := getCPU(current.Requests), config.SafetyRails.MinCPU, config.SafetyRails.MaxCPU
+		if v.IsLimit() {
+			buffer, bufferKey, bufferName = intentConfig.LimitsBufferPercent, "limitsBuffer", "limits"
+			currentValue = getCPU(current.Limits)
+		}
+		if res == resourceTypeMemory {
+			currentValue, minQ, maxQ = getMemory(current.Requests), config.SafetyRails.MinMemory, config.SafetyRails.MaxMemory
+			if v.IsLimit() {
+				currentValue = getMemory(current.Limits)
+			}
+		}
 
-	// Calculate CPU limits (P99 + buffer)
-	if metrics.P99CPU != nil {
-		cpuLimits := applyBuffer(metrics.P99CPU, intentConfig.LimitsBufferPercent)
-		cpuLimits = s.applyGradualChange(cpuLimits, getCPU(current.Limits), intentConfig.MaxChangePercent)
-		cpuLimits = s.applySafetyRails(cpuLimits, config.SafetyRails.MinCPU, config.SafetyRails.MaxCPU, &rec)
-		rec.Limits.CPU = cpuLimits
-		rec.Metadata["cpu_p99"] = metrics.P99CPU.String()
-		rec.Metadata["limits_buffer_percent"] = intentConfig.LimitsBufferPercent
-	}
+		rec.Explanation.Add(v, NewStep(src.key, src.label, autoscalingv1alpha1.StepBasisBusiestPod, QuantityValue("", res, src.q)))
+		q := applyBuffer(src.q, buffer)
+		rec.Explanation.Add(v, NewStep(bufferKey, "Added the "+formatDecimal(buffer)+"% "+bufferName+" buffer",
+			autoscalingv1alpha1.StepBasisBusiestPod, QuantityValue("", res, q),
+			QuantityValue("usage", res, src.q), PercentValue("buffer", buffer)))
+		if limited := s.applyGradualChange(q, currentValue, intentConfig.MaxChangePercent); limited.Cmp(*q) != 0 {
+			rec.Explanation.Add(v, NewStep("maxChange",
+				"Limited to a "+formatDecimal(intentConfig.MaxChangePercent)+"% change from the current "+v.String(),
+				autoscalingv1alpha1.StepBasisRule, QuantityValue("", res, limited),
+				QuantityValue("value", res, q), QuantityValue("current", res, currentValue),
+				PercentValue("maxChange", intentConfig.MaxChangePercent)))
+			q = limited
+		}
+		*v.field(&rec) = s.applySafetyRails(q, minQ, maxQ, &rec, v)
 
-	// Calculate Memory requests (P95 + buffer)
-	if metrics.P95Memory != nil {
-		memRequests := applyBuffer(metrics.P95Memory, intentConfig.RequestsBufferPercent)
-		memRequests = s.applyGradualChange(memRequests, getMemory(current.Requests), intentConfig.MaxChangePercent)
-		memRequests = s.applySafetyRails(memRequests, config.SafetyRails.MinMemory, config.SafetyRails.MaxMemory, &rec)
-		rec.Requests.Memory = memRequests
-		rec.Metadata["memory_p95"] = metrics.P95Memory.String()
-	}
-
-	// Calculate Memory limits (P99 + buffer)
-	if metrics.P99Memory != nil {
-		memLimits := applyBuffer(metrics.P99Memory, intentConfig.LimitsBufferPercent)
-		memLimits = s.applyGradualChange(memLimits, getMemory(current.Limits), intentConfig.MaxChangePercent)
-		memLimits = s.applySafetyRails(memLimits, config.SafetyRails.MinMemory, config.SafetyRails.MaxMemory, &rec)
-		rec.Limits.Memory = memLimits
-		rec.Metadata["memory_p99"] = metrics.P99Memory.String()
+		rec.Metadata[percentileMetadataKeys[v]] = src.q.String()
+		switch v {
+		case CPURequest:
+			rec.Metadata["requests_buffer_percent"] = intentConfig.RequestsBufferPercent
+		case CPULimit:
+			rec.Metadata["limits_buffer_percent"] = intentConfig.LimitsBufferPercent
+		}
 	}
 
 	// Apply quota limits
@@ -244,8 +285,8 @@ func (s *PercentileStrategy) applyGradualChange(recommended, current *resource.Q
 	return recommended
 }
 
-// applySafetyRails ensures the value is within min/max bounds.
-func (s *PercentileStrategy) applySafetyRails(q, min, max *resource.Quantity, rec *Recommendation) *resource.Quantity {
+// applySafetyRails ensures the value v is within min/max bounds.
+func (s *PercentileStrategy) applySafetyRails(q, min, max *resource.Quantity, rec *Recommendation, v Value) *resource.Quantity {
 	if q == nil {
 		return nil
 	}
@@ -253,12 +294,14 @@ func (s *PercentileStrategy) applySafetyRails(q, min, max *resource.Quantity, re
 	result := q.DeepCopy()
 
 	if min != nil && result.Cmp(*min) < 0 {
+		rec.Explanation.RecordRail(v, "min", &result, min)
 		result = min.DeepCopy()
 		rec.Capped = true
 		rec.CappedReason = "capped at minimum safety rail"
 	}
 
 	if max != nil && result.Cmp(*max) > 0 {
+		rec.Explanation.RecordRail(v, "max", &result, max)
 		result = max.DeepCopy()
 		rec.Capped = true
 		rec.CappedReason = "capped at maximum safety rail"
@@ -269,38 +312,30 @@ func (s *PercentileStrategy) applySafetyRails(q, min, max *resource.Quantity, re
 
 // applyQuotaLimits caps recommendations at quota limits.
 func (s *PercentileStrategy) applyQuotaLimits(rec *Recommendation, quota *ResourceQuotaConfig) {
+	capAtQuota(rec, quota)
+}
+
+// capAtQuota caps every request and limit of rec at the quota's limit for
+// its resource.
+func capAtQuota(rec *Recommendation, quota *ResourceQuotaConfig) {
 	if quota == nil {
 		return
 	}
-
-	if quota.CPULimit != nil {
-		if rec.Requests.CPU != nil && rec.Requests.CPU.Cmp(*quota.CPULimit) > 0 {
-			cpuCopy := quota.CPULimit.DeepCopy()
-			rec.Requests.CPU = &cpuCopy
-			rec.Capped = true
-			rec.CappedReason = cappedAtQuotaCPU
+	for _, v := range Values {
+		limit, reason, field := quota.CPULimit, cappedAtQuotaCPU, "limits.cpu"
+		if v.Resource() == resourceTypeMemory {
+			limit, reason, field = quota.MemoryLimit, cappedAtQuotaMemory, "limits.memory"
 		}
-		if rec.Limits.CPU != nil && rec.Limits.CPU.Cmp(*quota.CPULimit) > 0 {
-			cpuCopy := quota.CPULimit.DeepCopy()
-			rec.Limits.CPU = &cpuCopy
-			rec.Capped = true
-			rec.CappedReason = cappedAtQuotaCPU
+		q := v.field(rec)
+		if limit == nil || *q == nil || (*q).Cmp(*limit) <= 0 {
+			continue
 		}
-	}
-
-	if quota.MemoryLimit != nil {
-		if rec.Requests.Memory != nil && rec.Requests.Memory.Cmp(*quota.MemoryLimit) > 0 {
-			memCopy := quota.MemoryLimit.DeepCopy()
-			rec.Requests.Memory = &memCopy
-			rec.Capped = true
-			rec.CappedReason = cappedAtQuotaMemory
-		}
-		if rec.Limits.Memory != nil && rec.Limits.Memory.Cmp(*quota.MemoryLimit) > 0 {
-			memCopy := quota.MemoryLimit.DeepCopy()
-			rec.Limits.Memory = &memCopy
-			rec.Capped = true
-			rec.CappedReason = cappedAtQuotaMemory
-		}
+		capped := limit.DeepCopy()
+		rec.Explanation.recordRule(v, "resourceQuota", "Capped at the namespace ResourceQuota "+field,
+			*q, &capped, "quota", &capped)
+		*q = &capped
+		rec.Capped = true
+		rec.CappedReason = reason
 	}
 }
 

@@ -125,6 +125,9 @@ func (s *DSPStrategy) calculateForContainer(
 	// Get DSP parameters from config
 	dspParams := s.getDSPParameters(config)
 
+	sources := percentileSources(metrics)
+	method := dspMethod(config)
+
 	// Predict CPU using DSP
 	if len(cpuSeries) > 0 {
 		cpuPrediction, confidence, err := s.predictResource(cpuSeries, dspParams, resourceTypeCPU, config)
@@ -132,15 +135,18 @@ func (s *DSPStrategy) calculateForContainer(
 			// Use predicted values for requests and limits
 			rec.Requests.CPU = cpuPrediction.Requests
 			rec.Limits.CPU = cpuPrediction.Limits
+			recordDSPPrediction(&rec, CPURequest, CPULimit, sources[CPURequest], cpuPrediction, method)
 			rec.Confidence = confidence
 			rec.Metadata["cpu_period"] = dspParams.Period
 		} else {
 			// Fallback to P95/P99 if DSP fails
 			if metrics.P95CPU != nil {
 				rec.Requests.CPU = metrics.P95CPU
+				recordSource(&rec, CPURequest, sources[CPURequest])
 			}
 			if metrics.P99CPU != nil {
 				rec.Limits.CPU = metrics.P99CPU
+				recordSource(&rec, CPULimit, sources[CPULimit])
 			}
 		}
 	}
@@ -151,6 +157,7 @@ func (s *DSPStrategy) calculateForContainer(
 		if err == nil && memPrediction != nil {
 			rec.Requests.Memory = memPrediction.Requests
 			rec.Limits.Memory = memPrediction.Limits
+			recordDSPPrediction(&rec, MemoryRequest, MemoryLimit, sources[MemoryRequest], memPrediction, method)
 			if confidence < rec.Confidence {
 				rec.Confidence = confidence
 			}
@@ -159,9 +166,11 @@ func (s *DSPStrategy) calculateForContainer(
 			// Fallback to P95/P99 if DSP fails
 			if metrics.P95Memory != nil {
 				rec.Requests.Memory = metrics.P95Memory
+				recordSource(&rec, MemoryRequest, sources[MemoryRequest])
 			}
 			if metrics.P99Memory != nil {
 				rec.Limits.Memory = metrics.P99Memory
+				recordSource(&rec, MemoryLimit, sources[MemoryLimit])
 			}
 		}
 	}
@@ -241,17 +250,9 @@ func (s *DSPStrategy) predictResource(
 
 	params.Period = period
 
-	// Choose prediction method based on config
-	method := methodFFT
-	if config.Parameters != nil {
-		if m, ok := config.Parameters["method"].(string); ok {
-			method = m
-		}
-	}
-
 	var predicted []preprocessing.TimeSeries
 
-	switch method {
+	switch dspMethod(config) {
 	case methodMaxValue:
 		marginFraction := params.MarginFraction
 		predicted = s.dspProcessor.PredictMaxValue(series, period, marginFraction)
@@ -295,6 +296,37 @@ func (s *DSPStrategy) predictResource(
 		Requests: requests,
 		Limits:   limits,
 	}, confidence, nil
+}
+
+// dspMethod returns the configured prediction method, fft by default.
+func dspMethod(config StrategyConfig) string {
+	if m, ok := config.Parameters["method"].(string); ok {
+		return m
+	}
+	return methodFFT
+}
+
+func recordSource(rec *Recommendation, v Value, src usageSource) {
+	rec.Explanation.Add(v, NewStep(src.key, src.label, autoscalingv1alpha1.StepBasisBusiestPod, QuantityValue("", v.Resource(), src.q)))
+}
+
+// recordDSPPrediction records a request and limit predicted from a series
+// built from the P95 usage src.
+func recordDSPPrediction(rec *Recommendation, req, lim Value, src usageSource, p *ResourcePrediction, method string) {
+	res := req.Resource()
+	for _, r := range []struct {
+		v     Value
+		q     *resource.Quantity
+		key   string
+		label string
+	}{
+		{req, p.Requests, "dspPrediction", "P95 of the DSP prediction (" + method + ") of a series built from the busiest pod's P95 usage"},
+		{lim, p.Limits, "dspPredictionMax", "Maximum of the DSP prediction (" + method + ") of a series built from the busiest pod's P95 usage"},
+	} {
+		recordSource(rec, r.v, src)
+		rec.Explanation.Add(r.v, NewStep(r.key, r.label, autoscalingv1alpha1.StepBasisBusiestPod,
+			QuantityValue("", res, r.q), QuantityValue("usage", res, src.q)))
+	}
 }
 
 // ResourcePrediction holds predicted resource values.
@@ -341,24 +373,28 @@ func (s *DSPStrategy) getDSPParameters(config StrategyConfig) dsp.FFTConfig {
 // applySafetyRails applies safety rails to recommendations.
 func (s *DSPStrategy) applySafetyRails(rec *Recommendation, rails SafetyRailsConfig) {
 	if rails.MinCPU != nil && rec.Requests.CPU != nil && rec.Requests.CPU.Cmp(*rails.MinCPU) < 0 {
+		rec.Explanation.RecordRail(CPURequest, "min", rec.Requests.CPU, rails.MinCPU)
 		cpuCopy := rails.MinCPU.DeepCopy()
 		rec.Requests.CPU = &cpuCopy
 		rec.Capped = true
 		rec.CappedReason = "capped at minimum CPU safety rail"
 	}
 	if rails.MaxCPU != nil && rec.Limits.CPU != nil && rec.Limits.CPU.Cmp(*rails.MaxCPU) > 0 {
+		rec.Explanation.RecordRail(CPULimit, "max", rec.Limits.CPU, rails.MaxCPU)
 		cpuCopy := rails.MaxCPU.DeepCopy()
 		rec.Limits.CPU = &cpuCopy
 		rec.Capped = true
 		rec.CappedReason = "capped at maximum CPU safety rail"
 	}
 	if rails.MinMemory != nil && rec.Requests.Memory != nil && rec.Requests.Memory.Cmp(*rails.MinMemory) < 0 {
+		rec.Explanation.RecordRail(MemoryRequest, "min", rec.Requests.Memory, rails.MinMemory)
 		memCopy := rails.MinMemory.DeepCopy()
 		rec.Requests.Memory = &memCopy
 		rec.Capped = true
 		rec.CappedReason = "capped at minimum memory safety rail"
 	}
 	if rails.MaxMemory != nil && rec.Limits.Memory != nil && rec.Limits.Memory.Cmp(*rails.MaxMemory) > 0 {
+		rec.Explanation.RecordRail(MemoryLimit, "max", rec.Limits.Memory, rails.MaxMemory)
 		memCopy := rails.MaxMemory.DeepCopy()
 		rec.Limits.Memory = &memCopy
 		rec.Capped = true
@@ -368,39 +404,7 @@ func (s *DSPStrategy) applySafetyRails(rec *Recommendation, rails SafetyRailsCon
 
 // applyQuotaLimits applies quota limits to recommendations.
 func (s *DSPStrategy) applyQuotaLimits(rec *Recommendation, quota *ResourceQuotaConfig) {
-	if quota == nil {
-		return
-	}
-
-	if quota.CPULimit != nil {
-		if rec.Requests.CPU != nil && rec.Requests.CPU.Cmp(*quota.CPULimit) > 0 {
-			cpuCopy := quota.CPULimit.DeepCopy()
-			rec.Requests.CPU = &cpuCopy
-			rec.Capped = true
-			rec.CappedReason = "capped at ResourceQuota CPU limit"
-		}
-		if rec.Limits.CPU != nil && rec.Limits.CPU.Cmp(*quota.CPULimit) > 0 {
-			cpuCopy := quota.CPULimit.DeepCopy()
-			rec.Limits.CPU = &cpuCopy
-			rec.Capped = true
-			rec.CappedReason = "capped at ResourceQuota CPU limit"
-		}
-	}
-
-	if quota.MemoryLimit != nil {
-		if rec.Requests.Memory != nil && rec.Requests.Memory.Cmp(*quota.MemoryLimit) > 0 {
-			memCopy := quota.MemoryLimit.DeepCopy()
-			rec.Requests.Memory = &memCopy
-			rec.Capped = true
-			rec.CappedReason = "capped at ResourceQuota memory limit"
-		}
-		if rec.Limits.Memory != nil && rec.Limits.Memory.Cmp(*quota.MemoryLimit) > 0 {
-			memCopy := quota.MemoryLimit.DeepCopy()
-			rec.Limits.Memory = &memCopy
-			rec.Capped = true
-			rec.CappedReason = "capped at ResourceQuota memory limit"
-		}
-	}
+	capAtQuota(rec, quota)
 }
 
 // ValidateConfig validates the DSP strategy configuration.

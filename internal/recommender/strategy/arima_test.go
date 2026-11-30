@@ -158,6 +158,7 @@ func assertValidRecommendation(t *testing.T, rec Recommendation) {
 	if math.IsNaN(rec.Confidence) || rec.Confidence <= 0 || rec.Confidence > 1 {
 		t.Errorf("confidence = %v", rec.Confidence)
 	}
+	assertExplained(t, rec)
 }
 
 func defaultARIMAParams(t *testing.T) arimaParams {

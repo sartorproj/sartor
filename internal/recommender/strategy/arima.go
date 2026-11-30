@@ -215,17 +215,25 @@ func (s *ARIMAStrategy) calculateForContainer(
 	cpu, cpuErr := s.forecast(ctx, metrics.CPUHistory, params)
 	mem, memErr := s.forecast(ctx, metrics.MemoryHistory, params)
 
-	input := metrics
+	sources := percentileSources(metrics)
+	forecastSource := func(f arimaForecast, upper float64, confidence float64, q func(float64) *resource.Quantity) usageSource {
+		return usageSource{
+			q:   q(upper),
+			key: "forecastUpperBound",
+			label: fmt.Sprintf("Highest upper bound of the %s%% prediction interval of the %s forecast over the next %s, from the busiest pod's usage history",
+				formatDecimal(confidence*100), f.model, params.horizon),
+		}
+	}
 	if cpuErr == nil {
-		input.P95CPU = cpuQuantity(cpu.requests)
-		input.P99CPU = cpuQuantity(cpu.limits)
+		sources[CPURequest] = forecastSource(cpu, cpu.requests, params.confidence, cpuQuantity)
+		sources[CPULimit] = forecastSource(cpu, cpu.limits, params.limitsConfidence, cpuQuantity)
 	}
 	if memErr == nil {
-		input.P95Memory = memoryQuantity(mem.requests)
-		input.P99Memory = memoryQuantity(mem.limits)
+		sources[MemoryRequest] = forecastSource(mem, mem.requests, params.confidence, memoryQuantity)
+		sources[MemoryLimit] = forecastSource(mem, mem.limits, params.limitsConfidence, memoryQuantity)
 	}
 
-	rec := s.percentile.calculateForContainer(input, current, intentConfig, config)
+	rec := s.percentile.calculateFromSources(metrics.ContainerName, sources, current, intentConfig, config)
 	rec.Method = StrategyNameARIMA
 	rec.Metadata["horizon"] = params.horizon.String()
 	if cpuErr == nil || memErr == nil {

@@ -268,7 +268,7 @@ func TestApplyBuffer_Nil(t *testing.T) {
 		t.Error("applyBuffer(nil) should be nil")
 	}
 	s := NewPercentileStrategy()
-	if s.applySafetyRails(nil, qty("1"), qty("2"), &Recommendation{}) != nil {
+	if s.applySafetyRails(nil, qty("1"), qty("2"), &Recommendation{}, CPURequest) != nil {
 		t.Error("applySafetyRails(nil) should be nil")
 	}
 	rec := Recommendation{Requests: ResourceValues{CPU: qty("1")}}

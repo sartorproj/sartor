@@ -159,6 +159,8 @@ type Recommendation struct {
 	CappedReason string
 	// Metadata contains strategy-specific metadata.
 	Metadata map[string]interface{}
+	// Explanation records the calculation steps of each value.
+	Explanation Explanation
 }
 
 // ResourceValues holds CPU and Memory values.
