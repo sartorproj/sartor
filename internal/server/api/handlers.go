@@ -2008,6 +2008,9 @@ func AuthMiddleware(apiKeys map[string]bool, next http.Handler) http.Handler {
 
 		apiKey := r.Header.Get("X-API-Key")
 		if apiKey == "" {
+			apiKey = bearerToken(r.Header.Get("Authorization"))
+		}
+		if apiKey == "" {
 			apiKey = r.URL.Query().Get("api_key")
 		}
 
@@ -2023,6 +2026,16 @@ func AuthMiddleware(apiKeys map[string]bool, next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// bearerToken returns the token of an "Authorization: Bearer <token>" header
+// value, or "" for any other value.
+func bearerToken(header string) string {
+	scheme, token, ok := strings.Cut(header, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(token)
 }
 
 // CORSMiddleware adds CORS headers for the allowed origins. An empty list
@@ -2049,7 +2062,7 @@ func CORSMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 				}
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-API-Key, Authorization, Mcp-Protocol-Version")
 				w.Header().Set("Access-Control-Max-Age", "600")
 			}
 		}
