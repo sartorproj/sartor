@@ -168,72 +168,83 @@ func (h *Handler) ListTailorings(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// Parse query params
-	namespace := r.URL.Query().Get("namespace")
-
-	tailoringList := &autoscalingv1alpha1.TailoringList{}
-	listOpts := []client.ListOption{}
-	if namespace != "" {
-		listOpts = append(listOpts, client.InNamespace(namespace))
-	}
-
-	if err := h.client.List(ctx, tailoringList, listOpts...); err != nil {
+	items, err := h.listTailorings(ctx, r.URL.Query().Get("namespace"))
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	summaries := make([]TailoringSummary, 0, len(tailoringList.Items))
-	for _, t := range tailoringList.Items {
-		summary := TailoringSummary{
-			Name:        t.Name,
-			Namespace:   t.Namespace,
-			TargetKind:  t.Spec.Target.Kind,
-			TargetName:  t.Spec.Target.Name,
-			FitProfile:  t.Spec.FitProfileRef.Name, // Use FitProfile name instead
-			Paused:      t.Spec.Paused,
-			TargetFound: t.Status.TargetFound,
-			VPADetected: t.Status.VPADetected,
-		}
-		summary.AutoscalerKinds, summary.AutoscalerConflicts = autoscalerSummary(&t.Status)
-
-		if t.Status.LastAnalysis != nil {
-			summary.LastAnalysis = t.Status.LastAnalysis.Timestamp.Format("2006-01-02T15:04:05Z")
-			summary.ContainerCount = len(t.Status.LastAnalysis.Containers)
-		}
-
-		for _, c := range t.Status.Conditions {
-			switch c.Type {
-			case "Ready":
-				summary.ReadyCondition = string(c.Status)
-			case "Analyzed":
-				summary.AnalyzedCondition = string(c.Status)
-				summary.AnalyzedReason = c.Reason
-				summary.AnalyzedMessage = c.Message
-			}
-		}
-		summary.ConsecutiveFailures = t.Status.ConsecutiveFailures
-		if t.Status.NextAnalysisTime != nil {
-			summary.NextAnalysisTime = t.Status.NextAnalysisTime.UTC().Format(time.RFC3339)
-		}
-
-		// Add PR status fields
-		if t.Status.PRState != "" {
-			summary.PRState = string(t.Status.PRState)
-		}
-		if t.Status.PRNumber != 0 {
-			summary.PRNumber = &t.Status.PRNumber
-		}
-		if t.Status.PRUrl != "" {
-			summary.PRUrl = t.Status.PRUrl
-		}
-
-		summaries = append(summaries, summary)
+	summaries := make([]TailoringSummary, 0, len(items))
+	for i := range items {
+		summaries = append(summaries, summarizeTailoring(&items[i]))
 	}
 
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
 		Data:    summaries,
 	})
+}
+
+// listTailorings lists the Tailorings in namespace, or in all namespaces when
+// namespace is empty.
+func (h *Handler) listTailorings(ctx context.Context, namespace string) ([]autoscalingv1alpha1.Tailoring, error) {
+	tailoringList := &autoscalingv1alpha1.TailoringList{}
+	listOpts := []client.ListOption{}
+	if namespace != "" {
+		listOpts = append(listOpts, client.InNamespace(namespace))
+	}
+	if err := h.client.List(ctx, tailoringList, listOpts...); err != nil {
+		return nil, err
+	}
+	return tailoringList.Items, nil
+}
+
+// summarizeTailoring returns the TailoringSummary of t.
+func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
+	summary := TailoringSummary{
+		Name:        t.Name,
+		Namespace:   t.Namespace,
+		TargetKind:  t.Spec.Target.Kind,
+		TargetName:  t.Spec.Target.Name,
+		FitProfile:  t.Spec.FitProfileRef.Name, // Use FitProfile name instead
+		Paused:      t.Spec.Paused,
+		TargetFound: t.Status.TargetFound,
+		VPADetected: t.Status.VPADetected,
+	}
+	summary.AutoscalerKinds, summary.AutoscalerConflicts = autoscalerSummary(&t.Status)
+
+	if t.Status.LastAnalysis != nil {
+		summary.LastAnalysis = t.Status.LastAnalysis.Timestamp.Format("2006-01-02T15:04:05Z")
+		summary.ContainerCount = len(t.Status.LastAnalysis.Containers)
+	}
+
+	for _, c := range t.Status.Conditions {
+		switch c.Type {
+		case "Ready":
+			summary.ReadyCondition = string(c.Status)
+		case "Analyzed":
+			summary.AnalyzedCondition = string(c.Status)
+			summary.AnalyzedReason = c.Reason
+			summary.AnalyzedMessage = c.Message
+		}
+	}
+	summary.ConsecutiveFailures = t.Status.ConsecutiveFailures
+	if t.Status.NextAnalysisTime != nil {
+		summary.NextAnalysisTime = t.Status.NextAnalysisTime.UTC().Format(time.RFC3339)
+	}
+
+	// Add PR status fields
+	if t.Status.PRState != "" {
+		summary.PRState = string(t.Status.PRState)
+	}
+	if t.Status.PRNumber != 0 {
+		prNumber := t.Status.PRNumber
+		summary.PRNumber = &prNumber
+	}
+	if t.Status.PRUrl != "" {
+		summary.PRUrl = t.Status.PRUrl
+	}
+	return summary
 }
 
 // GetTailoring returns a specific Tailoring.
@@ -926,8 +937,7 @@ type containerQuery struct {
 // parseContainerQuery reads and validates the query parameters shared by the
 // Prometheus time series endpoints. window defaults to defaultWindow. Every
 // error is a client error.
-func parseContainerQuery(r *http.Request, defaultWindow time.Duration) (containerQuery, error) {
-	query := r.URL.Query()
+func parseContainerQuery(query url.Values, defaultWindow time.Duration) (containerQuery, error) {
 	// name is the workload name; podNamePrefix is the legacy parameter name.
 	workloadName := query.Get("name")
 	if workloadName == "" {
@@ -982,8 +992,7 @@ type usageSeriesOptions struct {
 	podCount    bool
 }
 
-func parseUsageSeriesOptions(r *http.Request) (*usageSeriesOptions, error) {
-	query := r.URL.Query()
+func parseUsageSeriesOptions(query url.Values) (*usageSeriesOptions, error) {
 	if !query.Has("aggregation") && !query.Has("include") {
 		return nil, nil
 	}
@@ -1037,57 +1046,30 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	q, err := parseContainerQuery(r, time.Hour)
+	q, err := parseContainerQuery(r.URL.Query(), time.Hour)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	opts, err := parseUsageSeriesOptions(r)
+	opts, err := parseUsageSeriesOptions(r.URL.Query())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := prometheus.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, q.workload.Cluster); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// Create Prometheus client
-	promClient, err := h.createPrometheusClient(ctx, atelier)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to create Prometheus client: %v", err))
 		return
 	}
 
 	if opts != nil {
-		series, err := promClient.GetUsageSeries(ctx, q.namespace, q.workload, q.containerName, q.resourceType,
-			opts.aggregation, q.window, opts.podCount)
+		resp, err := h.usageSeries(ctx, q, *opts)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get time series metrics: %v", err))
+			writeError(w, statusOf(err), err.Error())
 			return
 		}
-		resp := UsageSeriesResponse{
-			Aggregation:  series.Aggregation,
-			ResourceType: q.resourceType,
-			Unit:         "cores",
-			StepSeconds:  int64(series.Step / time.Second),
-			Points:       series.Points,
-			PodCount:     series.PodCount,
-			Reason:       series.Reason,
-		}
-		if q.resourceType == prometheus.ResourceTypeCPU {
-			resp.RateWindow = prometheus.UsageRateWindow.String()
-		} else {
-			resp.Unit = "MiB"
-		}
 		writeJSON(w, http.StatusOK, Response{Success: true, Data: resp})
+		return
+	}
+
+	promClient, err := h.prometheusClientFor(ctx, q.workload.Cluster)
+	if err != nil {
+		writeError(w, statusOf(err), err.Error())
 		return
 	}
 
@@ -1102,6 +1084,77 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 		Success: true,
 		Data:    points,
 	})
+}
+
+// statusError is an error with the HTTP status it is answered with.
+type statusError struct {
+	status  int
+	message string
+}
+
+func (e *statusError) Error() string {
+	return e.message
+}
+
+// internalError returns a statusError with status 500.
+func internalError(format string, args ...any) error {
+	return &statusError{status: http.StatusInternalServerError, message: fmt.Sprintf(format, args...)}
+}
+
+// statusOf returns the HTTP status of err: its own for a statusError, 500
+// otherwise.
+func statusOf(err error) int {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.status
+	}
+	return http.StatusInternalServerError
+}
+
+// prometheusClientFor returns a Prometheus client for the Atelier's
+// Prometheus after checking that cluster suits its clusterLabel.
+func (h *Handler) prometheusClientFor(ctx context.Context, cluster string) (*prometheus.Client, error) {
+	atelier, err := h.getAtelier(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := prometheus.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, cluster); err != nil {
+		return nil, &statusError{status: http.StatusBadRequest, message: err.Error()}
+	}
+	promClient, err := h.createPrometheusClient(ctx, atelier)
+	if err != nil {
+		return nil, internalError("Failed to create Prometheus client: %v", err)
+	}
+	return promClient, nil
+}
+
+// usageSeries queries the usage of a container aggregated across the pods of
+// its workload, as returned by GetPrometheusMetrics with aggregation set.
+func (h *Handler) usageSeries(ctx context.Context, q containerQuery, opts usageSeriesOptions) (UsageSeriesResponse, error) {
+	promClient, err := h.prometheusClientFor(ctx, q.workload.Cluster)
+	if err != nil {
+		return UsageSeriesResponse{}, err
+	}
+	series, err := promClient.GetUsageSeries(ctx, q.namespace, q.workload, q.containerName, q.resourceType,
+		opts.aggregation, q.window, opts.podCount)
+	if err != nil {
+		return UsageSeriesResponse{}, internalError("Failed to get time series metrics: %v", err)
+	}
+	resp := UsageSeriesResponse{
+		Aggregation:  series.Aggregation,
+		ResourceType: q.resourceType,
+		Unit:         "cores",
+		StepSeconds:  int64(series.Step / time.Second),
+		Points:       series.Points,
+		PodCount:     series.PodCount,
+		Reason:       series.Reason,
+	}
+	if q.resourceType == prometheus.ResourceTypeCPU {
+		resp.RateWindow = prometheus.UsageRateWindow.String()
+	} else {
+		resp.Unit = "MiB"
+	}
+	return resp, nil
 }
 
 const (
@@ -1145,7 +1198,7 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	q, err := parseContainerQuery(r, defaultForecastWindow)
+	q, err := parseContainerQuery(r.URL.Query(), defaultForecastWindow)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
