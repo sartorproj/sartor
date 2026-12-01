@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender"
@@ -62,25 +64,50 @@ func (r *TailoringReconciler) reconcileGitOps(
 		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
 	}
 
-	req, err := buildWriteBackRequest(tailoring, atelier)
+	req, _, err := r.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
 	if err != nil {
 		fail(err)
 		return nil
 	}
 
-	ghCfg, err := loadGitHubConfig(ctx, r.Client, atelier, r.ControllerNamespace)
+	gitProvider, err := r.GitProvider(ctx, atelier)
 	if err != nil {
 		fail(err)
 		return nil
 	}
-	newProvider := r.NewGitProvider
-	if newProvider == nil {
-		newProvider = DefaultGitProviderFactory
-	}
-	gitProvider, err := newProvider(ghCfg)
+
+	result, err := writeback.Apply(ctx, gitProvider, req)
 	if err != nil {
 		fail(err)
 		return nil
+	}
+
+	r.RecordWriteBack(tailoring, req, result)
+	if result.PR != nil {
+		logger.Info("Git write-back done", "outcome", result.Outcome, "pr", result.PR.URL)
+	}
+	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated")
+	return result.Autoscalers
+}
+
+// PrepareWriteBack builds the Git write-back of the Tailoring's last analysis
+// as the controller writes it: the request from spec.writeBack and the
+// Atelier's prSettings, and the plan guarded by the safety rails and the
+// FitProfile's maxChangePercent against live, the live requests and limits
+// per container. It reads the FitProfile but neither Secrets nor Git.
+func (r *TailoringReconciler) PrepareWriteBack(
+	ctx context.Context,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	atelier *autoscalingv1alpha1.Atelier,
+	live map[string]autoscalingv1alpha1.ResourceRequirements,
+	logger logr.Logger,
+) (writeback.Request, writeback.Plan, error) {
+	if tailoring.Status.LastAnalysis == nil {
+		return writeback.Request{}, writeback.Plan{}, errors.New("the Tailoring has not been analyzed yet")
+	}
+	req, err := buildWriteBackRequest(tailoring, atelier)
+	if err != nil {
+		return writeback.Request{}, writeback.Plan{}, err
 	}
 
 	plan := writeback.BuildPlan(tailoring.Status.LastAnalysis.Containers, live, r.writeBackGuard(ctx, tailoring, atelier, logger))
@@ -91,13 +118,26 @@ func (r *TailoringReconciler) reconcileGitOps(
 	req.AlignedResources = alignedResources(tailoring)
 	req.VPABounds = vpaWriteBackBounds(tailoring)
 	req.Body = buildPRBody(tailoring, plan)
+	return req, plan, nil
+}
 
-	result, err := writeback.Apply(ctx, gitProvider, req)
+// GitProvider creates the Git provider from the credentials Secret that the
+// Atelier references, read from the controller namespace only.
+func (r *TailoringReconciler) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
+	ghCfg, err := loadGitHubConfig(ctx, r.Client, atelier, r.ControllerNamespace)
 	if err != nil {
-		fail(err)
-		return nil
+		return nil, err
 	}
+	newProvider := r.NewGitProvider
+	if newProvider == nil {
+		newProvider = DefaultGitProviderFactory
+	}
+	return newProvider(ghCfg)
+}
 
+// RecordWriteBack records a successful write-back of req in the Tailoring
+// status: the branch, the pull request and the PRCreated condition.
+func (r *TailoringReconciler) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
 	tailoring.Status.BranchName = req.Branch
 	if result.CommitSHA != "" {
 		tailoring.Status.LastPRUpdateTime = &metav1.Time{Time: time.Now()}
@@ -106,12 +146,9 @@ func (r *TailoringReconciler) reconcileGitOps(
 		tailoring.Status.PRNumber = result.PR.Number
 		tailoring.Status.PRUrl = result.PR.URL
 		tailoring.Status.PRState = autoscalingv1alpha1.PRStateOpen
-		logger.Info("Git write-back done", "outcome", result.Outcome, "pr", result.PR.URL)
 		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionTrue, string(result.Outcome),
 			fmt.Sprintf("Pull request #%d: %s", result.PR.Number, result.PR.URL))
 	}
-	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated")
-	return result.Autoscalers
 }
 
 // buildWriteBackRequest validates the Tailoring's writeBack spec without contacting Git.
