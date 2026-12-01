@@ -1508,6 +1508,7 @@ func TestHandler_IntegrationFlow(t *testing.T) {
 // Ensure context is used
 var _ = context.Background
 var _ = time.Now
+
 func TestBearerToken(t *testing.T) {
 	tests := map[string]string{
 		"Bearer secret":   "secret",
