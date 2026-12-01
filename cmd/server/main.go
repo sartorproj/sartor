@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -37,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/server/api"
 )
 
@@ -58,6 +61,8 @@ func main() {
 	var corsAllowedOrigins string
 	var enableMCP bool
 	var mcpAuth bool
+	var mcpAllowWrites bool
+	var workloadSourceFlag string
 
 	flag.StringVar(&addr, "addr", ":8080", "The address the server binds to.")
 	flag.StringVar(&apiKeySecretName, "api-key-secret-name", "sartor-api-keys", "Name of the Secret containing API keys.")
@@ -71,6 +76,12 @@ func main() {
 	flag.BoolVar(&mcpAuth, "mcp-auth", false,
 		"Require the API keys of the REST API on "+mcpPath+". When false, "+mcpPath+
 			" is served without API-key checks even if API keys are loaded.")
+	flag.BoolVar(&mcpAllowWrites, "mcp-allow-writes", false,
+		"Add the apply_recommendations MCP tool, which writes recommendations to Git. "+
+			"Only takes effect with --mcp-auth=true and at least one API key loaded.")
+	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
+		"The controller's --workload-source (kubernetes or metrics). apply_recommendations writes back with "+
+			"the same rules as the controller; only used with --mcp-allow-writes.")
 
 	opts := zap.Options{
 		Development: true,
@@ -114,6 +125,21 @@ func main() {
 		}
 	}
 
+	workloadSource, err := controller.ParseWorkloadSource(workloadSourceFlag)
+	if err != nil {
+		setupLog.Error(err, "invalid --workload-source")
+		os.Exit(1)
+	}
+	var mcpWrites *api.MCPWriteOptions
+	if mcpWritesAllowed(enableMCP, mcpAllowWrites, mcpAuth, len(apiKeys), setupLog) {
+		mcpWrites = &api.MCPWriteOptions{
+			ControllerNamespace: controller.ResolveControllerNamespace(),
+			WorkloadSource:      workloadSource,
+		}
+		setupLog.Info("MCP writes enabled: apply_recommendations is registered",
+			"credentialsNamespace", mcpWrites.ControllerNamespace, "workloadSource", workloadSource)
+	}
+
 	origins := api.ParseOrigins(corsAllowedOrigins)
 	if enableCORS && len(origins) == 0 {
 		setupLog.Info("--enable-cors has no effect without --cors-allowed-origins; CORS stays disabled")
@@ -123,6 +149,7 @@ func main() {
 		corsOrigins: origins,
 		enableMCP:   enableMCP,
 		mcpAuth:     mcpAuth,
+		mcpWrites:   mcpWrites,
 	})
 
 	// Create server
@@ -170,11 +197,38 @@ type handlerOptions struct {
 	enableMCP   bool
 	// mcpAuth puts mcpPath behind the API-key authentication of the REST API.
 	mcpAuth bool
+	// mcpWrites adds apply_recommendations; set only when mcpWritesAllowed.
+	mcpWrites *api.MCPWriteOptions
+}
+
+// mcpWritesAllowed tells whether apply_recommendations may be registered:
+// only with --mcp-allow-writes on an MCP endpoint that requires an API key,
+// so that an unauthenticated endpoint can never write. Otherwise a requested
+// write tool is refused with an error log.
+func mcpWritesAllowed(enableMCP, allowWrites, mcpAuth bool, apiKeys int, log logr.Logger) bool {
+	switch {
+	case !allowWrites:
+		return false
+	case !enableMCP:
+		log.Info("--mcp-allow-writes has no effect with --enable-mcp=false")
+		return false
+	case !mcpAuth:
+		log.Error(errors.New("--mcp-allow-writes requires --mcp-auth=true"),
+			"apply_recommendations is not registered: "+mcpPath+" is served without authentication")
+		return false
+	case apiKeys == 0:
+		log.Error(errors.New("--mcp-allow-writes requires at least one API key"),
+			"apply_recommendations is not registered: no API keys are loaded, so "+mcpPath+" is not authenticated")
+		return false
+	}
+	return true
 }
 
 // newHandler returns the server's routes wrapped in the CORS and
 // authentication middleware. Without mcpAuth, only the exact mcpPath skips
 // authentication; every other path, including subpaths of mcpPath, keeps it.
+// apply_recommendations is only served when mcpPath requires an API key,
+// whatever opts.mcpWrites says.
 func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	mux := http.NewServeMux()
 
@@ -195,7 +249,11 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if !opts.enableMCP {
 		return api.WrapHandler(mux, opts.apiKeys, opts.corsOrigins)
 	}
-	mcpHandler := apiHandler.MCPHandler(version)
+	writes := opts.mcpWrites
+	if !opts.mcpAuth || len(opts.apiKeys) == 0 {
+		writes = nil
+	}
+	mcpHandler := apiHandler.MCPHandler(version, writes)
 	if opts.mcpAuth {
 		mux.Handle(mcpPath, mcpHandler)
 		return api.WrapHandler(mux, opts.apiKeys, opts.corsOrigins)
