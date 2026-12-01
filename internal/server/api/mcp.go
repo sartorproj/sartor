@@ -57,15 +57,24 @@ const (
 const mcpInstructions = `Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.
 A Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its last analysis records the
 current and recommended requests/limits of each container and how they were calculated.
-All tools are read-only. Start with list_tailorings, use get_tailoring for the full status and explanation
-of one Tailoring, get_workload_metrics for the measured usage of a container, and get_savings_summary for
-the cluster-wide request changes.`
+Start with list_tailorings or list_recommendations (filters by namespace, workload, label selector and
+cluster), use get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for
+the measured usage of a container, and get_savings_summary for the cluster-wide request changes.`
 
-// MCPHandler returns the handler of the read-only MCP server, served with the
+const mcpReadOnlyInstructions = `
+All tools are read-only.`
+
+const mcpWriteInstructions = `
+apply_recommendations is the only tool that changes anything: it opens or updates Git pull requests. Always
+call it with dryRun=true first, show the plan to the user, and only call it with dryRun=false and confirm=true
+once the user approved that plan.`
+
+// MCPHandler returns the handler of the MCP server, served with the
 // stateless Streamable HTTP transport so that any replica can answer any
-// request. version is reported to clients on initialize.
-func (h *Handler) MCPHandler(version string) http.Handler {
-	server := h.newMCPServer(version)
+// request. version is reported to clients on initialize. The server is
+// read-only unless opts.WriteBack is set.
+func (h *Handler) MCPHandler(version string, opts MCPOptions) http.Handler {
+	server := h.newMCPServer(version, opts)
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -74,9 +83,13 @@ func (h *Handler) MCPHandler(version string) http.Handler {
 	})
 }
 
-func (h *Handler) newMCPServer(version string) *mcp.Server {
+func (h *Handler) newMCPServer(version string, opts MCPOptions) *mcp.Server {
+	instructions := mcpInstructions + mcpReadOnlyInstructions
+	if opts.WriteBack != nil {
+		instructions = mcpInstructions + mcpWriteInstructions
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: mcpServerName, Title: "Sartor", Version: version},
-		&mcp.ServerOptions{Instructions: mcpInstructions})
+		&mcp.ServerOptions{Instructions: instructions})
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:  toolListTailorings,
@@ -133,6 +146,7 @@ func (h *Handler) newMCPServer(version string) *mcp.Server {
 		Annotations: readOnlyAnnotations("Get savings summary"),
 	}, h.mcpGetSavingsSummary)
 
+	h.addRecommendationTools(server, opts)
 	return server
 }
 
@@ -157,6 +171,8 @@ func mustInputSchema[T any](adjust func(*jsonschema.Schema)) *jsonschema.Schema 
 const (
 	paramNamespace = "namespace"
 	paramName      = "name"
+	paramWorkload  = "workload"
+	paramCluster   = "cluster"
 )
 
 // maxMCPStringArg bounds string arguments before they are validated, so that
