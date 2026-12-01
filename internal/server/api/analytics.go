@@ -592,11 +592,23 @@ func (h *Handler) GetSavings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	items, ok := h.listTailoringsForAnalytics(w, r)
-	if !ok {
+	report, err := h.savingsReport(r.Context(), pricing)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: buildSavingsReport(items, pricing)})
+	writeJSON(w, http.StatusOK, Response{Success: true, Data: report})
+}
+
+// savingsReport lists all Tailorings and aggregates their savings.
+func (h *Handler) savingsReport(ctx context.Context, pricing SavingsPricing) (SavingsReport, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	items, err := h.listTailorings(ctx, "")
+	if err != nil {
+		return SavingsReport{}, err
+	}
+	return buildSavingsReport(items, pricing), nil
 }
 
 // GetTopGains returns the containers with the largest reclaimable CPU and

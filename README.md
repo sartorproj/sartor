@@ -215,6 +215,34 @@ Recommendations take the autoscalers into account (`status.scaling`, see the [AP
 
 **Server CORS**: The API server sends no CORS headers by default. The UI calls the API same-origin through its proxy. Use `--cors-allowed-origins=https://ui.example.com` (comma-separated, `*` only if set explicitly) to allow cross-origin browsers. Preflight requests are answered before authentication.
 
+### Connecting an MCP client
+
+The server serves a read-only [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, stateless, so any replica can answer any request). It has four tools, none of which changes anything:
+
+- `list_tailorings`: Tailorings with their target workload and state, and the current vs. recommended requests and limits of each container.
+- `get_tailoring`: the full status of one Tailoring, the explanation of its last analysis and the autoscaler advice (`autoscalingFit`).
+- `get_workload_metrics`: a container's CPU or memory usage from Prometheus, aggregated across the pods of its workload.
+- `get_savings_summary`: the savings of `GET /api/v1/analytics/savings`.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--enable-mcp` | `true` | Serve the MCP server on `/mcp`. |
+| `--mcp-auth` | `false` | Require the REST API's API keys on `/mcp` (`Authorization: Bearer <key>` or `X-API-Key`). When `false`, `/mcp` is served without API-key checks even if API keys are loaded, and a warning is logged at startup. The REST API keeps its authentication either way, and so does every other path, including `/mcp/...`. |
+
+Without `--mcp-auth` (the default), limit who can reach the server, for example with a NetworkPolicy, and connect with:
+
+```bash
+claude mcp add --transport http sartor http://sartor.example.com:8080/mcp
+```
+
+With `--mcp-auth=true`, pass one of the API keys:
+
+```bash
+claude mcp add --transport http sartor http://sartor.example.com:8080/mcp --header "Authorization: Bearer $SARTOR_API_KEY"
+```
+
+Requests that reach the server on a loopback address must use a loopback `Host` (DNS-rebinding protection), so a proxy in front of the server should connect to the pod IP rather than `127.0.0.1`. `kubectl port-forward` to `http://localhost:8080/mcp` works.
+
 ### Not yet supported
 
 These fields exist in the API but are not implemented yet:
@@ -277,7 +305,7 @@ make build
 - [x] Phase 1: Foundation (MVP)
 - [x] Phase 2: Integrations (Helm, Kustomize, ArgoCD, OOM)
 - [ ] Phase 3: Intelligence (OpenCost, priority queue, anomaly detection)
-- [ ] Phase 4: Interface & GreenOps (MCP server, UI dashboard, CO2 calculations)
+- [ ] Phase 4: Interface & GreenOps (read-only MCP server done; UI dashboard, CO2 calculations)
 
 See [VISION.md](VISION.md) for detailed roadmap.
 

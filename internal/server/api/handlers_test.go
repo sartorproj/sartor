@@ -1508,3 +1508,35 @@ func TestHandler_IntegrationFlow(t *testing.T) {
 // Ensure context is used
 var _ = context.Background
 var _ = time.Now
+
+func TestBearerToken(t *testing.T) {
+	tests := map[string]string{
+		"Bearer secret":   "secret",
+		"bearer secret":   "secret",
+		"Bearer  secret ": "secret",
+		"Basic secret":    "",
+		"Bearer":          "",
+		"":                "",
+		"secret":          "",
+	}
+	for header, want := range tests {
+		assert.Equal(t, want, bearerToken(header), header)
+	}
+}
+
+func TestAuthMiddleware_BearerToken(t *testing.T) {
+	handler := AuthMiddleware(map[string]bool{"example-key": true}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for header, want := range map[string]int{
+		"Bearer example-key": http.StatusOK,
+		"Bearer wrong":       http.StatusForbidden,
+		"Basic example-key":  http.StatusUnauthorized,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tailorings", nil)
+		req.Header.Set("Authorization", header)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		assert.Equal(t, want, rec.Code, header)
+	}
+}

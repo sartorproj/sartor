@@ -56,6 +56,8 @@ func main() {
 	var apiKeySecretNamespace string
 	var enableCORS bool
 	var corsAllowedOrigins string
+	var enableMCP bool
+	var mcpAuth bool
 
 	flag.StringVar(&addr, "addr", ":8080", "The address the server binds to.")
 	flag.StringVar(&apiKeySecretName, "api-key-secret-name", "sartor-api-keys", "Name of the Secret containing API keys.")
@@ -65,6 +67,10 @@ func main() {
 	flag.StringVar(&corsAllowedOrigins, "cors-allowed-origins", "",
 		"Comma-separated origins allowed to call the API cross-origin (e.g. https://sartor.example.com). "+
 			"Empty (default) disables CORS; serve the UI same-origin instead. Use \"*\" to allow any origin.")
+	flag.BoolVar(&enableMCP, "enable-mcp", true, "Serve the read-only MCP server on "+mcpPath+".")
+	flag.BoolVar(&mcpAuth, "mcp-auth", false,
+		"Require the API keys of the REST API on "+mcpPath+". When false, "+mcpPath+
+			" is served without API-key checks even if API keys are loaded.")
 
 	opts := zap.Options{
 		Development: true,
@@ -95,38 +101,29 @@ func main() {
 		setupLog.Info("Loaded API keys", "count", len(apiKeys))
 	}
 
-	// Create API handler
-	apiHandler := api.NewHandler(k8sClient)
-
-	// Create HTTP server with routes
-	mux := http.NewServeMux()
-
-	// Health endpoints
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, "ok")
-	})
-
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, "ok")
-	})
-
-	// Register API routes
-	apiHandler.RegisterRoutes(mux)
-
-	// MCP endpoint placeholder
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotImplemented)
-		_, _ = fmt.Fprint(w, `{"error": "not implemented", "message": "MCP server will be available in Phase 4"}`)
-	})
+	switch {
+	case !enableMCP:
+		setupLog.Info("MCP server disabled")
+	case mcpAuth:
+		setupLog.Info("MCP server enabled", "path", mcpPath, "auth", true)
+	default:
+		setupLog.Info("MCP server enabled", "path", mcpPath, "auth", false)
+		if len(apiKeys) > 0 {
+			setupLog.Info("Warning: MCP authentication is disabled although API keys are configured; " +
+				mcpPath + " is served without API-key checks. Set --mcp-auth=true to require them.")
+		}
+	}
 
 	origins := api.ParseOrigins(corsAllowedOrigins)
 	if enableCORS && len(origins) == 0 {
 		setupLog.Info("--enable-cors has no effect without --cors-allowed-origins; CORS stays disabled")
 	}
-	handler := api.WrapHandler(mux, apiKeys, origins)
+	handler := newHandler(api.NewHandler(k8sClient), handlerOptions{
+		apiKeys:     apiKeys,
+		corsOrigins: origins,
+		enableMCP:   enableMCP,
+		mcpAuth:     mcpAuth,
+	})
 
 	// Create server
 	server := &http.Server{
@@ -162,6 +159,56 @@ func main() {
 	}
 
 	setupLog.Info("server stopped")
+}
+
+// mcpPath is the path of the MCP server.
+const mcpPath = "/mcp"
+
+type handlerOptions struct {
+	apiKeys     map[string]bool
+	corsOrigins []string
+	enableMCP   bool
+	// mcpAuth puts mcpPath behind the API-key authentication of the REST API.
+	mcpAuth bool
+}
+
+// newHandler returns the server's routes wrapped in the CORS and
+// authentication middleware. Without mcpAuth, only the exact mcpPath skips
+// authentication; every other path, including subpaths of mcpPath, keeps it.
+func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
+	mux := http.NewServeMux()
+
+	// Health endpoints
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "ok")
+	})
+
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "ok")
+	})
+
+	// Register API routes
+	apiHandler.RegisterRoutes(mux)
+
+	if !opts.enableMCP {
+		return api.WrapHandler(mux, opts.apiKeys, opts.corsOrigins)
+	}
+	mcpHandler := apiHandler.MCPHandler(version)
+	if opts.mcpAuth {
+		mux.Handle(mcpPath, mcpHandler)
+		return api.WrapHandler(mux, opts.apiKeys, opts.corsOrigins)
+	}
+	protected := api.WrapHandler(mux, opts.apiKeys, opts.corsOrigins)
+	public := api.WrapHandler(mcpHandler, nil, opts.corsOrigins)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == mcpPath {
+			public.ServeHTTP(w, r)
+			return
+		}
+		protected.ServeHTTP(w, r)
+	})
 }
 
 // loadAPIKeys loads API keys from a Kubernetes Secret.

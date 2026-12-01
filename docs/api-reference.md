@@ -4,7 +4,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 
 ## Conventions
 
-**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header (or the `api_key` query parameter). A missing key returns `401`, an unknown key `403`.
+**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. The MCP endpoint `/mcp` is exempt unless the server runs with `--mcp-auth=true`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client).
 
 **Responses** use a common envelope:
 
