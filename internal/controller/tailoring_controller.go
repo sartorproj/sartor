@@ -220,7 +220,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "NoMetrics", "No metrics found for target workload")
 	}
 
-	safetyRails := r.getSafetyRails(atelier)
+	safetyRails := atelierSafetyRails(atelier)
 	quota := view.quota
 
 	calculator := recommender.NewCalculator()
@@ -523,8 +523,8 @@ func (r *TailoringReconciler) filterExcludedContainers(metrics []prometheus.Cont
 	return filtered
 }
 
-// getSafetyRails extracts safety rails from the Atelier.
-func (r *TailoringReconciler) getSafetyRails(atelier *autoscalingv1alpha1.Atelier) recommender.SafetyRails {
+// atelierSafetyRails extracts safety rails from the Atelier.
+func atelierSafetyRails(atelier *autoscalingv1alpha1.Atelier) recommender.SafetyRails {
 	rails := recommender.SafetyRails{}
 
 	if atelier.Spec.SafetyRails != nil {
@@ -561,6 +561,17 @@ func (r *TailoringReconciler) resolveFitProfile(
 	registry *strategy.StrategyRegistry,
 	logger logr.Logger,
 ) resolvedFitProfile {
+	return resolveFitProfileFrom(ctx, r.Client, tailoring, registry, logger)
+}
+
+// resolveFitProfileFrom is resolveFitProfile reading the FitProfile with reader.
+func resolveFitProfileFrom(
+	ctx context.Context,
+	reader client.Reader,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	registry *strategy.StrategyRegistry,
+	logger logr.Logger,
+) resolvedFitProfile {
 	key := types.NamespacedName{Name: tailoring.Spec.FitProfileRef.Name, Namespace: tailoring.Spec.FitProfileRef.Namespace}
 	if key.Namespace == "" {
 		key.Namespace = tailoring.Namespace
@@ -572,7 +583,7 @@ func (r *TailoringReconciler) resolveFitProfile(
 	}
 
 	fitProfile := &autoscalingv1alpha1.FitProfile{}
-	if err := r.Get(ctx, key, fitProfile); err != nil {
+	if err := reader.Get(ctx, key, fitProfile); err != nil {
 		logger.Error(err, "Failed to get FitProfile, falling back to the percentile strategy", "fitProfile", res.ref)
 		if apierrors.IsNotFound(err) {
 			res.fallback = fmt.Sprintf("FitProfile %s not found; using the percentile strategy with default parameters", res.ref)

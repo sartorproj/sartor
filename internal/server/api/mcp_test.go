@@ -82,12 +82,18 @@ func newWriteCountingClient(writes *atomic.Int32, objs ...client.Object) client.
 		Build()
 }
 
-// connectMCP connects an in-memory MCP client to the MCP server of h.
+// connectMCP connects an in-memory MCP client to the read-only MCP server of h.
 func connectMCP(t *testing.T, h *Handler) *mcp.ClientSession {
+	t.Helper()
+	return connectMCPWith(t, h, MCPOptions{})
+}
+
+// connectMCPWith connects an in-memory MCP client to the MCP server of h.
+func connectMCPWith(t *testing.T, h *Handler, opts MCPOptions) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	ss, err := h.newMCPServer("test").Connect(ctx, serverTransport, nil)
+	ss, err := h.newMCPServer("test", opts).Connect(ctx, serverTransport, nil)
 	require.NoError(t, err)
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0"}, nil).Connect(ctx, clientTransport, nil)
 	require.NoError(t, err)
@@ -231,7 +237,9 @@ func TestMCP_ListTools(t *testing.T) {
 		require.NotNil(t, tool.Annotations, tool.Name)
 		assert.True(t, tool.Annotations.ReadOnlyHint, tool.Name)
 	}
-	assert.ElementsMatch(t, []string{toolListTailorings, toolGetTailoring, toolGetWorkloadMetrics, toolGetSavingsSummary}, names)
+	assert.ElementsMatch(t, []string{
+		toolListTailorings, toolGetTailoring, toolGetWorkloadMetrics, toolGetSavingsSummary, toolListRecommendations,
+	}, names)
 }
 
 func TestMCP_ListTailorings(t *testing.T) {

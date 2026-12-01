@@ -39,7 +39,9 @@ import (
 
 const testAPIKey = "example-api-key"
 
-var toolNames = []string{"list_tailorings", "get_tailoring", "get_workload_metrics", "get_savings_summary"}
+var toolNames = []string{
+	"list_tailorings", "get_tailoring", "get_workload_metrics", "get_savings_summary", "list_recommendations",
+}
 
 var testKeys = map[string]bool{testAPIKey: true}
 
@@ -81,7 +83,7 @@ func connect(t *testing.T, endpoint string, headers map[string]string) (*mcp.Cli
 	return cs, err
 }
 
-func requireFourTools(t *testing.T, cs *mcp.ClientSession) {
+func listToolNames(t *testing.T, cs *mcp.ClientSession) []string {
 	t.Helper()
 	res, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err)
@@ -89,7 +91,12 @@ func requireFourTools(t *testing.T, cs *mcp.ClientSession) {
 	for _, tool := range res.Tools {
 		names = append(names, tool.Name)
 	}
-	assert.ElementsMatch(t, toolNames, names)
+	return names
+}
+
+func requireReadOnlyTools(t *testing.T, cs *mcp.ClientSession) {
+	t.Helper()
+	assert.ElementsMatch(t, toolNames, listToolNames(t, cs))
 }
 
 // do sends a request straight to the handler, so that paths are not cleaned
@@ -116,7 +123,7 @@ func TestMCP_DefaultIsUnauthenticated(t *testing.T) {
 
 	cs, err := connect(t, srv.URL+mcpPath, nil)
 	require.NoError(t, err)
-	requireFourTools(t, cs)
+	requireReadOnlyTools(t, cs)
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_tailorings"})
 	require.NoError(t, err)
 	assert.False(t, res.IsError)
@@ -155,11 +162,11 @@ func TestMCP_AuthEnabled(t *testing.T) {
 
 	cs, err := connect(t, srv.URL+mcpPath, bearer(testAPIKey))
 	require.NoError(t, err)
-	requireFourTools(t, cs)
+	requireReadOnlyTools(t, cs)
 
 	cs, err = connect(t, srv.URL+mcpPath, map[string]string{"X-API-Key": testAPIKey})
 	require.NoError(t, err)
-	requireFourTools(t, cs)
+	requireReadOnlyTools(t, cs)
 }
 
 func TestMCP_AuthEnabled_CannotBeBypassed(t *testing.T) {
