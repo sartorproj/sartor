@@ -57,26 +57,43 @@ const (
 const mcpInstructions = `Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.
 A Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its last analysis records the
 current and recommended requests/limits of each container and how they were calculated.
-All tools are read-only. Start with list_tailorings, use get_tailoring for the full status and explanation
-of one Tailoring, get_workload_metrics for the measured usage of a container, and get_savings_summary for
-the cluster-wide request changes.`
+Start with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),
+use get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured
+usage of a container, and get_savings_summary for the cluster-wide request changes.`
 
-// MCPHandler returns the handler of the read-only MCP server, served with the
-// stateless Streamable HTTP transport so that any replica can answer any
-// request. version is reported to clients on initialize.
-func (h *Handler) MCPHandler(version string) http.Handler {
-	server := h.newMCPServer(version)
+const mcpReadOnlyInstructions = `
+All tools are read-only.`
+
+const mcpWriteInstructions = `
+apply_recommendations writes recommendations to Git as pull requests. Always call it first with dryRun=true
+(the default), show the plan to the user, and only call it with dryRun=false and confirm=true once the user
+has approved that exact plan.`
+
+// MCPHandler returns the handler of the MCP server, served with the stateless
+// Streamable HTTP transport so that any replica can answer any request.
+// version is reported to clients on initialize. The server is read-only
+// unless writes is set, which adds apply_recommendations.
+func (h *Handler) MCPHandler(version string, writes *MCPWriteOptions) http.Handler {
+	server := h.newMCPServer(version, writes)
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	timeout := mcpWriteTimeout
+	if writes != nil {
+		timeout = max(timeout, mcpApplyTimeout+mcpWriteTimeout)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(mcpWriteTimeout))
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout))
 		streamable.ServeHTTP(w, r)
 	})
 }
 
-func (h *Handler) newMCPServer(version string) *mcp.Server {
+func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Server {
+	instructions := mcpInstructions + mcpReadOnlyInstructions
+	if writes != nil {
+		instructions = mcpInstructions + mcpWriteInstructions
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: mcpServerName, Title: "Sartor", Version: version},
-		&mcp.ServerOptions{Instructions: mcpInstructions})
+		&mcp.ServerOptions{Instructions: instructions})
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:  toolListTailorings,
@@ -133,12 +150,49 @@ func (h *Handler) newMCPServer(version string) *mcp.Server {
 		Annotations: readOnlyAnnotations("Get savings summary"),
 	}, h.mcpGetSavingsSummary)
 
+	mcp.AddTool(server, &mcp.Tool{
+		Name:  toolListRecommendations,
+		Title: "List recommendations",
+		Description: "List the recommendations of the last analysis per workload, filtered by cluster, namespace, " +
+			"workload and labelSelector (all optional). " + filterHelp + " Each entry has the cluster, the Tailoring, " +
+			"the target workload, the current and recommended requests/limits per container, the estimated saving " +
+			"((current - recommended requests) x replicas, in cores and GiB), a short reason from the explanation, " +
+			"and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, " +
+			"ignored, targetNotFound, podsDisagree). Results are sorted by cluster, namespace and workload and paginated: " +
+			"at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
+		InputSchema: mustInputSchema[listRecommendationsInput](nil),
+		Annotations: readOnlyAnnotations("List recommendations"),
+	}, h.mcpListRecommendations(writes != nil))
+
+	if writes != nil {
+		mcp.AddTool(server, &mcp.Tool{
+			Name:  toolApplyRecommendations,
+			Title: "Apply recommendations",
+			Description: "Write the recommendations of the workloads matching the filters to Git, through the same " +
+				"write-back as the controller: one pull request per Tailoring on its own branch, an open pull request " +
+				"is updated instead of duplicated, and values are bounded by the safety rails and the FitProfile's " +
+				"maxChangePercent. " + filterHelp + " At least one filter that can exclude workloads is required. " +
+				"By default (dryRun=true), or without confirm=true, it returns the plan (each workload and every value " +
+				"from -> to) and changes nothing. With dryRun=false and confirm=true it writes and returns per workload " +
+				"applied (with the pull request and commit), skipped (with the reason) or failed (with the error). " +
+				"Paused and ignored Tailorings, Tailorings without a recommendation and unchanged values are skipped. " +
+				"At most 20 workloads can change per call.",
+			InputSchema: mustInputSchema[applyRecommendationsInput](nil),
+			Annotations: writeAnnotations("Apply recommendations"),
+		}, h.mcpApplyRecommendations(writes))
+	}
+
 	return server
 }
 
 func readOnlyAnnotations(title string) *mcp.ToolAnnotations {
 	notDestructive := false
 	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: &notDestructive}
+}
+
+func writeAnnotations(title string) *mcp.ToolAnnotations {
+	destructive, openWorld := true, true
+	return &mcp.ToolAnnotations{Title: title, DestructiveHint: &destructive, OpenWorldHint: &openWorld}
 }
 
 // mustInputSchema infers the input schema of T and lets adjust refine it.
@@ -157,6 +211,8 @@ func mustInputSchema[T any](adjust func(*jsonschema.Schema)) *jsonschema.Schema 
 const (
 	paramNamespace = "namespace"
 	paramName      = "name"
+	paramCluster   = "cluster"
+	paramWorkload  = "workload"
 )
 
 // maxMCPStringArg bounds string arguments before they are validated, so that

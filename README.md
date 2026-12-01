@@ -217,17 +217,39 @@ Recommendations take the autoscalers into account (`status.scaling`, see the [AP
 
 ### Connecting an MCP client
 
-The server serves a read-only [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, stateless, so any replica can answer any request). It has four tools, none of which changes anything:
+The server serves an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, stateless, so any replica can answer any request). By default it has five read-only tools:
 
 - `list_tailorings`: Tailorings with their target workload and state, and the current vs. recommended requests and limits of each container.
 - `get_tailoring`: the full status of one Tailoring, the explanation of its last analysis and the autoscaler advice (`autoscalingFit`).
 - `get_workload_metrics`: a container's CPU or memory usage from Prometheus, aggregated across the pods of its workload.
 - `get_savings_summary`: the savings of `GET /api/v1/analytics/savings`.
+- `list_recommendations`: the recommendation of every workload matching the filters below: cluster, Tailoring, target workload, current vs. recommended requests and limits per container, estimated saving (`(current - recommended requests) x replicas`, in cores and GiB), a short reason built from `status.lastAnalysis.explanation`, and whether it can be applied. Sorted by cluster, workload namespace and workload name, and paginated with `limit` (default 50, at most 200) and `offset`; `nextOffset` is set while more entries remain.
+
+With `--mcp-allow-writes`, a sixth tool writes recommendations to Git:
+
+- `apply_recommendations`: the same filters, plus `dryRun` (default `true`) and `confirm`. With `dryRun=true`, or without `confirm=true`, it returns the plan (every workload and every value `from` → `to`) and changes nothing: no Kubernetes write, no Git call. With `dryRun=false` and `confirm=true` it writes each workload through the controller's Git write-back and returns per workload `applied` (with the write-back outcome `Created`, `Updated` or `Unchanged`, the pull request and the commit), `skipped` (with the reason) or `failed` (with the error).
+
+**Filters.** Every Tailoring is one workload, and its `spec.target.cluster` names the cluster the workload runs in (the Atelier's `prometheus.clusterLabel` value), so the filters select workloads across all clusters whose Tailorings this server can read. They are combined with AND:
+
+| Filter | Matches | Syntax |
+|--------|---------|--------|
+| `cluster` | `spec.target.cluster` | Name or glob (`*`, `?`, `[a-z]`, `[^a-z]`, as Go's `path.Match`; `*` does not match `/`). Empty means all clusters; `*` also matches Tailorings without a cluster. |
+| `namespace` | The target workload's namespace (`spec.target.namespace`, else the Tailoring's namespace) | Exact name. |
+| `workload` | `spec.target.name` | Name or glob. A name alone matches that workload in every cluster. |
+| `labelSelector` | The labels of the **Tailoring** objects, not of the workloads | Kubernetes label selector, such as `team=example` or `tier in (web,api)`. An invalid selector is an error. |
+
+**How `apply_recommendations` writes.** It calls the same code as the controller's write-back (`--enable-git-writeback`): the request is built from `spec.writeBack` and the Atelier's `prSettings`, values are bounded by the safety rails and the FitProfile's `maxChangePercent` against the requests and limits the last analysis saw (so the plan shows the values that will be written, which may differ from the raw recommendation), and `writeback.Apply` commits to the Tailoring's own branch (`<branchPrefix><namespace>/<name>`). An open pull request on that branch gets a new commit instead of a second pull request, and nothing is committed when Git already holds the values, so applying twice does not duplicate pull requests. The pull request is then recorded in the Tailoring status, as the controller does. The controller's cooldown (`prSettings.cooldownPeriod`) and `minChangePercent` threshold are not applied: they schedule automatic write-backs, while this is an explicit request.
+
+Workloads are skipped with a reason when they cannot be applied: `noRecommendation` (not analyzed yet, or no usage samples), `paused` (`spec.paused`), `ignored` (`status.ignored`: the last pull request was closed with the `sartor-ignore` label), `targetNotFound`, `podsDisagree` (pods report different requests, for example during a rollout), `invalidWriteBack` (the `spec.writeBack` settings are invalid) and `noChange` (the bounded values equal the current ones). The first five are also reported by `list_recommendations`.
+
+Safety limits: at least one filter that can exclude workloads is required (an empty filter, or only `*` patterns, is refused); one call changes at most 20 workloads, otherwise it is refused before anything is written; at most 50 skipped workloads are listed (`skippedByReason` counts all of them); a call stops after 3 minutes and reports the workloads it did not reach as failed. The Git credentials are read from the Secret the Atelier references, only from the server's own namespace (`POD_NAMESPACE`, falling back to the service account namespace), so the server must run in the controller's namespace. Its service account needs `get` on that Secret and `update` on `tailorings/status`.
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--enable-mcp` | `true` | Serve the MCP server on `/mcp`. |
 | `--mcp-auth` | `false` | Require the REST API's API keys on `/mcp` (`Authorization: Bearer <key>` or `X-API-Key`). When `false`, `/mcp` is served without API-key checks even if API keys are loaded, and a warning is logged at startup. The REST API keeps its authentication either way, and so does every other path, including `/mcp/...`. |
+| `--mcp-allow-writes` | `false` | Register `apply_recommendations`. When `false`, the tool does not exist. When `true` but `--mcp-auth=false`, or when no API key is loaded, the tool is not registered and an error is logged at startup, so an unauthenticated `/mcp` can never write. |
+| `--workload-source` | `kubernetes` | Set it to the controller's `--workload-source`. With `metrics`, `apply_recommendations` skips containers that are missing from the Git file, as the controller does in metrics-only mode. Only used with `--mcp-allow-writes`. |
 
 Without `--mcp-auth` (the default), limit who can reach the server, for example with a NetworkPolicy, and connect with:
 
@@ -240,6 +262,8 @@ With `--mcp-auth=true`, pass one of the API keys:
 ```bash
 claude mcp add --transport http sartor http://sartor.example.com:8080/mcp --header "Authorization: Bearer $SARTOR_API_KEY"
 ```
+
+With `--mcp-auth=true --mcp-allow-writes`, the same command also exposes `apply_recommendations`. MCP clients see it annotated as destructive and not idempotent, and the server instructions ask agents to show the dry-run plan and get approval before calling it with `dryRun=false` and `confirm=true`.
 
 Requests that reach the server on a loopback address must use a loopback `Host` (DNS-rebinding protection), so a proxy in front of the server should connect to the pod IP rather than `127.0.0.1`. `kubectl port-forward` to `http://localhost:8080/mcp` works.
 
@@ -305,7 +329,7 @@ make build
 - [x] Phase 1: Foundation (MVP)
 - [x] Phase 2: Integrations (Helm, Kustomize, ArgoCD, OOM)
 - [ ] Phase 3: Intelligence (OpenCost, priority queue, anomaly detection)
-- [ ] Phase 4: Interface & GreenOps (read-only MCP server done; UI dashboard, CO2 calculations)
+- [ ] Phase 4: Interface & GreenOps (MCP server done; UI dashboard, CO2 calculations)
 
 See [VISION.md](VISION.md) for detailed roadmap.
 
