@@ -234,6 +234,87 @@ spec:
                 required:
                 - url
                 type: object
+              recommendationPolicy:
+                description: |-
+                  RecommendationPolicy is the default limit policy, memory sizing and
+                  runtime memory cap settings of every Tailoring. A Tailoring's
+                  spec.recommendationPolicy overrides it field by field.
+                properties:
+                  limits:
+                    description: Limits is the limit policy.
+                    properties:
+                      cpu:
+                        description: 'CPU is the cpu limit policy: no-limit (default)
+                          or limit-ratio.'
+                        enum:
+                        - no-limit
+                        - limit-ratio
+                        type: string
+                      cpuLimitRatio:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          CPULimitRatio is the cpu limit as a multiple of the cpu request under
+                          limit-ratio, for example "2" or "1.5". Defaults to 2; values below 1
+                          are treated as 1.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      memory:
+                        description: |-
+                          Memory is the memory limit policy: limit-equals-request (default) or
+                          request-plus-headroom.
+                        enum:
+                        - limit-equals-request
+                        - request-plus-headroom
+                        type: string
+                      memoryHeadroomPercent:
+                        description: |-
+                          MemoryHeadroomPercent is added to the memory request to get the memory
+                          limit under request-plus-headroom. Defaults to 25.
+                        format: int32
+                        maximum: 1000
+                        minimum: 0
+                        type: integer
+                    type: object
+                  memoryRequestPercentile:
+                    description: |-
+                      MemoryRequestPercentile is the percentile of the busiest pod's memory
+                      working set the memory request is sized from and never drops below
+                      (memory is not compressible, so the average over pods is not used).
+                      Defaults to 95.
+                    format: int32
+                    maximum: 100
+                    minimum: 50
+                    type: integer
+                  runtimeMemoryCap:
+                    description: RuntimeMemoryCap controls the runtime memory cap
+                      guard.
+                    properties:
+                      enabled:
+                        description: Enabled turns the detection on. Defaults to true.
+                        type: boolean
+                      minOverhead:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          MinOverhead is the smallest overhead added to a detected cap. Defaults
+                          to 64Mi for Node.js, 128Mi for the JVM and 32Mi for Go.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      overheadPercent:
+                        description: |-
+                          OverheadPercent is the share of the detected cap added for memory the
+                          runtime uses outside it (stacks, code, native buffers). Defaults to 25
+                          for Node.js and JVM heaps and to 10 for GOMEMLIMIT, which already
+                          covers the whole Go runtime.
+                        format: int32
+                        maximum: 1000
+                        minimum: 0
+                        type: integer
+                    type: object
+                type: object
               safetyRails:
                 description: SafetyRails defines minimum and maximum resource thresholds.
                 properties:

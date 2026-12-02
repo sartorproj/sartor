@@ -220,6 +220,12 @@ type AtelierSpec struct {
 	// +optional
 	// +kubebuilder:default="168h"
 	DefaultAnalysisWindow *metav1.Duration `json:"defaultAnalysisWindow,omitempty"`
+
+	// RecommendationPolicy is the default limit policy, memory sizing and
+	// runtime memory cap settings of every Tailoring. A Tailoring's
+	// spec.recommendationPolicy overrides it field by field.
+	// +optional
+	RecommendationPolicy *RecommendationPolicy `json:"recommendationPolicy,omitempty"`
 }
 
 // AtelierStatus defines the observed state of Atelier.
