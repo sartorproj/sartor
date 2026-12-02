@@ -387,9 +387,9 @@ func (p *snapshotParser) addLimitRange(m model.Metric, v float64) {
 		return
 	}
 	switch string(m["resource"]) {
-	case "cpu":
+	case ResourceTypeCPU:
 		target.CPU = resource.NewMilliQuantity(int64(math.Round(v*1000)), resource.DecimalSI)
-	case "memory":
+	case ResourceTypeMemory:
 		if target == &lr.MaxLimitRequestRatio {
 			target.Memory = resource.NewMilliQuantity(int64(math.Round(v*1000)), resource.DecimalSI)
 		} else {

@@ -565,7 +565,10 @@ func TestMetricsMode_OOMKilledKeepsMemory(t *testing.T) {
 			} else {
 				assert.Empty(t, tl.Status.OOMKilledContainers)
 				assert.Equal(t, metav1.ConditionFalse, cond.Status)
-				assert.Negative(t, rec.Requests.Memory.Cmp(resource.MustParse("512Mi")), "without OOM kills memory may go down")
+				// Under limit-equals-request the request follows the limit,
+				// which the change rail holds at half the current 1Gi.
+				assert.Negative(t, rec.Limits.Memory.Cmp(resource.MustParse("1Gi")), "without OOM kills memory may go down")
+				assert.LessOrEqual(t, rec.Requests.Memory.Cmp(resource.MustParse("512Mi")), 0, "request %s", rec.Requests.Memory)
 			}
 		})
 	}
@@ -680,7 +683,13 @@ func (fx *mmFixture) useARIMA(t *testing.T) {
 // usage history from two extra range queries and sizes from the forecast
 // instead of the P95 (1 core) the percentile strategy would use.
 func TestMetricsMode_ARIMAForecastsFromHistory(t *testing.T) {
-	fx := newMetricsModeFixture(t, mmTailoring("web"))
+	// request-plus-headroom keeps the forecast request; under
+	// limit-equals-request it would follow the forecast limit.
+	fx := newMetricsModeFixture(t, mmTailoring("web", func(tl *autoscalingv1alpha1.Tailoring) {
+		tl.Spec.RecommendationPolicy = &autoscalingv1alpha1.RecommendationPolicy{
+			Limits: &autoscalingv1alpha1.LimitPolicy{Memory: autoscalingv1alpha1.MemoryLimitRequestPlusHeadroom},
+		}
+	}))
 	fx.reconciler.EnableGitWriteBack = false
 	fx.useARIMA(t)
 	fx.backend.set(func(b *metricsBackend) {
@@ -717,4 +726,36 @@ func TestMetricsMode_ARIMAWithoutHistory(t *testing.T) {
 	assert.Equal(t, 6, fx.backend.count(), "the failed CPU history query ends the history fetch")
 	rec := tl.Status.LastAnalysis.Containers[0].Recommended
 	assert.Equal(t, "1200m", rec.Requests.CPU.String(), "P95 of 1 core plus the 20% buffer")
+}
+
+// TestMetricsMode_LimitRange: in metrics-only mode the LimitRange comes from
+// kube-state-metrics and bounds the recommendation; runtime caps cannot be
+// read without the pod spec, and no query is added for either.
+func TestMetricsMode_LimitRange(t *testing.T) {
+	fx := newMetricsModeFixture(t, mmTailoring("web"))
+	fx.reconciler.EnableGitWriteBack = false
+	snap := agreeing()
+	lr := func(constraint, res string, v float64) promSample {
+		return promSample{labels: map[string]string{
+			"sartor_source": "limitrange", "limitrange": "example-limits", "constraint": constraint, "resource": res,
+		}, value: v}
+	}
+	snap.extra = []promSample{lr("max", "memory", 640*mi), lr("maxLimitRequestRatio", "cpu", 2)}
+	fx.backend.snapshots[mmTailoringNS] = snap
+
+	_, tl := fx.reconcile(t, "web")
+
+	require.NotNil(t, tl.Status.LastAnalysis)
+	assert.Equal(t, 5, fx.backend.count(), "1 snapshot + 4 usage queries")
+	rec := tl.Status.LastAnalysis.Containers[0].Recommended
+	assert.Equal(t, "640Mi", rec.Limits.Memory.String(), "the LimitRange maximum caps the 720Mi limit")
+	assert.Equal(t, "640Mi", rec.Requests.Memory.String())
+	require.NotNil(t, rec.Limits.CPU, "the cpu ratio requires a limit")
+	assert.Equal(t, rec.Requests.CPU.MilliValue()*2, rec.Limits.CPU.MilliValue())
+
+	ex := tl.Status.LastAnalysis.Explanation
+	require.NotNil(t, ex.LimitRange)
+	assert.Equal(t, []string{"example-limits"}, ex.LimitRange.Names)
+	require.NotNil(t, ex.Policy)
+	assert.Equal(t, "unavailable", ex.Policy.RuntimeMemoryCap)
 }
