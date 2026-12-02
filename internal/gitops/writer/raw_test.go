@@ -578,3 +578,25 @@ func TestMetricsInfo_Fields(t *testing.T) {
 	assert.Equal(t, "128Mi", metrics.P95Memory)
 	assert.Equal(t, "192Mi", metrics.P99Memory)
 }
+
+func TestGeneratePRDescriptionDetailed_PolicyAndNotes(t *testing.T) {
+	updates := []ResourceUpdate{{ContainerName: "app", Requests: &ResourceValues{Memory: resourcePtr("1280Mi")}}}
+	metrics := map[string]*MetricsInfo{"app": {P95Memory: "200Mi"}}
+
+	out := GeneratePRDescriptionDetailed(updates, PRDescriptionOptions{
+		AnalysisWindow: "7d",
+		Metrics:        metrics,
+		Policy:         []string{"Memory limit policy: limit-equals-request"},
+		Notes: map[string][]string{"app": {
+			"RuntimeMemoryCap guard (memory): The memory limit was raised from 200Mi to 1280Mi to fit --max-old-space-size=1024 (env NODE_OPTIONS).",
+		}},
+	})
+	assert.Contains(t, out, "**Guards and warnings:**")
+	assert.Contains(t, out, "- RuntimeMemoryCap guard (memory)")
+	assert.Contains(t, out, "- Memory limit policy: limit-equals-request")
+	assert.NotContains(t, out, "Limits are based on P99 usage")
+
+	plain := GeneratePRDescriptionDetailed(updates, PRDescriptionOptions{AnalysisWindow: "7d", Metrics: metrics})
+	assert.NotContains(t, plain, "Guards and warnings")
+	assert.Contains(t, plain, "Limits are based on P99 usage")
+}
