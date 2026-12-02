@@ -296,7 +296,11 @@ type ExplanationResponse struct {
 	Containers []autoscalingv1alpha1.ContainerExplanation `json:"containers"`
 	// AutoscalingFit is advice only: Sartor never creates or modifies autoscalers.
 	AutoscalingFit *autoscalingv1alpha1.AutoscalingFit `json:"autoscalingFit,omitempty"`
-	Reason         string                              `json:"reason,omitempty"`
+	// Policy is the recommendation policy the analysis applied.
+	Policy *autoscalingv1alpha1.AppliedPolicy `json:"policy,omitempty"`
+	// LimitRange holds the namespace's LimitRange constraints.
+	LimitRange *autoscalingv1alpha1.LimitRangeConstraints `json:"limitRange,omitempty"`
+	Reason     string                                     `json:"reason,omitempty"`
 }
 
 func buildExplanationResponse(t *autoscalingv1alpha1.Tailoring) ExplanationResponse {
@@ -311,6 +315,7 @@ func buildExplanationResponse(t *autoscalingv1alpha1.Tailoring) ExplanationRespo
 	default:
 		out.Strategy = analysis.Explanation.Strategy
 		out.AutoscalingFit = analysis.Explanation.AutoscalingFit
+		out.Policy, out.LimitRange = analysis.Explanation.Policy, analysis.Explanation.LimitRange
 		if len(analysis.Explanation.Containers) > 0 {
 			out.Containers = analysis.Explanation.Containers
 		} else {
