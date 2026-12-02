@@ -82,6 +82,9 @@ func resourceExplanation(rec *strategy.Recommendation, req, lim strategy.Value, 
 func derivation(rec *strategy.Recommendation, v strategy.Value) autoscalingv1alpha1.ValueDerivation {
 	q := v.Get(rec)
 	if q == nil {
+		if reason := rec.Explanation.Omitted(v); reason != "" {
+			return autoscalingv1alpha1.ValueDerivation{Reason: reason}
+		}
 		return autoscalingv1alpha1.ValueDerivation{
 			Reason: "No " + v.Resource() + " usage was measured for this container in the analysis window, so no " + v.String() + " is recommended.",
 		}

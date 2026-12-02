@@ -216,7 +216,7 @@ func TestDetect_EnvReferences(t *testing.T) {
 	})
 	t.Run("a variable from valueFrom is not expanded", func(t *testing.T) {
 		r := Detect(corev1.Container{
-			Env: []corev1.EnvVar{{Name: "HEAP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}}},
+			Env:  []corev1.EnvVar{{Name: "HEAP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}}},
 			Args: []string{"--max-old-space-size=$(HEAP)"},
 		})
 		assert.Empty(t, r.Caps)
