@@ -250,7 +250,7 @@ func TestApply_RuntimeCapAboveMaxMemoryRail(t *testing.T) {
 	recs := perPod()
 	res := Apply(recs, Input{Config: Default(), Rails: Rails{MaxMemory: q("2Gi")}, Containers: map[string]ContainerInput{"app": {Caps: nodeCap(4096)}}})
 	assert.Equal(t, [4]string{"300m", "none", "2Gi", "5Gi"}, values(recs[0]), "the cap wins for the limit, the rail for the request")
-	assert.Equal(t, "maxMemory", lastStep(t, recs[0], strategy.MemoryRequest))
+	assert.Equal(t, "limitEqualsRequest", lastStep(t, recs[0], strategy.MemoryRequest), "follows the limit up to the rail")
 	require.Len(t, res["app"].Warnings, 2)
 	assert.Contains(t, res["app"].Warnings[1], "exceeds the MaxMemory safety rail 2Gi")
 }
@@ -348,5 +348,97 @@ func TestApply_LimitRange(t *testing.T) {
 			Min: autoscalingv1alpha1.ResourceValues{Memory: q("1Gi")}})})
 		assert.Nil(t, recs[0].Requests.Memory)
 		assert.False(t, hasGuard(res["app"], autoscalingv1alpha1.GuardNodeAllocatable))
+	})
+}
+
+// TestApply_Adversarial combines inputs that contradict each other; every
+// case must keep a request at or below its limit, record its last step as
+// the value, and never panic.
+func TestApply_Adversarial(t *testing.T) {
+	combine := func(items ...LimitRangeItem) *autoscalingv1alpha1.LimitRangeConstraints {
+		c, _ := Combine(items)
+		return c
+	}
+	consistent := func(t *testing.T, rec strategy.Recommendation) {
+		t.Helper()
+		for _, p := range [][2]*resource.Quantity{{rec.Requests.CPU, rec.Limits.CPU}, {rec.Requests.Memory, rec.Limits.Memory}} {
+			if p[0] != nil && p[1] != nil {
+				assert.LessOrEqual(t, p[0].Cmp(*p[1]), 0, "request %s above limit %s", p[0], p[1])
+			}
+		}
+		for _, v := range strategy.Values {
+			if v.Get(&rec) != nil {
+				lastStep(t, rec, v)
+			}
+		}
+	}
+
+	t.Run("LimitRanges whose minimum is above their maximum, with a runtime cap", func(t *testing.T) {
+		recs := perPod()
+		res := Apply(recs, Input{Config: Default(), Containers: map[string]ContainerInput{"app": {Caps: nodeCap(2048)}},
+			LimitRange: combine(
+				LimitRangeItem{Name: "example-a", Min: autoscalingv1alpha1.ResourceValues{Memory: q("4Gi")}},
+				LimitRangeItem{Name: "example-b", Max: autoscalingv1alpha1.ResourceValues{Memory: q("1Gi")}},
+			)})
+		consistent(t, recs[0])
+		assert.Equal(t, "1Gi", recs[0].Limits.Memory.String(), "only the maximum is enforced")
+		assert.Contains(t, strings.Join(res["app"].Warnings, " "), "can be OOM-killed")
+	})
+	t.Run("maxLimitRequestRatio below 1", func(t *testing.T) {
+		recs := perPod()
+		res := Apply(recs, Input{Config: Default(), LimitRange: combine(LimitRangeItem{Name: "example-limits",
+			MaxLimitRequestRatio: autoscalingv1alpha1.ResourceValues{Memory: resource.NewMilliQuantity(500, resource.DecimalSI)}})})
+		consistent(t, recs[0])
+		assert.Equal(t, 0, recs[0].Limits.Memory.Cmp(*recs[0].Requests.Memory))
+		assert.Contains(t, strings.Join(res["app"].Warnings, " "), "is below 1")
+	})
+	t.Run("MaxMemory rail below the busiest pod", func(t *testing.T) {
+		recs := perPod()
+		Apply(recs, Input{Config: Default(), Rails: Rails{MaxMemory: q("1Gi")},
+			Containers: map[string]ContainerInput{"app": {PeakPodMemory: q("2Gi")}}})
+		consistent(t, recs[0])
+		assert.Equal(t, [4]string{"300m", "none", "1Gi", "1Gi"}, values(recs[0]))
+	})
+	t.Run("strategy limit above the MaxMemory rail", func(t *testing.T) {
+		recs := perPod()
+		recs[0].Limits.Memory = q("2Gi")
+		Apply(recs, Input{Config: Default(), Rails: Rails{MaxMemory: q("1Gi")}})
+		consistent(t, recs[0])
+		assert.Equal(t, [4]string{"300m", "none", "1Gi", "1Gi"}, values(recs[0]), "the request follows the limit up to the rail")
+	})
+	t.Run("an enormous cap on a small node", func(t *testing.T) {
+		recs := perPod()
+		caps := []runtimecap.Cap{{Runtime: runtimecap.JVM, Setting: "-Xmx512t", Source: "args", Bytes: 512 << 40}}
+		res := Apply(recs, Input{Config: Default(), NodeMemory: q("8Gi"), Containers: map[string]ContainerInput{"app": {Caps: caps}}})
+		consistent(t, recs[0])
+		assert.Equal(t, "8Gi", recs[0].Requests.Memory.String())
+		assert.Equal(t, "640Ti", recs[0].Limits.Memory.String())
+		assert.Contains(t, strings.Join(res["app"].Warnings, " "), "largest node")
+	})
+	t.Run("cpu limit-ratio above the LimitRange maximum", func(t *testing.T) {
+		cfg := Default()
+		cfg.CPULimit, cfg.CPULimitRatio = autoscalingv1alpha1.CPULimitRatio, resource.MustParse("10")
+		recs := perPod()
+		Apply(recs, Input{Config: cfg, LimitRange: combine(LimitRangeItem{Name: "example-limits",
+			Max: autoscalingv1alpha1.ResourceValues{CPU: q("1")}})})
+		consistent(t, recs[0])
+		assert.Equal(t, "1", recs[0].Limits.CPU.String())
+	})
+	t.Run("no cpu measured while the LimitRange requires a cpu limit", func(t *testing.T) {
+		recs := perPod()
+		recs[0].Requests.CPU, recs[0].Limits.CPU = nil, nil
+		Apply(recs, Input{Config: Default(), LimitRange: combine(LimitRangeItem{Name: "example-limits",
+			MaxLimitRequestRatio: autoscalingv1alpha1.ResourceValues{CPU: q("2")}})})
+		consistent(t, recs[0])
+		assert.Nil(t, recs[0].Requests.CPU)
+		assert.Nil(t, recs[0].Limits.CPU)
+	})
+	t.Run("runtime caps of two runtimes", func(t *testing.T) {
+		recs := perPod()
+		caps := append(nodeCap(1024), runtimecap.Cap{Runtime: runtimecap.Go, Setting: "GOMEMLIMIT=3GiB", Source: "env GOMEMLIMIT", Bytes: 3 << 30})
+		res := Apply(recs, Input{Config: Default(), Containers: map[string]ContainerInput{"app": {Caps: caps}}})
+		consistent(t, recs[0])
+		assert.Equal(t, "3380Mi", recs[0].Limits.Memory.String(), "the larger floor: 3GiB + 10%")
+		assert.Equal(t, "3380Mi", res["app"].MinimumMemoryLimit.String())
 	})
 }

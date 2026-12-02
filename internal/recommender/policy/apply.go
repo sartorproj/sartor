@@ -131,10 +131,19 @@ func (c *container) setMemory(v strategy.Value, q *resource.Quantity, key, label
 	}
 }
 
-// followLimit raises the request to the limit under limit-equals-request.
+// followLimit raises the request to the limit under limit-equals-request,
+// but not past the MaxMemory rail.
 func (c *container) followLimit() {
 	lim, req := c.rec.Limits.Memory, c.rec.Requests.Memory
 	if !c.lerApplies() || lim == nil || req == nil || req.Cmp(*lim) >= 0 {
+		return
+	}
+	if rail := c.in.Rails.MaxMemory; rail != nil && lim.Cmp(*rail) > 0 {
+		if req.Cmp(*rail) >= 0 {
+			return
+		}
+		c.setMemory(strategy.MemoryRequest, rail, "limitEqualsRequest",
+			"Raised towards the memory limit (memory limit policy limit-equals-request), up to the MaxMemory safety rail", "rail", rail)
 		return
 	}
 	c.setMemory(strategy.MemoryRequest, lim, "limitEqualsRequest",
