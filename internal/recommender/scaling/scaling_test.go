@@ -227,12 +227,15 @@ func TestApply_MissingReplicaHistory(t *testing.T) {
 		assert.Equal(t, int32(7), s.Replicas.Typical)
 		assert.Equal(t, "286m", recs[0].Requests.CPU.String(), "1.4 cores / 7 / 70%")
 	})
-	t.Run("nothing known: per pod", func(t *testing.T) {
+	t.Run("no replica count: per pod, guarded by the busiest pod", func(t *testing.T) {
 		recs := perPod()
 		s := Apply(recs, Input{HPAs: []HPA{cpuHPA(70)}, Signals: sig})
 		assert.Nil(t, s.Replicas)
-		assert.Equal(t, "300m", recs[0].Requests.CPU.String())
-		assert.Contains(t, appScaling(t, s).CPU.Reason, "no replica history or count")
+		assert.Equal(t, "572m", recs[0].Requests.CPU.String(), "busiest pod P50 400m / 70%: 300m would run above the target")
+		cs := appScaling(t, s).CPU
+		assert.Contains(t, cs.Reason, "no replica history or count")
+		assert.Contains(t, cs.Reason, "Raised to 572m so the estimated utilization stays within the 70% target of HorizontalPodAutoscaler web")
+		assert.Contains(t, s.Reason, "Requests for cpu raised so the estimated utilization stays within the Utilization target")
 	})
 	t.Run("no signals at all: per pod", func(t *testing.T) {
 		recs := perPod()

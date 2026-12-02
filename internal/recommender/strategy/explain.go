@@ -84,7 +84,19 @@ func (v Value) field(rec *Recommendation) **resource.Quantity {
 // records the step that set it, so the output of the last step is the
 // recommended value.
 type Explanation struct {
-	steps [numValues][]autoscalingv1alpha1.CalculationStep
+	steps   [numValues][]autoscalingv1alpha1.CalculationStep
+	omitted [numValues]string
+}
+
+// Omit records why v is deliberately not recommended and drops its steps.
+func (e *Explanation) Omit(v Value, reason string) {
+	e.steps[v] = nil
+	e.omitted[v] = reason
+}
+
+// Omitted returns the reason v is deliberately not recommended, if any.
+func (e *Explanation) Omitted(v Value) string {
+	return e.omitted[v]
 }
 
 // Add appends a step to the steps of v.
@@ -98,6 +110,7 @@ func (e *Explanation) Add(v Value, s autoscalingv1alpha1.CalculationStep) {
 // from other inputs.
 func (e *Explanation) Reset(v Value, steps ...autoscalingv1alpha1.CalculationStep) {
 	e.steps[v] = append([]autoscalingv1alpha1.CalculationStep(nil), steps...)
+	e.omitted[v] = ""
 }
 
 // Steps returns the steps of v.

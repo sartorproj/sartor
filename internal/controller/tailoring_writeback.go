@@ -208,6 +208,20 @@ func (r *TailoringReconciler) writeBackGuard(
 	if v, ok := params["maxChangePercent"].(float64); ok && v >= 0 {
 		guard.MaxChangePercent = v
 	}
+	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
+		guard.LimitRange = ex.LimitRange
+		for _, c := range ex.Containers {
+			for _, rc := range c.RuntimeMemoryCaps {
+				if f := guard.MemoryLimitFloors[c.Name]; f == nil || rc.MinimumLimit.Cmp(*f) > 0 {
+					if guard.MemoryLimitFloors == nil {
+						guard.MemoryLimitFloors = map[string]*resource.Quantity{}
+					}
+					q := rc.MinimumLimit.DeepCopy()
+					guard.MemoryLimitFloors[c.Name] = &q
+				}
+			}
+		}
+	}
 	return guard
 }
 
@@ -224,14 +238,54 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) 
 		}
 	}
 
-	return writer.GeneratePRDescriptionDetailed(plan.Updates, writer.PRDescriptionOptions{
+	opts := writer.PRDescriptionOptions{
 		AnalysisWindow:   analysis.AnalysisWindow.Duration.String(),
 		TargetName:       tailoring.Spec.Target.Name,
 		TargetKind:       tailoring.Spec.Target.Kind,
 		Namespace:        tailoring.TargetNamespace(),
 		CurrentResources: plan.Current,
 		Metrics:          metrics,
-	})
+		Notes:            map[string][]string{},
+	}
+	if ex := analysis.Explanation; ex != nil {
+		opts.Policy = policyLines(ex.Policy)
+		for _, c := range ex.Containers {
+			var notes []string
+			for _, g := range c.Guards {
+				if g.Clamped {
+					notes = append(notes, fmt.Sprintf("%s guard (%s): %s", g.Guard, g.Resource, g.Message))
+				}
+			}
+			notes = append(notes, c.Warnings...)
+			opts.Notes[c.Name] = notes
+		}
+	}
+	for name, n := range plan.Notes {
+		opts.Notes[name] = append(opts.Notes[name], n...)
+	}
+	return writer.GeneratePRDescriptionDetailed(plan.Updates, opts)
+}
+
+// policyLines describes the applied recommendation policy for the PR body.
+func policyLines(p *autoscalingv1alpha1.AppliedPolicy) []string {
+	if p == nil {
+		return nil
+	}
+	memLimit := string(p.MemoryLimit)
+	if p.MemoryLimit == autoscalingv1alpha1.MemoryLimitRequestPlusHeadroom && p.MemoryHeadroomPercent != nil {
+		memLimit = fmt.Sprintf("%s (%d%%)", memLimit, *p.MemoryHeadroomPercent)
+	}
+	cpuLimit := string(p.CPULimit)
+	if p.CPULimit == autoscalingv1alpha1.CPULimitRatio {
+		cpuLimit = fmt.Sprintf("%s (%s x request)", cpuLimit, p.CPULimitRatio)
+	}
+	return []string{
+		fmt.Sprintf("Memory requests cover the P%d working set of the busiest pod", p.MemoryRequestPercentile),
+		"Memory limit policy: " + memLimit,
+		"CPU limit policy: " + cpuLimit,
+		"Runtime memory cap guard: " + p.RuntimeMemoryCap,
+		"Policy source: " + p.Source,
+	}
 }
 
 func quantityString(q *resource.Quantity) string {

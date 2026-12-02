@@ -157,6 +157,10 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 			"workload and labelSelector (all optional). " + filterHelp + " Each entry has the cluster, the Tailoring, " +
 			"the target workload, the current and recommended requests/limits per container, the estimated saving " +
 			"((current - recommended requests) x replicas, in cores and GiB), a short reason from the explanation, " +
+			"the applied recommendation policy (memory and cpu limit policy, memory request percentile, runtime memory " +
+			"cap guard, and where it was configured), the namespace's LimitRange constraints, per container the guards " +
+			"(peak-pod memory, observed peak, runtime memory cap, autoscaler, LimitRange, node size) with whether each " +
+			"changed a value, and warnings to act on, " +
 			"and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, " +
 			"ignored, targetNotFound, podsDisagree). Results are sorted by cluster, namespace and workload and paginated: " +
 			"at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
@@ -171,7 +175,8 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 			Description: "Write the recommendations of the workloads matching the filters to Git, through the same " +
 				"write-back as the controller: one pull request per Tailoring on its own branch, an open pull request " +
 				"is updated instead of duplicated, and values are bounded by the safety rails and the FitProfile's " +
-				"maxChangePercent. " + filterHelp + " At least one filter that can exclude workloads is required. " +
+				"maxChangePercent; the written values satisfy the namespace's LimitRange and keep each memory limit at " +
+				"or above its runtime memory cap floor (notes lists what that changed). " + filterHelp + " At least one filter that can exclude workloads is required. " +
 				"By default (dryRun=true), or without confirm=true, it returns the plan (each workload and every value " +
 				"from -> to) and changes nothing. With dryRun=false and confirm=true it writes and returns per workload " +
 				"applied (with the pull request and commit), skipped (with the reason) or failed (with the error). " +
@@ -248,6 +253,11 @@ type MCPContainerResources struct {
 	Name        string                                   `json:"name"`
 	Current     autoscalingv1alpha1.ResourceRequirements `json:"current"`
 	Recommended autoscalingv1alpha1.ResourceRequirements `json:"recommended"`
+	// Guards are the guards the recommendation passed (list_recommendations only).
+	Guards []autoscalingv1alpha1.AppliedGuard `json:"guards,omitempty"`
+	// Warnings say what to change, such as a runtime memory cap to lower
+	// together with the memory limit (list_recommendations only).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // MCPTailoringItem is one entry of the list_tailorings result.

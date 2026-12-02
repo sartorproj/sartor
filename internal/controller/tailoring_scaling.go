@@ -45,9 +45,9 @@ type scalingSignalsReader interface {
 }
 
 // applyScaling adjusts recs to the workload's autoscalers and returns the
-// scaling summary for the status and the autoscaling advice. Signals are
-// only read when an autoscaler is detected; without them the recommendation
-// stays per pod.
+// scaling summary for the status and the input it was computed from, for
+// finishScaling. Signals are only read when an autoscaler is detected;
+// without them the recommendation stays per pod.
 func applyScaling(
 	ctx context.Context,
 	t *autoscalingv1alpha1.Tailoring,
@@ -58,7 +58,7 @@ func applyScaling(
 	rails recommender.SafetyRails,
 	window time.Duration,
 	logger logr.Logger,
-) (*autoscalingv1alpha1.ScalingSummary, *autoscalingv1alpha1.AutoscalingFit) {
+) (*autoscalingv1alpha1.ScalingSummary, scaling.Input) {
 	in := scaling.Input{
 		WorkloadKind:    t.Spec.Target.Kind,
 		Current:         view.current,
@@ -86,7 +86,32 @@ func applyScaling(
 			}
 		}
 	}
-	return summary, scaling.Fit(in, summary)
+	return summary, in
+}
+
+// finishScaling runs once every later adjustment of recs is done: the
+// summary reports the final requests and the estimated autoscaler impact,
+// and the autoscaling advice is derived.
+func finishScaling(recs []strategy.Recommendation, in scaling.Input, summary *autoscalingv1alpha1.ScalingSummary) *autoscalingv1alpha1.AutoscalingFit {
+	byName := map[string]*strategy.Recommendation{}
+	for i := range recs {
+		byName[recs[i].ContainerName] = &recs[i]
+	}
+	for i := range summary.Containers {
+		c := &summary.Containers[i]
+		if rec := byName[c.Name]; rec != nil {
+			if c.CPU != nil && rec.Requests.CPU != nil {
+				q := rec.Requests.CPU.DeepCopy()
+				c.CPU.Request = &q
+			}
+			if c.Memory != nil && rec.Requests.Memory != nil {
+				q := rec.Requests.Memory.DeepCopy()
+				c.Memory.Request = &q
+			}
+		}
+	}
+	scaling.EstimateImpact(recs, in, summary)
+	return scaling.Fit(in, summary)
 }
 
 // horizontalAutoscalers returns the HPAs, plus the ScaledObjects whose HPA

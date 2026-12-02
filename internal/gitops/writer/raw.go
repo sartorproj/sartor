@@ -265,6 +265,12 @@ type PRDescriptionOptions struct {
 	CurrentResources map[string]*ResourceValues
 	// Metrics contains the observed metrics.
 	Metrics map[string]*MetricsInfo
+	// Policy describes the recommendation policy that was applied; empty
+	// keeps the generic calculation note.
+	Policy []string
+	// Notes holds per container the guards that changed a value and the
+	// warnings to act on.
+	Notes map[string][]string
 }
 
 // MetricsInfo holds metrics information for a container.
@@ -323,8 +329,10 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 		writeResourceTable(&buf, "Requests", update.Requests, currentRes)
 		writeResourceTable(&buf, "Limits", update.Limits, currentRes)
 
+		writeNotes(&buf, opts.Notes[update.ContainerName])
+
 		// Metrics explanation
-		writeMetricsAnalysis(&buf, metrics)
+		writeMetricsAnalysis(&buf, metrics, opts.Policy)
 	}
 
 	// Intent explanation
@@ -395,8 +403,20 @@ func writeResourceTable(buf *bytes.Buffer, label string, update *ResourceValues,
 	buf.WriteString("\n")
 }
 
+// writeNotes lists the guards and warnings of a container.
+func writeNotes(buf *bytes.Buffer, notes []string) {
+	if len(notes) == 0 {
+		return
+	}
+	buf.WriteString("**Guards and warnings:**\n\n")
+	for _, n := range notes {
+		fmt.Fprintf(buf, "- %s\n", n)
+	}
+	buf.WriteString("\n")
+}
+
 // writeMetricsAnalysis writes the metrics analysis section to the buffer.
-func writeMetricsAnalysis(buf *bytes.Buffer, metrics *MetricsInfo) {
+func writeMetricsAnalysis(buf *bytes.Buffer, metrics *MetricsInfo, policy []string) {
 	if metrics == nil {
 		return
 	}
@@ -420,8 +440,16 @@ func writeMetricsAnalysis(buf *bytes.Buffer, metrics *MetricsInfo) {
 	buf.WriteString("\n")
 
 	buf.WriteString("**Calculation method:**\n")
-	buf.WriteString("- Requests are based on P95 usage + buffer (varies by intent)\n")
-	buf.WriteString("- Limits are based on P99 usage + buffer (varies by intent)\n\n")
+	if len(policy) == 0 {
+		buf.WriteString("- Requests are based on P95 usage + buffer (varies by intent)\n")
+		buf.WriteString("- Limits are based on P99 usage + buffer (varies by intent)\n\n")
+	} else {
+		buf.WriteString("- Requests are based on the strategy (P95 usage + buffer by default)\n")
+		for _, l := range policy {
+			fmt.Fprintf(buf, "- %s\n", l)
+		}
+		buf.WriteString("\n")
+	}
 	buf.WriteString("</details>\n\n")
 }
 

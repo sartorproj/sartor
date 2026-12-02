@@ -289,13 +289,24 @@ func TestWriteBackGuards(t *testing.T) {
 		name        string
 		recommended string
 		atelier     func(*autoscalingv1alpha1.Atelier)
+		tailoring   func(*autoscalingv1alpha1.Tailoring)
 		wantReady   string
 		wantCPU     string
+		wantBody    string
 	}{
 		{name: "maxChangePercent caps a 10x recommendation", recommended: "1", wantReady: "Ready", wantCPU: "cpu: 150m"},
 		{name: "safety rail max applies after the cap", recommended: "1", wantReady: "Ready", wantCPU: "cpu: 120m",
 			atelier: func(a *autoscalingv1alpha1.Atelier) {
 				a.Spec.SafetyRails = &autoscalingv1alpha1.SafetyRailsConfig{MaxCPU: q("120m")}
+			}},
+		{name: "the LimitRange minimum applies after the cap", recommended: "1", wantReady: "Ready", wantCPU: "cpu: 200m",
+			wantBody: "cpu request: Raised to the LimitRange minimum",
+			tailoring: func(tl *autoscalingv1alpha1.Tailoring) {
+				tl.Status.LastAnalysis.Explanation = &autoscalingv1alpha1.RecommendationExplanation{
+					LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{
+						Names: []string{"example-limits"}, Min: &autoscalingv1alpha1.ResourceValues{CPU: q("200m")},
+					},
+				}
 			}},
 	}
 	for _, tt := range tests {
@@ -306,11 +317,19 @@ func TestWriteBackGuards(t *testing.T) {
 			}
 			f := newWBFixture(t, true, atelier)
 			tl := wbTailoring(tt.recommended)
+			if tt.tailoring != nil {
+				tt.tailoring(tl)
+			}
 
 			f.reconciler.reconcileGitOps(context.Background(), tl, atelier, wbLive(), logr.Discard())
 			assert.Equal(t, tt.wantReady, reason(tl, ConditionTypeReady))
 			content, _ := f.git.File("sartor/payments/api", wbValuesPath)
 			assert.Contains(t, content, tt.wantCPU)
+			if tt.wantBody != "" {
+				prs := f.git.PullRequests()
+				require.Len(t, prs, 1)
+				assert.Contains(t, f.git.Body(prs[0].Number), tt.wantBody)
+			}
 		})
 	}
 }

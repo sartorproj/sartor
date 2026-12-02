@@ -359,6 +359,10 @@ type MCPRecommendation struct {
 	// safety rails apply_recommendations enforces.
 	EstimatedSaving MCPEstimatedSaving `json:"estimatedSaving"`
 	Reason          string             `json:"reason"`
+	// Policy is the recommendation policy the analysis applied.
+	Policy *autoscalingv1alpha1.AppliedPolicy `json:"policy,omitempty"`
+	// LimitRange holds the namespace's LimitRange constraints.
+	LimitRange *autoscalingv1alpha1.LimitRangeConstraints `json:"limitRange,omitempty"`
 	// Applicable is false when the state of the Tailoring blocks the
 	// write-back; NotApplicableReason and NotApplicableMessage say why.
 	Applicable           bool            `json:"applicable"`
@@ -427,8 +431,18 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 			if a := t.Status.LastAnalysis; a != nil {
 				ts := a.Timestamp
 				rec.AnalyzedAt = &ts
+				explained := map[string]autoscalingv1alpha1.ContainerExplanation{}
+				if ex := a.Explanation; ex != nil {
+					rec.Policy, rec.LimitRange = ex.Policy, ex.LimitRange
+					for _, c := range ex.Containers {
+						explained[c.Name] = c
+					}
+				}
 				for _, c := range a.Containers {
-					rec.Containers = append(rec.Containers, MCPContainerResources{Name: c.Name, Current: c.Current, Recommended: c.Recommended})
+					rec.Containers = append(rec.Containers, MCPContainerResources{
+						Name: c.Name, Current: c.Current, Recommended: c.Recommended,
+						Guards: explained[c.Name].Guards, Warnings: explained[c.Name].Warnings,
+					})
 				}
 			}
 			rec.NotApplicableReason, rec.NotApplicableMessage = applyBlocker(t)
@@ -463,6 +477,8 @@ type MCPApplyItem struct {
 	// Message explains a skip or a failure.
 	Message string              `json:"message,omitempty"`
 	Changes []MCPResourceChange `json:"changes,omitempty"`
+	// Notes lists per container what the LimitRange changed in the plan.
+	Notes map[string][]string `json:"notes,omitempty"`
 	// Outcome is the write-back outcome: Created (new pull request), Updated
 	// (commit added to the open pull request) or Unchanged (Git already has
 	// the values).
@@ -607,6 +623,9 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 				continue
 			}
 			item.Changes = planChanges(plan, live)
+			if len(plan.Notes) > 0 {
+				item.Notes = plan.Notes
+			}
 			if len(item.Changes) == 0 {
 				skip(item, skipNoChange, "after the safety rails and maxChangePercent, the values equal the current ones")
 				continue

@@ -40,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/recommender"
+	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
@@ -100,6 +101,11 @@ type workloadView struct {
 	oomKilled   []string
 	// vpaPolicies holds the container policies of each detected VPA by name.
 	vpaPolicies map[string][]scaling.VPAPolicy
+	// containers is the pod template's containers, read for runtime memory
+	// caps; nil in metrics-only mode, where the pod spec is not available.
+	containers []corev1.Container
+	// limitRanges holds the Container constraints of the namespace.
+	limitRanges []policy.LimitRangeItem
 }
 
 func (r *TailoringReconciler) metricsOnly() bool {
@@ -131,16 +137,22 @@ func (r *TailoringReconciler) readWorkload(
 		return readWorkloadFromMetrics(ctx, promClient, ns, targetWorkload(t))
 	}
 
-	current, err := r.getTargetResources(ctx, t)
+	containers, err := r.getTargetContainers(ctx, t)
 	if err != nil {
 		if client.IgnoreNotFound(err) == nil {
 			return nil, fmt.Errorf("%w: %v", errTargetNotFound, err)
 		}
 		return nil, err
 	}
-	view := &workloadView{current: current, vpaPolicies: map[string][]scaling.VPAPolicy{}}
+	if containers == nil {
+		containers = []corev1.Container{}
+	}
+	view := &workloadView{current: containerResources(containers), containers: containers, vpaPolicies: map[string][]scaling.VPAPolicy{}}
 	if view.quota, err = r.getResourceQuota(ctx, ns); err != nil {
 		logger.Error(err, "Failed to get ResourceQuota")
+	}
+	if view.limitRanges, err = r.readLimitRanges(ctx, ns); err != nil {
+		logger.Error(err, "Failed to get LimitRanges")
 	}
 	view.autoscalers = r.detectAutoscalersWithPolicies(ctx, ns, t.Spec.Target, logger, view.vpaPolicies)
 	// The replica count only feeds reporting, so a failed query leaves it unset.
@@ -170,6 +182,7 @@ func readWorkloadFromMetrics(ctx context.Context, promClient *prometheus.Client,
 		disagreeing: st.Disagreeing,
 		oomKilled:   st.OOMKilled,
 		vpaPolicies: map[string][]scaling.VPAPolicy{},
+		limitRanges: metricsLimitRanges(st.LimitRanges),
 	}
 	for name, c := range st.Containers {
 		view.current[name] = autoscalingv1alpha1.ResourceRequirements{
@@ -467,8 +480,8 @@ func vpaPolicies(obj map[string]interface{}) []scaling.VPAPolicy {
 	return out
 }
 
-func boundValues(policy map[string]interface{}, key string) *autoscalingv1alpha1.ResourceValues {
-	m, _, _ := unstructured.NestedMap(policy, key)
+func boundValues(containerPolicy map[string]interface{}, key string) *autoscalingv1alpha1.ResourceValues {
+	m, _, _ := unstructured.NestedMap(containerPolicy, key)
 	parse := func(res string) *resource.Quantity {
 		switch v := m[res].(type) {
 		case string:
