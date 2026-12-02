@@ -184,7 +184,9 @@ func TestExplain_NoAveragePerPodWithoutHPA(t *testing.T) {
 		"fixed replicas":     {HPAs: []HPA{fixed}, Signals: steadySignals()},
 		"scaled to zero":     {HPAs: []HPA{zeroable}, Signals: scaledToZero},
 		"external metrics":   {HPAs: []HPA{externalOnly}, Signals: steadySignals()},
-		"no replica history": {HPAs: []HPA{cpuHPA(70)}, Signals: &prometheus.ScalingSignals{Containers: steadySignals().Containers}},
+		"no replica history, request above the guard": {HPAs: []HPA{cpuHPA(30)}, Signals: &prometheus.ScalingSignals{Containers: map[string]prometheus.UsageSignals{
+			"app": {CPU: prometheus.UsageStats{P50: f(0.05)}, Memory: prometheus.UsageStats{P50: f(100 * mi)}},
+		}}},
 		"VPA steady":         {VPAs: []VPA{vpa("Auto")}, Signals: steadySignals(), Metrics: metrics("450m", "480Mi")},
 	} {
 		t.Run(name, func(t *testing.T) {
