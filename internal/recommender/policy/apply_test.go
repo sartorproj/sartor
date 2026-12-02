@@ -186,6 +186,8 @@ func TestApply_RuntimeMemoryCap(t *testing.T) {
 		require.Len(t, r.Caps, 1)
 		assert.Equal(t, "4Gi", r.Caps[0].Cap.String())
 		assert.Equal(t, "5Gi", r.Caps[0].MinimumLimit.String())
+		require.NotNil(t, r.MinimumMemoryLimit)
+		assert.Equal(t, "5Gi", r.MinimumMemoryLimit.String())
 		assert.True(t, guardOf(t, r, autoscalingv1alpha1.GuardRuntimeMemoryCap, "memory").Clamped)
 		require.Len(t, r.Warnings, 1)
 		assert.Contains(t, r.Warnings[0], "the limit was raised from 800Mi to 5Gi")
@@ -289,7 +291,7 @@ func TestApply_LimitRange(t *testing.T) {
 		g := guardOf(t, res["app"], autoscalingv1alpha1.GuardLimitRange, "cpu")
 		assert.True(t, g.Clamped)
 		assert.Contains(t, g.Message, "example-limits")
-		assert.Contains(t, strings.Join(res["app"].Warnings, " "), "whatever the limit policy")
+		assert.Contains(t, strings.Join(res["app"].Warnings, " "), "regardless of the limit policy")
 	})
 	t.Run("a valid default limit needs nothing", func(t *testing.T) {
 		recs := perPod()

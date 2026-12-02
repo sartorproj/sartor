@@ -19,6 +19,7 @@ package policy
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -86,6 +87,7 @@ func Apply(recs []strategy.Recommendation, in Input) map[string]*Result {
 		c.limitRange(ResourceMemory)
 		c.nodeMemory()
 		strategy.EnsureLimitsCoverRequests(rec)
+		c.res.MinimumMemoryLimit = copyQ(c.limitFloor)
 		out[rec.ContainerName] = c.res
 	}
 	return out
@@ -170,15 +172,18 @@ func (c *container) memory() {
 		if c.rec.Limits.Memory.Cmp(*observedPeak) < 0 {
 			before := copyQ(c.rec.Limits.Memory)
 			c.setMemory(strategy.MemoryLimit, observedPeak, "observedPeakFloor",
-				"Raised to the P99 working set of the busiest pod plus the limits buffer, so usage peaks stay below the limit", "observedPeak", observedPeak)
+				"Raised to the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, "+
+					"within the change rails), so usage peaks stay below the limit", "observedPeak", observedPeak)
 			c.followLimit()
 			c.guard(autoscalingv1alpha1.GuardObservedPeak, ResourceMemory, true,
-				"The memory limit was raised from %s to %s, the P99 working set of the busiest pod plus the limits buffer%s.",
-				before.String(), observedPeak.String(), c.lerSuffix())
+				"The memory limit was raised from %s to %s, the strategy's memory limit "+
+					"(P99 working set of the busiest pod plus the limits buffer, within the change rails)%s.",
+				quantityText(before), quantityText(observedPeak), c.lerSuffix())
 		} else {
 			c.guard(autoscalingv1alpha1.GuardObservedPeak, ResourceMemory, false,
-				"The memory limit %s covers the P99 working set of the busiest pod plus the limits buffer (%s).",
-				c.rec.Limits.Memory.String(), observedPeak.String())
+				"The memory limit %s covers the strategy's memory limit "+
+					"(P99 working set of the busiest pod plus the limits buffer, within the change rails: %s).",
+				quantityText(c.rec.Limits.Memory), quantityText(observedPeak))
 		}
 	}
 	c.memoryLimitRail()
@@ -207,7 +212,7 @@ func (c *container) peakPodFloor() {
 	if c.ci.VPABaseline {
 		c.guard(autoscalingv1alpha1.GuardPeakPodMemory, ResourceMemory, false,
 			"The memory request is the VPA baseline (%s); the VPA raises it towards the P%d working set of the busiest pod (%s) when usage grows.",
-			req.String(), pct, peak.String())
+			quantityText(req), pct, quantityText(peak))
 		return
 	}
 	floor := peak
@@ -216,14 +221,14 @@ func (c *container) peakPodFloor() {
 	}
 	if req.Cmp(*floor) >= 0 {
 		c.guard(autoscalingv1alpha1.GuardPeakPodMemory, ResourceMemory, false,
-			"The memory request %s covers the P%d working set of the busiest pod (%s).", req.String(), pct, peak.String())
+			"The memory request %s covers the P%d working set of the busiest pod (%s).", quantityText(req), pct, quantityText(peak))
 		return
 	}
 	c.setMemory(strategy.MemoryRequest, floor, "peakPodFloor",
 		fmt.Sprintf("Raised to the P%d working set of the busiest pod: memory cannot be throttled, so the busiest pod must fit, not the average pod", pct),
 		"peakPod", peak)
 	c.guard(autoscalingv1alpha1.GuardPeakPodMemory, ResourceMemory, true,
-		"The memory request was raised from %s to %s, the P%d working set of the busiest pod.", req.String(), floor.String(), pct)
+		"The memory request was raised from %s to %s, the P%d working set of the busiest pod.", quantityText(req), quantityText(floor), pct)
 }
 
 // memoryLimitRail keeps a limit derived from the policy within the
@@ -266,7 +271,7 @@ func (c *container) runtimeCap() {
 	lim := c.rec.Limits.Memory
 	if lim != nil && lim.Cmp(floor) >= 0 {
 		c.guard(autoscalingv1alpha1.GuardRuntimeMemoryCap, ResourceMemory, false,
-			"The memory limit %s leaves room for %s (%s): it needs at least %s.", lim.String(), needCap.Setting, needCap.Source, floor.String())
+			"The memory limit %s leaves room for %s (%s): it needs at least %s.", quantityText(lim), needCap.Setting, needCap.Source, quantityText(&floor))
 		return
 	}
 	before := copyQ(lim)
@@ -275,13 +280,13 @@ func (c *container) runtimeCap() {
 			runtimeName(needCap.Runtime), needCap.Setting, needCap.Source), "minimumLimit", &floor)
 	c.followLimit()
 	c.guard(autoscalingv1alpha1.GuardRuntimeMemoryCap, ResourceMemory, true,
-		"The memory limit was raised from %s to %s to fit %s (%s).", quantityText(before), floor.String(), needCap.Setting, needCap.Source)
+		"The memory limit was raised from %s to %s to fit %s (%s).", quantityText(before), quantityText(&floor), needCap.Setting, needCap.Source)
 	c.warn("%s (%s) caps the %s at %s, which needs a memory limit of at least %s; the limit was raised from %s to %s. "+
 		"To lower the memory limit, lower %s together with it.",
-		needCap.Setting, needCap.Source, capTarget(needCap.Runtime), capQ.String(), floor.String(), quantityText(before), floor.String(), needCap.Setting)
+		needCap.Setting, needCap.Source, capTarget(needCap.Runtime), quantityText(&capQ), quantityText(&floor), quantityText(before), quantityText(&floor), needCap.Setting)
 	if rail := c.in.Rails.MaxMemory; rail != nil && floor.Cmp(*rail) > 0 {
 		c.warn("The memory limit %s needed by %s exceeds the MaxMemory safety rail %s; the runtime cap takes precedence for the limit, the request stays within the rail.",
-			floor.String(), needCap.Setting, rail.String())
+			quantityText(&floor), needCap.Setting, quantityText(rail))
 		if req := c.rec.Requests.Memory; req.Cmp(*rail) > 0 {
 			c.rec.Explanation.Add(strategy.MemoryRequest, strategy.RailStep(strategy.MemoryRequest, "max", req, rail))
 			c.rec.Requests.Memory = copyQ(rail)
@@ -320,7 +325,7 @@ func (c *container) cpu() {
 		ratio := cfg.CPULimitRatio.AsApproximateFloat64()
 		lim := scaleUp(ResourceCPU, req, ratio)
 		c.rec.Explanation.Reset(strategy.CPULimit, strategy.NewStep("cpuLimitRatio",
-			fmt.Sprintf("CPU request times the cpu limit ratio %s (cpu limit policy limit-ratio)", cfg.CPULimitRatio.String()),
+			fmt.Sprintf("CPU request times the cpu limit ratio %s (cpu limit policy limit-ratio)", quantityText(&cfg.CPULimitRatio)),
 			autoscalingv1alpha1.StepBasisRule, strategy.QuantityValue("", ResourceCPU, lim),
 			strategy.QuantityValue("request", ResourceCPU, req), strategy.PercentValue("ratio", ratio*100)))
 		c.rec.Limits.CPU = lim
@@ -411,26 +416,26 @@ func (c *container) nodeMemory() {
 	}
 	if c.limitFloor != nil && c.limitFloor.Cmp(*node) > 0 {
 		c.warn("%s needs a memory limit of %s, more than the largest node's allocatable memory %s: the runtime can never get that much memory; lower %s below %s.",
-			c.capSetting, c.limitFloor.String(), node.String(), c.capSetting, node.String())
+			c.capSetting, quantityText(c.limitFloor), quantityText(node), c.capSetting, quantityText(node))
 	}
 	if req.Cmp(*node) <= 0 {
 		c.guard(autoscalingv1alpha1.GuardNodeAllocatable, ResourceMemory, false,
-			"The memory request %s fits the largest node (%s allocatable).", req.String(), node.String())
+			"The memory request %s fits the largest node (%s allocatable).", quantityText(req), quantityText(node))
 		return
 	}
 	capped := resource.NewQuantity(node.Value()/mib*mib, resource.BinarySI)
 	if mn := BoundsFor(c.in.LimitRange, ResourceMemory).Min; mn != nil && capped.Cmp(*mn) < 0 {
 		c.warn("The LimitRange memory minimum %s is above the largest node's allocatable memory %s: no pod of this workload can be scheduled.",
-			mn.String(), node.String())
+			quantityText(mn), quantityText(node))
 		return
 	}
 	c.rec.Explanation.Add(strategy.MemoryRequest, strategy.RuleStep(strategy.MemoryRequest, "nodeAllocatable",
 		"Lowered to the allocatable memory of the largest node, so the pod can be scheduled", req, capped, "nodeAllocatable", node))
 	c.rec.Requests.Memory = capped
 	c.guard(autoscalingv1alpha1.GuardNodeAllocatable, ResourceMemory, true,
-		"The memory request was lowered from %s to %s, the allocatable memory of the largest node.", req.String(), capped.String())
+		"The memory request was lowered from %s to %s, the allocatable memory of the largest node.", quantityText(req), quantityText(capped))
 	c.warn("The memory request %s does not fit on any node; it was lowered to %s (the largest node's allocatable memory), so the memory limit stays above the request.",
-		req.String(), capped.String())
+		quantityText(req), quantityText(capped))
 }
 
 func setValue(rec *strategy.Recommendation, v strategy.Value, q *resource.Quantity) {
@@ -454,9 +459,19 @@ func ceilMiB(b float64) *resource.Quantity {
 	return resource.NewQuantity(n*mib, resource.BinarySI)
 }
 
+// quantityText renders q for messages; byte counts the strategy computed
+// are shown in MiB or GiB instead of as raw numbers.
 func quantityText(q *resource.Quantity) string {
 	if q == nil {
 		return "none"
 	}
-	return q.String()
+	s := q.String()
+	if strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) >= 0 || q.Value() < 1<<20 {
+		return s
+	}
+	b := float64(q.Value())
+	if b >= 10<<30 {
+		return strconv.FormatFloat(math.Round(b/(1<<30)*10)/10, 'f', -1, 64) + "Gi"
+	}
+	return strconv.FormatFloat(math.Round(b/(1<<20)*10)/10, 'f', -1, 64) + "Mi"
 }

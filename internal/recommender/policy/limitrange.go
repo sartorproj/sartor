@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -102,8 +103,8 @@ func Combine(items []LimitRangeItem) (*autoscalingv1alpha1.LimitRangeConstraints
 		mn, mx := get(out.Min, res), get(out.Max, res)
 		if mn != nil && mx != nil && mn.Cmp(*mx) > 0 {
 			warnings = append(warnings, fmt.Sprintf(
-				"The LimitRanges %v contradict each other: the %s minimum %s is above the maximum %s, so no value is accepted; only the maximum is enforced",
-				out.Names, res, mn.String(), mx.String()))
+				"The %s contradict each other: the %s minimum %s is above the maximum %s, so no value is accepted; only the maximum is enforced",
+				lrNames(out.Names), res, quantityText(mn), quantityText(mx)))
 		}
 	}
 	for _, v := range []**autoscalingv1alpha1.ResourceValues{&out.Min, &out.Max, &out.Default, &out.MaxLimitRequestRatio} {
@@ -209,7 +210,7 @@ func EnforceLimitRange(request, limit *resource.Quantity, b Bounds, limitFloor *
 		})
 		*target = copyQ(to)
 	}
-	names := fmt.Sprint(b.Names)
+	names := lrNames(b.Names)
 
 	if b.Min != nil && out.Request.Cmp(*b.Min) < 0 {
 		adjust(false, b.Min, "limitRangeMin", "Raised to the LimitRange minimum", "min", b.Min)
@@ -218,7 +219,7 @@ func EnforceLimitRange(request, limit *resource.Quantity, b Bounds, limitFloor *
 		adjust(false, b.Max, "limitRangeMax", "Lowered to the LimitRange maximum", "max", b.Max)
 		out.Warnings = append(out.Warnings, fmt.Sprintf(
 			"The %s request was lowered to the LimitRange maximum %s (%s); usage needs more, so raise the maximum or expect contention",
-			res, b.Max.String(), names))
+			res, quantityText(b.Max), names))
 	}
 
 	if out.Limit == nil {
@@ -233,7 +234,7 @@ func EnforceLimitRange(request, limit *resource.Quantity, b Bounds, limitFloor *
 		if limitFloor != nil && limitFloor.Cmp(*b.Max) > 0 {
 			out.Warnings = append(out.Warnings, fmt.Sprintf(
 				"The LimitRange maximum %s %s (%s) is below the %s limit the container needs (%s): it can be OOM-killed; lower its runtime memory cap or raise the maximum",
-				res, b.Max.String(), names, res, limitFloor.String()))
+				res, quantityText(b.Max), names, res, quantityText(limitFloor)))
 		}
 	}
 	if out.Limit.Cmp(*out.Request) < 0 {
@@ -262,11 +263,12 @@ func (out *Enforced) requireLimit(b Bounds, adjust adjustFunc) {
 	case def == nil && r == nil:
 		return
 	case def == nil:
-		why = "the LimitRange maxLimitRequestRatio requires a limit"
+		why = "its maxLimitRequestRatio requires a limit"
 	case def.Cmp(*out.Request) < 0:
-		why = fmt.Sprintf("the default limit %s admission would apply is below the request", def.String())
+		why = fmt.Sprintf("without one, admission applies the default limit %s, which is below the request", quantityText(def))
 	case r != nil && ratio(def, out.Request) > r.AsApproximateFloat64():
-		why = fmt.Sprintf("the default limit %s admission would apply breaks the LimitRange maxLimitRequestRatio %s", def.String(), r.String())
+		why = fmt.Sprintf("without one, admission applies the default limit %s, which breaks the maxLimitRequestRatio %s",
+			quantityText(def), quantityText(r))
 	default:
 		return
 	}
@@ -286,20 +288,20 @@ func (out *Enforced) requireLimit(b Bounds, adjust adjustFunc) {
 	if limit.Cmp(*out.Request) < 0 {
 		limit = copyQ(out.Request)
 	}
-	adjust(true, limit, "limitRangeRequiresLimit", "Set because "+why, "request", out.Request)
-	out.Warnings = append(out.Warnings, fmt.Sprintf("A %s limit of %s is set because %s (%v), whatever the limit policy",
-		res, limit.String(), why, b.Names))
+	adjust(true, limit, "limitRangeRequiresLimit", "Set to satisfy the LimitRange: "+why, "request", out.Request)
+	out.Warnings = append(out.Warnings, fmt.Sprintf("A %s limit of %s is set regardless of the limit policy (%s): %s.",
+		res, quantityText(limit), lrNames(b.Names), why))
 }
 
 // fixRatio brings limit/request within maxLimitRequestRatio: the limit is
 // lowered, unless that breaks limitFloor; then the request is raised.
 func (out *Enforced) fixRatio(res string, b Bounds, limitFloor *resource.Quantity, adjust adjustFunc) {
 	r := b.MaxLimitRequestRatio.AsApproximateFloat64()
-	label := fmt.Sprintf("the LimitRange maxLimitRequestRatio %s", b.MaxLimitRequestRatio.String())
+	label := fmt.Sprintf("the LimitRange maxLimitRequestRatio %s", quantityText(b.MaxLimitRequestRatio))
 	if r < 1 {
 		adjust(true, out.Request, "limitRangeRatio", "Lowered to the request, the closest to "+label, "request", out.Request)
 		out.Warnings = append(out.Warnings, fmt.Sprintf(
-			"%s (%v) is below 1, so no %s limit at or above the request is accepted", label, b.Names, res))
+			"%s (%s) is below 1, so no %s limit at or above the request is accepted", label, lrNames(b.Names), res))
 		return
 	}
 	lowered := scaleDown(res, out.Request, r)
@@ -315,7 +317,7 @@ func (out *Enforced) fixRatio(res string, b Bounds, limitFloor *resource.Quantit
 	adjust(true, lowered, "limitRangeRatio", "Lowered to keep the limit within "+label+" of the request", "maxLimitRequestRatio", b.MaxLimitRequestRatio)
 	out.Warnings = append(out.Warnings, fmt.Sprintf(
 		"The %s limit was lowered to %s, below what the container needs (%s), because %s and the LimitRange maximum leave no room; it can be OOM-killed",
-		res, lowered.String(), limitFloor.String(), label))
+		res, quantityText(lowered), quantityText(limitFloor), label))
 }
 
 func ratio(limit, request *resource.Quantity) float64 {
@@ -354,4 +356,12 @@ func copyQ(q *resource.Quantity) *resource.Quantity {
 	}
 	c := q.DeepCopy()
 	return &c
+}
+
+// lrNames names the LimitRanges for messages.
+func lrNames(names []string) string {
+	if len(names) == 1 {
+		return "LimitRange " + names[0]
+	}
+	return "LimitRanges " + strings.Join(names, ", ")
 }
