@@ -359,3 +359,28 @@ func TestStrategyRegistry(t *testing.T) {
 		t.Error("Get(missing) should not exist")
 	}
 }
+
+func TestPercentileSources_MemoryRequestPercentile(t *testing.T) {
+	m := sampleMetrics()
+	src := percentileSources(m)
+	assertQty(t, "default memory source", src[MemoryRequest].q, "100Mi")
+	if src[MemoryRequest].key != "p95" {
+		t.Errorf("key = %s, want p95", src[MemoryRequest].key)
+	}
+
+	m.PeakPodMemory, m.MemoryRequestPercentile = qty("150Mi"), 97
+	src = percentileSources(m)
+	assertQty(t, "P97 memory source", src[MemoryRequest].q, "150Mi")
+	if src[MemoryRequest].key != "p97" || src[MemoryRequest].label != "P97 memory working set of the busiest pod over the analysis window" {
+		t.Errorf("unexpected source %+v", src[MemoryRequest])
+	}
+	assertQty(t, "the limit source is unchanged", src[MemoryLimit].q, "200Mi")
+
+	s := NewPercentileStrategy()
+	rec := s.calculateForContainer(m, autoscalingv1alpha1.ResourceRequirements{}, s.getIntentConfigFromParameters(StrategyConfig{}), StrategyConfig{})
+	assertQty(t, "request from P97 plus the 20% buffer", rec.Requests.Memory, "180Mi")
+
+	m.PeakPodMemory = nil
+	src = percentileSources(m)
+	assertQty(t, "falls back to P95 without the percentile", src[MemoryRequest].q, "100Mi")
+}
