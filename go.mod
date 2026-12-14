@@ -1,6 +1,6 @@
 module github.com/sartorproj/sartor
 
-go 1.26.0
+go 1.26.7
 
 toolchain go1.27.4
 
@@ -8,11 +8,11 @@ require (
 	github.com/VictoriaMetrics/metricsql v0.87.6
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-github/v93 v93.0.0
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/mjibson/go-dsp v0.0.0-20180508042940-11479a337f12
-	github.com/modelcontextprotocol/go-sdk v1.9.0
-	github.com/onsi/ginkgo/v2 v2.34.0
-	github.com/onsi/gomega v1.44.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
+	github.com/onsi/ginkgo/v2 v2.36.0
+	github.com/onsi/gomega v1.45.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.74.0
 	github.com/sartorproj/goarima v0.3.0
@@ -63,7 +63,7 @@ require (
 	github.com/google/gnostic-models v0.7.1 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/go-querystring v1.2.0 // indirect
-	github.com/google/pprof v0.0.0-20261118010117-084b33a85f63 // indirect
+	github.com/google/pprof v0.0.0-20261207092506-5fc685c84086 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
