@@ -123,7 +123,7 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 	mcp.AddTool(server, &mcp.Tool{
 		Name:  toolGetWorkloadMetrics,
 		Title: "Get workload usage metrics",
-		Description: "Query Prometheus for the measured CPU (cores) or memory (MiB) usage of one container of a " +
+		Description: "Query the metrics source for the measured CPU (cores) or memory (MiB) usage of one container of a " +
 			"workload over a time window, aggregated across all pods of the workload at each of about 200 steps: " +
 			"max (busiest pod, the default), avg or sum. include [\"podCount\"] adds the number of pods with " +
 			"samples at each step. This is live usage, not a recommendation; use get_tailoring for recommendations.",
@@ -387,7 +387,7 @@ type workloadMetricsInput struct {
 	Window      string   `json:"window,omitempty" jsonschema:"How far back to query, as a Go duration such as 30m, 6h or 168h. Default 1h, at most 744h (31 days)."`
 	Aggregation string   `json:"aggregation,omitempty" jsonschema:"How to combine the pods at each step: max (busiest pod, default), avg or sum."`
 	Include     []string `json:"include,omitempty" jsonschema:"Extra series: podCount adds the number of pods with samples at each step."`
-	Cluster     string   `json:"cluster,omitempty" jsonschema:"Cluster of the workload; required when the Atelier sets prometheus.clusterLabel, otherwise must be omitted."`
+	Cluster     string   `json:"cluster,omitempty" jsonschema:"Cluster of the workload; required when the Atelier sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute, otherwise must be omitted."`
 }
 
 // MCPWorkloadMetrics is the get_workload_metrics result.
@@ -436,7 +436,7 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	if err != nil {
 		var nf *notFoundError
 		if errors.As(err, &nf) {
-			return nil, nil, errors.New("no Atelier found: the Prometheus connection is configured in the Atelier's spec.prometheus")
+			return nil, nil, errors.New("no Atelier found: the metrics source is configured in the Atelier's spec.prometheus or spec.metricsSource")
 		}
 		return nil, nil, err
 	}

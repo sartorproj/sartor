@@ -76,7 +76,12 @@ jobs:
           go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
           setup-envtest use 1.37.x --bin-dir "$PWD/bin"
 
+      - name: Setup ClickHouse
+        run: make clickhouse
+
       - name: Run tests with coverage
+        env:
+          SARTOR_REQUIRE_CLICKHOUSE: "1"
         run: |
           export KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.x --bin-dir "$PWD/bin" -p path)"
           go test -v -coverprofile=coverage.out -covermode=atomic ./...

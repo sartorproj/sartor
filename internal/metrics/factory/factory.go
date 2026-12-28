@@ -20,6 +20,7 @@ package factory
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -27,6 +28,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/secretref"
 )
@@ -34,15 +36,15 @@ import (
 // Options are the settings of a source that come from the caller, not from
 // the Atelier.
 type Options struct {
-	// OwnerJoinOnly always selects a workload's pods through their ownership
-	// series, never by pod name. Set in metrics-only mode, where the
-	// workload itself is read from kube-state-metrics.
+	// OwnerJoinOnly makes Prometheus queries always select a workload's pods
+	// through their ownership series, never by pod name. Set in metrics-only
+	// mode, where the workload itself is read from kube-state-metrics.
 	OwnerJoinOnly bool
 
-	// AllowAnySecretNamespace reads the Secret from exactly the namespace in
-	// secretRef instead of only from the controller's namespace. The API
-	// server sets it: it may not know the controller's namespace, and its
-	// own RBAC decides which Secrets it can read.
+	// AllowAnySecretNamespace reads the Prometheus Secret from exactly the
+	// namespace in secretRef instead of only from the controller's namespace.
+	// The API server sets it: its own RBAC decides which Secrets it can read.
+	// It does not apply to other backends.
 	AllowAnySecretNamespace bool
 }
 
@@ -62,13 +64,46 @@ func IsCredentialsError(err error) bool {
 	return errors.As(err, &credErr)
 }
 
+// DisplayName returns the name of the Atelier's metrics backend for messages.
+func DisplayName(atelier *autoscalingv1alpha1.Atelier) string {
+	if atelier.Spec.MetricsSourceType() == autoscalingv1alpha1.MetricsSourceClickHouse {
+		return "ClickHouse"
+	}
+	return "Prometheus"
+}
+
+// SecretRef returns the reference to the credentials of the Atelier's metrics
+// backend, or nil.
+func SecretRef(atelier *autoscalingv1alpha1.Atelier) *corev1.SecretReference {
+	if atelier.Spec.MetricsSourceType() != autoscalingv1alpha1.MetricsSourceClickHouse {
+		return atelier.Spec.Prometheus.SecretRef
+	}
+	if atelier.Spec.MetricsSource.ClickHouse == nil {
+		return nil
+	}
+	return atelier.Spec.MetricsSource.ClickHouse.SecretRef
+}
+
+// ValidateCluster checks that a workload's cluster suits the cluster label or
+// attribute of the Atelier's metrics backend.
+func ValidateCluster(atelier *autoscalingv1alpha1.Atelier, cluster string) error {
+	if atelier.Spec.MetricsSourceType() != autoscalingv1alpha1.MetricsSourceClickHouse {
+		return metrics.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, cluster)
+	}
+	var attribute string
+	if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil {
+		attribute = ch.ClusterAttribute
+	}
+	return metrics.ValidateClusterAttribute(attribute, cluster)
+}
+
 // New creates the metrics source of the Atelier. It reads the credentials
 // Secret with reader but does not contact the backend.
 //
-// The Secret is only read from controllerNamespace unless
-// opts.AllowAnySecretNamespace is set; a secretRef elsewhere fails with an
-// error satisfying secretref.IsNamespaceError. Failures to get the Secret are
-// a *CredentialsError, anything else is an invalid configuration.
+// The Secret is only read from controllerNamespace; a secretRef elsewhere
+// fails with an error satisfying secretref.IsNamespaceError. For Prometheus,
+// opts.AllowAnySecretNamespace lifts this. Failures to get the Secret are a
+// *CredentialsError, anything else is an invalid configuration.
 func New(
 	ctx context.Context,
 	reader client.Reader,
@@ -76,7 +111,19 @@ func New(
 	controllerNamespace string,
 	opts Options,
 ) (metrics.Source, error) {
-	spec := atelier.Spec.Prometheus
+	switch t := atelier.Spec.MetricsSourceType(); t {
+	case autoscalingv1alpha1.MetricsSourcePrometheus:
+		return newPrometheus(ctx, reader, atelier.Spec.Prometheus, controllerNamespace, opts)
+	case autoscalingv1alpha1.MetricsSourceClickHouse:
+		return newClickHouse(ctx, reader, atelier.Spec.MetricsSource.ClickHouse, controllerNamespace)
+	default:
+		return nil, fmt.Errorf("unsupported metricsSource.type %q", t)
+	}
+}
+
+func newPrometheus(
+	ctx context.Context, reader client.Reader, spec autoscalingv1alpha1.PrometheusConfig, controllerNamespace string, opts Options,
+) (metrics.Source, error) {
 	cfg := prometheus.Config{
 		URL:                spec.URL,
 		InsecureSkipVerify: spec.InsecureSkipVerify,
@@ -96,6 +143,48 @@ func New(
 	// Returned separately so that a failure is a nil interface, not one
 	// holding a nil *prometheus.Client.
 	c, err := prometheus.NewClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func newClickHouse(
+	ctx context.Context, reader client.Reader, spec *autoscalingv1alpha1.ClickHouseConfig, controllerNamespace string,
+) (metrics.Source, error) {
+	if spec == nil {
+		return nil, errors.New("metricsSource.clickhouse is required when metricsSource.type is clickhouse")
+	}
+	cfg := clickhouse.Config{
+		URL:                spec.URL,
+		InsecureSkipVerify: spec.InsecureSkipVerify,
+		Database:           spec.Database,
+		Preset:             string(spec.Preset),
+		ClusterAttribute:   spec.ClusterAttribute,
+		Queries:            spec.Queries,
+	}
+	if spec.Tables != nil {
+		cfg.GaugeTable, cfg.SumTable = spec.Tables.Gauge, spec.Tables.Sum
+	}
+	if spec.MaxExecutionTime != nil {
+		d, err := spec.MaxExecutionTime.Parse()
+		if err != nil {
+			return nil, fmt.Errorf("invalid metricsSource.clickhouse.maxExecutionTime: %w", err)
+		}
+		cfg.MaxExecutionTime = d
+	}
+	if spec.SecretRef != nil {
+		secret, err := secretref.Get(ctx, reader, controllerNamespace, *spec.SecretRef)
+		if err != nil {
+			return nil, &CredentialsError{Err: err}
+		}
+		cfg.Username = string(secret.Data["username"])
+		cfg.Password = string(secret.Data["password"])
+		if cfg.Username == "" {
+			return nil, &CredentialsError{Err: fmt.Errorf("the Secret %s has no key username", spec.SecretRef.Name)}
+		}
+	}
+	c, err := clickhouse.NewClient(cfg)
 	if err != nil {
 		return nil, err
 	}

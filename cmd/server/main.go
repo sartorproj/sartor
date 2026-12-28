@@ -130,10 +130,12 @@ func main() {
 		setupLog.Error(err, "invalid --workload-source")
 		os.Exit(1)
 	}
+	controllerNamespace := controller.ResolveControllerNamespace()
+
 	var mcpWrites *api.MCPWriteOptions
 	if mcpWritesAllowed(enableMCP, mcpAllowWrites, mcpAuth, len(apiKeys), setupLog) {
 		mcpWrites = &api.MCPWriteOptions{
-			ControllerNamespace: controller.ResolveControllerNamespace(),
+			ControllerNamespace: controllerNamespace,
 			WorkloadSource:      workloadSource,
 		}
 		setupLog.Info("MCP writes enabled: apply_recommendations is registered",
@@ -144,7 +146,9 @@ func main() {
 	if enableCORS && len(origins) == 0 {
 		setupLog.Info("--enable-cors has no effect without --cors-allowed-origins; CORS stays disabled")
 	}
-	handler := newHandler(api.NewHandler(k8sClient), handlerOptions{
+	apiHandler := api.NewHandler(k8sClient)
+	apiHandler.SetControllerNamespace(controllerNamespace)
+	handler := newHandler(apiHandler, handlerOptions{
 		apiKeys:     apiKeys,
 		corsOrigins: origins,
 		enableMCP:   enableMCP,

@@ -44,7 +44,7 @@
 ### Prerequisites
 
 - Kubernetes cluster (v1.11.3+)
-- Prometheus or VictoriaMetrics with cAdvisor container metrics (kube-state-metrics recommended)
+- Prometheus or VictoriaMetrics with cAdvisor container metrics (kube-state-metrics recommended), or [ClickHouse](docs/configuration.md#clickhouse) with metrics from the OpenTelemetry collector
 - GitHub repository access (only needed for Git write-back)
 - kubectl configured to access your cluster
 

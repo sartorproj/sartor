@@ -1,0 +1,22 @@
+-- CPU and memory samples of the workload's containers, from cAdvisor metrics
+-- scraped by the prometheus receiver. Its labels are data point attributes.
+-- The receiver stores a counter scraped without type information as a gauge.
+{{define "usageMetrics"}}
+    'container_cpu_usage_seconds_total', 'container_memory_working_set_bytes'
+{{end}}
+{{define "containerFilter"}}
+    Attributes['namespace'] = {namespace:String}
+    AND Attributes['container'] NOT IN ('', 'POD')
+    AND match(Attributes['pod'], {podRegex:String})
+    AND {{template "clusterFilter" .}}
+{{end}}
+SELECT
+    Attributes['container'] AS container,
+    Attributes['pod'] AS pod,
+    series,
+    if(name = 'container_cpu_usage_seconds_total', 'cpu_seconds', 'memory_bytes') AS metric,
+    t,
+    v
+FROM (
+    {{points "usageMetrics" "containerFilter"}}
+)

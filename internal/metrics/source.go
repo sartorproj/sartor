@@ -16,8 +16,8 @@ limitations under the License.
 
 // Package metrics defines what Sartor reads from a metrics backend: the
 // Source interface and the types it returns. Backends live in subpackages
-// (prometheus) and are created by the factory subpackage; metricstest has a
-// fake Source for tests.
+// (prometheus, clickhouse) and are created by the factory subpackage;
+// metricstest has a fake Source for tests.
 package metrics
 
 import (
@@ -36,7 +36,8 @@ var ErrNotSupported = errors.New("not supported by this metrics source")
 // is collected, their state.
 //
 // Implementations validate their input with ValidateQueryTarget and
-// ValidateCluster before building a query, and are safe for concurrent use.
+// ValidateCluster (or ValidateClusterAttribute) before building a query, and
+// are safe for concurrent use.
 type Source interface {
 	// CheckConnection verifies that the backend answers queries with the
 	// configured address and credentials.

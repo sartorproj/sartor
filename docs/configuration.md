@@ -10,7 +10,8 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `prometheus` | PrometheusConfig | Yes | Prometheus connection settings |
+| `prometheus` | PrometheusConfig | Unless `metricsSource.type` is `clickhouse` | Prometheus connection settings |
+| `metricsSource` | MetricsSourceConfig | No | Metrics backend; without it, usage is read from `prometheus`. See [ClickHouse](#clickhouse) |
 | `gitProvider` | GitProviderConfig | Yes | Git provider configuration |
 | `safetyRails` | SafetyRailsConfig | No | Resource limits and constraints |
 | `prSettings` | PRSettingsConfig | No | Pull request behavior settings |
@@ -21,9 +22,9 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 
 ### Durations
 
-`defaultAnalysisWindow`, `prSettings.cooldownPeriod` and a Tailoring's `analysisWindow` are written in hours, minutes and seconds, for example `168h`, `1h30m` or `90m`. Days and weeks are not supported: write `168h`, not `7d`. The API server rejects other values.
+`defaultAnalysisWindow`, `prSettings.cooldownPeriod` and a Tailoring's `analysisWindow`, as well as `maxExecutionTime` of the [ClickHouse](#clickhouse) settings, are written in hours, minutes and seconds, for example `168h`, `1h30m` or `90m`. Days and weeks are not supported: write `168h`, not `7d`. The API server rejects other values.
 
-Older CRDs accepted any text, so a value that can't be read may still be stored. It counts as unset, until you correct it:
+Older CRDs accepted any text in the first three, so a value that can't be read may still be stored. It counts as unset, until you correct it:
 
 - For `analysisWindow` the Atelier's `defaultAnalysisWindow` is used, and `168h` when that can't be read either. The `Analyzed` condition of the Tailoring stays `True`, with reason `InvalidAnalysisWindow` and a message that names the value and the window used.
 - For `cooldownPeriod`, `168h` is used. The Atelier gets the condition `DurationsValid` with status `False`, which names the fields. It is absent when all durations can be read.
@@ -41,6 +42,86 @@ prometheus:
   insecureSkipVerify: false
   clusterLabel: cluster  # Optional: label holding the cluster name when one backend stores several clusters
 ```
+
+### ClickHouse
+
+Usage can be read from ClickHouse instead of Prometheus, from the tables of the OpenTelemetry collector's [ClickHouse exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/clickhouseexporter). ClickStack (HyperDX) uses the same tables.
+
+```yaml
+metricsSource:
+  type: clickhouse              # Or prometheus, the default
+  clickhouse:
+    url: "http://clickhouse:8123"   # HTTP interface, without credentials
+    database: default           # Optional, "default" by default
+    secretRef:                  # Optional: keys username and password
+      name: clickhouse-auth
+    insecureSkipVerify: false
+    preset: otel                # Or prometheus-names
+    clusterAttribute: k8s.cluster.name  # Optional: attribute holding the cluster name when the tables store several clusters
+    maxExecutionTime: 30s       # Limit of a query, at least 1s
+    tables:                     # Optional, the exporter's names by default
+      gauge: otel_metrics_gauge
+      sum: otel_metrics_sum
+```
+
+**Credentials.** The Secret must be in the namespace Sartor runs in, for the controller and for the API server, whose `spec.prometheus` accepts any namespace it can read. An API server running outside a cluster needs the environment variable `POD_NAMESPACE`.
+
+Create a user that can only read the two tables. Sartor's queries cannot write (`readonly=2`), but whoever can edit the Atelier can change the SQL they run:
+
+```sql
+CREATE USER sartor IDENTIFIED BY '...' SETTINGS readonly = 2;
+GRANT SELECT ON default.otel_metrics_gauge TO sartor;
+GRANT SELECT ON default.otel_metrics_sum TO sartor;
+```
+
+A user or profile with `readonly = 1` does not work, because Sartor sets the limits of each query.
+
+**Presets** select the metrics the queries read:
+
+| Preset | Usage | Replicas | Workload's pods |
+|--------|-------|----------|-----------------|
+| `otel` | `container.cpu.time` (or else `container.cpu.usage`) and `container.memory.working_set` of the kubeletstats receiver | `k8s.deployment.desired`, `k8s.statefulset.desired_pods` and `k8s.daemonset.desired_scheduled_nodes` of the k8s_cluster receiver | By the resource attribute `k8s.deployment.name`, `k8s.statefulset.name` or `k8s.daemonset.name`, which the k8sattributes processor adds; pods without any of them by name |
+| `prometheus-names` | `container_cpu_usage_seconds_total` and `container_memory_working_set_bytes` of cAdvisor, scraped by the prometheus receiver | `kube_deployment_spec_replicas`, `kube_statefulset_replicas` and `kube_daemonset_status_desired_number_scheduled` of kube-state-metrics | By name |
+
+Matching by name misses pods whose generated name was cut to 63 characters and cannot tell a Deployment `api` from a DaemonSet `api-5d4f8c7b9`; add the k8sattributes processor to avoid both. Sums must have cumulative temporality, the collector's default. Containers are measured as with Prometheus: CPU as a 5 minute rate, and percentiles over the busiest pod every 5 minutes.
+
+**Not available yet** with ClickHouse: the controller flag `--workload-source=metrics`; the scaling signals of autoscaled workloads, which are sized per pod instead; and the largest node's memory, so the guard that uses it is skipped.
+
+**Custom queries.** `queries` replaces built-in queries by name, for example, to read other tables:
+
+```yaml
+metricsSource:
+  type: clickhouse
+  clickhouse:
+    url: "http://clickhouse:8123"
+    queries:
+      usageSamples: |
+        SELECT container, pod, cityHash64(container, pod) AS series, 'memory_bytes' AS metric, toUnixTimestamp(time) AS t, bytes AS v
+        FROM {{.Database}}.container_memory AS m
+        WHERE namespace = {namespace:String} AND deployment = {workload:String}
+          AND m.time > toDateTime({start:UInt32} - {lookback:UInt32}) AND m.time <= toDateTime({end:UInt32})
+```
+
+| Query | Columns it must return | Used for |
+|-------|------------------------|----------|
+| `usageSamples` | `container`, `pod`, `series`, `metric` (`cpu_seconds` for a counter, `cpu_cores` or `memory_bytes`), `t` (unix seconds), `v` (NaN where the series ended) | Samples all usage queries are calculated from; usually the only one to replace |
+| `podUsage` | `container`, `pod`, `ts` (unix seconds), `cpu` (cores), `mem` (bytes) | Usage of each pod at each step; included in the queries below |
+| `containerUsage` | `container`, `cpu_p95`, `cpu_p99` (cores), `mem_p95`, `mem_p99` (bytes) | Recommendations |
+| `peakPodMemory` | `container`, `value` (bytes) | Memory requests at another percentile |
+| `usageHistory` | `container`, `ts`, `cpu`, `mem` | Forecasting strategies |
+| `usageSeries` | `ts`, `value`, `pods` | Usage charts |
+| `replicas` | `value`; no row when unknown | Replica count |
+
+A query can use these parameters, written as `{name:Type}` and bound by ClickHouse, never inserted into the text:
+
+| Parameters | Type | In |
+|------------|------|----|
+| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet` or `DaemonSet`), `podRegex` (matches the names of the workload's pods), `cluster`, `clusterAttribute` (empty when not set) | `String` | All queries |
+| `start`, `end` (unix seconds), `step`, `lookback` (seconds) | `UInt32` | All queries |
+| `quantile` (0 to 1) | `Float64` | `peakPodMemory` |
+| `container`, `resource` (`cpu` or `memory`), `aggregation` (`max`, `avg` or `sum`) | `String` | `usageSeries` |
+
+`{{.Database}}`, `{{.GaugeTable}}` and `{{.SumTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
 
 ### GitProviderConfig
 
@@ -204,7 +285,7 @@ target:
   kind: Deployment  # Deployment, StatefulSet, DaemonSet
   name: my-app
   namespace: my-namespace  # Optional: defaults to the Tailoring's namespace; used in queries and write-back
-  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel
+  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute
 ```
 
 ### WriteBackConfig
@@ -240,7 +321,8 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 
 ### AtelierStatus
 
-- `prometheusConnected`: Connection status
+- `metricsSourceType`, `metricsSourceConnected`, `lastMetricsSourceCheck`: Metrics backend in use and its connection status; also the `MetricsSourceConnected` condition
+- `prometheusConnected`: Connection status (only when Prometheus is the metrics backend)
 - `gitProviderConnected`: Connection status
 - `argoCDConnected`: Connection status (if enabled)
 - `managedTailorings`: Count of active Tailorings

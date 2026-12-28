@@ -124,23 +124,36 @@ func ValidateQueryTarget(namespace string, w Workload, containerName string) err
 	return nil
 }
 
-var labelNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+var (
+	labelNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+	// OpenTelemetry attribute names are dotted, for example k8s.cluster.name.
+	attributeNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_./-]*$`)
+)
 
 // ValidateCluster checks the cluster label name and requires a cluster value
 // when a label is configured, so a query can never span clusters.
 func ValidateCluster(clusterLabel, cluster string) error {
-	if clusterLabel == "" {
+	return validateCluster("prometheus.clusterLabel", "cluster label", labelNameRE, clusterLabel, cluster)
+}
+
+// ValidateClusterAttribute is ValidateCluster for ClickHouse's cluster attribute.
+func ValidateClusterAttribute(attribute, cluster string) error {
+	return validateCluster("metricsSource.clickhouse.clusterAttribute", "cluster attribute", attributeNameRE, attribute, cluster)
+}
+
+func validateCluster(field, what string, nameRE *regexp.Regexp, name, cluster string) error {
+	if name == "" {
 		if cluster != "" {
 			// Without the label the query would mix series of every cluster.
-			return fmt.Errorf("target cluster %q is set but the Atelier sets no prometheus.clusterLabel", cluster)
+			return fmt.Errorf("target cluster %q is set but the Atelier sets no %s", cluster, field)
 		}
 		return nil
 	}
-	if !labelNameRE.MatchString(clusterLabel) {
-		return fmt.Errorf("invalid cluster label %q", clusterLabel)
+	if !nameRE.MatchString(name) {
+		return fmt.Errorf("invalid %s %q", what, name)
 	}
 	if cluster == "" {
-		return fmt.Errorf("a target cluster is required when the Atelier sets prometheus.clusterLabel (%s)", clusterLabel)
+		return fmt.Errorf("a target cluster is required when the Atelier sets %s (%s)", field, name)
 	}
 	return nil
 }

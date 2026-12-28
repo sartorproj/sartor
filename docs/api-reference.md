@@ -19,7 +19,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 |------|-------------|
 | `GET /api/v1/tailorings`, `GET /api/v1/tailorings/{namespace}/{name}` | Tailorings (optional `namespace` filter on the list); see [Tailoring list](#tailoring-list) |
 | `GET /api/v1/tailorings/{namespace}/{name}/explanation` | [How each recommended value was calculated, and autoscaler advice](#recommendation-explanation) |
-| `GET /api/v1/atelier` | Atelier summary |
+| `GET /api/v1/atelier` | [Atelier summary](#atelier-summary) |
 | `GET /api/v1/dashboard/stats` | Dashboard statistics, including `underProvisioned`: the number of Tailorings whose `status.provisioning` is `underProvisioned` |
 | `GET /api/v1/recommendations/{namespace}/{tailoring}` | Last analysis of a Tailoring |
 | `GET /api/v1/analytics/savings` | [Request savings across all Tailorings](#savings), with optional cost figures |
@@ -34,6 +34,19 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/prometheus/forecast` | [Usage forecast of a container](#container-usage-forecast) |
 | `/api/v1/argocd/...` | ArgoCD applications, sync, refresh and detection (when enabled) |
 | `/api/v1/opencost/...` | OpenCost allocations, summaries and analytics (when enabled) |
+
+## Atelier Summary
+
+`GET /api/v1/atelier` returns the connections and settings of the Atelier. `metricsSource` describes the metrics backend in use:
+
+| Field | Description |
+|-------|-------------|
+| `metricsSource.type` | `prometheus` or `clickhouse` |
+| `metricsSource.url` | Address of the backend |
+| `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed |
+| `metricsSource.message` | Why the last connection check failed: the message of the `MetricsSourceConnected` condition without users, passwords and URL query strings. Absent when connected and until the first check |
+| `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel` or `prometheus-names` |
+| `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
 
 ## Tailoring List
 
@@ -1003,13 +1016,13 @@ The largest query held 1.6 million samples in memory, 3% of Prometheus' default 
 | `resourceType` | yes | | `cpu` or `memory` |
 | `kind` | no | `Deployment` | `Deployment`, `StatefulSet` or `DaemonSet` |
 | `window` | no | `1h` | Go duration (`30m`, `24h`, `168h`), more than 0 and at most `744h` (31 days) |
-| `cluster` | when the Atelier sets `prometheus.clusterLabel` | | Value of the cluster label; must be empty when no cluster label is set |
+| `cluster` | when the Atelier sets `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` | | Value of the cluster label or attribute; must be empty when none is set |
 | `aggregation` | no | `max` | How the pods are combined at each step: `max` (the busiest pod), `avg` (the sum over the pods with samples divided by their number at that step) or `sum` (all pods together) |
 | `include` | no | | `podCount` adds the number of pods with samples at each step |
 
 Namespace, workload and container names must be valid Kubernetes names. Invalid or missing parameters, including an unknown `aggregation` or `include` value, return `400` without querying Prometheus.
 
-Without `aggregation` and `include`, `data` is a list of `{"timestamp": <unix seconds>, "value": <number>}` of the busiest pod, with CPU as a 1m rate. CPU is in **cores**, memory in **MiB**.
+Without `aggregation` and `include`, `data` is a list of `{"timestamp": <unix seconds>, "value": <number>}` of the busiest pod, with CPU as a 1m rate (5m with a ClickHouse metrics source). CPU is in **cores**, memory in **MiB**.
 
 With `aggregation` or `include`, `data` is an object:
 
