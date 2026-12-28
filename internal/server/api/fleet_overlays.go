@@ -1,0 +1,318 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package api
+
+import (
+	"cmp"
+	"slices"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/metrics"
+)
+
+const (
+	// maxRecommendationAge is how many days a recommendation is carried
+	// forward when no newer one was recorded.
+	maxRecommendationAge = 2
+
+	fleetEventMerged = "merged"
+	fleetBasisMerged = "merged"
+	fleetRecommended = "recommended"
+)
+
+// FleetChanges is what the merged pull and merge requests of Sartor changed,
+// from the change records of the Tailorings.
+type FleetChanges struct {
+	// EventsFrom is since when changes are recorded (RFC 3339), which can be
+	// before the window; absent when there are no records.
+	EventsFrom string `json:"eventsFrom,omitempty"`
+	// Events are the merges since the start of the window, oldest first.
+	Events []FleetEvent `json:"events"`
+	// Savings is absent when there are no records.
+	Savings *FleetSavings `json:"savings,omitempty"`
+}
+
+// FleetEvent is a merged pull or merge request of one Tailoring.
+type FleetEvent struct {
+	// Time is the merge time (RFC 3339). The requests change later, when the
+	// merge is rolled out.
+	Time string `json:"time"`
+	// Type is merged.
+	Type     string `json:"type"`
+	Provider string `json:"provider,omitempty"`
+	Number   int    `json:"number"`
+	URL      string `json:"url,omitempty"`
+	Cluster  string `json:"cluster"`
+	// Namespace and Tailoring name the Tailoring.
+	Namespace string `json:"namespace"`
+	Tailoring string `json:"tailoring"`
+	// CPUCores and MemoryGiB are the change of the requests, times the
+	// replicas: negative when they shrink. Absent when unknown.
+	CPUCores  *float64 `json:"cpuCores,omitempty"`
+	MemoryGiB *float64 `json:"memoryGiB,omitempty"`
+}
+
+// FleetSavings is the running total of the request decreases of the events,
+// one value per timestamp: null before EventsFrom, negative when the requests
+// grew.
+type FleetSavings struct {
+	CPUCores  []*float64 `json:"cpuCores"`
+	MemoryGiB []*float64 `json:"memoryGiB"`
+	// Basis is merged: changes count from their merge.
+	Basis string `json:"basis"`
+}
+
+// fleetChanges returns the changes merged since start, and the savings at
+// each of timestamps.
+func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, timestamps []int64) FleetChanges {
+	type merge struct {
+		at    time.Time
+		event FleetEvent
+	}
+	var merges []merge
+	var from, completeFrom time.Time
+	for _, t := range items {
+		var oldest time.Time
+		for i := range t.Status.Changes {
+			c := &t.Status.Changes[i]
+			// One without values was opened before changes were recorded.
+			if at := c.CreatedAt.Time; len(c.Written) > 0 && (oldest.IsZero() || at.Before(oldest)) {
+				oldest = at
+			}
+			if c.State != provider.StateMerged || c.MergedAt == nil || c.MergedAt.Time.Before(start) {
+				continue
+			}
+			e := FleetEvent{
+				Time: c.MergedAt.UTC().Format(time.RFC3339), Type: fleetEventMerged,
+				Provider: c.Provider, Number: c.PRNumber, URL: c.PRUrl,
+				Cluster: t.Spec.Target.Cluster, Namespace: t.Namespace, Tailoring: t.Name,
+			}
+			e.CPUCores, e.MemoryGiB = changeSize(c)
+			merges = append(merges, merge{c.MergedAt.Time, e})
+		}
+		if !oldest.IsZero() && (from.IsZero() || oldest.Before(from)) {
+			from = oldest
+		}
+		// A full list may have dropped older changes.
+		if len(t.Status.Changes) >= autoscalingv1alpha1.MaxChangeRecords && oldest.After(completeFrom) {
+			completeFrom = oldest
+		}
+	}
+	slices.SortFunc(merges, func(a, b merge) int {
+		return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.event.Namespace, b.event.Namespace),
+			cmp.Compare(a.event.Tailoring, b.event.Tailoring), cmp.Compare(a.event.Number, b.event.Number))
+	})
+
+	out := FleetChanges{Events: make([]FleetEvent, 0, len(merges))}
+	for _, m := range merges {
+		out.Events = append(out.Events, m.event)
+	}
+	if from.IsZero() {
+		return out
+	}
+	if completeFrom.After(from) {
+		from = completeFrom
+	}
+	out.EventsFrom = from.UTC().Format(time.RFC3339)
+	if len(timestamps) == 0 {
+		return out
+	}
+
+	out.Savings = &FleetSavings{
+		CPUCores: make([]*float64, len(timestamps)), MemoryGiB: make([]*float64, len(timestamps)), Basis: fleetBasisMerged,
+	}
+	var cores, gib float64
+	next := 0
+	for i, ts := range timestamps {
+		for ; next < len(merges) && merges[next].at.Unix() <= ts; next++ {
+			if e := merges[next].event; e.CPUCores != nil {
+				cores -= *e.CPUCores
+				gib -= *e.MemoryGiB
+			}
+		}
+		if ts >= from.Unix() {
+			c, g := cores, gib
+			out.Savings.CPUCores[i], out.Savings.MemoryGiB[i] = &c, &g
+		}
+	}
+	return out
+}
+
+// changeSize returns by how much c changed the total requests in cores and
+// GiB, or nil when its values or the replicas are unknown.
+func changeSize(c *autoscalingv1alpha1.ChangeRecord) (cores, gib *float64) {
+	if c.Replicas == nil || len(c.Written) == 0 {
+		return nil, nil
+	}
+	var milli, bytes int64
+	for _, w := range c.Written {
+		var before autoscalingv1alpha1.ResourceRequirements
+		for _, b := range c.Before {
+			if b.Name == w.Name {
+				before = b.ResourceRequirements
+			}
+		}
+		milli += requestChange(before, w.ResourceRequirements, cpuRequest, true)
+		bytes += requestChange(before, w.ResourceRequirements, memoryRequest, false)
+	}
+	replicas := float64(*c.Replicas)
+	cpu, memory := float64(milli)*replicas/1000, float64(bytes)*replicas/bytesPerGiB
+	return &cpu, &memory
+}
+
+// requestChange returns by how much writing written changed a request of one
+// pod. A value that was not written did not change.
+func requestChange(
+	before, written autoscalingv1alpha1.ResourceRequirements,
+	request func(autoscalingv1alpha1.ResourceRequirements) *resource.Quantity, milli bool,
+) int64 {
+	after, ok := requestValue(request(written), milli)
+	if !ok {
+		return 0
+	}
+	old, ok := requestValue(request(before), milli)
+	if !ok {
+		// Kubernetes requests the limit when there is only a limit. Without
+		// either, nothing was requested.
+		old, _ = requestValue(request(autoscalingv1alpha1.ResourceRequirements{Requests: before.Limits}), milli)
+	}
+	return after - old
+}
+
+// dayRecommendation is what the Tailorings recommended on one day.
+type dayRecommendation struct {
+	// recorded are the workloads with a recommendation for the day. cores and
+	// bytes are what it asks for, times the replicas of that day.
+	recorded     []metrics.WorkloadRef
+	cores, bytes float64
+	// others are the workloads without one.
+	others []metrics.WorkloadRef
+	// part holds what the counterpart workloads requested.
+	part *fleetPart
+}
+
+// recommendationOn returns the recommendations for the UTC day that starts at
+// day. A workload without one on the day counts with that of up to
+// maxRecommendationAge days before.
+func recommendationOn(day time.Time, workloads []managedWorkload) dayRecommendation {
+	var r dayRecommendation
+	for _, w := range workloads {
+		var latest *autoscalingv1alpha1.RecommendationPoint
+		for i := range w.history {
+			p := &w.history[i]
+			age := day.Sub(p.Time.UTC().Truncate(fleetDay))
+			// Without one of the values it is not known what is recommended.
+			if age < 0 || age > maxRecommendationAge*fleetDay ||
+				p.Replicas == nil || p.CPURequestMilli == nil || p.MemoryRequestMiB == nil {
+				continue
+			}
+			if latest == nil || p.Time.After(latest.Time.Time) {
+				latest = p
+			}
+		}
+		if latest == nil {
+			r.others = append(r.others, w.WorkloadRef)
+			continue
+		}
+		r.recorded = append(r.recorded, w.WorkloadRef)
+		replicas := float64(*latest.Replicas)
+		r.cores += float64(*latest.CPURequestMilli) / 1000 * replicas
+		r.bytes += float64(*latest.MemoryRequestMiB) * bytesPerMiB * replicas
+	}
+	return r
+}
+
+// counterpart returns the workloads whose requests are needed to turn the
+// recommendations into a total comparable to Requested. For the managed
+// workloads those without a recommendation are added at their requests. For
+// all pods the requests of those with one are replaced. It is empty when
+// nothing is recommended or nothing else is needed.
+func (r dayRecommendation) counterpart(scope string) []metrics.WorkloadRef {
+	switch {
+	case len(r.recorded) == 0:
+		return nil
+	case scope == fleetScopeAll:
+		return r.recorded
+	default:
+		return r.others
+	}
+}
+
+func (r dayRecommendation) ready(scope string) bool {
+	return len(r.counterpart(scope)) == 0 || r.part.ready()
+}
+
+// addRecommendation sets the recommended totals at the steps of a day. They
+// stay null when some of the requests they consist of are unknown.
+func (t *fleetTotal) addRecommendation(steps []int64, r dayRecommendation, scope string) {
+	if len(r.recorded) == 0 {
+		return
+	}
+	for _, x := range []struct {
+		name        string
+		total       *resourceTotal
+		recommended float64
+		counterpart func(*metrics.FleetSeries) []*float64
+	}{
+		{metrics.ResourceTypeCPU, &t.cpu, r.cores, func(s *metrics.FleetSeries) []*float64 { return s.CPU.Requested }},
+		{metrics.ResourceTypeMemory, &t.memory, r.bytes, func(s *metrics.FleetSeries) []*float64 { return s.Memory.Requested }},
+	} {
+		if x.total.recommended == nil {
+			x.total.recommended = make([]*float64, len(x.total.Requested))
+		}
+		var counterpart []*float64
+		if len(r.counterpart(scope)) > 0 {
+			if !r.ready(scope) {
+				continue
+			}
+			i := slices.IndexFunc(r.part.series.Errors, func(e metrics.FleetSeriesError) bool {
+				return e.Resource == x.name && e.Series == metrics.FleetRequested
+			})
+			if i >= 0 {
+				t.addError(x.name, fleetRecommended, r.part.series.Errors[i].Err)
+				continue
+			}
+			counterpart = x.counterpart(r.part.series)
+		}
+		for i, ts := range steps {
+			at, ok := t.index[ts]
+			if !ok {
+				continue
+			}
+			requested, other := x.total.Requested[at], 0.0
+			if i < len(counterpart) && counterpart[i] != nil {
+				other = *counterpart[i]
+			} else if requested == nil && (counterpart != nil || scope == fleetScopeAll) {
+				// There is no data at all. With data, workloads that are not
+				// in it had no pods.
+				continue
+			}
+			v := x.recommended + other
+			if scope == fleetScopeAll {
+				if requested == nil {
+					continue
+				}
+				v = x.recommended + max(0, *requested-other)
+			}
+			x.total.recommended[at] = &v
+		}
+	}
+}

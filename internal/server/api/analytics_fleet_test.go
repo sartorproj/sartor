@@ -155,21 +155,31 @@ func TestManagedWorkloads(t *testing.T) {
 		inCluster(fleetTailoring("example-remote", "app"), "east", "tools"),
 	}
 
-	got, excluded := managedWorkloads(items, "", mustFleetQuery(t, ""))
+	pointers := func(items ...autoscalingv1alpha1.Tailoring) []*autoscalingv1alpha1.Tailoring {
+		out := make([]*autoscalingv1alpha1.Tailoring, 0, len(items))
+		for i := range items {
+			out = append(out, &items[i])
+		}
+		return out
+	}
+	got, excluded := managedWorkloads(pointers(items...), "")
 	assert.Equal(t, []metrics.WorkloadRef{
 		{Namespace: "apps", Workload: metrics.Workload{Kind: metrics.KindDeployment, Name: "example-api"}, Containers: []string{"app", "sidecar"}},
 		{Namespace: "apps", Workload: metrics.Workload{Kind: metrics.KindDeployment, Name: "example-web"}, Containers: []string{"web"}},
-	}, got)
+	}, workloadRefs(got))
 	assert.Equal(t, FleetExcluded{NotAnalyzed: 1, InvalidTarget: 3}, excluded)
 
-	got, excluded = managedWorkloads(items, "cluster", mustFleetQuery(t, "cluster=east&namespace=tools"))
+	got, excluded = managedWorkloads(pointers(items[6]), "cluster")
 	require.Len(t, got, 1)
 	assert.Equal(t, "example-remote", got[0].Name)
-	assert.Zero(t, excluded, "Tailorings outside the filters are not counted")
+	assert.Zero(t, excluded)
 
-	got, _ = managedWorkloads(items, "", mustFleetQuery(t, "namespace=other"))
-	assert.NotNil(t, got, "nil would mean every workload")
-	assert.Empty(t, got)
+	got, _ = managedWorkloads(nil, "")
+	assert.NotNil(t, workloadRefs(got), "nil would mean every workload")
+
+	q := mustFleetQuery(t, "cluster=east&namespace=tools")
+	assert.True(t, q.matches(&items[6]))
+	assert.False(t, q.matches(&items[0]))
 }
 
 func TestFleetReport(t *testing.T) {
@@ -264,7 +274,7 @@ func TestFleetReport_NotSupported(t *testing.T) {
 	require.NoError(t, err)
 	data, err := json.Marshal(report)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"scope":"managed","workloads":1,"window":"168h","step":"1h","supported":false,"partial":false,"timestamps":[]}`, string(data))
+	assert.JSONEq(t, `{"scope":"managed","workloads":1,"window":"168h","step":"1h","supported":false,"partial":false,"timestamps":[],"events":[]}`, string(data))
 }
 
 // Slow days are left out of the first answer and finish without it.
@@ -402,7 +412,7 @@ func TestHandler_GetFleet(t *testing.T) {
 	assert.True(t, resp.Data.Supported)
 	require.Len(t, resp.Data.Memory.Requested, 168)
 	assert.InDelta(t, 2, *resp.Data.Memory.Requested[167], 0)
-	for _, field := range []string{"recommended", "events", "savings", "errors", "excluded"} {
+	for _, field := range []string{"recommended", "savings", "errors", "excluded"} {
 		assert.NotContains(t, rec.Body.String(), `"`+field, "a field that is not available is absent")
 	}
 

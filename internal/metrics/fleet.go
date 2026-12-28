@@ -63,6 +63,9 @@ type FleetQuery struct {
 	Step       time.Duration
 	// CountWithoutLimit also counts the containers without a limit at End.
 	CountWithoutLimit bool
+	// RequestedOnly tells that only Requested is needed. A source may ignore
+	// it and return everything.
+	RequestedOnly bool
 }
 
 // FleetSeries holds the totals of a FleetQuery. CPU is in cores, memory in

@@ -85,6 +85,10 @@ type FleetReport struct {
 	// CPU is in cores, Memory in GiB.
 	CPU    *FleetResource `json:"cpu,omitempty"`
 	Memory *FleetResource `json:"memory,omitempty"`
+	// RecommendedFrom is the first step with a recommended value (RFC 3339);
+	// absent without any and while Partial.
+	RecommendedFrom string `json:"recommendedFrom,omitempty"`
+	FleetChanges
 	// Errors lists the series that could not be read for some of the window.
 	Errors []FleetError `json:"errors,omitempty"`
 }
@@ -105,6 +109,9 @@ type FleetResource struct {
 	Requested []*float64 `json:"requested"`
 	Limits    []*float64 `json:"limits"`
 	Usage     []*float64 `json:"usage"`
+	// Recommended is Requested with the day's recommendations applied; absent
+	// when none are recorded in the window.
+	Recommended []*float64 `json:"recommended,omitempty"`
 	// ContainersWithoutLimit is counted at the last timestamp; absent when
 	// unknown.
 	ContainersWithoutLimit *int32 `json:"containersWithoutLimit,omitempty"`
@@ -225,21 +232,33 @@ func (h *Handler) fleetReport(ctx context.Context, q fleetQuery) (*FleetReport, 
 	return h.fleet.report(ctx, source, sourceKey, clusterLabel, items, q)
 }
 
-// managedWorkloads returns the workloads of the Tailorings that match q with
-// the containers of their last analysis, and counts the Tailorings left out.
-// Two Tailorings with the same target are one workload.
-func managedWorkloads(items []autoscalingv1alpha1.Tailoring, clusterLabel string, q fleetQuery) ([]metrics.WorkloadRef, FleetExcluded) {
+// managedWorkload is a workload with a Tailoring.
+type managedWorkload struct {
+	metrics.WorkloadRef
+	// history holds the daily recommendations of its Tailorings.
+	history []autoscalingv1alpha1.RecommendationPoint
+}
+
+// workloadRefs is not nil even when empty: nil would select every pod.
+func workloadRefs(workloads []managedWorkload) []metrics.WorkloadRef {
+	refs := make([]metrics.WorkloadRef, 0, len(workloads))
+	for _, w := range workloads {
+		refs = append(refs, w.WorkloadRef)
+	}
+	return refs
+}
+
+// managedWorkloads returns the workloads of the given Tailorings with the
+// containers of their last analysis, and counts the Tailorings left out. Two
+// Tailorings with the same target are one workload.
+func managedWorkloads(items []*autoscalingv1alpha1.Tailoring, clusterLabel string) ([]managedWorkload, FleetExcluded) {
 	type target struct {
 		namespace string
 		metrics.Workload
 	}
-	containers := map[target]map[string]bool{}
+	byTarget := map[target]*managedWorkload{}
 	var excluded FleetExcluded
-	for i := range items {
-		t := &items[i]
-		if !q.matches(t) {
-			continue
-		}
+	for _, t := range items {
 		key := target{t.TargetNamespace(), metrics.Workload{
 			Kind: t.Spec.Target.Kind, Name: t.Spec.Target.Name, Cluster: t.Spec.Target.Cluster,
 		}}
@@ -251,28 +270,30 @@ func managedWorkloads(items []autoscalingv1alpha1.Tailoring, clusterLabel string
 			excluded.InvalidTarget++
 			continue
 		}
-		if containers[key] == nil {
-			containers[key] = map[string]bool{}
+		w := byTarget[key]
+		if w == nil {
+			w = &managedWorkload{WorkloadRef: metrics.WorkloadRef{Namespace: key.namespace, Workload: key.Workload}}
+			byTarget[key] = w
 		}
 		for _, c := range t.Status.LastAnalysis.Containers {
-			containers[key][c.Name] = true
+			w.Containers = append(w.Containers, c.Name)
 		}
+		w.history = append(w.history, t.Status.RecommendationHistory...)
 	}
 
-	// Not nil even when empty: nil would select every pod.
-	refs := make([]metrics.WorkloadRef, 0, len(containers))
-	for key, names := range containers {
-		refs = append(refs, metrics.WorkloadRef{
-			Namespace: key.namespace, Workload: key.Workload, Containers: slices.Sorted(maps.Keys(names)),
-		})
+	workloads := make([]managedWorkload, 0, len(byTarget))
+	for _, w := range byTarget {
+		slices.Sort(w.Containers)
+		w.Containers = slices.Compact(w.Containers)
+		workloads = append(workloads, *w)
 	}
 	// A stable order keeps the cache key of the same workloads the same.
-	slices.SortFunc(refs, func(a, b metrics.WorkloadRef) int {
+	slices.SortFunc(workloads, func(a, b managedWorkload) int {
 		return slices.Compare(
 			[]string{a.Cluster, a.Namespace, a.Kind, a.Name},
 			[]string{b.Cluster, b.Namespace, b.Kind, b.Name})
 	})
-	return refs, excluded
+	return workloads, excluded
 }
 
 func validFleetTarget(namespace string, w metrics.Workload, clusterLabel string, containers []autoscalingv1alpha1.ContainerRecommendation) bool {
@@ -288,12 +309,20 @@ func validFleetTarget(namespace string, w metrics.Workload, clusterLabel string,
 }
 
 // report reads the fleet series of q from source, waiting for them until ctx
-// is done.
+// is done, and adds what the Tailorings recorded.
 func (c *fleetCache) report(
 	ctx context.Context, source metrics.Source, sourceKey, clusterLabel string,
 	items []autoscalingv1alpha1.Tailoring, q fleetQuery,
 ) (*FleetReport, error) {
-	workloads, excluded := managedWorkloads(items, clusterLabel, q)
+	matching := make([]*autoscalingv1alpha1.Tailoring, 0, len(items))
+	for i := range items {
+		if q.matches(&items[i]) {
+			matching = append(matching, &items[i])
+		}
+	}
+	workloads, excluded := managedWorkloads(matching, clusterLabel)
+	now := time.Now()
+	start, end := q.window.timeRange(now)
 	report := &FleetReport{
 		Scope: q.scope, Workloads: len(workloads), Window: hours(q.window.length), Step: hours(q.window.step),
 		Timestamps: []int64{},
@@ -303,51 +332,74 @@ func (c *fleetCache) report(
 	}
 	reader, ok := source.(metrics.FleetReader)
 	if !ok {
+		report.FleetChanges = fleetChanges(matching, start, nil)
 		return report, nil
 	}
 	report.Supported = true
 
-	now := time.Now()
-	start, end := q.window.timeRange(now)
 	base := metrics.FleetQuery{
 		Clusters: slices.Sorted(maps.Keys(q.clusters)), Namespaces: slices.Sorted(maps.Keys(q.namespaces)),
 		Start: start, End: end, Step: q.window.step,
 	}
-	if q.scope == fleetScopeManaged {
-		base.Workloads = workloads
-	}
 	report.Timestamps = base.Steps()
+	report.FleetChanges = fleetChanges(matching, start, report.Timestamps)
 	total := newFleetTotal(report.Timestamps)
 	if q.scope == fleetScopeAll || len(workloads) > 0 {
-		var parts []*fleetPart
-		for _, day := range fleetDays(base) {
+		get := func(day metrics.FleetQuery) *fleetPart {
 			finished := !now.Before(day.Start.Add(fleetDay))
-			parts = append(parts, c.get(fleetKey(sourceKey, day), finished, func(ctx context.Context) (*metrics.FleetSeries, error) {
+			return c.get(fleetKey(sourceKey, day), finished, func(ctx context.Context) (*metrics.FleetSeries, error) {
 				return reader.GetFleetSeries(ctx, day)
-			}))
+			})
 		}
-		for _, p := range parts {
-			if !p.wait(ctx) {
-				report.Partial = true
-				continue
+		if q.scope == fleetScopeManaged {
+			base.Workloads = workloadRefs(workloads)
+		}
+		days := fleetDays(base)
+		parts := make([]*fleetPart, len(days))
+		for i, day := range days {
+			parts[i] = get(day)
+		}
+		// Asked for last, so that the recommendations do not delay the rest.
+		recommendations := make([]dayRecommendation, len(days))
+		for i, day := range days {
+			recommendations[i] = recommendationOn(day.Start, workloads)
+			if refs := recommendations[i].counterpart(q.scope); len(refs) > 0 {
+				day.Workloads, day.RequestedOnly, day.CountWithoutLimit = refs, true, false
+				recommendations[i].part = get(day)
 			}
-			if p.err != nil {
-				return nil, internalError("Failed to read the fleet series: %v", p.err)
+		}
+		for i := range days {
+			for _, p := range []*fleetPart{parts[i], recommendations[i].part} {
+				if p.wait(ctx) && p.err != nil {
+					return nil, internalError("Failed to read the fleet series: %v", p.err)
+				}
 			}
-			total.add(p.series)
+			if parts[i].ready() {
+				total.add(parts[i].series)
+			}
+			report.Partial = report.Partial || !parts[i].ready() || !recommendations[i].ready(q.scope)
+			total.addRecommendation(days[i].Steps(), recommendations[i], q.scope)
 		}
 	}
 
 	report.CPU, report.Memory = fleetResource(total.cpu, 1), fleetResource(total.memory, bytesPerGiB)
 	report.Errors = total.errors
-	if first, ok := firstFleetData(report.Timestamps, &total.cpu, &total.memory); ok && !report.Partial {
-		report.DataFrom = time.Unix(first, 0).UTC().Format(time.RFC3339)
+	if !report.Partial {
+		report.DataFrom = fleetTime(firstFleetData(report.Timestamps, &total.cpu.FleetResource, &total.memory.FleetResource))
+		report.RecommendedFrom = fleetTime(firstValue(report.Timestamps, total.cpu.recommended, total.memory.recommended))
 	}
 	return report, nil
 }
 
+// fleetTime formats a step, or returns "" when there is none.
+func fleetTime(ts int64, ok bool) string {
+	if !ok {
+		return ""
+	}
+	return time.Unix(ts, 0).UTC().Format(time.RFC3339)
+}
+
 // wait waits for the part until ctx is done and reports whether it is ready.
-// A part that was not started never is.
 func (p *fleetPart) wait(ctx context.Context) bool {
 	if p == nil {
 		return false
@@ -389,10 +441,17 @@ func fleetKey(sourceKey string, q metrics.FleetQuery) string {
 	return string(h.Sum(nil))
 }
 
+// resourceTotal is the totals of one resource with the recommended ones,
+// which are nil without any recommendation.
+type resourceTotal struct {
+	metrics.FleetResource
+	recommended []*float64
+}
+
 // fleetTotal puts the parts of a window together.
 type fleetTotal struct {
 	index       map[int64]int
-	cpu, memory metrics.FleetResource
+	cpu, memory resourceTotal
 	errors      []FleetError
 }
 
@@ -401,8 +460,8 @@ func newFleetTotal(timestamps []int64) *fleetTotal {
 	for i, ts := range timestamps {
 		t.index[ts] = i
 	}
-	for _, r := range []*metrics.FleetResource{&t.cpu, &t.memory} {
-		for _, values := range fleetValueSlices(r) {
+	for _, r := range []*resourceTotal{&t.cpu, &t.memory} {
+		for _, values := range fleetValueSlices(&r.FleetResource) {
 			*values = make([]*float64, len(timestamps))
 		}
 	}
@@ -415,9 +474,12 @@ func fleetValueSlices(r *metrics.FleetResource) [3]*[]*float64 {
 }
 
 func (t *fleetTotal) add(part *metrics.FleetSeries) {
-	for _, r := range []struct{ into, from *metrics.FleetResource }{{&t.cpu, &part.CPU}, {&t.memory, &part.Memory}} {
+	for _, r := range []struct {
+		into *resourceTotal
+		from *metrics.FleetResource
+	}{{&t.cpu, &part.CPU}, {&t.memory, &part.Memory}} {
 		from := fleetValueSlices(r.from)
-		for s, into := range fleetValueSlices(r.into) {
+		for s, into := range fleetValueSlices(&r.into.FleetResource) {
 			for i, v := range *from[s] {
 				if at, ok := t.index[part.Timestamps[i]]; ok {
 					(*into)[at] = v
@@ -429,16 +491,23 @@ func (t *fleetTotal) add(part *metrics.FleetSeries) {
 		}
 	}
 	for _, e := range part.Errors {
-		// One message per series is enough; the days usually fail alike.
-		if !slices.ContainsFunc(t.errors, func(f FleetError) bool { return f.Resource == e.Resource && f.Series == e.Series }) {
-			t.errors = append(t.errors, FleetError{Resource: e.Resource, Series: e.Series, Message: strings.TrimSpace(e.Err.Error())})
-		}
+		t.addError(e.Resource, e.Series, e.Err)
+	}
+}
+
+// addError keeps the first message of a series; the days usually fail alike.
+func (t *fleetTotal) addError(resourceType, series string, err error) {
+	if !slices.ContainsFunc(t.errors, func(e FleetError) bool { return e.Resource == resourceType && e.Series == series }) {
+		t.errors = append(t.errors, FleetError{Resource: resourceType, Series: series, Message: strings.TrimSpace(err.Error())})
 	}
 }
 
 // fleetResource converts r to its JSON form, divided by unit.
-func fleetResource(r metrics.FleetResource, unit float64) *FleetResource {
+func fleetResource(r resourceTotal, unit float64) *FleetResource {
 	scaled := func(values []*float64) []*float64 {
+		if values == nil {
+			return nil
+		}
 		out := make([]*float64, len(values))
 		for i, v := range values {
 			if v != nil {
@@ -449,7 +518,7 @@ func fleetResource(r metrics.FleetResource, unit float64) *FleetResource {
 		return out
 	}
 	return &FleetResource{
-		Requested: scaled(r.Requested), Limits: scaled(r.Limits), Usage: scaled(r.Usage),
+		Requested: scaled(r.Requested), Limits: scaled(r.Limits), Usage: scaled(r.Usage), Recommended: scaled(r.recommended),
 		ContainersWithoutLimit: r.ContainersWithoutLimit,
 	}
 }
@@ -461,12 +530,21 @@ func fleetHasData(s *metrics.FleetSeries) bool {
 }
 
 func firstFleetData(timestamps []int64, resources ...*metrics.FleetResource) (int64, bool) {
+	var series [][]*float64
+	for _, r := range resources {
+		for _, values := range fleetValueSlices(r) {
+			series = append(series, *values)
+		}
+	}
+	return firstValue(timestamps, series...)
+}
+
+// firstValue returns the first timestamp at which any series has a value.
+func firstValue(timestamps []int64, series ...[]*float64) (int64, bool) {
 	for i, ts := range timestamps {
-		for _, r := range resources {
-			for _, values := range fleetValueSlices(r) {
-				if i < len(*values) && (*values)[i] != nil {
-					return ts, true
-				}
+		for _, values := range series {
+			if i < len(values) && values[i] != nil {
+				return ts, true
 			}
 		}
 	}

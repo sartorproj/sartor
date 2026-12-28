@@ -34,7 +34,7 @@ const (
 	fleetPartTimeout = 2 * time.Minute
 	// maxFleetParts bounds the cached parts: about 30 different 720h views.
 	// A part takes a few KiB.
-	maxFleetParts = 1024
+	maxFleetParts = 2048
 	// maxFleetQueue bounds the parts waiting to be read.
 	maxFleetQueue = 256
 
@@ -55,7 +55,12 @@ type fleetPart struct {
 	used    time.Time // guarded by fleetCache.mu
 }
 
+// ready reports whether the part was read. A part that is not even waiting
+// to be read, nil, never is.
 func (p *fleetPart) ready() bool {
+	if p == nil {
+		return false
+	}
 	select {
 	case <-p.done:
 		return true

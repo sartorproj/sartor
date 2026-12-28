@@ -134,6 +134,21 @@ func TestGetFleetSeries_GoldenQueries(t *testing.T) {
 	require.Equal(t, string(want), got.String())
 }
 
+func TestGetFleetSeries_RequestedOnly(t *testing.T) {
+	c, queries := fleetBackend(t, Config{}, func(string) ([]map[int]string, error) { return []map[int]string{{0: "1"}}, nil })
+	q := fleetQuery()
+	q.RequestedOnly = true
+	got, err := c.GetFleetSeries(context.Background(), q)
+	require.NoError(t, err)
+	require.Len(t, *queries, 2)
+	for _, query := range *queries {
+		assert.Contains(t, query, "kube_pod_container_resource_requests")
+	}
+	assert.NotNil(t, got.CPU.Requested[0])
+	assert.NotNil(t, got.Memory.Requested[0])
+	assert.Nil(t, got.CPU.ContainersWithoutLimit)
+}
+
 func TestGetFleetSeries_Values(t *testing.T) {
 	c, _ := fleetBackend(t, Config{ClusterLabel: "cluster"}, func(query string) ([]map[int]string, error) {
 		switch {

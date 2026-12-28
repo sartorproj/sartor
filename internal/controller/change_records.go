@@ -29,10 +29,6 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
 
-// maxChangeRecords is how many change records a Tailoring keeps, about 70
-// days at the default cooldown of 7 days.
-const maxChangeRecords = 10
-
 // recordWrittenChange records that the open pull request of result holds the
 // values of req. A pull request without a record gets one: it is still open,
 // so the live values are those from before it. Later writes to the same pull
@@ -103,14 +99,14 @@ func recordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider
 	record.State, record.MergedAt, record.MergeCommitSHA = pr.State, mergedAt, pr.MergeCommitSHA
 }
 
-// addChange puts record first, drops the oldest above maxChangeRecords and
+// addChange puts record first, drops the oldest above MaxChangeRecords and
 // returns the stored record. The value lists are required, so they must not
 // be null.
 func addChange(s *autoscalingv1alpha1.TailoringStatus, record autoscalingv1alpha1.ChangeRecord) *autoscalingv1alpha1.ChangeRecord {
 	record.Before = []autoscalingv1alpha1.ContainerResourcesRecord{}
 	record.Written = []autoscalingv1alpha1.ContainerResourcesRecord{}
 	s.Changes = slices.Insert(s.Changes, 0, record)
-	s.Changes = s.Changes[:min(len(s.Changes), maxChangeRecords)]
+	s.Changes = s.Changes[:min(len(s.Changes), autoscalingv1alpha1.MaxChangeRecords)]
 	return &s.Changes[0]
 }
 

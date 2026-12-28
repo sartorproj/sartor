@@ -20,6 +20,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// MaxChangeRecords is how many change records a Tailoring keeps, about 70
+// days at the default cooldown of 7 days.
+const MaxChangeRecords = 10
+
 // ChangeRecord is one pull or merge request (PR or MR) Sartor opened for the
 // workload: the resources it changes and what became of it.
 type ChangeRecord struct {

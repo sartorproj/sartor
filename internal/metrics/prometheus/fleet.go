@@ -83,13 +83,16 @@ func (c *Client) GetFleetSeries(ctx context.Context, q metrics.FleetQuery) (*met
 			}},
 			{metrics.FleetUsage, &r.into.Usage, func(s fleetScope) string { return s.usageQuery(r.name, q.Step) }},
 		} {
+			if q.RequestedOnly && s.name != metrics.FleetRequested {
+				continue
+			}
 			totals, err := c.fleetTotals(ctx, scopes, s.query, timeRange)
 			if err != nil {
 				out.Errors = append(out.Errors, metrics.FleetSeriesError{Resource: r.name, Series: s.name, Err: err})
 			}
 			*s.into = fleetValues(out.Timestamps, totals)
 		}
-		if !q.CountWithoutLimit {
+		if !q.CountWithoutLimit || q.RequestedOnly {
 			continue
 		}
 		atEnd := promv1.Range{Start: q.End, End: q.End, Step: q.Step}

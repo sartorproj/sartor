@@ -163,15 +163,15 @@ func TestRecordWrittenChange_Containers(t *testing.T) {
 
 func TestChangeRecords_Bounded(t *testing.T) {
 	s := &autoscalingv1alpha1.TailoringStatus{}
-	for i := 1; i <= maxChangeRecords+3; i++ {
+	for i := 1; i <= autoscalingv1alpha1.MaxChangeRecords+3; i++ {
 		// The same number in another repository is another pull request.
 		recordWrittenChange(s, writeback.Request{}, &writeback.Result{
 			PR: &provider.PullRequest{Number: 1, URL: fmt.Sprintf("https://git.example/repo-%d/pull/1", i)},
 		}, time.Now())
 	}
-	require.Len(t, s.Changes, maxChangeRecords)
+	require.Len(t, s.Changes, autoscalingv1alpha1.MaxChangeRecords)
 	assert.Equal(t, "https://git.example/repo-13/pull/1", s.Changes[0].PRUrl, "newest first")
-	assert.Equal(t, "https://git.example/repo-4/pull/1", s.Changes[maxChangeRecords-1].PRUrl)
+	assert.Equal(t, "https://git.example/repo-4/pull/1", s.Changes[autoscalingv1alpha1.MaxChangeRecords-1].PRUrl)
 }
 
 func TestChangeRecords_Tracking(t *testing.T) {
