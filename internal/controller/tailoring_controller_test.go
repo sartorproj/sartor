@@ -43,7 +43,7 @@ var _ = Describe("Tailoring Controller", func() {
 	}
 
 	// Helper function to create an Atelier for tests
-	var createTestAtelier = func(name string) *autoscalingv1alpha1.Atelier {
+	var createTestAtelier = func(name string) {
 		atelier := &autoscalingv1alpha1.Atelier{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: name,
@@ -66,11 +66,10 @@ var _ = Describe("Tailoring Controller", func() {
 			// Atelier might already exist
 			_ = k8sClient.Get(ctx, types.NamespacedName{Name: name}, atelier)
 		}
-		return atelier
 	}
 
 	// Helper function to create a Tailoring
-	var createTestTailoring = func(name string) *autoscalingv1alpha1.Tailoring {
+	var createTestTailoring = func(name string) {
 		tailoring := &autoscalingv1alpha1.Tailoring{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      name,
@@ -94,7 +93,6 @@ var _ = Describe("Tailoring Controller", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, tailoring)).Should(Succeed())
-		return tailoring
 	}
 
 	// Helper function to cleanup a Tailoring
