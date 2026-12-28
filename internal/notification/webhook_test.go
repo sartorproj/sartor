@@ -232,3 +232,18 @@ func TestEvent_JSON(t *testing.T) {
 	assert.Equal(t, event.TailoringName, decoded.TailoringName)
 	assert.Equal(t, event.Message, decoded.Message)
 }
+
+func TestNotifyPRClosed(t *testing.T) {
+	var got Event
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+	}))
+	defer server.Close()
+	m := NewNotificationManager([]WebhookConfig{{URL: server.URL}})
+
+	require.NoError(t, m.NotifyPRClosed(context.Background(), "apps", "example-api", "", "", 12, false))
+	assert.Equal(t, "PR #12 closed for example-api", got.Message)
+	require.NoError(t, m.NotifyPRClosed(context.Background(), "apps", "example-api", "", "", 12, true))
+	assert.Equal(t, "PR #12 closed with sartor-ignore for example-api: "+
+		"Sartor opens no more PRs for this workload, but keeps analyzing it", got.Message)
+}

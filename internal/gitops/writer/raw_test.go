@@ -211,6 +211,7 @@ func TestGeneratePRDescriptionDetailed(t *testing.T) {
 				assert.Contains(t, output, "production")
 				assert.Contains(t, output, "Eco")
 				assert.Contains(t, output, "P95 + 10%")
+				assert.Contains(t, output, "Sartor will stop opening PRs for this workload, but keep analyzing it")
 			},
 		},
 		{
