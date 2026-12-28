@@ -480,6 +480,22 @@ func TestMCP_GetSavingsSummary(t *testing.T) {
 	assert.InDelta(t, 0.9*0.04+0.75*0.005, priced.Totals.Cost.NetPerHour, 1e-9)
 }
 
+func TestMCP_GetSavingsSummary_AtelierPricing(t *testing.T) {
+	atelier := atelierFor("http://prometheus.example:9090")
+	atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{Provider: "gcp"}
+	cs := connectMCP(t, NewHandler(newFakeClient(append(mcpTestTailorings(), atelier)...)))
+	want := builtinPricing(mustLookup(t, "gcp", ""))
+
+	got := decodeTool[SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, nil))
+	assert.Equal(t, &want, got.Pricing)
+	require.NotNil(t, got.Totals.Cost)
+	assert.InDelta(t, 0.9**want.CPUPricePerCoreHour+0.75**want.MemPricePerGiBHour, got.Totals.Cost.NetPerHour, 1e-9)
+
+	got = decodeTool[SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, map[string]any{"cpuPricePerCoreHour": 0.5}))
+	want.CPUPricePerCoreHour = ptrFloat(0.5)
+	assert.Equal(t, &want, got.Pricing)
+}
+
 func TestMCP_GetSavingsSummary_InvalidInput(t *testing.T) {
 	cs := connectMCP(t, NewHandler(newFakeClient(mcpTestTailorings()...)))
 	requireToolError(t, callTool(t, cs, toolGetSavingsSummary, map[string]any{"cpuPricePerCoreHour": -1}), "cpuPricePerCoreHour")

@@ -52,6 +52,7 @@ type Handler struct {
 	forecastSlots   chan struct{}
 	forecastTimeout time.Duration
 	fleet           *fleetCache
+	openCostPrices  *openCostPriceCache
 }
 
 // NewHandler creates a new API Handler.
@@ -62,6 +63,7 @@ func NewHandler(c client.Client) *Handler {
 		forecastSlots:   make(chan struct{}, maxConcurrentForecasts),
 		forecastTimeout: defaultForecastTimeout,
 		fleet:           newFleetCache(),
+		openCostPrices:  newOpenCostPriceCache(),
 	}
 }
 

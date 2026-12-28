@@ -259,7 +259,7 @@ func buildVerifiedSavingsReport(items []autoscalingv1alpha1.Tailoring, prices Sa
 		return cmp.Or(cmp.Compare(b.MergedAt, a.MergedAt), cmp.Compare(a.Namespace, b.Namespace),
 			cmp.Compare(a.Tailoring, b.Tailoring), cmp.Compare(b.PRNumber, a.PRNumber))
 	})
-	if prices.priced() {
+	if prices.Priced() {
 		perHour := 0.0
 		if p := prices.CPUPricePerCoreHour; p != nil {
 			perHour += report.Totals.CPUCores * *p
@@ -267,7 +267,10 @@ func buildVerifiedSavingsReport(items []autoscalingv1alpha1.Tailoring, prices Sa
 		if p := prices.MemPricePerGiBHour; p != nil {
 			perHour += report.Totals.MemoryGiB * *p
 		}
-		report.Totals.Cost, report.Pricing = &VerifiedCost{NetPerMonth: perHour * pricing.HoursPerMonth}, &prices
+		report.Totals.Cost = &VerifiedCost{NetPerMonth: perHour * pricing.HoursPerMonth}
+	}
+	if prices.Priced() || prices.Note != "" {
+		report.Pricing = &prices
 	}
 	return report
 }
@@ -280,8 +283,8 @@ func timeText(t *metav1.Time) string {
 }
 
 // GetVerifiedSavings returns what the merged pull requests saved without
-// taking cpu or memory the workloads need. It takes the price parameters of
-// GetSavings.
+// taking cpu or memory the workloads need. It takes the price parameters and
+// uses the default prices of GetSavings.
 func (h *Handler) GetVerifiedSavings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -301,5 +304,6 @@ func (h *Handler) GetVerifiedSavings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.addDefaultPrices(r.Context(), &prices)
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: buildVerifiedSavingsReport(items, prices)})
 }

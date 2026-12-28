@@ -525,7 +525,9 @@ A Tailoring is included when it has a last analysis, a replica count (`status.la
 | `pricingProvider` | no | Use the [built-in prices](#built-in-prices) of `aws`, `azure` or `gcp` |
 | `pricingRegion` | no | Region of `pricingProvider`, for example `eu-central-1`; the provider's default region when left out |
 
-There are no default prices: without a price parameter the response has no `cost` and no `pricing`. With only `cpuPricePerCoreHour` or only `memPricePerGiBHour`, the cost covers only that resource. These prices are in whatever currency they are given in. The monthly figures are the hourly ones x 730.
+Prices that the request does not give come from [`spec.pricing`](configuration.md#pricingconfig) of the Atelier. Without it there are no default prices: a response without a price parameter has no `cost` and no `pricing`. The order is: price parameters, `pricingProvider`, the prices in `spec.pricing`, its `source`. `pricingProvider` prices both resources, so nothing from `spec.pricing` is used with it.
+
+Without `spec.pricing`, and with only `cpuPricePerCoreHour` or only `memPricePerGiBHour`, the cost covers only that resource. These prices are in whatever currency they are given in. The monthly figures are the hourly ones x 730.
 
 With `pricingProvider`, both resources are priced from the built-in table. `cpuPricePerCoreHour` and `memPricePerGiBHour` each replace the built-in price of their resource, for example to use a negotiated CPU price with the listed memory price; give it in USD then, the currency of the table.
 
@@ -566,9 +568,10 @@ With `pricingProvider`, both resources are priced from the built-in table. `cpuP
 | `cpu.netPercent`, `memory.netPercent` | `netCores` / `totalRequestedCores` (`netGiB` / `totalRequestedGiB`) x 100: positive when requests shrink, negative when they grow. `null` when the total is zero (no included Tailorings, zero replicas, or no current requests). |
 | `cost` | Only with a price: the same three figures priced per hour and per month (730 hours) |
 | `tailorings` (top level) | How many Tailorings exist, were included and were skipped, by reason |
-| `pricing` | The prices used; absent without a price parameter |
-| `pricing.source` | `static` when a price comes from the built-in table, `override` when all prices were given in the request |
-| `pricing.provider`, `pricing.region`, `pricing.currency`, `pricing.asOf` | Only with `source: static`: the table row used, and the day its price was read from the provider |
+| `pricing` | The prices used; absent without a price parameter and without `spec.pricing` |
+| `pricing.source` | `static` when a price comes from the built-in table, `opencost` when one comes from OpenCost, `override` when all prices were given in the request or in `spec.pricing` |
+| `pricing.provider`, `pricing.region`, `pricing.currency`, `pricing.asOf` | With `source: static`: the table row used, and the day its price was read from the provider. With `source: opencost` only `asOf`, the day the price was computed: OpenCost does not report its currency. |
+| `pricing.note` | Why the source in `spec.pricing` was not used, or why a resource has no price. Absent when there is nothing to report. |
 
 With no Tailorings the response is `200` with zero totals, `netPercent: null`, and empty `byCluster` and `byNamespace` lists.
 
@@ -625,7 +628,7 @@ All parameters are optional; unknown parameters are ignored. Filters combine wit
 | `conflicts` | | `true`: only rows with autoscaler conflicts; `false`: only rows without |
 | `included` | | `true`: only included rows; `false`: only excluded rows |
 | `search` | | Case-insensitive substring of the Tailoring name or the workload name, up to 253 characters; empty does not filter |
-| `sort` | `cluster` | A row field: `cluster`, `namespace`, `tailoring`, `workloadKind`, `workloadName`, `workloadNamespace`, `replicas`, `cpu.currentPerPodCores`, `cpu.recommendedPerPodCores`, `cpu.totalRequestedCores`, `cpu.totalRecommendedCores`, `cpu.reclaimableCores`, `cpu.increaseCores`, `cpu.netCores`, `cpu.netPercent`, the same eight `memory.*GiB`/`memory.netPercent` fields, `cost.reclaimablePerHour`, `cost.increasePerHour`, `cost.netPerHour`, `cost.reclaimablePerMonth`, `cost.increasePerMonth`, `cost.netPerMonth` (`cost.*` only with a price parameter), `autoscalerConflicts` |
+| `sort` | `cluster` | A row field: `cluster`, `namespace`, `tailoring`, `workloadKind`, `workloadName`, `workloadNamespace`, `replicas`, `cpu.currentPerPodCores`, `cpu.recommendedPerPodCores`, `cpu.totalRequestedCores`, `cpu.totalRecommendedCores`, `cpu.reclaimableCores`, `cpu.increaseCores`, `cpu.netCores`, `cpu.netPercent`, the same eight `memory.*GiB`/`memory.netPercent` fields, `cost.reclaimablePerHour`, `cost.increasePerHour`, `cost.netPerHour`, `cost.reclaimablePerMonth`, `cost.increasePerMonth`, `cost.netPerMonth` (`cost.*` only with a price parameter or `spec.pricing`), `autoscalerConflicts` |
 | `order` | `asc` | `asc` or `desc` |
 | `limit` | `50` | Rows per page, an integer from 1 to 500 |
 | `offset` | `0` | Rows to skip, an integer from 0 to 2147483647 |
@@ -724,7 +727,7 @@ Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: nu
 | `nextOffset` | Offset of the next page; `null` on the last page or beyond it |
 | `sort`, `order` | The sort applied, with the field name as listed above |
 | `totals`, `tailorings` | Savings totals and Tailoring counts of all rows matching the filters, over all pages. Without filters they equal the savings `totals` and `tailorings`. |
-| `pricing` | The prices used, as in the [savings](#savings) response; absent without a price parameter |
+| `pricing` | The prices used, as in the [savings](#savings) response |
 
 An empty result, or an offset beyond the end, is a `200` with `"workloads": []`, `nextOffset: null`, and the `total` and `totals` of the matching rows.
 
@@ -803,7 +806,7 @@ curl -H "X-API-Key: $API_KEY" \
 
 `GET /api/v1/analytics/verified-savings` lists the merged pull and merge requests in the [change records](#change-records) of all Tailorings, with their [verification](#verification-after-the-merge), and adds up what the verified ones saved. It reads only the status of the Tailorings.
 
-It accepts the optional price parameters of the [savings endpoint](#savings), including the [built-in prices](#built-in-prices). There are no default prices.
+It accepts the price parameters of the [savings endpoint](#savings), including the [built-in prices](#built-in-prices), and uses the same default prices from [`spec.pricing`](configuration.md#pricingconfig).
 
 ```json
 {
@@ -851,7 +854,7 @@ It accepts the optional price parameters of the [savings endpoint](#savings), in
 | Field | Description |
 |-------|-------------|
 | `totals` | Decrease of the requests by the changes in phase `Verified`, times the replicas at the merge; negative when requests grew. `cost.netPerMonth` counts 730 hours and is absent without a price |
-| `pricing` | The prices used, as in the [savings](#savings) response; absent without a price parameter |
+| `pricing` | The prices used, with the fields of [Savings](#savings); absent without a price parameter and without `spec.pricing` |
 | `counts` | Number of merged changes in each phase |
 | `changes` | The merged changes, newest merge first. `namespace` and `tailoring` name the Tailoring |
 | `changes[].cpuCores`, `memoryGiB` | The decrease of the requests times the replicas. For a verified change, only what is still in place; otherwise what was written. Absent when the replicas or the values are unknown |

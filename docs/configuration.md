@@ -15,6 +15,8 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 | `safetyRails` | SafetyRailsConfig | No | Resource limits and constraints |
 | `prSettings` | PRSettingsConfig | No | Pull request behavior settings |
 | `argocd` | ArgoCDConfig | No | ArgoCD integration settings |
+| `opencost` | OpenCostConfig | No | OpenCost connection, for the cost pages and optionally for prices |
+| `pricing` | PricingConfig | No | Default unit prices of the savings figures; see [PricingConfig](#pricingconfig) |
 | `batchMode` | bool | No | Batch multiple changes into single PR |
 | `defaultAnalysisWindow` | [Duration](#durations) | No | Default time window for analysis (default: 168h) |
 | `recommendationPolicy` | RecommendationPolicy | No | Default limit policy and guards for every Tailoring; see [RecommendationPolicy](#recommendationpolicy) |
@@ -94,6 +96,40 @@ argocd:
   refreshOnPRCreate: false
   hardRefresh: false
 ```
+
+### OpenCostConfig
+
+```yaml
+opencost:
+  enabled: true
+  url: "http://opencost.opencost:9003"
+  insecureSkipVerify: false
+```
+
+While it is enabled, the controller checks the connection every 5 minutes and reports it in `status.openCostConnected` and the `OpenCostConnected` condition.
+
+### PricingConfig
+
+The savings endpoints and the MCP tool `get_savings_summary` price the recommended changes with these prices when a request gives none. Without `spec.pricing` they return no cost figures: Sartor never guesses a provider.
+
+```yaml
+pricing:
+  source: static              # static (default) or opencost
+  provider: aws               # aws, azure or gcp
+  region: us-east-1
+  cpuPerCoreHour: "0.03"      # optional: your own price, as a string
+  memoryPerGiBHour: "0.004"   # optional
+```
+
+| Field | Description |
+|-------|-------------|
+| `source` | `static` uses the [built-in prices](api-reference.md#built-in-prices) of `provider` in `region`. `opencost` uses what OpenCost allocated to workloads over the last 7 days: CPU cost divided by core-hours, and memory cost divided by GiB-hours, so discounts known to OpenCost count. It needs `spec.opencost`. |
+| `provider`, `region` | The row of the built-in table; an empty `region` is `us-east-1`, `eastus` or `us-central1`. With `source: opencost` they are the fallback. |
+| `cpuPerCoreHour`, `memoryPerGiBHour` | Replace the price of the source for one resource. With both, no source is needed. |
+
+- The server refreshes the OpenCost price once an hour. While OpenCost does not answer, the built-in price of `provider` is used, or none without a `provider`, and `pricing.note` in the response says why.
+- A few regions have no built-in price. Sartor then reports no cost instead of using another region; choose a nearby region yourself, or set both prices.
+- The `PricingValid` condition of the Atelier is `False`, with the reason, when a price is missing or the configuration cannot be used.
 
 ### RecommendationPolicy
 
@@ -243,6 +279,7 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 - `prometheusConnected`: Connection status
 - `gitProviderConnected`: Connection status
 - `argoCDConnected`: Connection status (if enabled)
+- `openCostConnected`: Connection status (if enabled)
 - `managedTailorings`: Count of active Tailorings
 - `conditions`: Kubernetes conditions
 

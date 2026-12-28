@@ -212,6 +212,52 @@ spec:
                     minimum: 1
                     type: integer
                 type: object
+              pricing:
+                description: Pricing defines the default unit prices of the savings
+                  figures.
+                properties:
+                  cpuPerCoreHour:
+                    description: |-
+                      CPUPerCoreHour is the price of one CPU core for one hour, as a decimal
+                      number such as "0.03". It replaces the CPU price of the source.
+                    pattern: ^[0-9]{1,9}(\.[0-9]{1,12})?$
+                    type: string
+                  memoryPerGiBHour:
+                    description: |-
+                      MemoryPerGiBHour is the price of one GiB of memory for one hour, as a
+                      decimal number such as "0.004". It replaces the memory price of the
+                      source.
+                    pattern: ^[0-9]{1,9}(\.[0-9]{1,12})?$
+                    type: string
+                  provider:
+                    description: Provider is the cloud provider of the built-in prices.
+                    enum:
+                    - aws
+                    - azure
+                    - gcp
+                    type: string
+                  region:
+                    description: |-
+                      Region is the provider's region, for example us-east-1. Defaults to
+                      us-east-1 (aws), eastus (azure) or us-central1 (gcp).
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                  source:
+                    default: static
+                    description: |-
+                      Source is where the prices come from. static uses the built-in table of
+                      provider and region. opencost divides the CPU and memory cost OpenCost
+                      allocated over the last 7 days by the core-hours and GiB-hours; it needs
+                      spec.opencost, and uses the built-in table while OpenCost has no answer.
+                    enum:
+                    - static
+                    - opencost
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: region needs provider
+                  rule: '!has(self.region) || has(self.provider)'
               prometheus:
                 description: Prometheus defines the Prometheus server connection settings.
                 properties:

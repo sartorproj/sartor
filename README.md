@@ -37,7 +37,7 @@
 - 🛡️ **Safety Rails**: Configurable min/max limits to prevent over-optimization
 - 🧱 **Limit Policy and Guards**: Memory limit equals request and no cpu limit by default (configurable globally and per workload); memory limits never drop below runtime heap caps (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`), values always satisfy the namespace LimitRange, and every recommendation lists the guards that applied
 - ⏸️ **Dry-Run Mode**: Preview recommendations without creating PRs
-- 📈 **Cost-Aware**: OpenCost integration for cost-based prioritization (coming soon)
+- 📈 **Cost-Aware**: Savings in money, from built-in cloud prices, OpenCost or your own prices; see [PricingConfig](docs/configuration.md#pricingconfig)
 
 ## Quick Start
 
@@ -283,7 +283,6 @@ These fields exist in the API but are not implemented yet:
 
 - **GitLab and Bitbucket**: only `gitProvider.type: github` can write back.
 - **ArgoCD**: Sartor checks connectivity (`status.argoCDConnected`), but `syncOnMerge`, `refreshOnPRCreate` and `hardRefresh` do nothing yet.
-- **OpenCost**: `spec.opencost` is not used by the controller.
 
 ## Concepts
 

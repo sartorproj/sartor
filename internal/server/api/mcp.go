@@ -146,7 +146,7 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 		Description: "Summarize the request changes recommended by the last analysis of every Tailoring, " +
 			"multiplied by the replica count: reclaimable, increased and net CPU cores and memory GiB, in total, " +
 			"per cluster and per workload namespace, plus how many Tailorings were included or skipped and why. " +
-			"Optional hourly prices add cost figures.",
+			"Optional hourly prices add cost figures; the Atelier's spec.pricing is the default.",
 		InputSchema: mustInputSchema[savingsSummaryInput](nil),
 		Annotations: readOnlyAnnotations("Get savings summary"),
 	}, h.mcpGetSavingsSummary)

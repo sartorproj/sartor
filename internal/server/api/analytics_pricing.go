@@ -17,6 +17,7 @@ limitations under the License.
 package api
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"strings"
@@ -25,23 +26,7 @@ import (
 )
 
 // SavingsPricing echoes the prices used for the cost figures.
-type SavingsPricing struct {
-	CPUPricePerCoreHour *float64 `json:"cpuPricePerCoreHour,omitempty"`
-	MemPricePerGiBHour  *float64 `json:"memPricePerGiBHour,omitempty"`
-	// Source is static when a price comes from the built-in tables, and
-	// override when all prices were given in the request.
-	Source string `json:"source,omitempty"`
-	// Provider, Region, Currency and AsOf describe the built-in price; they
-	// are absent when none is used.
-	Provider string `json:"provider,omitempty"`
-	Region   string `json:"region,omitempty"`
-	Currency string `json:"currency,omitempty"`
-	AsOf     string `json:"asOf,omitempty"`
-}
-
-func (p SavingsPricing) priced() bool {
-	return p.CPUPricePerCoreHour != nil || p.MemPricePerGiBHour != nil
-}
+type SavingsPricing = pricing.Prices
 
 func newCostSavings(reclaimablePerHour, increasePerHour float64) *CostSavings {
 	netPerHour := reclaimablePerHour - increasePerHour
@@ -71,22 +56,32 @@ func parsePricing(query url.Values) (SavingsPricing, error) {
 	if err != nil {
 		return SavingsPricing{}, err
 	}
-	if out.priced() {
+	if out.Priced() {
 		out.Source = pricing.SourceOverride
 	}
-	if builtin == nil || (out.CPUPricePerCoreHour != nil && out.MemPricePerGiBHour != nil) {
-		return out, nil
+	if builtin != nil {
+		out.Fill(*builtin)
 	}
-	if out.CPUPricePerCoreHour == nil {
-		out.CPUPricePerCoreHour = &builtin.CPUPerCoreHour
-	}
-	if out.MemPricePerGiBHour == nil {
-		out.MemPricePerGiBHour = &builtin.MemoryPerGiBHour
-	}
-	out.Source = builtin.Source
-	out.Provider, out.Region = builtin.Provider, builtin.Region
-	out.Currency, out.AsOf = builtin.Currency, builtin.AsOf
 	return out, nil
+}
+
+// addDefaultPrices sets the prices the request did not give from spec.pricing
+// of the Atelier. Without an Atelier or without spec.pricing it changes nothing.
+func (h *Handler) addDefaultPrices(ctx context.Context, p *SavingsPricing) {
+	if p.CPUPricePerCoreHour != nil && p.MemPricePerGiBHour != nil {
+		return
+	}
+	atelier, err := h.getAtelier(ctx)
+	var notFound *notFoundError
+	switch {
+	case errors.As(err, &notFound):
+	case err != nil:
+		p.Note = "default prices are not available: the Atelier cannot be read: " + err.Error()
+	default:
+		p.FillFromConfig(atelier.Spec.Pricing, func() (pricing.UnitPrice, error) {
+			return h.openCostPrice(ctx, atelier)
+		})
+	}
 }
 
 // parseBuiltinPrice looks up the built-in price of pricingProvider in
