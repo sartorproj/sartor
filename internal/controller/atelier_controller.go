@@ -36,7 +36,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/gitops/provider/github"
-	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/metrics/factory"
 )
 
 const (
@@ -184,31 +184,7 @@ func validateSecretRefs(atelier *autoscalingv1alpha1.Atelier, controllerNamespac
 func (r *AtelierReconciler) checkPrometheusConnection(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) error {
 	logger := log.FromContext(ctx)
 
-	config := prometheus.Config{
-		URL:                atelier.Spec.Prometheus.URL,
-		InsecureSkipVerify: atelier.Spec.Prometheus.InsecureSkipVerify,
-	}
-
-	// Get credentials if configured
-	if atelier.Spec.Prometheus.SecretRef != nil {
-		secret, err := getCredentialSecret(ctx, r.Client, r.ControllerNamespace, *atelier.Spec.Prometheus.SecretRef)
-		if err != nil {
-			logger.Error(err, "Failed to get Prometheus secret")
-			return err
-		}
-
-		if username, ok := secret.Data["username"]; ok {
-			config.Username = string(username)
-		}
-		if password, ok := secret.Data["password"]; ok {
-			config.Password = string(password)
-		}
-		if token, ok := secret.Data["token"]; ok {
-			config.Token = string(token)
-		}
-	}
-
-	promClient, err := prometheus.NewClient(config)
+	promClient, err := factory.New(ctx, r.Client, atelier, r.ControllerNamespace, factory.Options{})
 	if err != nil {
 		logger.Error(err, "Failed to create Prometheus client")
 		return err

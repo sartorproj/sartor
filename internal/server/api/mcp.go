@@ -33,7 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/metrics"
 )
 
 const (
@@ -128,11 +128,11 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 			"samples at each step. This is live usage, not a recommendation; use get_tailoring for recommendations.",
 		InputSchema: mustInputSchema[workloadMetricsInput](func(s *jsonschema.Schema) {
 			s.Properties["kind"].Enum = []any{
-				prometheus.KindDeployment, prometheus.KindStatefulSet, prometheus.KindDaemonSet,
+				metrics.KindDeployment, metrics.KindStatefulSet, metrics.KindDaemonSet,
 			}
-			s.Properties["resource"].Enum = []any{prometheus.ResourceTypeCPU, prometheus.ResourceTypeMemory}
+			s.Properties["resource"].Enum = []any{metrics.ResourceTypeCPU, metrics.ResourceTypeMemory}
 			s.Properties["aggregation"].Enum = []any{
-				prometheus.AggregationMax, prometheus.AggregationAvg, prometheus.AggregationSum,
+				metrics.AggregationMax, metrics.AggregationAvg, metrics.AggregationSum,
 			}
 			s.Properties["include"].Items.Enum = []any{includePodCount}
 		}),

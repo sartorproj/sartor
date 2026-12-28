@@ -38,7 +38,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
-	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
@@ -119,8 +119,8 @@ func (r *TailoringReconciler) apiReader() client.Reader {
 	return r.Client
 }
 
-func targetWorkload(t *autoscalingv1alpha1.Tailoring) prometheus.Workload {
-	return prometheus.Workload{Kind: t.Spec.Target.Kind, Name: t.Spec.Target.Name, Cluster: t.Spec.Target.Cluster}
+func targetWorkload(t *autoscalingv1alpha1.Tailoring) metricsapi.Workload {
+	return metricsapi.Workload{Kind: t.Spec.Target.Kind, Name: t.Spec.Target.Name, Cluster: t.Spec.Target.Cluster}
 }
 
 // readWorkload reads the target's current resources, quota and autoscalers
@@ -129,7 +129,7 @@ func targetWorkload(t *autoscalingv1alpha1.Tailoring) prometheus.Workload {
 func (r *TailoringReconciler) readWorkload(
 	ctx context.Context,
 	t *autoscalingv1alpha1.Tailoring,
-	promClient *prometheus.Client,
+	promClient metricsapi.Source,
 	logger logr.Logger,
 ) (*workloadView, error) {
 	ns := t.TargetNamespace()
@@ -164,7 +164,7 @@ func (r *TailoringReconciler) readWorkload(
 	return view, nil
 }
 
-func readWorkloadFromMetrics(ctx context.Context, promClient *prometheus.Client, ns string, wl prometheus.Workload) (*workloadView, error) {
+func readWorkloadFromMetrics(ctx context.Context, promClient metricsapi.Source, ns string, wl metricsapi.Workload) (*workloadView, error) {
 	st, err := promClient.GetWorkloadState(ctx, ns, wl)
 	if err != nil {
 		return nil, err
@@ -231,7 +231,7 @@ func readWorkloadFromMetrics(ctx context.Context, promClient *prometheus.Client,
 	return view, nil
 }
 
-func metricValues(v prometheus.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+func metricValues(v metricsapi.ResourceValues) *autoscalingv1alpha1.ResourceValues {
 	if v.CPU == nil && v.Memory == nil {
 		return nil
 	}

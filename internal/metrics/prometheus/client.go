@@ -59,32 +59,6 @@ type Client struct {
 	config Config
 }
 
-// ContainerMetrics holds the metrics for a container.
-type ContainerMetrics struct {
-	// ContainerName is the name of the container.
-	ContainerName string
-	// P95CPU is the P95 CPU usage.
-	P95CPU *resource.Quantity
-	// P99CPU is the P99 CPU usage.
-	P99CPU *resource.Quantity
-	// P95Memory is the P95 memory usage.
-	P95Memory *resource.Quantity
-	// P99Memory is the P99 memory usage.
-	P99Memory *resource.Quantity
-	// PeakPodMemory is the MemoryRequestPercentile percentile of the
-	// busiest pod's memory working set: the memory request is sized from it
-	// and never drops below it. Nil means P95Memory is used.
-	PeakPodMemory *resource.Quantity
-	// MemoryRequestPercentile is the percentile of PeakPodMemory.
-	MemoryRequestPercentile int32
-	// CPUHistory is the CPU usage over time in cores. It is only filled for
-	// strategies that forecast from history (see GetContainerHistory).
-	CPUHistory []TimeSeriesPoint `json:"-"`
-	// MemoryHistory is the memory usage over time in bytes. It is only
-	// filled for strategies that forecast from history.
-	MemoryHistory []TimeSeriesPoint `json:"-"`
-}
-
 // basicAuthRoundTripper implements http.RoundTripper with basic auth.
 type basicAuthRoundTripper struct {
 	username string
@@ -387,18 +361,6 @@ func (c *Client) queryAndExtract(
 	return nil
 }
 
-// TimeSeriesPoint represents a single data point in a time series.
-type TimeSeriesPoint struct {
-	Timestamp int64   `json:"timestamp"`
-	Value     float64 `json:"value"`
-}
-
-// Resource types accepted by GetTimeSeriesMetrics.
-const (
-	ResourceTypeCPU    = "cpu"
-	ResourceTypeMemory = "memory"
-)
-
 // TimeSeriesMetrics holds time series data for a container.
 type TimeSeriesMetrics struct {
 	ContainerName string            `json:"containerName"`
@@ -479,49 +441,8 @@ func (c *Client) GetTimeSeriesMetrics(ctx context.Context, namespace string, wor
 	return points, nil
 }
 
-// Aggregations of GetUsageSeries over the pods of a workload.
-const (
-	// AggregationMax is the usage of the busiest pod at each step.
-	AggregationMax = "max"
-	// AggregationAvg is the usage summed over the pods with samples at each
-	// step, divided by the number of those pods.
-	AggregationAvg = "avg"
-	// AggregationSum is the usage summed over the pods with samples at each step.
-	AggregationSum = "sum"
-)
-
-// UsageRateWindow is the CPU rate window of GetUsageSeries, the same as the
-// analysis queries.
-const UsageRateWindow = 5 * time.Minute
-
 // usageSeriesPoints is the approximate number of steps of GetUsageSeries.
 const usageSeriesPoints = 200
-
-// NullablePoint is a sample whose value is null when there is none.
-type NullablePoint struct {
-	Timestamp int64    `json:"timestamp"`
-	Value     *float64 `json:"value"`
-}
-
-// UsageSeries is a container's usage over time, aggregated over the pods of
-// a workload. Points and PodCount have one entry per step; both are empty
-// when no pod has samples in the window, and Reason says so.
-type UsageSeries struct {
-	Aggregation string
-	Step        time.Duration
-	// Points is null at steps where no pod has samples. CPU is in cores,
-	// memory in MiB.
-	Points []NullablePoint
-	// PodCount is the number of pods with samples at each step; only filled
-	// when requested.
-	PodCount []TimeSeriesPoint
-	Reason   string
-}
-
-// ValidAggregation reports whether agg is an aggregation of GetUsageSeries.
-func ValidAggregation(agg string) bool {
-	return agg == AggregationMax || agg == AggregationAvg || agg == AggregationSum
-}
 
 // usageSeriesQueries returns the usage of a container aggregated with agg
 // over the pods of sel, and the number of pods with samples. Each pod's
@@ -664,18 +585,6 @@ func (c *Client) rangeValues(ctx context.Context, query string, r promv1.Range) 
 		}
 	}
 	return out, nil
-}
-
-// MaxHistoryPoints bounds the samples per series of GetContainerHistory,
-// below the 11,000 points per series a Prometheus range query allows.
-const MaxHistoryPoints = 10000
-
-// ContainerHistory holds a container's usage over time.
-type ContainerHistory struct {
-	// CPU is the CPU usage in cores.
-	CPU []TimeSeriesPoint
-	// Memory is the memory working set in bytes.
-	Memory []TimeSeriesPoint
 }
 
 // GetContainerHistory queries the per-container CPU and memory usage of the

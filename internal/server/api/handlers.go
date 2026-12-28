@@ -36,7 +36,8 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
-	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/opencost"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
@@ -835,34 +836,8 @@ func (h *Handler) argoCDConfig(ctx context.Context, atelier *autoscalingv1alpha1
 }
 
 // createPrometheusClient creates a Prometheus client from Atelier configuration.
-func (h *Handler) createPrometheusClient(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (*prometheus.Client, error) {
-	config := prometheus.Config{
-		URL:                atelier.Spec.Prometheus.URL,
-		InsecureSkipVerify: atelier.Spec.Prometheus.InsecureSkipVerify,
-		ClusterLabel:       atelier.Spec.Prometheus.ClusterLabel,
-	}
-
-	if atelier.Spec.Prometheus.SecretRef != nil {
-		secret := &corev1.Secret{}
-		if err := h.client.Get(ctx, types.NamespacedName{
-			Name:      atelier.Spec.Prometheus.SecretRef.Name,
-			Namespace: atelier.Spec.Prometheus.SecretRef.Namespace,
-		}, secret); err != nil {
-			return nil, err
-		}
-
-		if username, ok := secret.Data["username"]; ok {
-			config.Username = string(username)
-		}
-		if password, ok := secret.Data["password"]; ok {
-			config.Password = string(password)
-		}
-		if token, ok := secret.Data["token"]; ok {
-			config.Token = string(token)
-		}
-	}
-
-	return prometheus.NewClient(config)
+func (h *Handler) createPrometheusClient(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (metrics.Source, error) {
+	return factory.New(ctx, h.client, atelier, "", factory.Options{AllowAnySecretNamespace: true})
 }
 
 // GetMetrics returns Prometheus metrics for a specific tailoring.
@@ -907,7 +882,7 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Query Prometheus for metrics
-	metrics, err := promClient.GetContainerMetrics(ctx, tailoring.TargetNamespace(), prometheus.Workload{
+	containerMetrics, err := promClient.GetContainerMetrics(ctx, tailoring.TargetNamespace(), metrics.Workload{
 		Kind:    tailoring.Spec.Target.Kind,
 		Name:    tailoring.Spec.Target.Name,
 		Cluster: tailoring.Spec.Target.Cluster,
@@ -919,7 +894,7 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Data:    metrics,
+		Data:    containerMetrics,
 	})
 }
 
@@ -933,7 +908,7 @@ const bytesPerMiB = 1024 * 1024
 // time series endpoints.
 type containerQuery struct {
 	namespace     string
-	workload      prometheus.Workload
+	workload      metrics.Workload
 	containerName string
 	resourceType  string
 	window        time.Duration
@@ -950,11 +925,11 @@ func parseContainerQuery(query url.Values, defaultWindow time.Duration) (contain
 	}
 	kind := query.Get("kind")
 	if kind == "" {
-		kind = prometheus.KindDeployment
+		kind = metrics.KindDeployment
 	}
 	q := containerQuery{
 		namespace:     query.Get("namespace"),
-		workload:      prometheus.Workload{Kind: kind, Name: workloadName, Cluster: query.Get("cluster")},
+		workload:      metrics.Workload{Kind: kind, Name: workloadName, Cluster: query.Get("cluster")},
 		containerName: query.Get("containerName"),
 		resourceType:  query.Get("resourceType"),
 		window:        defaultWindow,
@@ -963,13 +938,13 @@ func parseContainerQuery(query url.Values, defaultWindow time.Duration) (contain
 	if q.namespace == "" || workloadName == "" || q.containerName == "" || q.resourceType == "" {
 		return q, fmt.Errorf("missing required parameters: namespace, name (or podNamePrefix), containerName, resourceType")
 	}
-	if _, err := prometheus.PodNameRegex(q.workload); err != nil {
+	if _, err := metrics.PodNameRegex(q.workload); err != nil {
 		return q, err
 	}
-	if err := prometheus.ValidateQueryTarget(q.namespace, q.workload, q.containerName); err != nil {
+	if err := metrics.ValidateQueryTarget(q.namespace, q.workload, q.containerName); err != nil {
 		return q, err
 	}
-	if q.resourceType != prometheus.ResourceTypeCPU && q.resourceType != prometheus.ResourceTypeMemory {
+	if q.resourceType != metrics.ResourceTypeCPU && q.resourceType != metrics.ResourceTypeMemory {
 		return q, fmt.Errorf("resourceType must be cpu or memory")
 	}
 
@@ -1003,9 +978,9 @@ func parseUsageSeriesOptions(query url.Values) (*usageSeriesOptions, error) {
 	}
 	opts := &usageSeriesOptions{aggregation: query.Get("aggregation")}
 	if opts.aggregation == "" {
-		opts.aggregation = prometheus.AggregationMax
+		opts.aggregation = metrics.AggregationMax
 	}
-	if !prometheus.ValidAggregation(opts.aggregation) {
+	if !metrics.ValidAggregation(opts.aggregation) {
 		return nil, fmt.Errorf("aggregation must be max, avg or sum")
 	}
 	for _, values := range query["include"] {
@@ -1028,14 +1003,14 @@ func parseUsageSeriesOptions(query url.Values) (*usageSeriesOptions, error) {
 // each step and is null unless include=podCount. Both are empty, with a
 // Reason, when no pod has samples in the window.
 type UsageSeriesResponse struct {
-	Aggregation  string                       `json:"aggregation"`
-	ResourceType string                       `json:"resourceType"`
-	Unit         string                       `json:"unit"`
-	RateWindow   string                       `json:"rateWindow,omitempty"`
-	StepSeconds  int64                        `json:"stepSeconds"`
-	Points       []prometheus.NullablePoint   `json:"points"`
-	PodCount     []prometheus.TimeSeriesPoint `json:"podCount"`
-	Reason       string                       `json:"reason,omitempty"`
+	Aggregation  string                    `json:"aggregation"`
+	ResourceType string                    `json:"resourceType"`
+	Unit         string                    `json:"unit"`
+	RateWindow   string                    `json:"rateWindow,omitempty"`
+	StepSeconds  int64                     `json:"stepSeconds"`
+	Points       []metrics.NullablePoint   `json:"points"`
+	PodCount     []metrics.TimeSeriesPoint `json:"podCount"`
+	Reason       string                    `json:"reason,omitempty"`
 }
 
 // GetPrometheusMetrics returns Prometheus time series metrics for a specific container.
@@ -1118,12 +1093,12 @@ func statusOf(err error) int {
 
 // prometheusClientFor returns a Prometheus client for the Atelier's
 // Prometheus after checking that cluster suits its clusterLabel.
-func (h *Handler) prometheusClientFor(ctx context.Context, cluster string) (*prometheus.Client, error) {
+func (h *Handler) prometheusClientFor(ctx context.Context, cluster string) (metrics.Source, error) {
 	atelier, err := h.getAtelier(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := prometheus.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, cluster); err != nil {
+	if err := metrics.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, cluster); err != nil {
 		return nil, &statusError{status: http.StatusBadRequest, message: err.Error()}
 	}
 	promClient, err := h.createPrometheusClient(ctx, atelier)
@@ -1154,8 +1129,8 @@ func (h *Handler) usageSeries(ctx context.Context, q containerQuery, opts usageS
 		PodCount:     series.PodCount,
 		Reason:       series.Reason,
 	}
-	if q.resourceType == prometheus.ResourceTypeCPU {
-		resp.RateWindow = prometheus.UsageRateWindow.String()
+	if q.resourceType == metrics.ResourceTypeCPU {
+		resp.RateWindow = metrics.UsageRateWindow.String()
 	} else {
 		resp.Unit = "MiB"
 	}
@@ -1177,7 +1152,7 @@ const (
 type ForecastResponse struct {
 	// History is the usage history the forecast is based on, at the
 	// strategy's query resolution.
-	History []prometheus.TimeSeriesPoint `json:"history"`
+	History []metrics.TimeSeriesPoint `json:"history"`
 	// Forecast is empty when the history cannot be forecast.
 	Forecast []strategy.ForecastPoint `json:"forecast"`
 	// Level is the confidence level of the prediction interval.
@@ -1232,7 +1207,7 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 		fail(http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := prometheus.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, q.workload.Cluster); err != nil {
+	if err := metrics.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, q.workload.Cluster); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1250,7 +1225,7 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	history, scale := histories[q.containerName].CPU, 1.0
-	if q.resourceType == prometheus.ResourceTypeMemory {
+	if q.resourceType == metrics.ResourceTypeMemory {
 		history, scale = histories[q.containerName].Memory, 1.0/bytesPerMiB
 	}
 
@@ -1336,7 +1311,7 @@ func forecastModelParameters(query url.Values) map[string]interface{} {
 func (h *Handler) runForecast(
 	ctx context.Context,
 	s *strategy.ARIMAStrategy,
-	history []prometheus.TimeSeriesPoint,
+	history []metrics.TimeSeriesPoint,
 	cfg strategy.ForecastConfig,
 ) (strategy.Forecast, error) {
 	select {
@@ -1371,13 +1346,13 @@ func (h *Handler) runForecast(
 
 // usagePoints returns the finite, non-negative samples of history multiplied
 // by scale. JSON cannot encode NaN or infinite values.
-func usagePoints(history []prometheus.TimeSeriesPoint, scale float64) []prometheus.TimeSeriesPoint {
-	points := make([]prometheus.TimeSeriesPoint, 0, len(history))
+func usagePoints(history []metrics.TimeSeriesPoint, scale float64) []metrics.TimeSeriesPoint {
+	points := make([]metrics.TimeSeriesPoint, 0, len(history))
 	for _, p := range history {
 		if math.IsNaN(p.Value) || math.IsInf(p.Value, 0) || p.Value < 0 {
 			continue
 		}
-		points = append(points, prometheus.TimeSeriesPoint{Timestamp: p.Timestamp, Value: p.Value * scale})
+		points = append(points, metrics.TimeSeriesPoint{Timestamp: p.Timestamp, Value: p.Value * scale})
 	}
 	return points
 }
@@ -1925,7 +1900,7 @@ func (h *Handler) GetOpenCostMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get metrics
-	metrics, err := ocClient.GetMetrics(ctx)
+	costMetrics, err := ocClient.GetMetrics(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get metrics: %v", err))
 		return
@@ -1933,7 +1908,7 @@ func (h *Handler) GetOpenCostMetrics(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Data:    metrics,
+		Data:    costMetrics,
 	})
 }
 
