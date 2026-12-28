@@ -111,6 +111,13 @@ type TailoringSummary struct {
 	// throttled container; 0 when no container has a cpu limit, absent when
 	// unknown.
 	MaxCPUThrottledPercent *int32 `json:"maxCpuThrottledPercent,omitempty"`
+	// NoCPULimit is true when no container has a cpu limit, so none can be
+	// throttled.
+	NoCPULimit bool `json:"noCPULimit,omitempty"`
+	// SignalsUnknown is true when the OOM kills or the throttling of at least
+	// one container are unknown; OOMKills and MaxCPUThrottledPercent are then
+	// about the others.
+	SignalsUnknown bool `json:"signalsUnknown,omitempty"`
 	// ConfidenceScore (0 to 100) and ConfidenceLevel (high, medium, low) are
 	// those of status.lastAnalysis.confidence; absent when it has none.
 	ConfidenceScore *int32 `json:"confidenceScore,omitempty"`
@@ -236,7 +243,9 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 	if t.Status.LastAnalysis != nil {
 		summary.LastAnalysis = t.Status.LastAnalysis.Timestamp.Format("2006-01-02T15:04:05Z")
 		summary.ContainerCount = len(t.Status.LastAnalysis.Containers)
-		summary.OOMKills, summary.MaxCPUThrottledPercent = signalSummary(t.Status.LastAnalysis.Signals)
+		signals := summarizeSignals(t.Status.LastAnalysis)
+		summary.OOMKills, summary.MaxCPUThrottledPercent = signals.oomKills, signals.maxThrottled
+		summary.NoCPULimit, summary.SignalsUnknown = signals.noCPULimit, signals.unknown
 		if c := t.Status.LastAnalysis.Confidence; c != nil {
 			score := c.Score
 			summary.ConfidenceScore, summary.ConfidenceLevel = &score, string(c.Level)

@@ -30,26 +30,45 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 )
 
-func TestSignalSummary(t *testing.T) {
+func TestSummarizeSignals(t *testing.T) {
+	signals := func(name string, throttled, ooms int32) autoscalingv1alpha1.ContainerSignals {
+		return autoscalingv1alpha1.ContainerSignals{Name: name, CPUThrottledPercent: &throttled, OOMKills: &ooms}
+	}
+	unlimited := func(name string) autoscalingv1alpha1.ContainerSignals {
+		s := signals(name, 0, 0)
+		s.NoCPULimit = true
+		return s
+	}
+	oomUnknown := signals("b", 0, 0)
+	oomUnknown.OOMKills = nil
 	tests := []struct {
-		name            string
-		signals         []autoscalingv1alpha1.ContainerSignals
-		ooms, throttled *int32
+		name       string
+		containers []string
+		signals    []autoscalingv1alpha1.ContainerSignals
+		want       signalSummary
 	}{
-		{name: "nothing known", signals: []autoscalingv1alpha1.ContainerSignals{{Name: "app"}}},
-		{name: "no cpu limits", signals: []autoscalingv1alpha1.ContainerSignals{{Name: "app", CPUThrottledPercent: ptr.To[int32](0), NoCPULimit: true}},
-			throttled: ptr.To[int32](0)},
-		{name: "several containers", signals: []autoscalingv1alpha1.ContainerSignals{
-			{Name: "a", CPUThrottledPercent: ptr.To[int32](7), OOMKills: ptr.To[int32](1)},
-			{Name: "b", CPUThrottledPercent: ptr.To[int32](41), OOMKills: ptr.To[int32](2)},
-			{Name: "c", CPUThrottledPercent: ptr.To[int32](0)},
-		}, ooms: ptr.To[int32](3), throttled: ptr.To[int32](41)},
+		{name: "no containers"},
+		{name: "nothing known", containers: []string{"a"}, want: signalSummary{unknown: true}},
+		{name: "not throttled", containers: []string{"a"}, signals: []autoscalingv1alpha1.ContainerSignals{signals("a", 0, 0)},
+			want: signalSummary{oomKills: ptr.To[int32](0), maxThrottled: ptr.To[int32](0)}},
+		{name: "no cpu limits", containers: []string{"a", "b"}, signals: []autoscalingv1alpha1.ContainerSignals{unlimited("a"), unlimited("b")},
+			want: signalSummary{oomKills: ptr.To[int32](0), maxThrottled: ptr.To[int32](0), noCPULimit: true}},
+		{name: "one cpu limit", containers: []string{"a", "b"}, signals: []autoscalingv1alpha1.ContainerSignals{unlimited("a"), signals("b", 7, 1)},
+			want: signalSummary{oomKills: ptr.To[int32](1), maxThrottled: ptr.To[int32](7)}},
+		{name: "one container without signals", containers: []string{"a", "b"}, signals: []autoscalingv1alpha1.ContainerSignals{unlimited("a")},
+			want: signalSummary{oomKills: ptr.To[int32](0), maxThrottled: ptr.To[int32](0), unknown: true}},
+		{name: "one signal unknown", containers: []string{"a", "b"}, signals: []autoscalingv1alpha1.ContainerSignals{signals("a", 41, 2), oomUnknown},
+			want: signalSummary{oomKills: ptr.To[int32](2), maxThrottled: ptr.To[int32](41), unknown: true}},
+		{name: "several containers", containers: []string{"a", "b"}, signals: []autoscalingv1alpha1.ContainerSignals{signals("a", 7, 1), signals("b", 41, 2)},
+			want: signalSummary{oomKills: ptr.To[int32](3), maxThrottled: ptr.To[int32](41)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ooms, throttled := signalSummary(tt.signals)
-			assert.Equal(t, tt.ooms, ooms)
-			assert.Equal(t, tt.throttled, throttled)
+			a := &autoscalingv1alpha1.AnalysisResult{Signals: tt.signals}
+			for _, name := range tt.containers {
+				a.Containers = append(a.Containers, autoscalingv1alpha1.ContainerRecommendation{Name: name})
+			}
+			assert.Equal(t, tt.want, summarizeSignals(a))
 		})
 	}
 }
@@ -67,7 +86,14 @@ func TestHandler_SafetySignals(t *testing.T) {
 		},
 	}
 	pending := &autoscalingv1alpha1.Tailoring{ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "apps"}}
-	h := NewHandler(newFakeClient(short, pending))
+	unlimited := &autoscalingv1alpha1.Tailoring{
+		ObjectMeta: metav1.ObjectMeta{Name: "unlimited", Namespace: "apps"},
+		Status: autoscalingv1alpha1.TailoringStatus{LastAnalysis: &autoscalingv1alpha1.AnalysisResult{
+			Containers: []autoscalingv1alpha1.ContainerRecommendation{{Name: "app"}},
+			Signals:    []autoscalingv1alpha1.ContainerSignals{{Name: "app", CPUThrottledPercent: ptr.To[int32](0), NoCPULimit: true}},
+		}},
+	}
+	h := NewHandler(newFakeClient(short, pending, unlimited))
 	get := func(handler http.HandlerFunc, path string) map[string]any {
 		rec := httptest.NewRecorder()
 		handler(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -89,9 +115,13 @@ func TestHandler_SafetySignals(t *testing.T) {
 	assert.Equal(t, "underProvisioned", app["provisioning"])
 	assert.InDelta(t, 2, app["oomKills"], 0)
 	assert.InDelta(t, 41, app["maxCpuThrottledPercent"], 0)
-	for _, field := range []string{"provisioning", "oomKills", "maxCpuThrottledPercent"} {
+	for _, field := range []string{"provisioning", "oomKills", "maxCpuThrottledPercent", "noCPULimit", "signalsUnknown"} {
 		assert.NotContains(t, list["pending"], field, "unknown is absent")
 	}
+	assert.NotContains(t, app, "noCPULimit")
+	assert.NotContains(t, app, "signalsUnknown")
+	assert.Equal(t, true, list["unlimited"].(map[string]any)["noCPULimit"])
+	assert.Equal(t, true, list["unlimited"].(map[string]any)["signalsUnknown"], "the OOM kills are unknown")
 
 	assert.InDelta(t, 1, get(h.GetDashboardStats, "/api/v1/dashboard/stats")["underProvisioned"], 0)
 

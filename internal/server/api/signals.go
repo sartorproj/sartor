@@ -20,20 +20,39 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 )
 
-// signalSummary returns the OOM kills summed over the containers and the
-// highest throttled percentage; nil when no container has the value.
-func signalSummary(signals []autoscalingv1alpha1.ContainerSignals) (oomKills, maxThrottled *int32) {
-	for _, s := range signals {
+// signalSummary is what the Tailoring list shows of the safety signals.
+type signalSummary struct {
+	// oomKills is the sum and maxThrottled the highest value of the
+	// containers with a known one; nil when there is none.
+	oomKills, maxThrottled *int32
+	// noCPULimit is true when all containers are known to have no cpu limit.
+	noCPULimit bool
+	// unknown is true when the OOM kills or the throttling of a container are.
+	unknown bool
+}
+
+func summarizeSignals(a *autoscalingv1alpha1.AnalysisResult) signalSummary {
+	var out signalSummary
+	known := make(map[string]autoscalingv1alpha1.ContainerSignals, len(a.Signals))
+	for _, s := range a.Signals {
+		known[s.Name] = s
 		if s.OOMKills != nil {
-			if oomKills == nil {
-				oomKills = new(int32)
+			if out.oomKills == nil {
+				out.oomKills = new(int32)
 			}
-			*oomKills += *s.OOMKills
+			*out.oomKills += *s.OOMKills
 		}
-		if p := s.CPUThrottledPercent; p != nil && (maxThrottled == nil || *p > *maxThrottled) {
+		if p := s.CPUThrottledPercent; p != nil && (out.maxThrottled == nil || *p > *out.maxThrottled) {
 			v := *p
-			maxThrottled = &v
+			out.maxThrottled = &v
 		}
 	}
-	return oomKills, maxThrottled
+	// A container nothing is known about has no entry in Signals.
+	out.noCPULimit = len(a.Containers) > 0
+	for i := range a.Containers {
+		s := known[a.Containers[i].Name]
+		out.noCPULimit = out.noCPULimit && s.NoCPULimit
+		out.unknown = out.unknown || s.OOMKills == nil || s.CPUThrottledPercent == nil
+	}
+	return out
 }
