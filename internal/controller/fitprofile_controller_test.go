@@ -46,9 +46,9 @@ var _ = Describe("FitProfile Controller", func() {
 	}
 
 	// Helper function to cleanup a FitProfile
-	var cleanupFitProfile = func(name, namespace string) {
+	var cleanupFitProfile = func(name string) {
 		fp := &autoscalingv1alpha1.FitProfile{}
-		err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, fp)
+		err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: FitProfileNamespace}, fp)
 		if err == nil {
 			_ = k8sClient.Delete(ctx, fp)
 		}
@@ -62,7 +62,7 @@ var _ = Describe("FitProfile Controller", func() {
 		})
 
 		AfterEach(func() {
-			cleanupFitProfile(fitProfileName, FitProfileNamespace)
+			cleanupFitProfile(fitProfileName)
 		})
 
 		It("Should create successfully with percentile strategy", func() {
@@ -173,7 +173,7 @@ var _ = Describe("FitProfile Controller", func() {
 		})
 
 		AfterEach(func() {
-			cleanupFitProfile(fitProfileName, FitProfileNamespace)
+			cleanupFitProfile(fitProfileName)
 		})
 
 		It("Should store safety rails override configuration", func() {
@@ -224,7 +224,7 @@ var _ = Describe("FitProfile Controller", func() {
 		})
 
 		AfterEach(func() {
-			cleanupFitProfile(fitProfileName, FitProfileNamespace)
+			cleanupFitProfile(fitProfileName)
 		})
 
 		It("Should store priority and labels", func() {
@@ -336,7 +336,7 @@ var _ = Describe("FitProfile Controller", func() {
 				_ = k8sClient.Delete(ctx, tailoring)
 			}
 
-			cleanupFitProfile(fitProfileName, FitProfileNamespace)
+			cleanupFitProfile(fitProfileName)
 
 			// Cleanup Atelier
 			atelier := &autoscalingv1alpha1.Atelier{}
