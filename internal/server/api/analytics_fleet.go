@@ -229,7 +229,21 @@ func (h *Handler) fleetReport(ctx context.Context, q fleetQuery) (*FleetReport, 
 	// The generation changes with every edit of the Atelier's spec, so parts
 	// read from another backend or cluster label are not reused.
 	sourceKey := fmt.Sprintf("%s/%d", atelier.UID, atelier.Generation)
-	return h.fleet.report(ctx, source, sourceKey, clusterLabel, items, q)
+	// Read next to the series: OpenCost can take a while to answer.
+	prices := make(chan SavingsPricing, 1)
+	go func() {
+		var p SavingsPricing
+		h.addAtelierPrices(ctx, atelier, &p)
+		prices <- p
+	}()
+	report, err := h.fleet.report(ctx, source, sourceKey, clusterLabel, items, q)
+	if err != nil {
+		return nil, err
+	}
+	if report.Savings != nil {
+		report.Savings.addCost(<-prices)
+	}
+	return report, nil
 }
 
 // managedWorkload is a workload with a Tailoring.

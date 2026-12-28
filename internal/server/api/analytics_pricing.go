@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"strings"
 
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/pricing"
 )
 
@@ -66,10 +67,15 @@ func (h *Handler) addDefaultPrices(ctx context.Context, p *SavingsPricing) {
 	case err != nil:
 		p.Note = "default prices are not available: the Atelier cannot be read: " + err.Error()
 	default:
-		p.FillFromConfig(atelier.Spec.Pricing, func() (pricing.UnitPrice, error) {
-			return h.openCostPrice(ctx, atelier)
-		})
+		h.addAtelierPrices(ctx, atelier, p)
 	}
+}
+
+// addAtelierPrices sets the prices missing in p from spec.pricing of atelier.
+func (h *Handler) addAtelierPrices(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, p *SavingsPricing) {
+	p.FillFromConfig(atelier.Spec.Pricing, func() (pricing.UnitPrice, error) {
+		return h.openCostPrice(ctx, atelier)
+	})
 }
 
 // parseBuiltinPrice looks up the built-in price of pricingProvider in

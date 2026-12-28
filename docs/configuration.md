@@ -110,7 +110,7 @@ While it is enabled, the controller checks the connection every 5 minutes and re
 
 ### PricingConfig
 
-The savings endpoints and the MCP tool `get_savings_summary` price the recommended changes with these prices when a request gives none. Without `spec.pricing` they return no cost figures: Sartor never guesses a provider.
+The savings endpoints and the MCP tool `get_savings_summary` price the recommended changes with these prices when a request gives none, and the fleet overview prices its savings trend with them. Without `spec.pricing` they return no cost figures: Sartor never guesses a provider.
 
 ```yaml
 pricing:

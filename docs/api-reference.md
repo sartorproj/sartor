@@ -933,7 +933,21 @@ List parameters accept several values, comma-separated or repeated. Unknown para
         "rolledOutAt": "2026-12-24T14:00:00Z"
       }
     ],
-    "savings": {"cpuCores": [0, 0, 22.25], "memoryGiB": [0, 0, 82], "basis": "verified"},
+    "savings": {
+      "cpuCores": [0, 0, 22.25],
+      "memoryGiB": [0, 0, 82],
+      "costPerMonth": [0, 0, 894.49],
+      "basis": "verified",
+      "pricing": {
+        "cpuPricePerCoreHour": 0.038955,
+        "memPricePerGiBHour": 0.004373,
+        "source": "static",
+        "provider": "aws",
+        "region": "eu-west-1",
+        "currency": "USD",
+        "asOf": "2026-12-28"
+      }
+    },
     "errors": [{"resource": "memory", "series": "usage", "message": "..."}]
   }
 }
@@ -956,6 +970,8 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 | `eventsFrom` | Since when all changes are recorded (RFC 3339, UTC); can be before the window. Absent when no change is recorded. |
 | `events` | Pull and merge requests of Sartor that were merged in the window, oldest first; empty when there are none. `namespace` and `tailoring` name the Tailoring, `cluster` is that of its target. `cpuCores` and `memoryGiB` are the change of the requests, negative when they shrink, and absent when unknown. `verification` is the [phase](#verification-after-the-merge) of the change and `rolledOutAt` when its values were first seen live. |
 | `savings` | Running total of the decreases by the `Verified` changes in `events` since the start of the window: `null` before `eventsFrom`, negative when requests grew overall. Absent when no change is recorded. `basis` is `verified`: a change counts from its merge, but only once it is verified, about three days after the rollout, and as far as it is still in place ([verified savings](#verified-savings)). |
+| `savings.costPerMonth` | What `cpuCores` and `memoryGiB` cost in a month (730 hours) with the default pricing of the Atelier, [`spec.pricing`](configuration.md#pricingconfig). The whole trend uses today's prices, so it moves with the changes and not with prices. `null` where the resources are. Absent when there is no price. A resource without a price is not counted, and `pricing.note` says so. |
+| `savings.pricing` | The prices used, with the fields of [Savings](#savings). `note` says why the configured source was replaced or why there is no price. Absent when the Atelier has no `spec.pricing`. |
 | `errors` | Series that could not be read for at least one day, with the first message; their values are `null` on those days. `series` is the name of the field, including `recommended`. Tried again after a minute. |
 
 ### What Is Counted

@@ -26,6 +26,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/savings"
 )
 
@@ -82,8 +83,39 @@ type FleetEvent struct {
 type FleetSavings struct {
 	CPUCores  []*float64 `json:"cpuCores"`
 	MemoryGiB []*float64 `json:"memoryGiB"`
+	// CostPerMonth is what CPUCores and MemoryGiB cost in a month at the
+	// prices of Pricing: today's, for every timestamp. Absent without a price.
+	CostPerMonth []*float64 `json:"costPerMonth,omitempty"`
 	// Basis is verified: verified changes count from their merge.
 	Basis string `json:"basis"`
+	// Pricing is the default pricing of the Atelier; absent when it sets none.
+	// Without CostPerMonth, its note says why there is no price.
+	Pricing *SavingsPricing `json:"pricing,omitempty"`
+}
+
+// addCost prices the savings.
+func (s *FleetSavings) addCost(p SavingsPricing) {
+	if !p.Priced() {
+		if p.Note != "" {
+			s.Pricing = &p
+		}
+		return
+	}
+	s.Pricing = &p
+	price := func(v *float64) float64 {
+		if v == nil {
+			return 0
+		}
+		return *v
+	}
+	cpu, memory := price(p.CPUPricePerCoreHour), price(p.MemPricePerGiBHour)
+	s.CostPerMonth = make([]*float64, len(s.CPUCores))
+	for i, cores := range s.CPUCores {
+		if gib := s.MemoryGiB[i]; cores != nil && gib != nil {
+			v := (*cores*cpu + *gib*memory) * pricing.HoursPerMonth
+			s.CostPerMonth[i] = &v
+		}
+	}
 }
 
 // fleetChanges returns the changes merged since start, and the savings at
