@@ -293,6 +293,10 @@ $(ENVTEST): $(LOCALBIN)
 clickhouse: $(LOCALBIN) ## Download the ClickHouse server the metrics tests run against.
 	./hack/install-clickhouse.sh "$(LOCALBIN)/clickhouse"
 
+.PHONY: promtool
+promtool: $(LOCALBIN) ## Download promtool, which some tests check PromQL with.
+	./hack/install-promtool.sh "$(LOCALBIN)/promtool"
+
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): $(LOCALBIN)

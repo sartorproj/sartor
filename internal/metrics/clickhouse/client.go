@@ -166,15 +166,59 @@ var escapeParam = strings.NewReplacer("\\", "\\\\", "\t", "\\t", "\n", "\\n", "\
 
 func (p params) setString(name, value string) { p[name] = escapeParam(value) }
 
+// setStrings binds an array of strings.
+func (p params) setStrings(name string, values []string) {
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = "'" + strings.ReplaceAll(escapeParam(v), "'", "\\'") + "'"
+	}
+	p[name] = "[" + strings.Join(quoted, ",") + "]"
+}
+
 func (p params) setInt(name string, value int64) { p[name] = strconv.FormatInt(value, 10) }
+
+func (p params) setBool(name string, value bool) { p[name] = strconv.FormatBool(value) }
 
 func (p params) setFloat(name string, value float64) {
 	p[name] = strconv.FormatFloat(value, 'g', -1, 64)
 }
 
+// externalTable is a table sent along with a query, for values that exceed
+// the length limit of a parameter (128 KiB by default).
+type externalTable struct {
+	name string
+	// columns are the names of its columns, all of type String.
+	columns []string
+	rows    [][]string
+}
+
+func (t externalTable) structure() string {
+	return strings.Join(t.columns, " String, ") + " String"
+}
+
+// writeTo adds the rows to the form as tab-separated values.
+func (t externalTable) writeTo(form *multipart.Writer) error {
+	w, err := form.CreateFormFile(t.name, t.name)
+	if err != nil {
+		return err
+	}
+	var sb strings.Builder
+	for _, row := range t.rows {
+		for i, value := range row {
+			if i > 0 {
+				sb.WriteByte('\t')
+			}
+			sb.WriteString(escapeParam(value))
+		}
+		sb.WriteByte('\n')
+	}
+	_, err = io.WriteString(w, sb.String())
+	return err
+}
+
 // run executes the named query and decodes every row into a T.
-func run[T any](ctx context.Context, c *Client, name string, p params) ([]T, error) {
-	rows, err := c.post(ctx, c.queries[name], p)
+func run[T any](ctx context.Context, c *Client, name string, p params, tables ...externalTable) ([]T, error) {
+	rows, err := c.post(ctx, c.queries[name], p, tables)
 	if err != nil {
 		return nil, fmt.Errorf("ClickHouse query %s failed: %w", name, err)
 	}
@@ -214,7 +258,7 @@ func checkColumns(row json.RawMessage, columns []string) error {
 
 // post sends a query with its parameters in the request body, so they are
 // neither limited in length nor logged by proxies.
-func (c *Client) post(ctx context.Context, query string, p params) ([]byte, error) {
+func (c *Client) post(ctx context.Context, query string, p params, tables []externalTable) ([]byte, error) {
 	// The server enforces the limit; this only covers one that hangs.
 	ctx, cancel := context.WithTimeout(ctx, c.config.MaxExecutionTime+10*time.Second)
 	defer cancel()
@@ -230,11 +274,18 @@ func (c *Client) post(ctx context.Context, query string, p params) ([]byte, erro
 			return nil, err
 		}
 	}
+	endpoint := c.endpoint
+	for _, t := range tables {
+		if err := t.writeTo(form); err != nil {
+			return nil, err
+		}
+		endpoint += "&" + url.Values{t.name + "_structure": {t.structure()}}.Encode()
+	}
 	if err := form.Close(); err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
 	if err != nil {
 		return nil, withoutURL(err)
 	}

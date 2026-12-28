@@ -174,6 +174,9 @@ func TestManagedWorkloads(t *testing.T) {
 	assert.Equal(t, "example-remote", got[0].Name)
 	assert.Zero(t, excluded)
 
+	got, _ = managedWorkloads(pointers(items[6]), "k8s.cluster.name")
+	assert.NotEmpty(t, got, "the cluster attribute of a ClickHouse source")
+
 	got, _ = managedWorkloads(nil, "")
 	assert.NotNil(t, workloadRefs(got), "nil would mean every workload")
 
@@ -392,6 +395,13 @@ func TestHandler_GetFleet(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "default"},
 		Spec:       autoscalingv1alpha1.AtelierSpec{Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: prom.URL}},
 	}
+	clickHouse := &autoscalingv1alpha1.Atelier{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec: autoscalingv1alpha1.AtelierSpec{MetricsSource: &autoscalingv1alpha1.MetricsSourceConfig{
+			Type:       autoscalingv1alpha1.MetricsSourceClickHouse,
+			ClickHouse: &autoscalingv1alpha1.ClickHouseConfig{URL: "http://127.0.0.1:1", ClusterAttribute: "k8s.cluster.name"},
+		}},
+	}
 	tailoring := fleetTailoring("example-api", "app")
 	get := func(method, query string, objs ...client.Object) *httptest.ResponseRecorder {
 		mux := http.NewServeMux()
@@ -426,6 +436,7 @@ func TestHandler_GetFleet(t *testing.T) {
 		{http.MethodGet, "?window=1h", []client.Object{atelier}, http.StatusBadRequest, "invalid window"},
 		{http.MethodGet, "?window=%zz", []client.Object{atelier}, http.StatusBadRequest, "malformed query string"},
 		{http.MethodGet, "?cluster=east", []client.Object{atelier}, http.StatusBadRequest, "clusterLabel"},
+		{http.MethodGet, "?cluster=east&scope=all", []client.Object{clickHouse}, http.StatusOK, `"errors":[{"resource":"cpu","series":"requested"`},
 		{http.MethodGet, "", nil, http.StatusNotFound, "No Atelier found"},
 	} {
 		rec := get(tt.method, tt.query, tt.objs...)

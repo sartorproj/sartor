@@ -84,17 +84,25 @@ func SecretRef(atelier *autoscalingv1alpha1.Atelier) *corev1.SecretReference {
 	return atelier.Spec.MetricsSource.ClickHouse.SecretRef
 }
 
+// ClusterLabel returns the label or attribute that holds the cluster in the
+// Atelier's metrics backend; empty when it stores a single one.
+func ClusterLabel(atelier *autoscalingv1alpha1.Atelier) string {
+	if atelier.Spec.MetricsSourceType() != autoscalingv1alpha1.MetricsSourceClickHouse {
+		return atelier.Spec.Prometheus.ClusterLabel
+	}
+	if atelier.Spec.MetricsSource.ClickHouse == nil {
+		return ""
+	}
+	return atelier.Spec.MetricsSource.ClickHouse.ClusterAttribute
+}
+
 // ValidateCluster checks that a workload's cluster suits the cluster label or
 // attribute of the Atelier's metrics backend.
 func ValidateCluster(atelier *autoscalingv1alpha1.Atelier, cluster string) error {
 	if atelier.Spec.MetricsSourceType() != autoscalingv1alpha1.MetricsSourceClickHouse {
-		return metrics.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, cluster)
+		return metrics.ValidateCluster(ClusterLabel(atelier), cluster)
 	}
-	var attribute string
-	if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil {
-		attribute = ch.ClusterAttribute
-	}
-	return metrics.ValidateClusterAttribute(attribute, cluster)
+	return metrics.ValidateClusterAttribute(ClusterLabel(atelier), cluster)
 }
 
 // New creates the metrics source of the Atelier. It reads the credentials

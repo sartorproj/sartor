@@ -33,6 +33,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/factory"
 )
 
 const (
@@ -99,7 +100,8 @@ type FleetExcluded struct {
 	// not known yet.
 	NotAnalyzed int `json:"notAnalyzed"`
 	// InvalidTarget Tailorings have a target that cannot be queried, for
-	// example without a cluster although the Atelier sets a clusterLabel.
+	// example without a cluster although the Atelier sets a cluster label or
+	// attribute.
 	InvalidTarget int `json:"invalidTarget"`
 }
 
@@ -214,9 +216,12 @@ func (h *Handler) fleetReport(ctx context.Context, q fleetQuery) (*FleetReport, 
 	if err != nil {
 		return nil, err
 	}
-	clusterLabel := atelier.Spec.Prometheus.ClusterLabel
+	clusterLabel := factory.ClusterLabel(atelier)
 	if clusterLabel == "" && len(q.clusters) > 0 {
-		return nil, &statusError{status: http.StatusBadRequest, message: "cluster needs an Atelier that sets prometheus.clusterLabel"}
+		return nil, &statusError{
+			status:  http.StatusBadRequest,
+			message: "cluster needs an Atelier that sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute",
+		}
 	}
 	items, err := h.listTailorings(ctx, "")
 	if err != nil {
@@ -224,7 +229,7 @@ func (h *Handler) fleetReport(ctx context.Context, q fleetQuery) (*FleetReport, 
 	}
 	source, err := h.createPrometheusClient(ctx, atelier)
 	if err != nil {
-		return nil, internalError("Failed to create Prometheus client: %v", err)
+		return nil, internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err)
 	}
 	// The generation changes with every edit of the Atelier's spec, so parts
 	// read from another backend or cluster label are not reused.
@@ -297,7 +302,8 @@ func managedWorkloads(items []*autoscalingv1alpha1.Tailoring, clusterLabel strin
 }
 
 func validFleetTarget(namespace string, w metrics.Workload, clusterLabel string, containers []autoscalingv1alpha1.ContainerRecommendation) bool {
-	if metrics.ValidateCluster(clusterLabel, w.Cluster) != nil {
+	// The rules for an attribute also accept every valid label name.
+	if metrics.ValidateClusterAttribute(clusterLabel, w.Cluster) != nil {
 		return false
 	}
 	if _, err := metrics.PodNameRegex(w); err != nil {

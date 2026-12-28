@@ -44,18 +44,27 @@ var presetDirs = map[string][]string{
 
 // Queries by name. Each is a file in one of the preset's directories.
 const (
-	// queryUsageSamples and queryPodUsage are only used inside other queries.
+	// The samples of one workload and its usage on a grid of steps.
 	queryUsageSamples = "usageSamples"
 	queryPodUsage     = "podUsage"
+	// The same for the queries over many workloads.
+	queryFleetUsageSamples   = "fleetUsageSamples"
+	queryFleetRequestSamples = "fleetRequestSamples"
 
 	queryContainerUsage = "containerUsage"
 	queryPeakPodMemory  = "peakPodMemory"
 	queryUsageHistory   = "usageHistory"
 	queryUsageSeries    = "usageSeries"
 	queryReplicas       = "replicas"
+	queryFleetUsage     = "fleetUsage"
+	queryFleetRequests  = "fleetRequests"
 )
 
+// includedQueries are only used inside other queries.
+var includedQueries = []string{queryUsageSamples, queryPodUsage, queryFleetUsageSamples, queryFleetRequestSamples}
+
 const (
+	columnCluster   = "cluster"
 	columnContainer = "container"
 	columnValue     = "value"
 )
@@ -68,6 +77,10 @@ var resultColumns = map[string][]string{
 	queryUsageHistory:   {columnContainer, "ts", "cpu", "mem"},
 	queryUsageSeries:    {"ts", columnValue, "pods"},
 	queryReplicas:       {columnValue},
+	queryFleetUsage:     {"ts", columnCluster, "cpu", "mem"},
+	queryFleetRequests: {
+		"ts", columnCluster, "cpu_request", "mem_request", "cpu_limit", "mem_limit", "cpu_unlimited", "mem_unlimited",
+	},
 }
 
 //go:embed queries
@@ -183,9 +196,9 @@ func unwrapExec(err error) error {
 }
 
 func overridable(name string) bool {
-	return name == queryUsageSamples || name == queryPodUsage || resultColumns[name] != nil
+	return slices.Contains(includedQueries, name) || resultColumns[name] != nil
 }
 
 func overridableQueries() []string {
-	return slices.Sorted(slices.Values(append(slices.Collect(maps.Keys(resultColumns)), queryUsageSamples, queryPodUsage)))
+	return slices.Sorted(slices.Values(append(slices.Collect(maps.Keys(resultColumns)), includedQueries...)))
 }

@@ -87,6 +87,13 @@ Matching by name misses pods whose generated name was cut to 63 characters and c
 
 **Not available yet** with ClickHouse: the controller flag `--workload-source=metrics`; the scaling signals of autoscaled workloads, which are sized per pod instead; and the largest node's memory, so the guard that uses it is skipped.
 
+**Fleet overview.** `GET /api/v1/analytics/fleet` reads the usage metrics above for every container, and the requests and limits from these metrics. It adds them up the way it does for Prometheus.
+
+| Preset | Requests and limits | Containers | Pending or running pods |
+|--------|---------------------|------------|-------------------------|
+| `otel` | `k8s.container.cpu_request`, `k8s.container.memory_request`, `k8s.container.cpu_limit` and `k8s.container.memory_limit` of the k8s_cluster receiver | `k8s.container.restarts` | `k8s.pod.phase` |
+| `prometheus-names` | `kube_pod_container_resource_requests` and `kube_pod_container_resource_limits` of kube-state-metrics | `kube_pod_container_info` | `kube_pod_status_phase` |
+
 **Custom queries.** `queries` replaces built-in queries by name, for example, to read other tables:
 
 ```yaml
@@ -111,15 +118,24 @@ metricsSource:
 | `usageHistory` | `container`, `ts`, `cpu`, `mem` | Forecasting strategies |
 | `usageSeries` | `ts`, `value`, `pods` | Usage charts |
 | `replicas` | `value`; no row when unknown | Replica count |
+| `fleetUsageSamples` | `cluster` (empty without one), `namespace`, `pod`, `owner` (kind and name of the workload, or `('', '')` to match by name), `container`, `series`, `metric`, `t`, `v` as in `usageSamples` | Samples `fleetUsage` is calculated from |
+| `fleetRequestSamples` | The same columns; `metric` is `cpu_request`, `memory_request`, `cpu_limit`, `memory_limit`, `container` (any value, one series for every container) or `active` (1 for a pending or running pod, `container` empty) | Samples `fleetRequests` is calculated from |
+| `fleetUsage` | `ts`, `cluster`, `cpu` (cores), `mem` (bytes): averages over the step that ends at `ts` | Fleet overview |
+| `fleetRequests` | `ts`, `cluster`, `cpu_request`, `cpu_limit`, `mem_request`, `mem_limit`, `cpu_unlimited`, `mem_unlimited` (containers without a limit) | Fleet overview |
 
 A query can use these parameters, written as `{name:Type}` and bound by ClickHouse, never inserted into the text:
 
 | Parameters | Type | In |
 |------------|------|----|
-| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet` or `DaemonSet`), `podRegex` (matches the names of the workload's pods), `cluster`, `clusterAttribute` (empty when not set) | `String` | All queries |
+| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet` or `DaemonSet`), `podRegex` (matches the names of the workload's pods), `cluster` | `String` | All but the fleet queries |
+| `clusterAttribute` (empty when not set) | `String` | All queries |
 | `start`, `end` (unix seconds), `step`, `lookback` (seconds) | `UInt32` | All queries |
 | `quantile` (0 to 1) | `Float64` | `peakPodMemory` |
 | `container`, `resource` (`cpu` or `memory`), `aggregation` (`max`, `avg` or `sum`) | `String` | `usageSeries` |
+| `clusters`, `namespaces` (empty for all) | `Array(String)` | Fleet queries |
+| `allWorkloads` | `Bool` | Fleet queries |
+
+The fleet queries also get a table `workloads` with the columns `cluster`, `namespace`, `kind`, `name` and `container` (empty for all containers). It lists the workloads to count, unless `allWorkloads` is true.
 
 `{{.Database}}`, `{{.GaugeTable}}` and `{{.SumTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
 

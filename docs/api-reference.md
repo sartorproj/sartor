@@ -891,7 +891,7 @@ Requests, limits and usage are read from the metrics backend for the whole windo
 |-----------|---------|-------------|
 | `scope` | `managed` | `managed`: the workloads with a Tailoring; `all`: every pod in the metrics backend |
 | `window` | `168h` | `168h` (1h steps), `336h` (2h steps) or `720h` (4h steps) |
-| `cluster` | | List: values of the cluster label; needs an Atelier with `prometheus.clusterLabel` |
+| `cluster` | | List: values of the cluster label or attribute; needs an Atelier with `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` |
 | `namespace` | | List: workload namespaces |
 
 List parameters accept several values, comma-separated or repeated. Unknown parameters are ignored.
@@ -952,7 +952,7 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 | Field | Description |
 |-------|-------------|
 | `workloads` | Workloads with a Tailoring that match the filters: in scope `managed` the ones added up, in scope `all` for information |
-| `excluded` | Tailorings that match the filters but are left out of scope `managed`: not analyzed yet, so their containers are unknown, or with a target that cannot be queried, such as one without a cluster when the Atelier sets a `clusterLabel`. Absent when there are none. |
+| `excluded` | Tailorings that match the filters but are left out of scope `managed`: not analyzed yet, so their containers are unknown, or with a target that cannot be queried, such as one without a cluster when the Atelier sets a cluster label or attribute. Absent when there are none. |
 | `supported` | `false` when the metrics source cannot provide these series; `timestamps` is then empty, and `cpu` and `memory` are absent |
 | `partial` | `true` when some days were not read within 12 seconds. They are `null` for now and are read in the background, newest first: repeat the request to get them. |
 | `dataFrom` | First step with data (RFC 3339, UTC). Later than the start of the window when the backend has less history. Absent without any data and while `partial`. |
@@ -970,11 +970,11 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 
 ### What Is Counted
 
-- Requests and limits come from kube-state-metrics: `kube_pod_container_resource_requests`, `kube_pod_container_resource_limits`, `kube_pod_container_info` and `kube_pod_status_phase`. Finished pods don't count, although kube-state-metrics still reports their requests. Usage comes from the cAdvisor metrics that the analysis uses.
+- Requests and limits come from kube-state-metrics: `kube_pod_container_resource_requests`, `kube_pod_container_resource_limits`, `kube_pod_container_info` and `kube_pod_status_phase`. Finished pods don't count, although kube-state-metrics still reports their requests. Usage comes from the cAdvisor metrics that the analysis uses. With ClickHouse, the preset decides which metrics are read, see [ClickHouse](configuration.md#clickhouse); the totals are calculated the same way.
 - Init containers and pod overhead are not counted. Old and new pods both count while they overlap in a rollout.
 - Several replicas of kube-state-metrics or Prometheus count once.
 - Scope `managed` uses the current Tailorings for the whole window, so adding a Tailoring does not look like a jump in requests. It counts the containers of each Tailoring's last analysis. A container that had no usage samples then is missing, and so are injected sidecars that the analysis does not cover.
-- Scope `managed` finds the pods of a workload by their name, as described under pod matching in the [README](../README.md), and not by owner. It can therefore count a pod that happens to be named like one of the workload, for example a pod `example-bcd-x2x2x` of a DaemonSet `example-bcd` for a Deployment `example`. It misses pods whose name Kubernetes shortened because it exceeded 63 characters.
+- Scope `managed` finds the pods of a workload by their name, as described under pod matching in the [README](../README.md), and not by owner, except with ClickHouse where the k8sattributes processor adds the owner. By name, it can therefore count a pod that happens to be named like one of the workload, for example a pod `example-bcd-x2x2x` of a DaemonSet `example-bcd` for a Deployment `example`. It misses pods whose name Kubernetes shortened because it exceeded 63 characters.
 
 ### Recommendations and Merges
 

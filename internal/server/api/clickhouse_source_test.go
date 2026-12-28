@@ -22,6 +22,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -219,4 +221,53 @@ func TestUsageFromClickHouse(t *testing.T) {
 		assert.Contains(t, body, tc.message)
 	}
 	assert.Nil(t, got, "nothing was queried")
+}
+
+func TestFleetFromClickHouse(t *testing.T) {
+	var missing atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, r.ParseMultipartForm(1<<20))
+		end := r.FormValue("param_end")
+		switch query := r.FormValue("query"); {
+		case !strings.Contains(query, "cpu_unlimited"):
+			_, _ = fmt.Fprintf(w, `{"ts":%s,"cluster":"","cpu":0.5,"mem":1073741824}`, end)
+		case missing.Load():
+			http.Error(w, "Code: 60. DB::Exception: Unknown table expression identifier 'default.otel_metrics_gauge'", http.StatusNotFound)
+		default:
+			_, _ = fmt.Fprintf(w, `{"ts":%s,"cluster":"","cpu_request":4,"cpu_limit":6,"mem_request":2147483648,"mem_limit":4294967296,"cpu_unlimited":1,"mem_unlimited":0}`, end)
+		}
+	}))
+	defer srv.Close()
+	api, web := fleetTailoring("example-api", "app"), fleetTailoring("example-web", "app")
+	now := time.Now()
+	api.Status.RecommendationHistory = []autoscalingv1alpha1.RecommendationPoint{recommendationPoint(now, 3, 1000)}
+	get := func(query string) (FleetReport, string) {
+		mux := http.NewServeMux()
+		NewHandler(newFakeClient(clickHouseAtelier(autoscalingv1alpha1.ClickHouseConfig{URL: srv.URL}), &api, &web)).RegisterRoutes(mux)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/fleet"+query, nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp struct{ Data FleetReport }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp.Data, rec.Body.String()
+	}
+
+	for _, scope := range []string{"managed", "all"} {
+		got, body := get("?scope=" + scope)
+		assert.True(t, got.Supported)
+		assert.False(t, got.Partial)
+		assert.Empty(t, got.Errors, body)
+		last := len(got.Timestamps) - 1
+		cpu, memory := got.CPU, got.Memory
+		assert.Equal(t, []any{4.0, 6.0, 0.5}, floats([]*float64{cpu.Requested[last], cpu.Limits[last], cpu.Usage[last]}))
+		assert.Equal(t, []any{2.0, 4.0, 1.0}, floats([]*float64{memory.Requested[last], memory.Limits[last], memory.Usage[last]}))
+		assert.Equal(t, int32(1), *cpu.ContainersWithoutLimit)
+		require.NotNil(t, cpu.Recommended, "only the requests of the other workloads are read for it")
+	}
+
+	missing.Store(true)
+	got, _ := get("")
+	assert.Equal(t, 0.5, *got.CPU.Usage[len(got.Timestamps)-1], "the usage is still shown")
+	require.NotEmpty(t, got.Errors)
+	assert.Contains(t, got.Errors[0].Message, "Unknown table expression identifier")
 }

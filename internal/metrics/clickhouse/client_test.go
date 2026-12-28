@@ -47,7 +47,7 @@ func TestNewClientErrors(t *testing.T) {
 		"negative time limit": {Config{URL: addr, MaxExecutionTime: -time.Second}, "must be at least 1s"},
 		"unknown query": {
 			Config{URL: addr, Queries: map[string]string{"cpu": "SELECT 1"}},
-			`unknown ClickHouse query "cpu": must be one of containerUsage, peakPodMemory, podUsage, replicas, usageHistory, usageSamples, usageSeries`,
+			`unknown ClickHouse query "cpu": must be one of containerUsage, fleetRequestSamples, fleetRequests, fleetUsage, fleetUsageSamples, peakPodMemory, podUsage, replicas, usageHistory, usageSamples, usageSeries`,
 		},
 		"empty query":      {Config{URL: addr, Queries: map[string]string{"replicas": " ;\n"}}, `ClickHouse query "replicas" is empty`},
 		"template syntax":  {Config{URL: addr, Queries: map[string]string{"replicas": "SELECT {{.Database"}}, `invalid ClickHouse query "replicas"`},
