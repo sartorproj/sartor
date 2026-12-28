@@ -60,8 +60,10 @@ type NoShrink struct {
 // Plan is the set of resource changes to write for one Tailoring.
 type Plan struct {
 	Updates []writer.ResourceUpdate
-	// Current holds the live values of the containers in Updates, for PR descriptions.
-	Current map[string]*writer.ResourceValues
+	// Current and CurrentLimits hold the live requests and limits of the
+	// containers in Updates, for PR descriptions.
+	Current       map[string]*writer.ResourceValues
+	CurrentLimits map[string]*writer.ResourceValues
 	// Notes holds per container what the LimitRange changed while writing.
 	Notes map[string][]string
 	// Skipped holds, by container, why it is not written although it has a
@@ -88,7 +90,10 @@ func BuildPlan(
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
 	guard Guard,
 ) Plan {
-	plan := Plan{Current: make(map[string]*writer.ResourceValues), Notes: map[string][]string{}, Skipped: map[string]string{}}
+	plan := Plan{
+		Current: map[string]*writer.ResourceValues{}, CurrentLimits: map[string]*writer.ResourceValues{},
+		Notes: map[string][]string{}, Skipped: map[string]string{},
+	}
 
 	recs := append([]autoscalingv1alpha1.ContainerRecommendation(nil), recommendations...)
 	sort.SliceStable(recs, func(i, j int) bool { return recs[i].Name < recs[j].Name })
@@ -144,7 +149,7 @@ func BuildPlan(
 			continue
 		}
 		plan.Updates = append(plan.Updates, update)
-		plan.Current[rec.Name] = cur
+		plan.Current[rec.Name], plan.CurrentLimits[rec.Name] = cur, curLimits
 	}
 	return plan
 }

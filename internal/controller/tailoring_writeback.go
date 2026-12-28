@@ -320,6 +320,7 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 		TargetKind:       tailoring.Spec.Target.Kind,
 		Namespace:        tailoring.TargetNamespace(),
 		CurrentResources: plan.Current,
+		CurrentLimits:    plan.CurrentLimits,
 		Metrics:          metrics,
 		Notes:            map[string][]string{},
 		Skipped:          plan.Skipped,

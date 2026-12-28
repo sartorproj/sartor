@@ -203,6 +203,7 @@ func shrinkThenRunShort(t *testing.T, signals map[string]float64) *mmFixture {
 	written := tl.Status.Changes[0].Written[0]
 	require.Negative(t, written.Requests.CPU.Cmp(*q("250m")))
 	require.Negative(t, written.Limits.Memory.Cmp(*q("1Gi")))
+	assert.Contains(t, fx.git.Body(1), "| Memory | 1Gi | 512Mi | -50.0% |", "the pull request shows the shrinking limit")
 	fx.backend.set(func(b *metricsBackend) { b.safety = safetySamples(signals) })
 	fx.now = fx.now.Add(7 * time.Hour)
 	return fx
@@ -235,6 +236,7 @@ func TestReconcile_CorrectsTheOpenPullRequestDuringTheCooldown(t *testing.T) {
 	assert.Equal(t, was.Requests.CPU.String(), now.Requests.CPU.String(), "the container was not throttled")
 	assert.Equal(t, before.Status.Changes[0].Before, tl.Status.Changes[0].Before)
 	assert.Contains(t, fx.git.Body(1), "no longer lowers")
+	assert.Contains(t, fx.git.Body(1), "| Memory | 1Gi | 1Gi | 0.0% |")
 
 	calls := len(fx.git.Calls)
 	fx.now = fx.now.Add(7 * time.Hour)

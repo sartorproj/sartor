@@ -305,7 +305,7 @@ func larger(a, b *resource.Quantity) *resource.Quantity {
 // pullRequestPlan returns what a pull request changes once corrections are
 // applied to its record, and whether that is nothing.
 func pullRequestPlan(change *autoscalingv1alpha1.ChangeRecord, corrections []writer.ResourceUpdate) (Plan, bool) {
-	plan, noop := Plan{Current: map[string]*writer.ResourceValues{}}, true
+	plan, noop := Plan{Current: map[string]*writer.ResourceValues{}, CurrentLimits: map[string]*writer.ResourceValues{}}, true
 	for i := range change.Written {
 		w := &change.Written[i]
 		u := writer.ResourceUpdate{ContainerName: w.Name, Requests: values(w.Requests), Limits: values(w.Limits)}
@@ -319,9 +319,9 @@ func pullRequestPlan(change *autoscalingv1alpha1.ChangeRecord, corrections []wri
 		for j := range change.Before {
 			if change.Before[j].Name == w.Name {
 				before = &change.Before[j]
+				plan.Current[w.Name], plan.CurrentLimits[w.Name] = values(before.Requests), values(before.Limits)
 			}
 		}
-		plan.Current[w.Name] = values(before.Requests)
 		noop = noop && within(u.Requests, values(before.Requests)) && within(u.Limits, values(before.Limits))
 	}
 	return plan, noop
