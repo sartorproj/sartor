@@ -87,7 +87,7 @@ func (r *TailoringReconciler) reconcileGitOps(
 	if len(plan.Skipped) > 0 {
 		logger.Info("Not writing containers that ran short of resources", "skipped", plan.Skipped)
 		if len(plan.Updates) == 0 {
-			r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, ReasonWriteBackSkipped, skippedMessage(tailoring, plan))
+			r.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped, skippedMessage(plan), logger)
 			return nil
 		}
 	}
@@ -111,8 +111,9 @@ func (r *TailoringReconciler) reconcileGitOps(
 	}
 	message := "Recommendations calculated"
 	if len(plan.Skipped) > 0 {
-		message = skippedMessage(tailoring, plan)
+		message = skippedMessage(plan)
 	}
+	message += ShortfallText(result)
 	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", message)
 	return result.Autoscalers
 }
@@ -149,7 +150,10 @@ func (r *TailoringReconciler) PrepareWriteBack(
 	recommendations := slices.DeleteFunc(slices.Clone(tailoring.Status.LastAnalysis.Containers),
 		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return slices.Contains(excluded, c.Name) })
 
-	plan := writeback.BuildPlan(recommendations, live, r.writeBackGuard(ctx, tailoring, atelier, logger))
+	guard := r.writeBackGuard(ctx, tailoring, atelier, logger)
+	plan := writeback.BuildPlan(recommendations, live, guard)
+	req.NoShrink = guard.NoShrink
+	req.Change = findChange(tailoring.Status.Changes, tailoring.Status.PRNumber, tailoring.Status.PRUrl)
 	req.Updates = plan.Updates
 	if err := req.CheckContainers(); err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
@@ -279,29 +283,8 @@ func (r *TailoringReconciler) writeBackGuard(
 
 // buildPRBody renders the PR description.
 func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) string {
-	analysis := tailoring.Status.LastAnalysis
-	metrics := make(map[string]*writer.MetricsInfo)
-	for _, c := range analysis.Containers {
-		metrics[c.Name] = &writer.MetricsInfo{
-			P95CPU:    quantityString(c.P95CPU),
-			P99CPU:    quantityString(c.P99CPU),
-			P95Memory: quantityString(c.P95Memory),
-			P99Memory: quantityString(c.P99Memory),
-		}
-	}
-
-	opts := writer.PRDescriptionOptions{
-		AnalysisWindow:   analysis.AnalysisWindow.Duration.String(),
-		TargetName:       tailoring.Spec.Target.Name,
-		TargetKind:       tailoring.Spec.Target.Kind,
-		Namespace:        tailoring.TargetNamespace(),
-		CurrentResources: plan.Current,
-		Metrics:          metrics,
-		Notes:            map[string][]string{},
-		Skipped:          plan.Skipped,
-	}
-	if ex := analysis.Explanation; ex != nil {
-		opts.Policy = policyLines(ex.Policy)
+	opts := prDescriptionOptions(tailoring, plan)
+	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		for _, c := range ex.Containers {
 			var notes []string
 			for _, g := range c.Guards {
@@ -317,6 +300,34 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) 
 		opts.Notes[name] = append(opts.Notes[name], n...)
 	}
 	return writer.GeneratePRDescriptionDetailed(plan.Updates, opts)
+}
+
+// prDescriptionOptions describes the workload and its last analysis.
+func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) writer.PRDescriptionOptions {
+	analysis := tailoring.Status.LastAnalysis
+	metrics := make(map[string]*writer.MetricsInfo)
+	for _, c := range analysis.Containers {
+		metrics[c.Name] = &writer.MetricsInfo{
+			P95CPU:    quantityString(c.P95CPU),
+			P99CPU:    quantityString(c.P99CPU),
+			P95Memory: quantityString(c.P95Memory),
+			P99Memory: quantityString(c.P99Memory),
+		}
+	}
+	opts := writer.PRDescriptionOptions{
+		AnalysisWindow:   analysis.AnalysisWindow.Duration.String(),
+		TargetName:       tailoring.Spec.Target.Name,
+		TargetKind:       tailoring.Spec.Target.Kind,
+		Namespace:        tailoring.TargetNamespace(),
+		CurrentResources: plan.Current,
+		Metrics:          metrics,
+		Notes:            map[string][]string{},
+		Skipped:          plan.Skipped,
+	}
+	if ex := analysis.Explanation; ex != nil {
+		opts.Policy = policyLines(ex.Policy)
+	}
+	return opts
 }
 
 // policyLines describes the applied recommendation policy for the PR body.

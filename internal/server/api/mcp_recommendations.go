@@ -753,6 +753,9 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.TailoringReconcile
 			warnings = append(warnings, "the pull request was opened, but Sartor "+result.PR.Warning)
 		}
 	}
+	if text := controller.ShortfallText(result); text != "" {
+		warnings = append(warnings, strings.TrimPrefix(text, ". "))
+	}
 	key := client.ObjectKeyFromObject(w.tailoring)
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &autoscalingv1alpha1.Tailoring{}

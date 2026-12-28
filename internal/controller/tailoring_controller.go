@@ -243,7 +243,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// Check cooldown period
 	if !r.checkCooldownPeriod(tailoring, atelier) {
 		logger.Info("Cooldown period not elapsed, skipping PR creation")
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "CooldownActive", "Cooldown period has not elapsed")
+		r.withholdWriteBack(ctx, tailoring, atelier, currentResources, "CooldownActive", "Cooldown period has not elapsed", logger)
 		return r.updateStatusAndRequeue(ctx, tailoring, logger)
 	}
 
@@ -251,7 +251,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	minChangePercent := getMinChangePercent(atelier)
 	if !result.NeedsHigherLimit && !recommender.ShouldCreateCut(recommendations, currentResources, minChangePercent) {
 		logger.Info("Changes do not exceed threshold, skipping PR creation")
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "BelowThreshold", "Resource changes below threshold")
+		r.withholdWriteBack(ctx, tailoring, atelier, currentResources, "BelowThreshold", "Resource changes below threshold", logger)
 		return r.updateStatusAndRequeue(ctx, tailoring, logger)
 	}
 

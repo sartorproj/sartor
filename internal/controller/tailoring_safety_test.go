@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -27,9 +29,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
 // guarded adds a guard for container api to the last analysis.
@@ -49,13 +53,13 @@ func TestWriteBack_SkipsContainersThatRanShort(t *testing.T) {
 	tl.Status.PRNumber, tl.Status.PRState = 7, autoscalingv1alpha1.PRStateOpen
 
 	f.reconciler.reconcileGitOps(ctx, tl, atelier, wbLive(), logr.Discard())
-	assert.Empty(t, f.git.Calls, "nothing to write: Git is not contacted")
+	assert.Zero(t, f.git.Commits(), "no open pull request on the branch: nothing to correct")
 	ready := meta.FindStatusCondition(tl.Status.Conditions, ConditionTypeReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionTrue, ready.Status)
 	assert.Equal(t, ReasonWriteBackSkipped, ready.Reason)
 	assert.Equal(t, "Recommendations calculated, but container api was not written: a safety rail or LimitRange would lower the cpu request "+
-		"from 100m to 80m, but the container was throttled. Pull request #7 may still hold older values for it: check them before merging", ready.Message)
+		"from 100m to 80m, but the container was throttled", ready.Message)
 
 	// The same rail lowers a container that did not run short.
 	guarded(tl, autoscalingv1alpha1.GuardOOMHistory)
@@ -160,7 +164,7 @@ func TestReconcile_WritesOnlyAHigherLimit(t *testing.T) {
 
 	fx.now = fx.now.Add(7 * time.Hour)
 	fx.backend.set(func(b *metricsBackend) {
-		b.safety = safetySamples("app", map[string]float64{"throttled_percent": 60, "cpu_limit": 0.3, "restarts": 0})
+		b.safety = safetySamples(map[string]float64{"throttled_percent": 60, "cpu_limit": 0.3, "restarts": 0})
 	})
 	_, tl = fx.reconcile(t, "web")
 	assert.Equal(t, "CPUThrottled", reason(tl, ConditionTypeUnderProvisioned))
@@ -176,4 +180,138 @@ func TestReconcile_WritesOnlyAHigherLimit(t *testing.T) {
 	_, tl = fx.reconcile(t, "web")
 	assert.Equal(t, "BelowThreshold", reason(tl, ConditionTypeReady))
 	assert.Equal(t, "450m", tl.Status.LastAnalysis.Containers[0].Recommended.Limits.CPU.String())
+}
+
+// shrinkThenRunShort opens a pull request that lowers the cpu request and the
+// memory limit of container app, and has the next analysis see what signals report.
+func shrinkThenRunShort(t *testing.T, signals map[string]float64) *mmFixture {
+	t.Helper()
+	fx := newMetricsModeFixture(t, mmTailoring("web"))
+	snap := agreeing()
+	for agg, v := range map[string]float64{"max": 1, "min": 1, "count": 3} {
+		snap.extra = append(snap.extra, promSample{value: v, labels: map[string]string{
+			"sartor_source": "limits", "sartor_agg": agg, "container": "app", "resource": "cpu",
+		}})
+	}
+	fx.backend.set(func(b *metricsBackend) {
+		b.cpuUsage, b.memUsage = 0.1, 200*mi
+		b.snapshots[mmTailoringNS] = snap
+	})
+	_, tl := fx.reconcile(t, "web")
+	require.Len(t, fx.git.PullRequests(), 1)
+	require.Len(t, tl.Status.Changes, 1)
+	written := tl.Status.Changes[0].Written[0]
+	require.Negative(t, written.Requests.CPU.Cmp(*q("250m")))
+	require.Negative(t, written.Limits.Memory.Cmp(*q("1Gi")))
+	fx.backend.set(func(b *metricsBackend) { b.safety = safetySamples(signals) })
+	fx.now = fx.now.Add(7 * time.Hour)
+	return fx
+}
+
+var (
+	oomSignals      = map[string]float64{"oom_kills": 2, "restarts": 2, "termination_reasons": 900, "throttled_percent": 0, "cpu_limit": 1}
+	throttleSignals = map[string]float64{"throttled_percent": 60, "cpu_limit": 0.3, "restarts": 0}
+)
+
+func TestReconcile_CorrectsTheOpenPullRequestDuringTheCooldown(t *testing.T) {
+	fx := shrinkThenRunShort(t, oomSignals)
+	before := &autoscalingv1alpha1.Tailoring{}
+	require.NoError(t, fx.client.Get(fx.ctx, types.NamespacedName{Namespace: mmTailoringNS, Name: "web"}, before))
+
+	_, tl := fx.reconcile(t, "web")
+	ready := condition(tl, ConditionTypeReady)
+	require.NotNil(t, ready)
+	assert.Equal(t, metav1.ConditionTrue, ready.Status)
+	assert.Equal(t, "CooldownActive", ready.Reason)
+	assert.Contains(t, ready.Message, "Pull request #1 was corrected: it no longer lowers the memory limit of container app from 1Gi to 512Mi")
+	assert.Contains(t, ready.Message, "because the container was OOM-killed")
+	assert.True(t, before.Status.LastPRUpdateTime.Equal(tl.Status.LastPRUpdateTime), "the cooldown is not started again")
+
+	file, _ := fx.git.File("sartor/apps/web", mmPath)
+	assert.Contains(t, file, "memory: 1Gi")
+	require.Len(t, tl.Status.Changes, 1)
+	now, was := tl.Status.Changes[0].Written[0], before.Status.Changes[0].Written[0]
+	assert.Equal(t, "1Gi", now.Limits.Memory.String())
+	assert.Equal(t, was.Requests.CPU.String(), now.Requests.CPU.String(), "the container was not throttled")
+	assert.Equal(t, before.Status.Changes[0].Before, tl.Status.Changes[0].Before)
+	assert.Contains(t, fx.git.Body(1), "no longer lowers")
+
+	calls := len(fx.git.Calls)
+	fx.now = fx.now.Add(7 * time.Hour)
+	_, tl = fx.reconcile(t, "web")
+	assert.Equal(t, "CooldownActive", reason(tl, ConditionTypeReady))
+	assert.Len(t, fx.git.Calls, calls, "the change record shows there is nothing left to correct")
+}
+
+func TestReconcile_CorrectsTheOpenPullRequestBelowTheThreshold(t *testing.T) {
+	fx := shrinkThenRunShort(t, throttleSignals)
+	fx.backend.set(func(b *metricsBackend) { b.memUsage = 420 * mi })
+	tl := &autoscalingv1alpha1.Tailoring{}
+	require.NoError(t, fx.client.Get(fx.ctx, types.NamespacedName{Namespace: mmTailoringNS, Name: "web"}, tl))
+	tl.Status.LastPRUpdateTime = nil // the cooldown is over
+	require.NoError(t, fx.client.Status().Update(fx.ctx, tl))
+
+	_, tl = fx.reconcile(t, "web")
+	ready := condition(tl, ConditionTypeReady)
+	require.NotNil(t, ready)
+	assert.Equal(t, "BelowThreshold", ready.Reason, ready.Message)
+	assert.Contains(t, ready.Message, "Pull request #1 was corrected: it no longer lowers the cpu request")
+	assert.Nil(t, tl.Status.LastPRUpdateTime)
+	file, _ := fx.git.File("sartor/apps/web", mmPath)
+	assert.Contains(t, file, "cpu: 250m")
+}
+
+func TestReconcile_ReportsAnOpenPullRequestItCannotCorrect(t *testing.T) {
+	t.Run("someone else changed the value", func(t *testing.T) {
+		fx := shrinkThenRunShort(t, oomSignals)
+		file, _ := fx.git.File("sartor/apps/web", mmPath)
+		edited := regexp.MustCompile(`memory: \S+`).ReplaceAllString(file, "memory: 300Mi")
+		fx.git.SetFile("sartor/apps/web", mmPath, edited)
+		commits := fx.git.Commits()
+		_, tl := fx.reconcile(t, "web")
+		assert.Equal(t, commits, fx.git.Commits())
+		after, _ := fx.git.File("sartor/apps/web", mmPath)
+		assert.Equal(t, edited, after)
+		assert.Contains(t, condition(tl, ConditionTypeReady).Message, "Check pull request #1 before merging it: it lowers the memory")
+	})
+
+	t.Run("Git fails", func(t *testing.T) {
+		fx := shrinkThenRunShort(t, oomSignals)
+		fx.reconciler.NewGitProvider = func(provider.Config) (provider.Provider, error) {
+			return nil, errors.New("bad credentials")
+		}
+		_, tl := fx.reconcile(t, "web")
+		ready := condition(tl, ConditionTypeReady)
+		assert.Equal(t, metav1.ConditionFalse, ready.Status)
+		assert.Equal(t, reasonWriteBackFailed, ready.Reason)
+		assert.Contains(t, ready.Message, "Check pull request #1 before merging it")
+	})
+}
+
+func TestReconcile_LeavesTheOpenPullRequestAlone(t *testing.T) {
+	for name, change := range map[string]func(*mmFixture, *autoscalingv1alpha1.Tailoring){
+		"paused":  func(_ *mmFixture, tl *autoscalingv1alpha1.Tailoring) { tl.Spec.Paused = true },
+		"ignored": func(_ *mmFixture, tl *autoscalingv1alpha1.Tailoring) { tl.Status.Ignored = true },
+		"merged": func(_ *mmFixture, tl *autoscalingv1alpha1.Tailoring) {
+			tl.Status.PRState = autoscalingv1alpha1.PRStateMerged
+		},
+		"write-back off": func(fx *mmFixture, _ *autoscalingv1alpha1.Tailoring) { fx.reconciler.EnableGitWriteBack = false },
+		"not short": func(fx *mmFixture, _ *autoscalingv1alpha1.Tailoring) {
+			fx.backend.set(func(b *metricsBackend) { b.safety = nil })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := shrinkThenRunShort(t, oomSignals)
+			tl := &autoscalingv1alpha1.Tailoring{}
+			require.NoError(t, fx.client.Get(fx.ctx, types.NamespacedName{Namespace: mmTailoringNS, Name: "web"}, tl))
+			change(fx, tl)
+			status := tl.Status.DeepCopy()
+			require.NoError(t, fx.client.Update(fx.ctx, tl))
+			tl.Status = *status
+			require.NoError(t, fx.client.Status().Update(fx.ctx, tl))
+			calls := len(fx.git.Calls)
+			fx.reconcile(t, "web")
+			assert.Len(t, fx.git.Calls, calls)
+		})
+	}
 }

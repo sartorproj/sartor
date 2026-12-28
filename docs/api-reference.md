@@ -172,7 +172,7 @@ status:
 | `before` | Live requests and limits of the written containers, from before Sartor's first commit |
 | `written` | The last values Sartor wrote to Git. A value that is absent was not written |
 
-- Later commits to the same PR or MR change `written`, never `before`. Values someone else pushes to the branch are not seen.
+- Later commits to the same PR or MR change `written`, never `before`. When a container ran short and Sartor set its values in an open PR or MR back to the live ones ([open pull requests](configuration.md#recommendationpolicy)), `written` holds the live values. Values someone else pushes to the branch are not seen.
 - `state`, `mergedAt`, `mergeCommitSHA` and the final `replicas` need `--track-pull-requests`. Without it a record stays `open`.
 - An earlier PR or MR that can no longer be found, for example because `spec.writeBack.repository` changed, is recorded as `closed`.
 - A PR or MR merged before records were kept gets a record with empty `before` and `written`: its values are not known anymore.

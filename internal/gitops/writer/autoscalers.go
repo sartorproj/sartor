@@ -184,11 +184,7 @@ func containerRequests(containers *yaml.Node) map[string]*ResourceValues {
 		if name == "" {
 			continue
 		}
-		requests := findKey(findKey(c, resourcesKey), "requests")
-		out[name] = &ResourceValues{
-			CPU:    parseQuantity(findKey(requests, resourceCPU)),
-			Memory: parseQuantity(findKey(requests, resourceMemory)),
-		}
+		out[name] = readResources(name, findKey(c, resourcesKey)).Requests
 	}
 	return out
 }

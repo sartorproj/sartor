@@ -146,6 +146,8 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 **Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
 
+**Open pull requests.** When a container runs short after Sartor opened a pull request that lowers its protected values, merging it would make things worse. The next analysis therefore adds a commit that sets those values back to the live ones, also during the cooldown and below `minChangePercent`; it doesn't start the cooldown again. The `Ready` condition and the pull request description name the corrected values, and the description says when the pull request no longer changes anything and can be closed. Commits other people pushed to the branch are kept: Sartor commits on top of them, and corrects only values that are still the ones it wrote. A lowered value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported in the `Ready` condition: check the pull request before merging it. The correction needs an analysis, so a pull request merged before the next one is not corrected.
+
 **Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`.
 
 The controller needs `get`, `list` and `watch` on `limitranges` (included in the generated ClusterRole).
@@ -243,7 +245,7 @@ These `TailoringStatus` fields describe the last pull request (PR) or merge requ
 - `prMessage`: A problem that did not stop the pull request from being opened, such as `prSettings.labels` that could not be added
 - `mergedAt`: When it was merged, as reported by the Git provider
 - `ignored`: `true` when it was closed without merging and carries the `sartor-ignore` label
-- `lastPRUpdateTime`: When Sartor last wrote to it; starts the cooldown
+- `lastPRUpdateTime`: When Sartor last wrote a recommendation to it; starts the cooldown
 - `conditions`, type `PRMerged`: `True` once merged, otherwise `False`, with the reason and a message that links the PR or MR:
 
 | Reason | Meaning | Next check |

@@ -17,16 +17,19 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
 
 const (
@@ -84,11 +87,85 @@ func skippedText(plan writeback.Plan) string {
 }
 
 // skippedMessage is the Ready message of a write-back that left containers
-// alone. An open pull request keeps what earlier analyses wrote to it.
-func skippedMessage(t *autoscalingv1alpha1.Tailoring, plan writeback.Plan) string {
-	msg := "Recommendations calculated, but " + skippedText(plan)
-	if t.Status.PRState == autoscalingv1alpha1.PRStateOpen {
-		msg += fmt.Sprintf(". Pull request #%d may still hold older values for it: check them before merging", t.Status.PRNumber)
+// alone.
+func skippedMessage(plan writeback.Plan) string {
+	return "Recommendations calculated, but " + skippedText(plan)
+}
+
+// withholdWriteBack reports why the recommendation is not written now. The one
+// thing that does not wait is a value the open pull request lowers for a
+// container that ran short since: merging it would make things worse.
+func (r *TailoringReconciler) withholdWriteBack(
+	ctx context.Context,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	atelier *autoscalingv1alpha1.Atelier,
+	live map[string]autoscalingv1alpha1.ResourceRequirements,
+	reason, message string,
+	logger logr.Logger,
+) {
+	result, err := r.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
+	if err != nil {
+		logger.Error(err, "Failed to correct the open pull request")
+		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reasonWriteBackFailed,
+			fmt.Sprintf("Check pull request #%d before merging it: it may lower values of a container that ran short, and it could not be corrected: %v",
+				tailoring.Status.PRNumber, err))
+		return
 	}
-	return msg
+	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reason, message+ShortfallText(result))
+}
+
+// correctOpenPullRequest sets the values the open pull request lowers for
+// containers that ran short back to the live ones. It does not start the
+// cooldown again, which would delay the raise these containers need.
+func (r *TailoringReconciler) correctOpenPullRequest(
+	ctx context.Context,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	atelier *autoscalingv1alpha1.Atelier,
+	live map[string]autoscalingv1alpha1.ResourceRequirements,
+	logger logr.Logger,
+) (*writeback.Result, error) {
+	s := &tailoring.Status
+	if !r.EnableGitWriteBack || s.Ignored || s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen ||
+		s.LastAnalysis == nil || s.LastAnalysis.Explanation == nil || len(noShrink(s.LastAnalysis.Explanation)) == 0 {
+		return nil, nil
+	}
+	req, _, err := r.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
+	if err != nil || !writeback.OpenLowers(req) {
+		return nil, err
+	}
+	req.CommitMessage = fmt.Sprintf("chore(sartor): stop lowering %s %s/%s, which ran short of resources",
+		req.Target.Kind, req.Target.Namespace, req.Target.Name)
+	gitProvider, err := r.GitProvider(ctx, atelier)
+	if err != nil {
+		return nil, err
+	}
+	result, err := writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
+		return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan))
+	})
+	if result != nil && result.CommitSHA != "" {
+		logger.Info("Corrected the open pull request", "pr", result.PR.URL, "corrected", result.Shortfall.Corrected)
+		req.Updates = nil
+		recordWrittenChange(s, req, result, r.clock())
+	}
+	return result, err
+}
+
+// ShortfallText continues a message with what was done about an open pull
+// request that lowers values of containers that ran short; empty when it
+// doesn't.
+func ShortfallText(result *writeback.Result) string {
+	if result == nil || result.PR == nil || result.Shortfall == nil {
+		return ""
+	}
+	text := ""
+	if result.CommitSHA != "" && len(result.Shortfall.Corrected) > 0 {
+		text += fmt.Sprintf(". Pull request #%d was corrected: it no longer lowers %s",
+			result.PR.Number, strings.Join(result.Shortfall.Corrected, "; "))
+	}
+	if len(result.Shortfall.Kept) > 0 {
+		text += fmt.Sprintf(". Check pull request #%d before merging it: it lowers %s although the container ran short, "+
+			"and Sartor cannot tell that it wrote this, so it left the pull request as it is",
+			result.PR.Number, strings.Join(result.Shortfall.Kept, "; "))
+	}
+	return text
 }
