@@ -624,8 +624,10 @@ type TailoringStatus struct {
 	// +optional
 	BranchName string `json:"branchName,omitempty"`
 
-	// Ignored indicates the PR was closed with a sartor-ignore label.
-	// When true, the Tailoring should be paused.
+	// Ignored indicates the last pull request was closed without merging and
+	// carries the sartor-ignore label. While true, Sartor keeps analyzing the
+	// workload and updating its recommendation, but writes nothing to Git.
+	// Reopening the pull request or removing the label clears it.
 	// +optional
 	Ignored bool `json:"ignored,omitempty"`
 
