@@ -1,0 +1,24 @@
+{
+  "queries": 3,
+  "status": {
+    "conditions": [
+      {
+        "type": "TargetFound",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "TargetFound",
+        "message": "Target workload found"
+      },
+      {
+        "type": "Analyzed",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "MetricsQueryError",
+        "message": "failed to query P95 CPU: server_error: server error: 503"
+      }
+    ],
+    "consecutiveFailures": 1,
+    "targetFound": true,
+    "nextAnalysisTime": "2026-01-02T03:09:05Z"
+  }
+}

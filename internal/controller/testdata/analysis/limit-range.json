@@ -1,0 +1,401 @@
+{
+  "queries": 8,
+  "status": {
+    "conditions": [
+      {
+        "type": "TargetFound",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "TargetFound",
+        "message": "Target workload found"
+      },
+      {
+        "type": "FitProfileResolved",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "FitProfileResolved",
+        "message": "Using FitProfile payments/balanced with the percentile strategy"
+      },
+      {
+        "type": "Analyzed",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "AnalysisComplete",
+        "message": "Resource analysis completed"
+      },
+      {
+        "type": "Ready",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "Ready",
+        "message": "Recommendations calculated"
+      }
+    ],
+    "lastAnalysis": {
+      "timestamp": "2026-01-02T03:04:05Z",
+      "analysisWindow": "168h0m0s",
+      "containers": [
+        {
+          "name": "app",
+          "current": {
+            "requests": {
+              "cpu": "250m",
+              "memory": "512Mi"
+            },
+            "limits": {
+              "cpu": "1",
+              "memory": "1Gi"
+            }
+          },
+          "recommended": {
+            "requests": {
+              "cpu": "200m",
+              "memory": "320Mi"
+            },
+            "limits": {
+              "cpu": "800m",
+              "memory": "320Mi"
+            }
+          },
+          "p95CPU": "150m",
+          "p99CPU": "150m",
+          "p95Memory": "300Mi",
+          "p99Memory": "300Mi"
+        }
+      ],
+      "explanation": {
+        "strategy": "percentile",
+        "containers": [
+          {
+            "name": "app",
+            "cpu": {
+              "request": {
+                "value": "200m",
+                "steps": [
+                  {
+                    "key": "p95",
+                    "label": "P95 CPU usage of the busiest pod over the analysis window",
+                    "basis": "busiestPod",
+                    "output": {
+                      "value": "150",
+                      "unit": "millicores"
+                    }
+                  },
+                  {
+                    "key": "requestsBuffer",
+                    "label": "Added the 20% requests buffer",
+                    "basis": "busiestPod",
+                    "inputs": [
+                      {
+                        "name": "usage",
+                        "value": "150",
+                        "unit": "millicores"
+                      },
+                      {
+                        "name": "buffer",
+                        "value": "20",
+                        "unit": "percent"
+                      }
+                    ],
+                    "output": {
+                      "value": "180",
+                      "unit": "millicores"
+                    }
+                  },
+                  {
+                    "key": "limitRangeMin",
+                    "label": "Raised to the LimitRange minimum (example-limits)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "180",
+                        "unit": "millicores"
+                      },
+                      {
+                        "name": "min",
+                        "value": "200",
+                        "unit": "millicores"
+                      }
+                    ],
+                    "output": {
+                      "value": "200",
+                      "unit": "millicores"
+                    }
+                  }
+                ]
+              },
+              "limit": {
+                "value": "800m",
+                "steps": [
+                  {
+                    "key": "limitRangeRequiresLimit",
+                    "label": "Set to satisfy the LimitRange: without one, admission applies the default limit 2, which breaks the maxLimitRequestRatio 4 (example-limits)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "",
+                        "unit": "millicores"
+                      },
+                      {
+                        "name": "request",
+                        "value": "200",
+                        "unit": "millicores"
+                      }
+                    ],
+                    "output": {
+                      "value": "800",
+                      "unit": "millicores"
+                    }
+                  }
+                ]
+              }
+            },
+            "memory": {
+              "request": {
+                "value": "320Mi",
+                "steps": [
+                  {
+                    "key": "p90",
+                    "label": "P90 memory working set of the busiest pod over the analysis window",
+                    "basis": "busiestPod",
+                    "output": {
+                      "value": "283115520",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "requestsBuffer",
+                    "label": "Added the 20% requests buffer",
+                    "basis": "busiestPod",
+                    "inputs": [
+                      {
+                        "name": "usage",
+                        "value": "283115520",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "buffer",
+                        "value": "20",
+                        "unit": "percent"
+                      }
+                    ],
+                    "output": {
+                      "value": "339738624",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "limitEqualsRequest",
+                    "label": "Raised to the memory limit (memory limit policy limit-equals-request)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "339738624",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "limit",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "536870912",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "limitRangeMax",
+                    "label": "Lowered to the LimitRange maximum (example-limits)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "max",
+                        "value": "335544320",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "335544320",
+                      "unit": "bytes"
+                    }
+                  }
+                ]
+              },
+              "limit": {
+                "value": "320Mi",
+                "steps": [
+                  {
+                    "key": "limitEqualsRequest",
+                    "label": "Set to the memory request (memory limit policy limit-equals-request)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "request",
+                        "value": "339738624",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "339738624",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "observedPeakFloor",
+                    "label": "Raised to the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails), so usage peaks stay below the limit",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "339738624",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "observedPeak",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "536870912",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "limitRangeMax",
+                    "label": "Lowered to the LimitRange maximum (example-limits)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "max",
+                        "value": "335544320",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "335544320",
+                      "unit": "bytes"
+                    }
+                  }
+                ]
+              }
+            },
+            "guards": [
+              {
+                "guard": "PeakPodMemory",
+                "resource": "memory",
+                "clamped": false,
+                "message": "The memory request 324Mi covers the P90 working set of the busiest pod (270Mi)."
+              },
+              {
+                "guard": "ObservedPeak",
+                "resource": "memory",
+                "clamped": true,
+                "message": "The memory limit was raised from 324Mi to 512Mi, the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails); under limit-equals-request the request follows."
+              },
+              {
+                "guard": "LimitRange",
+                "resource": "cpu",
+                "clamped": true,
+                "message": "Adjusted to satisfy the LimitRanges example-limits: request 180m -\u003e 200m, limit none -\u003e 800m."
+              },
+              {
+                "guard": "LimitRange",
+                "resource": "memory",
+                "clamped": true,
+                "message": "Adjusted to satisfy the LimitRanges example-limits: request 512Mi -\u003e 320Mi, limit 512Mi -\u003e 320Mi."
+              }
+            ],
+            "warnings": [
+              "A cpu limit of 800m is set regardless of the limit policy (LimitRange example-limits): without one, admission applies the default limit 2, which breaks the maxLimitRequestRatio 4.",
+              "The memory request was lowered to the LimitRange maximum 320Mi (LimitRange example-limits); usage needs more, so raise the maximum or expect contention",
+              "The LimitRange maximum memory 320Mi (LimitRange example-limits) is below the memory limit the container needs (512Mi): it can be OOM-killed; lower its runtime memory cap or raise the maximum"
+            ]
+          }
+        ],
+        "autoscalingFit": {
+          "rule": "noChange",
+          "cpu": {
+            "currentController": {
+              "kind": "none"
+            },
+            "suggestedController": {
+              "kind": "none"
+            },
+            "change": false,
+            "reason": "No change suggested: no HPA or KEDA ScaledObject scales the workload on cpu.",
+            "evidence": {
+              "spikeThreshold": "2.00"
+            }
+          },
+          "memory": {
+            "currentController": {
+              "kind": "none"
+            },
+            "suggestedController": {
+              "kind": "none"
+            },
+            "change": false,
+            "reason": "No change suggested: no HPA or KEDA ScaledObject scales the workload on cpu.",
+            "evidence": {
+              "spikeThreshold": "2.00"
+            }
+          }
+        },
+        "policy": {
+          "memoryLimit": "limit-equals-request",
+          "cpuLimit": "no-limit",
+          "memoryRequestPercentile": 90,
+          "runtimeMemoryCap": "enabled",
+          "source": "Tailoring"
+        },
+        "limitRange": {
+          "names": [
+            "example-limits"
+          ],
+          "min": {
+            "cpu": "200m"
+          },
+          "max": {
+            "cpu": "2",
+            "memory": "320Mi"
+          },
+          "default": {
+            "cpu": "2",
+            "memory": "320Mi"
+          },
+          "maxLimitRequestRatio": {
+            "cpu": "4"
+          }
+        }
+      }
+    },
+    "recommendationHistory": [
+      {
+        "time": "2026-01-02T03:04:05Z",
+        "cpuRequestMilli": 200,
+        "memoryRequestMiB": 320
+      }
+    ],
+    "scaling": {
+      "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
+    },
+    "targetFound": true,
+    "nextAnalysisTime": "2026-01-02T09:04:05Z",
+    "observedGeneration": 1
+  }
+}
