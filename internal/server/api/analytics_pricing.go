@@ -28,18 +28,6 @@ import (
 // SavingsPricing echoes the prices used for the cost figures.
 type SavingsPricing = pricing.Prices
 
-func newCostSavings(reclaimablePerHour, increasePerHour float64) *CostSavings {
-	netPerHour := reclaimablePerHour - increasePerHour
-	return &CostSavings{
-		ReclaimablePerHour:  reclaimablePerHour,
-		IncreasePerHour:     increasePerHour,
-		NetPerHour:          netPerHour,
-		ReclaimablePerMonth: reclaimablePerHour * pricing.HoursPerMonth,
-		IncreasePerMonth:    increasePerHour * pricing.HoursPerMonth,
-		NetPerMonth:         netPerHour * pricing.HoursPerMonth,
-	}
-}
-
 // parsePricing reads the optional price parameters. cpuPricePerCoreHour and
 // memPricePerGiBHour each win over the built-in price of pricingProvider and
 // pricingRegion.

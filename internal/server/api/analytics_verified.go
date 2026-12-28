@@ -29,6 +29,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/savings"
 )
 
 // VerifiedSavingsReport is the data returned by GetVerifiedSavings.
@@ -161,7 +162,7 @@ func verifiedRequests(
 			continue
 		}
 		for _, w := range c.Written {
-			written, ok := requestValue(request(w.ResourceRequirements), milli)
+			written, ok := savings.RequestValue(request(w.ResourceRequirements), milli)
 			if !ok {
 				continue
 			}
@@ -215,7 +216,7 @@ func buildVerifiedSavingsReport(items []autoscalingv1alpha1.Tailoring, prices Sa
 	report := VerifiedSavingsReport{Changes: []VerifiedChange{}}
 	for i := range items {
 		t := &items[i]
-		savings := verifiedSavings(t)
+		saved := verifiedSavings(t)
 		for j := range t.Status.Changes {
 			c := &t.Status.Changes[j]
 			if c.State != provider.StateMerged {
@@ -232,7 +233,7 @@ func buildVerifiedSavingsReport(items []autoscalingv1alpha1.Tailoring, prices Sa
 			switch row.Phase {
 			case autoscalingv1alpha1.VerificationVerified:
 				report.Counts.Verified++
-				if row.CPUCores, row.MemoryGiB = savings[j].cores, savings[j].gib; row.CPUCores != nil {
+				if row.CPUCores, row.MemoryGiB = saved[j].cores, saved[j].gib; row.CPUCores != nil {
 					report.Totals.CPUCores += *row.CPUCores
 					report.Totals.MemoryGiB += *row.MemoryGiB
 				}

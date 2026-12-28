@@ -30,6 +30,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/savings"
 )
 
 const (
@@ -37,11 +38,6 @@ const (
 	maxTopGainsLimit     = 200
 
 	bytesPerGiB = 1 << 30
-
-	// Requests above these bounds are treated as invalid, which keeps the
-	// per-container products exact and the sums finite.
-	maxRequestCores = 1 << 20
-	maxRequestBytes = 1 << 50
 )
 
 // SavingsCounts tells which Tailorings an analytics result covers.
@@ -90,15 +86,7 @@ type MemorySavings struct {
 }
 
 // CostSavings prices a request change with the prices in SavingsPricing.
-type CostSavings struct {
-	ReclaimablePerHour float64 `json:"reclaimablePerHour"`
-	IncreasePerHour    float64 `json:"increasePerHour"`
-	NetPerHour         float64 `json:"netPerHour"`
-	// The monthly figures are the hourly ones x 730.
-	ReclaimablePerMonth float64 `json:"reclaimablePerMonth"`
-	IncreasePerMonth    float64 `json:"increasePerMonth"`
-	NetPerMonth         float64 `json:"netPerMonth"`
-}
+type CostSavings = savings.Cost
 
 // SavingsAmounts is the request change of a set of containers, multiplied by
 // the replica count of their workloads.
@@ -210,23 +198,23 @@ func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string
 			tailoring: t,
 			replicas:  replicas,
 			rec:       c,
-			cpuMilli:  requestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, replicas),
-			memBytes:  requestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, replicas),
+			cpuMilli:  savings.RequestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, replicas),
+			memBytes:  savings.RequestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, replicas),
 		}
 		if s.cpuMilli != nil || s.memBytes != nil {
 			ts.containers = append(ts.containers, s)
 		}
-		if d := requestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, 1); d != nil {
+		if d := savings.RequestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, 1); d != nil {
 			ts.perPodNetMilli += *d
 		}
-		if d := requestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, 1); d != nil {
+		if d := savings.RequestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, 1); d != nil {
 			ts.perPodNetBytes += *d
 		}
-		if v, ok := requestValue(cpuRequest(c.Current), true); ok {
+		if v, ok := savings.RequestValue(cpuRequest(c.Current), true); ok {
 			ts.perPodRequestedMilli += float64(v)
 			ts.requestedMilli += float64(v) * float64(replicas)
 		}
-		if v, ok := requestValue(memoryRequest(c.Current), false); ok {
+		if v, ok := savings.RequestValue(memoryRequest(c.Current), false); ok {
 			ts.perPodRequestedBytes += float64(v)
 			ts.requestedBytes += float64(v) * float64(replicas)
 		}
@@ -280,39 +268,6 @@ func memoryRequest(r autoscalingv1alpha1.ResourceRequirements) *resource.Quantit
 		return nil
 	}
 	return r.Requests.Memory
-}
-
-// requestDelta returns (current - recommended) x replicas in millicores
-// (milli) or bytes, or nil when either request is missing, negative or
-// implausibly large.
-func requestDelta(current, recommended *resource.Quantity, milli bool, replicas int32) *float64 {
-	cur, ok := requestValue(current, milli)
-	if !ok {
-		return nil
-	}
-	rec, ok := requestValue(recommended, milli)
-	if !ok {
-		return nil
-	}
-	d := float64(cur-rec) * float64(replicas)
-	return &d
-}
-
-func requestValue(q *resource.Quantity, milli bool) (int64, bool) {
-	if q == nil {
-		return 0, false
-	}
-	limit := float64(maxRequestBytes)
-	if milli {
-		limit = maxRequestCores
-	}
-	if f := q.AsApproximateFloat64(); math.IsNaN(f) || f < 0 || f > limit {
-		return 0, false
-	}
-	if milli {
-		return q.MilliValue(), true
-	}
-	return q.Value(), true
 }
 
 // savingsAccumulator sums container savings in millicores and bytes.
@@ -375,7 +330,7 @@ func (a *savingsAccumulator) amounts(p SavingsPricing) SavingsAmounts {
 		}
 		return v
 	}
-	out.Cost = newCostSavings(
+	out.Cost = savings.NewCost(
 		price(out.CPU.ReclaimableCores, out.Memory.ReclaimableGiB),
 		price(out.CPU.IncreaseCores, out.Memory.IncreaseGiB),
 	)
@@ -469,9 +424,9 @@ func buildTopGainsReport(items []autoscalingv1alpha1.Tailoring, limit int) TopGa
 
 // rankGains sorts savings by value, largest first, with ties ordered by
 // cluster, namespace, Tailoring and container, and returns the first limit.
-func rankGains(savings []containerSaving, value func(containerSaving) float64, limit int) []ContainerGain {
-	sort.SliceStable(savings, func(i, j int) bool {
-		a, b := savings[i], savings[j]
+func rankGains(gains []containerSaving, value func(containerSaving) float64, limit int) []ContainerGain {
+	sort.SliceStable(gains, func(i, j int) bool {
+		a, b := gains[i], gains[j]
 		if va, vb := value(a), value(b); va != vb {
 			return va > vb
 		}
@@ -484,11 +439,11 @@ func rankGains(savings []containerSaving, value func(containerSaving) float64, l
 		}
 		return false
 	})
-	if len(savings) > limit {
-		savings = savings[:limit]
+	if len(gains) > limit {
+		gains = gains[:limit]
 	}
-	out := make([]ContainerGain, 0, len(savings))
-	for _, c := range savings {
+	out := make([]ContainerGain, 0, len(gains))
+	for _, c := range gains {
 		t := c.tailoring
 		g := ContainerGain{
 			Cluster:             t.Spec.Target.Cluster,

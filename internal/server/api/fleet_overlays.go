@@ -26,6 +26,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/savings"
 )
 
 const (
@@ -97,7 +98,7 @@ func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, times
 	var from, completeFrom time.Time
 	for _, t := range items {
 		var oldest time.Time
-		savings := verifiedSavings(t)
+		saved := verifiedSavings(t)
 		for i := range t.Status.Changes {
 			c := &t.Status.Changes[i]
 			// One without values was opened before changes were recorded.
@@ -114,7 +115,7 @@ func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, times
 				Verification: verificationPhase(c), RolledOutAt: timeText(c.RolledOutAt),
 			}
 			e.CPUCores, e.MemoryGiB = changeSize(c)
-			merges = append(merges, merge{c.MergedAt.Time, e, savings[i]})
+			merges = append(merges, merge{c.MergedAt.Time, e, saved[i]})
 		}
 		if !oldest.IsZero() && (from.IsZero() || oldest.Before(from)) {
 			from = oldest
@@ -187,7 +188,7 @@ func requestChange(
 	before, written autoscalingv1alpha1.ResourceRequirements,
 	request func(autoscalingv1alpha1.ResourceRequirements) *resource.Quantity, milli bool,
 ) int64 {
-	after, ok := requestValue(request(written), milli)
+	after, ok := savings.RequestValue(request(written), milli)
 	if !ok {
 		return 0
 	}
@@ -200,9 +201,9 @@ func effectiveRequest(
 	r autoscalingv1alpha1.ResourceRequirements,
 	request func(autoscalingv1alpha1.ResourceRequirements) *resource.Quantity, milli bool,
 ) int64 {
-	v, ok := requestValue(request(r), milli)
+	v, ok := savings.RequestValue(request(r), milli)
 	if !ok {
-		v, _ = requestValue(request(autoscalingv1alpha1.ResourceRequirements{Requests: r.Limits}), milli)
+		v, _ = savings.RequestValue(request(autoscalingv1alpha1.ResourceRequirements{Requests: r.Limits}), milli)
 	}
 	return v
 }
