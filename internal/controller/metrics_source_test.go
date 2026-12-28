@@ -62,7 +62,7 @@ func TestTailoringReconcile_MetricsSourceErrors(t *testing.T) {
 			name:        "invalid URL",
 			mutate:      func(p *autoscalingv1alpha1.PrometheusConfig) { p.URL = "http://[::1" },
 			wantReason:  "PrometheusClientError",
-			wantMessage: `invalid Prometheus URL: parse "http://[::1": missing ']' in host`,
+			wantMessage: "invalid Prometheus URL: cannot be parsed",
 		},
 	}
 	for _, tt := range tests {

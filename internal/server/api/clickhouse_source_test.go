@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -37,6 +38,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/controller"
@@ -165,6 +167,66 @@ func TestGetAtelier_MetricsSourceMessage(t *testing.T) {
 			if tc.atelier.Spec.MetricsSource != nil {
 				assert.Empty(t, metricsSourceSummary(&atelier).Message)
 			}
+		})
+	}
+}
+
+// TestCredentialsInURLs checks that no answer and no log of a failed check
+// contains credentials from the URL of a backend.
+func TestCredentialsInURLs(t *testing.T) {
+	const secret = "hunter2"
+	backend := func(rest string) string { return "http://" + secret + "-user:" + secret + "@" + rest }
+	for name, tc := range map[string]struct{ url, want string }{
+		"unreachable": {backend("127.0.0.1:1/prom?token=" + secret + "&extra_label=cluster=example"), "http://127.0.0.1:1/prom?token=REDACTED&extra_label=cluster=example"},
+		"malformed":   {backend("[::1"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			atelier := &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: autoscalingv1alpha1.AtelierSpec{
+				Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: tc.url},
+				OpenCost:   &autoscalingv1alpha1.OpenCostConfig{Enabled: true, URL: tc.url},
+			}}
+			tailoring := &autoscalingv1alpha1.Tailoring{ObjectMeta: metav1.ObjectMeta{Name: "example-api", Namespace: "apps"}}
+			tailoring.Spec.Target = autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "example-api"}
+			c := newFakeClient(atelier, tailoring)
+			var logs strings.Builder
+			ctx := log.IntoContext(t.Context(), funcr.New(func(_, args string) { logs.WriteString(args + "\n") }, funcr.Options{}))
+			_, err := (&controller.AtelierReconciler{Client: c, Scheme: c.Scheme(), ControllerNamespace: "sartor"}).
+				Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "default"}})
+			require.NoError(t, err)
+			assert.Contains(t, logs.String(), `"error"=`, "the failure is logged")
+			assert.NotContains(t, logs.String(), secret)
+			var checked autoscalingv1alpha1.Atelier
+			require.NoError(t, c.Get(t.Context(), types.NamespacedName{Name: "default"}, &checked))
+			conditions, err := json.Marshal(checked.Status)
+			require.NoError(t, err)
+			assert.NotContains(t, string(conditions), secret)
+
+			mux := http.NewServeMux()
+			NewHandler(c).RegisterRoutes(mux)
+			for path, status := range map[string]int{
+				"/api/v1/atelier": http.StatusOK,
+				"/api/v1/metrics/apps/example-api?container=app": http.StatusInternalServerError,
+				"/api/v1/opencost/allocations":                   http.StatusInternalServerError,
+				"/api/v1/opencost/health":                        http.StatusOK,
+				"/api/v1/opencost/metrics":                       http.StatusInternalServerError,
+			} {
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				assert.Equal(t, status, rec.Code, "%s: %s", path, rec.Body)
+				assert.NotContains(t, rec.Body.String(), secret, path)
+				if path != "/api/v1/atelier" {
+					continue
+				}
+				var body struct{ Data AtelierSummary }
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				assert.Equal(t, []string{tc.want, tc.want, tc.want}, []string{body.Data.PrometheusURL, body.Data.MetricsSource.URL, body.Data.OpenCostURL})
+			}
+
+			res := callTool(t, connectMCP(t, NewHandler(c)), toolGetWorkloadMetrics, map[string]any{
+				"namespace": "apps", "workload": "example-api", "container": "app", "resource": "cpu",
+			})
+			requireToolError(t, res, "Failed to")
+			assert.NotContains(t, toolText(res), secret)
 		})
 	}
 }

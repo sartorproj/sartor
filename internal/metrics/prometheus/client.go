@@ -32,6 +32,8 @@ import (
 	promv1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	"github.com/prometheus/common/model"
 	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/sartorproj/sartor/internal/redact"
 )
 
 // Config holds the configuration for the Prometheus client.
@@ -63,10 +65,15 @@ type Client struct {
 type basicAuthRoundTripper struct {
 	username string
 	password string
-	rt       http.RoundTripper
+	// host, when set, is the only one that gets the credentials.
+	host string
+	rt   http.RoundTripper
 }
 
 func (b *basicAuthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if b.host != "" && req.URL.Host != b.host {
+		return b.rt.RoundTrip(req)
+	}
 	req = req.Clone(req.Context())
 	req.SetBasicAuth(b.username, b.password)
 	return b.rt.RoundTrip(req)
@@ -116,11 +123,13 @@ func (q *queryParamsRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 func NewClient(cfg Config) (*Client, error) {
 	endpoint, err := url.Parse(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Prometheus URL: %w", err)
+		return nil, fmt.Errorf("invalid Prometheus URL: %w", redact.Error(err))
 	}
 	params := endpoint.Query()
 	endpoint.RawQuery = ""
 	endpoint.Fragment = ""
+	user := endpoint.User
+	endpoint.User = nil // errors quote the endpoint
 
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -141,6 +150,9 @@ func NewClient(cfg Config) (*Client, error) {
 			token: cfg.Token,
 			rt:    rt,
 		}
+	} else if user != nil {
+		password, _ := user.Password()
+		rt = &basicAuthRoundTripper{username: user.Username(), password: password, host: endpoint.Host, rt: rt}
 	}
 	if len(params) > 0 {
 		rt = &queryParamsRoundTripper{params: params, rt: rt}

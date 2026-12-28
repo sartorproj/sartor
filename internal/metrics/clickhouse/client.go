@@ -36,6 +36,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sartorproj/sartor/internal/redact"
 )
 
 const (
@@ -100,7 +102,7 @@ func NewClient(cfg Config) (*Client, error) {
 
 	endpoint, err := url.Parse(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid ClickHouse URL: %w", withoutURL(err))
+		return nil, fmt.Errorf("invalid ClickHouse URL: %w", redact.Error(err))
 	}
 	if endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
 		return nil, errors.New("invalid ClickHouse URL: must be an http or https address")
@@ -146,15 +148,6 @@ func setDefault(s *string, value string) {
 	if *s == "" {
 		*s = value
 	}
-}
-
-// withoutURL drops the URL from an error of net/http or net/url.
-func withoutURL(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Err
-	}
-	return err
 }
 
 // params are the bound parameters of a query, by name without "param_".
@@ -287,7 +280,7 @@ func (c *Client) post(ctx context.Context, query string, p params, tables []exte
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
 	if err != nil {
-		return nil, withoutURL(err)
+		return nil, redact.Error(err)
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	req.Header.Set("User-Agent", "sartor")
@@ -296,7 +289,7 @@ func (c *Client) post(ctx context.Context, query string, p params, tables []exte
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, withoutURL(err)
+		return nil, redact.Error(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -310,7 +303,7 @@ func (c *Client) post(ctx context.Context, query string, p params, tables []exte
 	}
 	rows, err := io.ReadAll(io.LimitReader(resp.Body, maxResultBytes+1))
 	if err != nil {
-		return nil, withoutURL(err)
+		return nil, redact.Error(err)
 	}
 	if len(rows) > maxResultBytes {
 		return nil, fmt.Errorf("the result is larger than %d MiB", maxResultBytes>>20)

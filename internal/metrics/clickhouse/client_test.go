@@ -37,7 +37,7 @@ func TestNewClientErrors(t *testing.T) {
 		"no URL":              {Config{}, "invalid ClickHouse URL: must be an http or https address"},
 		"native protocol":     {Config{URL: "clickhouse://clickhouse:9000"}, "invalid ClickHouse URL: must be an http or https address"},
 		"credentials in URL":  {Config{URL: "http://reader:hunter2@clickhouse:8123"}, "invalid ClickHouse URL: must not contain credentials; use secretRef"},
-		"unparsable URL":      {Config{URL: "http://reader:hunter2@click house:8123"}, `invalid ClickHouse URL: invalid character " " in host name`},
+		"unparsable URL":      {Config{URL: "http://reader:hunter2@click house:8123"}, "invalid ClickHouse URL: cannot be parsed"},
 		"database":            {Config{URL: addr, Database: "default.x; DROP"}, `invalid ClickHouse database "default.x; DROP"`},
 		"gauge table":         {Config{URL: addr, GaugeTable: "a b"}, `invalid ClickHouse tables.gauge "a b"`},
 		"sum table":           {Config{URL: addr, SumTable: "1a"}, `invalid ClickHouse tables.sum "1a"`},

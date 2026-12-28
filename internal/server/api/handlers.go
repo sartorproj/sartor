@@ -45,6 +45,7 @@ import (
 	"github.com/sartorproj/sartor/internal/opencost"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
+	"github.com/sartorproj/sartor/internal/redact"
 )
 
 // Handler provides HTTP handlers for the Sartor API.
@@ -137,7 +138,8 @@ type TailoringSummary struct {
 	ConfidenceLevel string `json:"confidenceLevel,omitempty"`
 }
 
-// AtelierSummary is a summary of an Atelier resource.
+// AtelierSummary is a summary of an Atelier resource. The URLs are for showing,
+// not for connecting: see redact.URL.
 type AtelierSummary struct {
 	Name string `json:"name"`
 	// MetricsSource is the metrics backend in use.
@@ -181,11 +183,11 @@ func metricsSourceSummary(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSum
 			out.Message = failureMessage(atelier, controller.ConditionTypeMetricsSourceConnected)
 		}
 		if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil {
-			out.URL, out.Preset = ch.URL, string(ch.Preset)
+			out.URL, out.Preset = redact.URL(ch.URL), string(ch.Preset)
 		}
 		return out
 	}
-	out.URL, out.Connected = atelier.Spec.Prometheus.URL, atelier.Status.PrometheusConnected
+	out.URL, out.Connected = redact.URL(atelier.Spec.Prometheus.URL), atelier.Status.PrometheusConnected
 	if !out.Connected {
 		// Controllers that do not know metricsSource set it too.
 		out.Message = failureMessage(atelier, controller.ConditionTypePrometheusConnected)
@@ -467,7 +469,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 	summary := AtelierSummary{
 		Name:                 atelier.Name,
 		MetricsSource:        metricsSourceSummary(&atelier),
-		PrometheusURL:        atelier.Spec.Prometheus.URL,
+		PrometheusURL:        redact.URL(atelier.Spec.Prometheus.URL),
 		PrometheusConnected:  atelier.Status.PrometheusConnected,
 		GitProviderType:      string(atelier.Spec.GitProvider.Type),
 		GitProviderConnected: atelier.Status.GitProviderConnected,
@@ -479,7 +481,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 		BatchMode:            atelier.Spec.BatchMode,
 	}
 	if atelier.Spec.OpenCost != nil {
-		summary.OpenCostURL = atelier.Spec.OpenCost.URL
+		summary.OpenCostURL = redact.URL(atelier.Spec.OpenCost.URL)
 	}
 
 	writeJSON(w, http.StatusOK, Response{

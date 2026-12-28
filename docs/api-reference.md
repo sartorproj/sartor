@@ -48,6 +48,8 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel` or `prometheus-names` |
 | `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
 
+URLs, also `openCostUrl`, come without what may be a credential: the user and password are left out, and the values of query parameters are `REDACTED`, except `extra_label` and `extra_filters`. A URL that is not valid is empty.
+
 ## Tailoring List
 
 Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, PR and last analysis fields, the health of the analysis:

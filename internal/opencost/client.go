@@ -31,6 +31,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sartorproj/sartor/internal/redact"
 )
 
 // Config holds configuration for the OpenCost client.
@@ -184,7 +186,7 @@ func (c *Client) GetAllocations(ctx context.Context, req AllocationRequest) (*Al
 	// Build URL
 	u, err := url.Parse(c.baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid base URL: %w", err)
+		return nil, fmt.Errorf("invalid base URL: %w", redact.Error(err))
 	}
 	u.Path = "/allocation"
 
@@ -203,14 +205,14 @@ func (c *Client) GetAllocations(ctx context.Context, req AllocationRequest) (*Al
 	// Create request
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", redact.Error(err))
 	}
 	httpReq.Header.Set("Accept", "application/json")
 
 	// Execute request
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute request: %w", err)
+		return nil, fmt.Errorf("failed to execute request: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -231,7 +233,7 @@ func (c *Client) GetAllocations(ctx context.Context, req AllocationRequest) (*Al
 func (c *Client) HealthCheck(ctx context.Context) error {
 	u, err := url.Parse(c.baseURL)
 	if err != nil {
-		return fmt.Errorf("invalid base URL: %w", err)
+		return fmt.Errorf("invalid base URL: %w", redact.Error(err))
 	}
 	u.Path = "/allocation"
 	q := u.Query()
@@ -241,12 +243,12 @@ func (c *Client) HealthCheck(ctx context.Context) error {
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return fmt.Errorf("failed to create request: %w", redact.Error(err))
 	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("failed to connect to OpenCost: %w", err)
+		return fmt.Errorf("failed to connect to OpenCost: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -491,18 +493,18 @@ type ResourceConsumer struct {
 func (c *Client) GetMetrics(ctx context.Context) (*MetricsResponse, error) {
 	u, err := url.Parse(c.baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid base URL: %w", err)
+		return nil, fmt.Errorf("invalid base URL: %w", redact.Error(err))
 	}
 	u.Path = "/metrics"
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", redact.Error(err))
 	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute request: %w", err)
+		return nil, fmt.Errorf("failed to execute request: %w", redact.Error(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
