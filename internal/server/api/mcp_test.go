@@ -179,6 +179,9 @@ func mcpTestTailorings() []client.Object {
 				}},
 				Explanation: exampleExplanation(),
 			},
+			RecommendationHistory: []autoscalingv1alpha1.RecommendationPoint{{
+				Time: metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)), Replicas: &replicas,
+			}},
 		},
 	}
 	paused := &autoscalingv1alpha1.Tailoring{
@@ -295,6 +298,7 @@ func TestMCP_GetTailoring(t *testing.T) {
 	require.NotNil(t, got.Status.LastAnalysis)
 	assert.Len(t, got.Status.LastAnalysis.Containers, 1)
 	assert.Nil(t, got.Status.LastAnalysis.Explanation, "the explanation is returned once, in explanation")
+	assert.Empty(t, got.Status.RecommendationHistory, "chart data is left out")
 	assert.Equal(t, "percentile", got.Explanation.Strategy)
 	assert.Equal(t, "168h0m0s", got.Explanation.Window)
 	require.Len(t, got.Explanation.Containers, 1)

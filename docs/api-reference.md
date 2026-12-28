@@ -60,9 +60,35 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `status.autoscalers[]` | Detected HPAs, VPAs and KEDA ScaledObjects. Besides `kind`, `name`, `updateMode`, `utilizationResources` and `managedBy`: `minReplicas`/`maxReplicas` (KEDA defaults 0/100 when unset), `utilizationTargets` (`resource`, optional `container`, `averageUtilization` in percent) and `otherMetrics` (the other metrics or triggers, for example `External queue_depth`, `cpu AverageValue`, `rabbitmq`). |
 | `status.scaling` | How the recommendation was combined with the autoscalers; see [Scaling summary](#scaling-summary). |
 | `status.lastAnalysis.explanation` | The calculation steps of every recommended value and the autoscaling advice; see [Recommendation explanation](#recommendation-explanation). Unset for analyses made before it was introduced. |
+| `status.recommendationHistory` | One recommendation total per UTC day, at most 35; see [Recommendation history](#recommendation-history). |
 | `AutoscalerConflict` condition | `True` (reason `AutoscalersConflict`) when two autoscalers act on the same resource (for example a VPA that is not `Off` and an HPA with a Utilization target on cpu) or several HPAs or VPAs target the workload; the message lists them. `False` (reason `NoConflict`) otherwise; absent without autoscalers. |
 | `RuntimeMemoryCap` condition | `True` (reason `LimitRaisedForRuntimeCap`) when a runtime heap or memory cap (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`) raised a memory limit; the message names the setting to lower together with the limit. `False` (reason `LimitFitsRuntimeCap`) when the limit already leaves room for the cap. Absent when no container has a cap. |
 | `ScalingPointShifted` condition | `True` when a request an HPA Utilization target is relative to changes and nothing keeps the scaling point. `False` with reason `SizedForUtilizationTarget` when the only changed requests are the ones sized for the target. |
+
+### Recommendation History
+
+`status.recommendationHistory` records what Sartor recommended over time, so charts can compare it with the requested resources. After each successful analysis the controller writes one point for the current UTC day; a later analysis on the same day replaces it. The newest 35 points are kept, oldest first. A day without a successful analysis has no point.
+
+```yaml
+status:
+  recommendationHistory:
+  - time: "2026-12-01T18:04:10Z"
+    replicas: 3
+    cpuRequestMilli: 250
+    memoryRequestMiB: 384
+```
+
+| Field | Description |
+|-------|-------------|
+| `time` | When the day's last analysis ran |
+| `replicas` | Same as `status.lastAnalysis.replicas` at that analysis; unset when not reported |
+| `cpuRequestMilli` | CPU request of one pod in millicores if the recommendation were applied |
+| `memoryRequestMiB` | Memory request of one pod in MiB, rounded up, if the recommendation were applied |
+
+- Values are per pod, summed over the containers in `status.lastAnalysis.containers`. Multiply by `replicas` for the workload total. Containers listed in `spec.excludeContainers` and containers without usage samples are not in that list and are not counted.
+- A container without a recommended request counts at its current request. When it has neither, or no container was analyzed, the resource is unset for that day rather than understated.
+- Recording starts with the first analysis after upgrading both the controller and the Tailoring CRD. Earlier days cannot be filled in. With an older CRD the API server drops the field and analyses keep working.
+- The history is deleted with the Tailoring. The Tailoring list and the MCP tools leave it out.
 
 ### Scaling Summary
 
