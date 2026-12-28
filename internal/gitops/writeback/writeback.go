@@ -37,7 +37,8 @@ type Target struct {
 
 // Request describes one write-back for one Tailoring.
 type Request struct {
-	// Repository is "owner/repo".
+	// Repository is the path returned by provider.NormalizeRepository, such
+	// as "owner/repo".
 	Repository string
 	// BaseBranch is the branch PRs target.
 	BaseBranch string
@@ -298,26 +299,9 @@ func changed(p string, before, after []byte) []provider.FileChange {
 	return []provider.FileChange{{Path: p, Content: after}}
 }
 
-// NormalizeRepository converts "org/repo", "github.com/org/repo" or
-// "https://github.com/org/repo.git" to "org/repo".
-func NormalizeRepository(repo string) (string, error) {
-	s := strings.TrimSpace(repo)
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
-	s = strings.TrimSuffix(strings.TrimSuffix(s, "/"), ".git")
-	parts := strings.Split(s, "/")
-	if len(parts) == 3 && strings.Contains(parts[0], ".") {
-		parts = parts[1:]
-	}
-	normalized := strings.Join(parts, "/")
-	if err := checkRepository(normalized); err != nil {
-		return "", fmt.Errorf("invalid writeBack.repository %q (expected owner/repo or a GitHub URL)", repo)
-	}
-	return normalized, nil
-}
-
 func checkRepository(repo string) error {
 	parts := strings.Split(repo, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	if len(parts) < 2 || slices.Contains(parts, "") {
 		return fmt.Errorf("invalid repository %q (expected owner/repo)", repo)
 	}
 	return nil

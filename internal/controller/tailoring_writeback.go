@@ -140,15 +140,7 @@ func (r *TailoringReconciler) PrepareWriteBack(
 // GitProvider creates the Git provider from the credentials Secret that the
 // Atelier references, read from the controller namespace only.
 func (r *TailoringReconciler) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
-	ghCfg, err := loadGitHubConfig(ctx, r.Client, atelier, r.ControllerNamespace)
-	if err != nil {
-		return nil, err
-	}
-	newProvider := r.NewGitProvider
-	if newProvider == nil {
-		newProvider = DefaultGitProviderFactory
-	}
-	return newProvider(ghCfg)
+	return newGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring
@@ -173,7 +165,8 @@ func buildWriteBackRequest(
 	atelier *autoscalingv1alpha1.Atelier,
 ) (writeback.Request, error) {
 	wb := tailoring.Spec.WriteBack
-	repo, err := writeback.NormalizeRepository(wb.Repository)
+	gp := atelier.Spec.GitProvider
+	repo, err := provider.NormalizeRepository(string(gp.Type), gp.BaseURL, wb.Repository)
 	if err != nil {
 		return writeback.Request{}, err
 	}

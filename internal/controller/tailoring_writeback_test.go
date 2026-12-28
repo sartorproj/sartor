@@ -43,7 +43,6 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
-	"github.com/sartorproj/sartor/internal/gitops/provider/github"
 )
 
 const (
@@ -174,9 +173,9 @@ func newWBFixture(t *testing.T, enabled bool, atelier *autoscalingv1alpha1.Ateli
 		Scheme:              c.Scheme(),
 		ControllerNamespace: wbControllerNS,
 		EnableGitWriteBack:  enabled,
-		NewGitProvider: func(cfg github.Config) (provider.Provider, error) {
+		NewGitProvider: func(cfg provider.Config) (provider.Provider, error) {
 			f.factoryN++
-			if cfg.Token != "ghp_test" {
+			if string(cfg.Secret["token"]) != "ghp_test" {
 				return nil, fmt.Errorf("unexpected credentials")
 			}
 			return f.git, nil

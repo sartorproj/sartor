@@ -108,7 +108,7 @@ func newGitHubClient(httpClient *http.Client, baseURL string, opts ...github.Cli
 
 // Name returns the provider name.
 func (p *Provider) Name() string {
-	return "github"
+	return provider.TypeGitHub
 }
 
 // CheckConnection verifies the connection to GitHub.
@@ -128,7 +128,7 @@ func (p *Provider) CheckConnection(ctx context.Context) error {
 
 // parseRepository splits "owner/repo" into owner and repo.
 func parseRepository(repository string) (owner, repo string, err error) {
-	parts := strings.SplitN(repository, "/", 2)
+	parts := strings.Split(repository, "/")
 	if len(parts) != 2 {
 		return "", "", fmt.Errorf("invalid repository format: %s (expected owner/repo)", repository)
 	}

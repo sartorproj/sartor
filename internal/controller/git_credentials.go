@@ -18,84 +18,72 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
-	"github.com/sartorproj/sartor/internal/gitops/provider/github"
+	"github.com/sartorproj/sartor/internal/gitops/provider/factory"
 )
 
-// Keys read from the Git provider Secret referenced by the Atelier.
-const (
-	gitSecretKeyToken          = "token"
-	gitSecretKeyAppID          = "appId"
-	gitSecretKeyInstallationID = "installationId"
-	gitSecretKeyPrivateKey     = "privateKey"
-)
+// GitProviderFactory creates the Git provider selected by the config's type.
+type GitProviderFactory func(cfg provider.Config) (provider.Provider, error)
 
-// GitProviderFactory creates a Git provider from GitHub credentials.
-type GitProviderFactory func(cfg github.Config) (provider.Provider, error)
-
-// DefaultGitProviderFactory creates a real GitHub provider.
-func DefaultGitProviderFactory(cfg github.Config) (provider.Provider, error) {
-	return github.New(cfg)
+// DefaultGitProviderFactory creates a real Git provider.
+func DefaultGitProviderFactory(cfg provider.Config) (provider.Provider, error) {
+	return factory.New(cfg)
 }
 
-// loadGitHubConfig reads the Git credentials Secret referenced by the Atelier.
+// newGitProvider creates the Git provider configured in the Atelier. A nil
+// newProvider means DefaultGitProviderFactory.
+func newGitProvider(
+	ctx context.Context,
+	reader client.Reader,
+	atelier *autoscalingv1alpha1.Atelier,
+	controllerNamespace string,
+	newProvider GitProviderFactory,
+) (provider.Provider, error) {
+	cfg, err := loadGitProviderConfig(ctx, reader, atelier, controllerNamespace)
+	if err != nil {
+		return nil, err
+	}
+	if newProvider == nil {
+		newProvider = DefaultGitProviderFactory
+	}
+	p, err := newProvider(cfg)
+	var secretErr *provider.SecretError
+	if errors.As(err, &secretErr) {
+		return nil, fmt.Errorf("git provider secret %s/%s: %w", controllerNamespace, atelier.Spec.GitProvider.SecretRef.Name, secretErr.Err)
+	}
+	return p, err
+}
+
+// loadGitProviderConfig reads the Git credentials Secret referenced by the
+// Atelier. The provider validates its content.
 //
 // The Secret is fetched with a single GET and only from controllerNamespace
 // (see getCredentialSecret): the controller is granted "get" on Secrets in its
 // own namespace and nothing else, so a secretRef elsewhere is rejected before
 // any API call.
-func loadGitHubConfig(
+func loadGitProviderConfig(
 	ctx context.Context,
 	reader client.Reader,
 	atelier *autoscalingv1alpha1.Atelier,
 	controllerNamespace string,
-) (github.Config, error) {
+) (provider.Config, error) {
 	gp := atelier.Spec.GitProvider
-	if gp.Type != autoscalingv1alpha1.GitProviderGitHub {
-		return github.Config{}, fmt.Errorf("git provider %q is not supported yet (only github)", gp.Type)
-	}
 	if gp.SecretRef.Name == "" {
-		return github.Config{}, fmt.Errorf("gitProvider.secretRef.name is required")
+		return provider.Config{}, fmt.Errorf("gitProvider.secretRef.name is required")
 	}
 
 	secret, err := getCredentialSecret(ctx, reader, controllerNamespace, gp.SecretRef)
 	if err != nil {
 		if IsSecretNamespaceError(err) {
-			return github.Config{}, err
+			return provider.Config{}, err
 		}
-		return github.Config{}, fmt.Errorf("failed to get Git provider secret %s/%s: %w", controllerNamespace, gp.SecretRef.Name, err)
+		return provider.Config{}, fmt.Errorf("failed to get Git provider secret %s/%s: %w", controllerNamespace, gp.SecretRef.Name, err)
 	}
-	ns := secret.Namespace
-
-	cfg := github.Config{BaseURL: gp.BaseURL}
-	if token := strings.TrimSpace(string(secret.Data[gitSecretKeyToken])); token != "" {
-		cfg.Token = token
-	}
-	if v, ok := secret.Data[gitSecretKeyAppID]; ok {
-		id, err := strconv.ParseInt(strings.TrimSpace(string(v)), 10, 64)
-		if err != nil {
-			return github.Config{}, fmt.Errorf("git provider secret: invalid %s: %w", gitSecretKeyAppID, err)
-		}
-		cfg.AppID = id
-	}
-	if v, ok := secret.Data[gitSecretKeyInstallationID]; ok {
-		id, err := strconv.ParseInt(strings.TrimSpace(string(v)), 10, 64)
-		if err != nil {
-			return github.Config{}, fmt.Errorf("git provider secret: invalid %s: %w", gitSecretKeyInstallationID, err)
-		}
-		cfg.InstallationID = id
-	}
-	cfg.PrivateKey = secret.Data[gitSecretKeyPrivateKey]
-
-	if err := cfg.Validate(); err != nil {
-		return github.Config{}, fmt.Errorf("git provider secret %s/%s: %w", ns, gp.SecretRef.Name, err)
-	}
-	return cfg, nil
+	return provider.Config{Type: string(gp.Type), BaseURL: gp.BaseURL, Secret: secret.Data}, nil
 }

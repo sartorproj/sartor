@@ -39,7 +39,6 @@ import (
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
-	"github.com/sartorproj/sartor/internal/gitops/provider/github"
 )
 
 const (
@@ -213,9 +212,9 @@ func (e *recEnv) writeOptions() *MCPWriteOptions {
 	return &MCPWriteOptions{
 		ControllerNamespace: recCredentialsNS,
 		WorkloadSource:      controller.WorkloadSourceKubernetes,
-		NewGitProvider: func(cfg github.Config) (provider.Provider, error) {
+		NewGitProvider: func(cfg provider.Config) (provider.Provider, error) {
 			e.providers.Add(1)
-			if cfg.Token != "example-token" {
+			if string(cfg.Secret["token"]) != "example-token" {
 				return nil, errors.New("unexpected credentials")
 			}
 			return e.git, nil
