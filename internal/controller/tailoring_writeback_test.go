@@ -391,3 +391,135 @@ func TestReconcilePausedNeverReachesGit(t *testing.T) {
 		})
 	}
 }
+
+// wbContainers returns an analysis and the live resources of a workload with
+// the containers of recommended and, without a recommendation, unmeasured.
+func wbContainers(tl *autoscalingv1alpha1.Tailoring, recommended map[string]string, unmeasured ...string) map[string]autoscalingv1alpha1.ResourceRequirements {
+	live := map[string]autoscalingv1alpha1.ResourceRequirements{}
+	tl.Status.LastAnalysis.Containers = nil
+	for name, cpu := range recommended {
+		live[name] = wbLive()["api"]
+		tl.Status.LastAnalysis.Containers = append(tl.Status.LastAnalysis.Containers, autoscalingv1alpha1.ContainerRecommendation{
+			Name:        name,
+			Recommended: autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{CPU: q(cpu)}},
+		})
+	}
+	for _, name := range unmeasured {
+		live[name] = autoscalingv1alpha1.ResourceRequirements{}
+	}
+	return live
+}
+
+// TestHelmWriteBackNeedsOneContainer: helmValuePath holds the values of one
+// container, so Helm write-back is refused before Git is contacted unless
+// exactly one container of the workload is left after excludeContainers.
+func TestHelmWriteBackNeedsOneContainer(t *testing.T) {
+	const refused = "the pods run agent, api; list the other containers in spec.excludeContainers"
+	tests := []struct {
+		name        string
+		recommended map[string]string
+		unmeasured  []string
+		exclude     []string
+		wantErr     string
+		wantCPU     string
+	}{
+		{name: "single container", recommended: map[string]string{"api": "150m"}, wantCPU: "cpu: 150m"},
+		{name: "two containers", recommended: map[string]string{"agent": "60m", "api": "150m"}, wantErr: refused},
+		{name: "one recommendation but two containers", recommended: map[string]string{"api": "150m"}, unmeasured: []string{"agent"}, wantErr: refused},
+		{name: "only the other container has a recommendation", recommended: map[string]string{"agent": "60m"}, unmeasured: []string{"api"}, wantErr: refused},
+		{name: "the other container is excluded", recommended: map[string]string{"api": "150m"}, unmeasured: []string{"agent"},
+			exclude: []string{"agent"}, wantCPU: "cpu: 150m"},
+		{name: "excluded since the last analysis", recommended: map[string]string{"agent": "60m", "api": "150m"},
+			exclude: []string{"agent"}, wantCPU: "cpu: 150m"},
+		{name: "two containers left after an exclusion", recommended: map[string]string{"agent": "60m", "api": "150m"},
+			unmeasured: []string{"log-agent"}, exclude: []string{"log-agent"}, wantErr: refused},
+	}
+	for _, source := range []WorkloadSource{WorkloadSourceKubernetes, WorkloadSourceMetrics} {
+		for _, tt := range tests {
+			t.Run(string(source)+"/"+tt.name, func(t *testing.T) {
+				atelier := wbAtelier("http://unused", wbControllerNS)
+				f := newWBFixture(t, true, atelier)
+				f.reconciler.WorkloadSource = source
+				tl := wbTailoring("150m")
+				tl.Spec.ExcludeContainers = tt.exclude
+				live := wbContainers(tl, tt.recommended, tt.unmeasured...)
+
+				f.reconciler.reconcileGitOps(context.Background(), tl, atelier, live, logr.Discard())
+
+				content, _ := f.git.File("sartor/payments/api", wbValuesPath)
+				if tt.wantErr == "" {
+					assert.Equal(t, "Ready", reason(tl, ConditionTypeReady))
+					assert.Contains(t, content, tt.wantCPU)
+					return
+				}
+				assert.Empty(t, content, "nothing may be written")
+				assert.Empty(t, f.git.Calls, "no Git call may happen")
+				assert.Empty(t, f.reader.secrets, "no Secret may be read")
+				for _, condType := range []string{ConditionTypeReady, ConditionTypePRCreated} {
+					c := meta.FindStatusCondition(tl.Status.Conditions, condType)
+					require.NotNil(t, c, condType)
+					assert.Equal(t, reasonWriteBackFailed, c.Reason)
+					assert.Contains(t, c.Message, tt.wantErr)
+				}
+			})
+		}
+	}
+}
+
+// TestHelmWriteBackIgnoresContainersOutsideTheWorkload: usage history can
+// name containers that are not in the pod template (injected or renamed); they
+// are never written and do not block the write-back.
+func TestHelmWriteBackIgnoresContainersOutsideTheWorkload(t *testing.T) {
+	atelier := wbAtelier("http://unused", wbControllerNS)
+	f := newWBFixture(t, true, atelier)
+	tl := wbTailoring("150m")
+	wbContainers(tl, map[string]string{"api": "150m", "agent": "60m"})
+
+	f.reconciler.reconcileGitOps(context.Background(), tl, atelier, wbLive(), logr.Discard())
+
+	assert.Equal(t, "Created", reason(tl, ConditionTypePRCreated))
+	content, _ := f.git.File("sartor/payments/api", wbValuesPath)
+	assert.Contains(t, content, "cpu: 150m")
+}
+
+// TestReconcileHelmWithUnmeasuredContainer runs the full reconcile loop on a
+// workload whose second container reports no usage: the analysis has one
+// recommendation, but the write-back must still see two containers.
+func TestReconcileHelmWithUnmeasuredContainer(t *testing.T) {
+	for _, exclude := range [][]string{nil, {"agent"}} {
+		t.Run(fmt.Sprintf("exclude=%v", exclude), func(t *testing.T) {
+			prom := fakeContainerPrometheus()
+			defer prom.Close()
+
+			tl := wbTailoring("150m")
+			tl.Status = autoscalingv1alpha1.TailoringStatus{}
+			tl.Spec.ExcludeContainers = exclude
+			deploy := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: wbAppNS},
+				Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+					{Name: "agent"},
+					{Name: "api", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+						corev1.ResourceCPU:    resource.MustParse("100m"),
+						corev1.ResourceMemory: resource.MustParse("128Mi"),
+					}}},
+				}}}},
+			}
+			f := newWBFixture(t, true, wbAtelier(prom.URL, wbControllerNS), tl, deploy)
+
+			_, err := f.reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tl)})
+			require.NoError(t, err)
+
+			got := &autoscalingv1alpha1.Tailoring{}
+			require.NoError(t, f.client.Get(context.Background(), client.ObjectKeyFromObject(tl), got))
+			require.NotNil(t, got.Status.LastAnalysis)
+			require.Len(t, got.Status.LastAnalysis.Containers, 1, "only one container has a recommendation")
+			if exclude == nil {
+				assert.Equal(t, reasonWriteBackFailed, reason(got, ConditionTypePRCreated))
+				assert.Empty(t, f.git.Calls)
+				return
+			}
+			assert.Equal(t, "Created", reason(got, ConditionTypePRCreated))
+			assert.Len(t, f.git.PullRequests(), 1)
+		})
+	}
+}

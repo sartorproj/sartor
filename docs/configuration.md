@@ -147,6 +147,7 @@ The `Tailoring` resource is namespace-scoped and defines per-workload optimizati
 | `writeBack` | WriteBackConfig | Yes | GitOps configuration |
 | `analysisWindow` | Duration | No | Time window for metrics (default from Atelier) |
 | `paused` | bool | No | Dry-run mode (no PRs created) |
+| `excludeContainers` | []string | No | Containers that get no recommendation and are never written to Git, such as sidecars |
 | `recommendationPolicy` | RecommendationPolicy | No | Overrides fields of the Atelier's `recommendationPolicy` for this workload |
 
 ### TargetRef
@@ -168,6 +169,23 @@ writeBack:
   path: "apps/my-app/deployment.yaml"
   branch: "main"
 ```
+
+#### Helm write-back
+
+With `type: helm`, `path` is a values file and `helmValuePath` is the path of the `resources` section in it:
+
+```yaml
+writeBack:
+  type: helm
+  repository: "org/repo"
+  path: "apps/my-app/values.yaml"
+  helmValuePath: "app.resources"
+excludeContainers: ["agent"]  # every container except the one helmValuePath configures
+```
+
+`helmValuePath` holds the values of one container, so Sartor writes only when exactly one container of the workload is not in `spec.excludeContainers`. Otherwise it does not contact Git and sets the `Ready` and `PRCreated` conditions to `False` with reason `WriteBackFailed` and a message that names the containers. Containers without usage samples count too, because the only recommendation could then belong to the wrong container. Init containers do not count. With `--workload-source=metrics`, containers injected into the pods count as well. MCP `apply_recommendations` counts every container in the last analysis, which can include injected ones or ones that were removed or renamed during the analysis window. Raw and Kustomize write-back find each container by name and are not limited to one.
+
+**Upgrading.** Earlier versions did not check this and could write one container's values into another container's `resources`. After an upgrade, Helm Tailorings of workloads with several containers open no pull requests until the other containers are excluded. Close pull requests that Sartor opened for them earlier instead of merging them, because a later commit to the same pull request does not remove a limit that belongs to another container. Compare values that were already merged with the container they are meant for.
 
 ## Status Fields
 
