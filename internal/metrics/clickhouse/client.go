@@ -46,6 +46,11 @@ const (
 	defaultSumTable         = "otel_metrics_sum"
 	defaultMaxExecutionTime = 30 * time.Second
 
+	// The tables of the preset PresetSigNoz.
+	defaultSigNozDatabase  = "signoz_metrics"
+	defaultSamplesTable    = "distributed_samples_v4"
+	defaultTimeSeriesTable = "distributed_time_series_v4"
+
 	// maxResultRows fails a query that returns far more than any built-in
 	// query does, such as an override without the right GROUP BY.
 	maxResultRows = 1_000_000
@@ -56,7 +61,7 @@ const (
 )
 
 // Config holds the configuration of the ClickHouse client. Empty optional
-// fields use the defaults of the OpenTelemetry ClickHouse exporter.
+// fields use the defaults of the exporter that fills the preset's tables.
 type Config struct {
 	// URL is the address of the HTTP interface, without credentials.
 	URL string
@@ -64,9 +69,11 @@ type Config struct {
 	Username, Password string
 	// InsecureSkipVerify skips TLS verification.
 	InsecureSkipVerify bool
-	// Database, GaugeTable and SumTable locate the metrics.
-	Database, GaugeTable, SumTable string
-	// Preset is PresetOTel (the default) or PresetPrometheusNames.
+	// Database holds the metrics, in GaugeTable and SumTable or, with
+	// PresetSigNoz, in SamplesTable and TimeSeriesTable.
+	Database, GaugeTable, SumTable, SamplesTable, TimeSeriesTable string
+	// Preset is PresetOTel (the default), PresetPrometheusNames or
+	// PresetSigNoz.
 	Preset string
 	// ClusterAttribute, when set, is matched against Workload.Cluster in
 	// every query.
@@ -89,10 +96,15 @@ type Client struct {
 // NewClient creates a ClickHouse client. It fails on an invalid URL,
 // identifier or query template and does not contact the server.
 func NewClient(cfg Config) (*Client, error) {
+	setDefault(&cfg.Preset, PresetOTel)
+	if cfg.Preset == PresetSigNoz {
+		setDefault(&cfg.Database, defaultSigNozDatabase)
+	}
 	setDefault(&cfg.Database, defaultDatabase)
 	setDefault(&cfg.GaugeTable, defaultGaugeTable)
 	setDefault(&cfg.SumTable, defaultSumTable)
-	setDefault(&cfg.Preset, PresetOTel)
+	setDefault(&cfg.SamplesTable, defaultSamplesTable)
+	setDefault(&cfg.TimeSeriesTable, defaultTimeSeriesTable)
 	if cfg.MaxExecutionTime == 0 {
 		cfg.MaxExecutionTime = defaultMaxExecutionTime
 	}
@@ -123,6 +135,7 @@ func NewClient(cfg Config) (*Client, error) {
 
 	queries, err := renderQueries(cfg.Preset, identifiers{
 		Database: cfg.Database, GaugeTable: cfg.GaugeTable, SumTable: cfg.SumTable,
+		SamplesTable: cfg.SamplesTable, TimeSeriesTable: cfg.TimeSeriesTable,
 	}, cfg.Queries)
 	if err != nil {
 		return nil, err
@@ -331,4 +344,21 @@ func (n *number) UnmarshalJSON(data []byte) error {
 	// As in the Prometheus client, no usage or count is negative.
 	*n = number{value: v, valid: !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0}
 	return nil
+}
+
+// ptr returns the value, or nil when there is none.
+func (n number) ptr() *float64 {
+	if !n.valid {
+		return nil
+	}
+	return &n.value
+}
+
+// count returns the value as a count, or nil when it is not one.
+func (n number) count() *int32 {
+	if !n.valid || n.value > math.MaxInt32 {
+		return nil
+	}
+	v := int32(math.Round(n.value))
+	return &v
 }

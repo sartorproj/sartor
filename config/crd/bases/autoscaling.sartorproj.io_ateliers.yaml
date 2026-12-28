@@ -180,8 +180,9 @@ spec:
                         pattern: ^[a-zA-Z_][a-zA-Z0-9_./-]*$
                         type: string
                       database:
-                        description: Database holds the metrics tables. Defaults to
-                          "default".
+                        description: |-
+                          Database holds the metrics tables. Defaults to "default", or to
+                          "signoz_metrics" with the preset signoz.
                         pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
                         type: string
                       insecureSkipVerify:
@@ -205,10 +206,12 @@ spec:
                           Preset selects the built-in queries: otel for the metrics of the
                           OpenTelemetry collector's kubeletstats and k8s_cluster receivers,
                           prometheus-names for cAdvisor and kube-state-metrics metrics scraped by
-                          its prometheus receiver.
+                          its prometheus receiver, signoz for the metrics of otel in the tables of
+                          SigNoz.
                         enum:
                         - otel
                         - prometheus-names
+                        - signoz
                         type: string
                       queries:
                         additionalProperties:
@@ -243,9 +246,21 @@ spec:
                               to "otel_metrics_gauge".
                             pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
                             type: string
+                          samples:
+                            description: |-
+                              Samples is SigNoz's table of samples. Defaults to
+                              "distributed_samples_v4".
+                            pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+                            type: string
                           sum:
                             description: Sum is the sum metrics table. Defaults to
                               "otel_metrics_sum".
+                            pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+                            type: string
+                          timeSeries:
+                            description: |-
+                              TimeSeries is SigNoz's table of series and their attributes. Defaults to
+                              "distributed_time_series_v4".
                             pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
                             type: string
                         type: object

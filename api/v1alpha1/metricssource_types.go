@@ -46,7 +46,7 @@ type MetricsSourceConfig struct {
 }
 
 // ClickHousePreset names a set of built-in queries.
-// +kubebuilder:validation:Enum=otel;prometheus-names
+// +kubebuilder:validation:Enum=otel;prometheus-names;signoz
 type ClickHousePreset string
 
 const (
@@ -56,6 +56,9 @@ const (
 	// ClickHousePresetPrometheusNames reads cAdvisor and kube-state-metrics
 	// metrics scraped by the collector's prometheus receiver.
 	ClickHousePresetPrometheusNames ClickHousePreset = "prometheus-names"
+	// ClickHousePresetSigNoz reads the metrics of the otel preset from the
+	// tables of SigNoz.
+	ClickHousePresetSigNoz ClickHousePreset = "signoz"
 )
 
 // ClickHouseConfig defines how usage metrics are read from ClickHouse.
@@ -66,7 +69,8 @@ type ClickHouseConfig struct {
 	// +kubebuilder:validation:Pattern=`^https?://`
 	URL string `json:"url"`
 
-	// Database holds the metrics tables. Defaults to "default".
+	// Database holds the metrics tables. Defaults to "default", or to
+	// "signoz_metrics" with the preset signoz.
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z_][a-zA-Z0-9_]*$`
 	// +optional
 	Database string `json:"database,omitempty"`
@@ -85,7 +89,8 @@ type ClickHouseConfig struct {
 	// Preset selects the built-in queries: otel for the metrics of the
 	// OpenTelemetry collector's kubeletstats and k8s_cluster receivers,
 	// prometheus-names for cAdvisor and kube-state-metrics metrics scraped by
-	// its prometheus receiver.
+	// its prometheus receiver, signoz for the metrics of otel in the tables of
+	// SigNoz.
 	// +kubebuilder:default=otel
 	// +optional
 	Preset ClickHousePreset `json:"preset,omitempty"`
@@ -113,7 +118,8 @@ type ClickHouseConfig struct {
 	MaxExecutionTime *Duration `json:"maxExecutionTime,omitempty"`
 }
 
-// ClickHouseTables names the tables of the OpenTelemetry ClickHouse exporter.
+// ClickHouseTables names the tables of the OpenTelemetry ClickHouse exporter
+// or, for the preset signoz, those of SigNoz.
 type ClickHouseTables struct {
 	// Gauge is the gauge metrics table. Defaults to "otel_metrics_gauge".
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z_][a-zA-Z0-9_]*$`
@@ -124,6 +130,18 @@ type ClickHouseTables struct {
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z_][a-zA-Z0-9_]*$`
 	// +optional
 	Sum string `json:"sum,omitempty"`
+
+	// Samples is SigNoz's table of samples. Defaults to
+	// "distributed_samples_v4".
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z_][a-zA-Z0-9_]*$`
+	// +optional
+	Samples string `json:"samples,omitempty"`
+
+	// TimeSeries is SigNoz's table of series and their attributes. Defaults to
+	// "distributed_time_series_v4".
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z_][a-zA-Z0-9_]*$`
+	// +optional
+	TimeSeries string `json:"timeSeries,omitempty"`
 }
 
 // MetricsSourceType returns the backend usage metrics are read from:

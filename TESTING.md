@@ -63,9 +63,9 @@ make clickhouse
 go test ./internal/metrics/clickhouse/...
 ```
 
-They use `SARTOR_CLICKHOUSE_BIN` (for example, to test another version), `bin/clickhouse` or `clickhouse` from `PATH`, in this order. Without a binary they are skipped; CI sets `SARTOR_REQUIRE_CLICKHOUSE=1` to fail instead. The table definitions in `testdata` are copies of those of the OpenTelemetry collector and ClickStack.
+They use `SARTOR_CLICKHOUSE_BIN` (for example, to test another version), `bin/clickhouse` or `clickhouse` from `PATH`, in this order. Without a binary they are skipped; CI sets `SARTOR_REQUIRE_CLICKHOUSE=1` to fail instead. The table definitions in `testdata` are copies of those of the OpenTelemetry collector and ClickStack; those of SigNoz are written for the tests.
 
-`TestFleetMatchesPromQL` also needs `promtool` in `PATH`: it evaluates the Prometheus client's queries on the same samples and compares the totals. `make promtool` downloads it to `bin/promtool` (about 110 MB). `SARTOR_REQUIRE_PROMTOOL=1` makes the test fail without it.
+`TestFleetMatchesPromQL` also needs `promtool` in `PATH`: it evaluates the Prometheus client's queries on the same samples and compares the totals. `TestSnapshotMatchesPromQL` in `internal/metrics/prometheus` needs it too. `make promtool` downloads it to `bin/promtool` (about 110 MB). `SARTOR_REQUIRE_PROMTOOL=1` makes both fail without it.
 
 ### Specific Package
 

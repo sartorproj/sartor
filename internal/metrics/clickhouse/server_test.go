@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"maps"
 	"math"
@@ -101,6 +102,9 @@ const serverConfig = `<clickhouse>
 	<listen_host>127.0.0.1</listen_host>
 	<http_port>%[2]d</http_port>
 	<tcp_port>%[3]d</tcp_port>
+	<remote_servers><cluster><shard><replica>
+		<host>127.0.0.1</host><port>%[3]d</port>
+	</replica></shard></cluster></remote_servers>
 	<mark_cache_size>67108864</mark_cache_size>
 	<logger><level>error</level><console>1</console></logger>
 	<user_directories>
@@ -220,12 +224,31 @@ var schemas = []schema{
 			execSQL(t, ddl, nil)
 		}
 	}},
+	signoz,
+}
+
+var signoz = schema{PresetSigNoz, func(t testing.TB, database string) {
+	for _, table := range []string{"samples", "time_series"} {
+		execSQL(t, fmt.Sprintf(readDDL(t, "signoz/"+table+".sql"), database), nil)
+		execSQL(t, fmt.Sprintf("CREATE TABLE %[1]s.distributed_%[2]s_v4 AS %[1]s.%[2]s_v4 ENGINE = Distributed(cluster, %[1]s, %[2]s_v4, fingerprint)", database, table), nil)
+	}
+}}
+
+// schemaOf is a schema the preset can read.
+func schemaOf(preset string) schema {
+	if preset == PresetSigNoz {
+		return signoz
+	}
+	return schemas[0]
 }
 
 // newDatabase returns the name of a new database with the metrics tables.
 func newDatabase(t testing.TB, s schema) string {
 	t.Helper()
 	database := fmt.Sprintf("test_%d", databases.Add(1))
+	if s.name == signoz.name {
+		database += signozSuffix
+	}
 	execSQL(t, "CREATE DATABASE "+database, nil)
 	t.Cleanup(func() { execSQL(t, "DROP DATABASE "+database, nil) })
 	s.create(t, database)
@@ -257,8 +280,43 @@ const (
 	cumulative = 2
 )
 
+// signozSuffix ends the names of databases with the tables of SigNoz.
+const signozSuffix = "_signoz"
+
+func insertSigNoz(t testing.TB, database string, samples []sample) {
+	t.Helper()
+	var points, series bytes.Buffer
+	seen := map[string]bool{}
+	for _, s := range samples {
+		hash := fnv.New64a()
+		_, _ = fmt.Fprint(hash, s.metric, s.resource, s.attributes, s.temporality)
+		row := map[string]any{
+			"metric_name": s.metric, "fingerprint": hash.Sum64(), "temporality": map[int]string{0: "Unspecified", delta: "Delta", cumulative: "Cumulative"}[s.temporality],
+			"unix_milli": s.at.UnixMilli(), "value": s.value,
+		}
+		if math.IsNaN(s.value) {
+			row["value"], row["flags"] = 0, 1
+		}
+		require.NoError(t, json.NewEncoder(&points).Encode(row))
+		delete(row, "value")
+		delete(row, "flags")
+		row["unix_milli"] = s.at.Truncate(time.Hour).UnixMilli()
+		row["resource_attrs"], row["attrs"] = attrs{}.with(s.resource), attrs{}.with(s.attributes)
+		if key := fmt.Sprint(row["fingerprint"], row["unix_milli"]); !seen[key] {
+			seen[key] = true
+			require.NoError(t, json.NewEncoder(&series).Encode(row))
+		}
+	}
+	execSQL(t, "INSERT INTO "+database+".samples_v4 FORMAT JSONEachRow", &points)
+	execSQL(t, "INSERT INTO "+database+".time_series_v4 FORMAT JSONEachRow", &series)
+}
+
 func insert(t testing.TB, database string, samples []sample) {
 	t.Helper()
+	if strings.HasSuffix(database, signozSuffix) {
+		insertSigNoz(t, database, samples)
+		return
+	}
 	var gauge, sum bytes.Buffer
 	for _, s := range samples {
 		row := map[string]any{
@@ -299,10 +357,10 @@ func newTestClient(t testing.TB, cfg Config) *Client {
 	return c
 }
 
-// every calls f at each interval over the window before testNow.
-func every(interval, window time.Duration, f func(at time.Time, seconds float64)) {
+// everyScrape calls f every 30 seconds over the window before testNow.
+func everyScrape(window time.Duration, f func(at time.Time, seconds float64)) {
 	start := testNow.Add(-window)
-	for at := start; !at.After(testNow); at = at.Add(interval) {
+	for at := start; !at.After(testNow); at = at.Add(30 * time.Second) {
 		f(at, at.Sub(start).Seconds())
 	}
 }

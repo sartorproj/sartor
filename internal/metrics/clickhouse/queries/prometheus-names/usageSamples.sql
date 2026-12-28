@@ -4,11 +4,14 @@
 {{define "usageMetrics"}}
     'container_cpu_usage_seconds_total', 'container_memory_working_set_bytes'
 {{end}}
-{{define "containerFilter"}}
+{{define "podFilter"}}
     Attributes['namespace'] = {namespace:String}
-    AND Attributes['container'] NOT IN ('', 'POD')
     AND match(Attributes['pod'], {podRegex:String})
     AND {{template "clusterFilter" .}}
+{{end}}
+{{define "containerFilter"}}
+    Attributes['container'] NOT IN ('', 'POD')
+    AND {{template "podFilter" .}}
 {{end}}
 SELECT
     Attributes['container'] AS container,

@@ -116,36 +116,39 @@ var fleetNamings = []fleetNaming{
 		}
 		return out
 	}},
-	{PresetOTel, "k8s.cluster.name", func(p fleetPod, i int) []sample {
-		var out []sample
-		pod := attrs{"k8s.cluster.name": p.cluster, "k8s.namespace.name": p.namespace, "k8s.pod.name": p.name}
-		// Only some pods have the attributes of the k8sattributes processor.
-		if len(p.name)%2 == 0 {
-			pod["k8s."+strings.ToLower(p.kind)+".name"] = p.workload
+	{PresetOTel, "k8s.cluster.name", otelFleetSamples},
+	{PresetSigNoz, "k8s.cluster.name", otelFleetSamples},
+}
+
+func otelFleetSamples(p fleetPod, i int) []sample {
+	var out []sample
+	pod := attrs{"k8s.cluster.name": p.cluster, "k8s.namespace.name": p.namespace, "k8s.pod.name": p.name}
+	// Only some pods have the attributes of the k8sattributes processor.
+	if len(p.name)%2 == 0 {
+		pod["k8s."+strings.ToLower(p.kind)+".name"] = p.workload
+	}
+	add := func(metric string, resource attrs, v float64, temporality int) {
+		for _, instance := range []string{"a", "b"} {
+			out = append(out, sample{metric, resource.with(attrs{"collector": instance}), nil, time.Time{}, v, temporality})
 		}
-		add := func(metric string, resource attrs, v float64, temporality int) {
-			for _, instance := range []string{"a", "b"} {
-				out = append(out, sample{metric, resource.with(attrs{"collector": instance}), nil, time.Time{}, v, temporality})
+	}
+	add("k8s.pod.phase", pod, map[string]float64{"Pending": 1, "Running": 2, "Succeeded": 3}[p.phase(i)], 0)
+	for _, c := range p.containers {
+		container := pod.with(attrs{"k8s.container.name": c.name})
+		add("k8s.container.restarts", container, 0, 0)
+		for metric, v := range map[string]float64{
+			"cpu_request": c.cpuRequest(i), "memory_request": c.memRequest(i), "cpu_limit": c.cpuLimit, "memory_limit": c.memLimit,
+		} {
+			if v > 0 {
+				add("k8s.container."+metric, container, v, 0)
 			}
 		}
-		add("k8s.pod.phase", pod, map[string]float64{"Pending": 1, "Running": 2, "Succeeded": 3}[p.phase(i)], 0)
-		for _, c := range p.containers {
-			container := pod.with(attrs{"k8s.container.name": c.name})
-			add("k8s.container.restarts", container, 0, 0)
-			for metric, v := range map[string]float64{
-				"cpu_request": c.cpuRequest(i), "memory_request": c.memRequest(i), "cpu_limit": c.cpuLimit, "memory_limit": c.memLimit,
-			} {
-				if v > 0 {
-					add("k8s.container."+metric, container, v, 0)
-				}
-			}
-			if c.cpuSeconds != nil {
-				add("container.cpu.time", container, c.cpuSeconds(i), cumulative)
-				add("container.memory.working_set", container, c.bytes(i), 0)
-			}
+		if c.cpuSeconds != nil {
+			add("container.cpu.time", container, c.cpuSeconds(i), cumulative)
+			add("container.memory.working_set", container, c.bytes(i), 0)
 		}
-		return out
-	}},
+	}
+	return out
 }
 
 // series returns the samples of the pods by series, one per interval; NaN
@@ -175,7 +178,7 @@ func (n fleetNaming) series(pods []fleetPod) map[string][]sample {
 
 func fleetClient(t *testing.T, n fleetNaming, pods []fleetPod) *Client {
 	t.Helper()
-	database := newDatabase(t, schemas[0])
+	database := newDatabase(t, schemaOf(n.preset))
 	insert(t, database, slices.Concat(slices.Collect(maps.Values(n.series(pods)))...))
 	return newTestClient(t, Config{Database: database, Preset: n.preset, ClusterAttribute: n.clusterAttribute})
 }
@@ -371,7 +374,7 @@ func TestGetFleetSeries_LimitRemoved(t *testing.T) {
 				}
 				samples = append(samples, s)
 			}
-			database := newDatabase(t, schemas[0])
+			database := newDatabase(t, schemaOf(n.preset))
 			insert(t, database, samples)
 			got, err := newTestClient(t, Config{Database: database, Preset: n.preset, ClusterAttribute: n.clusterAttribute}).GetFleetSeries(t.Context(), fleetHours(1, 1))
 			require.NoError(t, err)

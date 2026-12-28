@@ -19,7 +19,6 @@ package clickhouse
 import (
 	"context"
 	"fmt"
-	"math"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -108,6 +107,12 @@ func (p params) setGrid(g grid) {
 	p.setInt("start", g.start)
 	p.setInt("end", g.end)
 	p.setInt("step", int64(g.step/time.Second))
+	p.setInt("lookback", int64(lookback/time.Second))
+}
+
+// setInstant makes the query read the latest samples, at most lookback old.
+func (p params) setInstant(now time.Time, lookback time.Duration) {
+	p.setGrid(grid{start: now.Unix(), end: now.Unix(), step: time.Second})
 	p.setInt("lookback", int64(lookback/time.Second))
 }
 
@@ -320,33 +325,15 @@ func (c *Client) GetReplicas(ctx context.Context, namespace string, w metrics.Wo
 	if err != nil {
 		return nil, err
 	}
-	end := c.now().Unix()
-	p.setGrid(grid{start: end, end: end, step: time.Second})
-	p.setInt("lookback", int64(replicasLookback/time.Second))
+	p.setInstant(c.now(), replicasLookback)
 	rows, err := run[struct {
 		Value number `json:"value"`
 	}](ctx, c, queryReplicas, p)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 || !rows[0].Value.valid || rows[0].Value.value > math.MaxInt32 {
+	if len(rows) == 0 {
 		return nil, nil
 	}
-	n := int32(math.Round(rows[0].Value.value))
-	return &n, nil
-}
-
-// GetScalingSignals implements metrics.Source.
-func (c *Client) GetScalingSignals(context.Context, string, metrics.Workload, time.Duration) (*metrics.ScalingSignals, error) {
-	return nil, metrics.ErrNotSupported
-}
-
-// GetWorkloadState implements metrics.Source.
-func (c *Client) GetWorkloadState(context.Context, string, metrics.Workload) (*metrics.WorkloadState, error) {
-	return nil, metrics.ErrNotSupported
-}
-
-// GetLargestNodeMemory implements metrics.Source.
-func (c *Client) GetLargestNodeMemory(context.Context, string) (*resource.Quantity, error) {
-	return nil, metrics.ErrNotSupported
+	return rows[0].Value.count(), nil
 }

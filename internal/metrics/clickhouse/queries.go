@@ -33,13 +33,15 @@ import (
 const (
 	PresetOTel            = "otel"
 	PresetPrometheusNames = "prometheus-names"
+	PresetSigNoz          = "signoz"
 )
 
-// presetDirs are the directories under queries each preset is made of: the
-// queries themselves, the tables they read and the names of the metrics.
+// presetDirs are the directories under queries each preset is made of besides
+// common: the tables the queries read and the names of the metrics.
 var presetDirs = map[string][]string{
-	PresetOTel:            {"common", "exporter", "otel"},
-	PresetPrometheusNames: {"common", "exporter", "prometheus-names"},
+	PresetOTel:            {"exporter", "otel"},
+	PresetPrometheusNames: {"exporter", "prometheus-names"},
+	PresetSigNoz:          {"signoz", "otel"},
 }
 
 // Queries by name. Each is a file in one of the preset's directories.
@@ -50,18 +52,29 @@ const (
 	// The same for the queries over many workloads.
 	queryFleetUsageSamples   = "fleetUsageSamples"
 	queryFleetRequestSamples = "fleetRequestSamples"
+	// The samples of the safety signals of one workload.
+	queryThrottlingSamples = "throttlingSamples"
+	queryRestartSamples    = "restartSamples"
 
 	queryContainerUsage = "containerUsage"
 	queryPeakPodMemory  = "peakPodMemory"
 	queryUsageHistory   = "usageHistory"
 	queryUsageSeries    = "usageSeries"
 	queryReplicas       = "replicas"
+	queryScalingSignals = "scalingSignals"
+	queryReplicaHistory = "replicaHistory"
+	queryThrottling     = "throttling"
+	queryRestarts       = "restarts"
+	queryWorkloadState  = "workloadState"
+	queryNodeMemory     = "nodeMemory"
 	queryFleetUsage     = "fleetUsage"
 	queryFleetRequests  = "fleetRequests"
 )
 
 // includedQueries are only used inside other queries.
-var includedQueries = []string{queryUsageSamples, queryPodUsage, queryFleetUsageSamples, queryFleetRequestSamples}
+var includedQueries = []string{
+	queryUsageSamples, queryPodUsage, queryFleetUsageSamples, queryFleetRequestSamples, queryThrottlingSamples, queryRestartSamples,
+}
 
 const (
 	columnCluster   = "cluster"
@@ -77,6 +90,12 @@ var resultColumns = map[string][]string{
 	queryUsageHistory:   {columnContainer, "ts", "cpu", "mem"},
 	queryUsageSeries:    {"ts", columnValue, "pods"},
 	queryReplicas:       {columnValue},
+	queryScalingSignals: {columnContainer, "cpu_p50", "cpu_max", "cpu_total_p50", "mem_p50", "mem_max", "mem_total_p50"},
+	queryReplicaHistory: {"min_replicas", "median_replicas", "max_replicas"},
+	queryThrottling:     {columnContainer, "throttled_percent", "cpu_limit", "oldest_sample", "requested"},
+	queryRestarts:       {columnContainer, "restarts", "oom_kills", "oom_events", "last_oom", "oom_memory", "terminations"},
+	queryWorkloadState:  {"metric", "labels", columnValue},
+	queryNodeMemory:     {columnValue},
 	queryFleetUsage:     {"ts", columnCluster, "cpu", "mem"},
 	queryFleetRequests: {
 		"ts", columnCluster, "cpu_request", "mem_request", "cpu_limit", "mem_limit", "cpu_unlimited", "mem_unlimited",
@@ -91,9 +110,11 @@ var identifierRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 // identifiers are the only values rendered into a query. Everything else is
 // bound as a ClickHouse query parameter.
 type identifiers struct {
-	Database   string
-	GaugeTable string
-	SumTable   string
+	Database        string
+	GaugeTable      string
+	SumTable        string
+	SamplesTable    string
+	TimeSeriesTable string
 }
 
 func (i identifiers) validate() error {
@@ -101,6 +122,8 @@ func (i identifiers) validate() error {
 		{"database", i.Database},
 		{"tables.gauge", i.GaugeTable},
 		{"tables.sum", i.SumTable},
+		{"tables.samples", i.SamplesTable},
+		{"tables.timeSeries", i.TimeSeriesTable},
 	} {
 		if !identifierRE.MatchString(id.value) {
 			return fmt.Errorf("invalid ClickHouse %s %q: must be letters, digits and underscores, not starting with a digit", id.field, id.value)
@@ -145,7 +168,7 @@ func renderQueries(preset string, ids identifiers, overrides map[string]string) 
 			return render("points", data)
 		},
 	})
-	for _, dir := range dirs {
+	for _, dir := range append([]string{"common"}, dirs...) {
 		files, err := fs.Glob(queryFiles, path.Join("queries", dir, "*.sql"))
 		if err != nil {
 			return nil, err

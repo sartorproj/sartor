@@ -4,9 +4,8 @@
 {{define "usageMetrics"}}
     'container.cpu.time', 'container.cpu.usage', 'container.memory.working_set'
 {{end}}
-{{define "containerFilter"}}
+{{define "podFilter"}}
     ResourceAttributes['k8s.namespace.name'] = {namespace:String}
-    AND ResourceAttributes['k8s.container.name'] != ''
     AND (
         ResourceAttributes[concat('k8s.', lower({kind:String}), '.name')] = {workload:String}
         OR (
@@ -17,6 +16,10 @@
         )
     )
     AND {{template "clusterFilter" .}}
+{{end}}
+{{define "containerFilter"}}
+    ResourceAttributes['k8s.container.name'] != ''
+    AND {{template "podFilter" .}}
 {{end}}
 SELECT
     ResourceAttributes['k8s.container.name'] AS container,

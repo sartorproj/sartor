@@ -43,9 +43,9 @@ type naming struct {
 	replicas  string
 }
 
-var namings = []naming{
-	{
-		preset: PresetOTel,
+func otelNaming(preset string) naming {
+	return naming{
+		preset: preset,
 		container: func(namespace, workload, pod, container string) (attrs, attrs) {
 			return attrs{
 				"k8s.namespace.name": namespace, "k8s.deployment.name": workload,
@@ -53,7 +53,12 @@ var namings = []naming{
 			}, nil
 		},
 		cpu: "container.cpu.time", mem: "container.memory.working_set", replicas: "k8s.deployment.desired",
-	},
+	}
+}
+
+var namings = []naming{
+	otelNaming(PresetOTel),
+	otelNaming(PresetSigNoz),
 	{
 		preset: PresetPrometheusNames,
 		container: func(namespace, _, pod, container string) (attrs, attrs) {
@@ -69,7 +74,7 @@ var namings = []naming{
 func (n naming) usage(namespace, workload, pod, container string, cores, bytes float64, window time.Duration) []sample {
 	resource, attributes := n.container(namespace, workload, pod, container)
 	var out []sample
-	every(30*time.Second, window, func(at time.Time, seconds float64) {
+	everyScrape(window, func(at time.Time, seconds float64) {
 		out = append(out,
 			sample{n.cpu, resource, attributes, at, 1000 + cores*seconds, cumulative},
 			sample{n.mem, resource, attributes, at, bytes, 0})
@@ -80,6 +85,9 @@ func (n naming) usage(namespace, workload, pod, container string, cores, bytes f
 func forEachPreset(t *testing.T, f func(t *testing.T, n naming, database string)) {
 	for _, s := range schemas {
 		for _, n := range namings {
+			if (s.name == signoz.name) != (n.preset == PresetSigNoz) {
+				continue
+			}
 			t.Run(s.name+"/"+n.preset, func(t *testing.T) { f(t, n, newDatabase(t, s)) })
 		}
 	}
@@ -215,7 +223,7 @@ func TestCPUUsage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			database := newDatabase(t, schemas[0])
 			var samples []sample
-			every(30*time.Second, window+10*time.Minute, func(at time.Time, s float64) { samples = append(samples, tc.samples(at, s)...) })
+			everyScrape(window+10*time.Minute, func(at time.Time, s float64) { samples = append(samples, tc.samples(at, s)...) })
 			insert(t, database, samples)
 			c := newTestClient(t, Config{Database: database})
 
@@ -467,7 +475,7 @@ func TestReplicas(t *testing.T) {
 		var samples []sample
 		for _, k := range kinds {
 			add := func(name string, age time.Duration, value float64) {
-				if n.preset == PresetOTel {
+				if n.preset != PresetPrometheusNames {
 					samples = append(samples, sample{k.otel, attrs{"k8s.namespace.name": "apps", "k8s." + k.label + ".name": name}, nil, testNow.Add(-age), value, 0})
 				} else {
 					samples = append(samples, sample{k.ksm, nil, attrs{"namespace": "apps", k.label: name}, testNow.Add(-age), value, 0})
@@ -518,16 +526,6 @@ func TestInvalidTargets(t *testing.T) {
 	assert.ErrorContains(t, err, "yields more than")
 	_, err = c.GetContainerHistory(t.Context(), "apps", exampleAPI, time.Hour, 0)
 	assert.ErrorContains(t, err, "step at least 1s")
-}
-
-func TestUnsupportedSignals(t *testing.T) {
-	c := newTestClient(t, Config{URL: "http://127.0.0.1:1"})
-	_, err := c.GetScalingSignals(t.Context(), "apps", exampleAPI, time.Hour)
-	assert.ErrorIs(t, err, metrics.ErrNotSupported)
-	_, err = c.GetWorkloadState(t.Context(), "apps", exampleAPI)
-	assert.ErrorIs(t, err, metrics.ErrNotSupported)
-	_, err = c.GetLargestNodeMemory(t.Context(), "")
-	assert.ErrorIs(t, err, metrics.ErrNotSupported)
 }
 
 func TestQueryOverrides(t *testing.T) {
@@ -611,4 +609,24 @@ func TestCheckConnection(t *testing.T) {
 
 	cfg.Password = "wrong"
 	assert.ErrorContains(t, newTestClient(t, cfg).CheckConnection(t.Context()), "AUTHENTICATION_FAILED")
+}
+
+// TestSigNozGrants checks that the documented grants are enough to read
+// SigNoz's Distributed tables.
+func TestSigNozGrants(t *testing.T) {
+	database := newDatabase(t, signoz)
+	user := strings.ReplaceAll(database, "test", "reader")
+	execSQL(t, "CREATE USER "+user+" SETTINGS readonly = 2", nil)
+	t.Cleanup(func() { execSQL(t, "DROP USER "+user, nil) })
+	// Reading a Distributed table also needs SELECT on the table behind it.
+	for _, table := range []string{defaultSamplesTable, defaultTimeSeriesTable, "samples_v4", "time_series_v4"} {
+		execSQL(t, "GRANT SELECT ON "+database+"."+table+" TO "+user, nil)
+	}
+	c := newTestClient(t, Config{Database: database, Preset: PresetSigNoz, Username: user})
+	require.NoError(t, c.CheckConnection(t.Context()))
+	_, err := c.GetWorkloadState(t.Context(), "apps", exampleAPI)
+	require.NoError(t, err)
+	fleet, err := c.GetFleetSeries(t.Context(), fleetHours(1, 1))
+	require.NoError(t, err)
+	assert.Empty(t, fleet.Errors)
 }

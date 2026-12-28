@@ -45,23 +45,24 @@ prometheus:
 
 ### ClickHouse
 
-Usage can be read from ClickHouse instead of Prometheus, from the tables of the OpenTelemetry collector's [ClickHouse exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/clickhouseexporter). ClickStack (HyperDX) uses the same tables.
+Usage can be read from ClickHouse instead of Prometheus, from the tables of the OpenTelemetry collector's [ClickHouse exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/clickhouseexporter). ClickStack (HyperDX) uses the same tables, and the preset `signoz` reads those of SigNoz.
 
 ```yaml
 metricsSource:
   type: clickhouse              # Or prometheus, the default
   clickhouse:
     url: "http://clickhouse:8123"   # HTTP interface, without credentials
-    database: default           # Optional, "default" by default
+    database: default           # Optional, "default" by default ("signoz_metrics" with the preset signoz)
     secretRef:                  # Optional: keys username and password
       name: clickhouse-auth
     insecureSkipVerify: false
-    preset: otel                # Or prometheus-names
+    preset: otel                # Or prometheus-names, signoz
     clusterAttribute: k8s.cluster.name  # Optional: attribute holding the cluster name when the tables store several clusters
     maxExecutionTime: 30s       # Limit of a query, at least 1s
     tables:                     # Optional, the exporter's names by default
       gauge: otel_metrics_gauge
       sum: otel_metrics_sum
+      # With the preset signoz: samples (distributed_samples_v4) and timeSeries (distributed_time_series_v4)
 ```
 
 **Credentials.** The Secret must be in the namespace Sartor runs in, for the controller and for the API server, whose `spec.prometheus` accepts any namespace it can read. An API server running outside a cluster needs the environment variable `POD_NAMESPACE`.
@@ -74,6 +75,15 @@ GRANT SELECT ON default.otel_metrics_gauge TO sartor;
 GRANT SELECT ON default.otel_metrics_sum TO sartor;
 ```
 
+For SigNoz, grant the Distributed tables and the tables behind them:
+
+```sql
+GRANT SELECT ON signoz_metrics.distributed_samples_v4 TO sartor;
+GRANT SELECT ON signoz_metrics.samples_v4 TO sartor;
+GRANT SELECT ON signoz_metrics.distributed_time_series_v4 TO sartor;
+GRANT SELECT ON signoz_metrics.time_series_v4 TO sartor;
+```
+
 A user or profile with `readonly = 1` does not work, because Sartor sets the limits of each query.
 
 **Presets** select the metrics the queries read:
@@ -82,16 +92,47 @@ A user or profile with `readonly = 1` does not work, because Sartor sets the lim
 |--------|-------|----------|-----------------|
 | `otel` | `container.cpu.time` (or else `container.cpu.usage`) and `container.memory.working_set` of the kubeletstats receiver | `k8s.deployment.desired`, `k8s.statefulset.desired_pods` and `k8s.daemonset.desired_scheduled_nodes` of the k8s_cluster receiver | By the resource attribute `k8s.deployment.name`, `k8s.statefulset.name` or `k8s.daemonset.name`, which the k8sattributes processor adds; pods without any of them by name |
 | `prometheus-names` | `container_cpu_usage_seconds_total` and `container_memory_working_set_bytes` of cAdvisor, scraped by the prometheus receiver | `kube_deployment_spec_replicas`, `kube_statefulset_replicas` and `kube_daemonset_status_desired_number_scheduled` of kube-state-metrics | By name |
+| `signoz` | As `otel` | As `otel` | As `otel` |
+
+The preset `signoz` needs metric names with dots (`container.cpu.time`, not `container_cpu_time`) and does not read metrics that SigNoz's metric reduction has aggregated.
 
 Matching by name misses pods whose generated name was cut to 63 characters and cannot tell a Deployment `api` from a DaemonSet `api-5d4f8c7b9`; add the k8sattributes processor to avoid both. Sums must have cumulative temporality, the collector's default. Containers are measured as with Prometheus: CPU as a 5 minute rate, and percentiles over the busiest pod every 5 minutes.
 
-**Not available yet** with ClickHouse: the controller flag `--workload-source=metrics`; the scaling signals of autoscaled workloads, which are sized per pod instead; and the largest node's memory, so the guard that uses it is skipped.
+**What each preset supports** besides usage. Something the metrics don't tell is reported as unknown, never as zero:
+
+| | `prometheus-names` | `otel`, `signoz` |
+|-|--------------------|------------------|
+| Usage and replica history of autoscaled workloads | Yes | Yes |
+| Restarts | `kube_pod_container_status_restarts_total` | `k8s.container.restarts` |
+| OOM kills | `kube_pod_container_status_last_terminated_reason` or `container_oom_events_total` | With the resource attribute `k8s.container.status.last_terminated_reason` of the k8s_cluster receiver, which is off by default |
+| CPU throttling | `container_cpu_cfs_throttled_periods_total` and `container_cpu_cfs_periods_total` | Unknown: the receivers don't report it. Containers whose requests are reported without a CPU limit count as not throttled |
+| Largest node's memory | `kube_node_status_allocatable` | `k8s.node.allocatable_memory`, with `memory` in the k8s_cluster receiver's `allocatable_types_to_report`. Without it the `NodeAllocatable` guard is skipped |
+| `--workload-source=metrics` | As with Prometheus | Replicas, requests, limits and ResourceQuotas. LimitRanges and VerticalPodAutoscalers are not reported. The target utilization of a HorizontalPodAutoscaler isn't either, so the analysis of a workload one scales fails instead of recommending requests that would shift its scaling |
+
+To turn on the optional metrics of the k8s_cluster receiver:
+
+```yaml
+receivers:
+  k8s_cluster:
+    allocatable_types_to_report: [cpu, memory]
+    resource_attributes:
+      k8s.container.status.last_terminated_reason:
+        enabled: true
+      k8s.hpa.scaletargetref.kind:
+        enabled: true
+      k8s.hpa.scaletargetref.name:
+        enabled: true
+```
+
+The `scaletargetref` attributes matter with `--workload-source=metrics`: without them it is unknown which workload an autoscaler scales, and the analysis of every workload in its namespace fails. To analyze autoscaled workloads too, scrape kube-state-metrics and use `prometheus-names`, or replace the query `workloadState`.
+
+A restart is counted when a container's restart count rises within the window, or from zero when the pod was created in it. For the latter, `prometheus-names` needs `kube_pod_created` and the other presets `k8s.pod.start_time`, which the k8sattributes processor adds.
 
 **Fleet overview.** `GET /api/v1/analytics/fleet` reads the usage metrics above for every container, and the requests and limits from these metrics. It adds them up the way it does for Prometheus.
 
 | Preset | Requests and limits | Containers | Pending or running pods |
 |--------|---------------------|------------|-------------------------|
-| `otel` | `k8s.container.cpu_request`, `k8s.container.memory_request`, `k8s.container.cpu_limit` and `k8s.container.memory_limit` of the k8s_cluster receiver | `k8s.container.restarts` | `k8s.pod.phase` |
+| `otel`, `signoz` | `k8s.container.cpu_request`, `k8s.container.memory_request`, `k8s.container.cpu_limit` and `k8s.container.memory_limit` of the k8s_cluster receiver | `k8s.container.restarts` | `k8s.pod.phase` |
 | `prometheus-names` | `kube_pod_container_resource_requests` and `kube_pod_container_resource_limits` of kube-state-metrics | `kube_pod_container_info` | `kube_pod_status_phase` |
 
 **Custom queries.** `queries` replaces built-in queries by name, for example, to read other tables:
@@ -118,6 +159,14 @@ metricsSource:
 | `usageHistory` | `container`, `ts`, `cpu`, `mem` | Forecasting strategies |
 | `usageSeries` | `ts`, `value`, `pods` | Usage charts |
 | `replicas` | `value`; no row when unknown | Replica count |
+| `scalingSignals` | `container`, `cpu_p50`, `cpu_max`, `mem_p50`, `mem_max` (median and maximum of the busiest pod), `cpu_total_p50`, `mem_total_p50` (median of all pods together) | Autoscaled workloads |
+| `replicaHistory` | `min_replicas`, `median_replicas`, `max_replicas`; no row when unknown | Autoscaled workloads |
+| `throttlingSamples` | `container`, `series`, `metric` (`throttled_periods` and `periods` for counters, `cpu_limit`, `memory_bytes`, or `request` for any reported request), `t`, `v` | Samples `throttling` is calculated from |
+| `throttling` | `container`, `throttled_percent`, `cpu_limit` (average, cores), `oldest_sample` (unix seconds), `requested` (1 when requests are reported) | CPU throttling |
+| `restartSamples` | `pod`, `uid`, `container`, `counter` (container ID of `oom_events`, otherwise empty), `metric` (`restarts`, `oom_killed` with 1 or 0 for the reason of the last termination, `memory_limit`, `memory_request`, `pod_created` or `oom_events`), `t`, `v` | Samples `restarts` is calculated from |
+| `restarts` | `container`, `restarts`, `oom_kills`, `oom_events` (counted by the kernel), `last_oom` (unix seconds), `oom_memory` (bytes), `terminations` (1 when the reason of a termination is known) | Restarts and OOM kills |
+| `workloadState` | `metric`, `labels` (a map), `value`: the latest values as series of kube-state-metrics, such as `kube_pod_container_resource_requests` | `--workload-source=metrics` |
+| `nodeMemory` | `value` (bytes); no row when unknown | `NodeAllocatable` guard |
 | `fleetUsageSamples` | `cluster` (empty without one), `namespace`, `pod`, `owner` (kind and name of the workload, or `('', '')` to match by name), `container`, `series`, `metric`, `t`, `v` as in `usageSamples` | Samples `fleetUsage` is calculated from |
 | `fleetRequestSamples` | The same columns; `metric` is `cpu_request`, `memory_request`, `cpu_limit`, `memory_limit`, `container` (any value, one series for every container) or `active` (1 for a pending or running pod, `container` empty) | Samples `fleetRequests` is calculated from |
 | `fleetUsage` | `ts`, `cluster`, `cpu` (cores), `mem` (bytes): averages over the step that ends at `ts` | Fleet overview |
@@ -127,7 +176,7 @@ A query can use these parameters, written as `{name:Type}` and bound by ClickHou
 
 | Parameters | Type | In |
 |------------|------|----|
-| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet` or `DaemonSet`), `podRegex` (matches the names of the workload's pods), `cluster` | `String` | All but the fleet queries |
+| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet` or `DaemonSet`), `podRegex` (matches the names of the workload's pods), `cluster` | `String` | All but the fleet queries; only `cluster` is set in `nodeMemory` |
 | `clusterAttribute` (empty when not set) | `String` | All queries |
 | `start`, `end` (unix seconds), `step`, `lookback` (seconds) | `UInt32` | All queries |
 | `quantile` (0 to 1) | `Float64` | `peakPodMemory` |
@@ -137,7 +186,7 @@ A query can use these parameters, written as `{name:Type}` and bound by ClickHou
 
 The fleet queries also get a table `workloads` with the columns `cluster`, `namespace`, `kind`, `name` and `container` (empty for all containers). It lists the workloads to count, unless `allWorkloads` is true.
 
-`{{.Database}}`, `{{.GaugeTable}}` and `{{.SumTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
+`{{.Database}}`, `{{.GaugeTable}}`, `{{.SumTable}}`, `{{.SamplesTable}}` and `{{.TimeSeriesTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
 
 ### GitProviderConfig
 
@@ -237,6 +286,8 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 | Throttling | `container_cpu_cfs_throttled_periods_total` and `container_cpu_cfs_periods_total` (cAdvisor), `kube_pod_container_resource_limits` |
 | OOM kills | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason` and `kube_pod_created` (kube-state-metrics), or `container_oom_events_total` (cAdvisor) where it counts more; the memory at the OOM kill from `kube_pod_container_resource_limits` and `kube_pod_container_resource_requests` |
 | No cpu limit (metrics-only mode) | `kube_pod_container_resource_requests` without a cpu limit series |
+
+With ClickHouse the metrics depend on the [preset](#clickhouse).
 
 An OOM kill in a pod that is deleted before the metrics backend scrapes the restart is not seen. See the [API reference](api-reference.md#oom-kills-and-throttling) for the status fields.
 

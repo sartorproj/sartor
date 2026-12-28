@@ -85,6 +85,18 @@ func TestNew_ClickHouse(t *testing.T) {
 	_, err = src.GetReplicas(context.Background(), "apps", metrics.Workload{Kind: metrics.KindDeployment, Name: "example-api", Cluster: "cluster-a"})
 	require.NoError(t, err)
 	assert.Equal(t, "SELECT 1 AS value\nFORMAT JSONEachRow", got.FormValue("query"))
+
+	a.Spec.MetricsSource.ClickHouse = &autoscalingv1alpha1.ClickHouseConfig{
+		URL:    server.URL,
+		Preset: autoscalingv1alpha1.ClickHousePresetSigNoz,
+		Tables: &autoscalingv1alpha1.ClickHouseTables{Samples: "my_samples", TimeSeries: "my_series"},
+	}
+	src, err = New(context.Background(), reader(), a, controllerNS, Options{})
+	require.NoError(t, err)
+	_, err = src.GetReplicas(context.Background(), "apps", metrics.Workload{Kind: metrics.KindDeployment, Name: "example-api"})
+	require.NoError(t, err)
+	assert.Contains(t, got.FormValue("query"), "FROM signoz_metrics.my_samples")
+	assert.Contains(t, got.FormValue("query"), "FROM signoz_metrics.my_series")
 }
 
 func TestNew_ClickHouseErrors(t *testing.T) {

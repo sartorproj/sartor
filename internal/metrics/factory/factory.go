@@ -173,6 +173,7 @@ func newClickHouse(
 	}
 	if spec.Tables != nil {
 		cfg.GaugeTable, cfg.SumTable = spec.Tables.Gauge, spec.Tables.Sum
+		cfg.SamplesTable, cfg.TimeSeriesTable = spec.Tables.Samples, spec.Tables.TimeSeries
 	}
 	if spec.MaxExecutionTime != nil {
 		d, err := spec.MaxExecutionTime.Parse()

@@ -26,11 +26,7 @@ FROM (
             metric,
             t,
             v,
-            arrayJoin(range(
-                toUInt32(intDiv(t + {step:UInt32} - 1, {step:UInt32}) * {step:UInt32}),
-                toUInt32(t + {lookback:UInt32}),
-                {step:UInt32}
-            )) AS ts
+            {{template "gridPoints"}} AS ts
         FROM (
             {{template "usageSamples" .}}
         )

@@ -45,7 +45,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `metricsSource.url` | Address of the backend |
 | `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed |
 | `metricsSource.message` | Why the last connection check failed: the message of the `MetricsSourceConnected` condition without users, passwords and URL query strings. Absent when connected and until the first check |
-| `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel` or `prometheus-names` |
+| `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel`, `prometheus-names` or `signoz` |
 | `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
 
 URLs, also `openCostUrl`, come without what may be a credential: the user and password are left out, and the values of query parameters are `REDACTED`, except `extra_label` and `extra_filters`. A URL that is not valid is empty.
