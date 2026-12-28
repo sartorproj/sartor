@@ -36,11 +36,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender"
-	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
@@ -88,26 +88,6 @@ var (
 // errTargetNotFound marks a missing target workload.
 var errTargetNotFound = errors.New("target workload not found")
 
-// workloadView is the workload state an analysis works from.
-type workloadView struct {
-	current     map[string]autoscalingv1alpha1.ResourceRequirements
-	quota       *recommender.ResourceQuota
-	autoscalers []autoscalingv1alpha1.DetectedAutoscaler
-	// replicas is the desired replica count from kube-state-metrics, nil
-	// when it is not reported.
-	replicas *int32
-	// disagreeing and oomKilled are only known in metrics-only mode.
-	disagreeing []string
-	oomKilled   []string
-	// vpaPolicies holds the container policies of each detected VPA by name.
-	vpaPolicies map[string][]scaling.VPAPolicy
-	// containers is the pod template's containers, read for runtime memory
-	// caps; nil in metrics-only mode, where the pod spec is not available.
-	containers []corev1.Container
-	// limitRanges holds the Container constraints of the namespace.
-	limitRanges []policy.LimitRangeItem
-}
-
 func (r *TailoringReconciler) metricsOnly() bool {
 	return r.WorkloadSource == WorkloadSourceMetrics
 }
@@ -131,7 +111,7 @@ func (r *TailoringReconciler) readWorkload(
 	t *autoscalingv1alpha1.Tailoring,
 	promClient metricsapi.Source,
 	logger logr.Logger,
-) (*workloadView, error) {
+) (*analysis.WorkloadView, error) {
 	ns := t.TargetNamespace()
 	if r.metricsOnly() {
 		return readWorkloadFromMetrics(ctx, promClient, ns, targetWorkload(t))
@@ -147,24 +127,24 @@ func (r *TailoringReconciler) readWorkload(
 	if containers == nil {
 		containers = []corev1.Container{}
 	}
-	view := &workloadView{current: containerResources(containers), containers: containers, vpaPolicies: map[string][]scaling.VPAPolicy{}}
-	if view.quota, err = r.getResourceQuota(ctx, ns); err != nil {
+	view := &analysis.WorkloadView{Current: containerResources(containers), Containers: containers, VPAPolicies: map[string][]scaling.VPAPolicy{}}
+	if view.Quota, err = r.getResourceQuota(ctx, ns); err != nil {
 		logger.Error(err, "Failed to get ResourceQuota")
 	}
-	if view.limitRanges, err = r.readLimitRanges(ctx, ns); err != nil {
+	if view.LimitRanges, err = r.readLimitRanges(ctx, ns); err != nil {
 		logger.Error(err, "Failed to get LimitRanges")
 	}
-	view.autoscalers = r.detectAutoscalersWithPolicies(ctx, ns, t.Spec.Target, logger, view.vpaPolicies)
+	view.Autoscalers = r.detectAutoscalersWithPolicies(ctx, ns, t.Spec.Target, logger, view.VPAPolicies)
 	// The replica count only feeds reporting, so a failed query leaves it unset.
 	if promClient != nil {
-		if view.replicas, err = promClient.GetReplicas(ctx, ns, targetWorkload(t)); err != nil {
+		if view.Replicas, err = promClient.GetReplicas(ctx, ns, targetWorkload(t)); err != nil {
 			logger.Error(err, "Failed to get replica count")
 		}
 	}
 	return view, nil
 }
 
-func readWorkloadFromMetrics(ctx context.Context, promClient metricsapi.Source, ns string, wl metricsapi.Workload) (*workloadView, error) {
+func readWorkloadFromMetrics(ctx context.Context, promClient metricsapi.Source, ns string, wl metricsapi.Workload) (*analysis.WorkloadView, error) {
 	st, err := promClient.GetWorkloadState(ctx, ns, wl)
 	if err != nil {
 		return nil, err
@@ -176,22 +156,22 @@ func readWorkloadFromMetrics(ctx context.Context, promClient metricsapi.Source, 
 		return nil, fmt.Errorf("%w: %s %s/%s has no Pending or Running pods", errTargetNotFound, wl.Kind, ns, wl.Name)
 	}
 
-	view := &workloadView{
-		current:     map[string]autoscalingv1alpha1.ResourceRequirements{},
-		replicas:    st.Replicas,
-		disagreeing: st.Disagreeing,
-		oomKilled:   st.OOMKilled,
-		vpaPolicies: map[string][]scaling.VPAPolicy{},
-		limitRanges: metricsLimitRanges(st.LimitRanges),
+	view := &analysis.WorkloadView{
+		Current:     map[string]autoscalingv1alpha1.ResourceRequirements{},
+		Replicas:    st.Replicas,
+		Disagreeing: st.Disagreeing,
+		OOMKilled:   st.OOMKilled,
+		VPAPolicies: map[string][]scaling.VPAPolicy{},
+		LimitRanges: metricsLimitRanges(st.LimitRanges),
 	}
 	for name, c := range st.Containers {
-		view.current[name] = autoscalingv1alpha1.ResourceRequirements{
+		view.Current[name] = autoscalingv1alpha1.ResourceRequirements{
 			Requests: metricValues(c.Requests),
 			Limits:   metricValues(c.Limits),
 		}
 	}
 	if st.Quota != nil {
-		view.quota = &recommender.ResourceQuota{CPULimit: st.Quota.CPULimit, MemoryLimit: st.Quota.MemoryLimit}
+		view.Quota = &recommender.ResourceQuota{CPULimit: st.Quota.CPULimit, MemoryLimit: st.Quota.MemoryLimit}
 	}
 	seenSO := map[string]bool{}
 	for _, h := range st.HPAs {
@@ -201,7 +181,7 @@ func readWorkloadFromMetrics(ctx context.Context, promClient metricsapi.Source, 
 				targets = append(targets, autoscalingv1alpha1.UtilizationTarget{Resource: res, AverageUtilization: pct})
 			}
 		}
-		view.autoscalers = append(view.autoscalers, autoscalingv1alpha1.DetectedAutoscaler{
+		view.Autoscalers = append(view.Autoscalers, autoscalingv1alpha1.DetectedAutoscaler{
 			Kind:                 autoscalingv1alpha1.AutoscalerKindHPA,
 			Name:                 h.Name,
 			UtilizationResources: h.UtilizationResources,
@@ -213,21 +193,21 @@ func readWorkloadFromMetrics(ctx context.Context, promClient metricsapi.Source, 
 		})
 		if h.ScaledObject != "" && !seenSO[h.ScaledObject] {
 			seenSO[h.ScaledObject] = true
-			view.autoscalers = append(view.autoscalers, autoscalingv1alpha1.DetectedAutoscaler{
+			view.Autoscalers = append(view.Autoscalers, autoscalingv1alpha1.DetectedAutoscaler{
 				Kind: autoscalingv1alpha1.AutoscalerKindScaledObject,
 				Name: h.ScaledObject,
 			})
 		}
 	}
 	for _, v := range st.VPAs {
-		view.autoscalers = append(view.autoscalers, autoscalingv1alpha1.DetectedAutoscaler{
+		view.Autoscalers = append(view.Autoscalers, autoscalingv1alpha1.DetectedAutoscaler{
 			Kind:       autoscalingv1alpha1.AutoscalerKindVPA,
 			Name:       v.Name,
 			UpdateMode: v.UpdateMode,
 		})
-		view.vpaPolicies[v.Name] = metricsVPAPolicies(v)
+		view.VPAPolicies[v.Name] = metricsVPAPolicies(v)
 	}
-	sortAutoscalers(view.autoscalers)
+	sortAutoscalers(view.Autoscalers)
 	return view, nil
 }
 
@@ -536,53 +516,11 @@ func contains(s []string, v string) bool {
 	return false
 }
 
-// applyOOMFloor keeps the memory request and limit of OOM-killed containers
-// at least at their current values: a container that was OOM-killed must not
-// get less memory.
-func applyOOMFloor(recs []strategy.Recommendation, current map[string]autoscalingv1alpha1.ResourceRequirements, oomKilled []string) {
-	for i := range recs {
-		if !contains(oomKilled, recs[i].ContainerName) {
-			continue
-		}
-		cur := current[recs[i].ContainerName]
-		if cur.Requests != nil {
-			floorMemory(&recs[i], strategy.MemoryRequest, &recs[i].Requests.Memory, cur.Requests.Memory)
-		}
-		if cur.Limits != nil {
-			floorMemory(&recs[i], strategy.MemoryLimit, &recs[i].Limits.Memory, cur.Limits.Memory)
-		}
-		strategy.EnsureLimitsCoverRequests(&recs[i])
-	}
-}
-
-// floorMemory raises the memory value v of rec to floor and records the step.
-func floorMemory(rec *strategy.Recommendation, v strategy.Value, q **resource.Quantity, floor *resource.Quantity) {
-	raised := maxQuantity(*q, floor)
-	switch {
-	case raised == *q:
-	case *q == nil:
-		rec.Explanation.Add(v, strategy.NewStep("oomFloor", "Set to the current "+v.String()+" because the container was OOM-killed",
-			autoscalingv1alpha1.StepBasisRule, strategy.QuantityValue("", v.Resource(), raised),
-			strategy.QuantityValue("current", v.Resource(), raised)))
-	default:
-		rec.Explanation.Add(v, strategy.OOMFloorStep(v, *q, raised))
-	}
-	*q = raised
-}
-
-func maxQuantity(rec, floor *resource.Quantity) *resource.Quantity {
-	if floor == nil || (rec != nil && rec.Cmp(*floor) >= 0) {
-		return rec
-	}
-	q := floor.DeepCopy()
-	return &q
-}
-
 // setWorkloadStatus records the detected autoscalers and OOM kills.
-func (r *TailoringReconciler) setWorkloadStatus(t *autoscalingv1alpha1.Tailoring, view *workloadView) {
-	t.Status.Autoscalers = view.autoscalers
+func (r *TailoringReconciler) setWorkloadStatus(t *autoscalingv1alpha1.Tailoring, view *analysis.WorkloadView) {
+	t.Status.Autoscalers = view.Autoscalers
 	t.Status.VPADetected = false
-	for _, a := range view.autoscalers {
+	for _, a := range view.Autoscalers {
 		if a.Kind == autoscalingv1alpha1.AutoscalerKindVPA {
 			t.Status.VPADetected = true
 		}
@@ -590,11 +528,11 @@ func (r *TailoringReconciler) setWorkloadStatus(t *autoscalingv1alpha1.Tailoring
 	if !r.metricsOnly() {
 		return
 	}
-	t.Status.OOMKilledContainers = view.oomKilled
-	if len(view.oomKilled) > 0 {
+	t.Status.OOMKilledContainers = view.OOMKilled
+	if len(view.OOMKilled) > 0 {
 		r.setCondition(t, ConditionTypeOOMKilled, metav1.ConditionTrue, "LastTerminationOOMKilled",
 			fmt.Sprintf("Last termination of %s was an OOM kill; memory is not lowered below the current values",
-				strings.Join(view.oomKilled, ", ")))
+				strings.Join(view.OOMKilled, ", ")))
 	} else {
 		r.setCondition(t, ConditionTypeOOMKilled, metav1.ConditionFalse, "NoOOMKills", "No OOM kill reported for the target's pods")
 	}

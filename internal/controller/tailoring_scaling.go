@@ -17,136 +17,22 @@ limitations under the License.
 package controller
 
 import (
-	"context"
 	"sort"
 	"strings"
-	"time"
 
-	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
-	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
-	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
 // ConditionTypeAutoscalerConflict reports autoscalers that act on the same
 // resource (for example a VPA and an HPA on cpu). Sartor flags them and
 // does not try to resolve them.
 const ConditionTypeAutoscalerConflict = "AutoscalerConflict"
-
-// scalingSignalsReader reads the usage and replica statistics of a workload.
-type scalingSignalsReader interface {
-	GetScalingSignals(ctx context.Context, namespace string, workload metricsapi.Workload, window time.Duration) (*metricsapi.ScalingSignals, error)
-}
-
-// applyScaling adjusts recs to the workload's autoscalers and returns the
-// scaling summary for the status and the input it was computed from, for
-// finishScaling. Signals are only read when an autoscaler is detected;
-// without them the recommendation stays per pod.
-func applyScaling(
-	ctx context.Context,
-	t *autoscalingv1alpha1.Tailoring,
-	signals scalingSignalsReader,
-	view *workloadView,
-	metrics []metricsapi.ContainerMetrics,
-	recs []strategy.Recommendation,
-	rails recommender.SafetyRails,
-	window time.Duration,
-	logger logr.Logger,
-) (*autoscalingv1alpha1.ScalingSummary, scaling.Input) {
-	in := scaling.Input{
-		WorkloadKind:    t.Spec.Target.Kind,
-		Current:         view.current,
-		Metrics:         metrics,
-		CurrentReplicas: view.replicas,
-		HPAs:            horizontalAutoscalers(view.autoscalers),
-		VPAs:            verticalAutoscalers(view.autoscalers, view.vpaPolicies),
-		OOMKilled:       view.oomKilled,
-		Rails:           scaling.Rails{MinCPU: rails.MinCPU, MaxCPU: rails.MaxCPU, MinMemory: rails.MinMemory, MaxMemory: rails.MaxMemory},
-	}
-	if len(view.autoscalers) > 0 && signals != nil {
-		s, err := signals.GetScalingSignals(ctx, t.TargetNamespace(), targetWorkload(t), window)
-		if err != nil {
-			logger.Error(err, "Failed to get scaling signals, sizing per pod")
-		} else {
-			in.Signals = s
-		}
-	}
-	summary := scaling.Apply(recs, in)
-	if t.Spec.WriteBack.Type != autoscalingv1alpha1.WriteBackTypeRaw {
-		for i := range summary.VPA {
-			if summary.VPA[i].WriteBack {
-				summary.VPA[i].WriteBack = false
-				summary.VPA[i].Reason += " Only raw write-back edits VPA objects; apply the bounds by hand."
-			}
-		}
-	}
-	return summary, in
-}
-
-// finishScaling runs once every later adjustment of recs is done: the
-// summary reports the final requests and the estimated autoscaler impact,
-// and the autoscaling advice is derived.
-func finishScaling(recs []strategy.Recommendation, in scaling.Input, summary *autoscalingv1alpha1.ScalingSummary) *autoscalingv1alpha1.AutoscalingFit {
-	byName := map[string]*strategy.Recommendation{}
-	for i := range recs {
-		byName[recs[i].ContainerName] = &recs[i]
-	}
-	for i := range summary.Containers {
-		c := &summary.Containers[i]
-		if rec := byName[c.Name]; rec != nil {
-			if c.CPU != nil && rec.Requests.CPU != nil {
-				q := rec.Requests.CPU.DeepCopy()
-				c.CPU.Request = &q
-			}
-			if c.Memory != nil && rec.Requests.Memory != nil {
-				q := rec.Requests.Memory.DeepCopy()
-				c.Memory.Request = &q
-			}
-		}
-	}
-	scaling.EstimateImpact(recs, in, summary)
-	return scaling.Fit(in, summary)
-}
-
-// horizontalAutoscalers returns the HPAs, plus the ScaledObjects whose HPA
-// was not detected.
-func horizontalAutoscalers(detected []autoscalingv1alpha1.DetectedAutoscaler) []scaling.HPA {
-	managed := map[string]bool{}
-	for _, a := range detected {
-		if a.Kind == autoscalingv1alpha1.AutoscalerKindHPA && a.ManagedBy != "" {
-			managed[a.ManagedBy] = true
-		}
-	}
-	var out []scaling.HPA
-	for _, a := range detected {
-		switch {
-		case a.Kind == autoscalingv1alpha1.AutoscalerKindHPA,
-			a.Kind == autoscalingv1alpha1.AutoscalerKindScaledObject && !managed[a.Name]:
-			out = append(out, scaling.HPA{
-				Kind: a.Kind, Name: a.Name, ManagedBy: a.ManagedBy,
-				MinReplicas: a.MinReplicas, MaxReplicas: a.MaxReplicas,
-				Targets: a.UtilizationTargets, OtherMetrics: a.OtherMetrics,
-			})
-		}
-	}
-	return out
-}
-
-func verticalAutoscalers(detected []autoscalingv1alpha1.DetectedAutoscaler, policies map[string][]scaling.VPAPolicy) []scaling.VPA {
-	var out []scaling.VPA
-	for _, a := range detected {
-		if a.Kind == autoscalingv1alpha1.AutoscalerKindVPA {
-			out = append(out, scaling.VPA{Name: a.Name, UpdateMode: a.UpdateMode, Policies: policies[a.Name]})
-		}
-	}
-	return out
-}
 
 // metricsVPAPolicies turns the bounds kube-state-metrics reports into
 // container policies; modes and controlled resources are not reported.

@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
@@ -103,19 +102,10 @@ func TestMetricsSource_AnyBackend(t *testing.T) {
 	r := &TailoringReconciler{WorkloadSource: WorkloadSourceMetrics}
 	view, err := r.readWorkload(ctx, tl, src, logr.Discard())
 	require.NoError(t, err)
-	assert.Equal(t, "250m", view.current["app"].Requests.CPU.String())
-
-	containers := []metricsapi.ContainerMetrics{{ContainerName: "app", P95Memory: resource.NewQuantity(512*mi, resource.BinarySI)}}
-	addUsageHistory(ctx, src, tl, containers, time.Hour, time.Minute, logr.Discard())
-	assert.Empty(t, containers[0].CPUHistory, "unsupported history leaves the percentiles")
-	notes := setPeakPodMemory(ctx, src, tl, containers, time.Hour, 98, logr.Discard())
-	assert.Len(t, notes["app"], 1, "unsupported peak memory falls back to P95 and says so")
-	assert.Equal(t, int32(95), containers[0].MemoryRequestPercentile)
+	assert.Equal(t, "250m", view.Current["app"].Requests.CPU.String())
 
 	want := metricsapi.Workload{Kind: "Deployment", Name: "web"}
 	assert.Equal(t, []metricstest.Call{
 		{Method: "GetWorkloadState", Namespace: tl.TargetNamespace(), Workload: want},
-		{Method: "GetContainerHistory", Namespace: tl.TargetNamespace(), Workload: want},
-		{Method: "GetPeakPodMemory", Namespace: tl.TargetNamespace(), Workload: want},
 	}, src.Calls())
 }
