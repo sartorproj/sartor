@@ -17,14 +17,10 @@ limitations under the License.
 package controller
 
 import (
-	"context"
-	"errors"
 	"math"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -34,12 +30,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
-	"github.com/sartorproj/sartor/internal/recommender"
-	"github.com/sartorproj/sartor/internal/recommender/scaling"
-	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
-
-func int32p(v int32) *int32 { return &v }
 
 func TestHPAMetricDetails(t *testing.T) {
 	util := func(v int32) autoscalingv2.MetricTarget {
@@ -129,25 +120,6 @@ func TestVPAPolicies(t *testing.T) {
 	assert.Empty(t, vpaPolicies(map[string]interface{}{}))
 }
 
-func TestHorizontalAndVerticalAutoscalers(t *testing.T) {
-	detected := []autoscalingv1alpha1.DetectedAutoscaler{
-		{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "keda-hpa-web", ManagedBy: "web", MaxReplicas: int32p(9)},
-		{Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: "web"},
-		{Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: "lonely", MinReplicas: int32p(0)},
-		{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: "web", UpdateMode: "Auto"},
-	}
-	h := horizontalAutoscalers(detected)
-	require.Len(t, h, 2, "a ScaledObject whose HPA was detected is not counted twice")
-	assert.Equal(t, "keda-hpa-web", h[0].Name)
-	assert.Equal(t, int32(9), *h[0].MaxReplicas)
-	assert.Equal(t, "lonely", h[1].Name)
-
-	policies := map[string][]scaling.VPAPolicy{"web": {{ContainerName: "*"}}}
-	v := verticalAutoscalers(detected, policies)
-	require.Len(t, v, 1)
-	assert.Equal(t, scaling.VPA{Name: "web", UpdateMode: "Auto", Policies: policies["web"]}, v[0])
-}
-
 func TestMetricsVPAPolicies(t *testing.T) {
 	q := resource.MustParse("100m")
 	mem := resource.MustParse("1Gi")
@@ -163,68 +135,6 @@ func TestMetricsVPAPolicies(t *testing.T) {
 	assert.Equal(t, "100m", got[1].MinAllowed.CPU.String())
 	assert.Nil(t, got[1].MaxAllowed)
 	assert.Empty(t, metricsVPAPolicies(prometheus.VPAInfo{}))
-}
-
-type fakeSignals struct {
-	signals *prometheus.ScalingSignals
-	err     error
-	calls   int
-}
-
-func (f *fakeSignals) GetScalingSignals(context.Context, string, prometheus.Workload, time.Duration) (*prometheus.ScalingSignals, error) {
-	f.calls++
-	return f.signals, f.err
-}
-
-func fptr(v float64) *float64 { return &v }
-
-func scalingRecs() []strategy.Recommendation {
-	cpu, mem := resource.MustParse("300m"), resource.MustParse("400Mi")
-	return []strategy.Recommendation{{ContainerName: "app", Requests: strategy.ResourceValues{CPU: &cpu, Memory: &mem}}}
-}
-
-func TestApplyScaling(t *testing.T) {
-	ctx := context.Background()
-	spiky := &prometheus.ScalingSignals{
-		Containers: map[string]prometheus.UsageSignals{"app": {CPU: prometheus.UsageStats{P50: fptr(0.1), Max: fptr(1)}}},
-	}
-	p99 := resource.MustParse("800m")
-	metrics := []prometheus.ContainerMetrics{{ContainerName: "app", P99CPU: &p99}}
-	tl := func(wb autoscalingv1alpha1.WriteBackType) *autoscalingv1alpha1.Tailoring {
-		return mmTailoring("web", func(t *autoscalingv1alpha1.Tailoring) { t.Spec.WriteBack.Type = wb })
-	}
-	vpaView := &workloadView{autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: "web", UpdateMode: "Auto"}}}
-
-	t.Run("no autoscalers: no signal query", func(t *testing.T) {
-		f := &fakeSignals{signals: spiky}
-		s, _ := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeRaw), f, &workloadView{}, metrics, scalingRecs(), recommender.SafetyRails{}, time.Hour, logr.Discard())
-		assert.Zero(t, f.calls)
-		assert.Empty(t, s.Autoscalers)
-	})
-	t.Run("raw write-back writes the VPA bounds", func(t *testing.T) {
-		f := &fakeSignals{signals: spiky}
-		recs := scalingRecs()
-		s, _ := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeRaw), f, vpaView, metrics, recs, recommender.SafetyRails{}, time.Hour, logr.Discard())
-		assert.Equal(t, 1, f.calls)
-		require.Len(t, s.VPA, 1)
-		assert.True(t, s.VPA[0].WriteBack)
-		assert.Equal(t, "120m", recs[0].Requests.CPU.String())
-	})
-	t.Run("other write-back types only recommend the bounds", func(t *testing.T) {
-		f := &fakeSignals{signals: spiky}
-		s, _ := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeHelm), f, vpaView, metrics, scalingRecs(), recommender.SafetyRails{}, time.Hour, logr.Discard())
-		require.Len(t, s.VPA, 1)
-		assert.False(t, s.VPA[0].WriteBack)
-		assert.Contains(t, s.VPA[0].Reason, "Only raw write-back edits VPA objects")
-	})
-	t.Run("signal errors keep per-pod sizing", func(t *testing.T) {
-		f := &fakeSignals{err: errors.New("backend down")}
-		recs := scalingRecs()
-		s, _ := applyScaling(ctx, tl(autoscalingv1alpha1.WriteBackTypeRaw), f, vpaView, metrics, recs, recommender.SafetyRails{}, time.Hour, logr.Discard())
-		assert.Equal(t, "300m", recs[0].Requests.CPU.String())
-		assert.Empty(t, s.VPA)
-		assert.NotEmpty(t, s.Reason)
-	})
 }
 
 func TestSetConflictCondition(t *testing.T) {

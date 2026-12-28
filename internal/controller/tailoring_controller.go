@@ -39,11 +39,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
-	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/recommender"
-	"github.com/sartorproj/sartor/internal/recommender/scaling"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
@@ -187,96 +186,35 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
 	}
-	currentResources := view.current
+	currentResources := view.Current
 	tailoring.Status.TargetFound = true
 	r.setCondition(tailoring, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", "Target workload found")
 	r.setWorkloadStatus(tailoring, view)
 
-	// Determine analysis window
-	analysisWindow := 7 * 24 * time.Hour // Default 7 days
-	if tailoring.Spec.AnalysisWindow != nil {
-		analysisWindow = tailoring.Spec.AnalysisWindow.Duration
-	} else if atelier.Spec.DefaultAnalysisWindow != nil {
-		analysisWindow = atelier.Spec.DefaultAnalysisWindow.Duration
-	}
-
-	// Query Prometheus for metrics
-	metrics, err := promClient.GetContainerMetrics(ctx, tailoring.TargetNamespace(), targetWorkload(tailoring), analysisWindow)
-	if err != nil {
+	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
+	result, err := analysis.Analyze(ctx, promClient, r.analysisInput(atelier, tailoring, view, profile))
+	var calcErr *analysis.CalculationError
+	switch {
+	case errors.Is(err, analysis.ErrNoMetrics):
+		logger.Info("No metrics found for target workload")
+		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "NoMetrics", "No metrics found for target workload")
+	case errors.As(err, &calcErr):
+		logger.Error(err, "Failed to calculate recommendations")
+		r.setFitProfileCondition(tailoring, profile)
+		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "CalculationError", err.Error())
+	case err != nil:
 		logger.Error(err, "Failed to get container metrics")
 		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
 	}
+	recommendations := result.Recommendations
 
-	// Filter out excluded containers
-	metrics = r.filterExcludedContainers(metrics, tailoring.Spec.ExcludeContainers)
-
-	if len(metrics) == 0 {
-		logger.Info("No metrics found for target workload")
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "NoMetrics", "No metrics found for target workload")
-	}
-
-	safetyRails := r.getSafetyRails(atelier)
-	quota := view.quota
-
-	calculator := recommender.NewCalculator()
-
-	// Resolve FitProfile to get strategy and parameters
-	profile := r.resolveFitProfile(ctx, tailoring, calculator.GetRegistry(), logger)
 	r.setFitProfileCondition(tailoring, profile)
-	strategyName, strategyParams := profile.strategy, profile.params
-
-	// Apply safety rails override from FitProfile if provided
-	applySafetyRailsOverride(&safetyRails, profile.safetyRails)
-
-	policyConfig := recommendationPolicy(atelier, tailoring)
-	peakNotes := setPeakPodMemory(ctx, promClient, tailoring, metrics, analysisWindow, policyConfig.MemoryRequestPercentile, logger)
-
-	// Calculate recommendations using strategy-based calculator
-	if s, ok := calculator.GetRegistry().Get(strategyName); ok {
-		if hs, ok := s.(strategy.HistoryStrategy); ok {
-			addUsageHistory(ctx, promClient, tailoring, metrics, analysisWindow, hs.HistoryStep(analysisWindow), logger)
-		}
-	}
-	recommendations, err := calculator.Calculate(
-		ctx,
-		metrics,
-		currentResources,
-		autoscalingv1alpha1.IntentBalanced, // Default, FitProfile overrides this
-		safetyRails,
-		quota,
-		analysisWindow,
-		strategyName,
-		strategyParams,
-		profile.enablePeakDetection,
-		profile.enableNormalization,
-	)
-	if err != nil {
-		logger.Error(err, "Failed to calculate recommendations")
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "CalculationError", err.Error())
-	}
-
-	applyOOMFloor(recommendations, currentResources, view.oomKilled)
-	var scalingIn scaling.Input
-	tailoring.Status.Scaling, scalingIn = applyScaling(ctx, tailoring, promClient, view, metrics, recommendations, safetyRails, analysisWindow, logger)
-	outcome := applyRecommendationPolicy(ctx, policyConfig, tailoring, view, metrics, recommendations,
-		tailoring.Status.Scaling, safetyRails, peakNotes, promClient, logger)
-	fit := finishScaling(recommendations, scalingIn, tailoring.Status.Scaling)
-	r.setRuntimeCapCondition(tailoring, outcome)
+	tailoring.Status.Scaling = result.Scaling
+	r.setRuntimeCapCondition(tailoring, result.Policy)
 	r.setConflictCondition(tailoring)
 	r.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
-
-	// Convert strategy recommendations to old format for compatibility
-	legacyRecommendations := convertStrategyRecommendations(recommendations)
-
-	// Update analysis result in status (include current resources for comparison)
-	analysisResult := r.buildAnalysisResult(metrics, legacyRecommendations, currentResources, analysisWindow)
-	analysisResult.Timestamp = metav1.NewTime(r.clock())
-	analysisResult.Replicas = view.replicas
-	analysisResult.Explanation = buildExplanation(strategyName, recommendations, currentResources,
-		tailoring.Spec.ExcludeContainers, tailoring.Status.Scaling, fit)
-	addPolicyExplanation(analysisResult.Explanation, outcome, tailoring.Status.Scaling, recommendations)
-	tailoring.Status.LastAnalysis = &analysisResult
-	tailoring.Status.RecommendationHistory = appendRecommendation(tailoring.Status.RecommendationHistory, &analysisResult, analysisResult.Timestamp.Time)
+	tailoring.Status.LastAnalysis = result.Analysis
+	tailoring.Status.RecommendationHistory = appendRecommendation(tailoring.Status.RecommendationHistory, result.Analysis, result.Analysis.Timestamp.Time)
 	tailoring.Status.ObservedGeneration = tailoring.Generation
 	tailoring.Status.ConsecutiveFailures = 0
 	tailoring.Status.NextAnalysisTime = &metav1.Time{Time: r.nextAnalysisAt(tailoring)}
@@ -294,11 +232,11 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.updateStatusAndRequeue(ctx, tailoring, logger)
 	}
 
-	if len(view.disagreeing) > 0 {
-		logger.Info("Pods disagree on requests/limits, skipping write-back until the next analysis", "containers", view.disagreeing)
+	if len(view.Disagreeing) > 0 {
+		logger.Info("Pods disagree on requests/limits, skipping write-back until the next analysis", "containers", view.Disagreeing)
 		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonPodsDisagree,
 			fmt.Sprintf("Pods of the target report different requests/limits for %s (e.g. during a rollout); write-back skipped until the next analysis",
-				strings.Join(view.disagreeing, ", ")))
+				strings.Join(view.Disagreeing, ", ")))
 		return r.updateStatusAndRequeue(ctx, tailoring, logger)
 	}
 
@@ -327,6 +265,39 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		r.setScalingPointCondition(tailoring, recommendations, currentResources, keptBy)
 	}
 	return r.updateStatusAndRequeue(ctx, tailoring, logger)
+}
+
+// analysisInput resolves the settings of the analysis of tailoring.
+func (r *TailoringReconciler) analysisInput(
+	atelier *autoscalingv1alpha1.Atelier,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	view *analysis.WorkloadView,
+	profile resolvedFitProfile,
+) analysis.Input {
+	window := analysis.DefaultWindow
+	if tailoring.Spec.AnalysisWindow != nil {
+		window = tailoring.Spec.AnalysisWindow.Duration
+	} else if atelier.Spec.DefaultAnalysisWindow != nil {
+		window = atelier.Spec.DefaultAnalysisWindow.Duration
+	}
+	safetyRails := r.getSafetyRails(atelier)
+	applySafetyRailsOverride(&safetyRails, profile.safetyRails)
+
+	return analysis.Input{
+		Namespace:           tailoring.TargetNamespace(),
+		Workload:            targetWorkload(tailoring),
+		View:                *view,
+		Window:              window,
+		ExcludeContainers:   tailoring.Spec.ExcludeContainers,
+		WriteBackType:       tailoring.Spec.WriteBack.Type,
+		Strategy:            profile.strategy,
+		Parameters:          profile.params,
+		EnablePeakDetection: profile.enablePeakDetection,
+		EnableNormalization: profile.enableNormalization,
+		Policy:              recommendationPolicy(atelier, tailoring),
+		SafetyRails:         safetyRails,
+		Now:                 r.clock,
+	}
 }
 
 // updateStatusAndRequeue persists the status after an analysis and schedules
@@ -492,27 +463,6 @@ func metricsSourceFailure(err error) (reason, message string) {
 	return reason, fmt.Sprintf("failed to get Prometheus secret: %v", err)
 }
 
-// filterExcludedContainers removes excluded containers from the metrics.
-func (r *TailoringReconciler) filterExcludedContainers(metrics []metricsapi.ContainerMetrics, excluded []string) []metricsapi.ContainerMetrics {
-	if len(excluded) == 0 {
-		return metrics
-	}
-
-	excludeSet := make(map[string]bool)
-	for _, name := range excluded {
-		excludeSet[name] = true
-	}
-
-	filtered := make([]metricsapi.ContainerMetrics, 0, len(metrics))
-	for _, m := range metrics {
-		if !excludeSet[m.ContainerName] {
-			filtered = append(filtered, m)
-		}
-	}
-
-	return filtered
-}
-
 // getSafetyRails extracts safety rails from the Atelier.
 func (r *TailoringReconciler) getSafetyRails(atelier *autoscalingv1alpha1.Atelier) recommender.SafetyRails {
 	rails := recommender.SafetyRails{}
@@ -613,50 +563,6 @@ func (r *TailoringReconciler) setFitProfileCondition(tailoring *autoscalingv1alp
 		fmt.Sprintf("Using FitProfile %s with the %s strategy", profile.ref, profile.strategy))
 }
 
-// addUsageHistory fills the usage history of metrics for strategies that
-// forecast from it. Without history those strategies fall back to the
-// percentiles, so a failed query does not fail the analysis.
-func addUsageHistory(
-	ctx context.Context,
-	promClient metricsapi.Source,
-	tailoring *autoscalingv1alpha1.Tailoring,
-	metrics []metricsapi.ContainerMetrics,
-	window, step time.Duration,
-	logger logr.Logger,
-) {
-	history, err := promClient.GetContainerHistory(ctx, tailoring.TargetNamespace(), targetWorkload(tailoring), window, step)
-	if err != nil {
-		logger.Error(err, "Failed to get usage history, falling back to percentiles")
-		return
-	}
-	for i := range metrics {
-		h := history[metrics[i].ContainerName]
-		metrics[i].CPUHistory = h.CPU
-		metrics[i].MemoryHistory = h.Memory
-	}
-}
-
-// convertStrategyRecommendations converts strategy.Recommendation to the old format for compatibility.
-func convertStrategyRecommendations(strategyRecs []strategy.Recommendation) []recommender.Recommendation {
-	recs := make([]recommender.Recommendation, 0, len(strategyRecs))
-	for _, sr := range strategyRecs {
-		recs = append(recs, recommender.Recommendation{
-			ContainerName: sr.ContainerName,
-			Requests: recommender.ResourceValues{
-				CPU:    sr.Requests.CPU,
-				Memory: sr.Requests.Memory,
-			},
-			Limits: recommender.ResourceValues{
-				CPU:    sr.Limits.CPU,
-				Memory: sr.Limits.Memory,
-			},
-			Capped:       sr.Capped,
-			CappedReason: sr.CappedReason,
-		})
-	}
-	return recs
-}
-
 // getResourceQuota retrieves the ResourceQuota for a namespace.
 func (r *TailoringReconciler) getResourceQuota(ctx context.Context, namespace string) (*recommender.ResourceQuota, error) {
 	quotaList := &corev1.ResourceQuotaList{}
@@ -680,47 +586,6 @@ func (r *TailoringReconciler) getResourceQuota(ctx context.Context, namespace st
 	}
 
 	return quota, nil
-}
-
-// buildAnalysisResult creates an AnalysisResult from metrics and recommendations.
-func (r *TailoringReconciler) buildAnalysisResult(metrics []metricsapi.ContainerMetrics, recommendations []recommender.Recommendation, currentResources map[string]autoscalingv1alpha1.ResourceRequirements, window time.Duration) autoscalingv1alpha1.AnalysisResult {
-	result := autoscalingv1alpha1.AnalysisResult{
-		Timestamp:      metav1.Now(),
-		AnalysisWindow: metav1.Duration{Duration: window},
-		Containers:     make([]autoscalingv1alpha1.ContainerRecommendation, 0, len(recommendations)),
-	}
-
-	metricsMap := make(map[string]metricsapi.ContainerMetrics)
-	for _, m := range metrics {
-		metricsMap[m.ContainerName] = m
-	}
-
-	for _, rec := range recommendations {
-		m := metricsMap[rec.ContainerName]
-		current := currentResources[rec.ContainerName]
-
-		containerRec := autoscalingv1alpha1.ContainerRecommendation{
-			Name:    rec.ContainerName,
-			Current: current, // Include current resources for UI comparison
-			Recommended: autoscalingv1alpha1.ResourceRequirements{
-				Requests: &autoscalingv1alpha1.ResourceValues{
-					CPU:    rec.Requests.CPU,
-					Memory: rec.Requests.Memory,
-				},
-				Limits: &autoscalingv1alpha1.ResourceValues{
-					CPU:    rec.Limits.CPU,
-					Memory: rec.Limits.Memory,
-				},
-			},
-			P95CPU:    m.P95CPU,
-			P99CPU:    m.P99CPU,
-			P95Memory: m.P95Memory,
-			P99Memory: m.P99Memory,
-		}
-		result.Containers = append(result.Containers, containerRec)
-	}
-
-	return result
 }
 
 // setCondition sets a condition on the Tailoring status.
