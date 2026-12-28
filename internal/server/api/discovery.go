@@ -1,0 +1,221 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/scan"
+)
+
+const (
+	// DefaultDiscoveryInterval is the default time between two scans.
+	DefaultDiscoveryInterval = 6 * time.Hour
+	// MinDiscoveryInterval protects the metrics backend: a scan sends about 13
+	// queries per workload.
+	MinDiscoveryInterval = 5 * time.Minute
+
+	// A background scan has time, so it leaves most of the backend to others.
+	discoveryConcurrency = 2
+	discoveryTimeout     = time.Hour
+	// discoveryRetry is the time to the next scan after a failed one, unless
+	// the interval is shorter.
+	discoveryRetry = MinDiscoveryInterval
+)
+
+// DiscoveryOptions configure StartDiscovery.
+type DiscoveryOptions struct {
+	// Interval is the time between two scans.
+	Interval time.Duration
+	// Namespaces limits the scans; all namespaces when empty.
+	Namespaces []string
+	// Cluster is the value of the Atelier's prometheus.clusterLabel for the
+	// cluster the server runs in.
+	Cluster string
+}
+
+// discovery keeps the last report in memory.
+type discovery struct {
+	opts DiscoveryOptions
+
+	mu     sync.Mutex
+	report *scan.Report
+	// err is the error of the last scan, failedAt when it failed.
+	err      error
+	failedAt time.Time
+}
+
+// StartDiscovery scans the workloads of the cluster now and every
+// opts.Interval until ctx ends, sooner after a failed scan. It only reads.
+// Call it before the handler serves requests.
+func (h *Handler) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
+	h.discovery = &discovery{opts: opts}
+	go func() {
+		for {
+			wait := opts.Interval
+			if err := h.discover(ctx); err != nil {
+				wait = min(discoveryRetry, opts.Interval)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+	}()
+}
+
+// discover runs one scan. When it fails, the report of the one before stays.
+func (h *Handler) discover(ctx context.Context) error {
+	log := ctrl.Log.WithName("discovery")
+	d := h.discovery
+	scanCtx, cancel := context.WithTimeout(ctx, min(discoveryTimeout, d.opts.Interval))
+	defer cancel()
+	start := time.Now()
+	report, err := h.scanCluster(scanCtx, d.opts)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.err = err
+	if err != nil {
+		d.failedAt = time.Now()
+		log.Error(err, "scan failed")
+		return err
+	}
+	d.report = report
+	log.Info("scan finished", "duration", time.Since(start).Round(time.Second), "workloads", report.Totals.Workloads,
+		"analyzed", report.Totals.Analyzed, "partial", report.Partial)
+	return nil
+}
+
+// scanCluster scans with the settings of the Atelier, or without one with the
+// defaults and a metrics backend found in the cluster.
+func (h *Handler) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan.Report, error) {
+	scanOpts := scan.Options{
+		Cluster:        opts.Cluster,
+		MetricsCluster: opts.Cluster,
+		Namespaces:     opts.Namespaces,
+		Concurrency:    discoveryConcurrency,
+	}
+	var src metrics.Source
+	var prices pricing.Prices
+
+	atelier, err := h.getAtelier(ctx)
+	var notFound *notFoundError
+	switch {
+	case errors.As(err, &notFound):
+		client, svc, err := scan.FindSource(ctx, h.client, opts.Namespaces, func(s scan.Service) (*prometheus.Client, error) {
+			return prometheus.NewClient(prometheus.Config{URL: s.ClusterURL(), GETOnly: true})
+		})
+		if err != nil {
+			return nil, fmt.Errorf("there is no Atelier and %w", err)
+		}
+		src = client
+		scanOpts.MetricsCluster = ""
+		scanOpts.MetricsSource = "service " + svc.String()
+		prices.Note = "there is no Atelier with spec.pricing to get cost figures from"
+	case err != nil:
+		return nil, fmt.Errorf("read the Atelier: %w", err)
+	default:
+		if err := metrics.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, opts.Cluster); err != nil {
+			return nil, fmt.Errorf("--auto-discover-cluster: %w", err)
+		}
+		if src, err = h.createPrometheusClient(ctx, atelier); err != nil {
+			return nil, fmt.Errorf("metrics source of the Atelier: %w", err)
+		}
+		if err := src.CheckConnection(ctx); err != nil {
+			return nil, fmt.Errorf("metrics source of the Atelier: %w", err)
+		}
+		scanOpts.MetricsSource = "Atelier " + atelier.Name
+		scanOpts.Policy = atelier.Spec.RecommendationPolicy
+		scanOpts.SafetyRails = controller.SafetyRails(atelier)
+		scanOpts.MinChangePercent = controller.MinChangePercent(atelier)
+		prices = h.discoveryPrices(ctx, atelier)
+	}
+	return scan.Run(ctx, h.client, src, prices, scanOpts)
+}
+
+// discoveryPrices returns the default prices of the Atelier. Unlike a request,
+// a scan waits until OpenCost has computed its prices.
+func (h *Handler) discoveryPrices(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) pricing.Prices {
+	var p pricing.Prices
+	p.FillFromConfig(atelier.Spec.Pricing, func() (pricing.UnitPrice, error) {
+		c, err := h.createOpenCostClient(atelier)
+		if err != nil {
+			return pricing.UnitPrice{}, err
+		}
+		ctx, cancel := context.WithTimeout(ctx, openCostFetchTimeout)
+		defer cancel()
+		return pricing.FromOpenCost(ctx, c, time.Now())
+	})
+	if !p.Priced() && p.Note == "" {
+		p.Note = "the Atelier sets no spec.pricing to get cost figures from"
+	}
+	return p
+}
+
+// GetDiscoveryReport returns the report of the last scan, in the format of
+// sartor scan -o json.
+func (h *Handler) GetDiscoveryReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if h.discovery == nil {
+		writeError(w, http.StatusNotFound, "Discovery is off; start the server with --auto-discover")
+		return
+	}
+	report, err := h.discovery.last()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, Response{Success: true, Data: report})
+}
+
+// last returns the last report, with a warning when a later scan failed.
+func (d *discovery) last() (*scan.Report, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case d.report == nil && d.err == nil:
+		return nil, errors.New("the first scan has not finished yet")
+	case d.report == nil:
+		return nil, fmt.Errorf("the scan failed: %w", d.err)
+	case d.err == nil:
+		return d.report, nil
+	}
+	report := *d.report
+	report.Warnings = append(slices.Clone(report.Warnings), fmt.Sprintf(
+		"This report is out of date: the scan at %s failed: %v", d.failedAt.UTC().Format(time.RFC3339), d.err))
+	return &report, nil
+}

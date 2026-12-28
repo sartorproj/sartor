@@ -74,7 +74,7 @@ func lowConfidenceHold(t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1a
 	}
 	hold := &writeback.Hold{
 		Why:              fmt.Sprintf("the confidence in the recommendation is low (%d of 100)", c.Score),
-		MinChangePercent: getMinChangePercent(atelier),
+		MinChangePercent: MinChangePercent(atelier),
 	}
 	if t.Status.PRState == autoscalingv1alpha1.PRStateOpen {
 		hold.Open = findChange(t.Status.Changes, t.Status.PRNumber, t.Status.PRUrl)

@@ -53,6 +53,8 @@ type Handler struct {
 	forecastTimeout time.Duration
 	fleet           *fleetCache
 	openCostPrices  *openCostPriceCache
+	// discovery is nil unless StartDiscovery was called.
+	discovery *discovery
 }
 
 // NewHandler creates a new API Handler.
@@ -1969,6 +1971,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/analytics/top-gains", h.GetTopGains)
 	mux.HandleFunc("/api/v1/analytics/verified-savings", h.GetVerifiedSavings)
 	mux.HandleFunc("/api/v1/analytics/fleet", h.GetFleet)
+
+	// Discovery
+	mux.HandleFunc("/api/v1/discovery/report", h.GetDiscoveryReport)
 
 	// FitProfiles
 	mux.HandleFunc("/api/v1/fitprofiles", h.ListFitProfiles)

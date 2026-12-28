@@ -53,6 +53,9 @@ type Options struct {
 	// Cluster and MetricsSource are shown in the report.
 	Cluster       string
 	MetricsSource string
+	// MetricsCluster is the value of the cluster label of the metrics source,
+	// which is required when it has one.
+	MetricsCluster string
 	// Namespaces limits the scan; all namespaces when empty.
 	Namespaces []string
 	// Window is the usage window; analysis.DefaultWindow when zero.
@@ -147,7 +150,7 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 
 	log := &noteSink{}
 	logger := logr.New(log)
-	wl := metricsapi.Workload{Kind: t.kind, Name: t.name}
+	wl := metricsapi.Workload{Cluster: s.opts.MetricsCluster, Kind: t.kind, Name: t.name}
 	view, err := workload.Reader{Reader: s.snap}.Read(ctx, nil, t.namespace, wl, logger)
 	if err != nil {
 		return skip(SkippedFailed, err.Error())

@@ -27,6 +27,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/analytics/top-gains` | [Containers with the largest reclaimable requests](#top-gains) |
 | `GET /api/v1/analytics/verified-savings` | [What merged pull requests saved](#verified-savings), and whether the workloads still had enough cpu and memory |
 | `GET /api/v1/analytics/fleet` | [Total requests, limits and usage over time](#fleet-overview) |
+| `GET /api/v1/discovery/report` | [What right-sizing every workload of the cluster would save](#discovery-report), also without Tailorings (when enabled) |
 | `GET /api/v1/fitprofiles`, `GET /api/v1/fitprofiles/{namespace}/{name}` | FitProfiles |
 | `GET /api/v1/strategies`, `GET /api/v1/strategies/{name}` | Recommendation strategies and their parameter schemas |
 | `GET /api/v1/metrics/{namespace}/{tailoring}` | P95/P99 usage of a Tailoring's containers |
@@ -1009,6 +1010,100 @@ The largest query held 1.6 million samples in memory, 3% of Prometheus' default 
 | `404` | There is no Atelier |
 | `405` | Method other than `GET` |
 | `500` | Tailorings or the credentials of the metrics source cannot be read |
+
+## Discovery Report
+
+With `--auto-discover`, the server scans the Deployments, StatefulSets and DaemonSets of its cluster at start and on an interval, whether they have a Tailoring or not. `GET /api/v1/discovery/report` returns the last report. A scan is read-only: it creates no Tailorings and no other resources.
+
+```json
+{
+  "success": true,
+  "data": {
+    "schemaVersion": 1,
+    "generatedAt": "2026-12-28T10:00:00Z",
+    "cluster": "",
+    "window": "168h",
+    "comparisonWindow": "720h",
+    "partial": false,
+    "metricsSource": "Atelier default",
+    "totals": {
+      "workloads": 2, "analyzed": 1, "underProvisioned": 0, "protected": 0, "signalsUnknown": 0,
+      "cpuCores": 3.2, "memoryGiB": 4, "requestedCpuCores": 6, "requestedMemoryGiB": 12,
+      "cost": {"reclaimablePerHour": 0.142148, "increasePerHour": 0, "netPerHour": 0.142148, "reclaimablePerMonth": 103.77, "increasePerMonth": 0, "netPerMonth": 103.77},
+      "lowConfidence": {"workloads": 0, "cpuCores": 0, "memoryGiB": 0, "cost": {}}
+    },
+    "pricing": {"cpuPricePerCoreHour": 0.038955, "memPricePerGiBHour": 0.004373, "source": "static", "provider": "aws", "region": "eu-west-1", "currency": "USD", "asOf": "2026-12-28"},
+    "workloads": [
+      {
+        "namespace": "apps", "kind": "Deployment", "name": "example-api", "replicas": 3,
+        "containers": [{"name": "app", "current": {}, "recommended": {}}],
+        "provisioning": "overProvisioned",
+        "protected": false,
+        "signals": [{"name": "app", "cpuThrottledPercent": 0, "oomKills": 0, "restarts": 0}],
+        "confidence": {"score": 100, "level": "high"},
+        "cpuCores": 3.2, "memoryGiB": 4, "requestedCpuCores": 6, "requestedMemoryGiB": 12,
+        "cost": {},
+        "notes": []
+      }
+    ],
+    "skipped": [{"namespace": "apps", "kind": "Deployment", "name": "example-old", "reason": "scaledToZero"}]
+  }
+}
+```
+
+`data` is the report that [`sartor scan -o json`](scan.md) prints; `containers`, `current`, `recommended` and `cost` are shortened here.
+
+| Field | Description |
+|-------|-------------|
+| `schemaVersion` | Changes when a field is removed or changes its meaning, not when one is added |
+| `cluster` | `--auto-discover-cluster`; empty without it |
+| `comparisonWindow` | The longer window that the usage was compared with for the [confidence](#recommendation-confidence); absent when no workload could be compared |
+| `partial` | `true` when workloads are missing because the time ran out or a query failed; they are in `skipped` |
+| `metricsSource` | Where the usage was read from |
+| `totals`, `workloads[]` | `cpuCores` and `memoryGiB` are what requests shrink times the replicas, negative when they grow. `cost` is what they cost, as in [Savings](#savings); absent without a price. |
+| `totals.lowConfidence` | What requests would shrink in workloads with a low confidence. Sartor does not lower them automatically, so this is not part of the other totals; `workloads` counts those concerned. |
+| `totals.underProvisioned`, `totals.protected` | Workloads that have too little, and those among them that were OOM-killed or throttled |
+| `totals.signalsUnknown` | Workloads of which the metrics do not tell whether they were OOM-killed or throttled. They are not known to be healthy. |
+| `workloads[].protected` | The workload was OOM-killed or throttled. It never counts as a saving, only with what it needs more. |
+| `workloads[].reason`, `message` | Why the workload has too little, or that its signals are unavailable |
+| `workloads[].signals` | OOM kills, restarts and throttling by container. A missing value is unknown, not zero. |
+| `workloads[].confidence` | `score`, `level` and `reasons`, as in [Recommendation Confidence](#recommendation-confidence) |
+| `workloads[].notes`, `warnings` | What to know about the figures of the workload, and problems that affect the whole report |
+| `skipped[].reason` | `noMetrics`, `scaledToZero`, `timeout` or `failed` (see `message`) |
+| `pricing` | The prices used; `note` says why there is none or why the configured source was replaced |
+
+### Settings
+
+| Server flag | Default | Description |
+|-------------|---------|-------------|
+| `--auto-discover` | `false` | Turns the scans on |
+| `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
+| `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
+| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` for this cluster. Required when the Atelier sets that label. |
+
+With an Atelier, a scan uses its metrics source, `recommendationPolicy`, `safetyRails`, `prSettings.minChangePercent` and [`pricing`](configuration.md#pricingconfig). Without one it looks for a Prometheus, VictoriaMetrics or Thanos Query among the services of the cluster, and the report has no cost: the server never guesses a cloud provider. FitProfiles and the settings of Tailorings are not used, so the figures of a workload can differ from those of its Tailoring.
+
+A scan sends about 13 queries per workload, two at a time, and ends after one hour or the interval, whichever is shorter. Reports are kept in memory: they are lost on a restart, and every replica of the server scans for itself.
+
+Besides its other permissions, the server needs `list` in the scanned namespaces, or cluster-wide without `--auto-discover-namespaces`:
+
+| API group | Resources |
+|-----------|-----------|
+| `apps` | `deployments`, `statefulsets`, `daemonsets` |
+| `autoscaling` | `horizontalpodautoscalers` |
+| `autoscaling.k8s.io`, `keda.sh` | `verticalpodautoscalers`, `scaledobjects` |
+| core | `resourcequotas`, `limitranges`; `services` only without an Atelier |
+
+Only those in `apps` are required. The report lists in `warnings` which of the others could not be read.
+
+### Status Codes
+
+| Status | When |
+|--------|------|
+| `200` | The last report. When a later scan failed, `warnings` says so. |
+| `404` | Discovery is off |
+| `405` | Method other than `GET` |
+| `503` | There is no report yet: the first scan has not finished, or it failed, and `error` says why |
 
 ## Container Usage Time Series
 

@@ -155,6 +155,10 @@ Only the workloads are required. Without the others the scan goes on, and the re
 > [!NOTE]
 > `get` on `services/proxy` allows `GET` requests to every service in the cluster. Bind it with a Role in the namespace of the metrics backend and set `resourceNames` (`<service>:<port>`) to limit it, or use `--metrics-url`.
 
+## In the cluster
+
+The API server can run the same scan on an interval and serve the report on [`GET /api/v1/discovery/report`](api-reference.md#discovery-report). Turn it on with `--auto-discover`.
+
 ## Large clusters
 
 Workloads with the largest requests are analyzed first, so a scan that reaches `--timeout` covers most of the cost. The report is then marked as partial. 500 workloads took about 47 seconds in a test where Prometheus, the Kubernetes API and the scan shared 8 cores, and about 67 seconds with `--compare-30d`; the queries of the metrics backend take nearly all of that time. When the metrics backend is slower, raise `--timeout` or scan some namespaces at a time.
