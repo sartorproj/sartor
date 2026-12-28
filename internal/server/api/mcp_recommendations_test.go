@@ -310,6 +310,10 @@ func TestMCP_ListRecommendations_Filters(t *testing.T) {
 			"example-cluster-a/web", "example-cluster-b/web", "example-cluster-c/web",
 		}},
 		{"namespace is the target namespace", map[string]any{"namespace": "example-jobs"}, []string{"example-cluster-b/worker"}},
+		{"namespace glob", map[string]any{"namespace": "example-j*"}, []string{"example-cluster-b/worker"}},
+		{"namespace * matches every namespace", map[string]any{"namespace": "*"}, []string{
+			"/web", "example-cluster-a/api", "example-cluster-a/web", "example-cluster-b/worker", "example-cluster-b/web", "example-cluster-c/web",
+		}},
 		{"label selector", map[string]any{"labelSelector": "team=example"}, []string{
 			"example-cluster-a/web", "example-cluster-b/worker", "example-cluster-b/web", "example-cluster-c/web",
 		}},
@@ -420,7 +424,9 @@ func TestMCP_ListRecommendations_InvalidInput(t *testing.T) {
 		{"control character in cluster", map[string]any{"cluster": "example\x00cluster"}, "invalid cluster"},
 		{"newline in cluster", map[string]any{"cluster": "example-cluster-a\nexample-cluster-b"}, "invalid cluster"},
 		{"oversized cluster", map[string]any{"cluster": strings.Repeat("c", 100000)}, "cluster is longer than 253 characters"},
-		{"glob in namespace", map[string]any{"namespace": "example-*"}, "invalid namespace"},
+		{"malformed namespace glob", map[string]any{"namespace": "example-["}, "invalid namespace pattern"},
+		{"upper case namespace", map[string]any{"namespace": "Example-*"}, "invalid namespace"},
+		{"dot in namespace", map[string]any{"namespace": "example.*"}, "invalid namespace"},
 		{"path traversal namespace", map[string]any{"namespace": "../example-other"}, "invalid namespace"},
 		{"zero limit", map[string]any{"limit": -1}, "limit must be from 1 to 200"},
 		{"limit too high", map[string]any{"limit": 201}, "limit must be from 1 to 200"},
@@ -487,12 +493,37 @@ func TestMCP_ApplyRecommendations_RefusesEmptyFilter(t *testing.T) {
 		{"cluster": "", "namespace": "", "workload": "", "labelSelector": ""},
 		{"cluster": "*"},
 		{"workload": "***"},
+		{"namespace": "**"},
 		{"cluster": "*", "workload": "*", "labelSelector": "  ", "dryRun": false, "confirm": true},
 	} {
 		requireToolError(t, callTool(t, s.session(), toolApplyRecommendations, args), "refusing to apply without a filter")
 	}
 	requireToolError(t, callTool(t, s.session(), toolApplyRecommendations, map[string]any{"labelSelector": "team in example"}), "invalid labelSelector")
+	requireToolError(t, callTool(t, s.session(), toolApplyRecommendations, map[string]any{"workload": "web", "offset": -1}),
+		"offset must not be negative")
 	env.requireNoWrites(t)
+}
+
+func TestMCP_ApplyRecommendations_ExplicitAllNamespaces(t *testing.T) {
+	env := newRecEnv(t, recFleet()...)
+	s := env.connect(t)
+
+	for _, args := range []map[string]any{
+		{"namespace": "*"},
+		{"namespace": "*", "cluster": "*", "workload": "*", "dryRun": false},
+	} {
+		got := s.apply(args)
+		assert.True(t, got.DryRun, args)
+		assert.Equal(t, 6, got.Matched, args)
+		assert.Equal(t, 5, got.Planned, args)
+		assert.Equal(t, map[string]int{skipPaused: 1}, got.SkippedByReason, args)
+		assert.Nil(t, got.NextOffset, args)
+	}
+	env.requireNoWrites(t)
+
+	got := s.apply(map[string]any{"namespace": "*", "dryRun": false, "confirm": true})
+	assert.Equal(t, 5, got.Applied)
+	assert.Len(t, env.git.PullRequests(), 5)
 }
 
 func TestMCP_ApplyRecommendations_DryRunWritesNothing(t *testing.T) {
@@ -681,13 +712,37 @@ func TestMCP_ApplyRecommendations_Limits(t *testing.T) {
 	env := newRecEnv(t, objs...)
 	s := env.connect(t)
 
-	for _, args := range []map[string]any{
-		{"cluster": recClusterA},
-		{"labelSelector": "team=example", "dryRun": false, "confirm": true},
-	} {
-		requireToolError(t, callTool(t, s.session(), toolApplyRecommendations, args), "21 workloads would change, but one call applies at most 20")
-	}
+	plan := s.apply(map[string]any{"cluster": recClusterA})
+	assert.Equal(t, maxApplyWorkloads+1, plan.Matched)
+	assert.Equal(t, maxApplyWorkloads, plan.Planned)
+	require.NotNil(t, plan.NextOffset)
+	assert.Equal(t, maxApplyWorkloads, *plan.NextOffset)
+	assert.Contains(t, plan.Message, "call again with offset=20")
 	env.requireNoWrites(t)
+
+	// Writing in pages: the first call stops after 20 changed workloads,
+	// the second one continues from nextOffset.
+	args := map[string]any{"labelSelector": "team=example", "dryRun": false, "confirm": true}
+	first := s.apply(args)
+	assert.Equal(t, maxApplyWorkloads, first.Applied)
+	require.NotNil(t, first.NextOffset)
+	assert.Equal(t, maxApplyWorkloads, *first.NextOffset)
+	assert.Zero(t, first.Skipped, "workloads after the 20th change are not examined")
+	assert.Len(t, env.git.PullRequests(), maxApplyWorkloads)
+
+	args["offset"] = *first.NextOffset
+	second := s.apply(args)
+	assert.Equal(t, maxApplyWorkloads, second.Offset)
+	assert.Equal(t, 1, second.Applied)
+	assert.Equal(t, 300, second.Skipped)
+	assert.Nil(t, second.NextOffset)
+	assert.Equal(t, "web-20", second.Workloads[0].Target.Name)
+	assert.Len(t, env.git.PullRequests(), maxApplyWorkloads+1)
+
+	again := s.apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
+	assert.Equal(t, maxApplyWorkloads, again.Applied, "re-applying a page is safe")
+	assert.Len(t, env.git.PullRequests(), maxApplyWorkloads+1, "no duplicate pull requests")
+	writes := env.writes.Load()
 
 	skipped := s.apply(map[string]any{"cluster": recClusterB, "dryRun": false, "confirm": true})
 	assert.Equal(t, 300, skipped.Matched)
@@ -696,7 +751,7 @@ func TestMCP_ApplyRecommendations_Limits(t *testing.T) {
 	assert.Len(t, skipped.Workloads, maxListedSkips)
 	assert.Equal(t, 300-maxListedSkips, skipped.UnlistedSkipped)
 	assert.Contains(t, skipped.Message, "Nothing was changed")
-	env.requireNoWrites(t)
+	assert.Equal(t, writes, env.writes.Load(), "skipped workloads are not written")
 }
 
 func TestMCP_ApplyRecommendations_Errors(t *testing.T) {
