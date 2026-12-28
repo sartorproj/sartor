@@ -55,6 +55,10 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | `noCPULimit` | `true` when no container has a cpu limit, so none can be throttled; absent when one has a limit or it is not known |
 | `signalsUnknown` | `true` when the OOM kills or the throttling of at least one container are unknown, so `oomKills` and `maxCpuThrottledPercent` can be too low; absent otherwise and before the first analysis |
 | `confidenceScore`, `confidenceLevel` | Score (`0` to `100`) and level (`high`, `medium`, `low`) of `status.lastAnalysis.confidence` ([Recommendation confidence](#recommendation-confidence)); absent before the first analysis with it |
+| `workloadPattern` | Usage pattern of the workload, from `status.profileRecommendation.pattern` ([Profile recommendation](#profile-recommendation)); absent before the first analysis |
+| `recommendedStrategy` | Strategy that suits the pattern; absent before the first analysis |
+| `profileConfidence` | How certain the pattern is, 0-100; absent before the first analysis |
+| `profileMatchesActive` | Whether the last analysis used about the recommended settings; absent before the first analysis |
 
 ## Tailoring Status Fields
 
@@ -63,10 +67,11 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | Field | Description |
 |-------|-------------|
 | `status.lastAnalysis.replicas` | Desired replica count of the target at analysis time, read from kube-state-metrics in the same metrics backend as the usage (`kube_deployment_spec_replicas`, `kube_statefulset_replicas`, or `kube_daemonset_status_desired_number_scheduled` for a DaemonSet), scoped by the Atelier's `prometheus.clusterLabel` and `spec.target.cluster`. Unset (not `0`) when the series is missing or the query fails; `0` means the workload is scaled to zero. With an HPA it is the replica count at that moment. |
-| `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
+| `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured, or reason `RecommendedProfileApplied` when `spec.fitProfileMode: auto` used the recommended settings instead; the message names them. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
 | `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured, or `InvalidAnalysisWindow` when the [analysis window can't be read](configuration.md#durations) and another one was used. |
 | `status.lastAnalysis.signals[]`, `status.provisioning`, `UnderProvisioned` condition | [OOM kills and throttling](#oom-kills-and-throttling) |
 | `status.lastAnalysis.confidence`, `LowConfidence` condition | [Recommendation confidence](#recommendation-confidence) |
+| `status.profileRecommendation` | The usage pattern and the strategy settings that suit it; see [Profile recommendation](#profile-recommendation). |
 | `status.autoscalers[]` | Detected HPAs, VPAs and KEDA ScaledObjects. Besides `kind`, `name`, `updateMode`, `utilizationResources` and `managedBy`: `minReplicas`/`maxReplicas` (KEDA defaults 0/100 when unset), `utilizationTargets` (`resource`, optional `container`, `averageUtilization` in percent) and `otherMetrics` (the other metrics or triggers, for example `External queue_depth`, `cpu AverageValue`, `rabbitmq`). |
 | `status.scaling` | How the recommendation was combined with the autoscalers; see [Scaling summary](#scaling-summary). |
 | `status.prState`, `status.mergedAt`, `status.ignored` | What became of the last pull or merge request: `open`, `merged` or `closed`, the provider's merge time, and whether it was closed with the `sartor-ignore` label. Kept current by the controller with `--track-pull-requests`; see [Pull request fields](configuration.md#pull-request-fields). |
@@ -156,6 +161,40 @@ status:
 | `windows[].containers[]` | `p95CPU`, `p99CPU`, `p95Memory` and `p99Memory` of the busiest pod, as in `status.lastAnalysis.containers`; an absent value is unknown |
 
 The `LowConfidence` condition is `True` with reason `LowConfidence` when the level is `low`, and `False` with reason `SufficientConfidence` otherwise. Its message has the score and the reasons. The MCP tools `list_recommendations` and `apply_recommendations` return `score`, `level` and `reasons` as `confidence`.
+
+### Profile Recommendation
+
+`status.profileRecommendation` is written by every successful analysis; a failed one leaves it as it is. [FitProfile recommendation](configuration.md#fitprofile-recommendation) explains how it is used.
+
+```json
+{
+  "pattern": "seasonal",
+  "strategy": "dsp",
+  "parameters": {"maxChangePercent": 50},
+  "confidence": 92,
+  "reason": "CPU usage of container app repeats daily (24h autocorrelation 0.87) and peaks at 3.1x its daily low, so a seasonal profile fits better than a flat percentile.",
+  "evidence": [
+    {"key": "history", "label": "Usage history", "value": "7.0 days"},
+    {"key": "autocorrelation24h", "label": "24h autocorrelation of CPU usage of container app", "value": "0.87"},
+    {"key": "dailySwingRatio", "label": "Daily high to low ratio of CPU usage of container app", "value": "3.1"}
+  ],
+  "matchesActive": false,
+  "applied": false,
+  "evaluatedAt": "2026-01-02T03:04:05Z"
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `pattern` | `steady`, `bursty`, `seasonal`, `hpaDriven`, `constrained`, `irregular` or `unknown` ([what they mean](recommendation-strategies.md#choosing-a-strategy)). New patterns can be added. |
+| `strategy`, `parameters` | The recommended settings, in the format of a FitProfile. Parameters that are left out keep the strategy's defaults; `maxChangePercent` is the FitProfile's own. For `unknown` they are the settings in use. |
+| `fitProfileRef` | An existing FitProfile with about these settings; absent when there is none. |
+| `confidence` | How certain the pattern is, 0-100; `0` for `unknown`. Not the same as `status.lastAnalysis.confidence` ([Recommendation confidence](#recommendation-confidence)). |
+| `reason` | One sentence that explains the recommendation. |
+| `evidence[]` | The measured values behind the pattern: a stable `key`, a `label` and the `value` as text. A signal without metrics has the value `unknown`. |
+| `matchesActive` | `true` when the analysis used about these settings: the same strategy, with buffers at most 5 percentage points off. Also `true` for `unknown`. |
+| `applied` | `true` when `spec.fitProfileMode: auto` used these settings instead of the FitProfile's. |
+| `evaluatedAt` | Time of the analysis. |
 
 ### Recommendation History
 

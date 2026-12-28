@@ -178,6 +178,24 @@ If the history is missing, too short, constant or too sparse, or the model fit f
 | **Peak Detection** | No | Yes (optional) | No |
 | **Best for** | Stable workloads | Periodic workloads | Trending and periodic workloads |
 
+## Choosing a Strategy
+
+Every analysis classifies the usage of the workload and recommends settings in `status.profileRecommendation`. The first pattern that applies wins:
+
+| Pattern | When | Recommended settings |
+|---------|------|----------------------|
+| `constrained` | A container was OOM-killed, or throttled in at least 25% of its cpu periods, so its measured usage understates what it needs | `percentile`, buffers 40% (requests) and 50% (limits) |
+| `hpaDriven` | A single HPA with a cpu or memory Utilization target keeps the usage per pod at that target | `percentile`, buffers 20% and 30% |
+| `seasonal` | Usage repeats every day or every week, with a clear difference between high and low | `dsp` with its defaults |
+| `bursty` | Short peaks far above the median | `percentile`, buffers 20% and 50% |
+| `steady` | Usage barely changes | `percentile`, buffers 10% and 20% |
+| `irregular` | None of the above | `percentile`, buffers 20% and 30% |
+| `unknown` | Less than a day of usage history | The settings in use |
+
+A workload is judged by all its containers that are not excluded: it is seasonal or bursty when one of them is, and steady only when all are. Containers that are injected into the pods don't count. A weekly pattern needs an analysis window of at least 21 days.
+
+The recommendation is information only, unless the Tailoring sets `fitProfileMode: auto`; see [FitProfile recommendation](configuration.md#fitprofile-recommendation).
+
 ## Creating Custom Strategies
 
 You can create custom recommendation strategies by implementing the `strategy.Strategy` interface:

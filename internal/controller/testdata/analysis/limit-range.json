@@ -1,5 +1,5 @@
 {
-  "queries": 14,
+  "queries": 16,
   "status": {
     "conditions": [
       {
@@ -422,6 +422,33 @@
           }
         ]
       }
+    },
+    "profileRecommendation": {
+      "pattern": "unknown",
+      "strategy": "percentile",
+      "parameters": {
+        "maxChangePercent": 50
+      },
+      "fitProfileRef": {
+        "name": "balanced"
+      },
+      "confidence": 0,
+      "reason": "The usage pattern is not known yet: CPU usage of container app: no history.",
+      "evidence": [
+        {
+          "key": "oomKills",
+          "label": "OOM kills",
+          "value": "unknown"
+        },
+        {
+          "key": "cpuThrottledPercent",
+          "label": "Throttled CPU periods",
+          "value": "unknown"
+        }
+      ],
+      "matchesActive": true,
+      "applied": false,
+      "evaluatedAt": "2026-01-02T03:04:05Z"
     },
     "recommendationHistory": [
       {

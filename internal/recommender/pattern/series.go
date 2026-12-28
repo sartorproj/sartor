@@ -33,8 +33,12 @@ const (
 	day  = 24 * time.Hour
 	week = 7 * day
 
-	// sampleInterval is the finest resolution that is judged.
-	sampleInterval = 5 * time.Minute
+	// SampleInterval is the finest resolution that is judged, and the one
+	// histories should have.
+	SampleInterval = 5 * time.Minute
+	// MaxWindow is the longest history that is useful: it covers a weekly
+	// cycle four times.
+	MaxWindow = 4 * week
 
 	// Usage below these floors counts as the floor. A nearly idle container
 	// is shaped by its health checks, and its ratios mean nothing.
@@ -120,7 +124,7 @@ func (s *usageSeries) prepare(history []prometheus.TimeSeriesPoint, floor float6
 	if len(history) == 0 {
 		return errors.New("no history")
 	}
-	values, _, interval, err := preprocessing.RegularSeries(history, sampleInterval, prometheus.MaxHistoryPoints+1)
+	values, _, interval, err := preprocessing.RegularSeries(history, SampleInterval, prometheus.MaxHistoryPoints+1)
 	if err != nil {
 		return err
 	}

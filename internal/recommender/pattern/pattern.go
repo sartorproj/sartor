@@ -30,8 +30,8 @@ import (
 	"time"
 
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
-	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
 // Pattern is how a workload uses its resources.
@@ -73,9 +73,6 @@ const (
 )
 
 const (
-	// throttledPercent is the share of throttled CPU periods from which a
-	// container is constrained.
-	throttledPercent = 25
 	// measuredConfidence is the confidence of patterns that follow from facts
 	// rather than from the shape of the usage.
 	measuredConfidence = 95
@@ -129,38 +126,6 @@ type Evidence struct {
 	Key, Label, Value string
 }
 
-// Profile is a strategy with its FitProfile parameters.
-type Profile struct {
-	Strategy   string
-	Parameters map[string]interface{}
-}
-
-// Profile returns the strategy settings that suit p. Parameters it leaves out
-// keep the strategy's defaults.
-func (p Pattern) Profile() Profile {
-	switch p {
-	case Seasonal:
-		// On seasonal series, dsp covers the next day with lower requests and
-		// limits than arima, which can miss the return from a weekend.
-		return Profile{Strategy: strategy.StrategyNameDSP, Parameters: map[string]interface{}{}}
-	case Constrained:
-		return percentileProfile(40, 50)
-	case Bursty:
-		return percentileProfile(20, 50)
-	case Steady:
-		return percentileProfile(10, 20)
-	default:
-		return percentileProfile(20, 30)
-	}
-}
-
-func percentileProfile(requestsBuffer, limitsBuffer float64) Profile {
-	return Profile{Strategy: strategy.StrategyNamePercentile, Parameters: map[string]interface{}{
-		"requestsBufferPercent": requestsBuffer,
-		"limitsBufferPercent":   limitsBuffer,
-	}}
-}
-
 // Classify returns the pattern of a workload. The first that applies wins:
 // constrained, HPA-driven, seasonal, bursty, steady, irregular.
 func Classify(in Input) Result {
@@ -191,7 +156,7 @@ func constrained(containers []Container) (Result, bool) {
 			what = append(what, "OOM killed "+times)
 			evidence = append(evidence, Evidence{EvidenceOOMKills, "OOM kills of container " + c.Name, fmt.Sprint(*c.OOMKills)})
 		}
-		if c.ThrottledPercent != nil && *c.ThrottledPercent >= throttledPercent {
+		if c.ThrottledPercent != nil && *c.ThrottledPercent >= policy.ThrottledPercent {
 			what = append(what, fmt.Sprintf("throttled in %.0f%% of its CPU periods", *c.ThrottledPercent))
 			evidence = append(evidence, Evidence{EvidenceCPUThrottledPercent, "Throttled CPU periods of container " + c.Name,
 				fmt.Sprintf("%.0f%%", *c.ThrottledPercent)})
@@ -207,7 +172,7 @@ func constrained(containers []Container) (Result, bool) {
 		Pattern:    Constrained,
 		Confidence: measuredConfidence,
 		Reason: sentence(strings.Join(facts, "; ") +
-			", so measured usage understates the need: raise the limits first and size with large buffers"),
+			", so measured usage understates the need: size with large buffers until the limits no longer hold it back"),
 		Evidence: evidence,
 	}, true
 }

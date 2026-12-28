@@ -357,6 +357,27 @@
         ]
       }
     },
+    "profileRecommendation": {
+      "pattern": "constrained",
+      "strategy": "percentile",
+      "parameters": {
+        "limitsBufferPercent": 50,
+        "maxChangePercent": 50,
+        "requestsBufferPercent": 40
+      },
+      "confidence": 95,
+      "reason": "Container app was OOM killed 2 times, so measured usage understates the need: size with large buffers until the limits no longer hold it back.",
+      "evidence": [
+        {
+          "key": "oomKills",
+          "label": "OOM kills of container app",
+          "value": "2"
+        }
+      ],
+      "matchesActive": false,
+      "applied": false,
+      "evaluatedAt": "2026-01-02T03:04:05Z"
+    },
     "recommendationHistory": [
       {
         "time": "2026-01-02T03:04:05Z",

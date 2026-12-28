@@ -89,7 +89,7 @@ func TestClassify(t *testing.T) {
 			name: "OOM kills", in: Input{Containers: []Container{with(steady, func(c *Container) { c.OOMKills = ptr(int32(2)) })}},
 			want: Constrained, minConfidence: 95,
 			reason: "Container app was OOM killed 2 times, so measured usage understates the need: " +
-				"raise the limits first and size with large buffers.",
+				"size with large buffers until the limits no longer hold it back.",
 			evidence: map[string]string{EvidenceOOMKills: "2"},
 		},
 		{
@@ -102,7 +102,7 @@ func TestClassify(t *testing.T) {
 			},
 			want: Constrained, minConfidence: 95,
 			reason: "Container agent was OOM killed once and throttled in 40% of its CPU periods, so measured usage understates the need: " +
-				"raise the limits first and size with large buffers.",
+				"size with large buffers until the limits no longer hold it back.",
 			evidence: map[string]string{EvidenceOOMKills: "1", EvidenceCPUThrottledPercent: "40%"},
 		},
 		{

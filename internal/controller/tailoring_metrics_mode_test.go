@@ -570,7 +570,7 @@ func TestMetricsMode_RecordsReplicas(t *testing.T) {
 
 			require.NotNil(t, tl.Status.LastAnalysis)
 			assert.Equal(t, tt.want, tl.Status.LastAnalysis.Replicas)
-			assert.Equal(t, 10, fx.backend.count(), "1 snapshot + 4 usage queries + 2 safety signal queries + 3 window signal queries")
+			assert.Equal(t, 11, fx.backend.count(), "1 snapshot + 4 usage queries + 2 safety signal queries + 3 window signal queries + 1 usage history query, which fails")
 		})
 	}
 }
@@ -781,7 +781,7 @@ func TestMetricsMode_LimitRange(t *testing.T) {
 	_, tl := fx.reconcile(t, "web")
 
 	require.NotNil(t, tl.Status.LastAnalysis)
-	assert.Equal(t, 10, fx.backend.count(), "1 snapshot + 4 usage queries + 2 safety signal queries + 3 window signal queries")
+	assert.Equal(t, 11, fx.backend.count(), "1 snapshot + 4 usage queries + 2 safety signal queries + 3 window signal queries + 1 usage history query, which fails")
 	rec := tl.Status.LastAnalysis.Containers[0].Recommended
 	assert.Equal(t, "640Mi", rec.Limits.Memory.String(), "the LimitRange maximum caps the 720Mi limit")
 	assert.Equal(t, "640Mi", rec.Requests.Memory.String())

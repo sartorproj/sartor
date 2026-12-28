@@ -298,6 +298,10 @@ func (r *TailoringReconciler) writeBackGuard(
 func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) string {
 	opts := prDescriptionOptions(tailoring, plan)
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
+		if rec := tailoring.Status.ProfileRecommendation; rec != nil && rec.Applied {
+			opts.Policy = append([]string{fmt.Sprintf("Sized with %s instead of FitProfile %s: %s",
+				appliedProfileText(rec), tailoring.Spec.FitProfileRef.Name, rec.Reason)}, opts.Policy...)
+		}
 		for _, c := range ex.Containers {
 			var notes []string
 			for _, g := range c.Guards {

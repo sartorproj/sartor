@@ -41,7 +41,7 @@ func history(days float64, usage func(i int) float64) []prometheus.TimeSeriesPoi
 	points := make([]prometheus.TimeSeriesPoint, int(days*perDay))
 	for i := range points {
 		points[i] = prometheus.TimeSeriesPoint{
-			Timestamp: start + int64(i)*int64(sampleInterval/time.Second),
+			Timestamp: start + int64(i)*int64(SampleInterval/time.Second),
 			Value:     math.Max(usage(i), 0),
 		}
 	}
