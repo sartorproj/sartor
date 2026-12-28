@@ -79,13 +79,13 @@ func (r *TailoringReconciler) reconcileGitOps(
 		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
 	}
 
-	req, plan, err := r.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
+	req, plan, err := r.prepareWriteBack(ctx, tailoring, atelier, live, lowConfidenceHold(tailoring, atelier), logger)
 	if err != nil {
 		fail(err)
 		return nil
 	}
 	if len(plan.Skipped) > 0 {
-		logger.Info("Not writing containers that ran short of resources", "skipped", plan.Skipped)
+		logger.Info("Not writing containers whose values must not be lowered", "skipped", plan.Skipped)
 		if len(plan.Updates) == 0 {
 			r.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped, skippedMessage(plan), logger)
 			return nil
@@ -119,17 +119,29 @@ func (r *TailoringReconciler) reconcileGitOps(
 }
 
 // PrepareWriteBack builds the Git write-back of the Tailoring's last analysis
-// as the controller writes it: the request from spec.writeBack and the
-// Atelier's prSettings, and the plan guarded by the safety rails and the
-// FitProfile's maxChangePercent against live, the live requests and limits
-// per container. live must have an entry for every container of the workload,
-// because a Helm write-back is refused when several are not excluded.
-// It reads the FitProfile but neither Secrets nor Git.
+// for an explicit request, which also writes a recommendation with low
+// confidence. Apart from that it is what the controller writes: the request
+// from spec.writeBack and the Atelier's prSettings, and the plan guarded by
+// the safety rails and the FitProfile's maxChangePercent against live, the
+// live requests and limits per container. live must have an entry for every
+// container of the workload, because a Helm write-back is refused when several
+// are not excluded. It reads the FitProfile but neither Secrets nor Git.
 func (r *TailoringReconciler) PrepareWriteBack(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
+	logger logr.Logger,
+) (writeback.Request, writeback.Plan, error) {
+	return r.prepareWriteBack(ctx, tailoring, atelier, live, nil, logger)
+}
+
+func (r *TailoringReconciler) prepareWriteBack(
+	ctx context.Context,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	atelier *autoscalingv1alpha1.Atelier,
+	live map[string]autoscalingv1alpha1.ResourceRequirements,
+	hold *writeback.Hold,
 	logger logr.Logger,
 ) (writeback.Request, writeback.Plan, error) {
 	if tailoring.Status.LastAnalysis == nil {
@@ -151,6 +163,7 @@ func (r *TailoringReconciler) PrepareWriteBack(
 		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return slices.Contains(excluded, c.Name) })
 
 	guard := r.writeBackGuard(ctx, tailoring, atelier, logger)
+	guard.Hold = hold
 	plan := writeback.BuildPlan(recommendations, live, guard)
 	req.NoShrink = guard.NoShrink
 	req.Change = findChange(tailoring.Status.Changes, tailoring.Status.PRNumber, tailoring.Status.PRUrl)
@@ -163,7 +176,7 @@ func (r *TailoringReconciler) PrepareWriteBack(
 	req.Autoscalers = tailoring.Status.Autoscalers
 	req.LiveFromPods = r.metricsOnly()
 	req.AlignedResources = alignedResources(tailoring)
-	req.VPABounds = vpaWriteBackBounds(tailoring)
+	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Body = buildPRBody(tailoring, plan)
 	return req, plan, nil
 }
@@ -315,6 +328,7 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 		}
 	}
 	opts := writer.PRDescriptionOptions{
+		Confidence:       confidenceText(analysis.Confidence),
 		AnalysisWindow:   analysis.AnalysisWindow.Duration.String(),
 		TargetName:       tailoring.Spec.Target.Name,
 		TargetKind:       tailoring.Spec.Target.Kind,

@@ -39,7 +39,8 @@ const (
 
 	// ReasonWriteBackSkipped is the reason of the Ready condition when no
 	// container was written, because the values would have taken resources
-	// from a container that ran short of them.
+	// from a container that ran short of them, or because the confidence is
+	// too low to lower anything.
 	ReasonWriteBackSkipped = "WriteBackSkipped"
 )
 

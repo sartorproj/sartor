@@ -932,3 +932,29 @@ func TestMCP_ApplyRecommendations_WarnsAboutLoweredValues(t *testing.T) {
 	require.Len(t, got.Workloads, 1)
 	assert.Contains(t, got.Workloads[0].Warning, "Check pull request #1 before merging it: it lowers the memory request of container sidecar from 512Mi to 128Mi")
 }
+
+// TestMCP_Confidence: the tools report the confidence, and an explicit request
+// writes the decreases the controller holds back while it is low.
+func TestMCP_Confidence(t *testing.T) {
+	reasons := []autoscalingv1alpha1.ConfidenceReason{{Code: autoscalingv1alpha1.ConfidenceQuietWindow, Message: "example", Impact: 55}}
+	env := newRecEnv(t, recAtelier(), recSecret(), recTailoring(recClusterA, "web", func(t *autoscalingv1alpha1.Tailoring) {
+		t.Status.LastAnalysis.Confidence = &autoscalingv1alpha1.AnalysisConfidence{
+			Score: 45, Level: autoscalingv1alpha1.ConfidenceLow, Reasons: reasons,
+			Windows: []autoscalingv1alpha1.WindowUsage{{Window: metav1.Duration{Duration: time.Hour}}},
+		}
+	}), recTailoring(recClusterA, "old"))
+	want := &MCPConfidence{Score: 45, Level: "low", Reasons: reasons}
+	s := env.connect(t)
+	for _, r := range s.list(map[string]any{}).Recommendations {
+		if r.Target.Name == "web" {
+			assert.Equal(t, want, r.Confidence)
+		} else {
+			assert.Nil(t, r.Confidence, "analyzed before confidence was introduced")
+		}
+	}
+	got := s.apply(map[string]any{"workload": "web"})
+	require.Len(t, got.Workloads, 1)
+	assert.Equal(t, applyPlanned, got.Workloads[0].Result)
+	assert.Equal(t, want, got.Workloads[0].Confidence)
+	assert.NotEmpty(t, got.Workloads[0].Changes)
+}

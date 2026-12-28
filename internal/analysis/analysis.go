@@ -70,6 +70,9 @@ type Input struct {
 	// MinChangePercent is the change from which a workload counts as over- or
 	// under-provisioned; DefaultMinChangePercent when zero.
 	MinChangePercent int32
+	// ComparisonWindow is the longer window the usage is compared with;
+	// DefaultComparisonWindow when zero.
+	ComparisonWindow time.Duration
 
 	// Now returns the current time; time.Now when nil.
 	Now func() time.Time
@@ -175,6 +178,7 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	result.Explanation = buildExplanation(in.Strategy, recommendations, in.View.Current, in.ExcludeContainers, summary, fit)
 	addPolicyExplanation(result.Explanation, outcome, summary, recommendations)
 	result.Signals = safety.containerSignals()
+	result.Confidence = readConfidence(ctx, src, &in, metrics, recommendations, &safety, logger)
 	return &Result{
 		Analysis: &result, Scaling: summary, Recommendations: recommendations, Policy: outcome.results,
 		Signals:          safety.signals,

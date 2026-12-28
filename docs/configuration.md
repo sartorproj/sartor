@@ -132,6 +132,24 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 
 An OOM kill in a pod that is deleted before the metrics backend scrapes the restart is not seen. See the [API reference](api-reference.md#oom-kills-and-throttling) for the status fields.
 
+<a id="confidence"></a>**Confidence.** Every recommendation gets a score from 0 to 100 that tells how far the usage it was calculated from represents the workload. It starts at 100 and loses points for:
+
+| Reason | When | Points |
+|--------|------|--------|
+| `ShortHistory` | Usage covers less than 90% of the analysis window | Up to 60, in proportion to what is missing; at least 60 with less than a day of data |
+| `ShortHistory` | The window is covered, but usage goes back less than 1.25 times as far, so there is nothing to compare it with | 10 |
+| `RecentRollout` | The newest version (without ReplicaSets, the oldest running pod) is younger than 90% of the window, and the window also has usage from before it | Up to 25, less the longer it has run |
+| `ShortLivedPods` | At least half of the pods in the window lived for less than an hour | 15 |
+| `QuietWindow` | P95 or P99 over the last 30 days is at least 25% above the one in the window, and the recommendation does not cover it | 15 to 55, half a point for each percent |
+| `WindowsDisagree` | P95 or P99 in the window is at least 50% above the one over the last 30 days | 10 to 25 |
+| `MissingSignals` | CPU throttling, OOM kills or the longer usage can't be read | 10 for each |
+
+The score is about the containers of the workload's spec; injected sidecars don't count. A container without a cpu limit can't be throttled, so nothing is missing for it. Differences below 20m of cpu or 32Mi of memory are ignored, and an analysis window above 20 days is not compared.
+
+From 80 points on the confidence is high, from 50 medium, and below that low. **While it is low, the controller lowers no request or limit**, and doesn't write VPA bounds for a resource it keeps; raises are still written when they reach `minChangePercent`. The `LowConfidence` condition says why, the `Ready` condition (reason `WriteBackSkipped` when nothing was written) and the pull request name the values that stay. A pull request that was opened before keeps its values, but doesn't get lower ones. `apply_recommendations` of the [MCP server](../README.md#connecting-an-mcp-client) is an explicit request and writes the decreases anyway. That also helps when usage dropped for good, for example after an optimization: the 30 days before keep the confidence low until they are mostly past.
+
+Each analysis runs two more queries. The one for the 30 days is the most expensive query of an analysis: the backend reads the raw samples of the whole period, once for each of its five values. With a 7-day window it took three to four times as long as the usage queries of the window together, and scanning 500 workloads took about twice as long as without the comparison (measured on Prometheus with synthetic data). It is skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
+
 **Runtime memory caps.** Only the containers of the pod template are read; init containers are ignored. Each container's caps only affect its own recommendation.
 
 | Runtime | Settings | Default overhead |
@@ -148,7 +166,7 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 **Open pull requests.** When a container runs short after Sartor opened a pull request that lowers its protected values, merging it would make things worse. The next analysis therefore adds a commit that sets those values back to the live ones, also during the cooldown and below `minChangePercent`; it doesn't start the cooldown again. The `Ready` condition and the pull request description name the corrected values, and the description says when the pull request no longer changes anything and can be closed. Commits other people pushed to the branch are kept: Sartor commits on top of them, and corrects only values that are still the ones it wrote. A lowered value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported in the `Ready` condition: check the pull request before merging it. The correction needs an analysis, so a pull request merged before the next one is not corrected.
 
-**Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`.
+**Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`. Workloads whose [confidence](#confidence) is low are not made smaller anymore until it rises.
 
 The controller needs `get`, `list` and `watch` on `limitranges` (included in the generated ClusterRole).
 
@@ -231,10 +249,11 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
   - `lastAnalysis.replicas`: Desired replica count of the target at analysis time, from kube-state-metrics; unset when not reported (see the [API reference](api-reference.md#tailoring-status-fields))
   - `lastAnalysis.explanation.policy`, `.limitRange`, `.containers[].guards`, `.containers[].warnings`, `.containers[].runtimeMemoryCaps`: The applied [recommendation policy](#recommendationpolicy), the LimitRange constraints, and per container the guards, warnings and runtime caps
   - `lastAnalysis.signals`: Per container the cpu throttling, OOM kills and restarts of the analysis window
+  - `lastAnalysis.confidence`: How far the recommendation can be trusted, why, and the usage of the windows that were compared (see [Confidence](#confidence))
 - `recommendationHistory`: One recommendation total per UTC day for the last 35 days with an analysis, oldest first (see the [API reference](api-reference.md#recommendation-history))
 - `changes`: The last 10 pull or merge requests Sartor opened, newest first, with their merge time and the values before and after (see the [API reference](api-reference.md#change-records))
 - `recommendedResources`: Current recommendations
-- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown), `AutoscalerConflict` (`True` when two autoscalers act on the same resource), `UnderProvisioned` (`True` when the workload was OOM-killed, throttled or requests too little) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
+- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown), `AutoscalerConflict` (`True` when two autoscalers act on the same resource), `UnderProvisioned` (`True` when the workload was OOM-killed, throttled or requests too little), `LowConfidence` (`True` when requests and limits are not lowered because the [confidence](#confidence) is low) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
 
 #### Pull request fields
 

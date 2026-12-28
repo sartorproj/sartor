@@ -167,12 +167,10 @@ func safetySignals(v map[string]float64) metrics.SafetySignals {
 		return nil
 	}
 	at := func(signal string) *time.Time {
-		x, ok := v[signal]
-		if !ok || x > math.MaxInt32*2 {
-			return nil
+		if x, ok := v[signal]; ok {
+			return sampleTime(x)
 		}
-		t := time.Unix(int64(x), 0).UTC()
-		return &t
+		return nil
 	}
 	out := metrics.SafetySignals{
 		ThrottledPercent: value(sigThrottled),

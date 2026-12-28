@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
 
 func q(s string) *resource.Quantity {
@@ -289,4 +290,76 @@ func TestBuildPlan_NoShrink(t *testing.T) {
 			assert.Empty(t, plan.Notes)
 		})
 	}
+}
+
+func TestBuildPlan_Hold(t *testing.T) {
+	type rr = autoscalingv1alpha1.ResourceRequirements
+	type want struct{ reqCPU, reqMem, limCPU, limMem string }
+	live := rr{Requests: reqs("500m", "512Mi"), Limits: reqs("1", "1Gi")}
+	noLimits := rr{Requests: reqs("500m", "512Mi")}
+	open := func(name string, requests, limits *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ChangeRecord {
+		return &autoscalingv1alpha1.ChangeRecord{Written: []autoscalingv1alpha1.ContainerResourcesRecord{{
+			Name: name, ResourceRequirements: rr{Requests: requests, Limits: limits},
+		}}}
+	}
+	tests := []struct {
+		name    string
+		live    rr
+		rec     rr
+		open    *autoscalingv1alpha1.ChangeRecord
+		guard   Guard
+		want    *want // nil = the container is not written
+		held    []string
+		skipped string
+		notes   []string
+	}{
+		{name: "raises are written", live: live, rec: rr{Requests: reqs("600m", "768Mi"), Limits: reqs("", "2Gi")},
+			want: &want{reqCPU: "600m", reqMem: "768Mi", limMem: "2Gi"}},
+		{name: "decreases are not", live: live, rec: rr{Requests: reqs("250m", "256Mi"), Limits: reqs("", "256Mi")}, held: []string{"cpu", "memory"},
+			skipped: "cpu request not lowered from 500m to 250m, memory request not lowered from 512Mi to 256Mi, memory limit not lowered from 1Gi to 256Mi, because example"},
+		{name: "a raise next to a decrease", live: live, rec: rr{Requests: reqs("750m", "256Mi"), Limits: reqs("", "256Mi")},
+			want: &want{reqCPU: "750m"}, held: []string{"memory"},
+			notes: []string{"memory request not lowered from 512Mi to 256Mi, memory limit not lowered from 1Gi to 256Mi, because example"}},
+		{name: "a raised request below the limit that stays", live: live, rec: rr{Requests: reqs("", "700Mi"), Limits: reqs("", "700Mi")},
+			want: &want{reqMem: "700Mi"}, held: []string{"memory"}, notes: []string{"memory limit not lowered from 1Gi to 700Mi, because example"}},
+		{name: "a small raise alone is not worth a pull request", live: live, rec: rr{Requests: reqs("510m", "256Mi")}, held: []string{"memory"},
+			skipped: "memory request not lowered from 512Mi to 256Mi, because example"},
+		{name: "a rail does not lower either", live: live, rec: rr{Requests: reqs("600m", "")}, guard: Guard{MaxCPU: q("400m")}, held: []string{"cpu"},
+			skipped: "cpu request not lowered from 500m to 400m, because example"},
+		{name: "a new limit below the request that stays", live: noLimits, rec: rr{Requests: reqs("100m", "768Mi")},
+			guard: Guard{LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{Names: []string{"example"}, MaxLimitRequestRatio: reqs("2", "")}},
+			want:  &want{reqMem: "768Mi"}, held: []string{"cpu"}, notes: []string{"cpu request not lowered from 500m to 100m, because example"}},
+
+		{name: "the open pull request keeps what it lowers", live: live, rec: rr{Requests: reqs("250m", "")}, open: open("app", reqs("300m", ""), nil),
+			want: &want{reqCPU: "300m"}, held: []string{"cpu"}, notes: []string{"cpu request not lowered from 300m to 250m, because example"}},
+		{name: "the open pull request can lower less", live: live, rec: rr{Requests: reqs("400m", "")}, open: open("app", reqs("300m", ""), nil),
+			want: &want{reqCPU: "400m"}},
+		{name: "the open pull request raised the value", live: live, rec: rr{Requests: reqs("250m", "")}, open: open("app", reqs("700m", ""), nil), held: []string{"cpu"},
+			skipped: "cpu request not lowered from 500m to 250m, because example"},
+		{name: "the open pull request changes another container", live: live, rec: rr{Requests: reqs("250m", "")}, open: open("sidecar", reqs("300m", ""), nil),
+			held: []string{"cpu"}, skipped: "cpu request not lowered from 500m to 250m, because example"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.guard.Hold = &Hold{Why: "example", Open: tt.open, MinChangePercent: 20}
+			plan := BuildPlan([]autoscalingv1alpha1.ContainerRecommendation{{Name: "app", Recommended: tt.rec}}, map[string]rr{"app": tt.live}, tt.guard)
+			assert.Equal(t, tt.held, plan.Held["app"])
+			assert.Equal(t, tt.skipped, plan.Skipped["app"])
+			assert.Equal(t, tt.notes, plan.Notes["app"])
+			if tt.want == nil {
+				assert.Empty(t, plan.Updates)
+				return
+			}
+			require.Len(t, plan.Updates, 1)
+			r, l := orEmpty(plan.Updates[0].Requests), orEmpty(plan.Updates[0].Limits)
+			assert.Equal(t, *tt.want, want{str(r.CPU), str(r.Memory), str(l.CPU), str(l.Memory)})
+		})
+	}
+}
+
+func orEmpty(v *writer.ResourceValues) *writer.ResourceValues {
+	if v == nil {
+		return &writer.ResourceValues{}
+	}
+	return v
 }

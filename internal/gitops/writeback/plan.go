@@ -19,8 +19,11 @@ package writeback
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -48,6 +51,8 @@ type Guard struct {
 	// NoShrink holds the containers whose cpu or memory must not be written
 	// below the live value.
 	NoShrink map[string]NoShrink
+	// Hold keeps values from being lowered; nil allows it.
+	Hold *Hold
 }
 
 // NoShrink says per resource why the values of a container must not be
@@ -57,6 +62,19 @@ type NoShrink struct {
 	Memory string
 }
 
+// Hold keeps requests and limits from being lowered, unlike NoShrink without
+// holding back what the container needs more of.
+type Hold struct {
+	// Why completes "not lowered from 500m to 250m, because ".
+	Why string
+	// Open is the record of the open pull request, which can lower values
+	// already; nil without one. Those stay as they are.
+	Open *autoscalingv1alpha1.ChangeRecord
+	// MinChangePercent is the change from which what remains of a container's
+	// update is worth writing.
+	MinChangePercent int32
+}
+
 // Plan is the set of resource changes to write for one Tailoring.
 type Plan struct {
 	Updates []writer.ResourceUpdate
@@ -64,8 +82,12 @@ type Plan struct {
 	// containers in Updates, for PR descriptions.
 	Current       map[string]*writer.ResourceValues
 	CurrentLimits map[string]*writer.ResourceValues
-	// Notes holds per container what the LimitRange changed while writing.
+	// Notes holds per container what the LimitRange changed while writing and
+	// what Guard.Hold kept.
 	Notes map[string][]string
+	// Held holds, by container, the resources (cpu, memory) with a value that
+	// Guard.Hold kept.
+	Held map[string][]string
 	// Skipped holds, by container, why it is not written although it has a
 	// recommendation.
 	Skipped map[string]string
@@ -83,6 +105,7 @@ type Plan struct {
 //     the container's runtime memory cap;
 //   - a request never ends above its limit;
 //   - the values pass the namespace's LimitRange;
+//   - with Guard.Hold, no value is lowered;
 //   - a container that ran short of cpu or memory is skipped when these rules
 //     would leave it with less of it than it has now.
 func BuildPlan(
@@ -92,7 +115,7 @@ func BuildPlan(
 ) Plan {
 	plan := Plan{
 		Current: map[string]*writer.ResourceValues{}, CurrentLimits: map[string]*writer.ResourceValues{},
-		Notes: map[string][]string{}, Skipped: map[string]string{},
+		Notes: map[string][]string{}, Skipped: map[string]string{}, Held: map[string][]string{},
 	}
 
 	recs := append([]autoscalingv1alpha1.ContainerRecommendation(nil), recommendations...)
@@ -121,16 +144,28 @@ func BuildPlan(
 
 		keepRequestBelowLimit(requests.CPU, &limits.CPU, curLimits.CPU)
 		keepRequestBelowLimit(requests.Memory, &limits.Memory, curLimits.Memory)
-		keep := guard.NoShrink[rec.Name]
+		keep, notes := guard.NoShrink[rec.Name], map[string][]string{}
 		if guard.LimitRange != nil {
 			if keep.Memory != "" && curLimits.Memory != nil && (floor == nil || curLimits.Memory.Cmp(*floor) > 0) {
 				floor = curLimits.Memory
 			}
-			notes := enforceLimitRange(guard.LimitRange, policy.ResourceCPU, &requests.CPU, &limits.CPU, curLimits.CPU, nil)
-			notes = append(notes, enforceLimitRange(guard.LimitRange, policy.ResourceMemory, &requests.Memory, &limits.Memory, curLimits.Memory, floor)...)
-			if len(notes) > 0 {
-				plan.Notes[rec.Name] = notes
+			notes[policy.ResourceCPU] = enforceLimitRange(guard.LimitRange, policy.ResourceCPU, &requests.CPU, &limits.CPU, curLimits.CPU, nil)
+			notes[policy.ResourceMemory] = enforceLimitRange(guard.LimitRange, policy.ResourceMemory, &requests.Memory, &limits.Memory, curLimits.Memory, floor)
+		}
+		if guard.Hold != nil {
+			held := guard.Hold.apply(rec.Name, requests, limits, cur, curLimits)
+			for _, res := range slices.Sorted(maps.Keys(held)) {
+				notes[res] = []string{strings.Join(held[res], ", ") + ", because " + guard.Hold.Why}
+				plan.Held[rec.Name] = append(plan.Held[rec.Name], res)
 			}
+			if len(held) > 0 && !guard.Hold.worthWriting(requests, limits, cur, curLimits) {
+				plan.Skipped[rec.Name] = strings.Join(slices.Concat(held[policy.ResourceCPU], held[policy.ResourceMemory]), ", ") +
+					", because " + guard.Hold.Why
+				continue
+			}
+		}
+		if n := slices.Concat(notes[policy.ResourceCPU], notes[policy.ResourceMemory]); len(n) > 0 {
+			plan.Notes[rec.Name] = n
 		}
 		if why := keep.violatedBy(requests, limits, cur, curLimits); why != "" {
 			plan.Skipped[rec.Name] = why
@@ -152,6 +187,79 @@ func BuildPlan(
 		plan.Current[rec.Name], plan.CurrentLimits[rec.Name] = cur, curLimits
 	}
 	return plan
+}
+
+// apply takes the values out of requests and limits that would be lowered,
+// and describes them by resource. A value the open pull request lowers
+// already is not lowered further.
+func (h *Hold) apply(container string, requests, limits, liveRequests, liveLimits *writer.ResourceValues) map[string][]string {
+	openRequests, openLimits := h.open(container)
+	out := map[string][]string{}
+	for _, v := range []struct {
+		res, what  string
+		value      **resource.Quantity
+		live, open *resource.Quantity
+	}{
+		{policy.ResourceCPU, "cpu request", &requests.CPU, liveRequests.CPU, openRequests.CPU},
+		{policy.ResourceCPU, "cpu limit", &limits.CPU, liveLimits.CPU, openLimits.CPU},
+		{policy.ResourceMemory, "memory request", &requests.Memory, liveRequests.Memory, openRequests.Memory},
+		{policy.ResourceMemory, "memory limit", &limits.Memory, liveLimits.Memory, openLimits.Memory},
+	} {
+		if *v.value == nil || v.live == nil || (*v.value).Cmp(*v.live) >= 0 {
+			continue
+		}
+		from, keep := v.live, (*resource.Quantity)(nil)
+		if v.open != nil && v.open.Cmp(*v.live) < 0 {
+			if (*v.value).Cmp(*v.open) >= 0 {
+				continue
+			}
+			from, keep = v.open, v.open
+		}
+		out[v.res] = append(out[v.res], fmt.Sprintf("%s not lowered from %s to %s", v.what, from.String(), (*v.value).String()))
+		*v.value = keep
+	}
+	// A limit that is new must fit the request that stays.
+	if len(out[policy.ResourceCPU]) > 0 && requests.CPU == nil && liveLimits.CPU == nil && less(limits.CPU, liveRequests.CPU) {
+		limits.CPU = nil
+	}
+	if len(out[policy.ResourceMemory]) > 0 && requests.Memory == nil && liveLimits.Memory == nil && less(limits.Memory, liveRequests.Memory) {
+		limits.Memory = nil
+	}
+	return out
+}
+
+func less(a, b *resource.Quantity) bool { return a != nil && b != nil && a.Cmp(*b) < 0 }
+
+// open returns what the open pull request sets for a container.
+func (h *Hold) open(container string) (requests, limits *writer.ResourceValues) {
+	if h.Open != nil {
+		for _, w := range h.Open.Written {
+			if w.Name == container {
+				return values(w.Requests), values(w.Limits)
+			}
+		}
+	}
+	return &writer.ResourceValues{}, &writer.ResourceValues{}
+}
+
+// worthWriting reports whether a value still changes by MinChangePercent.
+func (h *Hold) worthWriting(requests, limits, liveRequests, liveLimits *writer.ResourceValues) bool {
+	for _, v := range [][2]*resource.Quantity{
+		{requests.CPU, liveRequests.CPU}, {requests.Memory, liveRequests.Memory},
+		{limits.CPU, liveLimits.CPU}, {limits.Memory, liveLimits.Memory},
+	} {
+		switch value, live := v[0], v[1]; {
+		case value == nil:
+		case live == nil || live.IsZero():
+			return true
+		default:
+			l := live.AsApproximateFloat64()
+			if c := math.Abs(value.AsApproximateFloat64()-l) / l * 100; c > 0 && c >= float64(h.MinChangePercent) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // violatedBy returns why the values must not be written; empty when they may.

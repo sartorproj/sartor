@@ -255,6 +255,9 @@ func updateResourceSection(f *yamlFile, resources *yaml.Node, sectionName string
 type PRDescriptionOptions struct {
 	// AnalysisWindow is the time window used for analysis.
 	AnalysisWindow string
+	// Confidence is the confidence in the recommendation, followed by what
+	// lowered it; empty when unknown.
+	Confidence []string
 	// Intent is the optimization intent (Eco, Balanced, Critical).
 	Intent string
 	// TargetName is the name of the target workload.
@@ -307,6 +310,12 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 		fmt.Fprintf(&buf, "- **Target:** `%s/%s` in namespace `%s`\n", opts.TargetKind, opts.TargetName, opts.Namespace)
 	}
 	fmt.Fprintf(&buf, "- **Analysis window:** %s\n", opts.AnalysisWindow)
+	if len(opts.Confidence) > 0 {
+		fmt.Fprintf(&buf, "- **Confidence:** %s\n", opts.Confidence[0])
+		for _, reason := range opts.Confidence[1:] {
+			fmt.Fprintf(&buf, "  - %s\n", reason)
+		}
+	}
 	if opts.Intent != "" {
 		fmt.Fprintf(&buf, "- **Optimization intent:** %s\n", opts.Intent)
 	}

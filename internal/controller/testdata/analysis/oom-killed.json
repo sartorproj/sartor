@@ -1,5 +1,5 @@
 {
-  "queries": 10,
+  "queries": 13,
   "status": {
     "conditions": [
       {
@@ -22,6 +22,13 @@
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "OOMKilled",
         "message": "Container app was OOM-killed 2 times in the last 7 days (last at 2026-01-01 21:04 UTC). Container app needs a memory limit of 1229Mi, it has 1Gi. Container app needs a memory request of 1229Mi, it has 512Mi."
+      },
+      {
+        "type": "LowConfidence",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SufficientConfidence",
+        "message": "Confidence is high (90 of 100). The metrics backend does not tell: how the usage compares with earlier weeks."
       },
       {
         "type": "Analyzed",
@@ -323,7 +330,32 @@
           "lastOOMKill": "2026-01-01T21:04:05Z",
           "restarts": 3
         }
-      ]
+      ],
+      "confidence": {
+        "score": 90,
+        "level": "high",
+        "reasons": [
+          {
+            "code": "MissingSignals",
+            "message": "The metrics backend does not tell: how the usage compares with earlier weeks.",
+            "impact": 10
+          }
+        ],
+        "windows": [
+          {
+            "window": "168h0m0s",
+            "containers": [
+              {
+                "name": "app",
+                "p95CPU": "150m",
+                "p99CPU": "150m",
+                "p95Memory": "300Mi",
+                "p99Memory": "300Mi"
+              }
+            ]
+          }
+        ]
+      }
     },
     "recommendationHistory": [
       {

@@ -100,3 +100,30 @@ func TestHandler_SafetySignals(t *testing.T) {
 	assert.Equal(t, []any{map[string]any{"name": "app", "cpuThrottledPercent": 41.0, "oomKills": 2.0}},
 		status["lastAnalysis"].(map[string]any)["signals"])
 }
+
+func TestHandler_Confidence(t *testing.T) {
+	analyzed := func(name string, c *autoscalingv1alpha1.AnalysisConfidence) *autoscalingv1alpha1.Tailoring {
+		return &autoscalingv1alpha1.Tailoring{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps"},
+			Status:     autoscalingv1alpha1.TailoringStatus{LastAnalysis: &autoscalingv1alpha1.AnalysisResult{Confidence: c}},
+		}
+	}
+	h := NewHandler(newFakeClient(
+		analyzed("quiet", &autoscalingv1alpha1.AnalysisConfidence{Score: 0, Level: autoscalingv1alpha1.ConfidenceLow}),
+		analyzed("before-upgrade", nil),
+	))
+	rec := httptest.NewRecorder()
+	h.ListTailorings(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tailorings", nil))
+	var body struct{ Data []map[string]any }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Len(t, body.Data, 2)
+	for _, item := range body.Data {
+		if item["name"] == "before-upgrade" {
+			assert.NotContains(t, item, "confidenceScore")
+			assert.NotContains(t, item, "confidenceLevel")
+			continue
+		}
+		assert.InDelta(t, 0, item["confidenceScore"], 0, "a score of 0 is not absent")
+		assert.Equal(t, "low", item["confidenceLevel"])
+	}
+}

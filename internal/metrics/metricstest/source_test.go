@@ -48,6 +48,7 @@ func TestSource(t *testing.T) {
 			return err
 		},
 		func() error { _, err := s.GetScalingSignals(ctx, "apps", w, time.Hour); return err },
+		func() error { _, err := s.GetWindowSignals(ctx, "apps", w, time.Hour, 0); return err },
 		func() error { _, err := s.GetWorkloadState(ctx, "apps", w); return err },
 		func() error { _, err := s.GetLargestNodeMemory(ctx, "example"); return err },
 	} {
@@ -55,7 +56,7 @@ func TestSource(t *testing.T) {
 	}
 
 	calls := s.Calls()
-	require.Len(t, calls, 10)
+	require.Len(t, calls, 11)
 	assert.Equal(t, Call{Method: "GetReplicas", Namespace: "apps", Workload: w}, calls[1])
-	assert.Equal(t, Call{Method: "GetLargestNodeMemory", Workload: metrics.Workload{Cluster: "example"}}, calls[9])
+	assert.Equal(t, Call{Method: "GetLargestNodeMemory", Workload: metrics.Workload{Cluster: "example"}}, calls[10])
 }

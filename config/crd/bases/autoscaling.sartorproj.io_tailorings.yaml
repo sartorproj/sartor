@@ -600,6 +600,123 @@ spec:
                   analysisWindow:
                     description: AnalysisWindow is the time window used for analysis.
                     type: string
+                  confidence:
+                    description: |-
+                      Confidence tells how far the recommendation can be trusted, and why.
+                      Unset for analyses made before it was introduced.
+                    properties:
+                      level:
+                        description: |-
+                          Level is high from a score of 80, medium from 50 and low below. Sartor
+                          does not lower requests or limits by itself while it is low.
+                        enum:
+                        - high
+                        - medium
+                        - low
+                        type: string
+                      reasons:
+                        description: |-
+                          Reasons are what lowered the score, the largest impact first. Empty
+                          when nothing did.
+                        items:
+                          description: ConfidenceReason is one thing that lowered
+                            the confidence.
+                          properties:
+                            code:
+                              description: |-
+                                Code identifies the reason: ShortHistory, RecentRollout, ShortLivedPods,
+                                QuietWindow, WindowsDisagree or MissingSignals. More may be added.
+                              type: string
+                            impact:
+                              description: Impact is the number of points this took
+                                off the score.
+                              format: int32
+                              maximum: 100
+                              minimum: 0
+                              type: integer
+                            message:
+                              description: Message names the evidence.
+                              type: string
+                          required:
+                          - code
+                          - impact
+                          - message
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      score:
+                        description: Score is 100 minus the impact of every reason,
+                          and at least 0.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
+                      windows:
+                        description: |-
+                          Windows holds the usage over the analysis window and, when it could be
+                          read, over the longer window it was compared with.
+                        items:
+                          description: WindowUsage is the usage over one window that
+                            ends at the analysis.
+                          properties:
+                            containers:
+                              description: Containers holds the usage of each analyzed
+                                container.
+                              items:
+                                description: |-
+                                  ContainerWindowUsage is the usage of the busiest pod's container over a
+                                  window. An absent value is unknown.
+                                properties:
+                                  name:
+                                    description: Name is the container name.
+                                    type: string
+                                  p95CPU:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  p95Memory:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  p99CPU:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  p99Memory:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                required:
+                                - name
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            dataFrom:
+                              description: |-
+                                DataFrom is the first usage sample in the window, of the container whose
+                                usage starts last. Unset when unknown.
+                              format: date-time
+                              type: string
+                            window:
+                              description: Window is the length of the window.
+                              type: string
+                          required:
+                          - window
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    required:
+                    - level
+                    - score
+                    type: object
                   containers:
                     description: Containers contains per-container recommendations.
                     items:

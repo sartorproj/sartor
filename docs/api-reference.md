@@ -51,6 +51,7 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | `provisioning` | `underProvisioned`, `overProvisioned`, `ok` or `unknown`, from `status.provisioning` ([OOM kills and throttling](#oom-kills-and-throttling)); absent before the first analysis |
 | `oomKills` | OOM kills in the last analysis window, summed over the containers; absent when unknown |
 | `maxCpuThrottledPercent` | Highest share of throttled cpu periods of any container in the last analysis window; absent when unknown, `0` when no container has a cpu limit |
+| `confidenceScore`, `confidenceLevel` | Score (`0` to `100`) and level (`high`, `medium`, `low`) of `status.lastAnalysis.confidence` ([Recommendation confidence](#recommendation-confidence)); absent before the first analysis with it |
 
 ## Tailoring Status Fields
 
@@ -62,6 +63,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
 | `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured. |
 | `status.lastAnalysis.signals[]`, `status.provisioning`, `UnderProvisioned` condition | [OOM kills and throttling](#oom-kills-and-throttling) |
+| `status.lastAnalysis.confidence`, `LowConfidence` condition | [Recommendation confidence](#recommendation-confidence) |
 | `status.autoscalers[]` | Detected HPAs, VPAs and KEDA ScaledObjects. Besides `kind`, `name`, `updateMode`, `utilizationResources` and `managedBy`: `minReplicas`/`maxReplicas` (KEDA defaults 0/100 when unset), `utilizationTargets` (`resource`, optional `container`, `averageUtilization` in percent) and `otherMetrics` (the other metrics or triggers, for example `External queue_depth`, `cpu AverageValue`, `rabbitmq`). |
 | `status.scaling` | How the recommendation was combined with the autoscalers; see [Scaling summary](#scaling-summary). |
 | `status.prState`, `status.mergedAt`, `status.ignored` | What became of the last pull or merge request: `open`, `merged` or `closed`, the provider's merge time, and whether it was closed with the `sartor-ignore` label. Kept current by the controller with `--track-pull-requests`; see [Pull request fields](configuration.md#pull-request-fields). |
@@ -111,6 +113,45 @@ status:
 | `ok` | None of these |
 
 The `UnderProvisioned` condition is `True` with reason `OOMKilled`, `CPUThrottled` or `RequestsTooLow`, `False` with reason `Sufficient`, or `Unknown` with reason `SignalsUnavailable`. Its message lists the containers and the evidence. How the signals change a recommendation is described under [`recommendationPolicy`](configuration.md#recommendationpolicy).
+
+### Recommendation Confidence
+
+`status.lastAnalysis.confidence` tells how far the usage in the analysis window can be trusted to represent the workload, and why. How the score is calculated and what a low one stops is described under [Confidence](configuration.md#confidence). It is about the recommendation as a whole and not related to the `confidence` parameter of the ARIMA strategy, which is the level of a prediction interval.
+
+```yaml
+status:
+  lastAnalysis:
+    confidence:
+      score: 32
+      level: low
+      reasons:
+      - code: QuietWindow
+        message: "Usage was lower than usual in the last 7 days: the P95 cpu usage of container app was 150m, but 300m over the last 30 days, which is more than the recommendation covers."
+        impact: 50
+      - code: RecentRollout
+        message: "The newest version was rolled out 2 days ago, so part of the usage in the last 7 days can be from an earlier version."
+        impact: 18
+      windows:
+      - window: 168h0m0s
+        dataFrom: "2026-12-01T03:04:05Z"
+        containers:
+        - {name: app, p95CPU: 150m, p99CPU: 210m, p95Memory: 300Mi, p99Memory: 320Mi}
+      - window: 720h0m0s
+        dataFrom: "2026-11-08T03:04:05Z"
+        containers:
+        - {name: app, p95CPU: 300m, p99CPU: 415m, p95Memory: 310Mi, p99Memory: 330Mi}
+```
+
+| Field | Description |
+|-------|-------------|
+| `score` | 100 minus the `impact` of every reason, at least `0` |
+| `level` | `high` from 80, `medium` from 50, `low` below |
+| `reasons[]` | What lowered the score, the largest `impact` first: a `code` (`ShortHistory`, `RecentRollout`, `ShortLivedPods`, `QuietWindow`, `WindowsDisagree` or `MissingSignals`; later versions can add more), a `message` with the evidence and the `impact` in points. Absent when nothing did |
+| `windows[]` | First the analysis window, then the longer window it was compared with; the second is absent when there was no comparison |
+| `windows[].window`, `.dataFrom` | The length of the window, and its first usage sample (of the container whose usage starts last). A `dataFrom` much later than the start of the window means that the metrics backend does not go back that far. Absent when unknown |
+| `windows[].containers[]` | `p95CPU`, `p99CPU`, `p95Memory` and `p99Memory` of the busiest pod, as in `status.lastAnalysis.containers`; an absent value is unknown |
+
+The `LowConfidence` condition is `True` with reason `LowConfidence` when the level is `low`, and `False` with reason `SufficientConfidence` otherwise. Its message has the score and the reasons. The MCP tools `list_recommendations` and `apply_recommendations` return `score`, `level` and `reasons` as `confidence`.
 
 ### Recommendation History
 

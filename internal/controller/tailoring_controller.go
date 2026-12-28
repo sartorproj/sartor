@@ -211,6 +211,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	tailoring.Status.Scaling = result.Scaling
 	r.setRuntimeCapCondition(tailoring, result.Policy)
 	r.setProvisioning(tailoring, result.Provisioning)
+	r.setConfidence(tailoring, result.Analysis.Confidence)
 	r.setConflictCondition(tailoring)
 	r.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
 	tailoring.Status.LastAnalysis = result.Analysis

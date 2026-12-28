@@ -1,5 +1,5 @@
 {
-  "queries": 12,
+  "queries": 15,
   "status": {
     "conditions": [
       {
@@ -22,6 +22,13 @@
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "RequestsTooLow",
         "message": "Container app needs a cpu request of 962m, it has 250m. Container app needs a memory request of 910.6Mi, it has 512Mi."
+      },
+      {
+        "type": "LowConfidence",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SufficientConfidence",
+        "message": "Confidence is medium (70 of 100). The metrics backend does not tell: cpu throttling, OOM kills, how the usage compares with earlier weeks."
       },
       {
         "type": "Analyzed",
@@ -266,6 +273,31 @@
           "runtimeMemoryCap": "enabled",
           "source": "default"
         }
+      },
+      "confidence": {
+        "score": 70,
+        "level": "medium",
+        "reasons": [
+          {
+            "code": "MissingSignals",
+            "message": "The metrics backend does not tell: cpu throttling, OOM kills, how the usage compares with earlier weeks.",
+            "impact": 30
+          }
+        ],
+        "windows": [
+          {
+            "window": "168h0m0s",
+            "containers": [
+              {
+                "name": "app",
+                "p95CPU": "150m",
+                "p99CPU": "150m",
+                "p95Memory": "300Mi",
+                "p99Memory": "300Mi"
+              }
+            ]
+          }
+        ]
       }
     },
     "recommendationHistory": [

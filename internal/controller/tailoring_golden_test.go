@@ -207,6 +207,16 @@ func goldenScenarios() []goldenScenario {
 			objects: []client.Object{deployment(exampleAPI())},
 		},
 		{
+			name: "low-confidence",
+			backend: goldenBackend(func(b *metricsBackend, _ *workloadSnapshot) {
+				signals := quietSignals(goldenNow)
+				signals["last_rollout"] = float64(goldenNow.Add(-48 * time.Hour).Unix())
+				signals["pods"], signals["short_lived_pods"] = 5, 3
+				b.safety = safetySamples(signals)
+			}),
+			objects: []client.Object{deployment(exampleAPI())},
+		},
+		{
 			name:    "fitprofile-fallback",
 			backend: &policyProm{cpu: map[string]float64{"app": 0.15}, memory: map[string]float64{"app": 300 * mi}},
 			fitProfile: &autoscalingv1alpha1.FitProfileSpec{

@@ -1,5 +1,5 @@
 {
-  "queries": 9,
+  "queries": 12,
   "status": {
     "conditions": [
       {
@@ -22,6 +22,13 @@
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "CPUThrottled",
         "message": "Container app was throttled in 41% of its cpu periods in the last 7 days."
+      },
+      {
+        "type": "LowConfidence",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SufficientConfidence",
+        "message": "Confidence is high (90 of 100). The metrics backend does not tell: how the usage compares with earlier weeks."
       },
       {
         "type": "Analyzed",
@@ -323,7 +330,32 @@
           "oomKills": 0,
           "restarts": 0
         }
-      ]
+      ],
+      "confidence": {
+        "score": 90,
+        "level": "high",
+        "reasons": [
+          {
+            "code": "MissingSignals",
+            "message": "The metrics backend does not tell: how the usage compares with earlier weeks.",
+            "impact": 10
+          }
+        ],
+        "windows": [
+          {
+            "window": "168h0m0s",
+            "containers": [
+              {
+                "name": "app",
+                "p95CPU": "150m",
+                "p99CPU": "150m",
+                "p95Memory": "300Mi",
+                "p99Memory": "300Mi"
+              }
+            ]
+          }
+        ]
+      }
     },
     "recommendationHistory": [
       {

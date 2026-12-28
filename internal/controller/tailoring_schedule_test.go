@@ -122,7 +122,7 @@ func TestSchedule_ControllerRestart(t *testing.T) {
 		for j := 1; j < n; j += 2 {
 			fx.reconcile(t, tailorings[j].Name)
 		}
-		assert.Equal(t, before+7, fx.backend.count(), "only %s is due at %v", name, waits[name])
+		assert.Equal(t, before+9, fx.backend.count(), "only %s is due at %v", name, waits[name])
 	}
 }
 

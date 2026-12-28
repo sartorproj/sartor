@@ -111,6 +111,10 @@ type TailoringSummary struct {
 	// throttled container; 0 when no container has a cpu limit, absent when
 	// unknown.
 	MaxCPUThrottledPercent *int32 `json:"maxCpuThrottledPercent,omitempty"`
+	// ConfidenceScore (0 to 100) and ConfidenceLevel (high, medium, low) are
+	// those of status.lastAnalysis.confidence; absent when it has none.
+	ConfidenceScore *int32 `json:"confidenceScore,omitempty"`
+	ConfidenceLevel string `json:"confidenceLevel,omitempty"`
 }
 
 // AtelierSummary is a summary of an Atelier resource.
@@ -233,6 +237,10 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		summary.LastAnalysis = t.Status.LastAnalysis.Timestamp.Format("2006-01-02T15:04:05Z")
 		summary.ContainerCount = len(t.Status.LastAnalysis.Containers)
 		summary.OOMKills, summary.MaxCPUThrottledPercent = signalSummary(t.Status.LastAnalysis.Signals)
+		if c := t.Status.LastAnalysis.Confidence; c != nil {
+			score := c.Score
+			summary.ConfidenceScore, summary.ConfidenceLevel = &score, string(c.Level)
+		}
 	}
 
 	for _, c := range t.Status.Conditions {

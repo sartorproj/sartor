@@ -1,5 +1,5 @@
 {
-  "queries": 9,
+  "queries": 12,
   "status": {
     "conditions": [
       {
@@ -22,6 +22,13 @@
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "SignalsUnavailable",
         "message": "No request or memory limit is too low for the measured usage, but the metrics don't tell whether app, injected ran out of memory or was throttled."
+      },
+      {
+        "type": "LowConfidence",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SufficientConfidence",
+        "message": "Confidence is medium (70 of 100). The metrics backend does not tell: cpu throttling, OOM kills, how the usage compares with earlier weeks."
       },
       {
         "type": "Analyzed",
@@ -504,7 +511,39 @@
           "cpuThrottledPercent": 0,
           "noCPULimit": true
         }
-      ]
+      ],
+      "confidence": {
+        "score": 70,
+        "level": "medium",
+        "reasons": [
+          {
+            "code": "MissingSignals",
+            "message": "The metrics backend does not tell: cpu throttling, OOM kills, how the usage compares with earlier weeks.",
+            "impact": 30
+          }
+        ],
+        "windows": [
+          {
+            "window": "168h0m0s",
+            "containers": [
+              {
+                "name": "app",
+                "p95CPU": "150m",
+                "p99CPU": "150m",
+                "p95Memory": "300Mi",
+                "p99Memory": "300Mi"
+              },
+              {
+                "name": "injected",
+                "p95CPU": "10m",
+                "p99CPU": "10m",
+                "p95Memory": "20Mi",
+                "p99Memory": "20Mi"
+              }
+            ]
+          }
+        ]
+      }
     },
     "recommendationHistory": [
       {

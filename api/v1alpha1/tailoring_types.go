@@ -183,6 +183,11 @@ type AnalysisResult struct {
 	// +listType=atomic
 	// +optional
 	Signals []ContainerSignals `json:"signals,omitempty"`
+
+	// Confidence tells how far the recommendation can be trusted, and why.
+	// Unset for analyses made before it was introduced.
+	// +optional
+	Confidence *AnalysisConfidence `json:"confidence,omitempty"`
 }
 
 // TailoringSpec defines the desired state of Tailoring.
