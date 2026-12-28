@@ -25,6 +25,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/analytics/savings` | [Request savings across all Tailorings](#savings), with optional cost figures |
 | `GET /api/v1/analytics/savings/workloads` | [Request savings per workload](#workload-savings), filtered, sorted and paginated |
 | `GET /api/v1/analytics/top-gains` | [Containers with the largest reclaimable requests](#top-gains) |
+| `GET /api/v1/analytics/fleet` | [Total requests, limits and usage over time](#fleet-overview) |
 | `GET /api/v1/fitprofiles`, `GET /api/v1/fitprofiles/{namespace}/{name}` | FitProfiles |
 | `GET /api/v1/strategies`, `GET /api/v1/strategies/{name}` | Recommendation strategies and their parameter schemas |
 | `GET /api/v1/metrics/{namespace}/{tailoring}` | P95/P99 usage of a Tailoring's containers |
@@ -674,6 +675,93 @@ curl -H "X-API-Key: $API_KEY" \
 | `400` | `limit` is empty, not an integer, below 1 or above 200 |
 | `405` | Method other than `GET` |
 | `500` | Tailorings cannot be listed |
+
+## Fleet Overview
+
+`GET /api/v1/analytics/fleet` returns the total CPU and memory requests, limits and average usage over time, for overview charts. It reads the metrics backend for the whole window, so it also covers the time before Sartor was installed, as far back as the backend keeps data.
+
+### Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `scope` | `managed` | `managed`: the workloads with a Tailoring; `all`: every pod in the metrics backend |
+| `window` | `168h` | `168h` (1h steps), `336h` (2h steps) or `720h` (4h steps) |
+| `cluster` | | List: values of the cluster label; needs an Atelier with `prometheus.clusterLabel` |
+| `namespace` | | List: workload namespaces |
+
+List parameters accept several values, comma-separated or repeated. Unknown parameters are ignored.
+
+### Response
+
+```json
+{
+  "success": true,
+  "data": {
+    "scope": "managed",
+    "workloads": 142,
+    "excluded": {"notAnalyzed": 2, "invalidTarget": 0},
+    "window": "168h",
+    "step": "1h",
+    "supported": true,
+    "partial": false,
+    "dataFrom": "2026-12-21T14:00:00Z",
+    "timestamps": [1798455600, 1798459200, 1798462800],
+    "cpu": {
+      "requested": [120.5, 120.5, 98.25],
+      "limits": [240, 240, 196.5],
+      "usage": [38.2, 41.7, 39.9],
+      "containersWithoutLimit": 12
+    },
+    "memory": {
+      "requested": [512, 512, 430],
+      "limits": [768, 768, 640],
+      "usage": [301.4, 305.9, null],
+      "containersWithoutLimit": 0
+    },
+    "errors": [{"resource": "memory", "series": "usage", "message": "..."}]
+  }
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `workloads` | Workloads with a Tailoring that match the filters: in scope `managed` the ones added up, in scope `all` for information |
+| `excluded` | Tailorings that match the filters but are left out of scope `managed`: not analyzed yet, so their containers are unknown, or with a target that cannot be queried, such as one without a cluster when the Atelier sets a `clusterLabel`. Absent when there are none. |
+| `supported` | `false` when the metrics source cannot provide these series; `timestamps` is then empty, and `cpu` and `memory` are absent |
+| `partial` | `true` when some days were not read within 12 seconds. They are `null` for now and are read in the background, newest first: repeat the request to get them. |
+| `dataFrom` | First step with data (RFC 3339, UTC). Later than the start of the window when the backend has less history. Absent without any data and while `partial`. |
+| `timestamps` | The steps in Unix seconds, aligned to the step in UTC, the newest last. The arrays below have one value for each. |
+| `cpu`, `memory` | CPU in cores, memory in GiB. A value is `null` when there is no data at that step; it is never zero for that reason. |
+| `requested`, `limits` | Total of the pending and running pods at the timestamp. A container without a limit adds nothing to `limits`. |
+| `usage` | Average total usage during the step that ends at the timestamp. It is lower than the P95 that recommendations are based on. |
+| `containersWithoutLimit` | Containers without that limit at the last timestamp; absent when unknown |
+| `errors` | Series that could not be read for at least one day, with the first message; their values are `null` on those days. Tried again after a minute. |
+
+### What Is Counted
+
+- Requests and limits come from kube-state-metrics: `kube_pod_container_resource_requests`, `kube_pod_container_resource_limits`, `kube_pod_container_info` and `kube_pod_status_phase`. Finished pods don't count, although kube-state-metrics still reports their requests. Usage comes from the cAdvisor metrics that the analysis uses.
+- Init containers and pod overhead are not counted. Old and new pods both count while they overlap in a rollout.
+- Several replicas of kube-state-metrics or Prometheus count once.
+- Scope `managed` uses the current Tailorings for the whole window, so adding a Tailoring does not look like a jump in requests. It counts the containers of each Tailoring's last analysis. A container that had no usage samples then is missing, and so are injected sidecars that the analysis does not cover.
+- Scope `managed` finds the pods of a workload by their name, as described under pod matching in the [README](../README.md), and not by owner. It can therefore count a pod that happens to be named like one of the workload, for example a pod `example-bcd-x2x2x` of a DaemonSet `example-bcd` for a Deployment `example`. It misses pods whose name Kubernetes shortened because it exceeded 63 characters.
+
+### Caching and Cost
+
+The window is read one UTC day at a time, with at most four queries in parallel. A finished day is cached for 24 hours, the current day for 5 minutes, both in memory and separately for each scope, filter and set of workloads. Requests for the same data share one set of queries.
+
+With 5,600 containers scraped every 30 seconds, on Prometheus with 8 CPU cores, `168h` took 8 to 11 seconds the first time and `720h` 25 to 39 seconds, spread over several `partial` responses. Cached responses took less than 50 ms.
+
+The largest query held 1.6 million samples in memory, 3% of Prometheus' default `--query.max-samples`. If a backend refuses a query because of its limits, the series is listed in `errors`: filter by `cluster` or `namespace`, or raise the limit.
+
+### Status Codes
+
+| Status | When |
+|--------|------|
+| `200` | A report, possibly partial, with failed series, or without data |
+| `400` | An unsupported `window` or `scope`, an invalid `namespace`, `cluster` without a cluster label on the Atelier, `scope` or `window` given more than once, or a malformed query string |
+| `404` | There is no Atelier |
+| `405` | Method other than `GET` |
+| `500` | Tailorings or the credentials of the metrics source cannot be read |
 
 ## Container Usage Time Series
 

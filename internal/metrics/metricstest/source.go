@@ -46,7 +46,25 @@ type Source struct {
 	calls []Call
 }
 
-var _ metrics.Source = (*Source)(nil)
+var (
+	_ metrics.Source      = (*Source)(nil)
+	_ metrics.FleetReader = (*FleetSource)(nil)
+)
+
+// FleetSource is a Source that is also a metrics.FleetReader.
+type FleetSource struct {
+	Source
+	GetFleetSeriesFunc func(ctx context.Context, q metrics.FleetQuery) (*metrics.FleetSeries, error)
+}
+
+// GetFleetSeries implements metrics.FleetReader.
+func (s *FleetSource) GetFleetSeries(ctx context.Context, q metrics.FleetQuery) (*metrics.FleetSeries, error) {
+	s.record("GetFleetSeries", "", metrics.Workload{})
+	if s.GetFleetSeriesFunc == nil {
+		return nil, metrics.ErrNotSupported
+	}
+	return s.GetFleetSeriesFunc(ctx, q)
+}
 
 // Call is a recorded call. Fields a method does not take are empty.
 type Call struct {
