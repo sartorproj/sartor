@@ -217,18 +217,37 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
   - `lastAnalysis.explanation.policy`, `.limitRange`, `.containers[].guards`, `.containers[].warnings`, `.containers[].runtimeMemoryCaps`: The applied [recommendation policy](#recommendationpolicy), the LimitRange constraints, and per container the guards, warnings and runtime caps
 - `recommendationHistory`: One recommendation total per UTC day for the last 35 days with an analysis, oldest first (see the [API reference](api-reference.md#recommendation-history))
 - `recommendedResources`: Current recommendations
-- `lastCutRef`: Reference to most recent Cut
 - `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown) `AutoscalerConflict` (`True` when two autoscalers act on the same resource) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
 
-### CutStatus
+#### Pull request fields
 
-- `prState`: PR state (open/merged/closed)
-- `prUrl`: URL to the pull request
-- `prNumber`: PR number
+These `TailoringStatus` fields describe the last pull request (PR) or merge request (MR) Sartor opened for the workload. With `--track-pull-requests` (on by default when `--enable-git-writeback` is on) the controller keeps them current by asking the Git provider every `--pr-check-interval`.
+
+- `prNumber`, `prUrl`, `branchName`, `commitSha`: The PR or MR and the last commit Sartor pushed to it
+- `prState`: `open`, `merged` or `closed` (closed without merging)
 - `prMessage`: A problem that did not stop the pull request from being opened, such as `prSettings.labels` that could not be added
-- `commitSHA`: Git commit SHA
-- `ignored`: Whether PR has sartor-ignore label
-- `argoCDSyncTriggered`: Whether ArgoCD sync was triggered
+- `mergedAt`: When it was merged, as reported by the Git provider
+- `ignored`: `true` when it was closed without merging and carries the `sartor-ignore` label
+- `lastPRUpdateTime`: When Sartor last wrote to it; starts the cooldown
+- `conditions`, type `PRMerged`: `True` once merged, otherwise `False`, with the reason and a message that links the PR or MR:
+
+| Reason | Meaning | Next check |
+|--------|---------|------------|
+| `PullRequestOpen` | Waiting for review | After `--pr-check-interval` |
+| `PullRequestMerged` | Merged | None |
+| `PullRequestClosed` | Closed without merging. A new one can be opened after the cooldown | Hourly |
+| `Ignored` | Closed with the `sartor-ignore` label. Nothing is written to Git for this workload | Hourly |
+| `PullRequestNotFound` | Deleted, in another repository since `writeBack.repository` changed, or not readable with the Git credentials | Hourly |
+| `RateLimited` | The Git provider's rate limit is reached; no PR is checked until it resets | When the limit resets, at most an hour later |
+| `PullRequestCheckFailed` | Another error, given in the message | Backs off up to an hour |
+
+After a failed check `prState`, `mergedAt`, `ignored` and the condition's status keep their last known values (`Unknown` when nothing is known yet). Paused Tailorings are not checked.
+
+**Stopping Sartor for a workload from Git.** Add the `sartor-ignore` label to the PR or MR and close it without merging, in either order. Sartor keeps analyzing the workload and updating its recommendation, but writes nothing to Git and, from the next analysis that would have written, reports the `Ready` reason `Ignored`. The label has no effect while the PR or MR is open or once it is merged. To resume, remove the label or reopen the PR or MR; the next check picks that up. When it can no longer be checked, for example because it was deleted or tracking was turned off, clear the field yourself:
+
+```bash
+kubectl patch tailoring my-app -n production --subresource=status --type=merge -p '{"status":{"ignored":false}}'
+```
 
 ## Examples
 
