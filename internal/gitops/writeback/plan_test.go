@@ -123,6 +123,67 @@ func TestBuildPlan(t *testing.T) {
 			guard: Guard{MaxChangePercent: 50},
 			want:  &want{reqCPU: "140m", limCPU: "140m"},
 		},
+		{
+			name: "runtime cap floor takes precedence over the MaxMemory rail for the limit",
+			live: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "1Gi"), Limits: reqs("", "2Gi")},
+			rec:  autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "2560Mi"), Limits: reqs("", "2560Mi")},
+			guard: Guard{MaxChangePercent: 50, MaxMemory: q("2Gi"),
+				MemoryLimitFloors: map[string]*resource.Quantity{"app": q("2560Mi")}},
+			want: &want{reqMem: "1536Mi", limMem: "2560Mi"},
+		},
+		{
+			name: "runtime cap floor of another container does not apply",
+			live: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "1Gi"), Limits: reqs("", "2Gi")},
+			rec:  autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "2560Mi"), Limits: reqs("", "2560Mi")},
+			guard: Guard{MaxChangePercent: 50, MaxMemory: q("2Gi"),
+				MemoryLimitFloors: map[string]*resource.Quantity{"sidecar": q("2560Mi")}},
+			want: &want{reqMem: "1536Mi", limMem: "2Gi"},
+		},
+		{
+			name: "LimitRange ratio introduces a cpu limit",
+			live: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("100m", "")},
+			rec:  autoscalingv1alpha1.ResourceRequirements{Requests: reqs("100m", "")},
+			guard: Guard{MaxChangePercent: 50, LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{
+				Names: []string{"example-limits"}, MaxLimitRequestRatio: reqs("4", ""),
+			}},
+			want: &want{reqCPU: "100m", limCPU: "400m"},
+		},
+		{
+			name: "LimitRange maximum lowers the request and the limit",
+			live: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "1Gi"), Limits: reqs("", "2Gi")},
+			rec:  autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "1536Mi"), Limits: reqs("", "1536Mi")},
+			guard: Guard{MaxChangePercent: 50, LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{
+				Names: []string{"example-limits"}, Max: reqs("", "1Gi"),
+			}},
+			want: &want{reqMem: "1Gi", limMem: "1Gi"},
+		},
+		{
+			name: "LimitRange maximum lowers a live limit that is not rewritten",
+			live: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("100m", ""), Limits: reqs("4", "")},
+			rec:  autoscalingv1alpha1.ResourceRequirements{Requests: reqs("120m", "")},
+			guard: Guard{MaxChangePercent: 50, LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{
+				Names: []string{"example-limits"}, Max: reqs("2", ""),
+			}},
+			want: &want{reqCPU: "120m", limCPU: "2"},
+		},
+		{
+			name: "LimitRange without a requirement adds no limit",
+			live: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("100m", "")},
+			rec:  autoscalingv1alpha1.ResourceRequirements{Requests: reqs("120m", "")},
+			guard: Guard{MaxChangePercent: 50, LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{
+				Names: []string{"example-limits"}, Max: reqs("2", ""),
+			}},
+			want: &want{reqCPU: "120m"},
+		},
+		{
+			name: "LimitRange minimum raises the request past the change rail",
+			live: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("100m", "")},
+			rec:  autoscalingv1alpha1.ResourceRequirements{Requests: reqs("100m", "")},
+			guard: Guard{MaxChangePercent: 50, LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{
+				Names: []string{"example-limits"}, Min: reqs("250m", ""),
+			}},
+			want: &want{reqCPU: "250m"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -161,4 +222,18 @@ func TestBuildPlanSkipsContainersNotInWorkloadSpec(t *testing.T) {
 	)
 	require.Len(t, plan.Updates, 1)
 	assert.Equal(t, "app", plan.Updates[0].ContainerName)
+}
+
+func TestBuildPlanRecordsLimitRangeNotes(t *testing.T) {
+	plan := BuildPlan(
+		[]autoscalingv1alpha1.ContainerRecommendation{{Name: "app", Recommended: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "1536Mi")}}},
+		map[string]autoscalingv1alpha1.ResourceRequirements{"app": {Requests: reqs("", "1Gi")}},
+		Guard{MaxChangePercent: 50, LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{
+			Names: []string{"example-limits"}, Max: reqs("", "1Gi"),
+		}},
+	)
+	require.Len(t, plan.Updates, 1)
+	assert.Equal(t, "1Gi", plan.Updates[0].Requests.Memory.String())
+	require.NotEmpty(t, plan.Notes["app"])
+	assert.Contains(t, plan.Notes["app"][0], "memory request: Lowered to the LimitRange maximum")
 }

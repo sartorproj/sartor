@@ -25,6 +25,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/recommender/policy"
 )
 
 // Guard bounds the values Sartor is allowed to write to Git. It is applied to
@@ -37,6 +38,12 @@ type Guard struct {
 	MaxCPU           *resource.Quantity
 	MinMemory        *resource.Quantity
 	MaxMemory        *resource.Quantity
+	// LimitRange holds the namespace's LimitRange constraints; the written
+	// values must pass LimitRanger admission.
+	LimitRange *autoscalingv1alpha1.LimitRangeConstraints
+	// MemoryLimitFloors holds per container the lowest memory limit its
+	// runtime memory cap allows; it takes precedence over MaxMemory.
+	MemoryLimitFloors map[string]*resource.Quantity
 }
 
 // Plan is the set of resource changes to write for one Tailoring.
@@ -44,6 +51,8 @@ type Plan struct {
 	Updates []writer.ResourceUpdate
 	// Current holds the live values of the containers in Updates, for PR descriptions.
 	Current map[string]*writer.ResourceValues
+	// Notes holds per container what the LimitRange changed while writing.
+	Notes map[string][]string
 }
 
 // BuildPlan converts analysis results into guarded resource updates.
@@ -51,16 +60,19 @@ type Plan struct {
 // Safety properties:
 //   - only containers present in the live workload spec are written (injected
 //     sidecars that only appear in metrics are skipped);
-//   - limits are only resized, never introduced where the workload has none;
+//   - limits are only resized, never introduced where the workload has none,
+//     unless the namespace's LimitRange requires one;
 //   - every value is capped to MaxChangePercent of the live value, then clamped
-//     to the safety rails;
-//   - a request never ends above its limit.
+//     to the safety rails; a memory limit is not clamped below the floor of
+//     the container's runtime memory cap;
+//   - a request never ends above its limit;
+//   - the values pass the namespace's LimitRange.
 func BuildPlan(
 	recommendations []autoscalingv1alpha1.ContainerRecommendation,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
 	guard Guard,
 ) Plan {
-	plan := Plan{Current: make(map[string]*writer.ResourceValues)}
+	plan := Plan{Current: make(map[string]*writer.ResourceValues), Notes: map[string][]string{}}
 
 	recs := append([]autoscalingv1alpha1.ContainerRecommendation(nil), recommendations...)
 	sort.SliceStable(recs, func(i, j int) bool { return recs[i].Name < recs[j].Name })
@@ -81,12 +93,20 @@ func BuildPlan(
 		if curLimits.CPU != nil {
 			limits.CPU = guard.value(reqCPU(rec.Recommended.Limits), curLimits.CPU, guard.MinCPU, guard.MaxCPU, cpuUnits)
 		}
+		floor := guard.MemoryLimitFloors[rec.Name]
 		if curLimits.Memory != nil {
-			limits.Memory = guard.value(reqMemory(rec.Recommended.Limits), curLimits.Memory, guard.MinMemory, guard.MaxMemory, memoryUnits)
+			limits.Memory = guard.value(reqMemory(rec.Recommended.Limits), curLimits.Memory, guard.MinMemory, maxOf(guard.MaxMemory, floor), memoryUnits)
 		}
 
 		keepRequestBelowLimit(requests.CPU, &limits.CPU, curLimits.CPU)
 		keepRequestBelowLimit(requests.Memory, &limits.Memory, curLimits.Memory)
+		if guard.LimitRange != nil {
+			notes := enforceLimitRange(guard.LimitRange, policy.ResourceCPU, &requests.CPU, &limits.CPU, curLimits.CPU, nil)
+			notes = append(notes, enforceLimitRange(guard.LimitRange, policy.ResourceMemory, &requests.Memory, &limits.Memory, curLimits.Memory, floor)...)
+			if len(notes) > 0 {
+				plan.Notes[rec.Name] = notes
+			}
+		}
 
 		update := writer.ResourceUpdate{ContainerName: rec.Name}
 		if requests.CPU != nil || requests.Memory != nil {
@@ -152,6 +172,47 @@ func (g Guard) value(recommended, current, minRail, maxRail *resource.Quantity, 
 		q = &m
 	}
 	return q
+}
+
+// enforceLimitRange makes the written request and limit pass the LimitRange.
+// A limit that is not written is the live one; a limit is only added when
+// the LimitRange requires it.
+func enforceLimitRange(c *autoscalingv1alpha1.LimitRangeConstraints, res string,
+	request, limit **resource.Quantity, liveLimit, floor *resource.Quantity) []string {
+	if *request == nil {
+		return nil
+	}
+	effective := *limit
+	if effective == nil {
+		effective = liveLimit
+	}
+	e := policy.EnforceLimitRange(*request, effective, policy.BoundsFor(c, res), floor)
+	if len(e.Adjustments) == 0 {
+		return nil
+	}
+	*request = e.Request
+	if e.Limit != nil && (effective == nil || e.Limit.Cmp(*effective) != 0 || *limit != nil) {
+		*limit = e.Limit
+	}
+	notes := make([]string, 0, len(e.Adjustments)+len(e.Warnings))
+	for _, a := range e.Adjustments {
+		what := res + " request"
+		if a.Limit {
+			what = res + " limit"
+		}
+		notes = append(notes, what+": "+a.Label)
+	}
+	return append(notes, e.Warnings...)
+}
+
+func maxOf(a, b *resource.Quantity) *resource.Quantity {
+	if a == nil || b == nil {
+		return a
+	}
+	if b.Cmp(*a) > 0 {
+		return b
+	}
+	return a
 }
 
 // keepRequestBelowLimit raises the limit to the request if the request would exceed it.

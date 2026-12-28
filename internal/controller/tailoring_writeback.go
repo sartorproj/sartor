@@ -23,12 +23,11 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender"
@@ -65,19 +64,25 @@ func (r *TailoringReconciler) reconcileGitOps(
 		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
 	}
 
-	wb := r.gitWriteBack()
-	req, err := wb.Plan(ctx, tailoring, atelier, live, logger)
-	if err != nil {
-		fail(err)
-		return nil
-	}
-	result, err := wb.Apply(ctx, atelier, req)
+	req, _, err := r.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
 	if err != nil {
 		fail(err)
 		return nil
 	}
 
-	RecordWriteBack(tailoring, req.Branch, result)
+	gitProvider, err := r.GitProvider(ctx, atelier)
+	if err != nil {
+		fail(err)
+		return nil
+	}
+
+	result, err := writeback.Apply(ctx, gitProvider, req)
+	if err != nil {
+		fail(err)
+		return nil
+	}
+
+	r.RecordWriteBack(tailoring, req, result)
 	if result.PR != nil {
 		logger.Info("Git write-back done", "outcome", result.Outcome, "pr", result.PR.URL)
 	}
@@ -85,111 +90,65 @@ func (r *TailoringReconciler) reconcileGitOps(
 	return result.Autoscalers
 }
 
-func (r *TailoringReconciler) gitWriteBack() GitWriteBack {
-	return GitWriteBack{
-		Reader:              r.Client,
-		ControllerNamespace: r.ControllerNamespace,
-		LiveFromPods:        r.metricsOnly(),
-		NewGitProvider:      r.NewGitProvider,
-	}
-}
-
-// GitWriteBack writes the last analysis of a Tailoring to Git. The controller
-// runs it after every analysis of an active Tailoring; the API server's
-// apply_recommendations MCP tool runs it on request.
-type GitWriteBack struct {
-	// Reader reads the Tailoring's FitProfile and the Atelier's Git Secret.
-	// It should not be backed by a cluster-wide Secret informer.
-	Reader client.Reader
-	// ControllerNamespace is the only namespace the Git Secret is read from.
-	ControllerNamespace string
-	// LiveFromPods means the live values were not read from the workload
-	// spec: containers missing from Git are skipped instead of failing, and
-	// helm write-back needs a single container.
-	LiveFromPods bool
-	// NewGitProvider creates the Git provider; defaults to DefaultGitProviderFactory.
-	NewGitProvider GitProviderFactory
-}
-
-// Plan builds the write-back request of the Tailoring's last analysis without
-// reading Secrets or contacting Git: the target file and branches, and the
-// values to write after the safety rails and maxChangePercent of the
-// FitProfile. live holds the current values of the workload's containers.
-func (w GitWriteBack) Plan(
+// PrepareWriteBack builds the Git write-back of the Tailoring's last analysis
+// as the controller writes it: the request from spec.writeBack and the
+// Atelier's prSettings, and the plan guarded by the safety rails and the
+// FitProfile's maxChangePercent against live, the live requests and limits
+// per container. It reads the FitProfile but neither Secrets nor Git.
+func (r *TailoringReconciler) PrepareWriteBack(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
 	logger logr.Logger,
-) (writeback.Request, error) {
+) (writeback.Request, writeback.Plan, error) {
 	if tailoring.Status.LastAnalysis == nil {
-		return writeback.Request{}, errors.New("the Tailoring has not been analyzed yet")
+		return writeback.Request{}, writeback.Plan{}, errors.New("the Tailoring has not been analyzed yet")
 	}
 	req, err := buildWriteBackRequest(tailoring, atelier)
 	if err != nil {
-		return writeback.Request{}, err
+		return writeback.Request{}, writeback.Plan{}, err
 	}
-	plan := writeback.BuildPlan(tailoring.Status.LastAnalysis.Containers, live, writeBackGuard(ctx, w.Reader, tailoring, atelier, logger))
+
+	plan := writeback.BuildPlan(tailoring.Status.LastAnalysis.Containers, live, r.writeBackGuard(ctx, tailoring, atelier, logger))
 	req.Updates = plan.Updates
 	req.Current = plan.Current
 	req.Autoscalers = tailoring.Status.Autoscalers
-	req.LiveFromPods = w.LiveFromPods
+	req.LiveFromPods = r.metricsOnly()
 	req.AlignedResources = alignedResources(tailoring)
 	req.VPABounds = vpaWriteBackBounds(tailoring)
 	req.Body = buildPRBody(tailoring, plan)
-	return req, nil
+	return req, plan, nil
 }
 
-// Apply writes a request built by Plan to Git with the credentials of the
-// Atelier. Like writeback.Apply, it reuses the open pull request of the
-// Tailoring's branch and writes nothing when Git already has the values.
-func (w GitWriteBack) Apply(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, req writeback.Request) (*writeback.Result, error) {
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	ghCfg, err := loadGitHubConfig(ctx, w.Reader, atelier, w.ControllerNamespace)
+// GitProvider creates the Git provider from the credentials Secret that the
+// Atelier references, read from the controller namespace only.
+func (r *TailoringReconciler) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
+	ghCfg, err := loadGitHubConfig(ctx, r.Client, atelier, r.ControllerNamespace)
 	if err != nil {
 		return nil, err
 	}
-	newProvider := w.NewGitProvider
+	newProvider := r.NewGitProvider
 	if newProvider == nil {
 		newProvider = DefaultGitProviderFactory
 	}
-	gitProvider, err := newProvider(ghCfg)
-	if err != nil {
-		return nil, err
-	}
-	return writeback.Apply(ctx, gitProvider, req)
+	return newProvider(ghCfg)
 }
 
-// RecordWriteBack records a successful write-back to branch in the Tailoring
-// status: the branch, the time of a new commit, and the open pull request
-// with the PRCreated condition.
-func RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, branch string, result *writeback.Result) {
-	tailoring.Status.BranchName = branch
+// RecordWriteBack records a successful write-back of req in the Tailoring
+// status: the branch, the pull request and the PRCreated condition.
+func (r *TailoringReconciler) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
+	tailoring.Status.BranchName = req.Branch
 	if result.CommitSHA != "" {
 		tailoring.Status.LastPRUpdateTime = &metav1.Time{Time: time.Now()}
 	}
-	if result.PR == nil {
-		return
+	if result.PR != nil {
+		tailoring.Status.PRNumber = result.PR.Number
+		tailoring.Status.PRUrl = result.PR.URL
+		tailoring.Status.PRState = autoscalingv1alpha1.PRStateOpen
+		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionTrue, string(result.Outcome),
+			fmt.Sprintf("Pull request #%d: %s", result.PR.Number, result.PR.URL))
 	}
-	tailoring.Status.PRNumber = result.PR.Number
-	tailoring.Status.PRUrl = result.PR.URL
-	tailoring.Status.PRState = autoscalingv1alpha1.PRStateOpen
-	meta.SetStatusCondition(&tailoring.Status.Conditions, metav1.Condition{
-		Type:               ConditionTypePRCreated,
-		Status:             metav1.ConditionTrue,
-		LastTransitionTime: metav1.Now(),
-		Reason:             string(result.Outcome),
-		Message:            fmt.Sprintf("Pull request #%d: %s", result.PR.Number, result.PR.URL),
-	})
-}
-
-// ValidateWriteBack checks the Tailoring's writeBack spec against the
-// Atelier without reading Secrets or contacting Git.
-func ValidateWriteBack(tailoring *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) error {
-	_, err := buildWriteBackRequest(tailoring, atelier)
-	return err
 }
 
 // buildWriteBackRequest validates the Tailoring's writeBack spec without contacting Git.
@@ -229,15 +188,14 @@ func buildWriteBackRequest(
 }
 
 // writeBackGuard collects the limits applied to every value written to Git.
-func writeBackGuard(
+func (r *TailoringReconciler) writeBackGuard(
 	ctx context.Context,
-	reader client.Reader,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	logger logr.Logger,
 ) writeback.Guard {
-	rails := atelierSafetyRails(atelier)
-	profile := resolveFitProfileFrom(ctx, reader, tailoring, recommender.NewCalculator().GetRegistry(), logger)
+	rails := r.getSafetyRails(atelier)
+	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
 	applySafetyRailsOverride(&rails, profile.safetyRails)
 	params := profile.params
 
@@ -249,6 +207,20 @@ func writeBackGuard(
 	}
 	if v, ok := params["maxChangePercent"].(float64); ok && v >= 0 {
 		guard.MaxChangePercent = v
+	}
+	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
+		guard.LimitRange = ex.LimitRange
+		for _, c := range ex.Containers {
+			for _, rc := range c.RuntimeMemoryCaps {
+				if f := guard.MemoryLimitFloors[c.Name]; f == nil || rc.MinimumLimit.Cmp(*f) > 0 {
+					if guard.MemoryLimitFloors == nil {
+						guard.MemoryLimitFloors = map[string]*resource.Quantity{}
+					}
+					q := rc.MinimumLimit.DeepCopy()
+					guard.MemoryLimitFloors[c.Name] = &q
+				}
+			}
+		}
 	}
 	return guard
 }
@@ -266,14 +238,54 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) 
 		}
 	}
 
-	return writer.GeneratePRDescriptionDetailed(plan.Updates, writer.PRDescriptionOptions{
+	opts := writer.PRDescriptionOptions{
 		AnalysisWindow:   analysis.AnalysisWindow.Duration.String(),
 		TargetName:       tailoring.Spec.Target.Name,
 		TargetKind:       tailoring.Spec.Target.Kind,
 		Namespace:        tailoring.TargetNamespace(),
 		CurrentResources: plan.Current,
 		Metrics:          metrics,
-	})
+		Notes:            map[string][]string{},
+	}
+	if ex := analysis.Explanation; ex != nil {
+		opts.Policy = policyLines(ex.Policy)
+		for _, c := range ex.Containers {
+			var notes []string
+			for _, g := range c.Guards {
+				if g.Clamped {
+					notes = append(notes, fmt.Sprintf("%s guard (%s): %s", g.Guard, g.Resource, g.Message))
+				}
+			}
+			notes = append(notes, c.Warnings...)
+			opts.Notes[c.Name] = notes
+		}
+	}
+	for name, n := range plan.Notes {
+		opts.Notes[name] = append(opts.Notes[name], n...)
+	}
+	return writer.GeneratePRDescriptionDetailed(plan.Updates, opts)
+}
+
+// policyLines describes the applied recommendation policy for the PR body.
+func policyLines(p *autoscalingv1alpha1.AppliedPolicy) []string {
+	if p == nil {
+		return nil
+	}
+	memLimit := string(p.MemoryLimit)
+	if p.MemoryLimit == autoscalingv1alpha1.MemoryLimitRequestPlusHeadroom && p.MemoryHeadroomPercent != nil {
+		memLimit = fmt.Sprintf("%s (%d%%)", memLimit, *p.MemoryHeadroomPercent)
+	}
+	cpuLimit := string(p.CPULimit)
+	if p.CPULimit == autoscalingv1alpha1.CPULimitRatio {
+		cpuLimit = fmt.Sprintf("%s (%s x request)", cpuLimit, p.CPULimitRatio)
+	}
+	return []string{
+		fmt.Sprintf("Memory requests cover the P%d working set of the busiest pod", p.MemoryRequestPercentile),
+		"Memory limit policy: " + memLimit,
+		"CPU limit policy: " + cpuLimit,
+		"Runtime memory cap guard: " + p.RuntimeMemoryCap,
+		"Policy source: " + p.Source,
+	}
 }
 
 func quantityString(q *resource.Quantity) string {

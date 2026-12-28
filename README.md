@@ -32,6 +32,7 @@
 - 🔄 **GitOps Integration**: Creates PRs for raw YAML, Helm, and Kustomize
 - 🚨 **OOM Protection** (opt-in): Raises memory limits after OOMKilled events for workloads with an active Tailoring
 - 🛡️ **Safety Rails**: Configurable min/max limits to prevent over-optimization
+- 🧱 **Limit Policy and Guards**: Memory limit equals request and no cpu limit by default (configurable globally and per workload); memory limits never drop below runtime heap caps (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`), values always satisfy the namespace LimitRange, and every recommendation lists the guards that applied
 - ⏸️ **Dry-Run Mode**: Preview recommendations without creating PRs
 - 📈 **Cost-Aware**: OpenCost integration for cost-based prioritization (coming soon)
 
@@ -205,7 +206,9 @@ flowchart TB
 
 **Autoscalers**: with raw write-back, a VerticalPodAutoscaler or KEDA ScaledObject for the workload in the same file is kept consistent: VPA `minAllowed`/`maxAllowed` are widened to contain the new requests (not for `updateMode: Off`), and cpu/memory `Utilization` triggers are rescaled so the workload scales at the same absolute usage (`AverageValue` and other trigger types are left unchanged). An HPA with a cpu/memory `Utilization` target is not edited; the `ScalingPointShifted` condition and the PR description flag that its scaling point moves.
 
-Recommendations take the autoscalers into account (`status.scaling`, see the [API reference](docs/api-reference.md#scaling-summary)): with an HPA or ScaledObject `Utilization` target, requests are sized so the target matches the typical per-pod usage at the typical replica count from the replica history, and the expected replica range is recorded; such triggers are then left unchanged. With a VPA, spiky usage (P99 at least twice the median) gets a baseline request plus recommended VPA `minAllowed`/`maxAllowed` covering the peaks, honouring `updateMode` (`Off` only recommends) and written by raw write-back; steady usage keeps the per-pod recommendation. A VPA and an HPA acting on the same resource are flagged with the `AutoscalerConflict` condition and left as they are.
+Recommendations take the autoscalers into account (`status.scaling`, see the [API reference](docs/api-reference.md#scaling-summary)): with an HPA or ScaledObject `Utilization` target, requests are sized so the target matches the typical per-pod usage at the typical replica count from the replica history, and the expected replica range is recorded; such triggers are then left unchanged. With a VPA, spiky usage (P99 at least twice the median) gets a baseline request plus recommended VPA `minAllowed`/`maxAllowed` covering the peaks, honouring `updateMode` (`Off` only recommends) and written by raw write-back; steady usage keeps the per-pod recommendation. A VPA and an HPA acting on the same resource are flagged with the `AutoscalerConflict` condition and left as they are. For every request a horizontal autoscaler scales on, `status.scaling` estimates the utilization and the replica count the recommendation leads to, and a request sized per pod is never lowered so far that its estimated utilization exceeds the target.
+
+**Recommendation policy**: memory requests cover the P95 (configurable) of the busiest pod; by default the memory limit equals the request and no cpu limit is recommended. Memory limits stay above runtime heap and memory caps found in the pod template (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`, also inside `NODE_OPTIONS`, `JAVA_TOOL_OPTIONS` and `JAVA_OPTS`), with a warning to lower the cap together with the limit, and values always satisfy the namespace's LimitRange. Configure it with `recommendationPolicy` on the Atelier and override it per Tailoring; see the [configuration reference](docs/configuration.md#recommendationpolicy).
 
 **Pod matching**: Metrics are matched to a workload's pods with kind-specific, anchored pod name patterns (for example `<name>-<hash>-<suffix>` for Deployments and `<name>-<ordinal>` for StatefulSets), so `api` never picks up pods of `api-worker`. When kube-state-metrics is present (`kube_pod_owner`, `kube_replicaset_owner`), pods are matched by their owner instead. Usage is aggregated with `max` across all pods of the workload.
 
@@ -217,23 +220,39 @@ Recommendations take the autoscalers into account (`status.scaling`, see the [AP
 
 ### Connecting an MCP client
 
-The server serves an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, stateless, so any replica can answer any request). It is read-only unless `--mcp-allow-writes` is set. These tools never change anything:
+The server serves an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, stateless, so any replica can answer any request). By default it has five read-only tools:
 
 - `list_tailorings`: Tailorings with their target workload and state, and the current vs. recommended requests and limits of each container.
 - `get_tailoring`: the full status of one Tailoring, the explanation of its last analysis and the autoscaler advice (`autoscalingFit`).
 - `get_workload_metrics`: a container's CPU or memory usage from Prometheus, aggregated across the pods of its workload.
 - `get_savings_summary`: the savings of `GET /api/v1/analytics/savings`.
-- `list_recommendations`: the recommendations of the Tailorings matching the filters below, with the current vs. recommended values per container, the estimated saving (request change x replicas), a short reason from `status.lastAnalysis.explanation`, and whether the recommendation can be applied (and why not).
+- `list_recommendations`: the recommendation of every workload matching the filters below: cluster, Tailoring, target workload, current vs. recommended requests and limits per container, estimated saving (`(current - recommended requests) x replicas`, in cores and GiB), a short reason built from `status.lastAnalysis.explanation`, and whether it can be applied. Sorted by cluster, workload namespace and workload name, and paginated with `limit` (default 50, at most 200) and `offset`; `nextOffset` is set while more entries remain.
 
-With `--mcp-allow-writes`, one more tool writes to Git:
+With `--mcp-allow-writes`, a sixth tool writes recommendations to Git:
 
-- `apply_recommendations`: writes the recommendations of the matching Tailorings to Git, one pull request per Tailoring (see [Applying recommendations](#applying-recommendations-from-an-agent)).
+- `apply_recommendations`: the same filters, plus `dryRun` (default `true`) and `confirm`. With `dryRun=true`, or without `confirm=true`, it returns the plan (every workload and every value `from` → `to`) and changes nothing: no Kubernetes write, no Git call. With `dryRun=false` and `confirm=true` it writes each workload through the controller's Git write-back and returns per workload `applied` (with the write-back outcome `Created`, `Updated` or `Unchanged`, the pull request and the commit), `skipped` (with the reason) or `failed` (with the error).
+
+**Filters.** Every Tailoring is one workload, and its `spec.target.cluster` names the cluster the workload runs in (the Atelier's `prometheus.clusterLabel` value), so the filters select workloads across all clusters whose Tailorings this server can read. They are combined with AND:
+
+| Filter | Matches | Syntax |
+|--------|---------|--------|
+| `cluster` | `spec.target.cluster` | Name or glob (`*`, `?`, `[a-z]`, `[^a-z]`, as Go's `path.Match`; `*` does not match `/`). Empty means all clusters; `*` also matches Tailorings without a cluster. |
+| `namespace` | The target workload's namespace (`spec.target.namespace`, else the Tailoring's namespace) | Exact name. |
+| `workload` | `spec.target.name` | Name or glob. A name alone matches that workload in every cluster. |
+| `labelSelector` | The labels of the **Tailoring** objects, not of the workloads | Kubernetes label selector, such as `team=example` or `tier in (web,api)`. An invalid selector is an error. |
+
+**How `apply_recommendations` writes.** It calls the same code as the controller's write-back (`--enable-git-writeback`): the request is built from `spec.writeBack` and the Atelier's `prSettings`, values are bounded by the safety rails and the FitProfile's `maxChangePercent` against the requests and limits the last analysis saw (so the plan shows the values that will be written, which may differ from the raw recommendation), and `writeback.Apply` commits to the Tailoring's own branch (`<branchPrefix><namespace>/<name>`). An open pull request on that branch gets a new commit instead of a second pull request, and nothing is committed when Git already holds the values, so applying twice does not duplicate pull requests. The pull request is then recorded in the Tailoring status, as the controller does. The controller's cooldown (`prSettings.cooldownPeriod`) and `minChangePercent` threshold are not applied: they schedule automatic write-backs, while this is an explicit request.
+
+Workloads are skipped with a reason when they cannot be applied: `noRecommendation` (not analyzed yet, or no usage samples), `paused` (`spec.paused`), `ignored` (`status.ignored`: the last pull request was closed with the `sartor-ignore` label), `targetNotFound`, `podsDisagree` (pods report different requests, for example during a rollout), `invalidWriteBack` (the `spec.writeBack` settings are invalid) and `noChange` (the bounded values equal the current ones). The first five are also reported by `list_recommendations`.
+
+Safety limits: at least one filter that can exclude workloads is required (an empty filter, or only `*` patterns, is refused); one call changes at most 20 workloads, otherwise it is refused before anything is written; at most 50 skipped workloads are listed (`skippedByReason` counts all of them); a call stops after 3 minutes and reports the workloads it did not reach as failed. The Git credentials are read from the Secret the Atelier references, only from the server's own namespace (`POD_NAMESPACE`, falling back to the service account namespace), so the server must run in the controller's namespace. Its service account needs `get` on that Secret and `update` on `tailorings/status`.
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--enable-mcp` | `true` | Serve the MCP server on `/mcp`. |
 | `--mcp-auth` | `false` | Require the REST API's API keys on `/mcp` (`Authorization: Bearer <key>` or `X-API-Key`). When `false`, `/mcp` is served without API-key checks even if API keys are loaded, and a warning is logged at startup. The REST API keeps its authentication either way, and so does every other path, including `/mcp/...`. |
-| `--mcp-allow-writes` | `false` | Register `apply_recommendations`. When `false`, the tool is not registered and does not appear in `tools/list`. It is only registered together with `--mcp-auth=true` and at least one loaded API key: otherwise `/mcp` accepts every request, so the server logs an error, does not register the tool and keeps serving the read-only tools. |
+| `--mcp-allow-writes` | `false` | Register `apply_recommendations`. When `false`, the tool does not exist. When `true` but `--mcp-auth=false`, or when no API key is loaded, the tool is not registered and an error is logged at startup, so an unauthenticated `/mcp` can never write. |
+| `--workload-source` | `kubernetes` | Set it to the controller's `--workload-source`. With `metrics`, `apply_recommendations` skips containers that are missing from the Git file, as the controller does in metrics-only mode. Only used with `--mcp-allow-writes`. |
 
 Without `--mcp-auth` (the default), limit who can reach the server, for example with a NetworkPolicy, and connect with:
 
@@ -247,39 +266,9 @@ With `--mcp-auth=true`, pass one of the API keys:
 claude mcp add --transport http sartor http://sartor.example.com:8080/mcp --header "Authorization: Bearer $SARTOR_API_KEY"
 ```
 
+With `--mcp-auth=true --mcp-allow-writes`, the same command also exposes `apply_recommendations`. MCP clients see it annotated as destructive and not idempotent, and the server instructions ask agents to show the dry-run plan and get approval before calling it with `dryRun=false` and `confirm=true`.
+
 Requests that reach the server on a loopback address must use a loopback `Host` (DNS-rebinding protection), so a proxy in front of the server should connect to the pod IP rather than `127.0.0.1`. `kubectl port-forward` to `http://localhost:8080/mcp` works.
-
-#### Applying recommendations from an agent
-
-`list_recommendations` and `apply_recommendations` take the same filters, all matched in the server:
-
-| Filter | Matches |
-|--------|---------|
-| `namespace` | The target workload's namespace (`spec.target.namespace`, which defaults to the Tailoring's namespace): a name, a glob (`*` any characters, `?` one character, e.g. `example-*`), or `*` for every namespace. |
-| `workload` | The target workload's name, or a glob. |
-| `labelSelector` | A Kubernetes label selector (`team=example`, `tier in (web,api),!canary`) matched against the labels of the **Tailoring**, not of the workload: in metrics-only mode the server has no access to the workload's cluster. An invalid selector is an error. |
-| `cluster` | `spec.target.cluster` (set when the Atelier sets `prometheus.clusterLabel`), or a glob. |
-
-Values are validated before anything is listed: names must be valid Kubernetes names, globs may only add `*` and `?`, and nothing else (brackets, quotes, regular expressions) is accepted. Results are sorted by Tailoring namespace and name and paginated: `list_recommendations` returns at most 200 entries per call (default 50), `apply_recommendations` handles at most 20 Tailorings per call (default 20); pass `nextOffset` as `offset` for the next page.
-
-`apply_recommendations` requires `namespace`, so that "everything" is always explicit: `namespace: "*"` applies in every namespace, and a call without `namespace` is refused, whatever the other filters. It runs in two steps:
-
-1. With `dryRun` omitted or `true`, or without `confirm: true`, it changes nothing (no Kubernetes write, no Secret read, no Git call) and returns the plan: per Tailoring, the exact values that would be written (`from` -> `to`, after the safety rails and the FitProfile's `maxChangePercent`), the repository, file and branch, or why it is skipped.
-2. With `dryRun: false` and `confirm: true`, it writes the planned Tailorings and returns per Tailoring `applied` (outcome `created`, `updated` or `unchanged`, pull request number and URL, commit SHA), `skipped` with the reason, or `failed` with the error. One failure does not stop the others.
-
-It uses the controller's write-back (`GitWriteBack`, the same code that runs after each analysis): the Sartor branch `<branchPrefix><namespace>/<name>` of the Tailoring, one commit, one pull request, and the pull request recorded in the Tailoring status. Re-applying is safe: an open pull request on that branch is reused, and values already in Git are not committed again. The values come from the last analysis (`status.lastAnalysis`), not from a new one. Tailorings are skipped when they are `paused` (paused Tailorings never write to Git), `ignored` (a Sartor pull request was closed with the `sartor-ignore` label), have `noRecommendation` yet, their target was not found (`targetNotFound`), their pods disagreed at the last analysis (`podsDisagree`), their `spec.writeBack` is invalid (`invalidWriteBack`), or nothing would change (`noChange`). An explicit apply does not wait for `prSettings.cooldownPeriod` or `prSettings.minChangePercent`, which only pace the controller's automatic pull requests.
-
-The server then needs what the controller's write-back needs: `get` on the Atelier's Git credentials Secret in its own namespace (`POD_NAMESPACE`, so run it in the controller's namespace), `get` on FitProfiles, and `update` on `tailorings/status`. Every write is logged by the server.
-
-Example calls an agent makes for "apply all recommendations for team=example in example-namespace":
-
-```json
-{"name": "list_recommendations", "arguments": {"namespace": "example-namespace", "labelSelector": "team=example"}}
-{"name": "apply_recommendations", "arguments": {"namespace": "example-namespace", "labelSelector": "team=example"}}
-{"name": "apply_recommendations", "arguments": {"namespace": "example-namespace", "labelSelector": "team=example", "dryRun": false, "confirm": true}}
-```
-
-**Several clusters**: one server reads the Tailorings of the cluster it runs in. When those Tailorings target workloads in several clusters (metrics-only mode with `spec.target.cluster`), the `cluster` filter selects them, and omitting it covers all of them, e.g. `{"namespace": "*", "workload": "api"}` for workload `api` in every cluster. When every cluster runs its own Sartor, add one MCP server per cluster to the agent.
 
 ### Not yet supported
 
@@ -343,7 +332,7 @@ make build
 - [x] Phase 1: Foundation (MVP)
 - [x] Phase 2: Integrations (Helm, Kustomize, ArgoCD, OOM)
 - [ ] Phase 3: Intelligence (OpenCost, priority queue, anomaly detection)
-- [ ] Phase 4: Interface & GreenOps (MCP server with opt-in apply done; UI dashboard, CO2 calculations)
+- [ ] Phase 4: Interface & GreenOps (MCP server done; UI dashboard, CO2 calculations)
 
 See [VISION.md](VISION.md) for detailed roadmap.
 

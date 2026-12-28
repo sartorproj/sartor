@@ -17,6 +17,7 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 | `argocd` | ArgoCDConfig | No | ArgoCD integration settings |
 | `batchMode` | bool | No | Batch multiple changes into single PR |
 | `defaultAnalysisWindow` | Duration | No | Default time window for analysis (default: 168h) |
+| `recommendationPolicy` | RecommendationPolicy | No | Default limit policy and guards for every Tailoring; see [RecommendationPolicy](#recommendationpolicy) |
 
 ### PrometheusConfig
 
@@ -79,6 +80,60 @@ argocd:
   hardRefresh: false
 ```
 
+### RecommendationPolicy
+
+Decides how limits are derived from the recommended requests, and which guards may raise or lower the result. Set it on the Atelier for every workload and on a Tailoring to override single fields for one workload; unset fields keep the Atelier's value, else the default.
+
+```yaml
+recommendationPolicy:
+  limits:
+    memory: limit-equals-request   # or request-plus-headroom
+    memoryHeadroomPercent: 25      # request-plus-headroom only (0-1000, default 25)
+    cpu: no-limit                  # or limit-ratio
+    cpuLimitRatio: "2"             # limit-ratio only: cpu limit = request x ratio (default 2, at least 1)
+  memoryRequestPercentile: 95      # percentile of the busiest pod's memory the request covers (50-100, default 95)
+  runtimeMemoryCap:
+    enabled: true                  # default true
+    overheadPercent: 25            # optional: overrides the per-runtime overhead
+    minOverhead: 64Mi              # optional: overrides the per-runtime minimum overhead
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `limits.memory` | `limit-equals-request` | `limit-equals-request`: the memory limit equals the request, and the request is raised to cover the busiest pod's P99 plus the limits buffer (the limit the strategy derived), so the pod gets the Guaranteed memory it is scheduled for. `request-plus-headroom`: the limit is the request plus `memoryHeadroomPercent`, and at least the strategy's limit. |
+| `limits.cpu` | `no-limit` | `no-limit`: no cpu limit is recommended, because cpu is throttled rather than OOM-killed. Write-back leaves an existing cpu limit in place and only raises it to stay at or above the request. `limit-ratio`: the limit is the request times `cpuLimitRatio`, within the `maxCPU` rail. |
+| `memoryRequestPercentile` | `95` | The memory request is at least this percentile of the busiest pod's working set over the analysis window (the pod with the highest usage at each sample), not of the average pod. P95 and P99 reuse the usage queries; other percentiles add one query. When it cannot be read, P95 is used and a warning says so. |
+| `runtimeMemoryCap.enabled` | `true` | Detects runtime heap and memory caps in the targeted containers and keeps the memory limit at or above cap plus overhead. |
+
+Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy written before validation) fall back to the default, with a warning in the explanation.
+
+**Guards.** After the strategy and the autoscaler adjustment, every container goes through these guards, in this order; each is reported in `status.lastAnalysis.explanation.containers[].guards` with whether it changed a value (`clamped`):
+
+1. `PeakPodMemory`: the memory request covers `memoryRequestPercentile` of the busiest pod (capped at the `maxMemory` rail).
+2. `ObservedPeak`: the memory limit covers the strategy's limit (P99 of the busiest pod plus the limits buffer, within the change rails).
+3. `RuntimeMemoryCap`: the memory limit covers the runtime cap plus overhead. This guard takes precedence over the `maxMemory` rail for the limit; the request stays within the rail. A warning names the setting to lower together with the limit.
+4. `LimitRange`: the values satisfy every `Container` LimitRange of the namespace: `min`, `max`, the `default` limit admission would apply when no limit is set, and `maxLimitRequestRatio`. When the LimitRange requires a limit (a `maxLimitRequestRatio`, or a default limit below the request), one is set regardless of the limit policy. When the LimitRange contradicts a runtime cap (a `max` below cap plus overhead), the LimitRange wins, because admission would reject anything else, and a warning says the container can be OOM-killed.
+5. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported.
+6. `Autoscaler`: see [Autoscalers](#autoscalers).
+
+**Runtime memory caps.** Only the containers of the pod template are read; init containers are ignored. Each container's caps only affect its own recommendation.
+
+| Runtime | Settings | Default overhead |
+|---------|----------|------------------|
+| Node.js | `--max-old-space-size=N` or `--max-old-space-size N` (MiB) in the command, args or `NODE_OPTIONS` | 25%, at least 64Mi |
+| JVM | `-Xmx` with `k`, `m`, `g`, `t` or no suffix (bytes), and `-XX:MaxHeapSize=` in the command, args, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS` or `_JAVA_OPTIONS` | 25%, at least 128Mi |
+| Go | `GOMEMLIMIT` (`B`, `KiB`, `MiB`, `GiB`, `TiB` or plain bytes; `off` is no cap) | 10%, at least 32Mi |
+
+When a runtime's cap is set in several places, the one the runtime uses wins: for Node.js the command line over `NODE_OPTIONS`; for the JVM `_JAVA_OPTIONS`, then the command line and `JAVA_OPTS` (the larger value, because start scripts may place either last), then `JDK_JAVA_OPTIONS`, then `JAVA_TOOL_OPTIONS`; within one source the last setting wins. `$(VAR)` references to literal variables are expanded, and options inside `sh -c` scripts are found. Values the controller cannot read, such as a variable set from a ConfigMap or Secret (`valueFrom`, `envFrom`) or a malformed value, are ignored with a warning; detection never fails the analysis. Caps are not read in metrics-only mode, where the pod spec is not available (`policy.runtimeMemoryCap: unavailable`).
+
+**Autoscalers.** HPAs (`autoscaling/v2`) and KEDA ScaledObjects that target the workload are considered; HPAs that target another workload are not. Only cpu and memory `Utilization` targets (Resource and ContainerResource metrics, and KEDA `cpu`/`memory` triggers with `metricType: Utilization`) depend on the request; `AverageValue` targets and other metrics do not. For those targets, `status.scaling.containers[].{cpu,memory}.impact` reports the target, the per-pod usage, the current and recommended utilization, the typical replica count and the replica count the HPA algorithm is estimated to settle at (10% tolerance, within `minReplicas`/`maxReplicas`). When a request is sized per pod (no replica history, competing autoscalers) and the estimated utilization would exceed the target, the request is raised to `usage / target` (`utilizationGuard` step), so a smaller request does not scale the workload out.
+
+**Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. A limit is only introduced where the workload has none when the LimitRange requires one. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
+
+**Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`.
+
+The controller needs `get`, `list` and `watch` on `limitranges` (included in the generated ClusterRole).
+
 ## Tailoring
 
 The `Tailoring` resource is namespace-scoped and defines per-workload optimization.
@@ -92,6 +147,7 @@ The `Tailoring` resource is namespace-scoped and defines per-workload optimizati
 | `writeBack` | WriteBackConfig | Yes | GitOps configuration |
 | `analysisWindow` | Duration | No | Time window for metrics (default from Atelier) |
 | `paused` | bool | No | Dry-run mode (no PRs created) |
+| `recommendationPolicy` | RecommendationPolicy | No | Overrides fields of the Atelier's `recommendationPolicy` for this workload |
 
 ### TargetRef
 
@@ -134,9 +190,10 @@ writeBack:
 - `nextAnalysisTime`: When the next analysis is scheduled
 - `lastAnalysis`: Latest analysis results
   - `lastAnalysis.replicas`: Desired replica count of the target at analysis time, from kube-state-metrics; unset when not reported (see the [API reference](api-reference.md#tailoring-status-fields))
+  - `lastAnalysis.explanation.policy`, `.limitRange`, `.containers[].guards`, `.containers[].warnings`, `.containers[].runtimeMemoryCaps`: The applied [recommendation policy](#recommendationpolicy), the LimitRange constraints, and per container the guards, warnings and runtime caps
 - `recommendedResources`: Current recommendations
 - `lastCutRef`: Reference to most recent Cut
-- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown) and `AutoscalerConflict` (`True` when two autoscalers act on the same resource)
+- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown) `AutoscalerConflict` (`True` when two autoscalers act on the same resource) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
 
 ### CutStatus
 
@@ -148,5 +205,36 @@ writeBack:
 - `argoCDSyncTriggered`: Whether ArgoCD sync was triggered
 
 ## Examples
+
+A recommendation policy that keeps memory headroom for every workload, with one workload that also gets cpu limits and sizes its memory request from P99:
+
+```yaml
+apiVersion: autoscaling.sartorproj.io/v1alpha1
+kind: Atelier
+metadata:
+  name: default
+spec:
+  # prometheus, gitProvider, ...
+  recommendationPolicy:
+    limits:
+      memory: request-plus-headroom
+      memoryHeadroomPercent: 20
+---
+apiVersion: autoscaling.sartorproj.io/v1alpha1
+kind: Tailoring
+metadata:
+  name: example-app
+  namespace: example-namespace
+spec:
+  target:
+    kind: Deployment
+    name: example-app
+  # fitProfileRef, writeBack, ...
+  recommendationPolicy:
+    limits:
+      cpu: limit-ratio
+      cpuLimitRatio: "3"
+    memoryRequestPercentile: 99
+```
 
 See [examples/](../examples/) directory for complete examples.

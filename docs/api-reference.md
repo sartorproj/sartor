@@ -61,6 +61,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `status.scaling` | How the recommendation was combined with the autoscalers; see [Scaling summary](#scaling-summary). |
 | `status.lastAnalysis.explanation` | The calculation steps of every recommended value and the autoscaling advice; see [Recommendation explanation](#recommendation-explanation). Unset for analyses made before it was introduced. |
 | `AutoscalerConflict` condition | `True` (reason `AutoscalersConflict`) when two autoscalers act on the same resource (for example a VPA that is not `Off` and an HPA with a Utilization target on cpu) or several HPAs or VPAs target the workload; the message lists them. `False` (reason `NoConflict`) otherwise; absent without autoscalers. |
+| `RuntimeMemoryCap` condition | `True` (reason `LimitRaisedForRuntimeCap`) when a runtime heap or memory cap (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`) raised a memory limit; the message names the setting to lower together with the limit. `False` (reason `LimitFitsRuntimeCap`) when the limit already leaves room for the cap. Absent when no container has a cap. |
 | `ScalingPointShifted` condition | `True` when a request an HPA Utilization target is relative to changes and nothing keeps the scaling point. `False` with reason `SizedForUtilizationTarget` when the only changed requests are the ones sized for the target. |
 
 ### Scaling Summary
@@ -70,6 +71,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 - **HPA or ScaledObject with a cpu/memory `Utilization` target**: the request is sized so the target corresponds to the typical per-pod usage at the typical replica count: `request = per-pod usage / target`. The per-pod usage is the median over the analysis window of the usage summed over all pods, divided by the typical (median) replica count; without the summed usage, the busiest pod's median. The replica range comes from the replica history (clamped to the HPA's bounds), else from the current replica count. With `minReplicas = maxReplicas`, no replica count, a typical count of zero or no usage, the request stays sized per pod. Resources without a Utilization target (external, pods, object metrics, `AverageValue`) are sized per pod. Raw write-back leaves the ScaledObject's Utilization trigger for a resource sized this way unchanged.
 - **VPA**: usage is spiky when its P99 is at least twice its median (`peakToBaseline`). For spiky usage the VPA is given `minAllowed` (median + 20%) and `maxAllowed` (observed maximum + 20%, and at least the per-pod request) so it can follow the peaks. With `updateMode` `Auto`, `Recreate` or `InPlaceOrRecreate` the request is lowered to the baseline; with `Initial` it stays per pod; with `Off` the bounds are only recommended (`writeBack: false`). Steady usage keeps the per-pod recommendation. Container policies with `mode: Off` or without the resource in `controlledResources` are respected. With raw write-back the bounds are written into the VPA in the same file: `minAllowed` is set, `maxAllowed` is raised but never lowered. Other write-back types only recommend them.
 - **Conflicts**: a VPA (not `Off`) and an HPA Utilization target on the same resource, several HPAs or several VPAs are flagged in `conflicts` and the `AutoscalerConflict` condition; the affected requests stay sized per pod and the autoscalers are left as they are. An HPA on a DaemonSet is ignored.
+- **Utilization guard and impact**: when a request on a resource with a Utilization target is sized per pod (no replica history, several competing horizontal autoscalers) and the estimated utilization (per-pod usage / request) would exceed the target, the request is raised to `per-pod usage / target`, so it does not scale the workload out. After every adjustment, including the [recommendation policy](configuration.md#recommendationpolicy), `impact` estimates the result from the final request: current and recommended utilization, and the replica count the HPA algorithm settles at (`ceil(typical x utilization / target)`, unchanged within 10%, within `minReplicas`/`maxReplicas`). With several autoscalers the lowest target is used. `AverageValue` targets and other metrics do not depend on the request and are only listed.
 - Memory of a container that was OOM-killed is never lowered below its current request. Safety rails apply to adjusted requests, and write-back still applies the FitProfile's `maxChangePercent`, so a large adjustment is reached over several PRs.
 
 ```json
@@ -87,7 +89,18 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
         "targetUtilization": 60,
         "perPodUsage": "350m",
         "peakToBaseline": "1.12",
-        "reason": "Sized so the 60% cpu Utilization target of HorizontalPodAutoscaler web matches the typical per-pod usage (350m, median of the summed usage per replica) at 4 replicas."
+        "reason": "Sized so the 60% cpu Utilization target of HorizontalPodAutoscaler web matches the typical per-pod usage (350m, median of the summed usage per replica) at 4 replicas.",
+        "impact": {
+          "autoscaler": "HorizontalPodAutoscaler/web",
+          "targetUtilization": 60,
+          "perPodUsage": "350m",
+          "currentRequest": "500m",
+          "currentUtilization": 70,
+          "recommendedUtilization": 60,
+          "typicalReplicas": 4,
+          "estimatedReplicas": 4,
+          "message": "With the recommended cpu request 584m, the estimated cpu utilization goes from 70% to 60% against the 60% target of HorizontalPodAutoscaler/web; at 4 typical replicas it is estimated to settle at 4."
+        }
       },
       "memory": {
         "sizing": "VPABaseline",
@@ -117,26 +130,27 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `autoscalers` | The autoscalers considered, as `Kind/name` |
 | `replicas` | Expected replica range `min`/`typical`/`max`, with `source`: `History` (replica history over the analysis window), `Current` (current count only) or `Fixed` (`minReplicas = maxReplicas`) |
 | `alignedResources` | Resources whose requests were sized for an HPA Utilization target |
-| `containers[].cpu`, `containers[].memory` | `sizing` (`PerPod`, `HPAUtilization`, `VPABaseline`), `perPodRequest` (before adjustment), `request` (after), `targetUtilization`, `perPodUsage`, `peakToBaseline`, `spiky` and a `reason` |
+| `containers[].cpu`, `containers[].memory` | `sizing` (`PerPod`, `HPAUtilization`, `VPABaseline`), `perPodRequest` (before adjustment), `request` (the final recommended request), `targetUtilization`, `perPodUsage`, `peakToBaseline`, `spiky` and a `reason` |
+| `containers[].cpu.impact`, `containers[].memory.impact` | Set when a horizontal autoscaler scales on the resource's Utilization: `autoscaler`, `targetUtilization`, `perPodUsage`, `currentRequest`, `currentUtilization`, `recommendedUtilization`, `typicalReplicas`, `estimatedReplicas` (absent when the replica count is not known) and a `message` |
 | `vpa[]` | Recommended bounds per VPA and container (`minAllowed`, `maxAllowed`, and the current `currentMinAllowed`/`currentMaxAllowed` when known), `updateMode`, whether write-back applies them (`writeBack`) and why |
 | `conflicts[]` | `resource` (empty for several autoscalers of one kind), the `autoscalers` involved and a `message` |
 | `reason` | One-sentence summary |
 
 ## Recommendation Explanation
 
-`GET /api/v1/tailorings/{namespace}/{name}/explanation` returns, for each container and resource, the ordered steps that produced the recommended request and limit in the last analysis, and advice on which autoscaler fits each resource. The steps are recorded by the strategy, the OOM floor and the autoscaler adjustment while they run, and stored in `status.lastAnalysis.explanation`; the endpoint reads that field and queries nothing. The same field is part of the `GET /api/v1/tailorings/{namespace}/{name}` response.
+`GET /api/v1/tailorings/{namespace}/{name}/explanation` returns, for each container and resource, the ordered steps that produced the recommended request and limit in the last analysis, and advice on which autoscaler fits each resource. The steps are recorded by the strategy, the OOM floor, the autoscaler adjustment and the [recommendation policy](configuration.md#recommendationpolicy) while they run, and stored in `status.lastAnalysis.explanation`; the endpoint reads that field and queries nothing. The same field is part of the `GET /api/v1/tailorings/{namespace}/{name}` response.
 
 Only `GET` is allowed (`405` otherwise). An unknown Tailoring returns `404`. A Tailoring that was not analyzed yet, or whose last analysis predates this field, returns `200` with `"containers": []` and a `reason`.
 
 ### Example
 
-An HPA scales `example-api` in namespace `apps` on cpu at 60%. Over the analysis window all pods together used a median of 780m, at a median of 20 replicas: 39m per pod. At 60% that is 65m, which the 100m `minCPU` rail raises. Memory is not an HPA target, so it is sized from the busiest pod.
+An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over the analysis window all pods together used a median of 780m, at a median of 20 replicas: 39m per pod. At 60% that is 65m, which the 100m `minCPU` rail raises. Memory is not an HPA target, so it is sized from the busiest pod. With the default policy no cpu limit is recommended, and the memory limit equals the request, which is raised to the busiest pod's P99 plus the limits buffer. The container runs Node.js with `--max-old-space-size=384`, which needs a limit of at least 480Mi; the limit leaves room for it.
 
 ```json
 {
   "success": true,
   "data": {
-    "namespace": "apps",
+    "namespace": "example-namespace",
     "name": "example-api",
     "analyzedAt": "2026-01-05T10:00:00Z",
     "analysisWindow": "168h0m0s",
@@ -162,42 +176,59 @@ An HPA scales `example-api` in namespace `apps` on cpu at 60%. Over the analysis
             ]
           },
           "limit": {
-            "value": "123m",
-            "steps": [
-              {"key": "p99", "label": "P99 CPU usage of the busiest pod over the analysis window", "basis": "busiestPod",
-               "output": {"value": "95", "unit": "millicores"}},
-              {"key": "limitsBuffer", "label": "Added the 30% limits buffer", "basis": "busiestPod",
-               "inputs": [{"name": "usage", "value": "95", "unit": "millicores"}, {"name": "buffer", "value": "30", "unit": "percent"}],
-               "output": {"value": "123", "unit": "millicores"}}
-            ]
+            "reason": "No cpu limit is recommended (cpu limit policy no-limit): cpu is throttled rather than OOM-killed, and a limit only caps bursts. Write-back leaves an existing cpu limit in place, raising it only to keep it at or above the request."
           },
           "reason": "Sized so the 60% cpu Utilization target of HorizontalPodAutoscaler example-api matches the typical per-pod usage (39m, median of the summed usage per replica) at 20 replicas."
         },
         "memory": {
           "request": {
-            "value": "480Mi",
+            "value": "559Mi",
             "steps": [
               {"key": "p95", "label": "P95 memory working set of the busiest pod over the analysis window", "basis": "busiestPod",
                "output": {"value": "419430400", "unit": "bytes"}},
               {"key": "requestsBuffer", "label": "Added the 20% requests buffer", "basis": "busiestPod",
                "inputs": [{"name": "usage", "value": "419430400", "unit": "bytes"}, {"name": "buffer", "value": "20", "unit": "percent"}],
-               "output": {"value": "503316480", "unit": "bytes"}}
+               "output": {"value": "503316480", "unit": "bytes"}},
+              {"key": "limitEqualsRequest", "label": "Raised to the memory limit (memory limit policy limit-equals-request)", "basis": "rule",
+               "inputs": [{"name": "value", "value": "503316480", "unit": "bytes"}, {"name": "limit", "value": "586153984", "unit": "bytes"}],
+               "output": {"value": "586153984", "unit": "bytes"}}
             ]
           },
           "limit": {
             "value": "559Mi",
             "steps": [
-              {"key": "p99", "label": "P99 memory working set of the busiest pod over the analysis window", "basis": "busiestPod",
-               "output": {"value": "450887680", "unit": "bytes"}},
-              {"key": "limitsBuffer", "label": "Added the 30% limits buffer", "basis": "busiestPod",
-               "inputs": [{"name": "usage", "value": "450887680", "unit": "bytes"}, {"name": "buffer", "value": "30", "unit": "percent"}],
+              {"key": "limitEqualsRequest", "label": "Set to the memory request (memory limit policy limit-equals-request)", "basis": "rule",
+               "inputs": [{"name": "request", "value": "503316480", "unit": "bytes"}],
+               "output": {"value": "503316480", "unit": "bytes"}},
+              {"key": "observedPeakFloor", "label": "Raised to the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails), so usage peaks stay below the limit", "basis": "rule",
+               "inputs": [{"name": "value", "value": "503316480", "unit": "bytes"}, {"name": "observedPeak", "value": "586153984", "unit": "bytes"}],
                "output": {"value": "586153984", "unit": "bytes"}}
             ]
           },
           "reason": "HorizontalPodAutoscaler example-api does not scale on memory Utilization: sized per pod."
-        }
+        },
+        "runtimeMemoryCaps": [
+          {"runtime": "nodejs", "setting": "--max-old-space-size=384", "source": "env NODE_OPTIONS", "cap": "384Mi", "minimumLimit": "480Mi"}
+        ],
+        "guards": [
+          {"guard": "Autoscaler", "resource": "cpu", "clamped": false,
+           "message": "With the recommended cpu request 100m, the estimated cpu utilization is 39% against the 60% target of HorizontalPodAutoscaler/example-api; at 20 typical replicas it is estimated to settle at 13."},
+          {"guard": "PeakPodMemory", "resource": "memory", "clamped": false,
+           "message": "The memory request 480Mi covers the P95 working set of the busiest pod (400Mi)."},
+          {"guard": "ObservedPeak", "resource": "memory", "clamped": true,
+           "message": "The memory limit was raised from 480Mi to 559Mi, the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails); under limit-equals-request the request follows."},
+          {"guard": "RuntimeMemoryCap", "resource": "memory", "clamped": false,
+           "message": "The memory limit 559Mi leaves room for --max-old-space-size=384 (env NODE_OPTIONS): it needs at least 480Mi."}
+        ]
       }
     ],
+    "policy": {
+      "memoryLimit": "limit-equals-request",
+      "cpuLimit": "no-limit",
+      "memoryRequestPercentile": 95,
+      "runtimeMemoryCap": "enabled",
+      "source": "default"
+    },
     "autoscalingFit": {
       "rule": "hpaCPUWithSteadyMemory",
       "cpu": {
@@ -227,6 +258,11 @@ An HPA scales `example-api` in namespace `apps` on cpu at 60%. Over the analysis
 | `strategy` | Strategy of the FitProfile that produced the recommendation (`percentile`, `dsp`, `arima`) |
 | `containers[]` | One entry per container, sorted by name. Containers of the workload without usage samples, or excluded by `spec.excludeContainers`, are listed without values and with a `reason`. |
 | `containers[].cpu`, `containers[].memory` | `request` and `limit` derivations, and the `reason` of the autoscaler adjustment from `status.scaling` (absent without autoscalers) |
+| `containers[].guards[]` | The guards the recommendation passed, in order: `guard` (`Autoscaler`, `PeakPodMemory`, `ObservedPeak`, `RuntimeMemoryCap`, `LimitRange`, `NodeAllocatable`), `resource`, `clamped` (`true` when the guard changed a value) and a `message` |
+| `containers[].warnings[]` | What to act on, for example a runtime cap to lower together with the memory limit, a LimitRange that contradicts the policy, a cap larger than any node, or a setting that could not be read (a variable from a ConfigMap, a malformed value) |
+| `containers[].runtimeMemoryCaps[]` | The runtime caps found in the container spec: `runtime` (`nodejs`, `jvm`, `go`), `setting` as written, `source` (`command`, `args` or `env NAME`), `cap` and `minimumLimit` (cap plus overhead) |
+| `policy` | The applied [recommendation policy](configuration.md#recommendationpolicy): `memoryLimit`, `memoryHeadroomPercent` (request-plus-headroom), `cpuLimit`, `cpuLimitRatio` (limit-ratio), `memoryRequestPercentile`, `runtimeMemoryCap` (`enabled`, `disabled`, or `unavailable` in metrics-only mode) and `source` (`default`, `Atelier`, `Tailoring` or `Atelier+Tailoring`) |
+| `limitRange` | The combined `Container` constraints of the namespace's LimitRanges (`names`, `min`, `max`, `default`, `maxLimitRequestRatio`); absent without LimitRanges |
 | `request`, `limit` | `value` (the recommended quantity) and its `steps`. Without a recommendation, `value` and `steps` are absent and `reason` says why, for example when no usage was measured. |
 | `steps[]` | In the order they ran. The `output` of the last step is `value`. |
 | `steps[].key` | Stable identifier of the step; see the table below |
@@ -258,6 +294,14 @@ An HPA scales `example-api` in namespace `apps` on cpu at 60%. Over the analysis
 | `lowerToBaseline` | `rule` | VPA sizing: the per-pod request replaced by the baseline |
 | `roundUp`, `maxValue`, `minimumValue` | `rule` | HPA and VPA sizing: rounded up to whole millicores or MiB, bounded to the largest quantity, or raised to 1m / 1Mi |
 | `oomFloor` | `rule` | Memory of an OOM-killed container kept at its current value |
+| `utilizationGuard` | `rule` | A request sized per pod raised so the estimated utilization stays within an autoscaler's Utilization target |
+| `peakPodFloor` | `rule` | Memory request raised to `memoryRequestPercentile` of the busiest pod |
+| `limitEqualsRequest`, `requestPlusHeadroom` | `rule` | Memory limit policy: the limit set from the request, and under `limit-equals-request` the request raised to a raised limit |
+| `observedPeakFloor` | `rule` | Memory limit raised to the strategy's limit (P99 of the busiest pod plus the limits buffer) |
+| `runtimeMemoryCap` | `rule` | Memory limit raised to a runtime cap plus overhead |
+| `cpuLimitRatio` | `rule` | CPU limit policy `limit-ratio`: the request times the ratio |
+| `limitRangeMin`, `limitRangeMax`, `limitRangeRequiresLimit`, `limitRangeRatio` | `rule` | Values brought within the namespace's LimitRange |
+| `nodeAllocatable` | `rule` | Memory request lowered to the largest node's allocatable memory |
 | `limitCoversRequest` | `rule` | A limit raised to the request, because Kubernetes rejects a limit below the request |
 
 Without an HPA Utilization adjustment (no HPA, an HPA on other metrics, fixed replicas, a workload typically scaled to zero, or no replica history) no step has the `averagePerPod` basis: the values come from the busiest pod.

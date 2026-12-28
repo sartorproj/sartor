@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/api"
@@ -70,6 +71,12 @@ type ContainerMetrics struct {
 	P95Memory *resource.Quantity
 	// P99Memory is the P99 memory usage.
 	P99Memory *resource.Quantity
+	// PeakPodMemory is the MemoryRequestPercentile percentile of the
+	// busiest pod's memory working set: the memory request is sized from it
+	// and never drops below it. Nil means P95Memory is used.
+	PeakPodMemory *resource.Quantity
+	// MemoryRequestPercentile is the percentile of PeakPodMemory.
+	MemoryRequestPercentile int32
 	// CPUHistory is the CPU usage over time in cores. It is only filled for
 	// strategies that forecast from history (see GetContainerHistory).
 	CPUHistory []TimeSeriesPoint `json:"-"`
@@ -243,6 +250,40 @@ func (c *Client) GetContainerMetrics(ctx context.Context, namespace string, work
 	sort.Slice(result, func(i, j int) bool { return result[i].ContainerName < result[j].ContainerName })
 
 	return result, nil
+}
+
+// GetPeakPodMemory returns, per container, the given percentile (50-100)
+// of the busiest pod's memory working set over the window. Like P95Memory
+// it is the percentile of the per-step maximum over pods, so restarted and
+// short-lived pods are covered without averaging them away.
+func (c *Client) GetPeakPodMemory(
+	ctx context.Context, namespace string, workload Workload, window time.Duration, percentile int32,
+) (map[string]*resource.Quantity, error) {
+	if percentile < 50 || percentile > 100 {
+		return nil, fmt.Errorf("invalid memory percentile %d: must be between 50 and 100", percentile)
+	}
+	sel, err := c.newSelector(ctx, namespace, workload)
+	if err != nil {
+		return nil, err
+	}
+	metrics := make(map[string]*ContainerMetrics)
+	err = c.queryAndExtract(ctx, peakPodMemoryQuery(sel, window, percentile), time.Now(), metrics, func(m *ContainerMetrics, v float64) {
+		m.PeakPodMemory = maxQuantity(m.PeakPodMemory, resource.NewQuantity(int64(v), resource.BinarySI))
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to query P%d memory: %w", percentile, err)
+	}
+	out := make(map[string]*resource.Quantity, len(metrics))
+	for name, m := range metrics {
+		out[name] = m.PeakPodMemory
+	}
+	return out, nil
+}
+
+func peakPodMemoryQuery(sel podSelector, window time.Duration, percentile int32) string {
+	_, mem := containerUsageExprs(sel)
+	return fmt.Sprintf(`quantile_over_time(%s, (%s)[%s:5m])`,
+		strconv.FormatFloat(float64(percentile)/100, 'f', -1, 64), mem, formatDuration(window))
 }
 
 type containerMetricQuery struct {

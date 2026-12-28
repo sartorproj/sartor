@@ -21,11 +21,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,6 +45,8 @@ const testAPIKey = "example-api-key"
 var toolNames = []string{
 	"list_tailorings", "get_tailoring", "get_workload_metrics", "get_savings_summary", "list_recommendations",
 }
+
+const applyTool = "apply_recommendations"
 
 var testKeys = map[string]bool{testAPIKey: true}
 
@@ -83,7 +88,7 @@ func connect(t *testing.T, endpoint string, headers map[string]string) (*mcp.Cli
 	return cs, err
 }
 
-func listToolNames(t *testing.T, cs *mcp.ClientSession) []string {
+func requireReadOnlyTools(t *testing.T, cs *mcp.ClientSession) {
 	t.Helper()
 	res, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err)
@@ -91,12 +96,7 @@ func listToolNames(t *testing.T, cs *mcp.ClientSession) []string {
 	for _, tool := range res.Tools {
 		names = append(names, tool.Name)
 	}
-	return names
-}
-
-func requireReadOnlyTools(t *testing.T, cs *mcp.ClientSession) {
-	t.Helper()
-	assert.ElementsMatch(t, toolNames, listToolNames(t, cs))
+	assert.ElementsMatch(t, toolNames, names)
 }
 
 // do sends a request straight to the handler, so that paths are not cleaned
@@ -308,4 +308,120 @@ func TestMCP_OutlivesServerWriteTimeout(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 	assert.Error(t, err, "the REST API keeps the server's WriteTimeout")
+}
+
+// errorLog records the messages and errors logged through a logr.Logger.
+type errorLog struct {
+	errors []string
+	infos  []string
+}
+
+func (l *errorLog) logger() logr.Logger {
+	return funcr.New(func(prefix, args string) {
+		if strings.Contains(args, `"error"`) {
+			l.errors = append(l.errors, args)
+		} else {
+			l.infos = append(l.infos, args)
+		}
+	}, funcr.Options{})
+}
+
+func TestMCPWritesAllowed(t *testing.T) {
+	tests := []struct {
+		name                         string
+		enableMCP, allowWrites, auth bool
+		keys                         int
+		want                         bool
+		wantError                    string
+	}{
+		{name: "writes off", enableMCP: true, auth: true, keys: 1},
+		{name: "writes off without auth", enableMCP: true},
+		{name: "MCP off", allowWrites: true, auth: true, keys: 1},
+		{name: "auth off", enableMCP: true, allowWrites: true, keys: 1,
+			wantError: "--mcp-allow-writes requires --mcp-auth=true"},
+		{name: "auth on without keys", enableMCP: true, allowWrites: true, auth: true,
+			wantError: "requires at least one API key"},
+		{name: "auth on with keys", enableMCP: true, allowWrites: true, auth: true, keys: 2, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var log errorLog
+			got := mcpWritesAllowed(tt.enableMCP, tt.allowWrites, tt.auth, tt.keys, log.logger())
+			assert.Equal(t, tt.want, got)
+			if tt.wantError == "" {
+				assert.Empty(t, log.errors)
+				return
+			}
+			require.Len(t, log.errors, 1)
+			assert.Contains(t, log.errors[0], tt.wantError)
+			assert.Contains(t, log.errors[0], "apply_recommendations is not registered")
+		})
+	}
+}
+
+func listToolNames(t *testing.T, cs *mcp.ClientSession) []string {
+	t.Helper()
+	res, err := cs.ListTools(context.Background(), nil)
+	require.NoError(t, err)
+	names := make([]string, 0, len(res.Tools))
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+func TestMCP_ApplyToolGating(t *testing.T) {
+	writes := &api.MCPWriteOptions{ControllerNamespace: "sartor-system"}
+	withWrites := handlerOptions{apiKeys: testKeys, enableMCP: true, mcpAuth: true, mcpWrites: writes}
+	tests := []struct {
+		name    string
+		opts    handlerOptions
+		headers map[string]string
+		want    bool
+	}{
+		{"flag off", handlerOptions{apiKeys: testKeys, enableMCP: true, mcpAuth: true}, bearer(testAPIKey), false},
+		{"writes without auth", handlerOptions{apiKeys: testKeys, enableMCP: true, mcpWrites: writes}, nil, false},
+		{"writes with auth but no keys", handlerOptions{enableMCP: true, mcpAuth: true, mcpWrites: writes}, nil, false},
+		{"writes with auth and keys", withWrites, bearer(testAPIKey), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(testHandler(tt.opts))
+			defer srv.Close()
+			cs, err := connect(t, srv.URL+mcpPath, tt.headers)
+			require.NoError(t, err)
+			names := listToolNames(t, cs)
+			assert.Subset(t, names, toolNames)
+			assert.Equal(t, tt.want, slices.Contains(names, applyTool))
+			if !tt.want {
+				_, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+					Name: applyTool, Arguments: map[string]any{"workload": "web", "dryRun": false, "confirm": true},
+				})
+				require.Error(t, err, "an unregistered tool cannot be called")
+				assert.Contains(t, err.Error(), applyTool)
+			}
+		})
+	}
+}
+
+func TestMCP_ApplyToolRequiresAPIKey(t *testing.T) {
+	h := testHandler(handlerOptions{
+		apiKeys: testKeys, enableMCP: true, mcpAuth: true,
+		mcpWrites: &api.MCPWriteOptions{ControllerNamespace: "sartor-system"},
+	})
+	call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"apply_recommendations",` +
+		`"arguments":{"workload":"web","dryRun":false,"confirm":true}}}`
+	for _, body := range []string{initializeBody, call, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`} {
+		assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodPost, mcpPath, nil, body).Code)
+		assert.Equal(t, http.StatusForbidden, do(h, http.MethodPost, mcpPath, bearer("wrong"), body).Code)
+		assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodPost, mcpPath+"?api_key=", nil, body).Code)
+		assert.Equal(t, http.StatusForbidden, do(h, http.MethodPost, mcpPath+"?api_key=wrong", nil, body).Code)
+	}
+
+	headers := bearer(testAPIKey)
+	headers["Mcp-Protocol-Version"] = "2025-06-18"
+	rec := do(h, http.MethodPost, mcpPath, headers, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"name":"apply_recommendations"`)
+	assert.Contains(t, rec.Body.String(), `"destructiveHint":true`)
 }

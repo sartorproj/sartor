@@ -42,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/recommender"
+	"github.com/sartorproj/sartor/internal/recommender/scaling"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
@@ -137,6 +138,7 @@ func (r *TailoringReconciler) clock() time.Time {
 // +kubebuilder:rbac:groups=keda.sh,resources=scaledobjects,verbs=get;list
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=limitranges,verbs=get;list;watch
 
 // Reconcile implements the reconciliation loop for Tailoring resources.
 func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -220,7 +222,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "NoMetrics", "No metrics found for target workload")
 	}
 
-	safetyRails := atelierSafetyRails(atelier)
+	safetyRails := r.getSafetyRails(atelier)
 	quota := view.quota
 
 	calculator := recommender.NewCalculator()
@@ -232,6 +234,9 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	// Apply safety rails override from FitProfile if provided
 	applySafetyRailsOverride(&safetyRails, profile.safetyRails)
+
+	policyConfig := recommendationPolicy(atelier, tailoring)
+	peakNotes := setPeakPodMemory(ctx, promClient, tailoring, metrics, analysisWindow, policyConfig.MemoryRequestPercentile, logger)
 
 	// Calculate recommendations using strategy-based calculator
 	if s, ok := calculator.GetRegistry().Get(strategyName); ok {
@@ -258,8 +263,12 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	applyOOMFloor(recommendations, currentResources, view.oomKilled)
-	var fit *autoscalingv1alpha1.AutoscalingFit
-	tailoring.Status.Scaling, fit = applyScaling(ctx, tailoring, promClient, view, metrics, recommendations, safetyRails, analysisWindow, logger)
+	var scalingIn scaling.Input
+	tailoring.Status.Scaling, scalingIn = applyScaling(ctx, tailoring, promClient, view, metrics, recommendations, safetyRails, analysisWindow, logger)
+	outcome := applyRecommendationPolicy(ctx, policyConfig, tailoring, view, metrics, recommendations,
+		tailoring.Status.Scaling, safetyRails, peakNotes, promClient, logger)
+	fit := finishScaling(recommendations, scalingIn, tailoring.Status.Scaling)
+	r.setRuntimeCapCondition(tailoring, outcome)
 	r.setConflictCondition(tailoring)
 	r.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
 
@@ -272,6 +281,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	analysisResult.Replicas = view.replicas
 	analysisResult.Explanation = buildExplanation(strategyName, recommendations, currentResources,
 		tailoring.Spec.ExcludeContainers, tailoring.Status.Scaling, fit)
+	addPolicyExplanation(analysisResult.Explanation, outcome, tailoring.Status.Scaling, recommendations)
 	tailoring.Status.LastAnalysis = &analysisResult
 	tailoring.Status.ObservedGeneration = tailoring.Generation
 	tailoring.Status.ConsecutiveFailures = 0
@@ -411,11 +421,22 @@ func (r *TailoringReconciler) getAtelier(ctx context.Context) (*autoscalingv1alp
 	return &atelierList.Items[0], nil
 }
 
-// getTargetResources retrieves the current resources from the target workload.
-func (r *TailoringReconciler) getTargetResources(ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring) (map[string]autoscalingv1alpha1.ResourceRequirements, error) {
-	target := tailoring.Spec.Target
-	resources := make(map[string]autoscalingv1alpha1.ResourceRequirements)
+// containerResources returns the requests and limits of the containers.
+func containerResources(containers []corev1.Container) map[string]autoscalingv1alpha1.ResourceRequirements {
+	resources := make(map[string]autoscalingv1alpha1.ResourceRequirements, len(containers))
+	for _, container := range containers {
+		resources[container.Name] = autoscalingv1alpha1.ResourceRequirements{
+			Requests: convertResourceValues(container.Resources.Requests),
+			Limits:   convertResourceValues(container.Resources.Limits),
+		}
+	}
+	return resources
+}
 
+// getTargetContainers returns the containers of the target's pod template;
+// init containers are not part of the recommendation.
+func (r *TailoringReconciler) getTargetContainers(ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring) ([]corev1.Container, error) {
+	target := tailoring.Spec.Target
 	var containers []corev1.Container
 
 	switch target.Kind {
@@ -443,15 +464,7 @@ func (r *TailoringReconciler) getTargetResources(ctx context.Context, tailoring 
 	default:
 		return nil, fmt.Errorf("unsupported target kind: %s", target.Kind)
 	}
-
-	for _, container := range containers {
-		resources[container.Name] = autoscalingv1alpha1.ResourceRequirements{
-			Requests: convertResourceValues(container.Resources.Requests),
-			Limits:   convertResourceValues(container.Resources.Limits),
-		}
-	}
-
-	return resources, nil
+	return containers, nil
 }
 
 // convertResourceValues converts corev1.ResourceList to autoscalingv1alpha1.ResourceValues.
@@ -523,8 +536,8 @@ func (r *TailoringReconciler) filterExcludedContainers(metrics []prometheus.Cont
 	return filtered
 }
 
-// atelierSafetyRails extracts safety rails from the Atelier.
-func atelierSafetyRails(atelier *autoscalingv1alpha1.Atelier) recommender.SafetyRails {
+// getSafetyRails extracts safety rails from the Atelier.
+func (r *TailoringReconciler) getSafetyRails(atelier *autoscalingv1alpha1.Atelier) recommender.SafetyRails {
 	rails := recommender.SafetyRails{}
 
 	if atelier.Spec.SafetyRails != nil {
@@ -561,17 +574,6 @@ func (r *TailoringReconciler) resolveFitProfile(
 	registry *strategy.StrategyRegistry,
 	logger logr.Logger,
 ) resolvedFitProfile {
-	return resolveFitProfileFrom(ctx, r.Client, tailoring, registry, logger)
-}
-
-// resolveFitProfileFrom is resolveFitProfile reading the FitProfile with reader.
-func resolveFitProfileFrom(
-	ctx context.Context,
-	reader client.Reader,
-	tailoring *autoscalingv1alpha1.Tailoring,
-	registry *strategy.StrategyRegistry,
-	logger logr.Logger,
-) resolvedFitProfile {
 	key := types.NamespacedName{Name: tailoring.Spec.FitProfileRef.Name, Namespace: tailoring.Spec.FitProfileRef.Namespace}
 	if key.Namespace == "" {
 		key.Namespace = tailoring.Namespace
@@ -583,7 +585,7 @@ func resolveFitProfileFrom(
 	}
 
 	fitProfile := &autoscalingv1alpha1.FitProfile{}
-	if err := reader.Get(ctx, key, fitProfile); err != nil {
+	if err := r.Get(ctx, key, fitProfile); err != nil {
 		logger.Error(err, "Failed to get FitProfile, falling back to the percentile strategy", "fitProfile", res.ref)
 		if apierrors.IsNotFound(err) {
 			res.fallback = fmt.Sprintf("FitProfile %s not found; using the percentile strategy with default parameters", res.ref)

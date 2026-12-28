@@ -208,6 +208,11 @@ type TailoringSpec struct {
 	// ExcludeContainers is a list of container names to exclude from optimization.
 	// +optional
 	ExcludeContainers []string `json:"excludeContainers,omitempty"`
+
+	// RecommendationPolicy overrides the Atelier's recommendationPolicy for
+	// this workload, field by field.
+	// +optional
+	RecommendationPolicy *RecommendationPolicy `json:"recommendationPolicy,omitempty"`
 }
 
 // FitProfileRef references a FitProfile resource.
@@ -368,9 +373,53 @@ type ResourceScaling struct {
 	// +optional
 	Spiky bool `json:"spiky,omitempty"`
 
+	// Impact estimates how the recommended request changes the utilization
+	// a horizontal autoscaler sees and the replica count it settles at.
+	// +optional
+	Impact *AutoscalerImpact `json:"impact,omitempty"`
+
 	// Reason explains the sizing in one sentence.
 	// +optional
 	Reason string `json:"reason,omitempty"`
+}
+
+// AutoscalerImpact is the estimated effect of a request change on a
+// horizontal autoscaler with a Utilization target.
+type AutoscalerImpact struct {
+	// Autoscaler is the autoscaler as Kind/name.
+	Autoscaler string `json:"autoscaler"`
+
+	// TargetUtilization is its Utilization target in percent.
+	TargetUtilization int32 `json:"targetUtilization"`
+
+	// PerPodUsage is the typical per-pod usage the estimate is based on.
+	// +optional
+	PerPodUsage *resource.Quantity `json:"perPodUsage,omitempty"`
+
+	// CurrentRequest is the request the workload runs with.
+	// +optional
+	CurrentRequest *resource.Quantity `json:"currentRequest,omitempty"`
+
+	// CurrentUtilization is the estimated utilization, in percent, at the
+	// current request and the typical replica count.
+	// +optional
+	CurrentUtilization *int32 `json:"currentUtilization,omitempty"`
+
+	// RecommendedUtilization is the estimated utilization, in percent, at
+	// the recommended request and the typical replica count.
+	// +optional
+	RecommendedUtilization *int32 `json:"recommendedUtilization,omitempty"`
+
+	// TypicalReplicas is the typical replica count.
+	TypicalReplicas int32 `json:"typicalReplicas"`
+
+	// EstimatedReplicas is the replica count the autoscaler is estimated to
+	// settle at with the recommended request, within its bounds.
+	// +optional
+	EstimatedReplicas *int32 `json:"estimatedReplicas,omitempty"`
+
+	// Message explains the estimate in one sentence.
+	Message string `json:"message"`
 }
 
 // ContainerScaling explains how one container's requests were sized.

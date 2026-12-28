@@ -113,6 +113,135 @@ type ContainerExplanation struct {
 
 	CPU    ResourceExplanation `json:"cpu"`
 	Memory ResourceExplanation `json:"memory"`
+
+	// RuntimeMemoryCaps are the runtime heap and memory caps found in the
+	// container's command, args and environment.
+	// +optional
+	RuntimeMemoryCaps []RuntimeMemoryCap `json:"runtimeMemoryCaps,omitempty"`
+
+	// Guards lists the guards that applied to this container's values.
+	// +optional
+	Guards []AppliedGuard `json:"guards,omitempty"`
+
+	// Warnings need attention, for example a runtime cap that must be
+	// lowered together with the memory limit or a setting Sartor could not
+	// read.
+	// +optional
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// GuardKind names a guard that protects a recommended value.
+// +kubebuilder:validation:Enum=PeakPodMemory;ObservedPeak;RuntimeMemoryCap;Autoscaler;LimitRange;NodeAllocatable
+type GuardKind string
+
+const (
+	// GuardPeakPodMemory keeps the memory request at least at the configured
+	// percentile of the busiest pod's working set.
+	GuardPeakPodMemory GuardKind = "PeakPodMemory"
+	// GuardObservedPeak keeps the memory limit at least at the busiest pod's
+	// P99 working set.
+	GuardObservedPeak GuardKind = "ObservedPeak"
+	// GuardRuntimeMemoryCap keeps the memory limit at least at a runtime
+	// heap or memory cap plus overhead.
+	GuardRuntimeMemoryCap GuardKind = "RuntimeMemoryCap"
+	// GuardAutoscaler keeps a request from pushing the estimated utilization
+	// past a horizontal autoscaler's Utilization target.
+	GuardAutoscaler GuardKind = "Autoscaler"
+	// GuardLimitRange keeps values within the namespace LimitRanges.
+	GuardLimitRange GuardKind = "LimitRange"
+	// GuardNodeAllocatable keeps the memory request schedulable on the
+	// largest node.
+	GuardNodeAllocatable GuardKind = "NodeAllocatable"
+)
+
+// AppliedGuard is a guard that was in effect for one resource of a container.
+type AppliedGuard struct {
+	// Guard is the kind of guard.
+	Guard GuardKind `json:"guard"`
+
+	// Resource is cpu or memory.
+	Resource string `json:"resource"`
+
+	// Clamped is true when the guard changed a recommended value.
+	Clamped bool `json:"clamped"`
+
+	// Message explains what the guard checked or changed.
+	Message string `json:"message"`
+}
+
+// RuntimeMemoryCap is a runtime heap or memory cap set in the pod template.
+type RuntimeMemoryCap struct {
+	// Runtime is nodejs, jvm or go.
+	Runtime string `json:"runtime"`
+
+	// Setting is the flag or variable as written, for example
+	// "--max-old-space-size=4096" or "GOMEMLIMIT=900MiB".
+	Setting string `json:"setting"`
+
+	// Source is where the setting was found, for example "args",
+	// "command" or "env NODE_OPTIONS".
+	Source string `json:"source"`
+
+	// Cap is the cap in bytes.
+	Cap resource.Quantity `json:"cap"`
+
+	// MinimumLimit is the cap plus the overhead: the lowest memory limit
+	// Sartor recommends for the container.
+	MinimumLimit resource.Quantity `json:"minimumLimit"`
+}
+
+// AppliedPolicy is the effective recommendation policy of an analysis.
+type AppliedPolicy struct {
+	// MemoryLimit is the memory limit policy.
+	MemoryLimit MemoryLimitPolicy `json:"memoryLimit"`
+
+	// MemoryHeadroomPercent is set under request-plus-headroom.
+	// +optional
+	MemoryHeadroomPercent *int32 `json:"memoryHeadroomPercent,omitempty"`
+
+	// CPULimit is the cpu limit policy.
+	CPULimit CPULimitPolicy `json:"cpuLimit"`
+
+	// CPULimitRatio is set under limit-ratio.
+	// +optional
+	CPULimitRatio string `json:"cpuLimitRatio,omitempty"`
+
+	// MemoryRequestPercentile is the percentile of the busiest pod's memory
+	// working set the memory request is sized from.
+	MemoryRequestPercentile int32 `json:"memoryRequestPercentile"`
+
+	// RuntimeMemoryCap is enabled, disabled, or unavailable when the pod
+	// template is not read (metrics-only workload source).
+	RuntimeMemoryCap string `json:"runtimeMemoryCap"`
+
+	// Source says where the policy was configured: default, Atelier,
+	// Tailoring, or Atelier+Tailoring.
+	Source string `json:"source"`
+}
+
+// LimitRangeConstraints are the Container constraints of the namespace's
+// LimitRanges, combined into the strictest of each.
+type LimitRangeConstraints struct {
+	// Names are the LimitRanges with Container constraints on cpu or memory.
+	Names []string `json:"names"`
+
+	// Min is the highest minimum of each resource.
+	// +optional
+	Min *ResourceValues `json:"min,omitempty"`
+
+	// Max is the lowest maximum of each resource.
+	// +optional
+	Max *ResourceValues `json:"max,omitempty"`
+
+	// Default is the default limit admission applies to a container that
+	// sets none.
+	// +optional
+	Default *ResourceValues `json:"default,omitempty"`
+
+	// MaxLimitRequestRatio is the lowest maximum limit to request ratio of
+	// each resource.
+	// +optional
+	MaxLimitRequestRatio *ResourceValues `json:"maxLimitRequestRatio,omitempty"`
 }
 
 // ControllerKind is the kind of autoscaler that controls a resource.
@@ -223,4 +352,13 @@ type RecommendationExplanation struct {
 	// AutoscalingFit is advice on the autoscalers of the workload.
 	// +optional
 	AutoscalingFit *AutoscalingFit `json:"autoscalingFit,omitempty"`
+
+	// Policy is the effective recommendation policy.
+	// +optional
+	Policy *AppliedPolicy `json:"policy,omitempty"`
+
+	// LimitRange holds the namespace LimitRange constraints the
+	// recommendation satisfies; write-back enforces them too.
+	// +optional
+	LimitRange *LimitRangeConstraints `json:"limitRange,omitempty"`
 }

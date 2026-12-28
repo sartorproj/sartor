@@ -145,11 +145,18 @@ type usageSource struct {
 }
 
 // percentileSources returns the P95 (requests) and P99 (limits) usage of m.
+// The memory request uses the configured percentile of the busiest pod when
+// m.PeakPodMemory is set.
 func percentileSources(m prometheus.ContainerMetrics) [numValues]usageSource {
+	memReq := usageSource{m.P95Memory, "p95", "P95 memory working set of the busiest pod over the analysis window"}
+	if m.PeakPodMemory != nil && m.MemoryRequestPercentile > 0 && m.MemoryRequestPercentile != 95 {
+		memReq = usageSource{m.PeakPodMemory, fmt.Sprintf("p%d", m.MemoryRequestPercentile),
+			fmt.Sprintf("P%d memory working set of the busiest pod over the analysis window", m.MemoryRequestPercentile)}
+	}
 	return [numValues]usageSource{
 		CPURequest:    {m.P95CPU, "p95", "P95 CPU usage of the busiest pod over the analysis window"},
 		CPULimit:      {m.P99CPU, "p99", "P99 CPU usage of the busiest pod over the analysis window"},
-		MemoryRequest: {m.P95Memory, "p95", "P95 memory working set of the busiest pod over the analysis window"},
+		MemoryRequest: memReq,
 		MemoryLimit:   {m.P99Memory, "p99", "P99 memory working set of the busiest pod over the analysis window"},
 	}
 }

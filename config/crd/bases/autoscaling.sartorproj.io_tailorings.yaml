@@ -93,6 +93,86 @@ spec:
                   Paused stops Sartor from creating new Cuts for this Tailoring.
                   Recommendations are still calculated and shown in status.
                 type: boolean
+              recommendationPolicy:
+                description: |-
+                  RecommendationPolicy overrides the Atelier's recommendationPolicy for
+                  this workload, field by field.
+                properties:
+                  limits:
+                    description: Limits is the limit policy.
+                    properties:
+                      cpu:
+                        description: 'CPU is the cpu limit policy: no-limit (default)
+                          or limit-ratio.'
+                        enum:
+                        - no-limit
+                        - limit-ratio
+                        type: string
+                      cpuLimitRatio:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          CPULimitRatio is the cpu limit as a multiple of the cpu request under
+                          limit-ratio, for example "2" or "1.5". Defaults to 2; values below 1
+                          are treated as 1.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      memory:
+                        description: |-
+                          Memory is the memory limit policy: limit-equals-request (default) or
+                          request-plus-headroom.
+                        enum:
+                        - limit-equals-request
+                        - request-plus-headroom
+                        type: string
+                      memoryHeadroomPercent:
+                        description: |-
+                          MemoryHeadroomPercent is added to the memory request to get the memory
+                          limit under request-plus-headroom. Defaults to 25.
+                        format: int32
+                        maximum: 1000
+                        minimum: 0
+                        type: integer
+                    type: object
+                  memoryRequestPercentile:
+                    description: |-
+                      MemoryRequestPercentile is the percentile of the busiest pod's memory
+                      working set the memory request is sized from and never drops below
+                      (memory is not compressible, so the average over pods is not used).
+                      Defaults to 95.
+                    format: int32
+                    maximum: 100
+                    minimum: 50
+                    type: integer
+                  runtimeMemoryCap:
+                    description: RuntimeMemoryCap controls the runtime memory cap
+                      guard.
+                    properties:
+                      enabled:
+                        description: Enabled turns the detection on. Defaults to true.
+                        type: boolean
+                      minOverhead:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          MinOverhead is the smallest overhead added to a detected cap. Defaults
+                          to 64Mi for Node.js, 128Mi for the JVM and 32Mi for Go.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      overheadPercent:
+                        description: |-
+                          OverheadPercent is the share of the detected cap added for memory the
+                          runtime uses outside it (stacks, code, native buffers). Defaults to 25
+                          for Node.js and JVM heaps and to 10 for GOMEMLIMIT, which already
+                          covers the whole Go runtime.
+                        format: int32
+                        maximum: 1000
+                        minimum: 0
+                        type: integer
+                    type: object
+                type: object
               target:
                 description: Target identifies the workload to optimize.
                 properties:
@@ -985,6 +1065,41 @@ spec:
                               - limit
                               - request
                               type: object
+                            guards:
+                              description: Guards lists the guards that applied to
+                                this container's values.
+                              items:
+                                description: AppliedGuard is a guard that was in effect
+                                  for one resource of a container.
+                                properties:
+                                  clamped:
+                                    description: Clamped is true when the guard changed
+                                      a recommended value.
+                                    type: boolean
+                                  guard:
+                                    description: Guard is the kind of guard.
+                                    enum:
+                                    - PeakPodMemory
+                                    - ObservedPeak
+                                    - RuntimeMemoryCap
+                                    - Autoscaler
+                                    - LimitRange
+                                    - NodeAllocatable
+                                    type: string
+                                  message:
+                                    description: Message explains what the guard checked
+                                      or changed.
+                                    type: string
+                                  resource:
+                                    description: Resource is cpu or memory.
+                                    type: string
+                                required:
+                                - clamped
+                                - guard
+                                - message
+                                - resource
+                                type: object
+                              type: array
                             memory:
                               description: |-
                                 ResourceExplanation is how the request and limit of one resource were
@@ -1192,12 +1307,200 @@ spec:
                             name:
                               description: Name is the container name.
                               type: string
+                            runtimeMemoryCaps:
+                              description: |-
+                                RuntimeMemoryCaps are the runtime heap and memory caps found in the
+                                container's command, args and environment.
+                              items:
+                                description: RuntimeMemoryCap is a runtime heap or
+                                  memory cap set in the pod template.
+                                properties:
+                                  cap:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: Cap is the cap in bytes.
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  minimumLimit:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: |-
+                                      MinimumLimit is the cap plus the overhead: the lowest memory limit
+                                      Sartor recommends for the container.
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  runtime:
+                                    description: Runtime is nodejs, jvm or go.
+                                    type: string
+                                  setting:
+                                    description: |-
+                                      Setting is the flag or variable as written, for example
+                                      "--max-old-space-size=4096" or "GOMEMLIMIT=900MiB".
+                                    type: string
+                                  source:
+                                    description: |-
+                                      Source is where the setting was found, for example "args",
+                                      "command" or "env NODE_OPTIONS".
+                                    type: string
+                                required:
+                                - cap
+                                - minimumLimit
+                                - runtime
+                                - setting
+                                - source
+                                type: object
+                              type: array
+                            warnings:
+                              description: |-
+                                Warnings need attention, for example a runtime cap that must be
+                                lowered together with the memory limit or a setting Sartor could not
+                                read.
+                              items:
+                                type: string
+                              type: array
                           required:
                           - cpu
                           - memory
                           - name
                           type: object
                         type: array
+                      limitRange:
+                        description: |-
+                          LimitRange holds the namespace LimitRange constraints the
+                          recommendation satisfies; write-back enforces them too.
+                        properties:
+                          default:
+                            description: |-
+                              Default is the default limit admission applies to a container that
+                              sets none.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is the CPU resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is the memory resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            type: object
+                          max:
+                            description: Max is the lowest maximum of each resource.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is the CPU resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is the memory resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            type: object
+                          maxLimitRequestRatio:
+                            description: |-
+                              MaxLimitRequestRatio is the lowest maximum limit to request ratio of
+                              each resource.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is the CPU resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is the memory resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            type: object
+                          min:
+                            description: Min is the highest minimum of each resource.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is the CPU resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is the memory resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            type: object
+                          names:
+                            description: Names are the LimitRanges with Container
+                              constraints on cpu or memory.
+                            items:
+                              type: string
+                            type: array
+                        required:
+                        - names
+                        type: object
+                      policy:
+                        description: Policy is the effective recommendation policy.
+                        properties:
+                          cpuLimit:
+                            description: CPULimit is the cpu limit policy.
+                            enum:
+                            - no-limit
+                            - limit-ratio
+                            type: string
+                          cpuLimitRatio:
+                            description: CPULimitRatio is set under limit-ratio.
+                            type: string
+                          memoryHeadroomPercent:
+                            description: MemoryHeadroomPercent is set under request-plus-headroom.
+                            format: int32
+                            type: integer
+                          memoryLimit:
+                            description: MemoryLimit is the memory limit policy.
+                            enum:
+                            - limit-equals-request
+                            - request-plus-headroom
+                            type: string
+                          memoryRequestPercentile:
+                            description: |-
+                              MemoryRequestPercentile is the percentile of the busiest pod's memory
+                              working set the memory request is sized from.
+                            format: int32
+                            type: integer
+                          runtimeMemoryCap:
+                            description: |-
+                              RuntimeMemoryCap is enabled, disabled, or unavailable when the pod
+                              template is not read (metrics-only workload source).
+                            type: string
+                          source:
+                            description: |-
+                              Source says where the policy was configured: default, Atelier,
+                              Tailoring, or Atelier+Tailoring.
+                            type: string
+                        required:
+                        - cpuLimit
+                        - memoryLimit
+                        - memoryRequestPercentile
+                        - runtimeMemoryCap
+                        - source
+                        type: object
                       strategy:
                         description: Strategy is the strategy that produced the per-pod
                           recommendation.
@@ -1322,6 +1625,68 @@ spec:
                           description: ResourceScaling explains how one resource of
                             one container was sized.
                           properties:
+                            impact:
+                              description: |-
+                                Impact estimates how the recommended request changes the utilization
+                                a horizontal autoscaler sees and the replica count it settles at.
+                              properties:
+                                autoscaler:
+                                  description: Autoscaler is the autoscaler as Kind/name.
+                                  type: string
+                                currentRequest:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: CurrentRequest is the request the workload
+                                    runs with.
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                currentUtilization:
+                                  description: |-
+                                    CurrentUtilization is the estimated utilization, in percent, at the
+                                    current request and the typical replica count.
+                                  format: int32
+                                  type: integer
+                                estimatedReplicas:
+                                  description: |-
+                                    EstimatedReplicas is the replica count the autoscaler is estimated to
+                                    settle at with the recommended request, within its bounds.
+                                  format: int32
+                                  type: integer
+                                message:
+                                  description: Message explains the estimate in one
+                                    sentence.
+                                  type: string
+                                perPodUsage:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: PerPodUsage is the typical per-pod
+                                    usage the estimate is based on.
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                recommendedUtilization:
+                                  description: |-
+                                    RecommendedUtilization is the estimated utilization, in percent, at
+                                    the recommended request and the typical replica count.
+                                  format: int32
+                                  type: integer
+                                targetUtilization:
+                                  description: TargetUtilization is its Utilization
+                                    target in percent.
+                                  format: int32
+                                  type: integer
+                                typicalReplicas:
+                                  description: TypicalReplicas is the typical replica
+                                    count.
+                                  format: int32
+                                  type: integer
+                              required:
+                              - autoscaler
+                              - message
+                              - targetUtilization
+                              - typicalReplicas
+                              type: object
                             peakToBaseline:
                               description: |-
                                 PeakToBaseline is the ratio of the P99 to the P50 usage, as a decimal
@@ -1378,6 +1743,68 @@ spec:
                           description: ResourceScaling explains how one resource of
                             one container was sized.
                           properties:
+                            impact:
+                              description: |-
+                                Impact estimates how the recommended request changes the utilization
+                                a horizontal autoscaler sees and the replica count it settles at.
+                              properties:
+                                autoscaler:
+                                  description: Autoscaler is the autoscaler as Kind/name.
+                                  type: string
+                                currentRequest:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: CurrentRequest is the request the workload
+                                    runs with.
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                currentUtilization:
+                                  description: |-
+                                    CurrentUtilization is the estimated utilization, in percent, at the
+                                    current request and the typical replica count.
+                                  format: int32
+                                  type: integer
+                                estimatedReplicas:
+                                  description: |-
+                                    EstimatedReplicas is the replica count the autoscaler is estimated to
+                                    settle at with the recommended request, within its bounds.
+                                  format: int32
+                                  type: integer
+                                message:
+                                  description: Message explains the estimate in one
+                                    sentence.
+                                  type: string
+                                perPodUsage:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: PerPodUsage is the typical per-pod
+                                    usage the estimate is based on.
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                recommendedUtilization:
+                                  description: |-
+                                    RecommendedUtilization is the estimated utilization, in percent, at
+                                    the recommended request and the typical replica count.
+                                  format: int32
+                                  type: integer
+                                targetUtilization:
+                                  description: TargetUtilization is its Utilization
+                                    target in percent.
+                                  format: int32
+                                  type: integer
+                                typicalReplicas:
+                                  description: TypicalReplicas is the typical replica
+                                    count.
+                                  format: int32
+                                  type: integer
+                              required:
+                              - autoscaler
+                              - message
+                              - targetUtilization
+                              - typicalReplicas
+                              type: object
                             peakToBaseline:
                               description: |-
                                 PeakToBaseline is the ratio of the P99 to the P50 usage, as a decimal

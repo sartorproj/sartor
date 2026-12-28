@@ -18,20 +18,19 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -44,14 +43,19 @@ import (
 )
 
 const (
-	applyNS        = "sartor-system"
-	applyAppsNS    = "example-apps"
-	applyRepo      = "example-org/example-manifests"
-	applyToken     = "example-token"
-	applyGitSecret = "example-git"
+	recCredentialsNS = "sartor-system"
+	recNamespace     = "example-namespace"
+	recRepository    = "example-org/example-manifests"
+	recClusterA      = "example-cluster-a"
+	recClusterB      = "example-cluster-b"
+	recClusterC      = "example-cluster-c"
 )
 
-func applyManifest(name string) string {
+var recClusters = []string{recClusterA, recClusterB, recClusterC}
+
+// recManifest is the Git file of one workload, with the requests and
+// limits recTailoring reports as current.
+func recManifest(name string) string {
 	return fmt.Sprintf(`apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -61,7 +65,6 @@ spec:
     spec:
       containers:
       - name: app
-        image: example
         resources:
           requests:
             cpu: 500m
@@ -72,36 +75,29 @@ spec:
 `, name)
 }
 
-func applyAtelier() *autoscalingv1alpha1.Atelier {
-	return &autoscalingv1alpha1.Atelier{
-		ObjectMeta: metav1.ObjectMeta{Name: "default"},
-		Spec: autoscalingv1alpha1.AtelierSpec{
-			Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: "http://prometheus.example:9090"},
-			GitProvider: autoscalingv1alpha1.GitProviderConfig{
-				Type:      autoscalingv1alpha1.GitProviderGitHub,
-				SecretRef: corev1.SecretReference{Name: applyGitSecret},
-			},
-			PRSettings: &autoscalingv1alpha1.PRSettingsConfig{BaseBranch: "main", BranchPrefix: "sartor/"},
-		},
-	}
+func recPath(cluster, workload string) string {
+	return cluster + "/" + workload + ".yaml"
 }
 
-// applyTailoring is an analyzed, active Tailoring of Deployment name in
-// namespace that writes to <name>.yaml and recommends lower values.
-func applyTailoringFixture(namespace, name string, lbls map[string]string, mutate func(*autoscalingv1alpha1.Tailoring)) *autoscalingv1alpha1.Tailoring {
-	replicas := int32(3)
+// recTailoring returns an analyzed Tailoring of the Deployment workload in
+// cluster, recommending 200m/256Mi requests and 400m/512Mi limits for 500m/512Mi
+// requests and 1/1Gi limits.
+func recTailoring(cluster, workload string, mutate ...func(*autoscalingv1alpha1.Tailoring)) *autoscalingv1alpha1.Tailoring {
+	replicas := int32(2)
 	t := &autoscalingv1alpha1.Tailoring{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: lbls},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: workload + "-" + cluster, Namespace: recNamespace,
+			Labels: map[string]string{"team": "example"},
+		},
 		Spec: autoscalingv1alpha1.TailoringSpec{
-			Target:        autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: name},
-			FitProfileRef: autoscalingv1alpha1.FitProfileRef{Name: "balanced"},
-			WriteBack:     autoscalingv1alpha1.WriteBackConfig{Type: "raw", Repository: applyRepo, Path: name + ".yaml"},
+			Target:        autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: workload, Cluster: cluster},
+			FitProfileRef: autoscalingv1alpha1.FitProfileRef{Name: "example-profile"},
+			WriteBack: autoscalingv1alpha1.WriteBackConfig{
+				Type: autoscalingv1alpha1.WriteBackTypeRaw, Repository: recRepository, Path: recPath(cluster, workload),
+			},
 		},
 		Status: autoscalingv1alpha1.TailoringStatus{
 			TargetFound: true,
-			Conditions: []metav1.Condition{
-				{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()},
-			},
 			LastAnalysis: &autoscalingv1alpha1.AnalysisResult{
 				Timestamp:      metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
 				AnalysisWindow: metav1.Duration{Duration: 168 * time.Hour},
@@ -121,67 +117,60 @@ func applyTailoringFixture(namespace, name string, lbls map[string]string, mutat
 			},
 		},
 	}
-	if mutate != nil {
-		mutate(t)
+	for _, m := range mutate {
+		m(t)
 	}
 	return t
 }
 
-var exampleTeam = map[string]string{"team": "example"}
-
-// applyFixtures returns two applicable Tailorings (web, api) and one
-// Tailoring per reason a recommendation cannot be applied.
-func applyFixtures() []client.Object {
-	return []client.Object{
-		applyTailoringFixture(applyAppsNS, "web", exampleTeam, nil),
-		applyTailoringFixture(applyAppsNS, "api", map[string]string{"team": "example", "tier": "api"}, nil),
-		applyTailoringFixture(applyAppsNS, "paused", exampleTeam, func(t *autoscalingv1alpha1.Tailoring) { t.Spec.Paused = true }),
-		applyTailoringFixture(applyAppsNS, "ignored", exampleTeam, func(t *autoscalingv1alpha1.Tailoring) { t.Status.Ignored = true }),
-		applyTailoringFixture(applyAppsNS, "fresh", nil, func(t *autoscalingv1alpha1.Tailoring) { t.Status = autoscalingv1alpha1.TailoringStatus{} }),
-		applyTailoringFixture(applyAppsNS, "gone", nil, func(t *autoscalingv1alpha1.Tailoring) { t.Status.TargetFound = false }),
-		applyTailoringFixture(applyAppsNS, "rollout", nil, func(t *autoscalingv1alpha1.Tailoring) {
-			t.Status.Conditions[0].Status, t.Status.Conditions[0].Reason = metav1.ConditionFalse, controller.ReasonPodsDisagree
-		}),
-		applyTailoringFixture(applyAppsNS, "nohelmpath", nil, func(t *autoscalingv1alpha1.Tailoring) { t.Spec.WriteBack.Type = "helm" }),
-		applyTailoringFixture(applyAppsNS, "same", nil, func(t *autoscalingv1alpha1.Tailoring) {
-			c := &t.Status.LastAnalysis.Containers[0]
-			c.Recommended = *c.Current.DeepCopy()
-		}),
-		applyTailoringFixture("example-other", "remote", exampleTeam, func(t *autoscalingv1alpha1.Tailoring) {
-			t.Spec.Target.Cluster = "example-cluster"
-		}),
+func recAtelier() *autoscalingv1alpha1.Atelier {
+	return &autoscalingv1alpha1.Atelier{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec: autoscalingv1alpha1.AtelierSpec{
+			Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: "http://prometheus.example.invalid"},
+			GitProvider: autoscalingv1alpha1.GitProviderConfig{
+				Type:      autoscalingv1alpha1.GitProviderGitHub,
+				SecretRef: corev1.SecretReference{Name: "example-git-token"},
+			},
+			PRSettings: &autoscalingv1alpha1.PRSettingsConfig{BaseBranch: "main", BranchPrefix: "sartor/"},
+		},
 	}
 }
 
-type applyEnv struct {
-	handler   *Handler
-	git       *fakegit.Provider
-	factory   *atomic.Int32
-	k8sWrites *atomic.Int32
-	writeBack *controller.GitWriteBack
-	client    client.Client
+func recSecret() *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "example-git-token", Namespace: recCredentialsNS},
+		Data:       map[string][]byte{"token": []byte("example-token")},
+	}
 }
 
-// newApplyEnv builds a handler whose fake client counts every write and a
-// fake Git provider holding a manifest for every Tailoring in objs.
-func newApplyEnv(t *testing.T, objs ...client.Object) *applyEnv {
+// recEnv is a server with apply_recommendations backed by a fake Kubernetes
+// client that counts writes and an in-memory Git provider.
+type recEnv struct {
+	writes    atomic.Int32
+	providers atomic.Int32
+	git       *fakegit.Provider
+	client    client.Client
+	h         *Handler
+	// failStatusFor makes status updates of these Tailorings fail.
+	failStatusFor map[string]bool
+}
+
+func newRecEnv(t *testing.T, objs ...client.Object) *recEnv {
 	t.Helper()
-	scheme := runtime.NewScheme()
-	require.NoError(t, clientgoscheme.AddToScheme(scheme))
-	require.NoError(t, autoscalingv1alpha1.AddToScheme(scheme))
-	env := &applyEnv{factory: &atomic.Int32{}, k8sWrites: &atomic.Int32{}}
+	env := &recEnv{failStatusFor: map[string]bool{}}
 	files := map[string]string{}
 	for _, o := range objs {
 		if tl, ok := o.(*autoscalingv1alpha1.Tailoring); ok {
-			files[tl.Spec.WriteBack.Path] = applyManifest(tl.Spec.Target.Name)
+			files[tl.Spec.WriteBack.Path] = recManifest(tl.Spec.Target.Name)
 		}
 	}
 	env.git = fakegit.New("main", files)
-	objs = append(objs, applyAtelier(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: applyGitSecret, Namespace: applyNS},
-		Data:       map[string][]byte{"token": []byte(applyToken)},
-	})
-	count := func() { env.k8sWrites.Add(1) }
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, autoscalingv1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	count := func() { env.writes.Add(1) }
 	env.client = fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(objs...).
@@ -205,6 +194,9 @@ func newApplyEnv(t *testing.T, objs ...client.Object) *applyEnv {
 			},
 			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, opts ...client.SubResourceUpdateOption) error {
 				count()
+				if env.failStatusFor[o.GetName()] {
+					return errors.New("status update rejected")
+				}
 				return c.SubResource(sub).Update(ctx, o, opts...)
 			},
 			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, o client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
@@ -213,512 +205,539 @@ func newApplyEnv(t *testing.T, objs ...client.Object) *applyEnv {
 			},
 		}).
 		Build()
-	env.handler = NewHandler(env.client)
-	env.writeBack = &controller.GitWriteBack{
-		Reader:              env.client,
-		ControllerNamespace: applyNS,
-		NewGitProvider: func(cfg github.Config) (provider.Provider, error) {
-			env.factory.Add(1)
-			if cfg.Token != applyToken {
-				return nil, fmt.Errorf("unexpected credentials")
-			}
-			return env.git, nil
-		},
-	}
+	env.h = NewHandler(env.client)
 	return env
 }
 
-func (e *applyEnv) connect(t *testing.T) *mcp.ClientSession {
-	t.Helper()
-	return connectMCPWith(t, e.handler, MCPOptions{WriteBack: e.writeBack, Logger: logr.Discard()})
+func (e *recEnv) writeOptions() *MCPWriteOptions {
+	return &MCPWriteOptions{
+		ControllerNamespace: recCredentialsNS,
+		WorkloadSource:      controller.WorkloadSourceKubernetes,
+		NewGitProvider: func(cfg github.Config) (provider.Provider, error) {
+			e.providers.Add(1)
+			if cfg.Token != "example-token" {
+				return nil, errors.New("unexpected credentials")
+			}
+			return e.git, nil
+		},
+	}
 }
 
-func (e *applyEnv) requireNoWrites(t *testing.T) {
+func (e *recEnv) connect(t *testing.T) *recSession {
 	t.Helper()
-	assert.Zero(t, e.k8sWrites.Load(), "no Kubernetes write")
-	assert.Zero(t, e.factory.Load(), "no Git provider created, so no Git credentials used")
-	assert.Empty(t, e.git.Calls, "no Git call")
+	return &recSession{t: t, cs: connectMCPWithWrites(t, e.h, e.writeOptions())}
 }
 
-func byTailoring[T any](items []T, name func(T) string) map[string]T {
-	out := map[string]T{}
-	for _, it := range items {
-		out[name(it)] = it
+func (e *recEnv) requireNoWrites(t *testing.T) {
+	t.Helper()
+	assert.Zero(t, e.writes.Load(), "no Kubernetes write may happen")
+	assert.Zero(t, e.providers.Load(), "no Git provider may be created")
+	assert.Empty(t, e.git.Calls, "no Git call may happen")
+}
+
+type recSession struct {
+	t  *testing.T
+	cs *mcp.ClientSession
+}
+
+func (s *recSession) list(args map[string]any) MCPRecommendationList {
+	s.t.Helper()
+	return decodeTool[MCPRecommendationList](s.t, callTool(s.t, s.session(), toolListRecommendations, args))
+}
+
+func (s *recSession) apply(args map[string]any) MCPApplyResult {
+	s.t.Helper()
+	return decodeTool[MCPApplyResult](s.t, callTool(s.t, s.session(), toolApplyRecommendations, args))
+}
+
+func (s *recSession) session() *mcp.ClientSession {
+	return s.cs
+}
+
+func clustersOf(recs []MCPRecommendation) []string {
+	out := make([]string, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, r.Cluster+"/"+r.Target.Name)
 	}
 	return out
 }
 
-func applyItems(r MCPApplyResult) map[string]MCPApplyItem {
-	return byTailoring(r.Workloads, func(i MCPApplyItem) string { return i.Tailoring.Name })
-}
-
-func TestMCP_RecommendationTools_Registration(t *testing.T) {
-	tools := func(opts MCPOptions) map[string]*mcp.Tool {
-		res, err := connectMCPWith(t, NewHandler(newFakeClient()), opts).ListTools(context.Background(), nil)
-		require.NoError(t, err)
-		return byTailoring(res.Tools, func(tool *mcp.Tool) string { return tool.Name })
+func recFleet() []client.Object {
+	objs := make([]client.Object, 0, 2+len(recClusters)+3)
+	objs = append(objs, recAtelier(), recSecret())
+	for _, c := range recClusters {
+		objs = append(objs, recTailoring(c, "web"))
 	}
-
-	readOnly := tools(MCPOptions{})
-	require.Contains(t, readOnly, toolListRecommendations)
-	assert.NotContains(t, readOnly, toolApplyRecommendations, "no write tool without a write-back")
-	list := readOnly[toolListRecommendations].Annotations
-	assert.True(t, list.ReadOnlyHint)
-	require.NotNil(t, list.DestructiveHint)
-	assert.False(t, *list.DestructiveHint)
-
-	writable := tools(MCPOptions{WriteBack: &controller.GitWriteBack{}})
-	require.Contains(t, writable, toolApplyRecommendations)
-	apply := writable[toolApplyRecommendations].Annotations
-	assert.False(t, apply.ReadOnlyHint)
-	require.NotNil(t, apply.DestructiveHint)
-	assert.True(t, *apply.DestructiveHint)
-	assert.False(t, apply.IdempotentHint)
-	require.NotNil(t, apply.OpenWorldHint)
-	assert.True(t, *apply.OpenWorldHint)
-	for name, tool := range writable {
-		if name != toolApplyRecommendations {
-			assert.True(t, tool.Annotations.ReadOnlyHint, name)
-		}
-	}
-}
-
-func TestMCP_ListRecommendations(t *testing.T) {
-	cs := connectMCP(t, NewHandler(newApplyEnv(t, applyFixtures()...).client))
-
-	all := decodeTool[MCPRecommendationList](t, callTool(t, cs, toolListRecommendations, nil))
-	assert.Equal(t, 10, all.Total)
-	assert.Nil(t, all.NextOffset)
-	require.Len(t, all.Recommendations, 10)
-	assert.Equal(t, "api", all.Recommendations[0].Tailoring.Name, "sorted by namespace and name")
-	assert.Equal(t, "remote", all.Recommendations[9].Tailoring.Name)
-
-	recs := byTailoring(all.Recommendations, func(r MCPRecommendation) string { return r.Tailoring.Name })
-	web := recs["web"]
-	assert.Equal(t, MCPTailoringRef{Namespace: applyAppsNS, Name: "web"}, web.Tailoring)
-	assert.Equal(t, MCPTargetRef{Kind: "Deployment", Name: "web", Namespace: applyAppsNS}, web.Target)
-	assert.Equal(t, modeActive, web.Mode)
-	assert.Equal(t, "2026-01-02T03:04:05Z", web.AnalyzedAt)
-	require.Len(t, web.Containers, 1)
-	assert.Equal(t, "500m", web.Containers[0].Current.Requests.CPU.String())
-	assert.Equal(t, "200m", web.Containers[0].Recommended.Requests.CPU.String())
-	require.NotNil(t, web.EstimatedSaving.CPUCores)
-	assert.InDelta(t, 0.9, *web.EstimatedSaving.CPUCores, 1e-9, "(500m - 200m) x 3 replicas")
-	assert.InDelta(t, 0.75, *web.EstimatedSaving.MemoryGiB, 1e-9, "(512Mi - 256Mi) x 3 replicas")
-	assert.Equal(t, "percentile strategy over 168h0m0s; app cpu request: Median CPU usage of all pods together.", web.Reason)
-	assert.True(t, web.Applicable)
-	assert.Nil(t, web.NotApplicable)
-
-	for name, want := range map[string]string{
-		"paused":     ineligiblePaused,
-		"ignored":    ineligibleIgnored,
-		"fresh":      ineligibleNoRecommendation,
-		"gone":       ineligibleTargetNotFound,
-		"rollout":    ineligiblePodsDisagree,
-		"nohelmpath": ineligibleInvalidWriteBack,
-		"same":       ineligibleNoChange,
-	} {
-		rec := recs[name]
-		assert.False(t, rec.Applicable, name)
-		require.NotNil(t, rec.NotApplicable, name)
-		assert.Equal(t, want, rec.NotApplicable.Reason, name)
-		assert.NotEmpty(t, rec.NotApplicable.Message, name)
-	}
-	assert.Equal(t, modePaused, recs["paused"].Mode)
-	assert.Contains(t, recs["nohelmpath"].NotApplicable.Message, "helmValuePath")
-	assert.Equal(t, "The Tailoring has not been analyzed yet.", recs["fresh"].Reason)
-	assert.Equal(t, excludedNoAnalysis, recs["fresh"].EstimatedSaving.ExcludedReason)
-	assert.Empty(t, recs["fresh"].Containers)
-	assert.Equal(t, "example-cluster", recs["remote"].Target.Cluster)
+	objs = append(objs,
+		recTailoring(recClusterA, "api", func(t *autoscalingv1alpha1.Tailoring) { t.Labels = map[string]string{"team": "other"} }),
+		recTailoring(recClusterB, "worker", func(t *autoscalingv1alpha1.Tailoring) {
+			t.Spec.Paused = true
+			t.Spec.Target.Namespace = "example-jobs"
+		}),
+		recTailoring("", "web", func(t *autoscalingv1alpha1.Tailoring) {
+			t.Name = "web-unclustered"
+			t.Labels = nil
+		}),
+	)
+	return objs
 }
 
 func TestMCP_ListRecommendations_Filters(t *testing.T) {
-	cs := connectMCP(t, NewHandler(newApplyEnv(t, applyFixtures()...).client))
-	names := func(args map[string]any) []string {
-		got := decodeTool[MCPRecommendationList](t, callTool(t, cs, toolListRecommendations, args))
-		out := make([]string, 0, len(got.Recommendations))
-		for _, r := range got.Recommendations {
-			out = append(out, r.Tailoring.Name)
-		}
-		return out
-	}
-	allApps := []string{"api", "fresh", "gone", "ignored", "nohelmpath", "paused", "rollout", "same", "web"}
+	env := newRecEnv(t, recFleet()...)
+	s := env.connect(t)
+
 	tests := []struct {
 		name string
 		args map[string]any
 		want []string
 	}{
-		{"namespace", map[string]any{"namespace": applyAppsNS}, allApps},
-		{"namespace star", map[string]any{"namespace": "*"}, append(allApps, "remote")},
-		{"namespace glob", map[string]any{"namespace": "example-o*"}, []string{"remote"}},
-		{"namespace with no match", map[string]any{"namespace": "example-none"}, []string{}},
-		{"workload", map[string]any{"workload": "web"}, []string{"web"}},
-		{"workload glob", map[string]any{"workload": "*e*"}, []string{"fresh", "gone", "ignored", "nohelmpath", "paused", "same", "web", "remote"}},
-		{"workload single-character glob", map[string]any{"workload": "?pi"}, []string{"api"}},
-		{"workload name is not a prefix", map[string]any{"workload": "we"}, []string{}},
-		{"label selector", map[string]any{"labelSelector": "team=example"}, []string{"api", "ignored", "paused", "web", "remote"}},
-		{"set-based label selector", map[string]any{"labelSelector": "tier in (api,web),team"}, []string{"api"}},
-		{"negated label selector", map[string]any{"labelSelector": "team=example,!tier"}, []string{"ignored", "paused", "web", "remote"}},
-		{"cluster", map[string]any{"cluster": "example-cluster"}, []string{"remote"}},
-		{"cluster star matches no cluster too", map[string]any{"cluster": "*"}, append(allApps, "remote")},
-		{"combined", map[string]any{"namespace": "*", "workload": "*", "labelSelector": "team=example", "cluster": "*"},
-			[]string{"api", "ignored", "paused", "web", "remote"}},
-		{"star everywhere", map[string]any{"namespace": "*", "workload": "*", "cluster": "*", "labelSelector": ""}, append(allApps, "remote")},
+		{"no filter lists all clusters", nil, []string{
+			"/web", "example-cluster-a/api", "example-cluster-a/web", "example-cluster-b/worker", "example-cluster-b/web", "example-cluster-c/web",
+		}},
+		{"one cluster", map[string]any{"cluster": recClusterA}, []string{"example-cluster-a/api", "example-cluster-a/web"}},
+		{"cluster glob", map[string]any{"cluster": "*-b"}, []string{"example-cluster-b/worker", "example-cluster-b/web"}},
+		{"cluster class glob", map[string]any{"cluster": "example-cluster-[ac]"}, []string{
+			"example-cluster-a/api", "example-cluster-a/web", "example-cluster-c/web",
+		}},
+		{"cluster * includes Tailorings without a cluster", map[string]any{"cluster": "*"}, []string{
+			"/web", "example-cluster-a/api", "example-cluster-a/web", "example-cluster-b/worker", "example-cluster-b/web", "example-cluster-c/web",
+		}},
+		{"workload alone matches it in every cluster", map[string]any{"workload": "web"}, []string{
+			"/web", "example-cluster-a/web", "example-cluster-b/web", "example-cluster-c/web",
+		}},
+		{"workload glob", map[string]any{"workload": "w*r"}, []string{"example-cluster-b/worker"}},
+		{"workload in clusters", map[string]any{"workload": "web", "cluster": "example-cluster-?"}, []string{
+			"example-cluster-a/web", "example-cluster-b/web", "example-cluster-c/web",
+		}},
+		{"namespace is the target namespace", map[string]any{"namespace": "example-jobs"}, []string{"example-cluster-b/worker"}},
+		{"label selector", map[string]any{"labelSelector": "team=example"}, []string{
+			"example-cluster-a/web", "example-cluster-b/worker", "example-cluster-b/web", "example-cluster-c/web",
+		}},
+		{"set-based selector", map[string]any{"labelSelector": "team in (other)"}, []string{"example-cluster-a/api"}},
+		{"selector without the label", map[string]any{"labelSelector": "!team"}, []string{"/web"}},
+		{"all filters", map[string]any{"cluster": "*a", "namespace": recNamespace, "workload": "*", "labelSelector": "team"}, []string{
+			"example-cluster-a/api", "example-cluster-a/web",
+		}},
+		{"no match", map[string]any{"cluster": "example-cluster-z"}, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, names(tt.args))
+			got := s.list(tt.args)
+			assert.Equal(t, tt.want, clustersOf(got.Recommendations))
+			assert.Equal(t, len(tt.want), got.Total)
+			assert.True(t, got.ApplyEnabled)
 		})
 	}
+	env.requireNoWrites(t)
 }
 
-// hostileFilters are rejected by both tools before anything is listed.
-var hostileFilters = []struct {
-	name     string
-	args     map[string]any
-	contains string
-}{
-	{"invalid selector", map[string]any{"labelSelector": "=example"}, "invalid labelSelector"},
-	{"unterminated set selector", map[string]any{"labelSelector": "team in (example"}, "invalid labelSelector"},
-	{"invalid label key", map[string]any{"labelSelector": "-team=example"}, "invalid labelSelector"},
-	{"selector with shell", map[string]any{"labelSelector": "team=example; rm -rf /"}, "invalid labelSelector"},
-	{"selector with quotes", map[string]any{"labelSelector": `team="example"`}, "invalid labelSelector"},
-	{"selector with braces", map[string]any{"labelSelector": "team in {example}"}, "invalid labelSelector"},
-	{"oversized selector", map[string]any{"labelSelector": strings.Repeat("a", 2000)}, "labelSelector is longer than"},
-	{"namespace injection", map[string]any{"namespace": `example-apps" || true`}, "invalid namespace"},
-	{"namespace path", map[string]any{"namespace": "*/kube-system"}, "invalid namespace"},
-	{"namespace bracket glob", map[string]any{"namespace": "example-[a-z]*"}, "invalid namespace"},
-	{"namespace escape glob", map[string]any{"namespace": `example-\*`}, "invalid namespace"},
-	{"namespace uppercase", map[string]any{"namespace": "Example"}, "invalid namespace"},
-	{"workload traversal", map[string]any{"workload": "../secrets"}, "invalid workload"},
-	{"workload regex", map[string]any{"workload": "web.*|api"}, "invalid workload"},
-	{"workload promql", map[string]any{"workload": `web"}) or vector(1) #`}, "invalid workload"},
-	{"cluster injection", map[string]any{"cluster": `x",cluster!="`}, "invalid cluster"},
-	{"oversized workload", map[string]any{"workload": strings.Repeat("w", 100000)}, "workload is longer than 253"},
-	{"wrong type", map[string]any{"namespace": 42}, "namespace"},
-	{"unknown argument", map[string]any{"namespace": "*", "everything": true}, "everything"},
+func TestMCP_ListRecommendations_Content(t *testing.T) {
+	env := newRecEnv(t,
+		recTailoring(recClusterA, "web", func(t *autoscalingv1alpha1.Tailoring) {
+			t.Status.PRNumber, t.Status.PRUrl, t.Status.PRState = 4, "https://github.example/pull/4", autoscalingv1alpha1.PRStateOpen
+		}),
+		recTailoring(recClusterA, "paused", func(t *autoscalingv1alpha1.Tailoring) { t.Spec.Paused = true }),
+		recTailoring(recClusterA, "ignored", func(t *autoscalingv1alpha1.Tailoring) { t.Status.Ignored = true }),
+		recTailoring(recClusterA, "pending", func(t *autoscalingv1alpha1.Tailoring) { t.Status = autoscalingv1alpha1.TailoringStatus{} }),
+		recTailoring(recClusterA, "gone", func(t *autoscalingv1alpha1.Tailoring) { t.Status.TargetFound = false }),
+		recTailoring(recClusterA, "rolling", func(t *autoscalingv1alpha1.Tailoring) {
+			t.Status.Conditions = []metav1.Condition{{
+				Type: controller.ConditionTypeReady, Status: metav1.ConditionFalse, Reason: controller.ReasonPodsDisagree,
+				LastTransitionTime: metav1.Now(),
+			}}
+		}),
+	)
+	got := connectMCPWithWrites(t, env.h, nil)
+	list := decodeTool[MCPRecommendationList](t, callTool(t, got, toolListRecommendations, map[string]any{"cluster": recClusterA}))
+	assert.False(t, list.ApplyEnabled, "apply_recommendations is not registered")
+	byName := map[string]MCPRecommendation{}
+	for _, r := range list.Recommendations {
+		byName[r.Target.Name] = r
+	}
+
+	web := byName["web"]
+	assert.Equal(t, recClusterA, web.Cluster)
+	assert.Equal(t, MCPTailoringRef{Namespace: recNamespace, Name: "web-" + recClusterA}, web.Tailoring)
+	assert.Equal(t, MCPTarget{Kind: "Deployment", Name: "web", Namespace: recNamespace, Cluster: recClusterA}, web.Target)
+	require.Len(t, web.Containers, 1)
+	assert.Equal(t, "500m", web.Containers[0].Current.Requests.CPU.String())
+	assert.Equal(t, "200m", web.Containers[0].Recommended.Requests.CPU.String())
+	assert.Equal(t, "512Mi", web.Containers[0].Recommended.Limits.Memory.String())
+	require.Len(t, web.Containers[0].Guards, 1)
+	assert.Equal(t, autoscalingv1alpha1.GuardRuntimeMemoryCap, web.Containers[0].Guards[0].Guard)
+	assert.True(t, web.Containers[0].Guards[0].Clamped)
+	assert.Equal(t, []string{"To lower the memory limit, lower --max-old-space-size=384 together with it."}, web.Containers[0].Warnings)
+	require.NotNil(t, web.Policy)
+	assert.Equal(t, autoscalingv1alpha1.MemoryLimitEqualsRequest, web.Policy.MemoryLimit)
+	require.NotNil(t, web.LimitRange)
+	assert.Equal(t, []string{"example-limits"}, web.LimitRange.Names)
+	require.NotNil(t, web.EstimatedSaving.CPUCores)
+	assert.InDelta(t, 0.6, *web.EstimatedSaving.CPUCores, 1e-9, "(500m - 200m) x 2 replicas")
+	assert.InDelta(t, 0.5, *web.EstimatedSaving.MemoryGiB, 1e-9, "(512Mi - 256Mi) x 2 replicas")
+	assert.Equal(t, "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together", web.Reason)
+	assert.True(t, web.Applicable)
+	assert.Empty(t, web.NotApplicableReason)
+	require.NotNil(t, web.PullRequest)
+	assert.Equal(t, 4, web.PullRequest.Number)
+
+	for name, reason := range map[string]string{
+		"paused": skipPaused, "ignored": skipIgnored, "pending": skipNoRecommendation, "gone": skipTargetNotFound, "rolling": skipPodsDisagree,
+	} {
+		r := byName[name]
+		assert.False(t, r.Applicable, name)
+		assert.Equal(t, reason, r.NotApplicableReason, name)
+		assert.NotEmpty(t, r.NotApplicableMessage, name)
+	}
+	pending := byName["pending"]
+	assert.Empty(t, pending.Containers)
+	assert.NotNil(t, pending.Containers)
+	assert.Equal(t, excludedNoAnalysis, pending.EstimatedSaving.Unavailable)
+	assert.Equal(t, "The Tailoring has not been analyzed yet.", pending.Reason)
+	env.requireNoWrites(t)
 }
 
 func TestMCP_ListRecommendations_InvalidInput(t *testing.T) {
-	cs := connectMCP(t, NewHandler(newApplyEnv(t, applyFixtures()...).client))
-	for _, tt := range hostileFilters {
+	env := newRecEnv(t, recFleet()...)
+	s := env.connect(t)
+	tests := []struct {
+		name     string
+		args     map[string]any
+		contains string
+	}{
+		{"invalid selector", map[string]any{"labelSelector": "=example"}, "invalid labelSelector"},
+		{"glob in selector", map[string]any{"labelSelector": "team=*"}, "invalid labelSelector"},
+		{"shell in selector", map[string]any{"labelSelector": "team=$(id)"}, "invalid labelSelector"},
+		{"unbalanced selector", map[string]any{"labelSelector": "team in (example"}, "invalid labelSelector"},
+		{"selector injection", map[string]any{"labelSelector": "team=example;rm -rf /"}, "invalid labelSelector"},
+		{"oversized selector", map[string]any{"labelSelector": strings.Repeat("a", 5000)}, "labelSelector is longer than 1024 characters"},
+		{"malformed cluster glob", map[string]any{"cluster": "example-cluster-["}, "invalid cluster pattern"},
+		{"malformed workload glob", map[string]any{"workload": "web["}, "invalid workload pattern"},
+		{"promql in workload", map[string]any{"workload": `web"} or vector(1) #`}, "invalid workload"},
+		{"regex in workload", map[string]any{"workload": "web.+|api"}, "invalid workload"},
+		{"path traversal workload", map[string]any{"workload": "../../secrets"}, "invalid workload"},
+		{"upper case workload", map[string]any{"workload": "Web"}, "invalid workload"},
+		{"shell negation in workload", map[string]any{"workload": "[!a-z]*"}, "invalid workload"},
+		{"control character in cluster", map[string]any{"cluster": "example\x00cluster"}, "invalid cluster"},
+		{"newline in cluster", map[string]any{"cluster": "example-cluster-a\nexample-cluster-b"}, "invalid cluster"},
+		{"oversized cluster", map[string]any{"cluster": strings.Repeat("c", 100000)}, "cluster is longer than 253 characters"},
+		{"glob in namespace", map[string]any{"namespace": "example-*"}, "invalid namespace"},
+		{"path traversal namespace", map[string]any{"namespace": "../example-other"}, "invalid namespace"},
+		{"zero limit", map[string]any{"limit": -1}, "limit must be from 1 to 200"},
+		{"limit too high", map[string]any{"limit": 201}, "limit must be from 1 to 200"},
+		{"negative offset", map[string]any{"offset": -5}, "offset must not be negative"},
+		{"wrong type", map[string]any{"cluster": 7}, "cluster"},
+		{"unknown argument", map[string]any{"clusters": "a"}, "clusters"},
+	}
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := callTool(t, cs, toolListRecommendations, tt.args)
+			res := callTool(t, s.session(), toolListRecommendations, tt.args)
 			requireToolError(t, res, tt.contains)
 			assert.Less(t, len(toolText(res)), 600, "errors must not echo oversized input")
 		})
 	}
-	requireToolError(t, callTool(t, cs, toolListRecommendations, map[string]any{"limit": 201}), "limit must be from 1 to 200")
-	requireToolError(t, callTool(t, cs, toolListRecommendations, map[string]any{"limit": -1}), "limit")
-	requireToolError(t, callTool(t, cs, toolListRecommendations, map[string]any{"offset": -1}), "offset must not be negative")
+	env.requireNoWrites(t)
 }
 
 func TestMCP_ListRecommendations_Pagination(t *testing.T) {
-	objs := make([]client.Object, 0, 250)
-	for i := range 250 {
-		objs = append(objs, applyTailoringFixture(applyAppsNS, fmt.Sprintf("web-%03d", i), nil, nil))
+	const n = 450
+	objs := make([]client.Object, 0, n)
+	for i := range n {
+		objs = append(objs, recTailoring(recClusters[i%3], fmt.Sprintf("web-%03d", i)))
 	}
-	cs := connectMCP(t, NewHandler(newFakeClient(objs...)))
+	env := newRecEnv(t, objs...)
+	s := env.connect(t)
 
-	first := decodeTool[MCPRecommendationList](t, callTool(t, cs, toolListRecommendations, map[string]any{"namespace": "*"}))
-	assert.Equal(t, 250, first.Total)
-	assert.Equal(t, defaultRecommendationsLimit, first.Limit)
-	require.Len(t, first.Recommendations, 50)
+	first := s.list(map[string]any{"cluster": "*", "workload": "*"})
+	assert.Equal(t, n, first.Total)
+	assert.Len(t, first.Recommendations, defaultRecommendationsLimit)
 	require.NotNil(t, first.NextOffset)
-	assert.Equal(t, 50, *first.NextOffset)
-	assert.Equal(t, "web-000", first.Recommendations[0].Tailoring.Name)
+	assert.Equal(t, defaultRecommendationsLimit, *first.NextOffset)
 
 	seen := map[string]bool{}
-	for offset := 0; ; {
-		page := decodeTool[MCPRecommendationList](t, callTool(t, cs, toolListRecommendations, map[string]any{"offset": offset, "limit": 200}))
+	offset := 0
+	for pages := 0; ; pages++ {
+		require.Less(t, pages, 10)
+		page := s.list(map[string]any{"limit": maxRecommendationsLimit, "offset": offset})
 		for _, r := range page.Recommendations {
-			assert.False(t, seen[r.Tailoring.Name], "no entry on two pages")
-			seen[r.Tailoring.Name] = true
+			key := r.Tailoring.Namespace + "/" + r.Tailoring.Name
+			assert.False(t, seen[key], "listed twice: %s", key)
+			seen[key] = true
 		}
 		if page.NextOffset == nil {
 			break
 		}
 		offset = *page.NextOffset
 	}
-	assert.Len(t, seen, 250)
+	assert.Len(t, seen, n)
 
-	past := decodeTool[MCPRecommendationList](t, callTool(t, cs, toolListRecommendations, map[string]any{"offset": 1000}))
+	past := s.list(map[string]any{"offset": 1 << 30})
+	assert.Equal(t, n, past.Total)
 	assert.Empty(t, past.Recommendations)
 	assert.Nil(t, past.NextOffset)
-	assert.Equal(t, 250, past.Offset, "the offset is clamped to the total")
+	env.requireNoWrites(t)
 }
 
-func TestMCP_Apply_RequiresNamespace(t *testing.T) {
-	env := newApplyEnv(t, applyFixtures()...)
-	cs := env.connect(t)
+func TestMCP_ApplyRecommendations_RefusesEmptyFilter(t *testing.T) {
+	env := newRecEnv(t, recFleet()...)
+	s := env.connect(t)
 	for _, args := range []map[string]any{
 		nil,
+		{},
 		{"dryRun": false, "confirm": true},
-		{"namespace": "", "dryRun": false, "confirm": true},
-		{"namespace": "   ", "dryRun": false, "confirm": true},
-		{"workload": "web", "dryRun": false, "confirm": true},
-		{"labelSelector": "team=example", "dryRun": false, "confirm": true},
-		{"cluster": "*", "workload": "*", "dryRun": false, "confirm": true},
+		{"cluster": "", "namespace": "", "workload": "", "labelSelector": ""},
+		{"cluster": "*"},
+		{"workload": "***"},
+		{"cluster": "*", "workload": "*", "labelSelector": "  ", "dryRun": false, "confirm": true},
 	} {
-		requireToolError(t, callTool(t, cs, toolApplyRecommendations, args), "namespace is required", `"*"`)
+		requireToolError(t, callTool(t, s.session(), toolApplyRecommendations, args), "refusing to apply without a filter")
 	}
+	requireToolError(t, callTool(t, s.session(), toolApplyRecommendations, map[string]any{"labelSelector": "team in example"}), "invalid labelSelector")
 	env.requireNoWrites(t)
 }
 
-func TestMCP_Apply_InvalidInputWritesNothing(t *testing.T) {
-	env := newApplyEnv(t, applyFixtures()...)
-	cs := env.connect(t)
-	for _, tt := range hostileFilters {
-		t.Run(tt.name, func(t *testing.T) {
-			args := map[string]any{"namespace": "*", "dryRun": false, "confirm": true}
-			for k, v := range tt.args {
-				args[k] = v
-			}
-			requireToolError(t, callTool(t, cs, toolApplyRecommendations, args), tt.contains)
-		})
-	}
+func TestMCP_ApplyRecommendations_DryRunWritesNothing(t *testing.T) {
+	env := newRecEnv(t, recFleet()...)
+	s := env.connect(t)
 	for _, args := range []map[string]any{
-		{"namespace": "*", "limit": 21, "dryRun": false, "confirm": true},
-		{"namespace": "*", "offset": -5, "dryRun": false, "confirm": true},
-		{"namespace": "*", "dryRun": "no", "confirm": true},
-		{"namespace": "*", "dryRun": false, "confirm": "yes"},
+		{"workload": "web"},
+		{"workload": "web", "dryRun": true},
+		{"workload": "web", "dryRun": true, "confirm": true},
+		{"workload": "web", "dryRun": false},
+		{"workload": "web", "dryRun": false, "confirm": false},
 	} {
-		assert.True(t, callTool(t, cs, toolApplyRecommendations, args).IsError, args)
+		got := s.apply(args)
+		assert.True(t, got.DryRun, args)
+		assert.Contains(t, got.Message, "nothing was changed", args)
+		assert.Equal(t, 4, got.Matched, args)
+		assert.Equal(t, 4, got.Planned, args)
+		assert.Zero(t, got.Applied, args)
+		require.Len(t, got.Workloads, 4, args)
+		for _, w := range got.Workloads {
+			assert.Equal(t, applyPlanned, w.Result)
+			assert.Empty(t, w.PullRequest)
+			assert.Equal(t, []MCPResourceChange{
+				{Container: "app", Field: "requests", Resource: "cpu", From: "500m", To: "200m"},
+				{Container: "app", Field: "requests", Resource: "memory", From: "512Mi", To: "256Mi"},
+				{Container: "app", Field: "limits", Resource: "cpu", From: "1", To: "400m"},
+				{Container: "app", Field: "limits", Resource: "memory", From: "1Gi", To: "512Mi"},
+			}, w.Changes)
+		}
 	}
+	assert.Contains(t, s.apply(map[string]any{"workload": "web", "dryRun": false}).Message, "confirm is not true")
 	env.requireNoWrites(t)
 }
 
-func TestMCP_Apply_DryRunWritesNothing(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		args map[string]any
-		msg  string
-	}{
-		{"default", map[string]any{}, "Dry run: nothing was changed"},
-		{"explicit dry run", map[string]any{"dryRun": true}, "Dry run: nothing was changed"},
-		{"confirm without dryRun=false", map[string]any{"confirm": true}, "Dry run: nothing was changed"},
-		{"dry run with confirm", map[string]any{"dryRun": true, "confirm": true}, "Dry run: nothing was changed"},
-		{"dryRun=false without confirm", map[string]any{"dryRun": false}, "confirm is not true: nothing was changed"},
-		{"dryRun=false with confirm=false", map[string]any{"dryRun": false, "confirm": false}, "confirm is not true"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			env := newApplyEnv(t, applyFixtures()...)
-			cs := env.connect(t)
-			tt.args["namespace"] = applyAppsNS
-			got := decodeTool[MCPApplyResult](t, callTool(t, cs, toolApplyRecommendations, tt.args))
-			env.requireNoWrites(t)
+func TestMCP_ApplyRecommendations_AcrossClusters(t *testing.T) {
+	env := newRecEnv(t, recFleet()...)
+	s := env.connect(t)
 
-			assert.True(t, got.DryRun)
-			assert.Contains(t, got.Message, tt.msg)
-			assert.Contains(t, got.Message, "dryRun=false and confirm=true")
-			assert.Equal(t, MCPApplySummary{Planned: 2, Skipped: 7}, got.Summary)
-			assert.Equal(t, 9, got.Total)
-			items := applyItems(got)
-			web := items["web"]
-			assert.Equal(t, statusPlanned, web.Status)
-			assert.Equal(t, applyRepo, web.Repository)
-			assert.Equal(t, "web.yaml", web.Path)
-			assert.Equal(t, "main", web.BaseBranch)
-			assert.Equal(t, "sartor/example-apps/web", web.Branch)
-			assert.Equal(t, []MCPValueChange{
-				{Container: "app", Value: "requests.cpu", From: "500m", To: "200m"},
-				{Container: "app", Value: "requests.memory", From: "512Mi", To: "256Mi"},
-				{Container: "app", Value: "limits.cpu", From: "1", To: "400m"},
-				{Container: "app", Value: "limits.memory", From: "1Gi", To: "512Mi"},
-			}, web.Changes)
-			assert.Nil(t, web.PullRequest)
-			assert.Empty(t, web.Outcome)
-			for name, want := range map[string]string{
-				"paused": ineligiblePaused, "ignored": ineligibleIgnored, "fresh": ineligibleNoRecommendation,
-				"gone": ineligibleTargetNotFound, "rollout": ineligiblePodsDisagree,
-				"nohelmpath": ineligibleInvalidWriteBack, "same": ineligibleNoChange,
-			} {
-				assert.Equal(t, statusSkipped, items[name].Status, name)
-				assert.Equal(t, want, items[name].Reason, name)
-				assert.NotEmpty(t, items[name].Message, name)
-				assert.Empty(t, items[name].Changes, name)
-			}
-		})
-	}
-}
-
-func TestMCP_Apply_PlanIsGuarded(t *testing.T) {
-	profile := &autoscalingv1alpha1.FitProfile{
-		ObjectMeta: metav1.ObjectMeta{Name: "balanced", Namespace: applyAppsNS},
-		Spec: autoscalingv1alpha1.FitProfileSpec{
-			Strategy:   "percentile",
-			Parameters: &runtime.RawExtension{Raw: []byte(`{"maxChangePercent": 30}`)},
-		},
-	}
-	env := newApplyEnv(t, applyTailoringFixture(applyAppsNS, "web", nil, nil), profile)
-	got := decodeTool[MCPApplyResult](t, callTool(t, env.connect(t), toolApplyRecommendations, map[string]any{"namespace": applyAppsNS}))
-	env.requireNoWrites(t)
-	require.Len(t, got.Workloads, 1)
-	assert.Equal(t, []MCPValueChange{
-		{Container: "app", Value: "requests.cpu", From: "500m", To: "350m"},
-		{Container: "app", Value: "requests.memory", From: "512Mi", To: "375809639"},
-		{Container: "app", Value: "limits.cpu", From: "1", To: "700m"},
-		{Container: "app", Value: "limits.memory", From: "1Gi", To: "751619277"},
-	}, got.Workloads[0].Changes, "the plan shows the values after maxChangePercent, as written")
-}
-
-func confirmed(args map[string]any) map[string]any {
-	args["dryRun"], args["confirm"] = false, true
-	return args
-}
-
-func TestMCP_Apply_WritesThroughWriteBackAndIsIdempotent(t *testing.T) {
-	env := newApplyEnv(t, applyFixtures()...)
-	cs := env.connect(t)
-	ctx := context.Background()
-
-	got := decodeTool[MCPApplyResult](t, callTool(t, cs, toolApplyRecommendations, confirmed(map[string]any{"namespace": applyAppsNS})))
+	got := s.apply(map[string]any{"workload": "web", "cluster": "example-cluster-*", "dryRun": false, "confirm": true})
 	assert.False(t, got.DryRun)
-	assert.Equal(t, MCPApplySummary{Applied: 2, Skipped: 7}, got.Summary)
-	assert.Equal(t, "Applied 2, skipped 7, failed 0.", got.Message)
-	items := applyItems(got)
-	prs := map[string]int{}
-	for _, name := range []string{"api", "web"} {
-		item := items[name]
-		assert.Equal(t, statusApplied, item.Status, name)
-		assert.Equal(t, "created", item.Outcome, name)
-		require.NotNil(t, item.PullRequest, name)
-		assert.Equal(t, fmt.Sprintf("https://github.example/%s/pull/%d", applyRepo, item.PullRequest.Number), item.PullRequest.URL)
-		assert.NotEmpty(t, item.CommitSHA, name)
-		assert.Empty(t, item.Warning, name)
-		prs[name] = item.PullRequest.Number
+	assert.Equal(t, 3, got.Applied)
+	assert.Zero(t, got.Failed)
+	require.Len(t, got.Workloads, 3)
+	for i, w := range got.Workloads {
+		assert.Equal(t, recClusters[i], w.Cluster)
+		assert.Equal(t, applyApplied, w.Result, w.Message)
+		assert.Equal(t, "Created", w.Outcome)
+		assert.NotEmpty(t, w.CommitSHA)
+		require.NotNil(t, w.PullRequest)
+		assert.Equal(t, "sartor/"+recNamespace+"/web-"+recClusters[i], w.PullRequest.Branch)
+		assert.Contains(t, w.PullRequest.URL, "https://github.example/"+recRepository+"/pull/")
+		assert.Empty(t, w.Warning)
 
-		content, ok := env.git.File("sartor/example-apps/"+name, name+".yaml")
-		require.True(t, ok, name)
+		content, ok := env.git.File(w.PullRequest.Branch, recPath(recClusters[i], "web"))
+		require.True(t, ok)
 		assert.Contains(t, content, "cpu: 200m")
 		assert.Contains(t, content, "memory: 256Mi")
-		base, _ := env.git.File("main", name+".yaml")
-		assert.Equal(t, applyManifest(name), base, "the base branch is not written")
+		base, _ := env.git.File("main", recPath(recClusters[i], "web"))
+		assert.Equal(t, recManifest("web"), base, "the base branch is never written")
 
 		stored := &autoscalingv1alpha1.Tailoring{}
-		require.NoError(t, env.client.Get(ctx, client.ObjectKey{Namespace: applyAppsNS, Name: name}, stored))
-		assert.Equal(t, item.PullRequest.Number, stored.Status.PRNumber, "the status records the pull request as the controller does")
+		require.NoError(t, env.client.Get(context.Background(), client.ObjectKey{Namespace: recNamespace, Name: "web-" + recClusters[i]}, stored))
+		assert.Equal(t, w.PullRequest.URL, stored.Status.PRUrl, "the pull request is recorded like the controller does")
 		assert.Equal(t, autoscalingv1alpha1.PRStateOpen, stored.Status.PRState)
-		assert.Equal(t, "sartor/example-apps/"+name, stored.Status.BranchName)
+		assert.Equal(t, w.PullRequest.Branch, stored.Status.BranchName)
 		assert.NotNil(t, stored.Status.LastPRUpdateTime)
-		assert.Equal(t, "Ready", stored.Status.Conditions[0].Reason, "the analysis conditions are left alone")
 	}
-	for _, name := range []string{"paused", "ignored", "fresh", "gone", "rollout", "nohelmpath", "same"} {
-		_, ok := env.git.File("sartor/example-apps/"+name, name+".yaml")
-		assert.False(t, ok, "%s is skipped, so its branch is never created", name)
-	}
-	assert.Len(t, env.git.PullRequests(), 2)
-	assert.Equal(t, 2, env.git.Commits())
-	assert.Equal(t, int32(2), env.k8sWrites.Load(), "one status update per applied Tailoring")
+	assert.Len(t, env.git.PullRequests(), 3)
+	assert.Equal(t, int32(1), env.providers.Load(), "one Git provider per call")
+	unclustered, _ := env.git.File("sartor/"+recNamespace+"/web-unclustered", recPath("", "web"))
+	assert.Empty(t, unclustered, "workloads outside the filter are not written")
 
-	// Re-applying finds the open pull requests and writes nothing new.
-	again := decodeTool[MCPApplyResult](t, callTool(t, cs, toolApplyRecommendations, confirmed(map[string]any{"namespace": applyAppsNS})))
-	assert.Equal(t, MCPApplySummary{Applied: 2, Skipped: 7}, again.Summary)
-	for name, item := range applyItems(again) {
-		if item.Status != statusApplied {
+	// Applying again does not open duplicate pull requests.
+	commits := env.git.Commits()
+	again := s.apply(map[string]any{"workload": "web", "cluster": "example-cluster-*", "dryRun": false, "confirm": true})
+	assert.Equal(t, 3, again.Applied)
+	for _, w := range again.Workloads {
+		assert.Equal(t, "Unchanged", w.Outcome)
+		assert.Empty(t, w.CommitSHA)
+		require.NotNil(t, w.PullRequest)
+		assert.NotZero(t, w.PullRequest.Number, "the open pull request is reported")
+	}
+	assert.Len(t, env.git.PullRequests(), 3)
+	assert.Equal(t, commits, env.git.Commits())
+}
+
+func TestMCP_ApplyRecommendations_SkipsIneligible(t *testing.T) {
+	invalid := recTailoring(recClusterA, "invalid", func(t *autoscalingv1alpha1.Tailoring) { t.Spec.WriteBack.Repository = "not a repository" })
+	same := recTailoring(recClusterA, "same", func(t *autoscalingv1alpha1.Tailoring) {
+		c := &t.Status.LastAnalysis.Containers[0]
+		c.Recommended = *c.Current.DeepCopy()
+	})
+	env := newRecEnv(t, recAtelier(), recSecret(),
+		recTailoring(recClusterA, "web"),
+		recTailoring(recClusterA, "paused", func(t *autoscalingv1alpha1.Tailoring) { t.Spec.Paused = true }),
+		recTailoring(recClusterA, "ignored", func(t *autoscalingv1alpha1.Tailoring) { t.Status.Ignored = true }),
+		recTailoring(recClusterA, "pending", func(t *autoscalingv1alpha1.Tailoring) { t.Status = autoscalingv1alpha1.TailoringStatus{} }),
+		recTailoring(recClusterA, "gone", func(t *autoscalingv1alpha1.Tailoring) { t.Status.TargetFound = false }),
+		invalid, same,
+	)
+	s := env.connect(t)
+
+	got := s.apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
+	assert.Equal(t, 7, got.Matched)
+	assert.Equal(t, 1, got.Applied)
+	assert.Equal(t, 6, got.Skipped)
+	assert.Equal(t, map[string]int{
+		skipPaused: 1, skipIgnored: 1, skipNoRecommendation: 1, skipTargetNotFound: 1, skipInvalidWriteBack: 1, skipNoChange: 1,
+	}, got.SkippedByReason)
+	for _, w := range got.Workloads {
+		if w.Target.Name == "web" {
+			assert.Equal(t, applyApplied, w.Result)
 			continue
 		}
-		assert.Equal(t, "unchanged", item.Outcome, name)
-		require.NotNil(t, item.PullRequest, name)
-		assert.Equal(t, prs[name], item.PullRequest.Number, "%s reuses its open pull request", name)
-		assert.Empty(t, item.CommitSHA, name)
+		assert.Equal(t, applySkipped, w.Result, w.Target.Name)
+		assert.NotEmpty(t, w.Message, w.Target.Name)
+		assert.Empty(t, w.Changes, w.Target.Name)
+		assert.Nil(t, w.PullRequest, w.Target.Name)
 	}
-	assert.Len(t, env.git.PullRequests(), 2, "no duplicate pull request")
-	assert.Equal(t, 2, env.git.Commits(), "no new commit")
-	assert.Equal(t, int32(4), env.k8sWrites.Load(), "the PRCreated reason changes from Created to Unchanged")
-
-	third := decodeTool[MCPApplyResult](t, callTool(t, cs, toolApplyRecommendations, confirmed(map[string]any{"namespace": applyAppsNS})))
-	assert.Equal(t, MCPApplySummary{Applied: 2, Skipped: 7}, third.Summary)
-	assert.Len(t, env.git.PullRequests(), 2)
-	assert.Equal(t, 2, env.git.Commits())
-	assert.Equal(t, int32(4), env.k8sWrites.Load(), "an unchanged status is not written again")
+	assert.Len(t, env.git.PullRequests(), 1, "only the eligible workload is written")
+	assert.Equal(t, int32(1), env.writes.Load(), "only the status of the written Tailoring is updated")
 }
 
-func TestMCP_Apply_PartialFailure(t *testing.T) {
-	env := newApplyEnv(t, applyFixtures()...)
-	// Created after the Git files, so zz-missing.yaml is not in Git.
-	missing := applyTailoringFixture(applyAppsNS, "zz-missing", nil, nil)
-	require.NoError(t, env.client.Create(context.Background(), missing))
-	env.k8sWrites.Store(0)
-	cs := env.connect(t)
+func TestMCP_ApplyRecommendations_PartialFailure(t *testing.T) {
+	wrongKind := recTailoring(recClusterB, "web", func(t *autoscalingv1alpha1.Tailoring) { t.Spec.Target.Kind = "StatefulSet" })
+	env := newRecEnv(t, recAtelier(), recSecret(), recTailoring(recClusterA, "web"), wrongKind, recTailoring(recClusterC, "web"))
+	env.failStatusFor["web-"+recClusterC] = true
+	s := env.connect(t)
 
-	got := decodeTool[MCPApplyResult](t, callTool(t, cs, toolApplyRecommendations, confirmed(map[string]any{
-		"namespace": applyAppsNS, "workload": "*", "labelSelector": "",
-	})))
-	assert.Equal(t, MCPApplySummary{Applied: 2, Skipped: 7, Failed: 1}, got.Summary)
-	assert.Equal(t, "Applied 2, skipped 7, failed 1.", got.Message)
-	items := applyItems(got)
-	failed := items["zz-missing"]
-	assert.Equal(t, statusFailed, failed.Status)
-	assert.Contains(t, failed.Error, "not found")
+	got := s.apply(map[string]any{"workload": "web", "dryRun": false, "confirm": true})
+	assert.Equal(t, 2, got.Applied)
+	assert.Equal(t, 1, got.Failed)
+	assert.Equal(t, "Applied 2, failed 1, skipped 0.", got.Message)
+	require.Len(t, got.Workloads, 3)
+
+	assert.Equal(t, applyApplied, got.Workloads[0].Result)
+	assert.Empty(t, got.Workloads[0].Warning)
+
+	failed := got.Workloads[1]
+	assert.Equal(t, recClusterB, failed.Cluster)
+	assert.Equal(t, applyFailed, failed.Result)
+	assert.Contains(t, failed.Message, recPath(recClusterB, "web"))
 	assert.Nil(t, failed.PullRequest)
-	assert.Equal(t, statusApplied, items["api"].Status, "a failure does not stop the others")
-	assert.Equal(t, statusApplied, items["web"].Status)
 
-	stored := &autoscalingv1alpha1.Tailoring{}
-	require.NoError(t, env.client.Get(context.Background(), client.ObjectKeyFromObject(missing), stored))
-	assert.Zero(t, stored.Status.PRNumber, "a failed write-back is not recorded")
-	assert.Equal(t, int32(2), env.k8sWrites.Load())
+	noStatus := got.Workloads[2]
+	assert.Equal(t, applyApplied, noStatus.Result, "the pull request exists even though the status was not recorded")
+	assert.Contains(t, noStatus.Warning, "status update rejected")
+	require.NotNil(t, noStatus.PullRequest)
+	assert.NotEmpty(t, noStatus.PullRequest.URL)
+	assert.Len(t, env.git.PullRequests(), 2)
 }
 
-func TestMCP_Apply_Pagination(t *testing.T) {
-	objs := make([]client.Object, 0, 25)
-	for i := range 25 {
-		objs = append(objs, applyTailoringFixture(applyAppsNS, fmt.Sprintf("web-%02d", i), nil, nil))
+func TestMCP_ApplyRecommendations_GuardedValues(t *testing.T) {
+	profile := &autoscalingv1alpha1.FitProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "example-profile", Namespace: recNamespace},
+		Spec: autoscalingv1alpha1.FitProfileSpec{
+			Strategy:   "percentile",
+			Parameters: &runtime.RawExtension{Raw: []byte(`{"maxChangePercent": 50}`)},
+		},
 	}
-	env := newApplyEnv(t, objs...)
-	cs := env.connect(t)
+	atelier := recAtelier()
+	atelier.Spec.SafetyRails = &autoscalingv1alpha1.SafetyRailsConfig{MinMemory: qty("300Mi")}
+	env := newRecEnv(t, atelier, recSecret(), profile, recTailoring(recClusterA, "web"))
+	s := env.connect(t)
 
-	first := decodeTool[MCPApplyResult](t, callTool(t, cs, toolApplyRecommendations, map[string]any{"namespace": "*"}))
-	assert.Equal(t, 25, first.Total)
-	assert.Equal(t, maxApplyLimit, first.Limit)
-	assert.Len(t, first.Workloads, 20)
-	require.NotNil(t, first.NextOffset)
-	assert.Contains(t, first.Message, "5 more Tailorings match: call again with offset=20.")
-
-	got := decodeTool[MCPApplyResult](t, callTool(t, cs, toolApplyRecommendations, confirmed(map[string]any{
-		"namespace": "*", "offset": 20, "limit": 3,
-	})))
-	assert.Equal(t, MCPApplySummary{Applied: 3}, got.Summary)
-	assert.Equal(t, []string{"web-20", "web-21", "web-22"}, []string{
-		got.Workloads[0].Tailoring.Name, got.Workloads[1].Tailoring.Name, got.Workloads[2].Tailoring.Name,
-	})
-	assert.Len(t, env.git.PullRequests(), 3, "only the requested page is applied")
-}
-
-func TestMCP_Apply_NoAtelier(t *testing.T) {
-	var writes atomic.Int32
-	cs := connectMCPWith(t, NewHandler(newWriteCountingClient(&writes, applyFixtures()...)),
-		MCPOptions{WriteBack: &controller.GitWriteBack{}})
-	requireToolError(t, callTool(t, cs, toolApplyRecommendations, confirmed(map[string]any{"namespace": "*"})), "no Atelier found")
-	assert.Zero(t, writes.Load())
-}
-
-func TestApplyTailoring_OutOfTime(t *testing.T) {
-	env := newApplyEnv(t, applyTailoringFixture(applyAppsNS, "web", nil, nil))
-	applyCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	item := MCPApplyItem{Status: statusPlanned, Tailoring: MCPTailoringRef{Namespace: applyAppsNS, Name: "web"}}
-	env.handler.applyTailoring(context.Background(), applyCtx, *env.writeBack, applyAtelier(), logr.Discard(), &item)
-	assert.Equal(t, statusSkipped, item.Status)
-	assert.Equal(t, notAttempted, item.Reason)
-	assert.Contains(t, item.Message, "re-applying is safe")
+	got := s.apply(map[string]any{"cluster": recClusterA})
+	require.Len(t, got.Workloads, 1)
+	assert.Equal(t, []MCPResourceChange{
+		{Container: "app", Field: "requests", Resource: "cpu", From: "500m", To: "250m"},
+		{Container: "app", Field: "requests", Resource: "memory", From: "512Mi", To: "300Mi"},
+		{Container: "app", Field: "limits", Resource: "cpu", From: "1", To: "500m"},
+		{Container: "app", Field: "limits", Resource: "memory", From: "1Gi", To: "512Mi"},
+	}, got.Workloads[0].Changes, "the plan shows the values after maxChangePercent and the safety rails")
 	env.requireNoWrites(t)
 }
 
-func TestRecommendationReason(t *testing.T) {
-	assert.Equal(t, "The Tailoring has not been analyzed yet.", recommendationReason(nil))
-	assert.Equal(t, "The last analysis did not record an explanation.", recommendationReason(&autoscalingv1alpha1.AnalysisResult{}))
+func TestMCP_ApplyRecommendations_Limits(t *testing.T) {
+	objs := make([]client.Object, 0, 2+maxApplyWorkloads+1+300)
+	objs = append(objs, recAtelier(), recSecret())
+	for i := range maxApplyWorkloads + 1 {
+		objs = append(objs, recTailoring(recClusterA, fmt.Sprintf("web-%02d", i)))
+	}
+	for i := range 300 {
+		objs = append(objs, recTailoring(recClusterB, fmt.Sprintf("paused-%03d", i), func(t *autoscalingv1alpha1.Tailoring) { t.Spec.Paused = true }))
+	}
+	env := newRecEnv(t, objs...)
+	s := env.connect(t)
 
-	e := exampleExplanation()
-	e.Containers[0].Memory.Request.Reason = "No memory usage was measured."
-	e.Containers[0].CPU.Request.Steps = append(e.Containers[0].CPU.Request.Steps, autoscalingv1alpha1.CalculationStep{
-		Key: "minCPU", Label: "Raised to the MinCPU safety rail",
+	for _, args := range []map[string]any{
+		{"cluster": recClusterA},
+		{"labelSelector": "team=example", "dryRun": false, "confirm": true},
+	} {
+		requireToolError(t, callTool(t, s.session(), toolApplyRecommendations, args), "21 workloads would change, but one call applies at most 20")
+	}
+	env.requireNoWrites(t)
+
+	skipped := s.apply(map[string]any{"cluster": recClusterB, "dryRun": false, "confirm": true})
+	assert.Equal(t, 300, skipped.Matched)
+	assert.Equal(t, 300, skipped.Skipped)
+	assert.Equal(t, map[string]int{skipPaused: 300}, skipped.SkippedByReason)
+	assert.Len(t, skipped.Workloads, maxListedSkips)
+	assert.Equal(t, 300-maxListedSkips, skipped.UnlistedSkipped)
+	assert.Contains(t, skipped.Message, "Nothing was changed")
+	env.requireNoWrites(t)
+}
+
+func TestMCP_ApplyRecommendations_Errors(t *testing.T) {
+	t.Run("no Atelier", func(t *testing.T) {
+		env := newRecEnv(t, recTailoring(recClusterA, "web"))
+		requireToolError(t, callTool(t, env.connect(t).session(), toolApplyRecommendations, map[string]any{"workload": "web"}), "no Atelier found")
+		env.requireNoWrites(t)
 	})
-	got := recommendationReason(&autoscalingv1alpha1.AnalysisResult{AnalysisWindow: metav1.Duration{Duration: time.Hour}, Explanation: e})
-	assert.Equal(t, "percentile strategy over 1h0m0s; app cpu request: Median CPU usage of all pods together, "+
-		"then Raised to the MinCPU safety rail; app memory request: No memory usage was measured.", got)
+	t.Run("Git credentials missing", func(t *testing.T) {
+		env := newRecEnv(t, recAtelier(), recTailoring(recClusterA, "web"))
+		res := callTool(t, env.connect(t).session(), toolApplyRecommendations, map[string]any{"workload": "web", "dryRun": false, "confirm": true})
+		requireToolError(t, res, "nothing was changed", "example-git-token")
+		env.requireNoWrites(t)
+	})
+	t.Run("credentials outside the controller namespace", func(t *testing.T) {
+		atelier := recAtelier()
+		atelier.Spec.GitProvider.SecretRef.Namespace = "example-other"
+		env := newRecEnv(t, atelier, recSecret(), recTailoring(recClusterA, "web"))
+		res := callTool(t, env.connect(t).session(), toolApplyRecommendations, map[string]any{"workload": "web", "dryRun": false, "confirm": true})
+		requireToolError(t, res, "nothing was changed")
+		env.requireNoWrites(t)
+	})
+}
 
-	long := &autoscalingv1alpha1.RecommendationExplanation{Strategy: strings.Repeat("s", 1000)}
-	assert.Len(t, []rune(recommendationReason(&autoscalingv1alpha1.AnalysisResult{Explanation: long})), maxReasonLength)
+func TestMCP_RecommendationToolAnnotations(t *testing.T) {
+	env := newRecEnv(t)
+	res, err := env.connect(t).session().ListTools(context.Background(), nil)
+	require.NoError(t, err)
+	found := map[string]bool{}
+	for _, tool := range res.Tools {
+		found[tool.Name] = true
+		require.NotNil(t, tool.Annotations, tool.Name)
+		if tool.Name != toolApplyRecommendations {
+			assert.True(t, tool.Annotations.ReadOnlyHint, tool.Name)
+			continue
+		}
+		assert.False(t, tool.Annotations.ReadOnlyHint)
+		require.NotNil(t, tool.Annotations.DestructiveHint)
+		assert.True(t, *tool.Annotations.DestructiveHint)
+		assert.False(t, tool.Annotations.IdempotentHint)
+	}
+	assert.True(t, found[toolListRecommendations])
+	assert.True(t, found[toolApplyRecommendations])
 }

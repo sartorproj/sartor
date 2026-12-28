@@ -48,8 +48,18 @@ func exampleExplanation() *autoscalingv1alpha1.RecommendationExplanation {
 				}}},
 				Limit: autoscalingv1alpha1.ValueDerivation{Reason: "No cpu usage was measured."},
 			},
+			Guards: []autoscalingv1alpha1.AppliedGuard{{
+				Guard: autoscalingv1alpha1.GuardRuntimeMemoryCap, Resource: "memory", Clamped: true,
+				Message: "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+			}},
+			Warnings: []string{"To lower the memory limit, lower --max-old-space-size=384 together with it."},
 		}},
 		AutoscalingFit: &autoscalingv1alpha1.AutoscalingFit{Rule: "noChange"},
+		Policy: &autoscalingv1alpha1.AppliedPolicy{
+			MemoryLimit: autoscalingv1alpha1.MemoryLimitEqualsRequest, CPULimit: autoscalingv1alpha1.CPUNoLimit,
+			MemoryRequestPercentile: 95, RuntimeMemoryCap: "enabled", Source: "default",
+		},
+		LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{Names: []string{"example-limits"}},
 	}
 }
 
@@ -106,6 +116,11 @@ func TestGetTailoringExplanation(t *testing.T) {
 		assert.Nil(t, data.Containers[0].CPU.Limit.Value)
 		assert.NotEmpty(t, data.Containers[0].CPU.Limit.Reason)
 		require.NotNil(t, data.AutoscalingFit)
+		require.NotNil(t, data.Policy)
+		assert.Equal(t, autoscalingv1alpha1.CPUNoLimit, data.Policy.CPULimit)
+		require.NotNil(t, data.LimitRange)
+		require.Len(t, data.Containers[0].Guards, 1)
+		assert.Len(t, data.Containers[0].Warnings, 1)
 		assert.Empty(t, data.Reason)
 	})
 

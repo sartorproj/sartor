@@ -54,6 +54,7 @@ const (
 	srcHPAMetric = "hpa_metric"
 	srcHPAMin    = "hpa_min"
 	srcHPAMax    = "hpa_max"
+	srcLimitRng  = "limitrange"
 )
 
 // boundLabel carries the VPA bound (minallowed_cpu, maxallowed_memory, ...)
@@ -108,6 +109,14 @@ type Quota struct {
 	MemoryLimit *resource.Quantity
 }
 
+// LimitRangeInfo holds the Container constraints of a LimitRange on cpu
+// and memory. Ratio values are plain numbers (for example 2).
+type LimitRangeInfo struct {
+	Name                 string
+	Min, Max, Default    ResourceValues
+	MaxLimitRequestRatio ResourceValues
+}
+
 // WorkloadState is what kube-state-metrics reports about a workload.
 type WorkloadState struct {
 	// Exists is true when the workload object exists (even with no pods).
@@ -127,6 +136,9 @@ type WorkloadState struct {
 	VPAs  []VPAInfo
 	// Replicas is the desired replica count; nil when not reported.
 	Replicas *int32
+	// LimitRanges are the namespace's LimitRanges with Container
+	// constraints on cpu or memory, by name.
+	LimitRanges []LimitRangeInfo
 }
 
 // workloadLabel returns the kube-state-metrics label naming a workload of kind.
@@ -229,6 +241,8 @@ func snapshotQuery(sel podSelector) (string, error) {
 			`* on (namespace, verticalpodautoscaler) group_left() max by (namespace, verticalpodautoscaler) (kube_verticalpodautoscaler_labels{%s, target_kind=%s, target_name=%s}))`,
 			boundLabel, scope, vpaBoundMetrics, boundLabel, vpaBoundMetrics, scope, kind, name), sourceLabel, srcVPABound),
 		tag(replicas, sourceLabel, srcReplicas),
+		tag(fmt.Sprintf(`max by (limitrange, resource, constraint) (kube_limitrange{%s, type="Container", resource=~"cpu|memory"})`, scope),
+			sourceLabel, srcLimitRng),
 	}
 	return strings.Join(parts, " or "), nil
 }
@@ -294,6 +308,7 @@ type snapshotParser struct {
 	hpas              map[string]*HPAInfo
 	vpas              map[string]*VPAInfo
 	oom               map[string]bool
+	limitRanges       map[string]*LimitRangeInfo
 }
 
 func parseSnapshot(vector model.Vector) *WorkloadState {
@@ -306,6 +321,8 @@ func parseSnapshot(vector model.Vector) *WorkloadState {
 		hpas:   map[string]*HPAInfo{},
 		vpas:   map[string]*VPAInfo{},
 		oom:    map[string]bool{},
+
+		limitRanges: map[string]*LimitRangeInfo{},
 	}
 	for _, s := range vector {
 		v := float64(s.Value)
@@ -339,6 +356,45 @@ func (p *snapshotParser) add(m model.Metric, v float64) {
 		p.addVPABound(m, v)
 	case srcReplicas:
 		p.st.Replicas = replicaCount(v)
+	case srcLimitRng:
+		p.addLimitRange(m, v)
+	}
+}
+
+// addLimitRange records a LimitRange constraint: cores for cpu, bytes for
+// memory, a plain number for maxLimitRequestRatio.
+func (p *snapshotParser) addLimitRange(m model.Metric, v float64) {
+	name := string(m["limitrange"])
+	if name == "" || v < 0 || v > maxBoundValue {
+		return
+	}
+	lr := p.limitRanges[name]
+	if lr == nil {
+		lr = &LimitRangeInfo{Name: name}
+		p.limitRanges[name] = lr
+	}
+	var target *ResourceValues
+	switch string(m["constraint"]) {
+	case "min":
+		target = &lr.Min
+	case "max":
+		target = &lr.Max
+	case "default":
+		target = &lr.Default
+	case "maxLimitRequestRatio":
+		target = &lr.MaxLimitRequestRatio
+	default:
+		return
+	}
+	switch string(m["resource"]) {
+	case ResourceTypeCPU:
+		target.CPU = resource.NewMilliQuantity(int64(math.Round(v*1000)), resource.DecimalSI)
+	case ResourceTypeMemory:
+		if target == &lr.MaxLimitRequestRatio {
+			target.Memory = resource.NewMilliQuantity(int64(math.Round(v*1000)), resource.DecimalSI)
+		} else {
+			target.Memory = resource.NewQuantity(int64(math.Round(v)), resource.BinarySI)
+		}
 	}
 }
 
@@ -506,6 +562,9 @@ func (p *snapshotParser) finish() *WorkloadState {
 	}
 	for _, name := range sortedKeys(p.vpas) {
 		st.VPAs = append(st.VPAs, *p.vpas[name])
+	}
+	for _, name := range sortedKeys(p.limitRanges) {
+		st.LimitRanges = append(st.LimitRanges, *p.limitRanges[name])
 	}
 	return st
 }

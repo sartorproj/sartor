@@ -62,6 +62,7 @@ func main() {
 	var enableMCP bool
 	var mcpAuth bool
 	var mcpAllowWrites bool
+	var workloadSourceFlag string
 
 	flag.StringVar(&addr, "addr", ":8080", "The address the server binds to.")
 	flag.StringVar(&apiKeySecretName, "api-key-secret-name", "sartor-api-keys", "Name of the Secret containing API keys.")
@@ -76,8 +77,11 @@ func main() {
 		"Require the API keys of the REST API on "+mcpPath+". When false, "+mcpPath+
 			" is served without API-key checks even if API keys are loaded.")
 	flag.BoolVar(&mcpAllowWrites, "mcp-allow-writes", false,
-		"Register the apply_recommendations MCP tool, which writes recommendations to Git through Sartor's write-back. "+
-			"Requires --mcp-auth=true and loaded API keys; otherwise the tool is not registered and an error is logged.")
+		"Add the apply_recommendations MCP tool, which writes recommendations to Git. "+
+			"Only takes effect with --mcp-auth=true and at least one API key loaded.")
+	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
+		"The controller's --workload-source (kubernetes or metrics). apply_recommendations writes back with "+
+			"the same rules as the controller; only used with --mcp-allow-writes.")
 
 	opts := zap.Options{
 		Development: true,
@@ -121,6 +125,21 @@ func main() {
 		}
 	}
 
+	workloadSource, err := controller.ParseWorkloadSource(workloadSourceFlag)
+	if err != nil {
+		setupLog.Error(err, "invalid --workload-source")
+		os.Exit(1)
+	}
+	var mcpWrites *api.MCPWriteOptions
+	if mcpWritesAllowed(enableMCP, mcpAllowWrites, mcpAuth, len(apiKeys), setupLog) {
+		mcpWrites = &api.MCPWriteOptions{
+			ControllerNamespace: controller.ResolveControllerNamespace(),
+			WorkloadSource:      workloadSource,
+		}
+		setupLog.Info("MCP writes enabled: apply_recommendations is registered",
+			"credentialsNamespace", mcpWrites.ControllerNamespace, "workloadSource", workloadSource)
+	}
+
 	origins := api.ParseOrigins(corsAllowedOrigins)
 	if enableCORS && len(origins) == 0 {
 		setupLog.Info("--enable-cors has no effect without --cors-allowed-origins; CORS stays disabled")
@@ -130,9 +149,7 @@ func main() {
 		corsOrigins: origins,
 		enableMCP:   enableMCP,
 		mcpAuth:     mcpAuth,
-		mcpWriteBack: mcpWriteBack(setupLog, mcpWriteOptions{
-			allowWrites: mcpAllowWrites, enableMCP: enableMCP, mcpAuth: mcpAuth, apiKeys: len(apiKeys),
-		}, k8sClient, controller.ResolveControllerNamespace()),
+		mcpWrites:   mcpWrites,
 	})
 
 	// Create server
@@ -180,53 +197,38 @@ type handlerOptions struct {
 	enableMCP   bool
 	// mcpAuth puts mcpPath behind the API-key authentication of the REST API.
 	mcpAuth bool
-	// mcpWriteBack registers apply_recommendations; nil keeps MCP read-only.
-	mcpWriteBack *controller.GitWriteBack
+	// mcpWrites adds apply_recommendations; set only when mcpWritesAllowed.
+	mcpWrites *api.MCPWriteOptions
 }
 
-type mcpWriteOptions struct {
-	allowWrites, enableMCP, mcpAuth bool
-	// apiKeys is the number of loaded API keys.
-	apiKeys int
-}
-
-// mcpWriteBack returns the write-back of apply_recommendations, or nil when
-// the tool must not be registered. Writes need --mcp-allow-writes and an
-// authenticated /mcp: with --mcp-auth=false, or without any API key loaded,
-// /mcp is open to anyone who can reach the server, so the tool is refused.
-func mcpWriteBack(
-	log logr.Logger, opts mcpWriteOptions, reader client.Reader, namespace string,
-) *controller.GitWriteBack {
+// mcpWritesAllowed tells whether apply_recommendations may be registered:
+// only with --mcp-allow-writes on an MCP endpoint that requires an API key,
+// so that an unauthenticated endpoint can never write. Otherwise a requested
+// write tool is refused with an error log.
+func mcpWritesAllowed(enableMCP, allowWrites, mcpAuth bool, apiKeys int, log logr.Logger) bool {
 	switch {
-	case !opts.allowWrites:
-		return nil
-	case !opts.enableMCP:
-		log.Info("--mcp-allow-writes has no effect: the MCP server is disabled")
-		return nil
-	case !opts.mcpAuth:
-		log.Error(errMCPWritesUnauthenticated, "not registering "+toolApplyRecommendations,
-			"reason", "--mcp-allow-writes requires --mcp-auth=true")
-		return nil
-	case opts.apiKeys == 0:
-		log.Error(errMCPWritesUnauthenticated, "not registering "+toolApplyRecommendations,
-			"reason", "--mcp-auth=true but no API keys are loaded, so "+mcpPath+" accepts every request")
-		return nil
+	case !allowWrites:
+		return false
+	case !enableMCP:
+		log.Info("--mcp-allow-writes has no effect with --enable-mcp=false")
+		return false
+	case !mcpAuth:
+		log.Error(errors.New("--mcp-allow-writes requires --mcp-auth=true"),
+			"apply_recommendations is not registered: "+mcpPath+" is served without authentication")
+		return false
+	case apiKeys == 0:
+		log.Error(errors.New("--mcp-allow-writes requires at least one API key"),
+			"apply_recommendations is not registered: no API keys are loaded, so "+mcpPath+" is not authenticated")
+		return false
 	}
-	if namespace == "" {
-		log.Info("Warning: the server namespace is unknown, so " + toolApplyRecommendations +
-			" cannot read the Git credentials Secret. Set " + controller.PodNamespaceEnv)
-	}
-	log.Info("MCP writes enabled", "tool", toolApplyRecommendations, "gitSecretNamespace", namespace)
-	return &controller.GitWriteBack{Reader: reader, ControllerNamespace: namespace}
+	return true
 }
-
-const toolApplyRecommendations = "apply_recommendations"
-
-var errMCPWritesUnauthenticated = errors.New("an unauthenticated MCP endpoint must not write")
 
 // newHandler returns the server's routes wrapped in the CORS and
 // authentication middleware. Without mcpAuth, only the exact mcpPath skips
 // authentication; every other path, including subpaths of mcpPath, keeps it.
+// apply_recommendations is only served when mcpPath requires an API key,
+// whatever opts.mcpWrites says.
 func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	mux := http.NewServeMux()
 
@@ -247,14 +249,11 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if !opts.enableMCP {
 		return api.WrapHandler(mux, opts.apiKeys, opts.corsOrigins)
 	}
-	writeBack := opts.mcpWriteBack
+	writes := opts.mcpWrites
 	if !opts.mcpAuth || len(opts.apiKeys) == 0 {
-		writeBack = nil
+		writes = nil
 	}
-	mcpHandler := apiHandler.MCPHandler(version, api.MCPOptions{
-		WriteBack: writeBack,
-		Logger:    ctrl.Log.WithName("mcp"),
-	})
+	mcpHandler := apiHandler.MCPHandler(version, writes)
 	if opts.mcpAuth {
 		mux.Handle(mcpPath, mcpHandler)
 		return api.WrapHandler(mux, opts.apiKeys, opts.corsOrigins)

@@ -120,6 +120,7 @@ type applier struct {
 	notes    []string
 	aligned  map[string]bool
 	spiky    map[string]bool
+	guarded  map[string]bool
 }
 
 // Apply adjusts recs in place to the workload's autoscalers and returns the
@@ -135,6 +136,7 @@ func Apply(recs []strategy.Recommendation, in Input) *autoscalingv1alpha1.Scalin
 		vpaRecs: map[string]*autoscalingv1alpha1.VPAContainerBounds{},
 		aligned: map[string]bool{},
 		spiky:   map[string]bool{},
+		guarded: map[string]bool{},
 	}
 	for _, m := range in.Metrics {
 		a.p99[m.ContainerName] = m
@@ -260,6 +262,10 @@ func (a *applier) sizeResource(rec *strategy.Recommendation, res string) *autosc
 		rs.Reason = fmt.Sprintf("%s %s does not scale on %s Utilization%s: sized per pod.", a.hpa.Kind, a.hpa.Name, res, otherMetrics(a.hpa))
 	default:
 		rs.Reason = "No autoscaler acts on " + res + ": sized per pod."
+		if name, pct, ok := a.competingTarget(rec.ContainerName, res); ok {
+			rs.Reason = fmt.Sprintf("Several horizontal autoscalers compete for the replica count: %s sized per pod.", res)
+			a.guardUtilization(rec, res, rs, name, pct)
+		}
 	}
 	return rs
 }
@@ -393,6 +399,7 @@ func (a *applier) alignHPA(rec *strategy.Recommendation, res string, rs *autosca
 		return
 	case a.replicas == nil:
 		rs.Reason = fmt.Sprintf("%s %s targets %d%% %s Utilization but no replica history or count is known: sized per pod.", h.Kind, h.Name, pct, res)
+		a.guardUtilization(rec, res, rs, string(h.Kind)+" "+h.Name, pct)
 		return
 	case a.replicas.Typical < 1:
 		rs.Reason = fmt.Sprintf("%s %s: the workload is typically scaled to zero: sized per pod.", h.Kind, h.Name)
@@ -444,7 +451,7 @@ func (a *applier) perPodUsage(container, res string, replicas *autoscalingv1alph
 	if res == ResourceMemory {
 		st = u.Memory
 	}
-	if total := valid(st.TotalMedian); total != nil && *total > 0 {
+	if total := valid(st.TotalMedian); total != nil && *total > 0 && replicas != nil && replicas.Typical > 0 {
 		perPod := *total / float64(replicas.Typical)
 		which := "median replica count over the analysis window"
 		if replicas.Source == autoscalingv1alpha1.ReplicaSourceCurrent {
@@ -456,7 +463,7 @@ func (a *applier) perPodUsage(container, res string, replicas *autoscalingv1alph
 				strategy.NewStep("totalMedian", "Median over the analysis window of the "+res+" usage summed over all pods",
 					autoscalingv1alpha1.StepBasisTotal, strategy.AmountValue("", res, *total)),
 				strategy.NewStep("divideByReplicas",
-					fmt.Sprintf("Divided by %d typical replicas (the %s, within the bounds of %s %s)", replicas.Typical, which, a.hpa.Kind, a.hpa.Name),
+					fmt.Sprintf("Divided by %d typical replicas (the %s%s)", replicas.Typical, which, a.boundsText()),
 					autoscalingv1alpha1.StepBasisAveragePerPod, strategy.AmountValue("", res, perPod),
 					strategy.AmountValue("total", res, *total), strategy.ReplicasValue("typicalReplicas", replicas.Typical)),
 			},
@@ -680,6 +687,15 @@ func (a *applier) reason() string {
 			what = "baseline requests with VPA bounds covering the peaks"
 		}
 		parts = append(parts, fmt.Sprintf("spiky %s usage: %s", strings.Join(spiky, "/"), what))
+	}
+	if len(a.guarded) > 0 {
+		guarded := make([]string, 0, len(a.guarded))
+		for r := range a.guarded {
+			guarded = append(guarded, r)
+		}
+		sort.Strings(guarded)
+		parts = append(parts, fmt.Sprintf("requests for %s raised so the estimated utilization stays within the Utilization target",
+			strings.Join(guarded, "/")))
 	}
 	parts = append(parts, a.notes...)
 	if len(parts) == 0 {
