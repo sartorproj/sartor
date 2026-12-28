@@ -214,7 +214,7 @@ func (s *PercentileStrategy) calculateFromSources(
 			}
 		}
 		if src.margin != nil {
-			buffer, bufferKey, bufferName = *src.margin, "margin", "margin"
+			buffer, bufferName = *src.margin, "margin"
 		}
 
 		rec.Explanation.Add(v, NewStep(src.key, src.label, autoscalingv1alpha1.StepBasisBusiestPod, QuantityValue("", res, src.q)))

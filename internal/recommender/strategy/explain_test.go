@@ -197,7 +197,7 @@ func TestExplain_DSP(t *testing.T) {
 	rec := calculateDSP(t, m, autoscalingv1alpha1.ResourceRequirements{},
 		StrategyConfig{SafetyRails: SafetyRailsConfig{MinCPU: qty("20")}})
 	steps := rec.Explanation.Steps(CPURequest)
-	if len(steps) != 3 || steps[0].Key != "dspPrediction" || steps[1].Key != "margin" || steps[2].Key != "minCPU" {
+	if len(steps) != 3 || steps[0].Key != "dspPrediction" || steps[1].Key != "requestsBuffer" || steps[2].Key != "minCPU" {
 		t.Fatalf("steps = %s", stepKeys(steps))
 	}
 	if steps[0].Basis != autoscalingv1alpha1.StepBasisBusiestPod || !strings.Contains(steps[0].Label, "P95 of the next 24h0m0s cycle") {
