@@ -259,7 +259,7 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 
 These `TailoringStatus` fields describe the last pull request (PR) or merge request (MR) Sartor opened for the workload. With `--track-pull-requests` (on by default when `--enable-git-writeback` is on) the controller keeps them current by asking the Git provider every `--pr-check-interval`.
 
-- `prNumber`, `prUrl`, `branchName`, `commitSha`: The PR or MR and the last commit Sartor pushed to it
+- `prNumber`, `prUrl`, `branchName`: The PR or MR and the branch Sartor pushes to. `commitSha` exists in the CRD, but is not set
 - `prState`: `open`, `merged` or `closed` (closed without merging)
 - `prMessage`: A problem that did not stop the pull request from being opened, such as `prSettings.labels` that could not be added
 - `mergedAt`: When it was merged, as reported by the Git provider
