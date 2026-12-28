@@ -1969,6 +1969,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/analytics/savings", h.GetSavings)
 	mux.HandleFunc("/api/v1/analytics/savings/workloads", h.GetWorkloadSavings)
 	mux.HandleFunc("/api/v1/analytics/top-gains", h.GetTopGains)
+	mux.HandleFunc("/api/v1/analytics/verified-savings", h.GetVerifiedSavings)
 	mux.HandleFunc("/api/v1/analytics/fleet", h.GetFleet)
 
 	// FitProfiles

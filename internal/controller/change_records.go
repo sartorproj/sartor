@@ -72,6 +72,30 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 		written.Requests = mergeWritten(written.Requests, u.Requests)
 		written.Limits = mergeWritten(written.Limits, u.Limits)
 	}
+	setBaseline(record, s.LastAnalysis)
+}
+
+// setBaseline records the signals of the last analysis for the written
+// containers. It must be from before the merge. What was known before stays
+// when the analysis has no signals.
+func setBaseline(record *autoscalingv1alpha1.ChangeRecord, last *autoscalingv1alpha1.AnalysisResult) {
+	if last == nil {
+		return
+	}
+	if signals := writtenSignals(record, last.Signals); len(signals) > 0 {
+		record.Baseline, record.BaselineWindow = signals, last.AnalysisWindow.DeepCopy()
+	}
+}
+
+// writtenSignals returns copies of the signals of the written containers.
+func writtenSignals(record *autoscalingv1alpha1.ChangeRecord, signals []autoscalingv1alpha1.ContainerSignals) []autoscalingv1alpha1.ContainerSignals {
+	var out []autoscalingv1alpha1.ContainerSignals
+	for i := range signals {
+		if containerRecord(record.Written, signals[i].Name) != nil {
+			out = append(out, *signals[i].DeepCopy())
+		}
+	}
+	return out
 }
 
 // recordPullRequestState copies the provider's view of a pull request to its
@@ -98,6 +122,12 @@ func recordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider
 	if pr.State == provider.StateMerged && record.State != provider.StateMerged {
 		if replicas := analyzedReplicas(s); replicas != nil {
 			record.Replicas = replicas
+		}
+		if s.LastAnalysis != nil && mergedAt != nil && s.LastAnalysis.Timestamp.Before(mergedAt) {
+			setBaseline(record, s.LastAnalysis)
+		}
+		record.Verification = &autoscalingv1alpha1.ChangeVerification{
+			Phase: autoscalingv1alpha1.VerificationAwaitingRollout, Message: "Merged. The next analysis checks whether the values are live.",
 		}
 	}
 	record.State, record.MergedAt, record.MergeCommitSHA = pr.State, mergedAt, pr.MergeCommitSHA

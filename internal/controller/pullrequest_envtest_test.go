@@ -206,6 +206,9 @@ func TestEnvtest_PullRequestTracking(t *testing.T) {
 	tl = waitFor("reopened", autoscalingv1alpha1.PRStateOpen, false, ReasonPullRequestOpen)
 	require.Len(t, tl.Status.Changes, 2)
 	assert.Equal(t, "open", tl.Status.Changes[0].State)
+	require.NotNil(t, tl.Status.Changes[1].Verification)
+	assert.Equal(t, autoscalingv1alpha1.VerificationInconclusive, tl.Status.Changes[1].Verification.Phase, "never rolled out")
+	change.Verification = tl.Status.Changes[1].Verification
 	assert.Equal(t, change, tl.Status.Changes[1])
 
 	// A pull request from before records were kept: the API server must accept

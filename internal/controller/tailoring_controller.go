@@ -191,7 +191,8 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	r.setWorkloadStatus(tailoring, view)
 
 	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
-	result, err := analysis.Analyze(ctx, promClient, r.analysisInput(atelier, tailoring, view, profile))
+	input := r.analysisInput(atelier, tailoring, view, profile)
+	result, err := analysis.Analyze(ctx, promClient, input)
 	var calcErr *analysis.CalculationError
 	switch {
 	case errors.Is(err, analysis.ErrNoMetrics):
@@ -218,6 +219,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	tailoring.Status.RecommendationHistory = appendRecommendation(tailoring.Status.RecommendationHistory, result.Analysis, result.Analysis.Timestamp.Time)
 	tailoring.Status.ObservedGeneration = tailoring.Generation
 	tailoring.Status.ConsecutiveFailures = 0
+	r.verifyChanges(ctx, promClient, tailoring, input, logger)
 	tailoring.Status.NextAnalysisTime = &metav1.Time{Time: r.nextAnalysisAt(tailoring)}
 	if profile.fallback != "" {
 		r.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, ReasonFitProfileFallback,

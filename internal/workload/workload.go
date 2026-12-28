@@ -65,7 +65,7 @@ func (r Reader) Read(
 	wl metricsapi.Workload,
 	logger logr.Logger,
 ) (*analysis.WorkloadView, error) {
-	containers, err := r.getContainers(ctx, ns, wl)
+	containers, rollingOut, err := r.getContainers(ctx, ns, wl)
 	if err != nil {
 		if client.IgnoreNotFound(err) == nil {
 			return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
@@ -75,7 +75,7 @@ func (r Reader) Read(
 	if containers == nil {
 		containers = []corev1.Container{}
 	}
-	view := &analysis.WorkloadView{Current: containerResources(containers), Containers: containers, VPAPolicies: map[string][]scaling.VPAPolicy{}}
+	view := &analysis.WorkloadView{Current: containerResources(containers), Containers: containers, RollingOut: rollingOut, VPAPolicies: map[string][]scaling.VPAPolicy{}}
 	if view.Quota, err = r.getResourceQuota(ctx, ns); err != nil {
 		logger.Error(err, "Failed to get ResourceQuota")
 	}
@@ -92,37 +92,37 @@ func (r Reader) Read(
 	return view, nil
 }
 
-// getContainers returns the containers of the workload's pod template;
-// init containers are not part of the recommendation.
-func (r Reader) getContainers(ctx context.Context, ns string, target metricsapi.Workload) ([]corev1.Container, error) {
-	var containers []corev1.Container
-
+// getContainers returns the containers of the workload's pod template, and
+// whether pods of an earlier template are not replaced yet; init containers
+// are not part of the recommendation.
+func (r Reader) getContainers(ctx context.Context, ns string, target metricsapi.Workload) ([]corev1.Container, bool, error) {
+	key := types.NamespacedName{Name: target.Name, Namespace: ns}
 	switch target.Kind {
 	case "Deployment":
-		deployment := &appsv1.Deployment{}
-		if err := r.Get(ctx, types.NamespacedName{Name: target.Name, Namespace: ns}, deployment); err != nil {
-			return nil, err
+		d := &appsv1.Deployment{}
+		if err := r.Get(ctx, key, d); err != nil {
+			return nil, false, err
 		}
-		containers = deployment.Spec.Template.Spec.Containers
+		rolling := d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedReplicas < d.Status.Replicas
+		return d.Spec.Template.Spec.Containers, rolling, nil
 
 	case "StatefulSet":
-		statefulSet := &appsv1.StatefulSet{}
-		if err := r.Get(ctx, types.NamespacedName{Name: target.Name, Namespace: ns}, statefulSet); err != nil {
-			return nil, err
+		s := &appsv1.StatefulSet{}
+		if err := r.Get(ctx, key, s); err != nil {
+			return nil, false, err
 		}
-		containers = statefulSet.Spec.Template.Spec.Containers
+		rolling := s.Status.ObservedGeneration < s.Generation || s.Status.CurrentRevision != s.Status.UpdateRevision
+		return s.Spec.Template.Spec.Containers, rolling, nil
 
 	case "DaemonSet":
-		daemonSet := &appsv1.DaemonSet{}
-		if err := r.Get(ctx, types.NamespacedName{Name: target.Name, Namespace: ns}, daemonSet); err != nil {
-			return nil, err
+		d := &appsv1.DaemonSet{}
+		if err := r.Get(ctx, key, d); err != nil {
+			return nil, false, err
 		}
-		containers = daemonSet.Spec.Template.Spec.Containers
-
-	default:
-		return nil, fmt.Errorf("unsupported target kind: %s", target.Kind)
+		rolling := d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedNumberScheduled < d.Status.DesiredNumberScheduled
+		return d.Spec.Template.Spec.Containers, rolling, nil
 	}
-	return containers, nil
+	return nil, false, fmt.Errorf("unsupported target kind: %s", target.Kind)
 }
 
 // containerResources returns the requests and limits of the containers.

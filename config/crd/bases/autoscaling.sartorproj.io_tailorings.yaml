@@ -358,6 +358,58 @@ spec:
                     ChangeRecord is one pull or merge request (PR or MR) Sartor opened for the
                     workload: the resources it changes and what became of it.
                   properties:
+                    baseline:
+                      description: |-
+                        Baseline holds the signals of the written containers from the last
+                        analysis before the merge; until then, before Sartor's last commit. An
+                        absent value is unknown.
+                      items:
+                        description: |-
+                          ContainerSignals are the signs, over the analysis window, that a container
+                          ran short of CPU or memory. An absent value is unknown, never zero.
+                        properties:
+                          cpuThrottledPercent:
+                            description: |-
+                              CPUThrottledPercent is the share of CPU scheduling periods in which the
+                              container was throttled, over all pods. It is 0 for a container without
+                              a CPU limit, which cannot be throttled; noCPULimit is true then.
+                            format: int32
+                            maximum: 100
+                            minimum: 0
+                            type: integer
+                          lastOOMKill:
+                            description: LastOOMKill is the time of the latest OOM
+                              kill, to within five minutes.
+                            format: date-time
+                            type: string
+                          name:
+                            description: Name is the container name.
+                            type: string
+                          noCPULimit:
+                            description: |-
+                              NoCPULimit is true when the container has no CPU limit, neither its own
+                              nor a LimitRange default.
+                            type: boolean
+                          oomKills:
+                            description: OOMKills is the number of OOM kills over
+                              all pods.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                          restarts:
+                            description: Restarts is the number of container restarts
+                              over all pods.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                        required:
+                        - name
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    baselineWindow:
+                      description: BaselineWindow is the period Baseline covers.
+                      type: string
                     before:
                       description: |-
                         Before holds the live requests and limits of the written containers
@@ -446,6 +498,12 @@ spec:
                       format: int32
                       minimum: 0
                       type: integer
+                    rolledOutAt:
+                      description: |-
+                        RolledOutAt is when an analysis first saw the written values live, which
+                        can be up to one analysis interval after they were rolled out.
+                      format: date-time
+                      type: string
                     state:
                       description: State is open, merged, or closed without merging.
                       enum:
@@ -453,6 +511,85 @@ spec:
                       - merged
                       - closed
                       type: string
+                    verification:
+                      description: |-
+                        Verification tells whether the workload still had enough CPU and memory
+                        after the merge. Unset until the PR or MR is merged.
+                      properties:
+                        after:
+                          description: After holds the signals of the written containers
+                            since RolledOutAt.
+                          items:
+                            description: |-
+                              ContainerSignals are the signs, over the analysis window, that a container
+                              ran short of CPU or memory. An absent value is unknown, never zero.
+                            properties:
+                              cpuThrottledPercent:
+                                description: |-
+                                  CPUThrottledPercent is the share of CPU scheduling periods in which the
+                                  container was throttled, over all pods. It is 0 for a container without
+                                  a CPU limit, which cannot be throttled; noCPULimit is true then.
+                                format: int32
+                                maximum: 100
+                                minimum: 0
+                                type: integer
+                              lastOOMKill:
+                                description: LastOOMKill is the time of the latest
+                                  OOM kill, to within five minutes.
+                                format: date-time
+                                type: string
+                              name:
+                                description: Name is the container name.
+                                type: string
+                              noCPULimit:
+                                description: |-
+                                  NoCPULimit is true when the container has no CPU limit, neither its own
+                                  nor a LimitRange default.
+                                type: boolean
+                              oomKills:
+                                description: OOMKills is the number of OOM kills over
+                                  all pods.
+                                format: int32
+                                minimum: 0
+                                type: integer
+                              restarts:
+                                description: Restarts is the number of container restarts
+                                  over all pods.
+                                format: int32
+                                minimum: 0
+                                type: integer
+                            required:
+                            - name
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        checkedAt:
+                          description: CheckedAt is when the phase was last evaluated.
+                          format: date-time
+                          type: string
+                        message:
+                          description: Message explains the phase and names the evidence.
+                          type: string
+                        observeUntil:
+                          description: |-
+                            ObserveUntil is when the observation ends. The result follows with the
+                            next analysis. Unset before the written values are live.
+                          format: date-time
+                          type: string
+                        phase:
+                          description: |-
+                            Phase is AwaitingRollout until the written values are live, then
+                            Observing, and finally Verified, Regressed or Inconclusive.
+                          enum:
+                          - AwaitingRollout
+                          - Observing
+                          - Verified
+                          - Regressed
+                          - Inconclusive
+                          type: string
+                      required:
+                      - phase
+                      type: object
                     written:
                       description: |-
                         Written holds the last requests and limits written to Git. A value

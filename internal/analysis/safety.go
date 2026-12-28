@@ -52,8 +52,7 @@ type safetyState struct {
 	defaultCPULimit      *resource.Quantity
 }
 
-// readSafety reads the safety signals and settles what they mean for the
-// limits the workload has now. Without signals they stay unknown.
+// readSafety reads the safety signals. Without signals they stay unknown.
 func readSafety(ctx context.Context, src metricsapi.Source, in *Input, metrics []metricsapi.ContainerMetrics, logger logr.Logger) safetyState {
 	var read map[string]metricsapi.SafetySignals
 	if r, ok := src.(metricsapi.SafetySignalReader); ok {
@@ -63,6 +62,12 @@ func readSafety(ctx context.Context, src metricsapi.Source, in *Input, metrics [
 			logger.Error(err, "Failed to get throttling and OOM signals, treating them as unknown")
 		}
 	}
+	return settleSafety(read, in, metrics)
+}
+
+// settleSafety settles what the signals mean for the limits the workload has
+// now.
+func settleSafety(read map[string]metricsapi.SafetySignals, in *Input, metrics []metricsapi.ContainerMetrics) safetyState {
 	st := safetyState{signals: map[string]metricsapi.SafetySignals{}, throttledBefore: map[string]int32{}}
 	if lrc, _ := policy.Combine(in.View.LimitRanges); lrc != nil && lrc.Default != nil {
 		st.defaultCPULimit = lrc.Default.CPU

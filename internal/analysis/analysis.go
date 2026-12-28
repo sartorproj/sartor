@@ -89,6 +89,9 @@ type WorkloadView struct {
 	// Disagreeing and OOMKilled are only known in metrics-only mode.
 	Disagreeing []string
 	OOMKilled   []string
+	// RollingOut is true while pods of an earlier version are not replaced
+	// yet. In metrics-only mode it is not known, but Disagreeing is.
+	RollingOut bool
 	// VPAPolicies holds the container policies of each detected VPA by name.
 	VPAPolicies map[string][]scaling.VPAPolicy
 	// Containers is the pod template's containers, read for runtime memory

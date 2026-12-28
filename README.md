@@ -33,6 +33,7 @@
 - 🚨 **OOM Protection** (opt-in): Raises memory limits after OOMKilled events for workloads with an active Tailoring
 - 🩺 **Under-Provisioning Detection**: OOM kills and cpu throttling are read from the metrics backend; affected workloads are flagged, never made smaller, and get a higher limit
 - 🔎 **Recommendation Confidence**: A score with its reasons (short history, a recent rollout, an unusually quiet week, missing metrics) for every recommendation; while it is low, nothing is made smaller automatically
+- ✅ **Verified Savings**: After a pull request is merged and rolled out, the workload is watched for 72 hours for OOM kills and cpu throttling; only changes that pass count as verified savings
 - 🛡️ **Safety Rails**: Configurable min/max limits to prevent over-optimization
 - 🧱 **Limit Policy and Guards**: Memory limit equals request and no cpu limit by default (configurable globally and per workload); memory limits never drop below runtime heap caps (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`), values always satisfy the namespace LimitRange, and every recommendation lists the guards that applied
 - ⏸️ **Dry-Run Mode**: Preview recommendations without creating PRs

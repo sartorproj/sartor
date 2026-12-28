@@ -128,9 +128,9 @@ func TestFleetChanges(t *testing.T) {
 	api, web := fleetTailoring("example-api", "app"), fleetTailoring("example-web")
 	closed, open := mergedChange(8, at(2)), mergedChange(9, at(2))
 	closed.State, open.State, open.MergedAt = "closed", "open", nil
-	api.Status.Changes = []autoscalingv1alpha1.ChangeRecord{open, closed, mergedChange(7, at(3)), mergedChange(6, at(-1))}
+	api.Status.Changes = []autoscalingv1alpha1.ChangeRecord{open, closed, verifiedChange(7, at(3)), verifiedChange(6, at(-1))}
 	// Merged before changes were recorded, and one that grows the requests.
-	unsized, grown := mergedChange(3, at(0.5)), mergedChange(4, at(2.5))
+	unsized, grown := mergedChange(3, at(0.5)), verifiedChange(4, at(2.5))
 	unsized.Before, unsized.Written, unsized.Replicas = nil, nil, nil
 	grown.Before, grown.Written = grown.Written, grown.Before
 	grown.Provider = "gitlab"
@@ -139,18 +139,25 @@ func TestFleetChanges(t *testing.T) {
 	got := fleetChanges([]*autoscalingv1alpha1.Tailoring{&web, &api}, start, timestamps)
 	value := func(v float64) *float64 { return &v }
 	assert.Equal(t, []FleetEvent{
-		{Time: "2026-12-01T10:30:00Z", Type: "merged", Provider: "github", Number: 3, URL: "https://example.com/pull/3", Namespace: "apps", Tailoring: "example-web"},
-		{Time: "2026-12-01T12:30:00Z", Type: "merged", Provider: "gitlab", Number: 4, URL: "https://example.com/pull/4", Namespace: "apps", Tailoring: "example-web", CPUCores: value(6), MemoryGiB: value(8)},
-		{Time: "2026-12-01T13:00:00Z", Type: "merged", Provider: "github", Number: 7, URL: "https://example.com/pull/7", Namespace: "apps", Tailoring: "example-api", CPUCores: value(-6), MemoryGiB: value(-8)},
+		{Time: "2026-12-01T10:30:00Z", Type: "merged", Provider: "github", Number: 3, Verification: "AwaitingRollout", URL: "https://example.com/pull/3", Namespace: "apps", Tailoring: "example-web"},
+		{Time: "2026-12-01T12:30:00Z", Type: "merged", Provider: "gitlab", Number: 4, Verification: "Verified", URL: "https://example.com/pull/4", Namespace: "apps", Tailoring: "example-web", CPUCores: value(6), MemoryGiB: value(8)},
+		{Time: "2026-12-01T13:00:00Z", Type: "merged", Provider: "github", Number: 7, Verification: "Verified", URL: "https://example.com/pull/7", Namespace: "apps", Tailoring: "example-api", CPUCores: value(-6), MemoryGiB: value(-8)},
 	}, got.Events)
 	assert.Equal(t, "2026-12-01T08:00:00Z", got.EventsFrom, "the oldest record with values")
 	assert.Equal(t, []any{0.0, 0.0, 0.0, 0.0, 0.0}, floats(got.Savings.CPUCores), "both take effect before 13:00")
-	assert.Equal(t, "merged", got.Savings.Basis)
+	assert.Equal(t, "verified", got.Savings.Basis)
 
-	api.Status.Changes = []autoscalingv1alpha1.ChangeRecord{mergedChange(7, at(3)), mergedChange(6, at(2))}
+	api.Status.Changes = []autoscalingv1alpha1.ChangeRecord{verifiedChange(7, at(3)), verifiedChange(6, at(2))}
+	api.Status.Changes[1].Before = []autoscalingv1alpha1.ContainerResourcesRecord{resourceRecord("app", "3500m", "5Gi", "")}
+	api.Status.Changes[1].Written = []autoscalingv1alpha1.ContainerResourcesRecord{resourceRecord("app", "2", "3Gi", "")}
 	got = fleetChanges([]*autoscalingv1alpha1.Tailoring{&api}, start, timestamps)
 	assert.Equal(t, []any{nil, 0.0, 6.0, 12.0, 12.0}, floats(got.Savings.CPUCores), "unknown before the first record")
 	assert.Equal(t, []any{nil, 0.0, 8.0, 16.0, 16.0}, floats(got.Savings.MemoryGiB))
+
+	api.Status.Changes[0].Verification = nil
+	got = fleetChanges([]*autoscalingv1alpha1.Tailoring{&api}, start, timestamps)
+	assert.Equal(t, []any{nil, 0.0, 6.0, 6.0, 6.0}, floats(got.Savings.CPUCores), "not verified yet")
+	assert.Len(t, got.Events, 2)
 
 	// A full list of records may have dropped older ones.
 	web.Status.Changes = nil

@@ -25,6 +25,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/analytics/savings` | [Request savings across all Tailorings](#savings), with optional cost figures |
 | `GET /api/v1/analytics/savings/workloads` | [Request savings per workload](#workload-savings), filtered, sorted and paginated |
 | `GET /api/v1/analytics/top-gains` | [Containers with the largest reclaimable requests](#top-gains) |
+| `GET /api/v1/analytics/verified-savings` | [What merged pull requests saved](#verified-savings), and whether the workloads still had enough cpu and memory |
 | `GET /api/v1/analytics/fleet` | [Total requests, limits and usage over time](#fleet-overview) |
 | `GET /api/v1/fitprofiles`, `GET /api/v1/fitprofiles/{namespace}/{name}` | FitProfiles |
 | `GET /api/v1/strategies`, `GET /api/v1/strategies/{name}` | Recommendation strategies and their parameter schemas |
@@ -72,7 +73,8 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `PRMerged` condition | `True` (reason `PullRequestMerged`) once the last pull or merge request is merged. Otherwise `False` with reason `PullRequestOpen`, `PullRequestClosed` or `Ignored`. When a check fails the status keeps its last known value, or is `Unknown`, with reason `PullRequestNotFound`, `RateLimited` or `PullRequestCheckFailed`. Absent before the first check of a pull request. |
 | `status.lastAnalysis.explanation` | The calculation steps of every recommended value and the autoscaling advice; see [Recommendation explanation](#recommendation-explanation). Unset for analyses made before it was introduced. |
 | `status.recommendationHistory` | One recommendation total per UTC day, at most 35; see [Recommendation history](#recommendation-history). |
-| `status.changes` | The last 10 pull or merge requests Sartor opened, with the values before and after; see [Change records](#change-records). |
+| `status.changes` | The last 10 pull or merge requests Sartor opened, with the values before and after and what happened after the merge; see [Change records](#change-records). |
+| `SavingsVerified` condition | The [verification](#verification-after-the-merge) of the last merged pull or merge request: `True` with reason `Verified`, `False` with reason `Regressed`, or `Unknown` with reason `AwaitingRollout`, `Observing` or `Inconclusive`. Absent before the first merge. |
 | `AutoscalerConflict` condition | `True` (reason `AutoscalersConflict`) when two autoscalers act on the same resource (for example a VPA that is not `Off` and an HPA with a Utilization target on cpu) or several HPAs or VPAs target the workload; the message lists them. `False` (reason `NoConflict`) otherwise; absent without autoscalers. |
 | `RuntimeMemoryCap` condition | `True` (reason `LimitRaisedForRuntimeCap`) when a runtime heap or memory cap (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`) raised a memory limit; the message names the setting to lower together with the limit. `False` (reason `LimitFitsRuntimeCap`) when the limit already leaves room for the cap. Absent when no container has a cap. |
 | `ScalingPointShifted` condition | `True` when a request an HPA Utilization target is relative to changes and nothing keeps the scaling point. `False` with reason `SizedForUtilizationTarget` when the only changed requests are the ones sized for the target. |
@@ -194,6 +196,7 @@ status:
     createdAt: "2026-12-01T08:12:40Z"
     mergedAt: "2026-12-01T10:00:00Z"
     mergeCommitSHA: 6f1c2d9e8b7a4c3d2e1f0a9b8c7d6e5f4a3b2c1d
+    rolledOutAt: "2026-12-01T14:12:00Z"
     replicas: 3
     before:
     - name: app
@@ -203,6 +206,16 @@ status:
     - name: app
       requests: {cpu: 500m, memory: 768Mi}
       limits: {memory: 1Gi}
+    baseline:
+    - {name: app, cpuThrottledPercent: 0, noCPULimit: true, oomKills: 0, restarts: 0}
+    baselineWindow: 168h0m0s
+    verification:
+      phase: Verified
+      observeUntil: "2026-12-04T14:12:00Z"
+      checkedAt: "2026-12-04T14:20:00Z"
+      message: No OOM kills and no added cpu throttling in the 3 days after the rollout.
+      after:
+      - {name: app, cpuThrottledPercent: 0, noCPULimit: true, oomKills: 0, restarts: 0}
 ```
 
 | Field | Description |
@@ -214,12 +227,33 @@ status:
 | `replicas` | `status.lastAnalysis.replicas` when the merge was seen; until then, when the PR or MR was opened |
 | `before` | Live requests and limits of the written containers, from before Sartor's first commit |
 | `written` | The last values Sartor wrote to Git. A value that is absent was not written |
+| `rolledOutAt` | When an analysis first saw the written values live, so up to one analysis interval after the rollout |
+| `baseline`, `baselineWindow` | The [signals](#oom-kills-and-throttling) of the written containers in the last analysis before the merge, and the period they cover |
+| `verification` | What happened after the merge; see [below](#verification-after-the-merge). Absent until then |
 
 - Later commits to the same PR or MR change `written`, never `before`. When a container ran short and Sartor set its values in an open PR or MR back to the live ones ([open pull requests](configuration.md#recommendationpolicy)), `written` holds the live values. Values someone else pushes to the branch are not seen.
 - `state`, `mergedAt`, `mergeCommitSHA` and the final `replicas` need `--track-pull-requests`. Without it a record stays `open`.
 - An earlier PR or MR that can no longer be found, for example because `spec.writeBack.repository` changed, is recorded as `closed`.
 - A PR or MR merged before records were kept gets a record with empty `before` and `written`: its values are not known anymore.
 - Like the recommendation history, records need the updated Tailoring CRD and are deleted with the Tailoring.
+
+#### Verification After the Merge
+
+Once a pull or merge request is merged, every analysis checks whether the workload still has enough cpu and memory. `verification.phase` is one of:
+
+| Phase | Meaning |
+|-------|---------|
+| `AwaitingRollout` | Merged, but the written values are not live yet |
+| `Observing` | The values are live. OOM kills and cpu throttling are watched until `observeUntil`, 72 hours after `rolledOutAt` |
+| `Verified` | No more OOM kills and no added throttling compared with `baseline` |
+| `Regressed` | More OOM kills than in a period of the same length before, or the share of throttled cpu periods grew by 10 percentage points or more |
+| `Inconclusive` | It cannot be told; `message` says why |
+
+- An OOM kill counts right away. Throttling is only judged at the end of the observation, because pods use more cpu while they start.
+- The result is final: nothing that happens later changes it. `after` holds the signals since the rollout that it is based on.
+- It is `Inconclusive` when the values are not live 7 days after the merge, a newer merged pull request replaced them before they were, they changed again or old pods were still running during the observation, OOM kills or throttling are not known before or after the change, or the metrics backend failed for a day after the observation.
+- Sartor reports a regression but does not revert the change. The next recommendation takes the OOM kills and the throttling into account.
+- A merge is only seen with `--track-pull-requests`. Pull requests merged before the upgrade are checked as well, but end as `Inconclusive` because there is no baseline.
 
 ### Scaling Summary
 
@@ -765,6 +799,73 @@ curl -H "X-API-Key: $API_KEY" \
 | `405` | Method other than `GET` |
 | `500` | Tailorings cannot be listed |
 
+## Verified Savings
+
+`GET /api/v1/analytics/verified-savings` lists the merged pull and merge requests in the [change records](#change-records) of all Tailorings, with their [verification](#verification-after-the-merge), and adds up what the verified ones saved. It reads only the status of the Tailorings.
+
+It accepts the optional price parameters of the [savings endpoint](#savings), including the [built-in prices](#built-in-prices). There are no default prices.
+
+```json
+{
+  "success": true,
+  "data": {
+    "totals": {"cpuCores": 1.5, "memoryGiB": 0.75, "cost": {"netPerMonth": 46.54}},
+    "pricing": {"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005, "source": "override"},
+    "counts": {"awaitingRollout": 0, "observing": 1, "verified": 1, "regressed": 0, "inconclusive": 0},
+    "changes": [
+      {
+        "cluster": "",
+        "namespace": "apps",
+        "tailoring": "example-web",
+        "provider": "github",
+        "prNumber": 14,
+        "prUrl": "https://github.com/example/platform/pull/14",
+        "phase": "Observing",
+        "message": "The values are live. Watching for OOM kills and cpu throttling until 2026-12-07 08:00 UTC.",
+        "mergedAt": "2026-12-04T07:10:00Z",
+        "rolledOutAt": "2026-12-04T08:00:00Z",
+        "observeUntil": "2026-12-07T08:00:00Z",
+        "cpuCores": 2,
+        "memoryGiB": 1
+      },
+      {
+        "cluster": "",
+        "namespace": "apps",
+        "tailoring": "example-api",
+        "provider": "github",
+        "prNumber": 12,
+        "prUrl": "https://github.com/example/platform/pull/12",
+        "phase": "Verified",
+        "message": "No OOM kills and no added cpu throttling in the 3 days after the rollout.",
+        "mergedAt": "2026-12-01T10:00:00Z",
+        "rolledOutAt": "2026-12-01T14:12:00Z",
+        "observeUntil": "2026-12-04T14:12:00Z",
+        "cpuCores": 1.5,
+        "memoryGiB": 0.75
+      }
+    ]
+  }
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `totals` | Decrease of the requests by the changes in phase `Verified`, times the replicas at the merge; negative when requests grew. `cost.netPerMonth` counts 730 hours and is absent without a price |
+| `pricing` | The prices used, as in the [savings](#savings) response; absent without a price parameter |
+| `counts` | Number of merged changes in each phase |
+| `changes` | The merged changes, newest merge first. `namespace` and `tailoring` name the Tailoring |
+| `changes[].cpuCores`, `memoryGiB` | The decrease of the requests times the replicas. For a verified change, only what is still in place; otherwise what was written. Absent when the replicas or the values are unknown |
+
+- A verified change counts only as far as it is still in place at the last analysis: when its values are raised again, by hand or by a later change, its saving shrinks, down to zero when it is reverted. The same saving never counts twice when a change is reverted and made again.
+- A Tailoring keeps its last 10 changes, so older ones are not included.
+
+| Status | When |
+|--------|------|
+| `200` | A report, possibly empty |
+| `400` | A price parameter is invalid, as for the [savings](#savings), or the query string is malformed |
+| `405` | Method other than `GET` |
+| `500` | Tailorings cannot be listed |
+
 ## Fleet Overview
 
 `GET /api/v1/analytics/fleet` returns the total CPU and memory requests, limits and average usage over time, for overview charts, together with what Sartor recommended and what its merged pull requests changed.
@@ -815,7 +916,7 @@ List parameters accept several values, comma-separated or repeated. Unknown para
     "eventsFrom": "2026-12-20T09:12:00Z",
     "events": [
       {
-        "time": "2026-12-28T12:40:00Z",
+        "time": "2026-12-24T12:40:00Z",
         "type": "merged",
         "provider": "github",
         "number": 12,
@@ -824,10 +925,12 @@ List parameters accept several values, comma-separated or repeated. Unknown para
         "namespace": "apps",
         "tailoring": "example-api",
         "cpuCores": -22.25,
-        "memoryGiB": -82
+        "memoryGiB": -82,
+        "verification": "Verified",
+        "rolledOutAt": "2026-12-24T14:00:00Z"
       }
     ],
-    "savings": {"cpuCores": [0, 0, 22.25], "memoryGiB": [0, 0, 82], "basis": "merged"},
+    "savings": {"cpuCores": [0, 0, 22.25], "memoryGiB": [0, 0, 82], "basis": "verified"},
     "errors": [{"resource": "memory", "series": "usage", "message": "..."}]
   }
 }
@@ -848,8 +951,8 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 | `containersWithoutLimit` | Containers without that limit at the last timestamp; absent when unknown |
 | `recommendedFrom` | First step with a `recommended` value (RFC 3339, UTC). Absent without any and while `partial`. |
 | `eventsFrom` | Since when all changes are recorded (RFC 3339, UTC); can be before the window. Absent when no change is recorded. |
-| `events` | Pull and merge requests of Sartor that were merged in the window, oldest first; empty when there are none. `namespace` and `tailoring` name the Tailoring, `cluster` is that of its target. `cpuCores` and `memoryGiB` are the change of the requests, negative when they shrink, and absent when unknown. |
-| `savings` | Running total of the decreases in `events` since the start of the window: `null` before `eventsFrom`, negative when requests grew overall. Absent when no change is recorded. `basis` is `merged`: a change counts from its merge, whether or not it is rolled out. |
+| `events` | Pull and merge requests of Sartor that were merged in the window, oldest first; empty when there are none. `namespace` and `tailoring` name the Tailoring, `cluster` is that of its target. `cpuCores` and `memoryGiB` are the change of the requests, negative when they shrink, and absent when unknown. `verification` is the [phase](#verification-after-the-merge) of the change and `rolledOutAt` when its values were first seen live. |
+| `savings` | Running total of the decreases by the `Verified` changes in `events` since the start of the window: `null` before `eventsFrom`, negative when requests grew overall. Absent when no change is recorded. `basis` is `verified`: a change counts from its merge, but only once it is verified, about three days after the rollout, and as far as it is still in place ([verified savings](#verified-savings)). |
 | `errors` | Series that could not be read for at least one day, with the first message; their values are `null` on those days. `series` is the name of the field, including `recommended`. Tried again after a minute. |
 
 ### What Is Counted

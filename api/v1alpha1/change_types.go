@@ -54,6 +54,11 @@ type ChangeRecord struct {
 	// +optional
 	MergeCommitSHA string `json:"mergeCommitSHA,omitempty"`
 
+	// RolledOutAt is when an analysis first saw the written values live, which
+	// can be up to one analysis interval after they were rolled out.
+	// +optional
+	RolledOutAt *metav1.Time `json:"rolledOutAt,omitempty"`
+
 	// Replicas is the workload's desired replica count at the last analysis
 	// before the merge was seen; until then, at the last analysis before
 	// CreatedAt. Unset when the metrics backend did not report it.
@@ -71,6 +76,22 @@ type ChangeRecord struct {
 	// that is absent was not written. It is empty when Before is.
 	// +listType=atomic
 	Written []ContainerResourcesRecord `json:"written"`
+
+	// Baseline holds the signals of the written containers from the last
+	// analysis before the merge; until then, before Sartor's last commit. An
+	// absent value is unknown.
+	// +listType=atomic
+	// +optional
+	Baseline []ContainerSignals `json:"baseline,omitempty"`
+
+	// BaselineWindow is the period Baseline covers.
+	// +optional
+	BaselineWindow *metav1.Duration `json:"baselineWindow,omitempty"`
+
+	// Verification tells whether the workload still had enough CPU and memory
+	// after the merge. Unset until the PR or MR is merged.
+	// +optional
+	Verification *ChangeVerification `json:"verification,omitempty"`
 }
 
 // ContainerResourcesRecord is the requests and limits of one container.
