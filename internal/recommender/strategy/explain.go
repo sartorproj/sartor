@@ -204,6 +204,13 @@ func OOMFloorStep(v Value, before, current *resource.Quantity) autoscalingv1alph
 		before, current, "current", current)
 }
 
+// ThrottleFloorStep returns the step that raised the cpu request of a
+// throttled container to its current value.
+func ThrottleFloorStep(before, current *resource.Quantity) autoscalingv1alpha1.CalculationStep {
+	return RuleStep(CPURequest, "throttleFloor", "Kept at the current cpu request because the container was throttled",
+		before, current, "current", current)
+}
+
 func (e *Explanation) recordRule(v Value, key, label string, before, after *resource.Quantity, name string, bound *resource.Quantity) {
 	e.Add(v, RuleStep(v, key, label, before, after, name, bound))
 }

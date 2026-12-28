@@ -18,6 +18,7 @@ limitations under the License.
 package writeback
 
 import (
+	"fmt"
 	"math"
 	"sort"
 
@@ -44,6 +45,16 @@ type Guard struct {
 	// MemoryLimitFloors holds per container the lowest memory limit its
 	// runtime memory cap allows; it takes precedence over MaxMemory.
 	MemoryLimitFloors map[string]*resource.Quantity
+	// NoShrink holds the containers whose cpu or memory must not be written
+	// below the live value.
+	NoShrink map[string]NoShrink
+}
+
+// NoShrink says per resource why the values of a container must not be
+// lowered, for example "the container was OOM-killed". Empty allows it.
+type NoShrink struct {
+	CPU    string
+	Memory string
 }
 
 // Plan is the set of resource changes to write for one Tailoring.
@@ -53,6 +64,9 @@ type Plan struct {
 	Current map[string]*writer.ResourceValues
 	// Notes holds per container what the LimitRange changed while writing.
 	Notes map[string][]string
+	// Skipped holds, by container, why it is not written although it has a
+	// recommendation.
+	Skipped map[string]string
 }
 
 // BuildPlan converts analysis results into guarded resource updates.
@@ -66,13 +80,15 @@ type Plan struct {
 //     to the safety rails; a memory limit is not clamped below the floor of
 //     the container's runtime memory cap;
 //   - a request never ends above its limit;
-//   - the values pass the namespace's LimitRange.
+//   - the values pass the namespace's LimitRange;
+//   - a container that ran short of cpu or memory is skipped when these rules
+//     would leave it with less of it than it has now.
 func BuildPlan(
 	recommendations []autoscalingv1alpha1.ContainerRecommendation,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
 	guard Guard,
 ) Plan {
-	plan := Plan{Current: make(map[string]*writer.ResourceValues), Notes: map[string][]string{}}
+	plan := Plan{Current: make(map[string]*writer.ResourceValues), Notes: map[string][]string{}, Skipped: map[string]string{}}
 
 	recs := append([]autoscalingv1alpha1.ContainerRecommendation(nil), recommendations...)
 	sort.SliceStable(recs, func(i, j int) bool { return recs[i].Name < recs[j].Name })
@@ -100,12 +116,21 @@ func BuildPlan(
 
 		keepRequestBelowLimit(requests.CPU, &limits.CPU, curLimits.CPU)
 		keepRequestBelowLimit(requests.Memory, &limits.Memory, curLimits.Memory)
+		keep := guard.NoShrink[rec.Name]
 		if guard.LimitRange != nil {
+			if keep.Memory != "" && curLimits.Memory != nil && (floor == nil || curLimits.Memory.Cmp(*floor) > 0) {
+				floor = curLimits.Memory
+			}
 			notes := enforceLimitRange(guard.LimitRange, policy.ResourceCPU, &requests.CPU, &limits.CPU, curLimits.CPU, nil)
 			notes = append(notes, enforceLimitRange(guard.LimitRange, policy.ResourceMemory, &requests.Memory, &limits.Memory, curLimits.Memory, floor)...)
 			if len(notes) > 0 {
 				plan.Notes[rec.Name] = notes
 			}
+		}
+		if why := keep.violatedBy(requests, limits, cur, curLimits); why != "" {
+			plan.Skipped[rec.Name] = why
+			delete(plan.Notes, rec.Name)
+			continue
 		}
 
 		update := writer.ResourceUpdate{ContainerName: rec.Name}
@@ -122,6 +147,25 @@ func BuildPlan(
 		plan.Current[rec.Name] = cur
 	}
 	return plan
+}
+
+// violatedBy returns why the values must not be written; empty when they may.
+func (n NoShrink) violatedBy(requests, limits, liveRequests, liveLimits *writer.ResourceValues) string {
+	for _, v := range []struct {
+		what, why   string
+		value, live *resource.Quantity
+	}{
+		{"cpu request", n.CPU, requests.CPU, liveRequests.CPU},
+		{"cpu limit", n.CPU, limits.CPU, liveLimits.CPU},
+		{"memory request", n.Memory, requests.Memory, liveRequests.Memory},
+		{"memory limit", n.Memory, limits.Memory, liveLimits.Memory},
+	} {
+		if v.why != "" && v.value != nil && v.live != nil && v.value.Cmp(*v.live) < 0 {
+			return fmt.Sprintf("a safety rail or LimitRange would lower the %s from %s to %s, but %s",
+				v.what, v.live.String(), v.value.String(), v.why)
+		}
+	}
+	return ""
 }
 
 // units converts between float values and the integer unit a resource is written in.

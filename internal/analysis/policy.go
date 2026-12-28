@@ -109,6 +109,7 @@ func applyRecommendationPolicy(
 	metrics []metricsapi.ContainerMetrics,
 	recs []strategy.Recommendation,
 	summary *autoscalingv1alpha1.ScalingSummary,
+	safety *safetyState,
 	notes map[string][]string,
 	logger logr.Logger,
 ) policyOutcome {
@@ -138,6 +139,11 @@ func applyRecommendationPolicy(
 		ci.Warnings = append(ci.Warnings, cfg.Warnings...)
 		ci.Warnings = append(ci.Warnings, lrWarnings...)
 		ci.Warnings = append(ci.Warnings, notes[m.ContainerName]...)
+		ci.Safety = safety.policyInput(m.ContainerName, view.Current[m.ContainerName], in.Window)
+		if p, ok := safety.throttledBefore[m.ContainerName]; ok {
+			ci.Warnings = append(ci.Warnings, fmt.Sprintf("The container was throttled in %d%% of its cpu periods in the analysis window. It has no cpu limit anymore, "+
+				"but the throttling kept its measured cpu usage low, so the P95 is a lower bound of what it needs.", p))
+		}
 		if spec, ok := specs[m.ContainerName]; ok && cfg.RuntimeCap {
 			d := runtimecap.Detect(spec)
 			ci.Caps = d.Caps
@@ -213,7 +219,8 @@ func addPolicyExplanation(ex *autoscalingv1alpha1.RecommendationExplanation, out
 
 var guardRank = map[autoscalingv1alpha1.GuardKind]int{
 	autoscalingv1alpha1.GuardAutoscaler: 0, autoscalingv1alpha1.GuardPeakPodMemory: 1, autoscalingv1alpha1.GuardObservedPeak: 2,
-	autoscalingv1alpha1.GuardRuntimeMemoryCap: 3, autoscalingv1alpha1.GuardLimitRange: 4, autoscalingv1alpha1.GuardNodeAllocatable: 5,
+	autoscalingv1alpha1.GuardRuntimeMemoryCap: 3, autoscalingv1alpha1.GuardOOMHistory: 4, autoscalingv1alpha1.GuardCPUThrottling: 5,
+	autoscalingv1alpha1.GuardLimitRange: 6, autoscalingv1alpha1.GuardNodeAllocatable: 7,
 }
 
 func guardOrder(g autoscalingv1alpha1.AppliedGuard) int {

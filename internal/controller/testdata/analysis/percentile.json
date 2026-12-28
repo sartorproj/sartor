@@ -1,5 +1,5 @@
 {
-  "queries": 6,
+  "queries": 9,
   "status": {
     "conditions": [
       {
@@ -15,6 +15,13 @@
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "FitProfileResolved",
         "message": "Using FitProfile payments/balanced with the percentile strategy"
+      },
+      {
+        "type": "UnderProvisioned",
+        "status": "Unknown",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SignalsUnavailable",
+        "message": "No request or memory limit is too low for the measured usage, but the metrics don't tell whether app, injected ran out of memory or was throttled."
       },
       {
         "type": "Analyzed",
@@ -490,7 +497,14 @@
           "runtimeMemoryCap": "enabled",
           "source": "default"
         }
-      }
+      },
+      "signals": [
+        {
+          "name": "idle",
+          "cpuThrottledPercent": 0,
+          "noCPULimit": true
+        }
+      ]
     },
     "recommendationHistory": [
       {
@@ -502,6 +516,7 @@
     "scaling": {
       "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
     },
+    "provisioning": "overProvisioned",
     "targetFound": true,
     "nextAnalysisTime": "2026-01-02T09:04:05Z",
     "observedGeneration": 1

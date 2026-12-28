@@ -105,7 +105,7 @@ recommendationPolicy:
 | Field | Default | Description |
 |-------|---------|-------------|
 | `limits.memory` | `limit-equals-request` | `limit-equals-request`: the memory limit equals the request, and the request is raised to cover the busiest pod's P99 plus the limits buffer (the limit the strategy derived), so the pod gets the Guaranteed memory it is scheduled for. `request-plus-headroom`: the limit is the request plus `memoryHeadroomPercent`, and at least the strategy's limit. |
-| `limits.cpu` | `no-limit` | `no-limit`: no cpu limit is recommended, because cpu is throttled rather than OOM-killed. Write-back leaves an existing cpu limit in place and only raises it to stay at or above the request. `limit-ratio`: the limit is the request times `cpuLimitRatio`, within the `maxCPU` rail. |
+| `limits.cpu` | `no-limit` | `no-limit`: no cpu limit is recommended, because cpu is throttled rather than OOM-killed. Write-back leaves an existing cpu limit in place and only raises it to stay at or above the request, or when the container is throttled (`CPUThrottling` guard). `limit-ratio`: the limit is the request times `cpuLimitRatio`, within the `maxCPU` rail. |
 | `memoryRequestPercentile` | `95` | The memory request is at least this percentile of the busiest pod's working set over the analysis window (the pod with the highest usage at each sample), not of the average pod. P95 and P99 reuse the usage queries; other percentiles add one query. When it cannot be read, P95 is used and a warning says so. |
 | `runtimeMemoryCap.enabled` | `true` | Detects runtime heap and memory caps in the targeted containers and keeps the memory limit at or above cap plus overhead. |
 
@@ -116,9 +116,21 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 1. `PeakPodMemory`: the memory request covers `memoryRequestPercentile` of the busiest pod (capped at the `maxMemory` rail).
 2. `ObservedPeak`: the memory limit covers the strategy's limit (P99 of the busiest pod plus the limits buffer, within the change rails).
 3. `RuntimeMemoryCap`: the memory limit covers the runtime cap plus overhead. This guard takes precedence over the `maxMemory` rail for the limit; the request stays within the rail. A warning names the setting to lower together with the limit.
-4. `LimitRange`: the values satisfy every `Container` LimitRange of the namespace: `min`, `max`, the `default` limit admission would apply when no limit is set, and `maxLimitRequestRatio`. When the LimitRange requires a limit (a `maxLimitRequestRatio`, or a default limit below the request), one is set regardless of the limit policy. When the LimitRange contradicts a runtime cap (a `max` below cap plus overhead), the LimitRange wins, because admission would reject anything else, and a warning says the container can be OOM-killed.
-5. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported.
-6. `Autoscaler`: see [Autoscalers](#autoscalers).
+4. `OOMHistory`: when the container was OOM-killed during the analysis window, its memory request and limit are not lowered below the current values, and the limit is raised to 20% above what the container had when it was killed (the request, when it has no limit), within the `maxMemory` rail. When the memory at the OOM kill is not known, the current values are only kept.
+5. `CPUThrottling`: when the container was throttled in at least 25% of its cpu periods, its cpu request and limit are not lowered, and an existing cpu limit is raised to 50% above the average limit it was throttled at, within the `maxCPU` rail, also with `limits.cpu: no-limit`. From 5% on, a warning says that the measured cpu usage is a lower bound.
+6. `LimitRange`: the values satisfy every `Container` LimitRange of the namespace: `min`, `max`, the `default` limit admission would apply when no limit is set, and `maxLimitRequestRatio`. When the LimitRange requires a limit (a `maxLimitRequestRatio`, or a default limit below the request), one is set regardless of the limit policy. When the LimitRange contradicts a runtime cap (a `max` below cap plus overhead), the LimitRange wins, because admission would reject anything else, and a warning says the container can be OOM-killed.
+7. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported.
+8. `Autoscaler`: see [Autoscalers](#autoscalers).
+
+**OOM kills and throttling.** Both raises start from the values during the OOM kill or the throttling, not from the current ones, so the same evidence never raises a value twice. A raised cpu or memory limit is written even when the requests change by less than `minChangePercent`. The signals need these metrics; without them the guards don't apply and `status.provisioning` can be `unknown`:
+
+| Signal | Metrics |
+|--------|---------|
+| Throttling | `container_cpu_cfs_throttled_periods_total` and `container_cpu_cfs_periods_total` (cAdvisor), `kube_pod_container_resource_limits` |
+| OOM kills | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason` and `kube_pod_created` (kube-state-metrics), or `container_oom_events_total` (cAdvisor) where it counts more; the memory at the OOM kill from `kube_pod_container_resource_limits` and `kube_pod_container_resource_requests` |
+| No cpu limit (metrics-only mode) | `kube_pod_container_resource_requests` without a cpu limit series |
+
+An OOM kill in a pod that is deleted before the metrics backend scrapes the restart is not seen. See the [API reference](api-reference.md#oom-kills-and-throttling) for the status fields.
 
 **Runtime memory caps.** Only the containers of the pod template are read; init containers are ignored. Each container's caps only affect its own recommendation.
 
@@ -132,7 +144,7 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 **Autoscalers.** HPAs (`autoscaling/v2`) and KEDA ScaledObjects that target the workload are considered; HPAs that target another workload are not. Only cpu and memory `Utilization` targets (Resource and ContainerResource metrics, and KEDA `cpu`/`memory` triggers with `metricType: Utilization`) depend on the request; `AverageValue` targets and other metrics do not. For those targets, `status.scaling.containers[].{cpu,memory}.impact` reports the target, the per-pod usage, the current and recommended utilization, the typical replica count and the replica count the HPA algorithm is estimated to settle at (10% tolerance, within `minReplicas`/`maxReplicas`). When a request is sized per pod (no replica history, competing autoscalers) and the estimated utilization would exceed the target, the request is raised to `usage / target` (`utilizationGuard` step), so a smaller request does not scale the workload out.
 
-**Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. A limit is only introduced where the workload has none when the LimitRange requires one. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
+**Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
 
 **Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`.
 
@@ -209,16 +221,18 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 - `vpaDetected`: Whether VPA is managing the workload
 - `autoscalers`: HPAs, VPAs and KEDA ScaledObjects that target the workload, with their replica bounds, Utilization targets and other metrics
 - `scaling`: How the recommendation was combined with the autoscalers: expected replica range, requests sized for HPA Utilization targets, spiky usage with recommended VPA bounds, conflicts and a short reason (see the [API reference](api-reference.md#scaling-summary))
+- `provisioning`: Whether the workload has too much or too little cpu and memory: `underProvisioned`, `overProvisioned`, `ok` or `unknown` (see the [API reference](api-reference.md#oom-kills-and-throttling))
 - `oomKilledContainers`: Containers whose last termination was an OOM kill (metrics-only mode)
 - `consecutiveFailures`: Failed analyses in a row; drives the retry backoff
 - `nextAnalysisTime`: When the next analysis is scheduled
 - `lastAnalysis`: Latest analysis results
   - `lastAnalysis.replicas`: Desired replica count of the target at analysis time, from kube-state-metrics; unset when not reported (see the [API reference](api-reference.md#tailoring-status-fields))
   - `lastAnalysis.explanation.policy`, `.limitRange`, `.containers[].guards`, `.containers[].warnings`, `.containers[].runtimeMemoryCaps`: The applied [recommendation policy](#recommendationpolicy), the LimitRange constraints, and per container the guards, warnings and runtime caps
+  - `lastAnalysis.signals`: Per container the cpu throttling, OOM kills and restarts of the analysis window
 - `recommendationHistory`: One recommendation total per UTC day for the last 35 days with an analysis, oldest first (see the [API reference](api-reference.md#recommendation-history))
 - `changes`: The last 10 pull or merge requests Sartor opened, newest first, with their merge time and the values before and after (see the [API reference](api-reference.md#change-records))
 - `recommendedResources`: Current recommendations
-- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown) `AutoscalerConflict` (`True` when two autoscalers act on the same resource) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
+- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown), `AutoscalerConflict` (`True` when two autoscalers act on the same resource), `UnderProvisioned` (`True` when the workload was OOM-killed, throttled or requests too little) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
 
 #### Pull request fields
 

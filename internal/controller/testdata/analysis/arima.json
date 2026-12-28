@@ -1,5 +1,5 @@
 {
-  "queries": 9,
+  "queries": 12,
   "status": {
     "conditions": [
       {
@@ -15,6 +15,13 @@
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "FitProfileResolved",
         "message": "Using FitProfile payments/golden with the arima strategy"
+      },
+      {
+        "type": "UnderProvisioned",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "RequestsTooLow",
+        "message": "Container app needs a cpu request of 962m, it has 250m. Container app needs a memory request of 910.6Mi, it has 512Mi."
       },
       {
         "type": "Analyzed",
@@ -271,6 +278,7 @@
     "scaling": {
       "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
     },
+    "provisioning": "underProvisioned",
     "targetFound": true,
     "nextAnalysisTime": "2026-01-02T09:04:05Z",
     "observedGeneration": 1

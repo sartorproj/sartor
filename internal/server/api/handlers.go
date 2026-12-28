@@ -102,6 +102,15 @@ type TailoringSummary struct {
 	AutoscalerKinds []string `json:"autoscalerKinds"`
 	// AutoscalerConflicts is the number of entries in status.scaling.conflicts.
 	AutoscalerConflicts int `json:"autoscalerConflicts"`
+	// Provisioning is status.provisioning.
+	Provisioning string `json:"provisioning,omitempty"`
+	// OOMKills is the number of OOM kills of all containers in the analysis
+	// window; absent when unknown.
+	OOMKills *int32 `json:"oomKills,omitempty"`
+	// MaxCPUThrottledPercent is the throttled share of cpu periods of the most
+	// throttled container; 0 when no container has a cpu limit, absent when
+	// unknown.
+	MaxCPUThrottledPercent *int32 `json:"maxCpuThrottledPercent,omitempty"`
 }
 
 // AtelierSummary is a summary of an Atelier resource.
@@ -149,6 +158,9 @@ type DashboardStats struct {
 	MergedPRs        int `json:"mergedPRs"`
 	ClosedPRs        int `json:"closedPRs"`
 	IgnoredPRs       int `json:"ignoredPRs"`
+	// UnderProvisioned counts the Tailorings whose workload has too little
+	// cpu or memory.
+	UnderProvisioned int `json:"underProvisioned"`
 }
 
 // writeJSON writes a JSON response.
@@ -214,11 +226,13 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		TargetFound: t.Status.TargetFound,
 		VPADetected: t.Status.VPADetected,
 	}
+	summary.Provisioning = string(t.Status.Provisioning)
 	summary.AutoscalerKinds, summary.AutoscalerConflicts = autoscalerSummary(&t.Status)
 
 	if t.Status.LastAnalysis != nil {
 		summary.LastAnalysis = t.Status.LastAnalysis.Timestamp.Format("2006-01-02T15:04:05Z")
 		summary.ContainerCount = len(t.Status.LastAnalysis.Containers)
+		summary.OOMKills, summary.MaxCPUThrottledPercent = signalSummary(t.Status.LastAnalysis.Signals)
 	}
 
 	for _, c := range t.Status.Conditions {
@@ -391,6 +405,9 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 			stats.PausedTailorings++
 		} else {
 			stats.ActiveTailorings++
+		}
+		if t.Status.Provisioning == autoscalingv1alpha1.ProvisioningUnder {
+			stats.UnderProvisioned++
 		}
 	}
 

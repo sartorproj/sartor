@@ -177,6 +177,12 @@ type AnalysisResult struct {
 	// and advice on the workload's autoscalers.
 	// +optional
 	Explanation *RecommendationExplanation `json:"explanation,omitempty"`
+
+	// Signals holds the CPU throttling, OOM kills and restarts of the
+	// containers over the analysis window, sorted by name.
+	// +listType=atomic
+	// +optional
+	Signals []ContainerSignals `json:"signals,omitempty"`
 }
 
 // TailoringSpec defines the desired state of Tailoring.
@@ -584,6 +590,11 @@ type TailoringStatus struct {
 	// OOM kill at the last analysis (from metrics). Their memory is not lowered.
 	// +optional
 	OOMKilledContainers []string `json:"oomKilledContainers,omitempty"`
+
+	// Provisioning tells whether the workload requested too much or too
+	// little at the last analysis.
+	// +optional
+	Provisioning ProvisioningState `json:"provisioning,omitempty"`
 
 	// ConsecutiveFailures counts the failed analyses since the last
 	// successful one; retries back off exponentially.

@@ -67,6 +67,9 @@ type Input struct {
 	Policy              policy.Config
 	// SafetyRails already include the override of the FitProfile.
 	SafetyRails recommender.SafetyRails
+	// MinChangePercent is the change from which a workload counts as over- or
+	// under-provisioned; DefaultMinChangePercent when zero.
+	MinChangePercent int32
 
 	// Now returns the current time; time.Now when nil.
 	Now func() time.Time
@@ -100,6 +103,15 @@ type Result struct {
 	Recommendations []strategy.Recommendation
 	// Policy holds the guards and warnings of the policy by container name.
 	Policy map[string]*policy.Result
+	// Signals are the safety signals by container, settled against the limits
+	// the workload has now: a container without a cpu limit has a
+	// ThrottledPercent of 0 and NoCPULimit, not nil.
+	Signals map[string]metricsapi.SafetySignals
+	// Provisioning tells whether the workload has too much or too little.
+	Provisioning Provisioning
+	// NeedsHigherLimit is true when a container that was throttled or
+	// OOM-killed needs a limit at least MinChangePercent above its current one.
+	NeedsHigherLimit bool
 }
 
 // Analyze reads the usage of the workload from src and calculates its
@@ -110,6 +122,9 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	logger := logr.FromContextOrDiscard(ctx)
 	if in.Now == nil {
 		in.Now = time.Now
+	}
+	if in.MinChangePercent <= 0 {
+		in.MinChangePercent = DefaultMinChangePercent
 	}
 
 	metrics, err := src.GetContainerMetrics(ctx, in.Namespace, in.Workload, in.Window)
@@ -146,9 +161,10 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 		return nil, &CalculationError{Err: err}
 	}
 
-	applyOOMFloor(recommendations, in.View.Current, in.View.OOMKilled)
-	summary, scalingIn := applyScaling(ctx, src, &in, metrics, recommendations, logger)
-	outcome := applyRecommendationPolicy(ctx, src, &in, metrics, recommendations, summary, peakNotes, logger)
+	safety := readSafety(ctx, src, &in, metrics, logger)
+	applySafetyFloors(recommendations, in.View.Current, safety.oomKilled, safety.throttled)
+	summary, scalingIn := applyScaling(ctx, src, &in, metrics, recommendations, &safety, logger)
+	outcome := applyRecommendationPolicy(ctx, src, &in, metrics, recommendations, summary, &safety, peakNotes, logger)
 	fit := finishScaling(recommendations, scalingIn, summary)
 
 	// Convert strategy recommendations to old format for compatibility
@@ -158,7 +174,13 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	result.Replicas = in.View.Replicas
 	result.Explanation = buildExplanation(in.Strategy, recommendations, in.View.Current, in.ExcludeContainers, summary, fit)
 	addPolicyExplanation(result.Explanation, outcome, summary, recommendations)
-	return &Result{Analysis: &result, Scaling: summary, Recommendations: recommendations, Policy: outcome.results}, nil
+	result.Signals = safety.containerSignals()
+	return &Result{
+		Analysis: &result, Scaling: summary, Recommendations: recommendations, Policy: outcome.results,
+		Signals:          safety.signals,
+		Provisioning:     safety.provisioning(recommendations, in.View.Current, in.MinChangePercent, in.Window),
+		NeedsHigherLimit: safety.needsHigherLimit(recommendations, in.View.Current, in.MinChangePercent),
+	}, nil
 }
 
 // filterExcludedContainers removes excluded containers from the metrics.

@@ -228,6 +228,29 @@ func TestExplain_OOMFloor(t *testing.T) {
 	assertExplained(t, recs)
 }
 
+func TestExplain_ThrottleFloor(t *testing.T) {
+	current := map[string]autoscalingv1alpha1.ResourceRequirements{
+		"app": {Requests: &autoscalingv1alpha1.ResourceValues{CPU: q("800m")}},
+	}
+	want := stepView{"throttleFloor", "800", autoscalingv1alpha1.StepBasisRule}
+
+	recs := perPod()
+	Apply(recs, Input{HPAs: []HPA{cpuHPA(70)}, Signals: steadySignals(), Current: current, Throttled: []string{"app"}})
+	assert.Equal(t, "800m", recs[0].Requests.CPU.String(), "not the 500m of the utilization target")
+	steps := viewSteps(recs[0].Explanation.Steps(strategy.CPURequest))
+	assert.Equal(t, want, steps[len(steps)-1])
+	assertExplained(t, recs)
+
+	recs = perPod()
+	s := Apply(recs, Input{VPAs: []VPA{vpa("Auto")}, Signals: spikySignals(), Metrics: metrics("600m", "410Mi"), Current: current, Throttled: []string{"app"}})
+	require.Len(t, s.VPA, 1)
+	assert.Equal(t, "800m", s.VPA[0].Containers[0].MinAllowed.CPU.String(), "the VPA must not lower it either")
+
+	recs = perPod()
+	Apply(recs, Input{HPAs: []HPA{cpuHPA(70)}, Signals: steadySignals(), Current: current, Throttled: []string{"other"}})
+	assert.Equal(t, "500m", recs[0].Requests.CPU.String())
+}
+
 func TestExplain_MultipleContainers(t *testing.T) {
 	sig := steadySignals()
 	sig.Containers["sidecar"] = prometheus.UsageSignals{CPU: prometheus.UsageStats{P50: f(0.01), Max: f(0.02), TotalMedian: f(0.04)}}

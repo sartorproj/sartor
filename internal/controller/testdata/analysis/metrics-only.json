@@ -1,5 +1,5 @@
 {
-  "queries": 5,
+  "queries": 7,
   "status": {
     "conditions": [
       {
@@ -22,6 +22,13 @@
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "FitProfileResolved",
         "message": "Using FitProfile payments/balanced with the percentile strategy"
+      },
+      {
+        "type": "UnderProvisioned",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "OOMKilled",
+        "message": "Container app was OOM-killed at its last termination. Container app needs a memory request of 1Gi, it has 512Mi."
       },
       {
         "type": "Analyzed",
@@ -212,8 +219,8 @@
                     }
                   },
                   {
-                    "key": "observedPeakFloor",
-                    "label": "Raised to the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails), so usage peaks stay below the limit",
+                    "key": "oomFloor",
+                    "label": "Kept at the current memory limit because the container was OOM-killed",
                     "basis": "rule",
                     "inputs": [
                       {
@@ -222,7 +229,7 @@
                         "unit": "bytes"
                       },
                       {
-                        "name": "observedPeak",
+                        "name": "current",
                         "value": "1073741824",
                         "unit": "bytes"
                       }
@@ -245,8 +252,14 @@
               {
                 "guard": "ObservedPeak",
                 "resource": "memory",
+                "clamped": false,
+                "message": "The memory limit 512Mi covers the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails: 512Mi)."
+              },
+              {
+                "guard": "OOMHistory",
+                "resource": "memory",
                 "clamped": true,
-                "message": "The memory limit was raised from 512Mi to 1Gi, the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails); under limit-equals-request the request follows."
+                "message": "The container was OOM-killed at its last termination: the memory request and limit are never lowered below the current values and were raised to 1Gi and 1Gi."
               }
             ]
           }
@@ -287,7 +300,14 @@
           "runtimeMemoryCap": "unavailable",
           "source": "default"
         }
-      }
+      },
+      "signals": [
+        {
+          "name": "app",
+          "cpuThrottledPercent": 0,
+          "noCPULimit": true
+        }
+      ]
     },
     "recommendationHistory": [
       {
@@ -303,6 +323,7 @@
     "oomKilledContainers": [
       "app"
     ],
+    "provisioning": "underProvisioned",
     "targetFound": true,
     "nextAnalysisTime": "2026-01-02T09:04:05Z",
     "observedGeneration": 1

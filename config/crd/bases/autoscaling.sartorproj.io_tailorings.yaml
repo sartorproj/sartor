@@ -1254,6 +1254,8 @@ spec:
                                     - Autoscaler
                                     - LimitRange
                                     - NodeAllocatable
+                                    - OOMHistory
+                                    - CPUThrottling
                                     type: string
                                   message:
                                     description: Message explains what the guard checked
@@ -1687,6 +1689,54 @@ spec:
                     description: SavingsEstimate is the estimated monthly cost savings
                       (if OpenCost is enabled).
                     type: string
+                  signals:
+                    description: |-
+                      Signals holds the CPU throttling, OOM kills and restarts of the
+                      containers over the analysis window, sorted by name.
+                    items:
+                      description: |-
+                        ContainerSignals are the signs, over the analysis window, that a container
+                        ran short of CPU or memory. An absent value is unknown, never zero.
+                      properties:
+                        cpuThrottledPercent:
+                          description: |-
+                            CPUThrottledPercent is the share of CPU scheduling periods in which the
+                            container was throttled, over all pods. It is 0 for a container without
+                            a CPU limit, which cannot be throttled; noCPULimit is true then.
+                          format: int32
+                          maximum: 100
+                          minimum: 0
+                          type: integer
+                        lastOOMKill:
+                          description: LastOOMKill is the time of the latest OOM kill,
+                            to within five minutes.
+                          format: date-time
+                          type: string
+                        name:
+                          description: Name is the container name.
+                          type: string
+                        noCPULimit:
+                          description: |-
+                            NoCPULimit is true when the container has no CPU limit, neither its own
+                            nor a LimitRange default.
+                          type: boolean
+                        oomKills:
+                          description: OOMKills is the number of OOM kills over all
+                            pods.
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        restarts:
+                          description: Restarts is the number of container restarts
+                            over all pods.
+                          format: int32
+                          minimum: 0
+                          type: integer
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
                   timestamp:
                     description: Timestamp is when the analysis was performed.
                     format: date-time
@@ -1737,6 +1787,16 @@ spec:
                 type: string
               prUrl:
                 description: PRUrl is the URL of the Pull Request.
+                type: string
+              provisioning:
+                description: |-
+                  Provisioning tells whether the workload requested too much or too
+                  little at the last analysis.
+                enum:
+                - ok
+                - overProvisioned
+                - underProvisioned
+                - unknown
                 type: string
               recommendationHistory:
                 description: |-

@@ -72,6 +72,10 @@ func TestClient_GoldenQueries(t *testing.T) {
 				writeVector(w, sample{value: "1"})
 				return
 			}
+			if strings.Contains(query, sigOOMKills) {
+				writeVector(w, sample{labels: map[string]string{"container": "app", signalLabel: sigOOMKills}, value: "1"})
+				return
+			}
 			writeVector(w)
 		}))
 		s.cfg.URL = server.URL
@@ -104,6 +108,7 @@ func TestClient_GoldenQueries(t *testing.T) {
 				return err
 			}},
 			{"GetScalingSignals", func() error { _, err := c.GetScalingSignals(ctx, "apps", w, window); return err }},
+			{"GetSafetySignals", func() error { _, err := c.GetSafetySignals(ctx, "apps", w, window); return err }},
 			{"GetWorkloadState", func() error { _, err := c.GetWorkloadState(ctx, "apps", w); return err }},
 			{"GetReplicas", func() error { _, err := c.GetReplicas(ctx, "apps", w); return err }},
 			{"GetLargestNodeMemory", func() error { _, err := c.GetLargestNodeMemory(ctx, w.Cluster); return err }},

@@ -886,3 +886,19 @@ func TestMCP_RecommendationToolAnnotations(t *testing.T) {
 	assert.True(t, found[toolListRecommendations])
 	assert.True(t, found[toolApplyRecommendations])
 }
+
+func TestMCP_ApplyRecommendations_SkipsContainersThatRanShort(t *testing.T) {
+	atelier := recAtelier()
+	atelier.Spec.SafetyRails = &autoscalingv1alpha1.SafetyRailsConfig{MaxMemory: qty("256Mi")}
+	env := newRecEnv(t, atelier, recSecret(), recTailoring(recClusterA, "web", func(t *autoscalingv1alpha1.Tailoring) {
+		c := &t.Status.LastAnalysis.Explanation.Containers[0]
+		c.Name = "app"
+		c.Guards = append(c.Guards, autoscalingv1alpha1.AppliedGuard{Guard: autoscalingv1alpha1.GuardOOMHistory, Resource: "memory"})
+	}))
+	got := env.connect(t).apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
+	assert.Equal(t, map[string]int{skipRanShort: 1}, got.SkippedByReason)
+	require.Len(t, got.Workloads, 1)
+	require.Len(t, got.Workloads[0].Notes["app"], 1)
+	assert.Contains(t, got.Workloads[0].Notes["app"][0], "not written: a safety rail or LimitRange would lower the memory request from 512Mi to 256Mi")
+	assert.Empty(t, env.git.PullRequests())
+}

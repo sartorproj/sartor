@@ -20,7 +20,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/tailorings`, `GET /api/v1/tailorings/{namespace}/{name}` | Tailorings (optional `namespace` filter on the list); see [Tailoring list](#tailoring-list) |
 | `GET /api/v1/tailorings/{namespace}/{name}/explanation` | [How each recommended value was calculated, and autoscaler advice](#recommendation-explanation) |
 | `GET /api/v1/atelier` | Atelier summary |
-| `GET /api/v1/dashboard/stats` | Dashboard statistics |
+| `GET /api/v1/dashboard/stats` | Dashboard statistics, including `underProvisioned`: the number of Tailorings whose `status.provisioning` is `underProvisioned` |
 | `GET /api/v1/recommendations/{namespace}/{tailoring}` | Last analysis of a Tailoring |
 | `GET /api/v1/analytics/savings` | [Request savings across all Tailorings](#savings), with optional cost figures |
 | `GET /api/v1/analytics/savings/workloads` | [Request savings per workload](#workload-savings), filtered, sorted and paginated |
@@ -48,6 +48,9 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | `consecutiveFailures` | Failed analyses since the last successful one (`0` when healthy); retries back off exponentially |
 | `autoscalerKinds` | Autoscaler kinds detected at the last analysis, from `status.autoscalers`: `HPA`, `KEDA` and `VPA`, in this order (`[]` when none). An HPA owned by a KEDA ScaledObject (`managedBy` set) counts as `KEDA`, not `HPA`; unknown kinds are left out. |
 | `autoscalerConflicts` | Number of entries in `status.scaling.conflicts` (`0` when none) |
+| `provisioning` | `underProvisioned`, `overProvisioned`, `ok` or `unknown`, from `status.provisioning` ([OOM kills and throttling](#oom-kills-and-throttling)); absent before the first analysis |
+| `oomKills` | OOM kills in the last analysis window, summed over the containers; absent when unknown |
+| `maxCpuThrottledPercent` | Highest share of throttled cpu periods of any container in the last analysis window; absent when unknown, `0` when no container has a cpu limit |
 
 ## Tailoring Status Fields
 
@@ -58,6 +61,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `status.lastAnalysis.replicas` | Desired replica count of the target at analysis time, read from kube-state-metrics in the same metrics backend as the usage (`kube_deployment_spec_replicas`, `kube_statefulset_replicas`, or `kube_daemonset_status_desired_number_scheduled` for a DaemonSet), scoped by the Atelier's `prometheus.clusterLabel` and `spec.target.cluster`. Unset (not `0`) when the series is missing or the query fails; `0` means the workload is scaled to zero. With an HPA it is the replica count at that moment. |
 | `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
 | `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured. |
+| `status.lastAnalysis.signals[]`, `status.provisioning`, `UnderProvisioned` condition | [OOM kills and throttling](#oom-kills-and-throttling) |
 | `status.autoscalers[]` | Detected HPAs, VPAs and KEDA ScaledObjects. Besides `kind`, `name`, `updateMode`, `utilizationResources` and `managedBy`: `minReplicas`/`maxReplicas` (KEDA defaults 0/100 when unset), `utilizationTargets` (`resource`, optional `container`, `averageUtilization` in percent) and `otherMetrics` (the other metrics or triggers, for example `External queue_depth`, `cpu AverageValue`, `rabbitmq`). |
 | `status.scaling` | How the recommendation was combined with the autoscalers; see [Scaling summary](#scaling-summary). |
 | `status.prState`, `status.mergedAt`, `status.ignored` | What became of the last pull or merge request: `open`, `merged` or `closed`, the provider's merge time, and whether it was closed with the `sartor-ignore` label. Kept current by the controller with `--track-pull-requests`; see [Pull request fields](configuration.md#pull-request-fields). |
@@ -68,6 +72,45 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `AutoscalerConflict` condition | `True` (reason `AutoscalersConflict`) when two autoscalers act on the same resource (for example a VPA that is not `Off` and an HPA with a Utilization target on cpu) or several HPAs or VPAs target the workload; the message lists them. `False` (reason `NoConflict`) otherwise; absent without autoscalers. |
 | `RuntimeMemoryCap` condition | `True` (reason `LimitRaisedForRuntimeCap`) when a runtime heap or memory cap (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`) raised a memory limit; the message names the setting to lower together with the limit. `False` (reason `LimitFitsRuntimeCap`) when the limit already leaves room for the cap. Absent when no container has a cap. |
 | `ScalingPointShifted` condition | `True` when a request an HPA Utilization target is relative to changes and nothing keeps the scaling point. `False` with reason `SizedForUtilizationTarget` when the only changed requests are the ones sized for the target. |
+
+### OOM Kills and Throttling
+
+`status.lastAnalysis.signals` holds what the metrics backend knows about containers that ran short of memory or cpu during the analysis window:
+
+```yaml
+status:
+  provisioning: underProvisioned
+  lastAnalysis:
+    signals:
+    - name: app
+      cpuThrottledPercent: 41
+      oomKills: 2
+      lastOOMKill: "2026-12-01T21:04:05Z"
+      restarts: 3
+    - name: sidecar
+      cpuThrottledPercent: 0
+      noCPULimit: true
+      oomKills: 0
+      restarts: 0
+```
+
+| Field | Description |
+|-------|-------------|
+| `cpuThrottledPercent` | Share of the cpu periods in which the container was throttled, over all its pods. Absent means unknown. A container without a cpu limit cannot be throttled, so it has `0` together with `noCPULimit: true` |
+| `noCPULimit` | `true` when neither the container nor a LimitRange default sets a cpu limit |
+| `oomKills`, `lastOOMKill` | Restarts after an OOM kill, and when the last one was seen. Absent means unknown |
+| `restarts` | All container restarts |
+
+`status.provisioning` compares the workload with its recommendation. The first that applies:
+
+| Value | Meaning |
+|-------|---------|
+| `underProvisioned` | A container was OOM-killed or throttled in at least 25% of its cpu periods, or needs a request or memory limit at least `prSettings.minChangePercent` above the current one |
+| `overProvisioned` | A request can be lowered by at least `minChangePercent` |
+| `unknown` | Nothing is too low for the measured usage, but the OOM or throttling metrics are missing for a container |
+| `ok` | None of these |
+
+The `UnderProvisioned` condition is `True` with reason `OOMKilled`, `CPUThrottled` or `RequestsTooLow`, `False` with reason `Sufficient`, or `Unknown` with reason `SignalsUnavailable`. Its message lists the containers and the evidence. How the signals change a recommendation is described under [`recommendationPolicy`](configuration.md#recommendationpolicy).
 
 ### Recommendation History
 
@@ -143,7 +186,7 @@ status:
 - **VPA**: usage is spiky when its P99 is at least twice its median (`peakToBaseline`). For spiky usage the VPA is given `minAllowed` (median + 20%) and `maxAllowed` (observed maximum + 20%, and at least the per-pod request) so it can follow the peaks. With `updateMode` `Auto`, `Recreate` or `InPlaceOrRecreate` the request is lowered to the baseline; with `Initial` it stays per pod; with `Off` the bounds are only recommended (`writeBack: false`). Steady usage keeps the per-pod recommendation. Container policies with `mode: Off` or without the resource in `controlledResources` are respected. With raw write-back the bounds are written into the VPA in the same file: `minAllowed` is set, `maxAllowed` is raised but never lowered. Other write-back types only recommend them.
 - **Conflicts**: a VPA (not `Off`) and an HPA Utilization target on the same resource, several HPAs or several VPAs are flagged in `conflicts` and the `AutoscalerConflict` condition; the affected requests stay sized per pod and the autoscalers are left as they are. An HPA on a DaemonSet is ignored.
 - **Utilization guard and impact**: when a request on a resource with a Utilization target is sized per pod (no replica history, several competing horizontal autoscalers) and the estimated utilization (per-pod usage / request) would exceed the target, the request is raised to `per-pod usage / target`, so it does not scale the workload out. After every adjustment, including the [recommendation policy](configuration.md#recommendationpolicy), `impact` estimates the result from the final request: current and recommended utilization, and the replica count the HPA algorithm settles at (`ceil(typical x utilization / target)`, unchanged within 10%, within `minReplicas`/`maxReplicas`). With several autoscalers the lowest target is used. `AverageValue` targets and other metrics do not depend on the request and are only listed.
-- Memory of a container that was OOM-killed is never lowered below its current request. Safety rails apply to adjusted requests, and write-back still applies the FitProfile's `maxChangePercent`, so a large adjustment is reached over several PRs.
+- The memory request of a container that was OOM-killed and the cpu request of a throttled one are never lowered below their current values. Safety rails apply to adjusted requests, and write-back still applies the FitProfile's `maxChangePercent`, so a large adjustment is reached over several PRs.
 
 ```json
 {
@@ -329,7 +372,7 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 | `strategy` | Strategy of the FitProfile that produced the recommendation (`percentile`, `dsp`, `arima`) |
 | `containers[]` | One entry per container, sorted by name. Containers of the workload without usage samples, or excluded by `spec.excludeContainers`, are listed without values and with a `reason`. |
 | `containers[].cpu`, `containers[].memory` | `request` and `limit` derivations, and the `reason` of the autoscaler adjustment from `status.scaling` (absent without autoscalers) |
-| `containers[].guards[]` | The guards the recommendation passed, in order: `guard` (`Autoscaler`, `PeakPodMemory`, `ObservedPeak`, `RuntimeMemoryCap`, `LimitRange`, `NodeAllocatable`), `resource`, `clamped` (`true` when the guard changed a value) and a `message` |
+| `containers[].guards[]` | The guards the recommendation passed, in order: `guard` (`Autoscaler`, `PeakPodMemory`, `ObservedPeak`, `RuntimeMemoryCap`, `OOMHistory`, `CPUThrottling`, `LimitRange`, `NodeAllocatable`), `resource`, `clamped` (`true` when the guard changed a value) and a `message` |
 | `containers[].warnings[]` | What to act on, for example a runtime cap to lower together with the memory limit, a LimitRange that contradicts the policy, a cap larger than any node, or a setting that could not be read (a variable from a ConfigMap, a malformed value) |
 | `containers[].runtimeMemoryCaps[]` | The runtime caps found in the container spec: `runtime` (`nodejs`, `jvm`, `go`), `setting` as written, `source` (`command`, `args` or `env NAME`), `cap` and `minimumLimit` (cap plus overhead) |
 | `policy` | The applied [recommendation policy](configuration.md#recommendationpolicy): `memoryLimit`, `memoryHeadroomPercent` (request-plus-headroom), `cpuLimit`, `cpuLimitRatio` (limit-ratio), `memoryRequestPercentile`, `runtimeMemoryCap` (`enabled`, `disabled`, or `unavailable` in metrics-only mode) and `source` (`default`, `Atelier`, `Tailoring` or `Atelier+Tailoring`) |
@@ -365,6 +408,9 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 | `lowerToBaseline` | `rule` | VPA sizing: the per-pod request replaced by the baseline |
 | `roundUp`, `maxValue`, `minimumValue` | `rule` | HPA and VPA sizing: rounded up to whole millicores or MiB, bounded to the largest quantity, or raised to 1m / 1Mi |
 | `oomFloor` | `rule` | Memory of an OOM-killed container kept at its current value |
+| `oomIncrease` | `rule` | Memory limit (the request of a container without a limit) raised to 20% above what the container had when it was OOM-killed |
+| `throttleFloor` | `rule` | CPU request of a throttled container kept at its current value |
+| `throttleIncrease` | `rule` | CPU limit of a throttled container raised to 50% above the average limit it was throttled at, or kept at its current value |
 | `utilizationGuard` | `rule` | A request sized per pod raised so the estimated utilization stays within an autoscaler's Utilization target |
 | `peakPodFloor` | `rule` | Memory request raised to `memoryRequestPercentile` of the busiest pod |
 | `limitEqualsRequest`, `requestPlusHeadroom` | `rule` | Memory limit policy: the limit set from the request, and under `limit-equals-request` the request raised to a raised limit |

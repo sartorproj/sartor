@@ -1,5 +1,5 @@
 {
-  "queries": 7,
+  "queries": 10,
   "status": {
     "conditions": [
       {
@@ -22,6 +22,13 @@
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "LimitRaisedForRuntimeCap",
         "message": "app: The memory limit was raised from 512Mi to 1280Mi to fit --max-old-space-size=1024 (env NODE_OPTIONS). Lower the runtime cap together with the memory limit to shrink it."
+      },
+      {
+        "type": "UnderProvisioned",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "RequestsTooLow",
+        "message": "Container app needs a memory limit of 1280Mi, it has 1Gi. Container app needs a memory request of 1280Mi, it has 512Mi."
       },
       {
         "type": "Analyzed",
@@ -344,6 +351,7 @@
     "scaling": {
       "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
     },
+    "provisioning": "underProvisioned",
     "targetFound": true,
     "nextAnalysisTime": "2026-01-02T09:04:05Z",
     "observedGeneration": 1

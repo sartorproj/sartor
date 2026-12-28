@@ -1,0 +1,102 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+)
+
+func TestSignalSummary(t *testing.T) {
+	tests := []struct {
+		name            string
+		signals         []autoscalingv1alpha1.ContainerSignals
+		ooms, throttled *int32
+	}{
+		{name: "nothing known", signals: []autoscalingv1alpha1.ContainerSignals{{Name: "app"}}},
+		{name: "no cpu limits", signals: []autoscalingv1alpha1.ContainerSignals{{Name: "app", CPUThrottledPercent: ptr.To[int32](0), NoCPULimit: true}},
+			throttled: ptr.To[int32](0)},
+		{name: "several containers", signals: []autoscalingv1alpha1.ContainerSignals{
+			{Name: "a", CPUThrottledPercent: ptr.To[int32](7), OOMKills: ptr.To[int32](1)},
+			{Name: "b", CPUThrottledPercent: ptr.To[int32](41), OOMKills: ptr.To[int32](2)},
+			{Name: "c", CPUThrottledPercent: ptr.To[int32](0)},
+		}, ooms: ptr.To[int32](3), throttled: ptr.To[int32](41)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ooms, throttled := signalSummary(tt.signals)
+			assert.Equal(t, tt.ooms, ooms)
+			assert.Equal(t, tt.throttled, throttled)
+		})
+	}
+}
+
+// TestHandler_SafetySignals checks the fields the list, the statistics and the
+// detail endpoint add for a workload with too little cpu or memory.
+func TestHandler_SafetySignals(t *testing.T) {
+	short := &autoscalingv1alpha1.Tailoring{
+		ObjectMeta: metav1.ObjectMeta{Name: "example-api", Namespace: "apps"},
+		Status: autoscalingv1alpha1.TailoringStatus{
+			Provisioning: autoscalingv1alpha1.ProvisioningUnder,
+			LastAnalysis: &autoscalingv1alpha1.AnalysisResult{Signals: []autoscalingv1alpha1.ContainerSignals{
+				{Name: "app", CPUThrottledPercent: ptr.To[int32](41), OOMKills: ptr.To[int32](2)},
+			}},
+		},
+	}
+	pending := &autoscalingv1alpha1.Tailoring{ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "apps"}}
+	h := NewHandler(newFakeClient(short, pending))
+	get := func(handler http.HandlerFunc, path string) map[string]any {
+		rec := httptest.NewRecorder()
+		handler(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var body struct{ Data any }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		if list, ok := body.Data.([]any); ok {
+			out := map[string]any{}
+			for _, item := range list {
+				out[item.(map[string]any)["name"].(string)] = item
+			}
+			return out
+		}
+		return body.Data.(map[string]any)
+	}
+
+	list := get(h.ListTailorings, "/api/v1/tailorings")
+	app := list["example-api"].(map[string]any)
+	assert.Equal(t, "underProvisioned", app["provisioning"])
+	assert.InDelta(t, 2, app["oomKills"], 0)
+	assert.InDelta(t, 41, app["maxCpuThrottledPercent"], 0)
+	for _, field := range []string{"provisioning", "oomKills", "maxCpuThrottledPercent"} {
+		assert.NotContains(t, list["pending"], field, "unknown is absent")
+	}
+
+	assert.InDelta(t, 1, get(h.GetDashboardStats, "/api/v1/dashboard/stats")["underProvisioned"], 0)
+
+	status := get(h.GetTailoring, "/api/v1/tailorings/apps/example-api")["status"].(map[string]any)
+	assert.Equal(t, "underProvisioned", status["provisioning"])
+	assert.Equal(t, []any{map[string]any{"name": "app", "cpuThrottledPercent": 41.0, "oomKills": 2.0}},
+		status["lastAnalysis"].(map[string]any)["signals"])
+}

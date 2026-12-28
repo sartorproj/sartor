@@ -103,7 +103,10 @@ type Input struct {
 	HPAs            []HPA
 	VPAs            []VPA
 	OOMKilled       []string
-	Rails           Rails
+	// Throttled lists the containers whose cpu was throttled too often for
+	// their cpu request to be lowered.
+	Throttled []string
+	Rails     Rails
 	// SpikeRatio defaults to DefaultSpikeRatio.
 	SpikeRatio float64
 }
@@ -416,7 +419,7 @@ func (a *applier) alignHPA(rec *strategy.Recommendation, res string, rs *autosca
 		pu.basis, strategy.AmountValue("", res, raw),
 		strategy.AmountValue("usage", res, pu.usage), strategy.PercentValue("targetUtilization", float64(pct))))
 	aligned := a.clamp(res, raw, &steps)
-	aligned = a.oomFloor(rec.ContainerName, res, aligned, &steps)
+	aligned = a.safetyFloor(rec.ContainerName, res, aligned, &steps)
 	setRequest(rec, res, aligned)
 	rec.Explanation.Reset(strategy.RequestValue(res), steps...)
 	usage := quantity(res, pu.usage)
@@ -522,18 +525,27 @@ func (a *applier) clamp(res string, v float64, steps *[]autoscalingv1alpha1.Calc
 	return q
 }
 
-// oomFloor keeps the memory of an OOM-killed container at least at its
-// current request, appending the step to steps when it applies.
-func (a *applier) oomFloor(container, res string, q *resource.Quantity, steps *[]autoscalingv1alpha1.CalculationStep) *resource.Quantity {
-	if res != ResourceMemory || !contains(a.in.OOMKilled, container) {
+// safetyFloor keeps the memory of an OOM-killed container and the cpu of a
+// throttled one at least at the current request, appending the step to steps
+// when it applies.
+func (a *applier) safetyFloor(container, res string, q *resource.Quantity, steps *[]autoscalingv1alpha1.CalculationStep) *resource.Quantity {
+	short := a.in.Throttled
+	if res == ResourceMemory {
+		short = a.in.OOMKilled
+	}
+	cur := a.in.Current[container].Requests
+	if cur == nil || !contains(short, container) {
 		return q
 	}
-	cur := a.in.Current[container]
-	if cur.Requests == nil || cur.Requests.Memory == nil || q.Cmp(*cur.Requests.Memory) >= 0 {
+	floor, step := cur.CPU, strategy.ThrottleFloorStep(q, cur.CPU)
+	if res == ResourceMemory {
+		floor, step = cur.Memory, strategy.OOMFloorStep(strategy.MemoryRequest, q, cur.Memory)
+	}
+	if floor == nil || q.Cmp(*floor) >= 0 {
 		return q
 	}
-	*steps = append(*steps, strategy.OOMFloorStep(strategy.MemoryRequest, q, cur.Requests.Memory))
-	return copyQ(cur.Requests.Memory)
+	*steps = append(*steps, step)
+	return copyQ(floor)
 }
 
 // sizeForVPA lowers the request of a spiky workload to its baseline when the
@@ -567,7 +579,7 @@ func (a *applier) sizeForVPA(
 			autoscalingv1alpha1.StepBasisBusiestPod, strategy.AmountValue("", res, buffered),
 			strategy.AmountValue("usage", res, *baseline), strategy.PercentValue("buffer", baselineBufferPercent)),
 	}
-	base := a.oomFloor(rec.ContainerName, res, a.clamp(res, buffered, &baseSteps), &baseSteps)
+	base := a.safetyFloor(rec.ContainerName, res, a.clamp(res, buffered, &baseSteps), &baseSteps)
 	maxAllowed := a.clamp(res, *peak*(1+peakHeadroomPercent/100.0), nil)
 	for _, floor := range []*resource.Quantity{perPod, base} {
 		if floor != nil && maxAllowed.Cmp(*floor) < 0 {

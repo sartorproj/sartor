@@ -210,6 +210,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	r.setFitProfileCondition(tailoring, profile)
 	tailoring.Status.Scaling = result.Scaling
 	r.setRuntimeCapCondition(tailoring, result.Policy)
+	r.setProvisioning(tailoring, result.Provisioning)
 	r.setConflictCondition(tailoring)
 	r.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
 	tailoring.Status.LastAnalysis = result.Analysis
@@ -248,7 +249,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	// Check if changes exceed threshold
 	minChangePercent := getMinChangePercent(atelier)
-	if !recommender.ShouldCreateCut(recommendations, currentResources, minChangePercent) {
+	if !result.NeedsHigherLimit && !recommender.ShouldCreateCut(recommendations, currentResources, minChangePercent) {
 		logger.Info("Changes do not exceed threshold, skipping PR creation")
 		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "BelowThreshold", "Resource changes below threshold")
 		return r.updateStatusAndRequeue(ctx, tailoring, logger)
@@ -295,6 +296,7 @@ func (r *TailoringReconciler) analysisInput(
 		EnableNormalization: profile.enableNormalization,
 		Policy:              recommendationPolicy(atelier, tailoring),
 		SafetyRails:         safetyRails,
+		MinChangePercent:    getMinChangePercent(atelier),
 		Now:                 r.clock,
 	}
 }
@@ -363,7 +365,7 @@ func (r *TailoringReconciler) checkCooldownPeriod(tailoring *autoscalingv1alpha1
 
 // getMinChangePercent returns the minimum change percentage threshold from atelier settings.
 func getMinChangePercent(atelier *autoscalingv1alpha1.Atelier) int32 {
-	minChangePercent := int32(20) // Default 20%
+	minChangePercent := int32(analysis.DefaultMinChangePercent)
 	if atelier.Spec.PRSettings != nil && atelier.Spec.PRSettings.MinChangePercent != nil {
 		minChangePercent = *atelier.Spec.PRSettings.MinChangePercent
 	}

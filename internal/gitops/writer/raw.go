@@ -19,6 +19,8 @@ package writer
 import (
 	"bytes"
 	"fmt"
+	"maps"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -271,6 +273,8 @@ type PRDescriptionOptions struct {
 	// Notes holds per container the guards that changed a value and the
 	// warnings to act on.
 	Notes map[string][]string
+	// Skipped holds, by container, why its recommendation is not written.
+	Skipped map[string]string
 }
 
 // MetricsInfo holds metrics information for a container.
@@ -304,6 +308,8 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 		fmt.Fprintf(&buf, "- **Optimization intent:** %s\n", opts.Intent)
 	}
 	fmt.Fprintf(&buf, "- **Containers modified:** %d\n\n", len(updates))
+
+	writeSkipped(&buf, opts.Skipped)
 
 	// Changes section
 	buf.WriteString("### Changes\n\n")
@@ -404,6 +410,17 @@ func writeResourceTable(buf *bytes.Buffer, label string, update *ResourceValues,
 }
 
 // writeNotes lists the guards and warnings of a container.
+func writeSkipped(buf *bytes.Buffer, skipped map[string]string) {
+	if len(skipped) == 0 {
+		return
+	}
+	buf.WriteString("**Not changed:**\n\n")
+	for _, name := range slices.Sorted(maps.Keys(skipped)) {
+		fmt.Fprintf(buf, "- `%s`: %s\n", name, skipped[name])
+	}
+	buf.WriteString("\n")
+}
+
 func writeNotes(buf *bytes.Buffer, notes []string) {
 	if len(notes) == 0 {
 		return

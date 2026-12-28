@@ -1,5 +1,5 @@
 {
-  "queries": 8,
+  "queries": 10,
   "status": {
     "conditions": [
       {
@@ -22,6 +22,13 @@
         "lastTransitionTime": "2026-01-02T03:04:05Z",
         "reason": "FitProfileResolved",
         "message": "Using FitProfile payments/balanced with the percentile strategy"
+      },
+      {
+        "type": "UnderProvisioned",
+        "status": "Unknown",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SignalsUnavailable",
+        "message": "No request or memory limit is too low for the measured usage, but the metrics don't tell whether app ran out of memory or was throttled."
       },
       {
         "type": "AutoscalerConflict",
@@ -326,7 +333,14 @@
           "runtimeMemoryCap": "unavailable",
           "source": "default"
         }
-      }
+      },
+      "signals": [
+        {
+          "name": "app",
+          "cpuThrottledPercent": 0,
+          "noCPULimit": true
+        }
+      ]
     },
     "recommendationHistory": [
       {
@@ -395,6 +409,7 @@
       ],
       "reason": "Spiky cpu usage: baseline requests with VPA bounds covering the peaks."
     },
+    "provisioning": "overProvisioned",
     "targetFound": true,
     "nextAnalysisTime": "2026-01-02T09:04:05Z",
     "observedGeneration": 1

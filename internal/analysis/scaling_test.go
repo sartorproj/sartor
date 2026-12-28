@@ -85,14 +85,14 @@ func TestApplyScaling(t *testing.T) {
 
 	t.Run("no autoscalers: no signal query", func(t *testing.T) {
 		f := &fakeSignals{signals: spiky}
-		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, WorkloadView{}), metrics, scalingRecs(), logr.Discard())
+		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, WorkloadView{}), metrics, scalingRecs(), &safetyState{}, logr.Discard())
 		assert.Zero(t, f.calls)
 		assert.Empty(t, s.Autoscalers)
 	})
 	t.Run("raw write-back writes the VPA bounds", func(t *testing.T) {
 		f := &fakeSignals{signals: spiky}
 		recs := scalingRecs()
-		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, vpaView), metrics, recs, logr.Discard())
+		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, vpaView), metrics, recs, &safetyState{}, logr.Discard())
 		assert.Equal(t, 1, f.calls)
 		require.Len(t, s.VPA, 1)
 		assert.True(t, s.VPA[0].WriteBack)
@@ -100,7 +100,7 @@ func TestApplyScaling(t *testing.T) {
 	})
 	t.Run("other write-back types only recommend the bounds", func(t *testing.T) {
 		f := &fakeSignals{signals: spiky}
-		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeHelm, vpaView), metrics, scalingRecs(), logr.Discard())
+		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeHelm, vpaView), metrics, scalingRecs(), &safetyState{}, logr.Discard())
 		require.Len(t, s.VPA, 1)
 		assert.False(t, s.VPA[0].WriteBack)
 		assert.Contains(t, s.VPA[0].Reason, "Only raw write-back edits VPA objects")
@@ -108,7 +108,7 @@ func TestApplyScaling(t *testing.T) {
 	t.Run("signal errors keep per-pod sizing", func(t *testing.T) {
 		f := &fakeSignals{err: errors.New("backend down")}
 		recs := scalingRecs()
-		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, vpaView), metrics, recs, logr.Discard())
+		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeRaw, vpaView), metrics, recs, &safetyState{}, logr.Discard())
 		assert.Equal(t, "300m", recs[0].Requests.CPU.String())
 		assert.Empty(t, s.VPA)
 		assert.NotEmpty(t, s.Reason)

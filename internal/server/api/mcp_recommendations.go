@@ -78,6 +78,7 @@ const (
 	skipPodsDisagree     = "podsDisagree"
 	skipInvalidWriteBack = "invalidWriteBack"
 	skipNoChange         = "noChange"
+	skipRanShort         = "ranShort"
 )
 
 // Results of one workload of apply_recommendations.
@@ -662,6 +663,16 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 			item.Changes = planChanges(plan, live)
 			if len(plan.Notes) > 0 {
 				item.Notes = plan.Notes
+			}
+			for name, why := range plan.Skipped {
+				if item.Notes == nil {
+					item.Notes = map[string][]string{}
+				}
+				item.Notes[name] = []string{"not written: " + why}
+			}
+			if len(plan.Updates) == 0 && len(plan.Skipped) > 0 {
+				skip(item, skipRanShort, "the containers ran short of cpu or memory, and a safety rail or LimitRange would lower their values (see notes)")
+				continue
 			}
 			if len(item.Changes) == 0 {
 				skip(item, skipNoChange, "after the safety rails and maxChangePercent, the values equal the current ones")

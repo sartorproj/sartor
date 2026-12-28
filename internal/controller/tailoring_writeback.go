@@ -79,10 +79,17 @@ func (r *TailoringReconciler) reconcileGitOps(
 		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
 	}
 
-	req, _, err := r.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
+	req, plan, err := r.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
 	if err != nil {
 		fail(err)
 		return nil
+	}
+	if len(plan.Skipped) > 0 {
+		logger.Info("Not writing containers that ran short of resources", "skipped", plan.Skipped)
+		if len(plan.Updates) == 0 {
+			r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, ReasonWriteBackSkipped, skippedMessage(tailoring, plan))
+			return nil
+		}
 	}
 
 	gitProvider, err := r.GitProvider(ctx, atelier)
@@ -102,7 +109,11 @@ func (r *TailoringReconciler) reconcileGitOps(
 	if result.PR != nil {
 		logger.Info("Git write-back done", "outcome", result.Outcome, "pr", result.PR.URL)
 	}
-	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated")
+	message := "Recommendations calculated"
+	if len(plan.Skipped) > 0 {
+		message = skippedMessage(tailoring, plan)
+	}
+	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", message)
 	return result.Autoscalers
 }
 
@@ -250,6 +261,7 @@ func (r *TailoringReconciler) writeBackGuard(
 	}
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		guard.LimitRange = ex.LimitRange
+		guard.NoShrink = noShrink(ex)
 		for _, c := range ex.Containers {
 			for _, rc := range c.RuntimeMemoryCaps {
 				if f := guard.MemoryLimitFloors[c.Name]; f == nil || rc.MinimumLimit.Cmp(*f) > 0 {
@@ -286,6 +298,7 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) 
 		CurrentResources: plan.Current,
 		Metrics:          metrics,
 		Notes:            map[string][]string{},
+		Skipped:          plan.Skipped,
 	}
 	if ex := analysis.Explanation; ex != nil {
 		opts.Policy = policyLines(ex.Policy)

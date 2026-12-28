@@ -85,6 +85,16 @@ func goldenBackend(mutate func(*metricsBackend, *workloadSnapshot)) *metricsBack
 	return b
 }
 
+// safetySamples are the results of the throttling and OOM queries for one
+// container.
+func safetySamples(container string, signals map[string]float64) []promSample {
+	out := make([]promSample, 0, len(signals))
+	for name, v := range signals {
+		out = append(out, promSample{labels: map[string]string{"container": container, "sartor_signal": name}, value: v})
+	}
+	return out
+}
+
 func goldenScenarios() []goldenScenario {
 	exampleAPI := func() corev1.Container { return container("app", res("250m", "512Mi"), res("1", "1Gi")) }
 	runtimeCapped := exampleAPI()
@@ -178,6 +188,23 @@ func goldenScenarios() []goldenScenario {
 				}, value: 8192 * mi}}
 			}),
 			metricsOnly: true,
+		},
+		{
+			name: "oom-killed",
+			backend: goldenBackend(func(b *metricsBackend, _ *workloadSnapshot) {
+				b.safety = safetySamples("app", map[string]float64{
+					"throttled_percent": 1.2, "cpu_limit": 1, "restarts": 3, "termination_reasons": 900, "oom_kills": 2,
+					"oom_last": float64(goldenNow.Add(-6 * time.Hour).Unix()), "oom_memory": 1024 * mi,
+				})
+			}),
+			objects: []client.Object{deployment(exampleAPI())},
+		},
+		{
+			name: "throttled",
+			backend: goldenBackend(func(b *metricsBackend, _ *workloadSnapshot) {
+				b.safety = safetySamples("app", map[string]float64{"throttled_percent": 41.3, "cpu_limit": 1, "restarts": 0})
+			}),
+			objects: []client.Object{deployment(exampleAPI())},
 		},
 		{
 			name:    "fitprofile-fallback",

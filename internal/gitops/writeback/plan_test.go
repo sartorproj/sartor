@@ -237,3 +237,56 @@ func TestBuildPlanRecordsLimitRangeNotes(t *testing.T) {
 	require.NotEmpty(t, plan.Notes["app"])
 	assert.Contains(t, plan.Notes["app"][0], "memory request: Lowered to the LimitRange maximum")
 }
+
+func TestBuildPlan_NoShrink(t *testing.T) {
+	const oom, throttled = "the container was OOM-killed", "the container was throttled"
+	live := autoscalingv1alpha1.ResourceRequirements{Requests: reqs("500m", "512Mi"), Limits: reqs("1", "1Gi")}
+	limitRange := func(maxMem, ratioMem string) *autoscalingv1alpha1.LimitRangeConstraints {
+		c := &autoscalingv1alpha1.LimitRangeConstraints{Names: []string{"example"}}
+		if maxMem != "" {
+			c.Max = reqs("", maxMem)
+		}
+		if ratioMem != "" {
+			c.MaxLimitRequestRatio = reqs("", ratioMem)
+		}
+		return c
+	}
+	tests := []struct {
+		name  string
+		rec   autoscalingv1alpha1.ResourceRequirements
+		guard Guard
+		want  string // the reason; empty when the container is written
+	}{
+		{name: "raised values are written", rec: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("600m", "600Mi"), Limits: reqs("1500m", "1229Mi")},
+			guard: Guard{NoShrink: map[string]NoShrink{"app": {CPU: throttled, Memory: oom}}}},
+		{name: "a rail lowers the memory limit", rec: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "512Mi"), Limits: reqs("", "1229Mi")},
+			guard: Guard{MaxMemory: q("768Mi"), NoShrink: map[string]NoShrink{"app": {Memory: oom}}},
+			want:  "a safety rail or LimitRange would lower the memory limit from 1Gi to 768Mi, but the container was OOM-killed"},
+		{name: "a rail lowers the cpu request", rec: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("500m", "")},
+			guard: Guard{MaxCPU: q("400m"), NoShrink: map[string]NoShrink{"app": {CPU: throttled}}},
+			want:  "a safety rail or LimitRange would lower the cpu request from 500m to 400m, but the container was throttled"},
+		{name: "a LimitRange lowers the memory request", rec: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "512Mi")},
+			guard: Guard{LimitRange: limitRange("256Mi", ""), NoShrink: map[string]NoShrink{"app": {Memory: oom}}},
+			want:  "a safety rail or LimitRange would lower the memory request from 512Mi to 256Mi, but the container was OOM-killed"},
+		{name: "a ratio raises the request instead of lowering the limit", rec: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("", "512Mi"), Limits: reqs("", "1Gi")},
+			guard: Guard{LimitRange: limitRange("", "1"), NoShrink: map[string]NoShrink{"app": {Memory: oom}}}},
+		{name: "only the resource that ran short is protected", rec: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("300m", "512Mi")},
+			guard: Guard{NoShrink: map[string]NoShrink{"app": {Memory: oom}}}},
+		{name: "other containers are not protected", rec: autoscalingv1alpha1.ResourceRequirements{Requests: reqs("300m", "256Mi")},
+			guard: Guard{NoShrink: map[string]NoShrink{"sidecar": {CPU: throttled, Memory: oom}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := BuildPlan([]autoscalingv1alpha1.ContainerRecommendation{{Name: "app", Recommended: tt.rec}},
+				map[string]autoscalingv1alpha1.ResourceRequirements{"app": live}, tt.guard)
+			if tt.want == "" {
+				assert.Empty(t, plan.Skipped)
+				require.Len(t, plan.Updates, 1)
+				return
+			}
+			assert.Equal(t, map[string]string{"app": tt.want}, plan.Skipped)
+			assert.Empty(t, plan.Updates)
+			assert.Empty(t, plan.Notes)
+		})
+	}
+}

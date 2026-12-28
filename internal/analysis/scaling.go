@@ -43,6 +43,7 @@ func applyScaling(
 	in *Input,
 	metrics []metricsapi.ContainerMetrics,
 	recs []strategy.Recommendation,
+	safety *safetyState,
 	logger logr.Logger,
 ) (*autoscalingv1alpha1.ScalingSummary, scaling.Input) {
 	view, rails := in.View, in.SafetyRails
@@ -53,7 +54,8 @@ func applyScaling(
 		CurrentReplicas: view.Replicas,
 		HPAs:            horizontalAutoscalers(view.Autoscalers),
 		VPAs:            verticalAutoscalers(view.Autoscalers, view.VPAPolicies),
-		OOMKilled:       view.OOMKilled,
+		OOMKilled:       safety.oomKilled,
+		Throttled:       safety.throttled,
 		Rails:           scaling.Rails{MinCPU: rails.MinCPU, MaxCPU: rails.MaxCPU, MinMemory: rails.MinMemory, MaxMemory: rails.MaxMemory},
 	}
 	if len(view.Autoscalers) > 0 && signals != nil {
