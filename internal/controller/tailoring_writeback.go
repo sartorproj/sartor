@@ -84,6 +84,7 @@ func (r *TailoringReconciler) reconcileGitOps(
 	}
 
 	r.RecordWriteBack(tailoring, req, result)
+	RecordPRMessage(tailoring, req, result)
 	if result.PR != nil {
 		logger.Info("Git write-back done", "outcome", result.Outcome, "pr", result.PR.URL)
 	}
@@ -173,11 +174,13 @@ func buildWriteBackRequest(
 
 	base := wb.Branch
 	var prefix string
+	var labels []string
 	if ps := atelier.Spec.PRSettings; ps != nil {
 		if base == "" {
 			base = ps.BaseBranch
 		}
 		prefix = ps.BranchPrefix
+		labels = ps.Labels
 	}
 
 	target := tailoring.Spec.Target
@@ -192,6 +195,7 @@ func buildWriteBackRequest(
 		Target:        writeback.Target{Kind: target.Kind, Name: target.Name, Namespace: ns},
 		Title:         fmt.Sprintf("chore(sartor): right-size %s %s/%s", target.Kind, ns, target.Name),
 		CommitMessage: fmt.Sprintf("chore(sartor): right-size %s %s/%s", target.Kind, ns, target.Name),
+		Labels:        labels,
 	}
 	return req, req.Validate()
 }

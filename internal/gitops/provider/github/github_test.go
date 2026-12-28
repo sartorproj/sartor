@@ -98,6 +98,11 @@ func TestParseRepository(t *testing.T) {
 			wantErr:    true,
 		},
 		{
+			name:       "invalid - nested group",
+			repository: "group/subgroup/repo",
+			wantErr:    true,
+		},
+		{
 			name:       "invalid - empty",
 			repository: "",
 			wantErr:    true,
@@ -235,6 +240,70 @@ func TestProvider_Commit_InvalidRepo(t *testing.T) {
 }
 
 // Integration-style tests with mock server
+
+func TestProvider_CreatePullRequest_Labels(t *testing.T) {
+	tests := []struct {
+		name        string
+		labels      []string
+		status      int
+		wantLabels  []string
+		wantCalls   int
+		wantWarning string
+	}{
+		{name: "no labels, no request", wantLabels: []string{}},
+		{name: "added", labels: []string{"automation", "sartor"}, status: http.StatusOK, wantLabels: []string{"automation", "sartor"}, wantCalls: 1},
+		{name: "a failure is a warning", labels: []string{"automation", "sartor"}, status: http.StatusForbidden, wantLabels: []string{}, wantCalls: 1,
+			wantWarning: "could not add the labels automation, sartor: "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "POST /api/v3/repos/acme/gitops/pulls":
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"number": 7, "state": "open", "html_url": "https://github.example/acme/gitops/pull/7"}`))
+				case "POST /api/v3/repos/acme/gitops/issues/7/labels":
+					calls++
+					var names []string
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&names))
+					assert.Equal(t, tt.labels, names)
+					w.WriteHeader(tt.status)
+					if tt.status != http.StatusOK {
+						_, _ = w.Write([]byte(`{"message": "Resource not accessible by personal access token"}`))
+						return
+					}
+					out := make([]map[string]string, 0, len(names))
+					for _, n := range names {
+						out = append(out, map[string]string{"name": n})
+					}
+					_ = json.NewEncoder(w).Encode(out)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+
+			p, err := New(Config{Token: "test-token", BaseURL: server.URL})
+			require.NoError(t, err)
+			pr, err := p.CreatePullRequest(context.Background(), provider.CreatePRRequest{
+				Repository: "acme/gitops", Title: "t", HeadBranch: "sartor/a", BaseBranch: "main", Labels: tt.labels,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, 7, pr.Number)
+			assert.Equal(t, tt.wantLabels, pr.Labels)
+			assert.Equal(t, tt.wantCalls, calls)
+			if tt.wantWarning == "" {
+				assert.Empty(t, pr.Warning)
+				return
+			}
+			assert.Contains(t, pr.Warning, tt.wantWarning)
+			assert.Contains(t, pr.Warning, "Resource not accessible")
+			assert.NotContains(t, pr.Warning, "test-token")
+		})
+	}
+}
 
 func TestProvider_CheckConnection_Success(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

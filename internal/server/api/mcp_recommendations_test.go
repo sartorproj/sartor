@@ -609,6 +609,28 @@ func TestMCP_ApplyRecommendations_AcrossClusters(t *testing.T) {
 	assert.Equal(t, commits, env.git.Commits())
 }
 
+func TestMCP_ApplyRecommendations_Labels(t *testing.T) {
+	atelier := recAtelier()
+	atelier.Spec.PRSettings.Labels = []string{"automation"}
+	apply := map[string]any{"workload": "web", "dryRun": false, "confirm": true}
+
+	env := newRecEnv(t, atelier, recSecret(), recTailoring(recClusterA, "web"))
+	got := env.connect(t).apply(apply)
+	require.Equal(t, 1, got.Applied, got.Message)
+	assert.Empty(t, got.Workloads[0].Warning)
+	assert.Equal(t, []string{"automation"}, env.git.PullRequests()[0].Labels)
+
+	env = newRecEnv(t, atelier.DeepCopy(), recSecret(), recTailoring(recClusterA, "web"))
+	env.git.LabelErr = errors.New("could not add the labels automation: forbidden")
+	got = env.connect(t).apply(apply)
+	require.Equal(t, 1, got.Applied, "a label failure does not fail the write-back")
+	assert.Zero(t, got.Failed)
+	assert.Equal(t, "the pull request was opened, but Sartor could not add the labels automation: forbidden", got.Workloads[0].Warning)
+	stored := &autoscalingv1alpha1.Tailoring{}
+	require.NoError(t, env.client.Get(context.Background(), client.ObjectKeyFromObject(recTailoring(recClusterA, "web")), stored))
+	assert.Equal(t, "Pull request #1 was opened, but Sartor could not add the labels automation: forbidden", stored.Status.PRMessage)
+}
+
 func TestMCP_ApplyRecommendations_SkipsIneligible(t *testing.T) {
 	invalid := recTailoring(recClusterA, "invalid", func(t *autoscalingv1alpha1.Tailoring) { t.Spec.WriteBack.Repository = "not a repository" })
 	same := recTailoring(recClusterA, "same", func(t *autoscalingv1alpha1.Tailoring) {

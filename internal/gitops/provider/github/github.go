@@ -324,16 +324,16 @@ func (p *Provider) CreatePullRequest(ctx context.Context, req provider.CreatePRR
 		return nil, fmt.Errorf("failed to create pull request: %w", err)
 	}
 
-	// Add labels if specified
+	created := convertPullRequest(pr)
 	if len(req.Labels) > 0 {
-		_, _, err = p.client.Issues.AddLabelsToIssue(ctx, owner, repo, *pr.Number, req.Labels)
+		labels, _, err := p.client.Issues.AddLabelsToIssue(ctx, owner, repo, pr.GetNumber(), req.Labels)
 		if err != nil {
-			// Log but don't fail if labels can't be added
-			fmt.Printf("Warning: failed to add labels to PR: %v\n", err)
+			created.Warning = fmt.Sprintf("could not add the labels %s: %v", strings.Join(req.Labels, ", "), err)
+		} else {
+			created.Labels = extractLabels(labels)
 		}
 	}
-
-	return convertPullRequest(pr), nil
+	return created, nil
 }
 
 // UpdatePullRequest updates the title and body of an existing pull request.

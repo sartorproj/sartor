@@ -500,8 +500,8 @@ type MCPApplyItem struct {
 	Outcome     string          `json:"outcome,omitempty"`
 	CommitSHA   string          `json:"commitSha,omitempty"`
 	PullRequest *MCPPullRequest `json:"pullRequest,omitempty"`
-	// Warning reports a problem after a successful write, such as a status
-	// that could not be recorded.
+	// Warning reports a problem after a successful write, such as labels that
+	// could not be added or a status that could not be recorded.
 	Warning string `json:"warning,omitempty"`
 }
 
@@ -734,9 +734,13 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.TailoringReconcile
 	}
 	item.Result, item.Outcome, item.CommitSHA = applyApplied, string(result.Outcome), result.CommitSHA
 	item.PullRequest = &MCPPullRequest{Branch: w.request.Branch}
+	var warnings []string
 	if result.PR != nil {
 		item.PullRequest.Number, item.PullRequest.URL = result.PR.Number, result.PR.URL
 		item.PullRequest.State = string(autoscalingv1alpha1.PRStateOpen)
+		if result.PR.Warning != "" {
+			warnings = append(warnings, "the pull request was opened, but Sartor "+result.PR.Warning)
+		}
 	}
 	key := client.ObjectKeyFromObject(w.tailoring)
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -745,9 +749,11 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.TailoringReconcile
 			return err
 		}
 		r.RecordWriteBack(current, w.request, result)
+		controller.RecordPRMessage(current, w.request, result)
 		return h.client.Status().Update(ctx, current)
 	})
 	if err != nil {
-		item.Warning = fmt.Sprintf("written to Git, but the Tailoring status could not be updated: %v", err)
+		warnings = append(warnings, fmt.Sprintf("written to Git, but the Tailoring status could not be updated: %v", err))
 	}
+	item.Warning = strings.Join(warnings, "; ")
 }

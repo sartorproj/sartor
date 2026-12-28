@@ -56,6 +56,8 @@ type Request struct {
 	Title         string
 	Body          string
 	CommitMessage string
+	// Labels are added to a newly opened pull request.
+	Labels []string
 
 	// Current holds the live requests of the updated containers; it decides
 	// which resources' requests change (for HPA scaling-point notes).
@@ -206,6 +208,7 @@ func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		Body:       req.Body + autoscalingSection(req, r),
 		HeadBranch: req.Branch,
 		BaseBranch: req.BaseBranch,
+		Labels:     req.Labels,
 	})
 	if errors.Is(err, provider.ErrAlreadyExists) {
 		existing, findErr := p.FindOpenPullRequest(ctx, req.Repository, req.Branch, req.BaseBranch)
