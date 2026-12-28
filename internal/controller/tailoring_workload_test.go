@@ -21,20 +21,14 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/sartorproj/sartor/internal/workload"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
-	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-
-	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 )
 
 func TestParseWorkloadSource(t *testing.T) {
@@ -49,96 +43,6 @@ func TestParseWorkloadSource(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func unstructuredObj(gvk schema.GroupVersionKind, name string, spec map[string]interface{}) *unstructured.Unstructured {
-	u := &unstructured.Unstructured{Object: map[string]interface{}{"spec": spec}}
-	u.SetGroupVersionKind(gvk)
-	u.SetNamespace("blue")
-	u.SetName(name)
-	return u
-}
-
-func autoscalerScheme(t *testing.T, withCRDs bool) *runtime.Scheme {
-	s := wbScheme(t)
-	if withCRDs {
-		for _, list := range []schema.GroupVersionKind{gvkVPAList, gvkScaledObjectList} {
-			item := list.GroupVersion().WithKind(list.Kind[:len(list.Kind)-len("List")])
-			s.AddKnownTypeWithName(item, &unstructured.Unstructured{})
-			s.AddKnownTypeWithName(list, &unstructured.UnstructuredList{})
-		}
-	}
-	return s
-}
-
-var (
-	gvkVPA          = schema.GroupVersionKind{Group: "autoscaling.k8s.io", Version: "v1", Kind: "VerticalPodAutoscaler"}
-	gvkScaledObject = schema.GroupVersionKind{Group: "keda.sh", Version: "v1alpha1", Kind: "ScaledObject"}
-)
-
-func hpa(ns, name, target string, labels map[string]string, metrics ...autoscalingv2.MetricSpec) *autoscalingv2.HorizontalPodAutoscaler {
-	return &autoscalingv2.HorizontalPodAutoscaler{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: labels},
-		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
-			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{Kind: "Deployment", Name: target, APIVersion: "apps/v1"},
-			MaxReplicas:    5,
-			Metrics:        metrics,
-		},
-	}
-}
-
-func resourceMetric(name corev1.ResourceName, target autoscalingv2.MetricTargetType) autoscalingv2.MetricSpec {
-	return autoscalingv2.MetricSpec{
-		Type:     autoscalingv2.ResourceMetricSourceType,
-		Resource: &autoscalingv2.ResourceMetricSource{Name: name, Target: autoscalingv2.MetricTarget{Type: target}},
-	}
-}
-
-// TestDetectAutoscalers_Kubernetes covers HPA and VPA on the same workload,
-// KEDA ownership, Utilization vs AverageValue HPA targets, VPA update modes
-// and autoscalers of other workloads or namespaces.
-func TestDetectAutoscalers_Kubernetes(t *testing.T) {
-	objs := []client.Object{
-		hpa("blue", "web", "web", nil,
-			resourceMetric(corev1.ResourceCPU, autoscalingv2.UtilizationMetricType),
-			resourceMetric(corev1.ResourceMemory, autoscalingv2.AverageValueMetricType)),
-		hpa("blue", "keda-hpa-web", "web", map[string]string{labelKEDAScaledObject: "web"},
-			autoscalingv2.MetricSpec{Type: autoscalingv2.ContainerResourceMetricSourceType, ContainerResource: &autoscalingv2.ContainerResourceMetricSource{
-				Name: corev1.ResourceMemory, Container: "app", Target: autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType},
-			}}),
-		hpa("blue", "other", "other", nil, resourceMetric(corev1.ResourceCPU, autoscalingv2.UtilizationMetricType)),
-		hpa("green", "web", "web", nil, resourceMetric(corev1.ResourceCPU, autoscalingv2.UtilizationMetricType)),
-		unstructuredObj(gvkVPA, "web-auto", map[string]interface{}{"targetRef": map[string]interface{}{"kind": "Deployment", "name": "web"}}),
-		unstructuredObj(gvkVPA, "web-off", map[string]interface{}{
-			"targetRef":    map[string]interface{}{"kind": "Deployment", "name": "web"},
-			"updatePolicy": map[string]interface{}{"updateMode": "Off"},
-		}),
-		unstructuredObj(gvkVPA, "sts", map[string]interface{}{"targetRef": map[string]interface{}{"kind": "StatefulSet", "name": "web"}}),
-		unstructuredObj(gvkScaledObject, "web", map[string]interface{}{"scaleTargetRef": map[string]interface{}{"name": "web"}}),
-	}
-	c := fake.NewClientBuilder().WithScheme(autoscalerScheme(t, true)).WithObjects(objs...).Build()
-	r := &TailoringReconciler{Client: c}
-
-	got := r.detectAutoscalers(context.Background(), "blue", autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "web"}, logr.Discard())
-	five, zero, hundred := int32(5), int32(0), int32(100)
-	assert.Equal(t, []autoscalingv1alpha1.DetectedAutoscaler{
-		{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "keda-hpa-web", UtilizationResources: []string{"memory"}, ManagedBy: "web", MaxReplicas: &five},
-		{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "web", UtilizationResources: []string{"cpu"}, MaxReplicas: &five, OtherMetrics: []string{"memory AverageValue"}},
-		{Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: "web", MinReplicas: &zero, MaxReplicas: &hundred},
-		{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: "web-auto", UpdateMode: "Auto"},
-		{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: "web-off", UpdateMode: "Off"},
-	}, got)
-}
-
-func TestDetectAutoscalers_CRDsNotInstalled(t *testing.T) {
-	c := fake.NewClientBuilder().WithScheme(autoscalerScheme(t, false)).
-		WithObjects(hpa("blue", "web", "web", nil, resourceMetric(corev1.ResourceCPU, autoscalingv2.UtilizationMetricType))).Build()
-	r := &TailoringReconciler{Client: c}
-	got := r.detectAutoscalers(context.Background(), "blue", autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "web"}, logr.Discard())
-	five := int32(5)
-	assert.Equal(t, []autoscalingv1alpha1.DetectedAutoscaler{
-		{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "web", UtilizationResources: []string{"cpu"}, MaxReplicas: &five},
-	}, got)
-}
-
 // TestReadWorkload_KubernetesTargetNamespace: the workload is read from
 // spec.target.namespace when set, from the Tailoring's namespace otherwise.
 func TestReadWorkload_KubernetesTargetNamespace(t *testing.T) {
@@ -150,7 +54,7 @@ func TestReadWorkload_KubernetesTargetNamespace(t *testing.T) {
 			}}}}},
 		}
 	}
-	c := fake.NewClientBuilder().WithScheme(autoscalerScheme(t, false)).
+	c := fake.NewClientBuilder().WithScheme(wbScheme(t)).
 		WithObjects(deploy("apps", "100m"), deploy("blue", "300m")).Build()
 	r := &TailoringReconciler{Client: c}
 	tl := mmTailoring("web")
@@ -166,5 +70,5 @@ func TestReadWorkload_KubernetesTargetNamespace(t *testing.T) {
 
 	tl.Spec.Target.Namespace = "green"
 	_, err = r.readWorkload(context.Background(), tl, nil, logr.Discard())
-	assert.ErrorIs(t, err, errTargetNotFound)
+	assert.ErrorIs(t, err, workload.ErrNotFound)
 }

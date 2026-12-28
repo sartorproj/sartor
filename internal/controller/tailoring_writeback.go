@@ -130,13 +130,13 @@ func (r *TailoringReconciler) PrepareWriteBack(
 
 	excluded := tailoring.Spec.ExcludeContainers
 	for name := range live {
-		if !contains(excluded, name) {
+		if !slices.Contains(excluded, name) {
 			req.Containers = append(req.Containers, name)
 		}
 	}
 	// A container may have been excluded since the last analysis.
 	recommendations := slices.DeleteFunc(slices.Clone(tailoring.Status.LastAnalysis.Containers),
-		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return contains(excluded, c.Name) })
+		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return slices.Contains(excluded, c.Name) })
 
 	plan := writeback.BuildPlan(recommendations, live, r.writeBackGuard(ctx, tailoring, atelier, logger))
 	req.Updates = plan.Updates

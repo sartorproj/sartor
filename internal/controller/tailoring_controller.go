@@ -25,8 +25,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
+	"github.com/sartorproj/sartor/internal/workload"
 )
 
 const (
@@ -180,7 +179,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	view, err := r.readWorkload(ctx, tailoring, promClient, logger)
 	if err != nil {
 		logger.Error(err, "Failed to read target workload")
-		if errors.Is(err, errTargetNotFound) || !r.metricsOnly() {
+		if errors.Is(err, workload.ErrNotFound) || !r.metricsOnly() {
 			tailoring.Status.TargetFound = false
 			return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeTargetFound, "TargetNotFound", err.Error())
 		}
@@ -386,70 +385,6 @@ func (r *TailoringReconciler) getAtelier(ctx context.Context) (*autoscalingv1alp
 	return &atelierList.Items[0], nil
 }
 
-// containerResources returns the requests and limits of the containers.
-func containerResources(containers []corev1.Container) map[string]autoscalingv1alpha1.ResourceRequirements {
-	resources := make(map[string]autoscalingv1alpha1.ResourceRequirements, len(containers))
-	for _, container := range containers {
-		resources[container.Name] = autoscalingv1alpha1.ResourceRequirements{
-			Requests: convertResourceValues(container.Resources.Requests),
-			Limits:   convertResourceValues(container.Resources.Limits),
-		}
-	}
-	return resources
-}
-
-// getTargetContainers returns the containers of the target's pod template;
-// init containers are not part of the recommendation.
-func (r *TailoringReconciler) getTargetContainers(ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring) ([]corev1.Container, error) {
-	target := tailoring.Spec.Target
-	var containers []corev1.Container
-
-	switch target.Kind {
-	case "Deployment":
-		deployment := &appsv1.Deployment{}
-		if err := r.Get(ctx, types.NamespacedName{Name: target.Name, Namespace: tailoring.TargetNamespace()}, deployment); err != nil {
-			return nil, err
-		}
-		containers = deployment.Spec.Template.Spec.Containers
-
-	case "StatefulSet":
-		statefulSet := &appsv1.StatefulSet{}
-		if err := r.Get(ctx, types.NamespacedName{Name: target.Name, Namespace: tailoring.TargetNamespace()}, statefulSet); err != nil {
-			return nil, err
-		}
-		containers = statefulSet.Spec.Template.Spec.Containers
-
-	case "DaemonSet":
-		daemonSet := &appsv1.DaemonSet{}
-		if err := r.Get(ctx, types.NamespacedName{Name: target.Name, Namespace: tailoring.TargetNamespace()}, daemonSet); err != nil {
-			return nil, err
-		}
-		containers = daemonSet.Spec.Template.Spec.Containers
-
-	default:
-		return nil, fmt.Errorf("unsupported target kind: %s", target.Kind)
-	}
-	return containers, nil
-}
-
-// convertResourceValues converts corev1.ResourceList to autoscalingv1alpha1.ResourceValues.
-func convertResourceValues(rl corev1.ResourceList) *autoscalingv1alpha1.ResourceValues {
-	if rl == nil {
-		return nil
-	}
-
-	rv := &autoscalingv1alpha1.ResourceValues{}
-
-	if cpu, ok := rl[corev1.ResourceCPU]; ok {
-		rv.CPU = &cpu
-	}
-	if memory, ok := rl[corev1.ResourceMemory]; ok {
-		rv.Memory = &memory
-	}
-
-	return rv
-}
-
 // metricsSourceFailure returns the reason and message of the Analyzed
 // condition for an error of factory.New.
 func metricsSourceFailure(err error) (reason, message string) {
@@ -561,31 +496,6 @@ func (r *TailoringReconciler) setFitProfileCondition(tailoring *autoscalingv1alp
 	}
 	r.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionTrue, "FitProfileResolved",
 		fmt.Sprintf("Using FitProfile %s with the %s strategy", profile.ref, profile.strategy))
-}
-
-// getResourceQuota retrieves the ResourceQuota for a namespace.
-func (r *TailoringReconciler) getResourceQuota(ctx context.Context, namespace string) (*recommender.ResourceQuota, error) {
-	quotaList := &corev1.ResourceQuotaList{}
-	if err := r.List(ctx, quotaList, client.InNamespace(namespace)); err != nil {
-		return nil, err
-	}
-
-	if len(quotaList.Items) == 0 {
-		return nil, nil
-	}
-
-	// Use the first quota's limits
-	quota := &recommender.ResourceQuota{}
-	spec := quotaList.Items[0].Spec
-
-	if cpu, ok := spec.Hard[corev1.ResourceLimitsCPU]; ok {
-		quota.CPULimit = &cpu
-	}
-	if memory, ok := spec.Hard[corev1.ResourceLimitsMemory]; ok {
-		quota.MemoryLimit = &memory
-	}
-
-	return quota, nil
 }
 
 // setCondition sets a condition on the Tailoring status.

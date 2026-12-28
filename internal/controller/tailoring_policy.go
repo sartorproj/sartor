@@ -17,17 +17,13 @@ limitations under the License.
 package controller
 
 import (
-	"context"
 	"sort"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 )
 
@@ -42,31 +38,6 @@ func recommendationPolicy(atelier *autoscalingv1alpha1.Atelier, t *autoscalingv1
 		global = atelier.Spec.RecommendationPolicy
 	}
 	return policy.Resolve(global, t.Spec.RecommendationPolicy)
-}
-
-// readLimitRanges returns the Container constraints of the namespace's
-// LimitRanges.
-func (r *TailoringReconciler) readLimitRanges(ctx context.Context, ns string) ([]policy.LimitRangeItem, error) {
-	list := &corev1.LimitRangeList{}
-	if err := r.List(ctx, list, client.InNamespace(ns)); err != nil {
-		return nil, err
-	}
-	return policy.FromLimitRanges(list.Items), nil
-}
-
-// metricsLimitRanges converts the LimitRanges kube-state-metrics reports.
-func metricsLimitRanges(in []metricsapi.LimitRangeInfo) []policy.LimitRangeItem {
-	out := make([]policy.LimitRangeItem, 0, len(in))
-	conv := func(v metricsapi.ResourceValues) autoscalingv1alpha1.ResourceValues {
-		return autoscalingv1alpha1.ResourceValues{CPU: v.CPU, Memory: v.Memory}
-	}
-	for _, lr := range in {
-		out = append(out, policy.LimitRangeItem{
-			Name: lr.Name, Min: conv(lr.Min), Max: conv(lr.Max), Default: conv(lr.Default),
-			MaxLimitRequestRatio: conv(lr.MaxLimitRequestRatio),
-		})
-	}
-	return out
 }
 
 // setRuntimeCapCondition reports whether a runtime cap raised a memory
