@@ -328,8 +328,12 @@ A Tailoring is included when it has a last analysis, a replica count (`status.la
 |-----------|----------|-------------|
 | `cpuPricePerCoreHour` | no | Price of one core for one hour. A number from 0 to 1e9. |
 | `memPricePerGiBHour` | no | Price of one GiB of memory for one hour. A number from 0 to 1e9. |
+| `pricingProvider` | no | Use the [built-in prices](#built-in-prices) of `aws`, `azure` or `gcp` |
+| `pricingRegion` | no | Region of `pricingProvider`, for example `eu-central-1`; the provider's default region when left out |
 
-There are no default prices: without a price parameter the response has no `cost` and no `pricing`. With only one of them, the cost covers only that resource. Prices are in whatever currency they are given in; multiply the hourly figures by 730 for an approximate month.
+There are no default prices: without a price parameter the response has no `cost` and no `pricing`. With only `cpuPricePerCoreHour` or only `memPricePerGiBHour`, the cost covers only that resource. These prices are in whatever currency they are given in. The monthly figures are the hourly ones x 730.
+
+With `pricingProvider`, both resources are priced from the built-in table. `cpuPricePerCoreHour` and `memPricePerGiBHour` each replace the built-in price of their resource, for example to use a negotiated CPU price with the listed memory price; give it in USD then, the currency of the table.
 
 ### Response
 
@@ -340,7 +344,10 @@ There are no default prices: without a price parameter the response has no `cost
     "totals": {
       "cpu": {"reclaimableCores": 12.5, "increaseCores": 1.25, "netCores": 11.25, "totalRequestedCores": 90, "netPercent": 12.5},
       "memory": {"reclaimableGiB": 40, "increaseGiB": 2.5, "netGiB": 37.5, "totalRequestedGiB": 300, "netPercent": 12.5},
-      "cost": {"reclaimablePerHour": 0.7, "increasePerHour": 0.0625, "netPerHour": 0.6375}
+      "cost": {
+        "reclaimablePerHour": 0.7, "increasePerHour": 0.0625, "netPerHour": 0.6375,
+        "reclaimablePerMonth": 511, "increasePerMonth": 45.625, "netPerMonth": 465.375
+      }
     },
     "byCluster": [
       {"cluster": "example-cluster", "tailorings": 8, "cpu": {}, "memory": {}, "cost": {}}
@@ -349,7 +356,7 @@ There are no default prices: without a price parameter the response has no `cost
       {"cluster": "example-cluster", "namespace": "example-namespace", "tailorings": 3, "cpu": {}, "memory": {}, "cost": {}}
     ],
     "tailorings": {"total": 10, "included": 8, "skippedNoAnalysis": 1, "skippedNoReplicas": 1, "skippedNoCurrentRequest": 0},
-    "pricing": {"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005}
+    "pricing": {"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005, "source": "override"}
   }
 }
 ```
@@ -363,9 +370,11 @@ There are no default prices: without a price parameter the response has no `cost
 | `cpu`, `memory` | `reclaimable*` sums the decreases, `increase*` the increases (both non-negative), `net*` is reclaimable minus increase |
 | `cpu.totalRequestedCores`, `memory.totalRequestedGiB` | Current requests x replicas, summed over every container of the included Tailorings that has a valid current request (also containers without a recommendation) |
 | `cpu.netPercent`, `memory.netPercent` | `netCores` / `totalRequestedCores` (`netGiB` / `totalRequestedGiB`) x 100: positive when requests shrink, negative when they grow. `null` when the total is zero (no included Tailorings, zero replicas, or no current requests). |
-| `cost` | Only with a price: the same three figures priced per hour |
+| `cost` | Only with a price: the same three figures priced per hour and per month (730 hours) |
 | `tailorings` (top level) | How many Tailorings exist, were included and were skipped, by reason |
 | `pricing` | The prices used; absent without a price parameter |
+| `pricing.source` | `static` when a price comes from the built-in table, `override` when all prices were given in the request |
+| `pricing.provider`, `pricing.region`, `pricing.currency`, `pricing.asOf` | Only with `source: static`: the table row used, and the day its price was read from the provider |
 
 With no Tailorings the response is `200` with zero totals, `netPercent: null`, and empty `byCluster` and `byNamespace` lists.
 
@@ -374,7 +383,7 @@ With no Tailorings the response is `200` with zero totals, `netPercent: null`, a
 | Status | When |
 |--------|------|
 | `200` | Report, including an empty one |
-| `400` | A price parameter is empty, not a number, negative, `NaN`, or above 1e9 (which also rejects infinity) |
+| `400` | A price parameter is empty, not a number, negative, `NaN`, or above 1e9 (which also rejects infinity); `pricingProvider` or `pricingRegion` is unknown (the error lists the valid values), empty or given more than once; `pricingRegion` without `pricingProvider` |
 | `405` | Method other than `GET` |
 | `500` | Tailorings cannot be listed |
 
@@ -383,7 +392,26 @@ With no Tailorings the response is `200` with zero totals, `netPercent: null`, a
 ```bash
 curl -H "X-API-Key: $API_KEY" \
   "http://localhost:8080/api/v1/analytics/savings?cpuPricePerCoreHour=0.04&memPricePerGiBHour=0.005"
+
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8080/api/v1/analytics/savings?pricingProvider=aws&pricingRegion=eu-central-1"
 ```
+
+### Built-in prices
+
+Sartor ships a price per core and per GiB for the regions of AWS, Azure and Google Cloud. They are the providers' public on-demand Linux list prices in USD, read on the day in `pricing.asOf`. The server never fetches prices.
+
+| `pricingProvider` | Default region | Machine types |
+|-------------------|----------------|---------------|
+| `aws` | `us-east-1` | `c7i.xlarge`, `m7i.xlarge`, `r7i.xlarge` |
+| `azure` | `eastus` | `Standard_D4ls_v6`, `Standard_D4s_v6`, `Standard_E4s_v6` |
+| `gcp` | `us-central1` | `n4-highcpu-4`, `n4-standard-4`, `n4-highmem-4` |
+
+Providers sell machines, not cores, so the unit prices are derived: the three machine types have 4 vCPUs and 2, 4 and 8 GiB per vCPU, and the price per vCPU and per GiB is the least-squares fit to their list prices in the region. The fitted price of a machine is within 5.3% of its list price; [`hack/pricing`](../hack/pricing/README.md) has the details, the sources and the generator. One core counts as one vCPU.
+
+The result is an estimate for comparison, not a bill. It leaves out discounts (savings plans, reservations, committed use, spot), disks, network and managed control plane fees, and other machine families have other prices. Freed requests save money only once nodes are removed. For your own rates, give `cpuPricePerCoreHour` and `memPricePerGiBHour`.
+
+A region where a machine type has no list price is not in the table; use a nearby region or explicit prices for it.
 
 ## Workload Savings
 
@@ -403,11 +431,11 @@ All parameters are optional; unknown parameters are ignored. Filters combine wit
 | `conflicts` | | `true`: only rows with autoscaler conflicts; `false`: only rows without |
 | `included` | | `true`: only included rows; `false`: only excluded rows |
 | `search` | | Case-insensitive substring of the Tailoring name or the workload name, up to 253 characters; empty does not filter |
-| `sort` | `cluster` | A row field: `cluster`, `namespace`, `tailoring`, `workloadKind`, `workloadName`, `workloadNamespace`, `replicas`, `cpu.currentPerPodCores`, `cpu.recommendedPerPodCores`, `cpu.totalRequestedCores`, `cpu.totalRecommendedCores`, `cpu.reclaimableCores`, `cpu.increaseCores`, `cpu.netCores`, `cpu.netPercent`, the same eight `memory.*GiB`/`memory.netPercent` fields, `cost.reclaimablePerHour`, `cost.increasePerHour`, `cost.netPerHour` (only with a price parameter), `autoscalerConflicts` |
+| `sort` | `cluster` | A row field: `cluster`, `namespace`, `tailoring`, `workloadKind`, `workloadName`, `workloadNamespace`, `replicas`, `cpu.currentPerPodCores`, `cpu.recommendedPerPodCores`, `cpu.totalRequestedCores`, `cpu.totalRecommendedCores`, `cpu.reclaimableCores`, `cpu.increaseCores`, `cpu.netCores`, `cpu.netPercent`, the same eight `memory.*GiB`/`memory.netPercent` fields, `cost.reclaimablePerHour`, `cost.increasePerHour`, `cost.netPerHour`, `cost.reclaimablePerMonth`, `cost.increasePerMonth`, `cost.netPerMonth` (`cost.*` only with a price parameter), `autoscalerConflicts` |
 | `order` | `asc` | `asc` or `desc` |
 | `limit` | `50` | Rows per page, an integer from 1 to 500 |
 | `offset` | `0` | Rows to skip, an integer from 0 to 2147483647 |
-| `cpuPricePerCoreHour`, `memPricePerGiBHour` | | As for the [savings](#savings): add `cost` to the rows and the totals |
+| `cpuPricePerCoreHour`, `memPricePerGiBHour`, `pricingProvider`, `pricingRegion` | | As for the [savings](#savings): add `cost` to the rows and the totals |
 
 Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: null`) come last in either order. Ties, and every sort, are then ordered by `cluster`, `workloadNamespace`, `namespace` and `tailoring`, ascending, so the order is stable across pages. Page through with `offset = nextOffset` until `nextOffset` is `null`.
 
@@ -439,7 +467,10 @@ Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: nu
           "totalRequestedGiB": 3, "totalRecommendedGiB": 1.5,
           "reclaimableGiB": 1.5, "increaseGiB": 0, "netGiB": 1.5, "netPercent": 50
         },
-        "cost": {"reclaimablePerHour": 0.0675, "increasePerHour": 0, "netPerHour": 0.0675},
+        "cost": {
+          "reclaimablePerHour": 0.0675, "increasePerHour": 0, "netPerHour": 0.0675,
+          "reclaimablePerMonth": 49.275, "increasePerMonth": 0, "netPerMonth": 49.275
+        },
         "autoscalerKinds": ["HPA"],
         "autoscalerConflicts": 0
       },
@@ -469,10 +500,13 @@ Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: nu
     "totals": {
       "cpu": {"reclaimableCores": 1.5, "increaseCores": 0, "netCores": 1.5, "totalRequestedCores": 3, "netPercent": 50},
       "memory": {"reclaimableGiB": 1.5, "increaseGiB": 0, "netGiB": 1.5, "totalRequestedGiB": 3, "netPercent": 50},
-      "cost": {"reclaimablePerHour": 0.0675, "increasePerHour": 0, "netPerHour": 0.0675}
+      "cost": {
+        "reclaimablePerHour": 0.0675, "increasePerHour": 0, "netPerHour": 0.0675,
+        "reclaimablePerMonth": 49.275, "increasePerMonth": 0, "netPerMonth": 49.275
+      }
     },
     "tailorings": {"total": 2, "included": 1, "skippedNoAnalysis": 0, "skippedNoReplicas": 1, "skippedNoCurrentRequest": 0},
-    "pricing": {"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005}
+    "pricing": {"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005, "source": "override"}
   }
 }
 ```
@@ -496,7 +530,7 @@ Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: nu
 | `nextOffset` | Offset of the next page; `null` on the last page or beyond it |
 | `sort`, `order` | The sort applied, with the field name as listed above |
 | `totals`, `tailorings` | Savings totals and Tailoring counts of all rows matching the filters, over all pages. Without filters they equal the savings `totals` and `tailorings`. |
-| `pricing` | The prices used; absent without a price parameter |
+| `pricing` | The prices used, as in the [savings](#savings) response; absent without a price parameter |
 
 An empty result, or an offset beyond the end, is a `200` with `"workloads": []`, `nextOffset: null`, and the `total` and `totals` of the matching rows.
 
@@ -505,7 +539,7 @@ An empty result, or an offset beyond the end, is a `200` with `"workloads": []`,
 | Status | When |
 |--------|------|
 | `200` | A page of rows, possibly empty |
-| `400` | Malformed query string; an unknown `direction`, `autoscalerKind`, `sort` or `order` value; `conflicts` or `included` not `true` or `false`; an invalid `namespace` or `kind`; `search` longer than 253 characters; `limit` or `offset` out of range or not an integer; a `cost.*` sort without a price; a single-value parameter given more than once; an invalid price |
+| `400` | Malformed query string; an unknown `direction`, `autoscalerKind`, `sort` or `order` value; `conflicts` or `included` not `true` or `false`; an invalid `namespace` or `kind`; `search` longer than 253 characters; `limit` or `offset` out of range or not an integer; a `cost.*` sort without a price; a single-value parameter given more than once; an invalid price, `pricingProvider` or `pricingRegion` |
 | `405` | Method other than `GET` |
 | `500` | Tailorings cannot be listed |
 

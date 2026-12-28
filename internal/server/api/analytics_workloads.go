@@ -113,7 +113,8 @@ type WorkloadSavings struct {
 	Direction *string         `json:"direction"`
 	CPU       *WorkloadCPU    `json:"cpu"`
 	Memory    *WorkloadMemory `json:"memory"`
-	// Cost is only present for included Tailorings when a price is given.
+	// Cost is only present for included Tailorings when a price or a pricing
+	// provider is given.
 	Cost *CostSavings `json:"cost,omitempty"`
 	// AutoscalerKinds lists HPA, KEDA and VPA, in this order, when detected.
 	AutoscalerKinds []string `json:"autoscalerKinds"`
@@ -310,6 +311,9 @@ var workloadSortKeyList = []workloadSortKey{
 	costSortKey("reclaimablePerHour", func(c *CostSavings) float64 { return c.ReclaimablePerHour }),
 	costSortKey("increasePerHour", func(c *CostSavings) float64 { return c.IncreasePerHour }),
 	costSortKey("netPerHour", func(c *CostSavings) float64 { return c.NetPerHour }),
+	costSortKey("reclaimablePerMonth", func(c *CostSavings) float64 { return c.ReclaimablePerMonth }),
+	costSortKey("increasePerMonth", func(c *CostSavings) float64 { return c.IncreasePerMonth }),
+	costSortKey("netPerMonth", func(c *CostSavings) float64 { return c.NetPerMonth }),
 	{name: "autoscalerConflicts", number: func(w *WorkloadSavings) *float64 {
 		v := float64(w.AutoscalerConflicts)
 		return &v
@@ -535,7 +539,7 @@ func parseWorkloadPage(query url.Values, q *workloadQuery) error {
 		return fmt.Errorf("invalid sort %q: must be one of %s", sortName, strings.Join(names, ", "))
 	}
 	if q.sort.needsPrice && !q.pricing.priced() {
-		return fmt.Errorf("sort %s needs cpuPricePerCoreHour or memPricePerGiBHour", q.sort.name)
+		return fmt.Errorf("sort %s needs cpuPricePerCoreHour or memPricePerGiBHour, or pricingProvider", q.sort.name)
 	}
 	order, ok, err := singleParam(query, "order")
 	if err != nil {
