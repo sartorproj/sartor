@@ -54,6 +54,33 @@ func URL(raw string) string {
 	return u.String()
 }
 
+// gitUser is the user of SSH addresses of Git hosts. It is not a secret.
+const gitUser = "git"
+
+// RepoURL is URL for the address of a Git or Helm repository. That can also be
+// an SSH address such as git@github.com:org/repo.git or have no scheme. The
+// user is only kept when it is git without a password.
+func RepoURL(raw string) string {
+	if scheme, _, ok := strings.Cut(raw, "://"); ok {
+		out := URL(raw)
+		if u, err := url.Parse(raw); err == nil && out != "" && u.User != nil && u.User.String() == gitUser {
+			out = strings.Replace(out, scheme+"://", scheme+"://"+gitUser+"@", 1)
+		}
+		return out
+	}
+	at := strings.LastIndex(raw, "@")
+	if strings.ContainsAny(raw, "?#") {
+		if at >= 0 {
+			return "" // the @ can be in the user or in what follows the path
+		}
+		return raw[:strings.IndexAny(raw, "?#")]
+	}
+	if at < 0 || raw[:at] == gitUser {
+		return raw
+	}
+	return raw[at+1:]
+}
+
 func redactQuery(raw string) string {
 	var out []string
 	for pair := range strings.SplitSeq(raw, "&") {

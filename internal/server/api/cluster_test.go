@@ -28,7 +28,9 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -102,4 +104,35 @@ func TestHandler_DetectArgoCDApp_Cluster(t *testing.T) {
 	resp := detect("&cluster=east")
 	assert.Nil(t, resp.Data, "a workload in another cluster is not looked up in this cluster")
 	assert.Equal(t, "No ArgoCD application found", resp.Message)
+}
+
+func TestHandler_ArgoCDApps_RepoURL(t *testing.T) {
+	const secret = "hunter2"
+	atelier := &autoscalingv1alpha1.Atelier{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec:       autoscalingv1alpha1.AtelierSpec{ArgoCD: &autoscalingv1alpha1.ArgoCDConfig{Enabled: true}},
+	}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "example-api", "namespace": "argocd"},
+		"spec":     map[string]any{"source": map[string]any{"repoURL": "https://user:" + secret + "@github.com/example/gitops.git", "path": "apps"}},
+	}}
+	app.SetGroupVersionKind(schema.GroupVersionKind{Group: argocd.ApplicationGroup, Version: argocd.ApplicationVersion, Kind: argocd.ApplicationKind})
+	mux := http.NewServeMux()
+	NewHandler(newFakeClient(atelier, app)).RegisterRoutes(mux)
+	get := func(path string, data any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), secret)
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &struct{ Data any }{data}))
+	}
+
+	var list []ArgoCDAppSummary
+	get("/api/v1/argocd/apps", &list)
+	require.Len(t, list, 1)
+	assert.Equal(t, "https://github.com/example/gitops.git", list[0].RepoURL)
+	var one ArgoCDAppSummary
+	get("/api/v1/argocd/apps/argocd/example-api", &one)
+	assert.Equal(t, list[0], one)
 }

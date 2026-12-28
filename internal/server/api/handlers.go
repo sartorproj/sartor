@@ -227,7 +227,8 @@ func withoutCredentials(message string) string {
 	return clickHouseUserRE.ReplaceAllString(message, "$1$2")
 }
 
-// ArgoCDAppSummary is a summary of an ArgoCD Application.
+// ArgoCDAppSummary is a summary of an ArgoCD Application. RepoURL is for
+// showing, not for connecting: see redact.RepoURL.
 type ArgoCDAppSummary struct {
 	Name           string `json:"name"`
 	Namespace      string `json:"namespace"`
@@ -644,6 +645,19 @@ func (h *Handler) GetFitProfile(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func argoCDAppSummary(app *argocd.Application) ArgoCDAppSummary {
+	return ArgoCDAppSummary{
+		Name:           app.Name,
+		Namespace:      app.Namespace,
+		Project:        app.Project,
+		RepoURL:        redact.RepoURL(app.RepoURL),
+		Path:           app.Path,
+		TargetRevision: app.TargetRevision,
+		SyncStatus:     app.SyncStatus,
+		HealthStatus:   app.HealthStatus,
+	}
+}
+
 // ListArgoCDApps returns all ArgoCD applications.
 func (h *Handler) ListArgoCDApps(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -673,17 +687,8 @@ func (h *Handler) ListArgoCDApps(w http.ResponseWriter, r *http.Request) {
 	}
 
 	summaries := make([]ArgoCDAppSummary, 0, len(apps))
-	for _, app := range apps {
-		summaries = append(summaries, ArgoCDAppSummary{
-			Name:           app.Name,
-			Namespace:      app.Namespace,
-			Project:        app.Project,
-			RepoURL:        app.RepoURL,
-			Path:           app.Path,
-			TargetRevision: app.TargetRevision,
-			SyncStatus:     app.SyncStatus,
-			HealthStatus:   app.HealthStatus,
-		})
+	for i := range apps {
+		summaries = append(summaries, argoCDAppSummary(&apps[i]))
 	}
 
 	writeJSON(w, http.StatusOK, Response{
@@ -728,16 +733,7 @@ func (h *Handler) GetArgoCDApp(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Data: ArgoCDAppSummary{
-			Name:           app.Name,
-			Namespace:      app.Namespace,
-			Project:        app.Project,
-			RepoURL:        app.RepoURL,
-			Path:           app.Path,
-			TargetRevision: app.TargetRevision,
-			SyncStatus:     app.SyncStatus,
-			HealthStatus:   app.HealthStatus,
-		},
+		Data:    argoCDAppSummary(app),
 	})
 }
 
@@ -896,16 +892,7 @@ func (h *Handler) DetectArgoCDApp(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Data: ArgoCDAppSummary{
-			Name:           app.Name,
-			Namespace:      app.Namespace,
-			Project:        app.Project,
-			RepoURL:        app.RepoURL,
-			Path:           app.Path,
-			TargetRevision: app.TargetRevision,
-			SyncStatus:     app.SyncStatus,
-			HealthStatus:   app.HealthStatus,
-		},
+		Data:    argoCDAppSummary(app),
 	})
 }
 

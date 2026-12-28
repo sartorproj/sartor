@@ -32,7 +32,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/metrics/{namespace}/{tailoring}` | P95/P99 usage of a Tailoring's containers |
 | `GET /api/v1/prometheus/metrics` | [Usage time series of a container](#container-usage-time-series) |
 | `GET /api/v1/prometheus/forecast` | [Usage forecast of a container](#container-usage-forecast) |
-| `/api/v1/argocd/...` | ArgoCD applications, sync, refresh and detection (when enabled) |
+| `/api/v1/argocd/...` | ArgoCD applications, sync, refresh and detection (when enabled). `repoUrl` comes without credentials, like the [URLs of the backends](#atelier-summary) |
 | `/api/v1/opencost/...` | OpenCost allocations, summaries and analytics (when enabled) |
 
 ## Atelier Summary

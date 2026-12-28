@@ -54,6 +54,34 @@ func TestURL(t *testing.T) {
 	}
 }
 
+func TestRepoURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"":                                    "",
+		"https://github.com/example/repo.git": "https://github.com/example/repo.git",
+		"https://user:secret@git.example.com:8443/group/sub/repo":    "https://git.example.com:8443/group/sub/repo",
+		"https://secret@github.com/example/repo.git":                 "https://github.com/example/repo.git",
+		"https://git:secret@github.com/example/repo.git":             "https://github.com/example/repo.git",
+		"https://example@dev.azure.com/example/My%20Project/_git/re": "https://dev.azure.com/example/My%20Project/_git/re",
+		"https://git.example.com/repo?private_token=secret":          "https://git.example.com/repo?private_token=REDACTED",
+		"https://user:secret/@github.com/example/repo":               "",
+		"ssh://git@github.com:22/example/repo.git":                   "ssh://git@github.com:22/example/repo.git",
+		"ssh://git@github.com/example/repo.git?token=secret":         "ssh://git@github.com/example/repo.git?token=REDACTED",
+		"ssh://git:secret@github.com/example/repo.git":               "ssh://github.com/example/repo.git",
+		"git@github.com:example/repo.git":                            "git@github.com:example/repo.git",
+		"secret@github.com:example/repo.git":                         "github.com:example/repo.git",
+		"user:sec/ret@github.com/example/repo.git":                   "github.com/example/repo.git",
+		"registry-1.docker.io/example/charts":                        "registry-1.docker.io/example/charts",
+		"127.0.0.1:5000/charts":                                      "127.0.0.1:5000/charts",
+		"registry.example.com/charts?token=secret":                   "registry.example.com/charts",
+		"user:sec?ret@registry.example.com/charts":                   "",
+		"registry.example.com/charts?token=sec@ret":                  "",
+		"oci://registry.example.com/charts":                          "oci://registry.example.com/charts",
+		"file:///srv/repo":                                           "file:///srv/repo",
+	} {
+		assert.Equal(t, want, RepoURL(raw), raw)
+	}
+}
+
 func TestError(t *testing.T) {
 	_, err := http.NewRequest(http.MethodGet, "http://user:secret/@vm", nil)
 	require.ErrorContains(t, err, "secret")
