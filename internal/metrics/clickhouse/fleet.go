@@ -50,7 +50,8 @@ type fleetRequestsRow struct {
 
 // GetFleetSeries implements metrics.FleetReader with the same totals as the
 // Prometheus client. It runs two queries, one after the other; each reads both
-// resources, so when one fails, its series are missing for both.
+// resources, so when one fails, its series are missing for both. With
+// RequestedOnly it skips the one for the usage.
 func (c *Client) GetFleetSeries(ctx context.Context, q metrics.FleetQuery) (*metrics.FleetSeries, error) {
 	if err := q.Validate(); err != nil {
 		return nil, err
@@ -64,11 +65,13 @@ func (c *Client) GetFleetSeries(ctx context.Context, q metrics.FleetQuery) (*met
 	requests := newFleetTotals(q)
 	var usageErr, requestsErr error
 	if q.Workloads == nil || len(workloads.rows) > 0 {
-		p.setInt("lookback", int64(max(q.Step, lookback)/time.Second))
-		var rows []fleetUsageRow
-		rows, usageErr = run[fleetUsageRow](ctx, c, queryFleetUsage, p, workloads)
-		for _, r := range rows {
-			usage.add(r.TS, r.CPU, r.Mem)
+		if !q.RequestedOnly {
+			p.setInt("lookback", int64(max(q.Step, lookback)/time.Second))
+			var rows []fleetUsageRow
+			rows, usageErr = run[fleetUsageRow](ctx, c, queryFleetUsage, p, workloads)
+			for _, r := range rows {
+				usage.add(r.TS, r.CPU, r.Mem)
+			}
 		}
 		p.setInt("lookback", int64(lookback/time.Second))
 		var requestRows []fleetRequestsRow
@@ -79,10 +82,12 @@ func (c *Client) GetFleetSeries(ctx context.Context, q metrics.FleetQuery) (*met
 	}
 
 	out := &metrics.FleetSeries{Timestamps: q.Steps()}
-	out.CPU.Usage, out.Memory.Usage = usage.column(0), usage.column(1)
 	out.CPU.Requested, out.Memory.Requested = requests.column(0), requests.column(1)
-	out.CPU.Limits, out.Memory.Limits = requests.column(2), requests.column(3)
-	if q.CountWithoutLimit {
+	if !q.RequestedOnly {
+		out.CPU.Usage, out.Memory.Usage = usage.column(0), usage.column(1)
+		out.CPU.Limits, out.Memory.Limits = requests.column(2), requests.column(3)
+	}
+	if q.CountWithoutLimit && !q.RequestedOnly {
 		out.CPU.ContainersWithoutLimit = lastCount(requests.column(4))
 		out.Memory.ContainersWithoutLimit = lastCount(requests.column(5))
 	}
@@ -93,6 +98,9 @@ func (c *Client) GetFleetSeries(ctx context.Context, q metrics.FleetQuery) (*met
 			}
 		}
 		fail(metrics.FleetRequested, requestsErr)
+		if q.RequestedOnly {
+			continue
+		}
 		fail(metrics.FleetLimits, requestsErr)
 		fail(metrics.FleetUsage, usageErr)
 		if q.CountWithoutLimit {

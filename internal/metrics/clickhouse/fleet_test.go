@@ -355,6 +355,34 @@ func TestGetFleetSeries_Invalid(t *testing.T) {
 	assert.Nil(t, got.CPU.ContainersWithoutLimit)
 }
 
+func TestGetFleetSeries_RequestedOnly(t *testing.T) {
+	c := fleetClient(t, fleetNamings[0], []fleetPod{{"east", "apps", "Deployment", "example-api", "example-api-5d4f8c7b9-bcdfg", 0, fleetSamples, false, constant("Running"), []fleetContainer{
+		{"app", constant(2.0), constant(1000.0), 3, 2000, nil, nil},
+	}}})
+	q := fleetHours(1, 2)
+	want, err := c.GetFleetSeries(t.Context(), q)
+	require.NoError(t, err)
+	require.Equal(t, []any{2.0, 2.0}, values(want.CPU.Requested))
+
+	q.RequestedOnly = true
+	got, err := c.GetFleetSeries(t.Context(), q)
+	require.NoError(t, err)
+	assert.Equal(t, &metrics.FleetSeries{
+		Timestamps: want.Timestamps,
+		CPU:        metrics.FleetResource{Requested: want.CPU.Requested},
+		Memory:     metrics.FleetResource{Requested: want.Memory.Requested},
+	}, got)
+
+	c, err = NewClient(Config{URL: "http://127.0.0.1:1"})
+	require.NoError(t, err)
+	got, err = c.GetFleetSeries(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, got.Errors, 2)
+	for _, e := range got.Errors {
+		assert.Equal(t, metrics.FleetRequested, e.Series)
+	}
+}
+
 // A limit that is removed from a running container no longer counts once its
 // series has ended, not lookback later.
 func TestGetFleetSeries_LimitRemoved(t *testing.T) {

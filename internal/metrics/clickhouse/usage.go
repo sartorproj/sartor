@@ -122,6 +122,16 @@ type usageRow struct {
 	CPUP99    number `json:"cpu_p99"`
 	MemP95    number `json:"mem_p95"`
 	MemP99    number `json:"mem_p99"`
+
+	OldestSample number `json:"oldest_sample"`
+}
+
+func (r usageRow) metrics() metrics.ContainerMetrics {
+	return metrics.ContainerMetrics{
+		ContainerName: r.Container,
+		P95CPU:        coreQuantity(r.CPUP95), P99CPU: coreQuantity(r.CPUP99),
+		P95Memory: byteQuantity(r.MemP95), P99Memory: byteQuantity(r.MemP99),
+	}
 }
 
 // GetContainerMetrics implements metrics.Source.
@@ -137,14 +147,9 @@ func (c *Client) GetContainerMetrics(ctx context.Context, namespace string, w me
 	}
 	out := make([]metrics.ContainerMetrics, 0, len(rows))
 	for _, r := range rows {
-		if r.Container == "" {
-			continue
+		if r.Container != "" {
+			out = append(out, r.metrics())
 		}
-		out = append(out, metrics.ContainerMetrics{
-			ContainerName: r.Container,
-			P95CPU:        coreQuantity(r.CPUP95), P99CPU: coreQuantity(r.CPUP99),
-			P95Memory: byteQuantity(r.MemP95), P99Memory: byteQuantity(r.MemP99),
-		})
 	}
 	return out, nil
 }

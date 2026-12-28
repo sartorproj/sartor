@@ -55,6 +55,8 @@ const (
 	// The samples of the safety signals of one workload.
 	queryThrottlingSamples = "throttlingSamples"
 	queryRestartSamples    = "restartSamples"
+	// The creation times of one workload's pods.
+	queryPodSamples = "podSamples"
 
 	queryContainerUsage = "containerUsage"
 	queryPeakPodMemory  = "peakPodMemory"
@@ -65,6 +67,7 @@ const (
 	queryReplicaHistory = "replicaHistory"
 	queryThrottling     = "throttling"
 	queryRestarts       = "restarts"
+	queryPodHistory     = "podHistory"
 	queryWorkloadState  = "workloadState"
 	queryNodeMemory     = "nodeMemory"
 	queryFleetUsage     = "fleetUsage"
@@ -74,26 +77,30 @@ const (
 // includedQueries are only used inside other queries.
 var includedQueries = []string{
 	queryUsageSamples, queryPodUsage, queryFleetUsageSamples, queryFleetRequestSamples, queryThrottlingSamples, queryRestartSamples,
+	queryPodSamples,
 }
 
 const (
 	columnCluster   = "cluster"
 	columnContainer = "container"
 	columnValue     = "value"
+
+	columnOldestSample = "oldest_sample"
 )
 
 // resultColumns are the columns of the queries that are run. An override must
 // return them; additional columns are ignored.
 var resultColumns = map[string][]string{
-	queryContainerUsage: {columnContainer, "cpu_p95", "cpu_p99", "mem_p95", "mem_p99"},
+	queryContainerUsage: {columnContainer, "cpu_p95", "cpu_p99", "mem_p95", "mem_p99", columnOldestSample},
 	queryPeakPodMemory:  {columnContainer, columnValue},
 	queryUsageHistory:   {columnContainer, "ts", "cpu", "mem"},
 	queryUsageSeries:    {"ts", columnValue, "pods"},
 	queryReplicas:       {columnValue},
 	queryScalingSignals: {columnContainer, "cpu_p50", "cpu_max", "cpu_total_p50", "mem_p50", "mem_max", "mem_total_p50"},
 	queryReplicaHistory: {"min_replicas", "median_replicas", "max_replicas"},
-	queryThrottling:     {columnContainer, "throttled_percent", "cpu_limit", "oldest_sample", "requested"},
+	queryThrottling:     {columnContainer, "throttled_percent", "cpu_limit", columnOldestSample, "requested"},
 	queryRestarts:       {columnContainer, "restarts", "oom_kills", "oom_events", "last_oom", "oom_memory", "terminations"},
+	queryPodHistory:     {"last_rollout", "oldest_pod", "pods", "short_lived_pods"},
 	queryWorkloadState:  {"metric", "labels", columnValue},
 	queryNodeMemory:     {columnValue},
 	queryFleetUsage:     {"ts", columnCluster, "cpu", "mem"},

@@ -106,6 +106,9 @@ Matching by name misses pods whose generated name was cut to 63 characters and c
 | Restarts | `kube_pod_container_status_restarts_total` | `k8s.container.restarts` |
 | OOM kills | `kube_pod_container_status_last_terminated_reason` or `container_oom_events_total` | With the resource attribute `k8s.container.status.last_terminated_reason` of the k8s_cluster receiver, which is off by default |
 | CPU throttling | `container_cpu_cfs_throttled_periods_total` and `container_cpu_cfs_periods_total` | Unknown: the receivers don't report it. Containers whose requests are reported without a CPU limit count as not throttled |
+| Usage over 30 days, for the [confidence](#confidence) | Yes | Yes |
+| Newest version of a Deployment | `kube_replicaset_created` and `kube_replicaset_owner`; without them as with `otel` | When the first pod with the version in its name was created, among the pods of the analysis window |
+| Oldest pod, short-lived pods | `kube_pod_created` | `k8s.pod.phase` with `k8s.pod.start_time`. Without the start time it is unknown how long pods lived, and `RecentRollout` and `ShortLivedPods` don't apply |
 | Largest node's memory | `kube_node_status_allocatable` | `k8s.node.allocatable_memory`, with `memory` in the k8s_cluster receiver's `allocatable_types_to_report`. Without it the `NodeAllocatable` guard is skipped |
 | `--workload-source=metrics` | As with Prometheus | Replicas, requests, limits and ResourceQuotas. LimitRanges and VerticalPodAutoscalers are not reported. The target utilization of a HorizontalPodAutoscaler isn't either, so the analysis of a workload one scales fails instead of recommending requests that would shift its scaling |
 
@@ -126,7 +129,7 @@ receivers:
 
 The `scaletargetref` attributes matter with `--workload-source=metrics`: without them it is unknown which workload an autoscaler scales, and the analysis of every workload in its namespace fails. To analyze autoscaled workloads too, scrape kube-state-metrics and use `prometheus-names`, or replace the query `workloadState`.
 
-A restart is counted when a container's restart count rises within the window, or from zero when the pod was created in it. For the latter, `prometheus-names` needs `kube_pod_created` and the other presets `k8s.pod.start_time`, which the k8sattributes processor adds.
+A restart is counted when a container's restart count rises within the window, or from zero when the pod was created in it. For the latter, `prometheus-names` needs `kube_pod_created` and the other presets `k8s.pod.start_time`, which the k8sattributes processor adds to the metrics of the k8s_cluster receiver when its `pod_association` includes `k8s.pod.uid`.
 
 **Fleet overview.** `GET /api/v1/analytics/fleet` reads the usage metrics above for every container, and the requests and limits from these metrics. It adds them up the way it does for Prometheus.
 
@@ -154,7 +157,7 @@ metricsSource:
 |-------|------------------------|----------|
 | `usageSamples` | `container`, `pod`, `series`, `metric` (`cpu_seconds` for a counter, `cpu_cores` or `memory_bytes`), `t` (unix seconds), `v` (NaN where the series ended) | Samples all usage queries are calculated from; usually the only one to replace |
 | `podUsage` | `container`, `pod`, `ts` (unix seconds), `cpu` (cores), `mem` (bytes) | Usage of each pod at each step; included in the queries below |
-| `containerUsage` | `container`, `cpu_p95`, `cpu_p99` (cores), `mem_p95`, `mem_p99` (bytes) | Recommendations |
+| `containerUsage` | `container`, `cpu_p95`, `cpu_p99` (cores), `mem_p95`, `mem_p99` (bytes), `oldest_sample` (first step with memory usage, unix seconds) | Recommendations and the usage over 30 days |
 | `peakPodMemory` | `container`, `value` (bytes) | Memory requests at another percentile |
 | `usageHistory` | `container`, `ts`, `cpu`, `mem` | Forecasting strategies |
 | `usageSeries` | `ts`, `value`, `pods` | Usage charts |
@@ -165,6 +168,8 @@ metricsSource:
 | `throttling` | `container`, `throttled_percent`, `cpu_limit` (average, cores), `oldest_sample` (unix seconds), `requested` (1 when requests are reported) | CPU throttling |
 | `restartSamples` | `pod`, `uid`, `container`, `counter` (container ID of `oom_events`, otherwise empty), `metric` (`restarts`, `oom_killed` with 1 or 0 for the reason of the last termination, `memory_limit`, `memory_request`, `pod_created` or `oom_events`), `t`, `v` | Samples `restarts` is calculated from |
 | `restarts` | `container`, `restarts`, `oom_kills`, `oom_events` (counted by the kernel), `last_oom` (unix seconds), `oom_memory` (bytes), `terminations` (1 when the reason of a termination is known) | Restarts and OOM kills |
+| `podSamples` | `pod`, `series`, `metric` (`pod_created`, or `replicaset_created` for a ReplicaSet of the Deployment, with `pod` empty), `t`, `v` (creation time in unix seconds; 0 when unknown, NaN where the series ended) | Samples `podHistory` is calculated from |
+| `podHistory` | `last_rollout`, `oldest_pod` (unix seconds), `pods`, `short_lived_pods`; NULL when unknown | Rollouts and pod lifetimes for the confidence |
 | `workloadState` | `metric`, `labels` (a map), `value`: the latest values as series of kube-state-metrics, such as `kube_pod_container_resource_requests` | `--workload-source=metrics` |
 | `nodeMemory` | `value` (bytes); no row when unknown | `NodeAllocatable` guard |
 | `fleetUsageSamples` | `cluster` (empty without one), `namespace`, `pod`, `owner` (kind and name of the workload, or `('', '')` to match by name), `container`, `series`, `metric`, `t`, `v` as in `usageSamples` | Samples `fleetUsage` is calculated from |
@@ -180,6 +185,7 @@ A query can use these parameters, written as `{name:Type}` and bound by ClickHou
 | `clusterAttribute` (empty when not set) | `String` | All queries |
 | `start`, `end` (unix seconds), `step`, `lookback` (seconds) | `UInt32` | All queries |
 | `quantile` (0 to 1) | `Float64` | `peakPodMemory` |
+| `shortLifetime` (seconds) | `UInt32` | `podHistory` |
 | `container`, `resource` (`cpu` or `memory`), `aggregation` (`max`, `avg` or `sum`) | `String` | `usageSeries` |
 | `clusters`, `namespaces` (empty for all) | `Array(String)` | Fleet queries |
 | `allWorkloads` | `Bool` | Fleet queries |
@@ -307,7 +313,7 @@ The score is about the containers of the workload's spec; injected sidecars don'
 
 From 80 points on the confidence is high, from 50 medium, and below that low. **While it is low, the controller lowers no request or limit**, and doesn't write VPA bounds for a resource it keeps; raises are still written when they reach `minChangePercent`. The `LowConfidence` condition says why, the `Ready` condition (reason `WriteBackSkipped` when nothing was written) and the pull request name the values that stay. A pull request that was opened before keeps its values, but doesn't get lower ones. `apply_recommendations` of the [MCP server](../README.md#connecting-an-mcp-client) is an explicit request and writes the decreases anyway. That also helps when usage dropped for good, for example after an optimization: the 30 days before keep the confidence low until they are mostly past.
 
-Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
+Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. With ClickHouse one query reads both resources and calculates the percentiles, and which signals are known depends on the [preset](#clickhouse). See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
 
 **Runtime memory caps.** Only the containers of the pod template are read; init containers are ignored. Each container's caps only affect its own recommendation.
 

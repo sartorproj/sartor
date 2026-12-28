@@ -48,12 +48,14 @@ func fakeClickHouse(t *testing.T) *httptest.Server {
 		switch {
 		case strings.Contains(query, "cpu_p95"):
 			if r.FormValue("param_workload") == "web" {
-				_, _ = io.WriteString(w, `{"container":"app","cpu_p95":0.2,"cpu_p99":0.25,"mem_p95":268435456,"mem_p99":300000000}`)
+				_, _ = io.WriteString(w, `{"container":"app","cpu_p95":0.2,"cpu_p99":0.25,"mem_p95":268435456,"mem_p99":300000000,"oldest_sample":1700000000}`)
 			}
 		case strings.Contains(query, "k8s.deployment.desired"):
 			_, _ = io.WriteString(w, `{"value":3}`)
 		case strings.Contains(query, "{quantile:Float64}"):
 			_, _ = io.WriteString(w, `{"container":"app","value":290000000}`)
+		case strings.Contains(query, "short_lived_pods"):
+			_, _ = io.WriteString(w, `{"last_rollout":null,"oldest_pod":null,"pods":4,"short_lived_pods":3}`)
 		default:
 			http.Error(w, "unexpected query", http.StatusBadRequest)
 		}
@@ -84,6 +86,12 @@ func TestTailoringReconcile_ClickHouse(t *testing.T) {
 	assert.EqualValues(t, 3, *tl.Status.LastAnalysis.Replicas)
 	require.Len(t, tl.Status.LastAnalysis.Containers, 1)
 	assert.Equal(t, "app", tl.Status.LastAnalysis.Containers[0].Name)
+	require.NotNil(t, tl.Status.LastAnalysis.Confidence)
+	reasons := map[string]string{}
+	for _, reason := range tl.Status.LastAnalysis.Confidence.Reasons {
+		reasons[reason.Code] = reason.Message
+	}
+	assert.Contains(t, reasons, autoscalingv1alpha1.ConfidenceShortLivedPods)
 }
 
 func TestTailoringReconcile_ClickHouseErrors(t *testing.T) {
