@@ -18,8 +18,10 @@ package prometheus
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -79,7 +81,7 @@ func TestSnapshotQuery_IsValidAndScoped(t *testing.T) {
 			require.NoError(t, err, "query must be valid MetricsQL: %s", q)
 
 			// Every selector of the snapshot is scoped to the target.
-			selectors := strings.Count(q, "{")
+			selectors := strings.Count(q, "{") - strings.Count(q, "${")
 			assert.Equal(t, selectors, strings.Count(q, "{"+tt.wantScope), q)
 			assert.Contains(t, q, `deployment="web"`)
 			assert.Contains(t, q, `scaletargetref_name="web"`)
@@ -91,6 +93,34 @@ func TestSnapshotQuery_IsValidAndScoped(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSnapshotQuery_VPABounds applies the query's label_replace the way
+// Prometheus does, with regexp's Expand, and parses the label it returns.
+func TestSnapshotQuery_VPABounds(t *testing.T) {
+	sel, err := newPodSelector("blue", Workload{Kind: KindDeployment, Name: "web"}, "")
+	require.NoError(t, err)
+	q, err := snapshotQuery(sel)
+	require.NoError(t, err)
+	args := regexp.MustCompile(`"` + boundLabel + `", "([^"]*)", "__name__", "([^"]*)"\)`).FindStringSubmatch(q)
+	require.NotNil(t, args, q)
+	name := regexp.MustCompile("^(?s:" + args[2] + ")$")
+
+	const prefix = "kube_verticalpodautoscaler_spec_resourcepolicy_container_policies_"
+	bounds := map[string]float64{
+		"minallowed_cpu": 0.1, "maxallowed_cpu": 2, "minallowed_memory": 1 << 28, "maxallowed_memory": 1 << 30,
+	}
+	v := make(model.Vector, 0, len(bounds))
+	for metric, value := range bounds {
+		match := name.FindStringSubmatchIndex(prefix + metric)
+		require.NotNil(t, match, metric)
+		bound := name.ExpandString(nil, args[1], prefix+metric, match)
+		v = append(v, snap(srcVPABound, "", value, "verticalpodautoscaler", "web", "container", "app", boundLabel, string(bound)))
+	}
+	st := parseSnapshot(v)
+	require.Len(t, st.VPAs, 1)
+	lower, upper := st.VPAs[0].MinAllowed["app"], st.VPAs[0].MaxAllowed["app"]
+	assert.Equal(t, "100m 256Mi 2 1Gi", fmt.Sprintf("%s %s %s %s", lower.CPU, lower.Memory, upper.CPU, upper.Memory))
 }
 
 func TestNewPodSelector_Cluster(t *testing.T) {
