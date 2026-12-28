@@ -114,7 +114,8 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 			"autoscalers, scaling summary, last analysis with the current and recommended values per container, " +
 			"pull request state) and the step-by-step explanation of how each recommended value was calculated, " +
 			"plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. " +
-			"status.lastAnalysis.explanation is returned in explanation instead of in status.",
+			"status.lastAnalysis.explanation is returned in explanation instead of in status, and " +
+			"status.recommendationHistory is left out.",
 		InputSchema: mustInputSchema[getTailoringInput](nil),
 		Annotations: readOnlyAnnotations("Get Tailoring"),
 	}, h.mcpGetTailoring)
@@ -365,6 +366,8 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	if status.LastAnalysis != nil {
 		status.LastAnalysis.Explanation = nil
 	}
+	// Chart data: up to 35 points an assistant would only pay tokens for.
+	status.RecommendationHistory = nil
 	return nil, MCPTailoringDetail{
 		Name:           t.Name,
 		Namespace:      t.Namespace,

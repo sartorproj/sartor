@@ -554,6 +554,12 @@ type TailoringStatus struct {
 	// +optional
 	LastAnalysis *AnalysisResult `json:"lastAnalysis,omitempty"`
 
+	// RecommendationHistory holds one point per UTC day with a successful
+	// analysis, oldest first. The controller keeps the newest 35.
+	// +listType=atomic
+	// +optional
+	RecommendationHistory []RecommendationPoint `json:"recommendationHistory,omitempty"`
+
 	// VPADetected indicates if a VPA exists for the target workload.
 	// +optional
 	VPADetected bool `json:"vpaDetected,omitempty"`

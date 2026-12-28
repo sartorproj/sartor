@@ -223,7 +223,7 @@ Recommendations take the autoscalers into account (`status.scaling`, see the [AP
 The server serves an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, stateless, so any replica can answer any request). By default it has five read-only tools:
 
 - `list_tailorings`: Tailorings with their target workload and state, and the current vs. recommended requests and limits of each container.
-- `get_tailoring`: the full status of one Tailoring, the explanation of its last analysis and the autoscaler advice (`autoscalingFit`).
+- `get_tailoring`: the full status of one Tailoring (without `recommendationHistory`), the explanation of its last analysis and the autoscaler advice (`autoscalingFit`).
 - `get_workload_metrics`: a container's CPU or memory usage from Prometheus, aggregated across the pods of its workload.
 - `get_savings_summary`: the savings of `GET /api/v1/analytics/savings`.
 - `list_recommendations`: the recommendation of every workload matching the filters below: cluster, Tailoring, target workload, current vs. recommended requests and limits per container, estimated saving (`(current - recommended requests) x replicas`, in cores and GiB), a short reason built from `status.lastAnalysis.explanation`, and whether it can be applied. Sorted by cluster, workload namespace and workload name, and paginated with `limit` (default 50, at most 200) and `offset`; `nextOffset` is set while more entries remain.
