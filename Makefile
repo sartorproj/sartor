@@ -145,7 +145,7 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 ##@ Build
 
 .PHONY: build
-build: build-controller build-server ## Build all binaries.
+build: build-controller build-server build-cli ## Build all binaries.
 
 .PHONY: build-controller
 build-controller: manifests generate fmt vet ## Build controller binary.
@@ -154,6 +154,10 @@ build-controller: manifests generate fmt vet ## Build controller binary.
 .PHONY: build-server
 build-server: fmt vet ## Build server binary.
 	go build -o bin/server ./cmd/server
+
+.PHONY: build-cli
+build-cli: fmt vet ## Build the sartor command line.
+	go build -o bin/sartor ./cmd/sartor
 
 .PHONY: run
 run: run-controller ## Run the controller from your host (alias for run-controller).

@@ -41,6 +41,8 @@
 
 ## Quick Start
 
+To see what Sartor would save before you install it, run the read-only [`sartor scan`](docs/scan.md) with your kubeconfig.
+
 ### Prerequisites
 
 - Kubernetes cluster (v1.11.3+)
@@ -112,6 +114,7 @@ spec:
 ## Documentation
 
 - [Getting Started Guide](docs/getting-started.md)
+- [Scan a Cluster](docs/scan.md) - A read-only savings report, without installing anything
 - [Configuration Reference](docs/configuration.md)
 - [Recommendation Strategies](docs/recommendation-strategies.md) - Percentile, DSP and ARIMA strategies
 - [Intent Profiles Explained](docs/intent-profiles.md)

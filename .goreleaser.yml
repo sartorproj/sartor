@@ -43,8 +43,29 @@ builds:
   - -X main.commit={{.Commit}}
   - -X main.date={{.Date}}
 
+- id: cli
+  main: ./cmd/sartor
+  binary: sartor
+  env:
+  - CGO_ENABLED=0
+  goos:
+  - linux
+  - darwin
+  - windows
+  goarch:
+  - amd64
+  - arm64
+  ldflags:
+  - -s -w
+  - -X main.version={{.Version}}
+  - -X main.commit={{.Commit}}
+  - -X main.date={{.Date}}
+
 archives:
 - id: default
+  ids:
+  - controller
+  - server
   format: tar.gz
   name_template: >-
     {{ .ProjectName }}_
@@ -59,6 +80,20 @@ archives:
   - LICENSE
   - README.md
   - config/crd/bases/*
+- id: cli
+  ids:
+  - cli
+  formats: [tar.gz]
+  name_template: >-
+    {{ .ProjectName }}-cli_
+    {{- title .Os }}_
+    {{- if eq .Arch "amd64" }}x86_64
+    {{- else }}{{ .Arch }}{{ end }}
+  format_overrides:
+  - goos: windows
+    formats: [zip]
+  files:
+  - LICENSE
 
 checksum:
   name_template: checksums.txt
