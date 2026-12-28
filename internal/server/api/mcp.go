@@ -176,12 +176,14 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 				"write-back as the controller: one pull request per Tailoring on its own branch, an open pull request " +
 				"is updated instead of duplicated, and values are bounded by the safety rails and the FitProfile's " +
 				"maxChangePercent; the written values satisfy the namespace's LimitRange and keep each memory limit at " +
-				"or above its runtime memory cap floor (notes lists what that changed). " + filterHelp + " At least one filter that can exclude workloads is required. " +
+				"or above its runtime memory cap floor (notes lists what that changed). " + filterHelp + " At least one filter that can exclude workloads is required, unless " +
+				"namespace is exactly \"*\", which applies in every namespace. " +
 				"By default (dryRun=true), or without confirm=true, it returns the plan (each workload and every value " +
 				"from -> to) and changes nothing. With dryRun=false and confirm=true it writes and returns per workload " +
 				"applied (with the pull request and commit), skipped (with the reason) or failed (with the error). " +
 				"Paused and ignored Tailorings, Tailorings without a recommendation and unchanged values are skipped. " +
-				"At most 20 workloads can change per call.",
+				"Matching workloads are handled in order; one call stops after 20 workloads that change and returns " +
+				"nextOffset: call again with the same arguments and offset=nextOffset for the next ones.",
 			InputSchema: mustInputSchema[applyRecommendationsInput](nil),
 			Annotations: writeAnnotations("Apply recommendations"),
 		}, h.mcpApplyRecommendations(writes))

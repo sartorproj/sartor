@@ -237,7 +237,7 @@ With `--mcp-allow-writes`, a sixth tool writes recommendations to Git:
 | Filter | Matches | Syntax |
 |--------|---------|--------|
 | `cluster` | `spec.target.cluster` | Name or glob (`*`, `?`, `[a-z]`, `[^a-z]`, as Go's `path.Match`; `*` does not match `/`). Empty means all clusters; `*` also matches Tailorings without a cluster. |
-| `namespace` | The target workload's namespace (`spec.target.namespace`, else the Tailoring's namespace) | Exact name. |
+| `namespace` | The target workload's namespace (`spec.target.namespace`, else the Tailoring's namespace) | Name or glob, such as `example-*`. `*` matches every namespace. |
 | `workload` | `spec.target.name` | Name or glob. A name alone matches that workload in every cluster. |
 | `labelSelector` | The labels of the **Tailoring** objects, not of the workloads | Kubernetes label selector, such as `team=example` or `tier in (web,api)`. An invalid selector is an error. |
 
@@ -245,7 +245,7 @@ With `--mcp-allow-writes`, a sixth tool writes recommendations to Git:
 
 Workloads are skipped with a reason when they cannot be applied: `noRecommendation` (not analyzed yet, or no usage samples), `paused` (`spec.paused`), `ignored` (`status.ignored`: the last pull request was closed with the `sartor-ignore` label), `targetNotFound`, `podsDisagree` (pods report different requests, for example during a rollout), `invalidWriteBack` (the `spec.writeBack` settings are invalid) and `noChange` (the bounded values equal the current ones). The first five are also reported by `list_recommendations`.
 
-Safety limits: at least one filter that can exclude workloads is required (an empty filter, or only `*` patterns, is refused); one call changes at most 20 workloads, otherwise it is refused before anything is written; at most 50 skipped workloads are listed (`skippedByReason` counts all of them); a call stops after 3 minutes and reports the workloads it did not reach as failed. The Git credentials are read from the Secret the Atelier references, only from the server's own namespace (`POD_NAMESPACE`, falling back to the service account namespace), so the server must run in the controller's namespace. Its service account needs `get` on that Secret and `update` on `tailorings/status`.
+Safety limits: at least one filter that can exclude workloads is required (an empty filter, or only `*` patterns, is refused), unless `namespace` is exactly `*`, so applying to every workload is always explicit (`{"namespace": "*"}`); matching workloads are handled in the order above and one call stops after 20 workloads that change, returning `nextOffset` (the following workloads are not examined), so call again with the same arguments and `offset` set to `nextOffset` for the next ones, after a dry run of that page; at most 50 skipped workloads are listed (`skippedByReason` counts all of them); a call stops after 3 minutes and reports the workloads it did not reach as failed. The Git credentials are read from the Secret the Atelier references, only from the server's own namespace (`POD_NAMESPACE`, falling back to the service account namespace), so the server must run in the controller's namespace. Its service account needs `get` on that Secret and `update` on `tailorings/status`.
 
 | Flag | Default | Description |
 |------|---------|-------------|

@@ -53,8 +53,12 @@ const (
 	defaultRecommendationsLimit = 50
 	maxRecommendationsLimit     = 200
 	// maxApplyWorkloads bounds the workloads one apply_recommendations call
-	// may change, so that the Git calls fit in mcpApplyTimeout.
+	// may change, so that the Git calls fit in mcpApplyTimeout; the call
+	// stops there and returns nextOffset.
 	maxApplyWorkloads = 20
+	// allNamespaces is the namespace that lets apply_recommendations select
+	// every workload, so that applying everything is always explicit.
+	allNamespaces = "*"
 	// maxListedSkips bounds the skipped workloads apply_recommendations
 	// lists; skippedByReason counts all of them.
 	maxListedSkips         = 50
@@ -111,13 +115,13 @@ func (o *MCPWriteOptions) reconciler(c client.Client) *controller.TailoringRecon
 const filterHelp = "Filters are combined with AND and match across all clusters known to this server: " +
 	"cluster matches spec.target.cluster, namespace the target workload's namespace, workload the target " +
 	"workload's name and labelSelector the labels of the Tailoring object (not of the workload). " +
-	"cluster and workload accept glob patterns (*, ?, [a-z])."
+	"cluster, namespace and workload accept glob patterns (*, ?, [a-z])."
 
 // recommendationFilterInput holds the filter arguments shared by
 // list_recommendations and apply_recommendations.
 type recommendationFilterInput struct {
 	Cluster       string `json:"cluster,omitempty" jsonschema:"Cluster name or glob pattern (*, ?, [a-z]) matched against spec.target.cluster. Omit for all clusters."`
-	Namespace     string `json:"namespace,omitempty" jsonschema:"Exact namespace of the target workload (spec.target.namespace, else the Tailoring's namespace)."`
+	Namespace     string `json:"namespace,omitempty" jsonschema:"Namespace name or glob pattern (*, ?, [a-z]) of the target workload (spec.target.namespace, else the Tailoring's namespace). Omit for all namespaces."`
 	Workload      string `json:"workload,omitempty" jsonschema:"Target workload name or glob pattern (*, ?, [a-z]), matched in every cluster."`
 	LabelSelector string `json:"labelSelector,omitempty" jsonschema:"Kubernetes label selector, such as team=example or tier in (web,api), matched against the labels of the Tailoring objects, not of the workloads."`
 }
@@ -132,6 +136,7 @@ type applyRecommendationsInput struct {
 	recommendationFilterInput
 	DryRun  *bool `json:"dryRun,omitempty" jsonschema:"Default true: return the plan and change nothing. Set false together with confirm=true to write."`
 	Confirm bool  `json:"confirm,omitempty" jsonschema:"Must be true, together with dryRun=false, to write to Git."`
+	Offset  int   `json:"offset,omitempty" jsonschema:"Number of matching workloads to skip, from nextOffset of the previous call."`
 }
 
 // recommendationFilter is a validated recommendationFilterInput. Empty
@@ -141,7 +146,10 @@ type recommendationFilter struct {
 	selector                     labels.Selector
 }
 
-var workloadPatternChars = regexp.MustCompile(`^[a-z0-9.*?\[\]^-]+$`)
+var (
+	workloadPatternChars  = regexp.MustCompile(`^[a-z0-9.*?\[\]^-]+$`)
+	namespacePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
+)
 
 func validatePattern(name, pattern string) error {
 	if _, err := path.Match(pattern, ""); err != nil {
@@ -167,7 +175,10 @@ func parseRecommendationFilter(in recommendationFilterInput) (recommendationFilt
 		}
 	}
 	if f.namespace != "" {
-		if err := validateNamespace(f.namespace); err != nil {
+		if !namespacePatternChars.MatchString(f.namespace) {
+			return recommendationFilter{}, fmt.Errorf("invalid namespace %q: must be a namespace name or a glob pattern of one", f.namespace)
+		}
+		if err := validatePattern(paramNamespace, f.namespace); err != nil {
 			return recommendationFilter{}, err
 		}
 	}
@@ -197,7 +208,7 @@ func matchesAll(pattern string) bool {
 // selective reports whether the filter can exclude any Tailoring; a filter
 // whose patterns are empty or "*" selects everything.
 func (f recommendationFilter) selective() bool {
-	return !matchesAll(f.cluster) || f.namespace != "" || !matchesAll(f.workload) ||
+	return !matchesAll(f.cluster) || !matchesAll(f.namespace) || !matchesAll(f.workload) ||
 		(f.selector != nil && !f.selector.Empty())
 }
 
@@ -207,7 +218,7 @@ func (f recommendationFilter) matches(t *autoscalingv1alpha1.Tailoring) bool {
 		return pattern == "" || ok
 	}
 	return match(f.cluster, t.Spec.Target.Cluster) &&
-		(f.namespace == "" || f.namespace == t.TargetNamespace()) &&
+		match(f.namespace, t.TargetNamespace()) &&
 		match(f.workload, t.Spec.Target.Name) &&
 		(f.selector == nil || f.selector.Matches(labels.Set(t.Labels)))
 }
@@ -497,6 +508,10 @@ type MCPApplyResult struct {
 	Message string `json:"message"`
 	// Matched is the number of Tailorings that match the filters.
 	Matched int `json:"matched"`
+	Offset  int `json:"offset"`
+	// NextOffset is set when this call stopped after maxApplyWorkloads
+	// planned workloads; the following matching workloads were not examined.
+	NextOffset *int `json:"nextOffset,omitempty"`
 	// Planned is the number of workloads with values to write.
 	Planned int `json:"planned"`
 	Applied int `json:"applied"`
@@ -572,9 +587,13 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 		if err != nil {
 			return nil, nil, err
 		}
-		if !f.selective() {
+		if !f.selective() && in.Namespace != allNamespaces {
 			return nil, nil, errors.New("refusing to apply without a filter: set cluster, namespace, workload or labelSelector " +
-				"(a pattern of only * matches everything and does not count)")
+				"(a pattern of only * matches everything and does not count), or set namespace to exactly \"*\" to apply " +
+				"in every namespace")
+		}
+		if in.Offset < 0 {
+			return nil, nil, errors.New("offset must not be negative")
 		}
 		dryRun := in.DryRun == nil || *in.DryRun
 		write := !dryRun && in.Confirm
@@ -596,7 +615,9 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 
 		r := writes.reconciler(h.client)
 		logger := log.FromContext(ctx).WithName("mcp").WithValues("tool", toolApplyRecommendations)
-		out := MCPApplyResult{Matched: len(items), SkippedByReason: map[string]int{}, Workloads: []MCPApplyItem{}}
+		out := MCPApplyResult{
+			Matched: len(items), Offset: in.Offset, SkippedByReason: map[string]int{}, Workloads: []MCPApplyItem{},
+		}
 		var planned []plannedWrite
 		skip := func(item MCPApplyItem, reason, message string) {
 			out.Skipped++
@@ -608,7 +629,11 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 			item.Result, item.Reason, item.Message = applySkipped, reason, message
 			out.Workloads = append(out.Workloads, item)
 		}
-		for i := range items {
+		for i := min(in.Offset, len(items)); i < len(items); i++ {
+			if len(planned) == maxApplyWorkloads {
+				out.NextOffset = &i
+				break
+			}
 			t := &items[i]
 			ref, target := refsOf(t)
 			item := MCPApplyItem{Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target}
@@ -635,10 +660,6 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 			out.Workloads = append(out.Workloads, item)
 		}
 		out.Planned = len(planned)
-		if len(planned) > maxApplyWorkloads {
-			return nil, nil, fmt.Errorf("%d workloads would change, but one call applies at most %d; narrow the filters "+
-				"(list_recommendations shows the matching workloads)", len(planned), maxApplyWorkloads)
-		}
 
 		if !write {
 			out.DryRun = true
@@ -646,14 +667,15 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 			case len(planned) == 0:
 				out.Message = "Dry run: no matching workload has a recommendation to apply. Nothing was changed."
 			case dryRun:
-				out.Message = "Dry run: nothing was changed. To write these changes to Git, call again with the same filters, dryRun=false and confirm=true."
+				out.Message = "Dry run: nothing was changed. To write these changes to Git, call again with the same filters, offset, dryRun=false and confirm=true."
 			default:
-				out.Message = "confirm is not true: nothing was changed. To write these changes to Git, call again with the same filters, dryRun=false and confirm=true."
+				out.Message = "confirm is not true: nothing was changed. To write these changes to Git, call again with the same filters, offset, dryRun=false and confirm=true."
 			}
+			out.Message += moreWorkloadsMessage(out.NextOffset)
 			return nil, out, nil
 		}
 		if len(planned) == 0 {
-			out.Message = "No matching workload has a recommendation to apply. Nothing was changed."
+			out.Message = "No matching workload has a recommendation to apply. Nothing was changed." + moreWorkloadsMessage(out.NextOffset)
 			return nil, out, nil
 		}
 
@@ -672,9 +694,18 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 				out.Failed++
 			}
 		}
-		out.Message = fmt.Sprintf("Applied %d, failed %d, skipped %d.", out.Applied, out.Failed, out.Skipped)
+		out.Message = fmt.Sprintf("Applied %d, failed %d, skipped %d.", out.Applied, out.Failed, out.Skipped) +
+			moreWorkloadsMessage(out.NextOffset)
 		return nil, out, nil
 	}
+}
+
+func moreWorkloadsMessage(nextOffset *int) string {
+	if nextOffset == nil {
+		return ""
+	}
+	return fmt.Sprintf(" One call changes at most %d workloads and more matching workloads were not examined: "+
+		"call again with offset=%d.", maxApplyWorkloads, *nextOffset)
 }
 
 // applyOne writes one planned workload back to Git and records the result
