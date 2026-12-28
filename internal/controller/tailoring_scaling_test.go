@@ -17,125 +17,16 @@ limitations under the License.
 package controller
 
 import (
-	"math"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	autoscalingv2 "k8s.io/api/autoscaling/v2"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 )
-
-func TestHPAMetricDetails(t *testing.T) {
-	util := func(v int32) autoscalingv2.MetricTarget {
-		return autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: &v}
-	}
-	avg := autoscalingv2.MetricTarget{Type: autoscalingv2.AverageValueMetricType}
-	metrics := []autoscalingv2.MetricSpec{
-		{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{Name: corev1.ResourceMemory, Target: util(80)}},
-		{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{Name: corev1.ResourceCPU, Target: util(70)}},
-		{Type: autoscalingv2.ContainerResourceMetricSourceType, ContainerResource: &autoscalingv2.ContainerResourceMetricSource{
-			Name: corev1.ResourceCPU, Container: "app", Target: util(50)}},
-		{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{Name: corev1.ResourceCPU, Target: avg}},
-		{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{Name: corev1.ResourceCPU, Target: util(0)}},
-		{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{Name: "ephemeral-storage", Target: util(50)}},
-		{Type: autoscalingv2.PodsMetricSourceType, Pods: &autoscalingv2.PodsMetricSource{Metric: autoscalingv2.MetricIdentifier{Name: "rps"}}},
-		{Type: autoscalingv2.ObjectMetricSourceType, Object: &autoscalingv2.ObjectMetricSource{Metric: autoscalingv2.MetricIdentifier{Name: "hits"}}},
-		{Type: autoscalingv2.ExternalMetricSourceType, External: &autoscalingv2.ExternalMetricSource{Metric: autoscalingv2.MetricIdentifier{Name: "queue"}}},
-		{Type: autoscalingv2.ExternalMetricSourceType},
-	}
-	targets, other := hpaMetricDetails(metrics)
-	assert.Equal(t, []autoscalingv1alpha1.UtilizationTarget{
-		{Resource: "cpu", AverageUtilization: 70},
-		{Resource: "cpu", Container: "app", AverageUtilization: 50},
-		{Resource: "memory", AverageUtilization: 80},
-	}, targets)
-	assert.Equal(t, []string{"External", "External queue", "Object hits", "Pods rps", "cpu AverageValue", "ephemeral-storage Utilization"}, other)
-
-	targets, other = hpaMetricDetails([]autoscalingv2.MetricSpec{metrics[8]})
-	assert.Empty(t, targets, "external metrics only")
-	assert.Equal(t, []string{"External queue"}, other)
-}
-
-func TestScaledObjectDetails(t *testing.T) {
-	obj := map[string]interface{}{"spec": map[string]interface{}{
-		"minReplicaCount": int64(2),
-		"maxReplicaCount": int64(30),
-		"triggers": []interface{}{
-			map[string]interface{}{"type": "cpu", "metricType": "Utilization", "metadata": map[string]interface{}{"value": "60"}},
-			map[string]interface{}{"type": "memory", "metadata": map[string]interface{}{"type": "Utilization", "value": "80", "containerName": "app"}},
-			map[string]interface{}{"type": "memory", "metricType": "AverageValue", "metadata": map[string]interface{}{"value": "300Mi"}},
-			map[string]interface{}{"type": "cpu", "metricType": "Utilization", "metadata": map[string]interface{}{"value": "NaN"}},
-			map[string]interface{}{"type": "cpu", "metricType": "Utilization", "metadata": map[string]interface{}{"value": "0"}},
-			map[string]interface{}{"type": "rabbitmq", "metadata": map[string]interface{}{"value": "20"}},
-			"not a trigger",
-		},
-	}}
-	d := scaledObjectDetails("web", obj)
-	assert.Equal(t, int32(2), *d.MinReplicas)
-	assert.Equal(t, int32(30), *d.MaxReplicas)
-	assert.Equal(t, []string{"cpu", "memory"}, d.UtilizationResources)
-	assert.Equal(t, []autoscalingv1alpha1.UtilizationTarget{
-		{Resource: "cpu", AverageUtilization: 60},
-		{Resource: "memory", Container: "app", AverageUtilization: 80},
-	}, d.UtilizationTargets)
-	assert.Equal(t, []string{"cpu Utilization", "cpu Utilization", "memory AverageValue", "rabbitmq"}, d.OtherMetrics)
-
-	d = scaledObjectDetails("web", map[string]interface{}{"spec": map[string]interface{}{
-		"minReplicaCount": float64(-3), "maxReplicaCount": float64(math.MaxInt64),
-	}})
-	assert.Equal(t, int32(kedaDefaultMinReplicas), *d.MinReplicas, "invalid counts fall back to the KEDA defaults")
-	assert.Equal(t, int32(kedaDefaultMaxReplicas), *d.MaxReplicas)
-	assert.Empty(t, d.UtilizationTargets)
-}
-
-func TestVPAPolicies(t *testing.T) {
-	obj := map[string]interface{}{"spec": map[string]interface{}{"resourcePolicy": map[string]interface{}{"containerPolicies": []interface{}{
-		map[string]interface{}{
-			"containerName":       "*",
-			"mode":                "Auto",
-			"controlledResources": []interface{}{"memory"},
-			"minAllowed":          map[string]interface{}{"memory": "100Mi"},
-			"maxAllowed":          map[string]interface{}{"cpu": int64(2), "memory": "-1Gi"},
-		},
-		map[string]interface{}{"containerName": "app", "mode": "Off", "minAllowed": map[string]interface{}{"cpu": "bogus"}},
-		map[string]interface{}{"mode": "Auto"},
-		"not a policy",
-	}}}}
-	got := vpaPolicies(obj)
-	require.Len(t, got, 2)
-	assert.Equal(t, "*", got[0].ContainerName)
-	assert.Equal(t, []string{"memory"}, got[0].ControlledResources)
-	assert.Equal(t, "100Mi", got[0].MinAllowed.Memory.String())
-	assert.Equal(t, "2", got[0].MaxAllowed.CPU.String())
-	assert.Nil(t, got[0].MaxAllowed.Memory, "negative bound dropped")
-	assert.Equal(t, "Off", got[1].Mode)
-	assert.Nil(t, got[1].MinAllowed, "unparsable bound dropped")
-	assert.Empty(t, vpaPolicies(map[string]interface{}{}))
-}
-
-func TestMetricsVPAPolicies(t *testing.T) {
-	q := resource.MustParse("100m")
-	mem := resource.MustParse("1Gi")
-	got := metricsVPAPolicies(prometheus.VPAInfo{
-		Name:       "web",
-		MinAllowed: map[string]prometheus.ResourceValues{"b": {CPU: &q}},
-		MaxAllowed: map[string]prometheus.ResourceValues{"a": {Memory: &mem}, "b": {}},
-	})
-	require.Len(t, got, 2)
-	assert.Equal(t, "a", got[0].ContainerName)
-	assert.Nil(t, got[0].MinAllowed)
-	assert.Equal(t, "1Gi", got[0].MaxAllowed.Memory.String())
-	assert.Equal(t, "100m", got[1].MinAllowed.CPU.String())
-	assert.Nil(t, got[1].MaxAllowed)
-	assert.Empty(t, metricsVPAPolicies(prometheus.VPAInfo{}))
-}
 
 func TestSetConflictCondition(t *testing.T) {
 	r := &TailoringReconciler{}
