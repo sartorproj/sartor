@@ -46,9 +46,14 @@ const (
 	// change slowly, whose autocorrelation only decays.
 	minProminence = 0.1
 	// similarConfidence is the difference in autocorrelation below which the
-	// shorter of two periods is preferred: a series that repeats daily also
-	// repeats every two days.
+	// shorter of two periods is preferred.
 	similarConfidence = 0.05
+	// multipleConfidence replaces similarConfidence when the longer period is
+	// a multiple of the shorter one, unless it is a natural cycle. A series
+	// that repeats daily also repeats every two days, and slow changes on top
+	// of it can make either look stronger. A series that really repeats every
+	// two days hardly resembles itself after one.
+	multipleConfidence = 0.3
 	// periodTolerance is the smallest relative error allowed when a measured
 	// period is compared with a natural cycle or the length of the series.
 	periodTolerance = 0.05
@@ -89,7 +94,7 @@ func DetectPeriod(values []float64, interval time.Duration) (period time.Duratio
 	threshold := float64(n) * variance * -math.Log(-math.Expm1(math.Log1p(-falseAlarmRate)/bins))
 
 	maxLag := int(float64(n) / MinCycles * (1 + periodTolerance))
-	best := 0
+	best, strongest := 0, 0.0
 	for k := size / minLag; k >= 1; k-- {
 		if spectrum[k] <= threshold || spectrum[k] < spectrum[k-1] || spectrum[k] < spectrum[k+1] {
 			continue
@@ -99,14 +104,19 @@ func DetectPeriod(values []float64, interval time.Duration) (period time.Duratio
 			continue
 		}
 		// Candidates are visited from the shortest period to the longest.
-		// Ones close together are the same period, blurred by noise.
+		// Ones close together are the same period, blurred by noise. A longer
+		// one must also beat those already rejected, so that it does not win
+		// only because many were tried.
 		needed := similarConfidence
 		if 2*lag < 3*best {
 			needed = 0
+		} else if isMultiple(lag, best) && naturalCycle(lag, interval, periodTolerance) == 0 {
+			needed = multipleConfidence
 		}
-		if best == 0 || acf[lag] > acf[best]+needed {
+		if best == 0 || acf[lag] > strongest+needed {
 			best = lag
 		}
+		strongest = math.Max(strongest, acf[lag])
 	}
 	if best == 0 {
 		return 0, 0
@@ -115,14 +125,35 @@ func DetectPeriod(values []float64, interval time.Duration) (period time.Duratio
 	period = time.Duration(best) * interval
 	// Few cycles only locate the period roughly.
 	tolerance := math.Max(periodTolerance, float64(best)/float64(2*n))
-	for _, cycle := range naturalCycles {
+	if cycle := naturalCycle(best, interval, tolerance); cycle > 0 {
 		lag := int(math.Round(float64(cycle) / float64(interval)))
-		if math.Abs(float64(period-cycle)) <= tolerance*float64(cycle) &&
-			lag <= maxLag && acf[lag] >= acf[best]-similarConfidence {
+		if lag <= maxLag && acf[lag] >= acf[best]-similarConfidence {
 			period, best = cycle, lag
 		}
 	}
 	return period, math.Min(acf[best], 1)
+}
+
+// naturalCycle returns the natural cycle that lag samples are close to, or 0.
+// tolerance is the largest relative error.
+func naturalCycle(lag int, interval time.Duration, tolerance float64) time.Duration {
+	period := time.Duration(lag) * interval
+	for _, cycle := range naturalCycles {
+		if math.Abs(float64(period-cycle)) <= tolerance*float64(cycle) {
+			return cycle
+		}
+	}
+	return 0
+}
+
+// isMultiple reports whether lag is about a multiple of shorter, which may be 0
+// for none.
+func isMultiple(lag, shorter int) bool {
+	if shorter == 0 {
+		return false
+	}
+	ratio := float64(lag) / float64(shorter)
+	return math.Abs(ratio-math.Round(ratio)) <= periodTolerance*ratio
 }
 
 // autocorrelationPeak returns the lag of the highest autocorrelation around
