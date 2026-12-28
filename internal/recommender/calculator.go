@@ -41,7 +41,7 @@ func NewCalculator() *Calculator {
 
 	// Register default strategies
 	calc.registry.Register(strategy.NewPercentileStrategy())
-	calc.registry.Register(strategy.NewDSPStrategy(60 * time.Second))
+	calc.registry.Register(strategy.NewDSPStrategy(strategy.DefaultDSPSampleInterval))
 	calc.registry.Register(strategy.NewARIMAStrategy(strategy.DefaultARIMASampleInterval))
 
 	return calc

@@ -416,57 +416,6 @@ func TestARIMAStrategy_GapsAndInvalidSamples(t *testing.T) {
 	}
 }
 
-func TestARIMAStrategy_PrepareSeries(t *testing.T) {
-	s := NewARIMAStrategy(5 * time.Minute)
-
-	values, start, interval, err := s.prepareSeries(usage(30*samplesPerDay, 1, func(i int, _ *rand.Rand) float64 { return float64(i) }), 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(values) > 1000 || interval != 45*time.Minute || start != testStart || int64(arimaDay)%int64(interval) != 0 {
-		t.Errorf("len %d interval %s start %d", len(values), interval, start)
-	}
-	if values[0] != 8 || values[1] != 17 {
-		t.Errorf("buckets keep the max sample: %v", values[:2])
-	}
-
-	gaps := usage(60, 1, func(i int, _ *rand.Rand) float64 { return float64(i) })
-	gaps = append(gaps[:10], gaps[13:]...)
-	values, _, interval, err = s.prepareSeries(gaps, 1000)
-	if err != nil || interval != 5*time.Minute || len(values) != 60 {
-		t.Fatalf("len %d interval %s err %v", len(values), interval, err)
-	}
-	for i := 9; i <= 13; i++ {
-		if values[i] != float64(i) {
-			t.Errorf("values[%d] = %v, want linear interpolation %d", i, values[i], i)
-		}
-	}
-
-	hourly := make([]prometheus.TimeSeriesPoint, 200)
-	for i := range hourly {
-		hourly[i] = prometheus.TimeSeriesPoint{Timestamp: testStart + int64(i)*3600, Value: float64(i % 24)}
-	}
-	if _, _, interval, err = s.prepareSeries(hourly, 1000); err != nil || interval != time.Hour {
-		t.Errorf("coarser history keeps its resolution: %s %v", interval, err)
-	}
-
-	same := make([]prometheus.TimeSeriesPoint, 60)
-	if _, _, _, err = s.prepareSeries(same, 1000); err == nil || !strings.Contains(err.Error(), "one timestamp") {
-		t.Errorf("err = %v", err)
-	}
-
-	stale := append([]prometheus.TimeSeriesPoint{{Timestamp: 0, Value: 1}}, usage(100, 1, func(int, *rand.Rand) float64 { return 1 })...)
-	if _, _, _, err = s.prepareSeries(stale, 1000); err == nil || !strings.Contains(err.Error(), "gaps") {
-		t.Errorf("a single stale sample leaves the buckets empty: %v", err)
-	}
-
-	extreme := usage(100, 1, func(int, *rand.Rand) float64 { return 1 })
-	extreme[0].Timestamp, extreme[99].Timestamp = math.MinInt64, math.MaxInt64
-	if _, _, _, err = s.prepareSeries(extreme, 1000); err == nil || !strings.Contains(err.Error(), "out of range") {
-		t.Errorf("err = %v", err)
-	}
-}
-
 func TestARIMAStrategy_SeasonalPeriods(t *testing.T) {
 	tests := []struct {
 		interval time.Duration

@@ -21,7 +21,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
@@ -194,19 +193,28 @@ func TestExplain_PercentileInputs(t *testing.T) {
 }
 
 func TestExplain_DSP(t *testing.T) {
-	recs, err := NewDSPStrategy(time.Hour).Calculate(context.Background(), []prometheus.ContainerMetrics{sampleMetrics()}, nil,
-		StrategyConfig{SafetyRails: SafetyRailsConfig{MinCPU: qty("2")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := recs[0]
-	assertExplained(t, rec)
+	m := historyMetrics(dailySeries, nil)
+	rec := calculateDSP(t, m, autoscalingv1alpha1.ResourceRequirements{},
+		StrategyConfig{SafetyRails: SafetyRailsConfig{MinCPU: qty("20")}})
 	steps := rec.Explanation.Steps(CPURequest)
-	if steps[0].Basis != autoscalingv1alpha1.StepBasisBusiestPod {
-		t.Errorf("DSP starts from the busiest pod: %+v", steps[0])
+	if len(steps) != 3 || steps[0].Key != "dspPrediction" || steps[1].Key != "margin" || steps[2].Key != "minCPU" {
+		t.Fatalf("steps = %s", stepKeys(steps))
 	}
-	if last := steps[len(steps)-1]; last.Key != "minCPU" || last.Output.Value != "2000" {
+	if steps[0].Basis != autoscalingv1alpha1.StepBasisBusiestPod || !strings.Contains(steps[0].Label, "P95 of the next 24h0m0s cycle") {
+		t.Errorf("first step = %+v", steps[0])
+	}
+	if steps[1].Label != "Added the 20% margin" {
+		t.Errorf("margin label = %q", steps[1].Label)
+	}
+	if last := steps[2]; last.Output.Value != "20000" {
 		t.Errorf("last step = %+v", last)
+	}
+	if first := rec.Explanation.Steps(CPULimit)[0]; first.Key != "dspPredictionMax" || !strings.HasPrefix(first.Label, "Maximum of") {
+		t.Errorf("first limit step = %+v", first)
+	}
+	first := rec.Explanation.Steps(MemoryRequest)[0]
+	if first.Key != "p95" || !strings.HasSuffix(first.Label, "because the dsp strategy cannot predict from the usage history: no usage history") {
+		t.Errorf("fallback step = %+v", first)
 	}
 }
 

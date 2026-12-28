@@ -47,18 +47,21 @@ type Strategy interface {
 **Location**: `internal/recommender/strategy/dsp.go`
 
 **Features:**
+- **Usage History**: Predicts from the CPU and memory usage history, queried by the controller because the strategy implements `HistoryStrategy`
 - **Period Detection**: Uses FFT and ACF to detect daily/weekly patterns
 - **Two Prediction Methods**:
   - `maxValue`: Takes max value at each time position across cycles
   - `fft`: Filters frequency components and reconstructs signal
-- **Preprocessing**: Data imputation, outlier removal, normalization
-- **Peak Detection**: Identifies anomalous peaks in time series
+- **Preparation**: `preprocessing.RegularSeries` (shared with ARIMA) drops invalid samples and interpolates gaps
+- **Peak Detection**: Counts the peaks of the usage history (optional)
+- **Fallback**: Uses the percentile result per resource when the history is unusable or does not repeat, and records the reason in the explanation and the metadata
 
 **DSP Processor**: `internal/recommender/dsp/dsp.go`
-- FFT-based frequency analysis
-- Autocorrelation Function (ACF) for period verification
-- Random permutation threshold calculation
-- Peak verification using linear regression
+- `DetectPeriod`: FFT with an analytic significance threshold, verified with the Autocorrelation Function (ACF)
+- `Autocorrelation`: Linear autocorrelation at one lag
+- `PredictFFT` and `PredictMaxValue`: The next cycle
+
+See [DSP Strategy Deep Dive](dsp-strategy.md).
 
 ### 3. ARIMA Strategy
 
@@ -101,7 +104,6 @@ spec:
   strategy: "dsp"  # or "percentile"
   parameters:
     enablePeakDetection: true
-    enableNormalization: false
     method: "fft"
     marginFraction: 0.2
     lowAmplitudeThreshold: 1.0
@@ -137,7 +139,6 @@ spec:
     enablePeakDetection: true
     method: "fft"
     marginFraction: 0.15
-    highFrequencyThreshold: 0.01
 ```
 
 ### DSP Strategy with maxValue
@@ -210,7 +211,7 @@ Conversion functions handle the mapping between formats.
 
 ### DSP Strategy
 - **Time Complexity**: O(N log N) for FFT, where N is number of samples
-- **Memory**: Stores full time series
+- **Memory**: Stores the usage history for each container
 - **Best for**: Batch analysis, periodic workloads
 
 ### ARIMA Strategy
@@ -235,7 +236,6 @@ Potential additions:
 - **Machine Learning Strategy**: Use ML models for prediction
 - **Hybrid Strategy**: Combine multiple strategies
 - **Adaptive Strategy Selection**: Auto-select best strategy based on workload patterns
-- **Real-time Time Series**: Fetch actual historical data from Prometheus (currently uses synthetic data)
 
 ## References
 

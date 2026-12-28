@@ -33,6 +33,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/recommender/preprocessing"
 )
 
 const (
@@ -72,12 +73,6 @@ const (
 	arimaFixedMaxSD = 1
 	arimaFixedMaxSQ = 2
 
-	// arimaMinSamples is the shortest series (after downsampling) a model
-	// is fitted to.
-	arimaMinSamples = 48
-	// arimaMaxGapRatio is the largest share of missing samples that is
-	// interpolated before the history is considered unusable.
-	arimaMaxGapRatio = 0.2
 	// arimaMaxGrowth rejects forecasts whose upper bound exceeds the
 	// observed peak by more than this factor as a diverging fit.
 	arimaMaxGrowth = 10
@@ -87,7 +82,7 @@ const (
 	// arimaMinSeasonalPeriod is the shortest seasonal period in samples.
 	arimaMinSeasonalPeriod = 4
 
-	arimaMetaFallback = "_fallback"
+	metaFallback = "_fallback"
 
 	arimaDay  = 24 * time.Hour
 	arimaWeek = 7 * arimaDay
@@ -100,7 +95,7 @@ const (
 	paramMaxChangePercent      = "maxChangePercent"
 )
 
-var arimaPostProcessingKeys = []string{paramRequestsBufferPercent, paramLimitsBufferPercent, paramMaxChangePercent}
+var postProcessingKeys = []string{paramRequestsBufferPercent, paramLimitsBufferPercent, paramMaxChangePercent}
 
 // Parameters that select the model.
 const (
@@ -143,11 +138,14 @@ func (s *ARIMAStrategy) Name() string {
 // HistoryStep returns the sample interval, coarsened for long windows so the
 // history stays within prometheus.MaxHistoryPoints samples.
 func (s *ARIMAStrategy) HistoryStep(window time.Duration) time.Duration {
-	step := s.sampleInterval
-	if minStep := window / prometheus.MaxHistoryPoints; step < minStep {
-		step = minStep.Truncate(time.Second) + time.Second
+	return historyStep(s.sampleInterval, window)
+}
+
+func historyStep(sampleInterval, window time.Duration) time.Duration {
+	if minStep := window / prometheus.MaxHistoryPoints; sampleInterval < minStep {
+		return minStep.Truncate(time.Second) + time.Second
 	}
-	return step
+	return sampleInterval
 }
 
 // arimaParams holds the parsed FitProfile parameters.
@@ -249,7 +247,7 @@ func (s *ARIMAStrategy) calculateForContainer(
 		{resourceTypeMemory, mem, memErr, memoryQuantity},
 	} {
 		if r.err != nil {
-			rec.Metadata[r.name+arimaMetaFallback] = "percentile: " + r.err.Error()
+			rec.Metadata[r.name+metaFallback] = "percentile: " + r.err.Error()
 			rec.Confidence = math.Min(rec.Confidence, 0.8)
 			continue
 		}
@@ -323,7 +321,7 @@ func (s *ARIMAStrategy) fit(ctx context.Context, history []prometheus.TimeSeries
 	if len(history) == 0 {
 		return f, errors.New("no usage history")
 	}
-	values, start, interval, err := s.prepareSeries(history, params.maxSamples)
+	values, start, interval, err := preprocessing.RegularSeries(history, s.sampleInterval, params.maxSamples)
 	if err != nil {
 		return f, err
 	}
@@ -454,93 +452,6 @@ func upperBound(upper []float64, peak float64) (float64, error) {
 	return bound, nil
 }
 
-// prepareSeries turns raw history into a regular series of at most
-// maxSamples values. Samples that are not finite or negative are dropped,
-// samples are aggregated with max into buckets of a common interval
-// (preserving peaks), and short gaps are filled by linear interpolation.
-// It returns the values, the timestamp of the first bucket and the interval.
-func (s *ARIMAStrategy) prepareSeries(history []prometheus.TimeSeriesPoint, maxSamples int) ([]float64, int64, time.Duration, error) {
-	points := make([]prometheus.TimeSeriesPoint, 0, len(history))
-	for _, p := range history {
-		if !math.IsNaN(p.Value) && !math.IsInf(p.Value, 0) && p.Value >= 0 {
-			points = append(points, p)
-		}
-	}
-	if len(points) < arimaMinSamples {
-		return nil, 0, 0, fmt.Errorf("history too short: %d valid samples, need %d", len(points), arimaMinSamples)
-	}
-	sort.SliceStable(points, func(i, j int) bool { return points[i].Timestamp < points[j].Timestamp })
-
-	diffs := make([]int64, 0, len(points)-1)
-	for i := 1; i < len(points); i++ {
-		if d := points[i].Timestamp - points[i-1].Timestamp; d > 0 {
-			diffs = append(diffs, d)
-		}
-	}
-	if len(diffs) == 0 {
-		return nil, 0, 0, errors.New("history too short: all samples share one timestamp")
-	}
-	sort.Slice(diffs, func(i, j int) bool { return diffs[i] < diffs[j] })
-	base := max(int64(s.sampleInterval/time.Second), diffs[len(diffs)/2], 1)
-
-	first, last := points[0].Timestamp, points[len(points)-1].Timestamp
-	if last-first <= 0 {
-		return nil, 0, 0, errors.New("history timestamps are out of range")
-	}
-	factor := max((last-first)/base/int64(maxSamples)+1, 1)
-	// Prefer an interval that divides a day so seasonal periods are whole.
-	daySeconds := int64(arimaDay / time.Second)
-	for f := factor; f <= 2*factor && base*f <= daySeconds; f++ {
-		if daySeconds%(base*f) == 0 {
-			factor = f
-			break
-		}
-	}
-	interval := base * factor
-
-	n := int((last-first)/interval) + 1
-	values := make([]float64, n)
-	filled := make([]bool, n)
-	for _, p := range points {
-		i := int((p.Timestamp - first) / interval)
-		if !filled[i] || p.Value > values[i] {
-			values[i] = p.Value
-		}
-		filled[i] = true
-	}
-	if n < arimaMinSamples {
-		return nil, 0, 0, fmt.Errorf("history too short: %d samples at %s, need %d", n, time.Duration(interval)*time.Second, arimaMinSamples)
-	}
-
-	missing := 0
-	for _, ok := range filled {
-		if !ok {
-			missing++
-		}
-	}
-	if ratio := float64(missing) / float64(n); ratio > arimaMaxGapRatio {
-		return nil, 0, 0, fmt.Errorf("history has too many gaps: %.0f%% of samples missing", ratio*100)
-	}
-	interpolateGaps(values, filled)
-	return values, first, time.Duration(interval) * time.Second, nil
-}
-
-// interpolateGaps fills unfilled values linearly between their filled
-// neighbours. The first and last values must be filled.
-func interpolateGaps(values []float64, filled []bool) {
-	prev := 0
-	for i := 1; i < len(values); i++ {
-		if !filled[i] {
-			continue
-		}
-		for j := prev + 1; j < i; j++ {
-			frac := float64(j-prev) / float64(i-prev)
-			values[j] = values[prev] + frac*(values[i]-values[prev])
-		}
-		prev = i
-	}
-}
-
 func minMax(values []float64) (lo, hi float64) {
 	lo, hi = values[0], values[0]
 	for _, v := range values[1:] {
@@ -621,7 +532,7 @@ func parseARIMAForecastParameters(parameters map[string]interface{}, p *arimaPar
 		return fmt.Errorf("maxSamples must be a whole number, got %g", maxSamples)
 	}
 	p.maxSamples = int(maxSamples)
-	for _, key := range arimaPostProcessingKeys {
+	for _, key := range postProcessingKeys {
 		if _, err := numberParam(parameters, key, 0, 0, 1000); err != nil {
 			return err
 		}

@@ -15,7 +15,6 @@ spec:
     minNumOfSpectrumItems: 10
     maxNumOfSpectrumItems: 20
     enablePeakDetection: true
-    enableNormalization: false
   priority: 0
   labels:
     strategy: dsp

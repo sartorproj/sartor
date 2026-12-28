@@ -400,121 +400,101 @@ func TestPercentileStrategy_LimitsCoverRequests(t *testing.T) {
 
 func TestDSPStrategy_LimitsCoverRequests(t *testing.T) {
 	tests := []struct {
-		name string
-		// sampleInterval selects the path: at one minute the default daily
-		// period does not fit the synthetic history and the strategy falls
-		// back to P95/P99; at one hour it uses the DSP prediction.
-		sampleInterval               time.Duration
-		metrics                      prometheus.ContainerMetrics
-		config                       StrategyConfig
-		wantReqCPU, wantLimCPU       string
-		wantReqMem, wantLimMem       string
-		wantRaisedCPU, wantRaisedMem bool
+		name                   string
+		metrics                prometheus.ContainerMetrics
+		config                 StrategyConfig
+		wantReqCPU, wantLimCPU string
+		wantReqMem, wantLimMem string
+		wantRaisedCPU          bool
 	}{
 		{
-			name:           "fallback with the minimum safety rail lifting only the request",
-			sampleInterval: time.Minute,
+			name: "fallback with the minimum safety rail lifting request and limit",
 			metrics: prometheus.ContainerMetrics{
 				ContainerName: "app",
 				P95CPU:        qty("50m"), P99CPU: qty("100m"),
 				P95Memory: qty("50Mi"), P99Memory: qty("100Mi"),
 			},
-			config:        StrategyConfig{SafetyRails: SafetyRailsConfig{MinCPU: qty("200m"), MinMemory: qty("200Mi")}},
-			wantReqCPU:    "200m",
-			wantLimCPU:    "200m",
-			wantReqMem:    "200Mi",
-			wantLimMem:    "200Mi",
-			wantRaisedCPU: true,
-			wantRaisedMem: true,
+			config:     StrategyConfig{SafetyRails: SafetyRailsConfig{MinCPU: qty("200m"), MinMemory: qty("200Mi")}},
+			wantReqCPU: "200m",
+			wantLimCPU: "200m",
+			wantReqMem: "200Mi",
+			wantLimMem: "200Mi",
 		},
 		{
-			name:           "fallback with P95 above P99",
-			sampleInterval: time.Minute,
+			name: "fallback with P95 above P99",
 			metrics: prometheus.ContainerMetrics{
 				ContainerName: "app",
 				P95CPU:        qty("300m"), P99CPU: qty("200m"),
 				P95Memory: qty("100Mi"), P99Memory: qty("200Mi"),
 			},
-			wantReqCPU:    "300m",
-			wantLimCPU:    "300m",
-			wantReqMem:    "100Mi",
-			wantLimMem:    "200Mi",
+			wantReqCPU:    "360m",
+			wantLimCPU:    "360m",
+			wantReqMem:    "120Mi",
+			wantLimMem:    "260Mi",
 			wantRaisedCPU: true,
 		},
 		{
-			name:           "fallback with quota capping request and limit",
-			sampleInterval: time.Minute,
+			name: "fallback with quota capping request and limit",
 			metrics: prometheus.ContainerMetrics{
 				ContainerName: "app",
 				P95CPU:        qty("3"), P99CPU: qty("2"),
 				P95Memory: qty("3Gi"), P99Memory: qty("2Gi"),
 			},
-			config:        StrategyConfig{ResourceQuota: &ResourceQuotaConfig{CPULimit: qty("2500m"), MemoryLimit: qty("1Gi")}},
-			wantReqCPU:    "2500m",
-			wantLimCPU:    "2500m",
-			wantReqMem:    "1Gi",
-			wantLimMem:    "1Gi",
-			wantRaisedCPU: true,
+			config:     StrategyConfig{ResourceQuota: &ResourceQuotaConfig{CPULimit: qty("2500m"), MemoryLimit: qty("1Gi")}},
+			wantReqCPU: "2500m",
+			wantLimCPU: "2500m",
+			wantReqMem: "1Gi",
+			wantLimMem: "1Gi",
 		},
 		{
-			name:           "fallback without P99 does not invent a limit",
-			sampleInterval: time.Minute,
-			metrics:        prometheus.ContainerMetrics{ContainerName: "app", P95CPU: qty("100m"), P95Memory: qty("100Mi")},
-			config:         StrategyConfig{SafetyRails: SafetyRailsConfig{MinCPU: qty("200m")}},
-			wantReqCPU:     "200m",
-			wantReqMem:     "100Mi",
+			name:       "fallback without P99 does not invent a limit",
+			metrics:    prometheus.ContainerMetrics{ContainerName: "app", P95CPU: qty("100m"), P95Memory: qty("100Mi")},
+			config:     StrategyConfig{SafetyRails: SafetyRailsConfig{MinCPU: qty("200m")}},
+			wantReqCPU: "200m",
+			wantReqMem: "120Mi",
 		},
 		{
-			name:           "fallback with equal values",
-			sampleInterval: time.Minute,
+			name: "fallback with equal values and buffers",
 			metrics: prometheus.ContainerMetrics{
 				ContainerName: "app",
 				P95CPU:        qty("100m"), P99CPU: qty("100m"),
 				P95Memory: qty("100Mi"), P99Memory: qty("100Mi"),
 			},
+			config:     StrategyConfig{Parameters: map[string]interface{}{paramRequestsBufferPercent: 0.0, paramLimitsBufferPercent: 0.0}},
 			wantReqCPU: "100m",
 			wantLimCPU: "100m",
 			wantReqMem: "100Mi",
 			wantLimMem: "100Mi",
 		},
 		{
-			name:           "prediction with the minimum safety rail lifting only the request",
-			sampleInterval: time.Hour,
-			metrics:        sampleMetrics(),
-			config:         StrategyConfig{SafetyRails: SafetyRailsConfig{MinCPU: qty("2"), MinMemory: qty("4Gi")}},
-			wantReqCPU:     "2",
-			wantLimCPU:     "2",
-			wantReqMem:     "4Gi",
-			wantLimMem:     "4Gi",
-			wantRaisedCPU:  true,
-			wantRaisedMem:  true,
+			name:       "prediction with the minimum safety rail lifting request and limit",
+			metrics:    historyMetrics(dailySeries, scaled(dailySeries, 512*mib)),
+			config:     StrategyConfig{SafetyRails: SafetyRailsConfig{MinCPU: qty("4"), MinMemory: qty("4Gi")}},
+			wantReqCPU: "4",
+			wantLimCPU: "4",
+			wantReqMem: "4Gi",
+			wantLimMem: "4Gi",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			recs, err := NewDSPStrategy(tt.sampleInterval).Calculate(context.Background(), []prometheus.ContainerMetrics{tt.metrics}, nil, tt.config)
-			if err != nil {
-				t.Fatalf("Calculate: %v", err)
-			}
-			rec := recs[0]
+			rec := calculateDSP(t, tt.metrics, autoscalingv1alpha1.ResourceRequirements{}, tt.config)
 			_, predicted := rec.Metadata["cpu_period"]
-			if wantPredicted := tt.sampleInterval == time.Hour; predicted != wantPredicted {
+			if wantPredicted := tt.metrics.CPUHistory != nil; predicted != wantPredicted {
 				t.Fatalf("cpu prediction used = %v, want %v (metadata %v)", predicted, wantPredicted, rec.Metadata)
 			}
 			assertQty(t, "requests.cpu", rec.Requests.CPU, tt.wantReqCPU)
 			assertQty(t, "limits.cpu", rec.Limits.CPU, tt.wantLimCPU)
 			assertQty(t, "requests.memory", rec.Requests.Memory, tt.wantReqMem)
 			assertQty(t, "limits.memory", rec.Limits.Memory, tt.wantLimMem)
-			assertLimitsCoverRequests(t, rec, tt.wantRaisedCPU, tt.wantRaisedMem)
+			assertLimitsCoverRequests(t, rec, tt.wantRaisedCPU, false)
 		})
 	}
 
 	t.Run("fallback does not modify the input metrics", func(t *testing.T) {
 		m := prometheus.ContainerMetrics{ContainerName: "app", P95CPU: qty("300m"), P99CPU: qty("200m")}
-		if _, err := NewDSPStrategy(time.Minute).Calculate(context.Background(), []prometheus.ContainerMetrics{m}, nil, StrategyConfig{}); err != nil {
-			t.Fatal(err)
-		}
+		calculateDSP(t, m, autoscalingv1alpha1.ResourceRequirements{}, StrategyConfig{})
 		assertQty(t, "P95CPU", m.P95CPU, "300m")
 		assertQty(t, "P99CPU", m.P99CPU, "200m")
 	})
@@ -644,33 +624,21 @@ func (g randomInputs) config() StrategyConfig {
 // limit is below its request.
 func TestStrategies_LimitsNeverBelowRequests(t *testing.T) {
 	g := randomInputs{r: rand.New(rand.NewSource(42))}
-	// DSP runs an FFT per resource, so it only checks every 50th input.
-	strategies := []struct {
-		s     Strategy
-		every int
-	}{
-		{NewPercentileStrategy(), 1},
-		{NewARIMAStrategy(5 * time.Minute), 1},
-		{NewDSPStrategy(time.Minute), 50},
-		{NewDSPStrategy(time.Hour), 50},
-	}
+	strategies := []Strategy{NewPercentileStrategy(), NewARIMAStrategy(5 * time.Minute), NewDSPStrategy(0)}
 	const iterations = 3000
 	for i := 0; i < iterations; i++ {
 		m := g.metrics()
 		current := autoscalingv1alpha1.ResourceRequirements{Requests: g.values(), Limits: g.values()}
 		config := g.config()
-		for _, st := range strategies {
-			if i%st.every != 0 {
-				continue
-			}
-			recs, err := st.s.Calculate(context.Background(), []prometheus.ContainerMetrics{m},
+		for _, s := range strategies {
+			recs, err := s.Calculate(context.Background(), []prometheus.ContainerMetrics{m},
 				map[string]autoscalingv1alpha1.ResourceRequirements{"app": current}, config)
 			if err != nil {
-				t.Fatalf("iteration %d %s: Calculate: %v", i, st.s.Name(), err)
+				t.Fatalf("iteration %d %s: Calculate: %v", i, s.Name(), err)
 			}
-			if msg := checkLimitsInvariant(st.s, m, config, recs[0]); msg != "" {
+			if msg := checkLimitsInvariant(m, config, recs[0]); msg != "" {
 				t.Fatalf("iteration %d %s: %s; metrics %+v current %+v config %+v rec %+v",
-					i, st.s.Name(), msg, m, current, config, recs[0])
+					i, s.Name(), msg, m, current, config, recs[0])
 			}
 		}
 	}
@@ -678,8 +646,7 @@ func TestStrategies_LimitsNeverBelowRequests(t *testing.T) {
 
 // checkLimitsInvariant returns a description of the first violated
 // property of rec, or "" if there is none.
-func checkLimitsInvariant(s Strategy, m prometheus.ContainerMetrics, config StrategyConfig, rec Recommendation) string {
-	_, isDSP := s.(*DSPStrategy)
+func checkLimitsInvariant(m prometheus.ContainerMetrics, config StrategyConfig, rec Recommendation) string {
 	for _, v := range []struct {
 		name           string
 		request, limit *resource.Quantity
@@ -696,13 +663,7 @@ func checkLimitsInvariant(s Strategy, m prometheus.ContainerMetrics, config Stra
 		if rec.Metadata[v.key] == true && (v.request == nil || v.limit == nil || v.limit.Cmp(*v.request) != 0) {
 			return fmt.Sprintf("%s set but limit %v != request %v", v.key, v.limit, v.request)
 		}
-		if isDSP {
-			if v.p95 == nil && (v.request != nil || v.limit != nil) {
-				return fmt.Sprintf("%s values invented without P95", v.name)
-			}
-			continue
-		}
-		// Percentile and ARIMA (falling back without history) derive
+		// Percentile, ARIMA and DSP (falling back without history) derive
 		// requests from P95 and limits from P99 only, and cap both at the
 		// maximum safety rail and the quota.
 		if (v.request == nil) != (v.p95 == nil) || (v.limit == nil) != (v.p99 == nil) {
