@@ -560,6 +560,12 @@ type TailoringStatus struct {
 	// +optional
 	RecommendationHistory []RecommendationPoint `json:"recommendationHistory,omitempty"`
 
+	// Changes records the pull or merge requests Sartor opened, newest first.
+	// The controller keeps the newest 10.
+	// +listType=atomic
+	// +optional
+	Changes []ChangeRecord `json:"changes,omitempty"`
+
 	// VPADetected indicates if a VPA exists for the target workload.
 	// +optional
 	VPADetected bool `json:"vpaDetected,omitempty"`

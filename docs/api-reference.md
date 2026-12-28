@@ -63,6 +63,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `PRMerged` condition | `True` (reason `PullRequestMerged`) once the last pull or merge request is merged. Otherwise `False` with reason `PullRequestOpen`, `PullRequestClosed` or `Ignored`. When a check fails the status keeps its last known value, or is `Unknown`, with reason `PullRequestNotFound`, `RateLimited` or `PullRequestCheckFailed`. Absent before the first check of a pull request. |
 | `status.lastAnalysis.explanation` | The calculation steps of every recommended value and the autoscaling advice; see [Recommendation explanation](#recommendation-explanation). Unset for analyses made before it was introduced. |
 | `status.recommendationHistory` | One recommendation total per UTC day, at most 35; see [Recommendation history](#recommendation-history). |
+| `status.changes` | The last 10 pull or merge requests Sartor opened, with the values before and after; see [Change records](#change-records). |
 | `AutoscalerConflict` condition | `True` (reason `AutoscalersConflict`) when two autoscalers act on the same resource (for example a VPA that is not `Off` and an HPA with a Utilization target on cpu) or several HPAs or VPAs target the workload; the message lists them. `False` (reason `NoConflict`) otherwise; absent without autoscalers. |
 | `RuntimeMemoryCap` condition | `True` (reason `LimitRaisedForRuntimeCap`) when a runtime heap or memory cap (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`) raised a memory limit; the message names the setting to lower together with the limit. `False` (reason `LimitFitsRuntimeCap`) when the limit already leaves room for the cap. Absent when no container has a cap. |
 | `ScalingPointShifted` condition | `True` when a request an HPA Utilization target is relative to changes and nothing keeps the scaling point. `False` with reason `SizedForUtilizationTarget` when the only changed requests are the ones sized for the target. |
@@ -91,6 +92,47 @@ status:
 - A container without a recommended request counts at its current request. When it has neither, or no container was analyzed, the resource is unset for that day rather than understated.
 - Recording starts with the first analysis after upgrading both the controller and the Tailoring CRD. Earlier days cannot be filled in. With an older CRD the API server drops the field and analyses keep working.
 - The history is deleted with the Tailoring. The Tailoring list and the MCP tools leave it out.
+
+### Change Records
+
+`status.changes` records every pull request (PR) or merge request (MR) Sartor opened for the workload, through the controller or the MCP `apply_recommendations` tool. The newest is first and the newest 10 are kept.
+
+```yaml
+status:
+  changes:
+  - provider: github
+    prNumber: 12
+    prUrl: https://github.com/example/platform/pull/12
+    state: merged
+    createdAt: "2026-12-01T08:12:40Z"
+    mergedAt: "2026-12-01T10:00:00Z"
+    mergeCommitSHA: 6f1c2d9e8b7a4c3d2e1f0a9b8c7d6e5f4a3b2c1d
+    replicas: 3
+    before:
+    - name: app
+      requests: {cpu: "1", memory: 1Gi}
+      limits: {memory: 2Gi}
+    written:
+    - name: app
+      requests: {cpu: 500m, memory: 768Mi}
+      limits: {memory: 1Gi}
+```
+
+| Field | Description |
+|-------|-------------|
+| `provider`, `prNumber`, `prUrl` | Where the PR or MR is. On GitLab the number is the MR `iid` |
+| `state` | `open`, `merged` or `closed` (closed without merging) |
+| `createdAt` | When Sartor first wrote to it |
+| `mergedAt`, `mergeCommitSHA` | The merge time and commit reported by the Git provider |
+| `replicas` | `status.lastAnalysis.replicas` when the merge was seen; until then, when the PR or MR was opened |
+| `before` | Live requests and limits of the written containers, from before Sartor's first commit |
+| `written` | The last values Sartor wrote to Git. A value that is absent was not written |
+
+- Later commits to the same PR or MR change `written`, never `before`. Values someone else pushes to the branch are not seen.
+- `state`, `mergedAt`, `mergeCommitSHA` and the final `replicas` need `--track-pull-requests`. Without it a record stays `open`.
+- An earlier PR or MR that can no longer be found, for example because `spec.writeBack.repository` changed, is recorded as `closed`.
+- A PR or MR merged before records were kept gets a record with empty `before` and `written`: its values are not known anymore.
+- Like the recommendation history, records need the updated Tailoring CRD and are deleted with the Tailoring.
 
 ### Scaling Summary
 

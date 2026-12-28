@@ -224,7 +224,10 @@ func TestPullRequestReconciler_NoProviderCall(t *testing.T) {
 		{"no pull request", func(tl *autoscalingv1alpha1.Tailoring) {
 			tl.Status.PRNumber, tl.Status.PRUrl, tl.Status.PRState = 0, "", ""
 		}},
-		{"merged", func(tl *autoscalingv1alpha1.Tailoring) { tl.Status.PRState = autoscalingv1alpha1.PRStateMerged }},
+		{"merged", func(tl *autoscalingv1alpha1.Tailoring) {
+			tl.Status.PRState = autoscalingv1alpha1.PRStateMerged
+			tl.Status.Changes[0].State = provider.StateMerged
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -391,7 +394,7 @@ func TestPullRequestReconciler_ConcurrentWrites(t *testing.T) {
 		assert.Equal(t, "AnalysisComplete", reason(tl, ConditionTypeAnalyzed), "conditions of the analysis survive")
 
 		fields := slices.Collect(maps.Keys(body["status"].(map[string]any)))
-		assert.ElementsMatch(t, []string{"prState", "mergedAt", "conditions"}, fields, "the patch holds only pull request fields")
+		assert.ElementsMatch(t, []string{"prState", "mergedAt", "changes", "conditions"}, fields, "the patch holds only pull request fields")
 		assert.NotEmpty(t, body["metadata"].(map[string]any)["resourceVersion"])
 	})
 

@@ -123,7 +123,7 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
-	pr, err := r.fetchPullRequest(ctx, tailoring)
+	pr, providerName, err := r.fetchPullRequest(ctx, tailoring, tailoring.Status.PRNumber, tailoring.Status.PRUrl)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctrl.Result{}, ctx.Err()
@@ -132,12 +132,25 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	before := tailoring.Status
-	if err := r.patchStatus(ctx, tailoring, func(s *autoscalingv1alpha1.TailoringStatus) { applyPullRequest(s, pr) }); err != nil {
+	if err := r.patchStatus(ctx, tailoring, func(s *autoscalingv1alpha1.TailoringStatus) {
+		applyPullRequest(s, pr)
+		recordPullRequestState(s, pr, providerName)
+	}); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to record the pull request state: %w", err)
 	}
 	if ignored := isIgnored(pr); string(before.PRState) != pr.State || before.Ignored != ignored {
 		log.FromContext(ctx).Info("Pull request state changed", "pr", pr.URL,
 			"from", before.PRState, "to", pr.State, "ignored", ignored)
+	}
+
+	if len(openEarlierChanges(&tailoring.Status)) > 0 {
+		stillOpen, err := r.checkEarlierPullRequests(ctx, tailoring)
+		if err != nil {
+			return r.handleEarlierCheckError(ctx, err)
+		}
+		if stillOpen {
+			return ctrl.Result{RequeueAfter: r.checkInterval()}, nil
+		}
 	}
 
 	switch pr.State {
@@ -150,32 +163,75 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 }
 
-// needsPullRequestCheck reports whether the Tailoring has a pull request whose
-// state can still change. Paused Tailorings never touch Git.
-func needsPullRequestCheck(t *autoscalingv1alpha1.Tailoring) bool {
-	return t.DeletionTimestamp.IsZero() && !t.Spec.Paused &&
-		t.Status.PRNumber != 0 && t.Status.PRState != autoscalingv1alpha1.PRStateMerged
+// checkEarlierPullRequests records the outcome of earlier pull requests that
+// was not seen before the current one was opened, for example when a pull
+// request is merged and the next one applied within one check interval. It
+// reports whether one of them is still open.
+func (r *PullRequestReconciler) checkEarlierPullRequests(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (bool, error) {
+	stillOpen := false
+	for _, change := range openEarlierChanges(&t.Status) {
+		pr, providerName, err := r.fetchPullRequest(ctx, t, change.PRNumber, change.PRUrl)
+		if errors.Is(err, provider.ErrNotFound) {
+			// Without an end, a deleted pull request or one in a former
+			// repository would be asked for forever.
+			pr, err = &provider.PullRequest{Number: change.PRNumber, URL: change.PRUrl, State: provider.StateClosed}, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("failed to check the earlier pull request %s: %w", change.PRUrl, err)
+		}
+		stillOpen = stillOpen || pr.State == provider.StateOpen
+		if err := r.patchStatus(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) {
+			recordPullRequestState(s, pr, providerName)
+		}); err != nil {
+			return false, fmt.Errorf("failed to record the state of the earlier pull request %s: %w", change.PRUrl, err)
+		}
+	}
+	return stillOpen, nil
 }
 
-// fetchPullRequest asks the provider for the Tailoring's pull request.
-func (r *PullRequestReconciler) fetchPullRequest(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (*provider.PullRequest, error) {
+// handleEarlierCheckError retries later. The PRMerged condition is about the
+// current pull request, so it does not mention the failure.
+func (r *PullRequestReconciler) handleEarlierCheckError(ctx context.Context, err error) (ctrl.Result, error) {
+	var limited *provider.RateLimitError
+	if errors.As(err, &limited) {
+		until := r.pauseChecks(limited.ResetAt)
+		log.FromContext(ctx).Info("Git provider rate limit reached, pausing pull request checks", "until", until, "error", err.Error())
+		return ctrl.Result{RequeueAfter: until.Sub(r.clock())}, nil
+	}
+	return ctrl.Result{}, err
+}
+
+// needsPullRequestCheck reports whether the Tailoring has a pull request whose
+// state can still change or whose merge is not recorded yet. Paused Tailorings
+// never touch Git.
+func needsPullRequestCheck(t *autoscalingv1alpha1.Tailoring) bool {
+	s := &t.Status
+	return t.DeletionTimestamp.IsZero() && !t.Spec.Paused && s.PRNumber != 0 &&
+		(s.PRState != autoscalingv1alpha1.PRStateMerged || needsMergeRecord(s) || len(openEarlierChanges(s)) > 0)
+}
+
+// fetchPullRequest asks the provider for a pull request of the Tailoring and
+// also returns the provider's name.
+func (r *PullRequestReconciler) fetchPullRequest(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, number int, url string,
+) (*provider.PullRequest, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, prCheckTimeout)
 	defer cancel()
 
 	gitProvider, repository, err := r.gitAccess(ctx, t)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	pr, err := gitProvider.GetPullRequest(ctx, repository, t.Status.PRNumber)
+	pr, err := gitProvider.GetPullRequest(ctx, repository, number)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// Numbers are per repository: after an edit of spec.writeBack.repository
 	// the same number can be somebody else's pull request.
-	if t.Status.PRUrl != "" && !strings.EqualFold(pr.URL, t.Status.PRUrl) {
-		return nil, fmt.Errorf("#%d in %s is %s: %w", t.Status.PRNumber, repository, pr.URL, provider.ErrNotFound)
+	if url != "" && !strings.EqualFold(pr.URL, url) {
+		return nil, "", fmt.Errorf("#%d in %s is %s: %w", number, repository, pr.URL, provider.ErrNotFound)
 	}
-	return pr, nil
+	return pr, gitProvider.Name(), nil
 }
 
 // gitAccess returns the Git provider and the Tailoring's repository, resolved
@@ -235,15 +291,12 @@ func applyPullRequest(s *autoscalingv1alpha1.TailoringStatus, pr *provider.PullR
 	name := pullRequestName(s)
 	s.PRState = autoscalingv1alpha1.PRState(pr.State)
 	s.Ignored = isIgnored(pr)
-	s.MergedAt = nil
+	s.MergedAt = mergeTime(pr)
 
 	switch {
 	case pr.State == provider.StateMerged:
 		message := name + " was merged"
-		if pr.MergedAt != nil {
-			// The API server keeps whole seconds.
-			mergedAt := metav1.NewTime(pr.MergedAt.UTC().Truncate(time.Second))
-			s.MergedAt = &mergedAt
+		if s.MergedAt != nil {
 			message += " at " + s.MergedAt.UTC().Format(time.RFC3339)
 		}
 		setPRMerged(s, metav1.ConditionTrue, ReasonPullRequestMerged, message)

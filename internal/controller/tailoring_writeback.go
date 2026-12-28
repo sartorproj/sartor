@@ -144,6 +144,7 @@ func (r *TailoringReconciler) PrepareWriteBack(
 		return writeback.Request{}, writeback.Plan{}, err
 	}
 	req.Current = plan.Current
+	req.Live = live
 	req.Autoscalers = tailoring.Status.Autoscalers
 	req.LiveFromPods = r.metricsOnly()
 	req.AlignedResources = alignedResources(tailoring)
@@ -159,7 +160,8 @@ func (r *TailoringReconciler) GitProvider(ctx context.Context, atelier *autoscal
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring
-// status: the branch, the pull request and the PRCreated condition.
+// status: the branch, the pull request, its change record and the PRCreated
+// condition.
 func (r *TailoringReconciler) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
 	tailoring.Status.BranchName = req.Branch
 	newPR := result.PR != nil &&
@@ -181,6 +183,7 @@ func (r *TailoringReconciler) RecordWriteBack(tailoring *autoscalingv1alpha1.Tai
 		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionTrue, string(result.Outcome),
 			fmt.Sprintf("Pull request #%d: %s", result.PR.Number, result.PR.URL))
 	}
+	recordWrittenChange(&tailoring.Status, req, result, r.clock())
 }
 
 // buildWriteBackRequest validates the Tailoring's writeBack spec without contacting Git.
@@ -209,6 +212,7 @@ func buildWriteBackRequest(
 	target := tailoring.Spec.Target
 	ns := tailoring.TargetNamespace()
 	req := writeback.Request{
+		Provider:      string(gp.Type),
 		Repository:    repo,
 		BaseBranch:    base,
 		Branch:        prefix + tailoring.Namespace + "/" + tailoring.Name,
