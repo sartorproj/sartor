@@ -118,7 +118,8 @@ func TestUnsupportedQueriesDegrade(t *testing.T) {
 	in.Policy.MemoryRequestPercentile = 98
 
 	containers := []metricsapi.ContainerMetrics{{ContainerName: "app", P95Memory: resource.NewQuantity(512<<20, resource.BinarySI)}}
-	addUsageHistory(ctx, src, &in, containers, time.Minute, logr.Discard())
+	history := &historyReader{src: src, in: &in}
+	addUsageHistory(containers, history.read(ctx, time.Hour, time.Minute, logr.Discard()))
 	assert.Empty(t, containers[0].CPUHistory, "unsupported history leaves the percentiles")
 	notes := setPeakPodMemory(ctx, src, &in, containers, logr.Discard())
 	assert.Len(t, notes["app"], 1, "unsupported peak memory falls back to P95 and says so")

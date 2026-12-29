@@ -78,6 +78,25 @@ spec:
                 items:
                   type: string
                 type: array
+              fitProfileMinConfidence:
+                description: |-
+                  FitProfileMinConfidence is the confidence from which fitProfileMode auto
+                  uses the recommended settings. Defaults to 80.
+                format: int32
+                maximum: 100
+                minimum: 0
+                type: integer
+              fitProfileMode:
+                description: |-
+                  FitProfileMode is recommend (the default) to only report the strategy
+                  settings that suit the usage pattern of the workload in
+                  status.profileRecommendation, or auto to also size the workload with
+                  them once two analyses in a row agree. fitProfileRef applies until then
+                  and whenever the confidence is below fitProfileMinConfidence.
+                enum:
+                - recommend
+                - auto
+                type: string
               fitProfileRef:
                 description: |-
                   FitProfileRef references a FitProfile to use for optimization.
@@ -2049,6 +2068,97 @@ spec:
               prUrl:
                 description: PRUrl is the URL of the Pull Request.
                 type: string
+              profileRecommendation:
+                description: |-
+                  ProfileRecommendation is the usage pattern of the workload at the last
+                  analysis and the strategy settings that suit it.
+                properties:
+                  applied:
+                    description: |-
+                      Applied is true when the analysis used these settings instead of the
+                      ones of the FitProfile. Only fitProfileMode auto does that.
+                    type: boolean
+                  confidence:
+                    description: Confidence is how certain the pattern is.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  evaluatedAt:
+                    description: EvaluatedAt is the time of the analysis.
+                    format: date-time
+                    type: string
+                  evidence:
+                    description: Evidence holds the measured values the pattern is
+                      based on.
+                    items:
+                      description: PatternEvidence is one measured value a usage pattern
+                        is based on.
+                      properties:
+                        key:
+                          description: Key identifies the value, for example autocorrelation24h.
+                          type: string
+                        label:
+                          description: Label describes the value.
+                          type: string
+                        value:
+                          description: Value is the measured value.
+                          type: string
+                      required:
+                      - key
+                      - label
+                      - value
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  fitProfileRef:
+                    description: FitProfileRef is an existing FitProfile with about
+                      these settings.
+                    properties:
+                      name:
+                        description: Name is the name of the FitProfile to use.
+                        type: string
+                      namespace:
+                        description: |-
+                          Namespace is the namespace of the FitProfile.
+                          If not specified, uses the same namespace as the Tailoring.
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  matchesActive:
+                    description: |-
+                      MatchesActive is true when the analysis used about these settings,
+                      because the FitProfile has them or because they were applied.
+                    type: boolean
+                  parameters:
+                    description: |-
+                      Parameters are the recommended strategy parameters, in the format of
+                      FitProfile spec.parameters. Parameters it leaves out keep their defaults.
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                  pattern:
+                    description: |-
+                      Pattern is the usage pattern: steady, bursty, seasonal, hpaDriven,
+                      constrained, irregular or unknown.
+                    type: string
+                  reason:
+                    description: Reason explains the recommendation in one sentence.
+                    type: string
+                  strategy:
+                    description: |-
+                      Strategy is the recommended strategy. When the pattern is unknown it is
+                      the strategy in use.
+                    type: string
+                required:
+                - applied
+                - confidence
+                - evaluatedAt
+                - matchesActive
+                - pattern
+                - reason
+                - strategy
+                type: object
               provisioning:
                 description: |-
                   Provisioning tells whether the workload requested too much or too

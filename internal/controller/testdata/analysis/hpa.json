@@ -358,6 +358,40 @@
         ]
       }
     },
+    "profileRecommendation": {
+      "pattern": "hpaDriven",
+      "strategy": "percentile",
+      "parameters": {
+        "limitsBufferPercent": 30,
+        "maxChangePercent": 50,
+        "requestsBufferPercent": 20
+      },
+      "fitProfileRef": {
+        "name": "balanced"
+      },
+      "confidence": 65,
+      "reason": "HorizontalPodAutoscaler api adds and removes pods to keep them at 60% CPU utilization, so a percentile profile is enough: requests are sized to that target.",
+      "evidence": [
+        {
+          "key": "utilizationTarget",
+          "label": "Utilization target of HorizontalPodAutoscaler api",
+          "value": "60% CPU"
+        },
+        {
+          "key": "oomKills",
+          "label": "OOM kills",
+          "value": "unknown"
+        },
+        {
+          "key": "cpuThrottledPercent",
+          "label": "Throttled CPU periods",
+          "value": "unknown"
+        }
+      ],
+      "matchesActive": true,
+      "applied": false,
+      "evaluatedAt": "2026-01-02T03:04:05Z"
+    },
     "recommendationHistory": [
       {
         "time": "2026-01-02T03:04:05Z",
