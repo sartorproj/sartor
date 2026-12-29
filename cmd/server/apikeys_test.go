@@ -21,10 +21,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -188,7 +190,7 @@ func TestAPIKeySecret_Watch(t *testing.T) {
 	apiHandler := api.NewHandler(fake.NewClientBuilder().WithScheme(scheme).Build())
 	h := &swapHandler{}
 	apply := func(keys map[string]bool) {
-		h.set(newHandler(apiHandler, handlerOptions{apiKeys: keys, enableMCP: true}))
+		h.use(apiHandler, handlerOptions{enableMCP: true}, keys, true, logr.Discard())
 	}
 	apply(nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -234,5 +236,40 @@ func TestAPIKeySecret_Watch(t *testing.T) {
 			assert.Equal(t, want, do(h, http.MethodPost, mcpPath, headers, initializeBody).Code, "%s: /mcp with %q", step.name, key)
 			assert.Equal(t, want, do(h, http.MethodGet, "/api/v1/tailorings", headers, "").Code, "%s: API with %q", step.name, key)
 		}
+	}
+}
+
+// The write tool follows the API keys, also when they change while the server
+// runs.
+func TestSwapHandler_Use(t *testing.T) {
+	apiHandler := api.NewHandler(fake.NewClientBuilder().WithScheme(scheme).Build())
+	writes := &api.MCPWriteOptions{ControllerNamespace: "sartor-system"}
+	h := &swapHandler{}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	for _, step := range []struct {
+		name   string
+		keys   map[string]bool
+		log    string
+		denied bool
+		want   bool
+	}{
+		{name: "no keys", log: "No API keys loaded"},
+		{name: "keys", keys: testKeys, log: "Loaded API keys", want: true},
+		{name: "no usable key", keys: rejectAll, denied: true},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			var log errorLog
+			h.use(apiHandler, handlerOptions{enableMCP: true, mcpWrites: writes}, step.keys, true, log.logger())
+			assert.Contains(t, log.infos[0], step.log)
+			cs, err := connect(t, srv.URL+mcpPath, bearer(testAPIKey))
+			if step.denied {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, step.want, slices.Contains(listToolNames(t, cs), applyTool))
+		})
 	}
 }

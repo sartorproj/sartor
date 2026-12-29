@@ -32,6 +32,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/sartorproj/sartor/internal/server/api"
 )
 
 const (
@@ -175,7 +177,28 @@ func (s apiKeySecret) watch(
 // swapHandler is a handler that can be replaced while the server runs.
 type swapHandler struct{ current atomic.Pointer[http.Handler] }
 
-func (s *swapHandler) set(h http.Handler) { s.current.Store(&h) }
+// use serves the routes of opts with these API keys from now on, and logs what
+// that means. mcpAuth is the deprecated --mcp-auth.
+func (s *swapHandler) use(
+	apiHandler *api.Handler, opts handlerOptions, keys map[string]bool, mcpAuth bool, log logr.Logger,
+) {
+	switch {
+	case len(keys) == 0:
+		log.Info("Warning: No API keys loaded. API will be unauthenticated!")
+	case !maps.Equal(keys, rejectAll):
+		log.Info("Loaded API keys", "count", len(keys))
+	}
+	logMCP(opts.enableMCP, mcpAuth, len(keys), log)
+	opts.apiKeys = keys
+	if mcpWritesAllowed(opts.enableMCP, opts.mcpWrites != nil, len(keys), log) {
+		log.Info("MCP writes enabled: apply_recommendations is registered",
+			"credentialsNamespace", opts.mcpWrites.ControllerNamespace, "workloadSource", opts.mcpWrites.WorkloadSource)
+	} else {
+		opts.mcpWrites = nil
+	}
+	h := newHandler(apiHandler, opts)
+	s.current.Store(&h)
+}
 
 func (s *swapHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	(*s.current.Load()).ServeHTTP(w, r)

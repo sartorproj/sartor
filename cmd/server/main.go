@@ -21,7 +21,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -138,25 +137,11 @@ func main() {
 		apiHandler.StartDiscovery(background, *discovery)
 	}
 	handler := &swapHandler{}
-	useAPIKeys := func(keys map[string]bool) {
-		switch {
-		case len(keys) == 0:
-			setupLog.Info("Warning: No API keys loaded. API will be unauthenticated!")
-		case !maps.Equal(keys, rejectAll):
-			setupLog.Info("Loaded API keys", "count", len(keys))
-		}
-		logMCP(enableMCP, mcpAuth, len(keys), setupLog)
-		opts := handlerOptions{apiKeys: keys, corsOrigins: origins, enableMCP: enableMCP}
-		if mcpWritesAllowed(enableMCP, mcpAllowWrites, len(keys), setupLog) {
-			opts.mcpWrites = &api.MCPWriteOptions{
-				ControllerNamespace: controllerNamespace,
-				WorkloadSource:      workloadSource,
-			}
-			setupLog.Info("MCP writes enabled: apply_recommendations is registered",
-				"credentialsNamespace", controllerNamespace, "workloadSource", workloadSource)
-		}
-		handler.set(newHandler(apiHandler, opts))
+	options := handlerOptions{corsOrigins: origins, enableMCP: enableMCP}
+	if mcpAllowWrites {
+		options.mcpWrites = &api.MCPWriteOptions{ControllerNamespace: controllerNamespace, WorkloadSource: workloadSource}
 	}
+	useAPIKeys := func(keys map[string]bool) { handler.use(apiHandler, options, keys, mcpAuth, setupLog) }
 	useAPIKeys(apiKeys)
 	go keySecret.watch(background, apiKeys, apiKeyReloadPeriod, setupLog, useAPIKeys)
 
@@ -204,7 +189,7 @@ type handlerOptions struct {
 	apiKeys     map[string]bool
 	corsOrigins []string
 	enableMCP   bool
-	// mcpWrites adds apply_recommendations; set only when mcpWritesAllowed.
+	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
 	mcpWrites *api.MCPWriteOptions
 }
 
