@@ -34,34 +34,6 @@ const (
 	aggTotalMedian = "total_median"
 )
 
-// UsageStats are usage statistics of one container and resource over the
-// analysis window, in cores or bytes. Nil means not reported.
-type UsageStats struct {
-	// P50 and Max are the median and the maximum over time of the usage of
-	// the busiest pod (the same per-step reduction as the P95/P99).
-	P50, Max *float64
-	// TotalMedian is the median over time of the usage summed over all pods.
-	TotalMedian *float64
-}
-
-// UsageSignals are the usage statistics of one container.
-type UsageSignals struct {
-	CPU, Memory UsageStats
-}
-
-// ReplicaHistory is the desired replica count over the analysis window. Nil
-// fields mean no history (for example a new workload or missing series).
-type ReplicaHistory struct {
-	Min, Median, Max *float64
-}
-
-// ScalingSignals are the usage and replica statistics autoscaler-aware
-// recommendations work from.
-type ScalingSignals struct {
-	Containers map[string]UsageSignals
-	Replicas   ReplicaHistory
-}
-
 // signalQueries returns the usage queries (CPU, memory) and the replica
 // history query of sel over window.
 func signalQueries(sel podSelector, window time.Duration) (cpu, mem, replicas string, err error) {

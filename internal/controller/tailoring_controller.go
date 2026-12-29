@@ -40,7 +40,8 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
-	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
@@ -167,22 +168,14 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeReady, "AtelierNotFound", err.Error())
 	}
 
-	// Get Prometheus credentials if configured
-	promConfig, err := r.buildPrometheusConfig(ctx, atelier)
-	if err != nil {
-		logger.Error(err, "Failed to build Prometheus config")
-		reason := "PrometheusConfigError"
-		if IsSecretNamespaceError(err) {
-			reason = ReasonSecretNamespaceNotAllowed
-		}
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, reason, err.Error())
-	}
-
-	// Create Prometheus client
-	promClient, err := prometheus.NewClient(promConfig)
+	promClient, err := factory.New(ctx, r.Client, atelier, r.ControllerNamespace, factory.Options{
+		// Without the Kubernetes API, ownership always comes from kube-state-metrics.
+		OwnerJoinOnly: r.metricsOnly(),
+	})
 	if err != nil {
 		logger.Error(err, "Failed to create Prometheus client")
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "PrometheusClientError", err.Error())
+		reason, message := metricsSourceFailure(err)
+		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, reason, message)
 	}
 
 	view, err := r.readWorkload(ctx, tailoring, promClient, logger)
@@ -485,38 +478,21 @@ func convertResourceValues(rl corev1.ResourceList) *autoscalingv1alpha1.Resource
 	return rv
 }
 
-// buildPrometheusConfig builds the Prometheus client configuration.
-func (r *TailoringReconciler) buildPrometheusConfig(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (prometheus.Config, error) {
-	config := prometheus.Config{
-		URL:                atelier.Spec.Prometheus.URL,
-		InsecureSkipVerify: atelier.Spec.Prometheus.InsecureSkipVerify,
-		ClusterLabel:       atelier.Spec.Prometheus.ClusterLabel,
-		// Without the Kubernetes API, ownership always comes from kube-state-metrics.
-		OwnerJoinOnly: r.metricsOnly(),
+// metricsSourceFailure returns the reason and message of the Analyzed
+// condition for an error of factory.New.
+func metricsSourceFailure(err error) (reason, message string) {
+	if !factory.IsCredentialsError(err) {
+		return "PrometheusClientError", err.Error()
 	}
-
-	if atelier.Spec.Prometheus.SecretRef != nil {
-		secret, err := getCredentialSecret(ctx, r.Client, r.ControllerNamespace, *atelier.Spec.Prometheus.SecretRef)
-		if err != nil {
-			return config, fmt.Errorf("failed to get Prometheus secret: %w", err)
-		}
-
-		if username, ok := secret.Data["username"]; ok {
-			config.Username = string(username)
-		}
-		if password, ok := secret.Data["password"]; ok {
-			config.Password = string(password)
-		}
-		if token, ok := secret.Data["token"]; ok {
-			config.Token = string(token)
-		}
+	reason = "PrometheusConfigError"
+	if IsSecretNamespaceError(err) {
+		reason = ReasonSecretNamespaceNotAllowed
 	}
-
-	return config, nil
+	return reason, fmt.Sprintf("failed to get Prometheus secret: %v", err)
 }
 
 // filterExcludedContainers removes excluded containers from the metrics.
-func (r *TailoringReconciler) filterExcludedContainers(metrics []prometheus.ContainerMetrics, excluded []string) []prometheus.ContainerMetrics {
+func (r *TailoringReconciler) filterExcludedContainers(metrics []metricsapi.ContainerMetrics, excluded []string) []metricsapi.ContainerMetrics {
 	if len(excluded) == 0 {
 		return metrics
 	}
@@ -526,7 +502,7 @@ func (r *TailoringReconciler) filterExcludedContainers(metrics []prometheus.Cont
 		excludeSet[name] = true
 	}
 
-	filtered := make([]prometheus.ContainerMetrics, 0, len(metrics))
+	filtered := make([]metricsapi.ContainerMetrics, 0, len(metrics))
 	for _, m := range metrics {
 		if !excludeSet[m.ContainerName] {
 			filtered = append(filtered, m)
@@ -641,9 +617,9 @@ func (r *TailoringReconciler) setFitProfileCondition(tailoring *autoscalingv1alp
 // percentiles, so a failed query does not fail the analysis.
 func addUsageHistory(
 	ctx context.Context,
-	promClient *prometheus.Client,
+	promClient metricsapi.Source,
 	tailoring *autoscalingv1alpha1.Tailoring,
-	metrics []prometheus.ContainerMetrics,
+	metrics []metricsapi.ContainerMetrics,
 	window, step time.Duration,
 	logger logr.Logger,
 ) {
@@ -706,14 +682,14 @@ func (r *TailoringReconciler) getResourceQuota(ctx context.Context, namespace st
 }
 
 // buildAnalysisResult creates an AnalysisResult from metrics and recommendations.
-func (r *TailoringReconciler) buildAnalysisResult(metrics []prometheus.ContainerMetrics, recommendations []recommender.Recommendation, currentResources map[string]autoscalingv1alpha1.ResourceRequirements, window time.Duration) autoscalingv1alpha1.AnalysisResult {
+func (r *TailoringReconciler) buildAnalysisResult(metrics []metricsapi.ContainerMetrics, recommendations []recommender.Recommendation, currentResources map[string]autoscalingv1alpha1.ResourceRequirements, window time.Duration) autoscalingv1alpha1.AnalysisResult {
 	result := autoscalingv1alpha1.AnalysisResult{
 		Timestamp:      metav1.Now(),
 		AnalysisWindow: metav1.Duration{Duration: window},
 		Containers:     make([]autoscalingv1alpha1.ContainerRecommendation, 0, len(recommendations)),
 	}
 
-	metricsMap := make(map[string]prometheus.ContainerMetrics)
+	metricsMap := make(map[string]metricsapi.ContainerMetrics)
 	for _, m := range metrics {
 		metricsMap[m.ContainerName] = m
 	}

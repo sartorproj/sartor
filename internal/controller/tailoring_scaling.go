@@ -28,7 +28,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
-	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
@@ -41,7 +41,7 @@ const ConditionTypeAutoscalerConflict = "AutoscalerConflict"
 
 // scalingSignalsReader reads the usage and replica statistics of a workload.
 type scalingSignalsReader interface {
-	GetScalingSignals(ctx context.Context, namespace string, workload prometheus.Workload, window time.Duration) (*prometheus.ScalingSignals, error)
+	GetScalingSignals(ctx context.Context, namespace string, workload metricsapi.Workload, window time.Duration) (*metricsapi.ScalingSignals, error)
 }
 
 // applyScaling adjusts recs to the workload's autoscalers and returns the
@@ -53,7 +53,7 @@ func applyScaling(
 	t *autoscalingv1alpha1.Tailoring,
 	signals scalingSignalsReader,
 	view *workloadView,
-	metrics []prometheus.ContainerMetrics,
+	metrics []metricsapi.ContainerMetrics,
 	recs []strategy.Recommendation,
 	rails recommender.SafetyRails,
 	window time.Duration,
@@ -150,7 +150,7 @@ func verticalAutoscalers(detected []autoscalingv1alpha1.DetectedAutoscaler, poli
 
 // metricsVPAPolicies turns the bounds kube-state-metrics reports into
 // container policies; modes and controlled resources are not reported.
-func metricsVPAPolicies(v prometheus.VPAInfo) []scaling.VPAPolicy {
+func metricsVPAPolicies(v metricsapi.VPAInfo) []scaling.VPAPolicy {
 	names := map[string]bool{}
 	for n := range v.MinAllowed {
 		names[n] = true
@@ -174,7 +174,7 @@ func metricsVPAPolicies(v prometheus.VPAInfo) []scaling.VPAPolicy {
 	return out
 }
 
-func resourceValues(v prometheus.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+func resourceValues(v metricsapi.ResourceValues) *autoscalingv1alpha1.ResourceValues {
 	if v.CPU == nil && v.Memory == nil {
 		return nil
 	}

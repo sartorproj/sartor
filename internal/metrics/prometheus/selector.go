@@ -21,60 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"k8s.io/apimachinery/pkg/util/validation"
 )
-
-// Workload kinds whose pods can be matched.
-const (
-	KindDeployment  = "Deployment"
-	KindStatefulSet = "StatefulSet"
-	KindDaemonSet   = "DaemonSet"
-)
-
-// k8sSuffixChars is the alphabet Kubernetes uses for generated name suffixes
-// and pod-template-hash values (k8s.io/apimachinery/pkg/util/rand).
-const k8sSuffixChars = "[bcdfghjklmnpqrstvwxz2456789]"
-
-// Workload identifies the workload whose pods are queried.
-type Workload struct {
-	// Kind is Deployment, StatefulSet or DaemonSet.
-	Kind string
-	// Name is the workload name.
-	Name string
-	// Cluster is matched against the client's ClusterLabel, if one is set.
-	Cluster string
-}
-
-// PodNameRegex returns a fully anchored regular expression that matches the
-// names of pods created by the workload's controller and nothing else that the
-// naming scheme can tell apart:
-//
-//   - Deployment:  <name>-<pod-template-hash>-<5 chars>
-//   - StatefulSet: <name>-<ordinal 0..9999>
-//   - DaemonSet:   <name>-<5 chars>
-//
-// StatefulSet ordinals are capped at four digits so they can never collide
-// with a five-character DaemonSet suffix made of digits.
-//
-// Names whose generated pod names exceed 63 characters are truncated by the
-// API server and will not match; the kube-state-metrics owner join covers them.
-func PodNameRegex(w Workload) (string, error) {
-	if w.Name == "" {
-		return "", fmt.Errorf("workload name is required")
-	}
-	name := regexp.QuoteMeta(w.Name)
-	switch w.Kind {
-	case KindDeployment:
-		return fmt.Sprintf("^%s-%s{1,10}-%s{5}$", name, k8sSuffixChars, k8sSuffixChars), nil
-	case KindStatefulSet:
-		return fmt.Sprintf("^%s-(0|[1-9][0-9]{0,3})$", name), nil
-	case KindDaemonSet:
-		return fmt.Sprintf("^%s-%s{5}$", name, k8sSuffixChars), nil
-	default:
-		return "", fmt.Errorf("unsupported workload kind %q", w.Kind)
-	}
-}
 
 // promString renders s as a PromQL/MetricsQL double-quoted string literal.
 func promString(s string) string {
@@ -93,23 +40,6 @@ type podSelector struct {
 	ownerJoin bool
 }
 
-// ValidateQueryTarget checks that namespace, workload name and (optional)
-// container name are valid Kubernetes names, so they cannot carry PromQL.
-func ValidateQueryTarget(namespace string, w Workload, containerName string) error {
-	if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
-		return fmt.Errorf("invalid namespace %q: %s", namespace, strings.Join(errs, "; "))
-	}
-	if errs := validation.IsDNS1123Subdomain(w.Name); len(errs) > 0 {
-		return fmt.Errorf("invalid workload name %q: %s", w.Name, strings.Join(errs, "; "))
-	}
-	if containerName != "" {
-		if errs := validation.IsDNS1123Label(containerName); len(errs) > 0 {
-			return fmt.Errorf("invalid container name %q: %s", containerName, strings.Join(errs, "; "))
-		}
-	}
-	return nil
-}
-
 func newPodSelector(namespace string, w Workload, clusterLabel string) (podSelector, error) {
 	if err := ValidateQueryTarget(namespace, w, ""); err != nil {
 		return podSelector{}, err
@@ -122,27 +52,6 @@ func newPodSelector(namespace string, w Workload, clusterLabel string) (podSelec
 		return podSelector{}, err
 	}
 	return podSelector{namespace: namespace, workload: w, podRegex: re, clusterLabel: clusterLabel}, nil
-}
-
-var labelNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
-
-// ValidateCluster checks the cluster label name and requires a cluster value
-// when a label is configured, so a query can never span clusters.
-func ValidateCluster(clusterLabel, cluster string) error {
-	if clusterLabel == "" {
-		if cluster != "" {
-			// Without the label the query would mix series of every cluster.
-			return fmt.Errorf("target cluster %q is set but the Atelier sets no prometheus.clusterLabel", cluster)
-		}
-		return nil
-	}
-	if !labelNameRE.MatchString(clusterLabel) {
-		return fmt.Errorf("invalid cluster label %q", clusterLabel)
-	}
-	if cluster == "" {
-		return fmt.Errorf("a target cluster is required when the Atelier sets prometheus.clusterLabel (%s)", clusterLabel)
-	}
-	return nil
 }
 
 // scopeMatchers returns the cluster (if configured) and namespace matchers.

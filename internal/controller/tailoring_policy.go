@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/recommender/runtimecap"
@@ -45,7 +45,7 @@ const ConditionTypeRuntimeMemoryCap = "RuntimeMemoryCap"
 
 // peakMemoryReader reads a percentile of the busiest pod's memory.
 type peakMemoryReader interface {
-	GetPeakPodMemory(ctx context.Context, namespace string, workload prometheus.Workload, window time.Duration, percentile int32) (map[string]*resource.Quantity, error)
+	GetPeakPodMemory(ctx context.Context, namespace string, workload metricsapi.Workload, window time.Duration, percentile int32) (map[string]*resource.Quantity, error)
 }
 
 // nodeMemoryReader reads the largest allocatable node memory.
@@ -69,7 +69,7 @@ func setPeakPodMemory(
 	ctx context.Context,
 	reader peakMemoryReader,
 	t *autoscalingv1alpha1.Tailoring,
-	metrics []prometheus.ContainerMetrics,
+	metrics []metricsapi.ContainerMetrics,
 	window time.Duration,
 	pct int32,
 	logger logr.Logger,
@@ -123,9 +123,9 @@ func (r *TailoringReconciler) readLimitRanges(ctx context.Context, ns string) ([
 }
 
 // metricsLimitRanges converts the LimitRanges kube-state-metrics reports.
-func metricsLimitRanges(in []prometheus.LimitRangeInfo) []policy.LimitRangeItem {
+func metricsLimitRanges(in []metricsapi.LimitRangeInfo) []policy.LimitRangeItem {
 	out := make([]policy.LimitRangeItem, 0, len(in))
-	conv := func(v prometheus.ResourceValues) autoscalingv1alpha1.ResourceValues {
+	conv := func(v metricsapi.ResourceValues) autoscalingv1alpha1.ResourceValues {
 		return autoscalingv1alpha1.ResourceValues{CPU: v.CPU, Memory: v.Memory}
 	}
 	for _, lr := range in {
@@ -151,7 +151,7 @@ func applyRecommendationPolicy(
 	cfg policy.Config,
 	t *autoscalingv1alpha1.Tailoring,
 	view *workloadView,
-	metrics []prometheus.ContainerMetrics,
+	metrics []metricsapi.ContainerMetrics,
 	recs []strategy.Recommendation,
 	summary *autoscalingv1alpha1.ScalingSummary,
 	rails recommender.SafetyRails,

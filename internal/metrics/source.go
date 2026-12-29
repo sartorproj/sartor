@@ -1,0 +1,84 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package metrics defines what Sartor reads from a metrics backend: the
+// Source interface and the types it returns. Backends live in subpackages
+// (prometheus) and are created by the factory subpackage; metricstest has a
+// fake Source for tests.
+package metrics
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+)
+
+// ErrNotSupported is returned when a backend cannot provide a signal.
+// Callers report the signal as unknown; they never treat it as healthy.
+var ErrNotSupported = errors.New("not supported by this metrics source")
+
+// Source is a metrics backend holding the usage of workloads and, where it
+// is collected, their state.
+//
+// Implementations validate their input with ValidateQueryTarget and
+// ValidateCluster before building a query, and are safe for concurrent use.
+type Source interface {
+	// CheckConnection verifies that the backend answers queries with the
+	// configured address and credentials.
+	CheckConnection(ctx context.Context) error
+
+	// GetContainerMetrics returns the P95 and P99 CPU and memory usage of
+	// every container of the workload over window, sorted by container name.
+	// The percentiles are those of the busiest pod at each step. The result
+	// is empty when there are no samples.
+	GetContainerMetrics(ctx context.Context, namespace string, w Workload, window time.Duration) ([]ContainerMetrics, error)
+
+	// GetPeakPodMemory returns, by container, the given percentile (50-100)
+	// of the busiest pod's memory working set over window.
+	GetPeakPodMemory(ctx context.Context, namespace string, w Workload, window time.Duration, percentile int32) (map[string]*resource.Quantity, error)
+
+	// GetContainerHistory returns, by container, the usage of the busiest
+	// pod over window, one sample per step and at most MaxHistoryPoints.
+	GetContainerHistory(ctx context.Context, namespace string, w Workload, window, step time.Duration) (map[string]ContainerHistory, error)
+
+	// GetTimeSeriesMetrics returns the usage of one container of the busiest
+	// pod over window. CPU is in cores, memory in MiB.
+	GetTimeSeriesMetrics(ctx context.Context, namespace string, w Workload, container, resourceType string, window time.Duration) ([]TimeSeriesPoint, error)
+
+	// GetUsageSeries returns the usage of one container over window,
+	// aggregated over the workload's pods with agg (AggregationMax,
+	// AggregationAvg or AggregationSum), and with podCount the number of
+	// pods with samples.
+	GetUsageSeries(ctx context.Context, namespace string, w Workload, container, resourceType, agg string, window time.Duration, podCount bool) (*UsageSeries, error)
+
+	// GetScalingSignals returns the usage and replica statistics over window
+	// that autoscaler-aware recommendations work from.
+	GetScalingSignals(ctx context.Context, namespace string, w Workload, window time.Duration) (*ScalingSignals, error)
+
+	// GetWorkloadState returns the workload's current requests, limits,
+	// replicas and autoscalers.
+	GetWorkloadState(ctx context.Context, namespace string, w Workload) (*WorkloadState, error)
+
+	// GetReplicas returns the workload's desired replica count, or nil
+	// without an error when it is not reported.
+	GetReplicas(ctx context.Context, namespace string, w Workload) (*int32, error)
+
+	// GetLargestNodeMemory returns the largest allocatable memory of any node
+	// of the cluster, or nil without an error when it is not reported.
+	GetLargestNodeMemory(ctx context.Context, cluster string) (*resource.Quantity, error)
+}

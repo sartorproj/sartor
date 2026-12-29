@@ -10,7 +10,8 @@ sartor/
 │   ├── recommender/
 │   │   └── calculator_test.go      # Unit tests for recommender
 │   ├── metrics/prometheus/
-│   │   └── client_test.go          # Unit tests for Prometheus client
+│   │   ├── client_test.go          # Unit tests for Prometheus client
+│   │   └── golden_test.go          # Every query the client sends
 │   ├── gitops/
 │   │   ├── writer/
 │   │   │   ├── raw_test.go         # Raw YAML writer tests
@@ -56,6 +57,19 @@ make test-integration
 go test ./internal/recommender/...
 go test -v ./internal/metrics/prometheus/...
 ```
+
+### Generated Queries
+
+`internal/metrics/prometheus/testdata/queries.golden` holds every request the
+Prometheus client sends. After an intended query change, regenerate it and
+review the diff:
+
+```bash
+go test ./internal/metrics/prometheus -run TestClient_GoldenQueries -update
+```
+
+Tests that need a metrics backend but not its queries can use the fake source
+in `internal/metrics/metricstest`.
 
 ### With Coverage
 
