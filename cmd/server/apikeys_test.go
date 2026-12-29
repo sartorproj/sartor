@@ -273,3 +273,23 @@ func TestSwapHandler_Use(t *testing.T) {
 		})
 	}
 }
+
+func TestSwapHandler_Start(t *testing.T) {
+	apiHandler := api.NewHandler(fake.NewClientBuilder().WithScheme(scheme).Build())
+	timing := apiKeyTiming{startTimeout: 50 * time.Millisecond, retry: time.Millisecond, reload: time.Millisecond}
+	r := &secretReader{err: errAPIDown}
+	secret := apiKeySecret{reader: r, namespace: "sartor-system", name: defaultAPIKeySecretName}
+
+	h := &swapHandler{}
+	err := h.start(t.Context(), secret, timing, apiHandler, handlerOptions{enableMCP: true}, true, logr.Discard())
+	require.ErrorIs(t, err, errAPIDown)
+	assert.Nil(t, h.current.Load(), "nothing is served")
+
+	r.set(map[string]string{"api-key": "first"}, nil)
+	require.NoError(t, h.start(t.Context(), secret, timing, apiHandler, handlerOptions{enableMCP: true}, true, logr.Discard()))
+	status := func(key string) int { return do(h, http.MethodPost, mcpPath, bearer(key), initializeBody).Code }
+	assert.Equal(t, http.StatusOK, status("first"))
+	r.set(map[string]string{"api-key": "second"}, nil)
+	require.Eventually(t, func() bool { return status("second") == http.StatusOK }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, http.StatusForbidden, status("first"))
+}

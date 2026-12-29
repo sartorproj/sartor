@@ -107,12 +107,6 @@ func main() {
 
 	background, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
-	keySecret := apiKeySecret{reader: k8sClient, namespace: apiKeySecretNamespace, name: apiKeySecretName}
-	apiKeys, err := keySecret.loadAtStart(background, apiKeyStartTimeout, apiKeyRetryPeriod, setupLog)
-	if err != nil {
-		setupLog.Error(err, "not starting, because the API could be served without the authentication it needs")
-		os.Exit(1)
-	}
 
 	workloadSource, err := controller.ParseWorkloadSource(workloadSourceFlag)
 	if err != nil {
@@ -132,18 +126,21 @@ func main() {
 	}
 	apiHandler := api.NewHandler(k8sClient)
 	apiHandler.SetControllerNamespace(controllerNamespace)
-	if discovery != nil {
-		setupLog.Info("discovery enabled", "interval", discovery.Interval, "namespaces", discovery.Namespaces)
-		apiHandler.StartDiscovery(background, *discovery)
-	}
 	handler := &swapHandler{}
 	options := handlerOptions{corsOrigins: origins, enableMCP: enableMCP}
 	if mcpAllowWrites {
 		options.mcpWrites = &api.MCPWriteOptions{ControllerNamespace: controllerNamespace, WorkloadSource: workloadSource}
 	}
-	useAPIKeys := func(keys map[string]bool) { handler.use(apiHandler, options, keys, mcpAuth, setupLog) }
-	useAPIKeys(apiKeys)
-	go keySecret.watch(background, apiKeys, apiKeyReloadPeriod, setupLog, useAPIKeys)
+	keySecret := apiKeySecret{reader: k8sClient, namespace: apiKeySecretNamespace, name: apiKeySecretName}
+	err = handler.start(background, keySecret, defaultAPIKeyTiming, apiHandler, options, mcpAuth, setupLog)
+	if err != nil {
+		setupLog.Error(err, "not starting, because the API could be served without the authentication it needs")
+		os.Exit(1)
+	}
+	if discovery != nil {
+		setupLog.Info("discovery enabled", "interval", discovery.Interval, "namespaces", discovery.Namespaces)
+		apiHandler.StartDiscovery(background, *discovery)
+	}
 
 	// Create server
 	server := &http.Server{
@@ -156,7 +153,7 @@ func main() {
 
 	// Start server in goroutine
 	go func() {
-		setupLog.Info("starting server", "addr", addr, "corsAllowedOrigins", origins, "auth", len(apiKeys) > 0)
+		setupLog.Info("starting server", "addr", addr, "corsAllowedOrigins", origins)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			setupLog.Error(err, "server failed")
 			os.Exit(1)

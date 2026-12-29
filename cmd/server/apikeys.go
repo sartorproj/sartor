@@ -36,17 +36,20 @@ import (
 	"github.com/sartorproj/sartor/internal/server/api"
 )
 
-const (
-	defaultAPIKeySecretName = "sartor-api-keys"
+const defaultAPIKeySecretName = "sartor-api-keys"
 
-	// apiKeyStartTimeout is how long the server tries to read the API keys
-	// before it gives up. It is shorter than usual liveness probes allow.
-	apiKeyStartTimeout = 30 * time.Second
-	apiKeyRetryPeriod  = 2 * time.Second
-	// apiKeyReloadPeriod is the time between checks for changed API keys. A
-	// check only needs "get" on the Secret, which a watch would not.
-	apiKeyReloadPeriod = 30 * time.Second
-)
+// apiKeyTiming says when the API key Secret is read.
+type apiKeyTiming struct {
+	// startTimeout is how long the server tries to read the API keys, every
+	// retry, before it gives up.
+	startTimeout, retry time.Duration
+	// reload is the time between checks for changed API keys.
+	reload time.Duration
+}
+
+// The start timeout is shorter than usual liveness probes allow. Checking for
+// changes only needs "get" on the Secret, which a watch would not.
+var defaultAPIKeyTiming = apiKeyTiming{startTimeout: 30 * time.Second, retry: 2 * time.Second, reload: 30 * time.Second}
 
 // errUnusableAPIKeys means that somebody configured API keys, but in a way that
 // no request could ever use one.
@@ -176,6 +179,22 @@ func (s apiKeySecret) watch(
 
 // swapHandler is a handler that can be replaced while the server runs.
 type swapHandler struct{ current atomic.Pointer[http.Handler] }
+
+// start serves the routes of opts with the API keys of secret, and keeps doing so
+// when they change, until ctx ends. When it fails, the handler must not be used.
+func (s *swapHandler) start(
+	ctx context.Context, secret apiKeySecret, timing apiKeyTiming,
+	apiHandler *api.Handler, opts handlerOptions, mcpAuth bool, log logr.Logger,
+) error {
+	keys, err := secret.loadAtStart(ctx, timing.startTimeout, timing.retry, log)
+	if err != nil {
+		return err
+	}
+	use := func(keys map[string]bool) { s.use(apiHandler, opts, keys, mcpAuth, log) }
+	use(keys)
+	go secret.watch(ctx, keys, timing.reload, log, use)
+	return nil
+}
 
 // use serves the routes of opts with these API keys from now on, and logs what
 // that means. mcpAuth is the deprecated --mcp-auth.
