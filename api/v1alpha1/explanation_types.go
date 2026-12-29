@@ -111,6 +111,10 @@ type ContainerExplanation struct {
 	// Name is the container name.
 	Name string `json:"name"`
 
+	// Role is set for init containers, as in the recommendation.
+	// +optional
+	Role ContainerRole `json:"role,omitempty"`
+
 	CPU    ResourceExplanation `json:"cpu"`
 	Memory ResourceExplanation `json:"memory"`
 

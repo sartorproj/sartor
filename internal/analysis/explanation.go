@@ -54,22 +54,26 @@ func buildExplanation(
 		})
 	}
 	for name := range current {
-		if seen[name] {
-			continue
+		if !seen[name] {
+			out.Containers = append(out.Containers, unmeasured(name, excluded))
 		}
-		reason := "No usage samples were found for this container in the analysis window, so nothing is recommended."
-		if slices.Contains(excluded, name) {
-			reason = "The container is excluded by spec.excludeContainers, so nothing is recommended."
-		}
-		missing := autoscalingv1alpha1.ValueDerivation{Reason: reason}
-		out.Containers = append(out.Containers, autoscalingv1alpha1.ContainerExplanation{
-			Name:   name,
-			CPU:    autoscalingv1alpha1.ResourceExplanation{Request: missing, Limit: missing},
-			Memory: autoscalingv1alpha1.ResourceExplanation{Request: missing, Limit: missing},
-		})
 	}
 	sort.Slice(out.Containers, func(i, j int) bool { return out.Containers[i].Name < out.Containers[j].Name })
 	return out
+}
+
+// unmeasured explains why a container has no recommendation.
+func unmeasured(name string, excluded []string) autoscalingv1alpha1.ContainerExplanation {
+	reason := "No usage samples were found for this container in the analysis window, so nothing is recommended."
+	if slices.Contains(excluded, name) {
+		reason = "The container is excluded by spec.excludeContainers, so nothing is recommended."
+	}
+	missing := autoscalingv1alpha1.ValueDerivation{Reason: reason}
+	return autoscalingv1alpha1.ContainerExplanation{
+		Name:   name,
+		CPU:    autoscalingv1alpha1.ResourceExplanation{Request: missing, Limit: missing},
+		Memory: autoscalingv1alpha1.ResourceExplanation{Request: missing, Limit: missing},
+	}
 }
 
 func resourceExplanation(rec *strategy.Recommendation, req, lim strategy.Value, rs *autoscalingv1alpha1.ResourceScaling) autoscalingv1alpha1.ResourceExplanation {

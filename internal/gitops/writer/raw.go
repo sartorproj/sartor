@@ -25,6 +25,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 const (
@@ -33,13 +35,19 @@ const (
 
 	// resourcesKey is the YAML key holding container resource settings.
 	resourcesKey = "resources"
+
+	containersKey     = "containers"
+	initContainersKey = "initContainers"
 )
 
 // ResourceUpdate contains the updated resource values for a container.
 type ResourceUpdate struct {
 	ContainerName string
-	Requests      *ResourceValues
-	Limits        *ResourceValues
+	// Init is true for an init container, including a native sidecar. Without
+	// it, a container is only looked for among the others.
+	Init     bool
+	Requests *ResourceValues
+	Limits   *ResourceValues
 }
 
 // ResourceValues holds CPU and Memory values.
@@ -61,6 +69,15 @@ func NewRawWriter() *RawWriter {
 type ManifestTarget struct {
 	Kind string
 	Name string
+	// Definition says where the resource has the values of its containers; nil
+	// for a workload with a pod template in spec.template. The other fields are
+	// only used with a definition.
+	Definition *targetkind.Definition
+	// Namespace is compared with documents that name one.
+	Namespace string
+	// Component is the part of the resource to change, for kinds that run
+	// several.
+	Component string
 }
 
 // UpdateManifest updates the resource requests/limits in a Kubernetes manifest.
@@ -79,8 +96,8 @@ func (w *RawWriter) UpdateManifestFor(content []byte, target ManifestTarget, upd
 	return res.Content, nil
 }
 
-// findTargetContainers returns the containers sequence of the document matching target.
-func findTargetContainers(f *yamlFile, target ManifestTarget) (*yaml.Node, error) {
+// findTargetPodSpec returns the pod spec of the document matching target.
+func findTargetPodSpec(f *yamlFile, target ManifestTarget) (*yaml.Node, error) {
 	var firstErr error
 	matched := false
 	for i := range f.docs {
@@ -95,9 +112,9 @@ func findTargetContainers(f *yamlFile, target ManifestTarget) (*yaml.Node, error
 			continue
 		}
 		matched = true
-		containers, err := findContainers(f.docs[i])
+		spec, err := findPodSpec(f.docs[i])
 		if err == nil {
-			return containers, nil
+			return spec, nil
 		}
 		if firstErr == nil {
 			firstErr = err
@@ -127,8 +144,9 @@ func documentMatches(doc *yaml.Node, target ManifestTarget) bool {
 	return true
 }
 
-// findContainers navigates the YAML tree to find the containers array.
-func findContainers(root *yaml.Node) (*yaml.Node, error) {
+// findPodSpec navigates the YAML tree to find the pod spec, which has a list of
+// containers.
+func findPodSpec(root *yaml.Node) (*yaml.Node, error) {
 	// Root should be a document node containing a mapping
 	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 {
 		return nil, fmt.Errorf("expected document node")
@@ -155,7 +173,7 @@ func findContainers(root *yaml.Node) (*yaml.Node, error) {
 		return nil, fmt.Errorf("spec.template.spec not found")
 	}
 
-	containers := findKey(templateSpec, "containers")
+	containers := findKey(templateSpec, containersKey)
 	if containers == nil {
 		return nil, fmt.Errorf("spec.template.spec.containers not found")
 	}
@@ -164,7 +182,24 @@ func findContainers(root *yaml.Node) (*yaml.Node, error) {
 		return nil, fmt.Errorf("containers is not a sequence")
 	}
 
-	return containers, nil
+	return templateSpec, nil
+}
+
+// findPodContainer returns the container of an update in a pod spec, or nil.
+func findPodContainer(spec *yaml.Node, update ResourceUpdate) *yaml.Node {
+	list := findKey(spec, containersKey)
+	if update.Init {
+		list = findKey(spec, initContainersKey)
+	}
+	if list == nil || list.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for _, c := range list.Content {
+		if n := findKey(c, "name"); n != nil && n.Value == update.ContainerName {
+			return c
+		}
+	}
+	return nil
 }
 
 // findKey finds a key in a mapping node and returns its value node.
@@ -197,26 +232,18 @@ func findKeyIndex(mapping *yaml.Node, key string) int {
 	return -1
 }
 
-// updateContainer updates a single container's resources.
-func updateContainer(f *yamlFile, containers *yaml.Node, update ResourceUpdate) error {
-	for _, container := range containers.Content {
-		if container.Kind != yaml.MappingNode {
-			continue
-		}
-
-		nameNode := findKey(container, "name")
-		if nameNode == nil || nameNode.Value != update.ContainerName {
-			continue
-		}
-
-		resources, err := f.ensureMapping(container, resourcesKey)
-		if err != nil {
-			return err
-		}
-		return updateResources(f, resources, update)
+// updatePodContainer updates the resources of a single container or init
+// container of a pod spec.
+func updatePodContainer(f *yamlFile, spec *yaml.Node, update ResourceUpdate) error {
+	container := findPodContainer(spec, update)
+	if container == nil {
+		return fmt.Errorf("container %s not found", update.ContainerName)
 	}
-
-	return fmt.Errorf("container %s not found", update.ContainerName)
+	resources, err := f.ensureMapping(container, resourcesKey)
+	if err != nil {
+		return err
+	}
+	return updateResources(f, resources, update)
 }
 
 // updateResources writes the requests and limits of update into a resources mapping.
@@ -265,6 +292,10 @@ type PRDescriptionOptions struct {
 	TargetName string
 	// TargetKind is the kind of the target workload.
 	TargetKind string
+	// TargetGroup is the API group of a kind with a definition.
+	TargetGroup string
+	// Component is the part of the workload the changes are for, if any.
+	Component string
 	// Namespace is the workload namespace.
 	Namespace string
 	// CurrentResources and CurrentLimits map container names to their current
@@ -297,9 +328,25 @@ type MetricsInfo struct {
 
 const targetPrefix = "- **Target:** "
 
+// TargetName is what identifies the workload in a PR description.
+type TargetName struct {
+	// Group is empty for a Deployment, StatefulSet or DaemonSet, whose text must
+	// stay as in the pull requests of earlier versions.
+	Group                            string
+	Kind, Name, Namespace, Component string
+}
+
 // TargetText is how a PR description names the workload.
-func TargetText(kind, name, namespace string) string {
-	return fmt.Sprintf("`%s/%s` in namespace `%s`", kind, name, namespace)
+func TargetText(t TargetName) string {
+	kind := t.Kind
+	if t.Group != "" {
+		kind += "." + t.Group
+	}
+	text := fmt.Sprintf("`%s/%s` in namespace `%s`", kind, t.Name, t.Namespace)
+	if t.Component != "" {
+		text += fmt.Sprintf(", component `%s`", t.Component)
+	}
+	return text
 }
 
 // DescribedTarget returns the TargetText in a PR description, or "" when it has
@@ -329,7 +376,7 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 	// Summary section
 	buf.WriteString("### Summary\n\n")
 	if opts.TargetName != "" {
-		buf.WriteString(targetPrefix + TargetText(opts.TargetKind, opts.TargetName, opts.Namespace) + "\n")
+		buf.WriteString(targetPrefix + TargetText(TargetName{opts.TargetGroup, opts.TargetKind, opts.TargetName, opts.Namespace, opts.Component}) + "\n")
 	}
 	fmt.Fprintf(&buf, "- **Analysis window:** %s\n", opts.AnalysisWindow)
 	if len(opts.Confidence) > 0 {

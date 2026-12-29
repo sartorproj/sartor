@@ -41,6 +41,7 @@ import (
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 // Tool names of the recommendation tools.
@@ -101,6 +102,8 @@ type MCPWriteOptions struct {
 	// WorkloadSource is the controller's --workload-source; it decides how
 	// containers missing from the Git file are handled.
 	WorkloadSource controller.WorkloadSource
+	// TargetKinds is TailoringReconciler.TargetKinds.
+	TargetKinds *targetkind.Registry
 	// NewGitProvider creates the Git provider; defaults to
 	// controller.DefaultGitProviderFactory.
 	NewGitProvider controller.GitProviderFactory
@@ -112,6 +115,7 @@ func (o *MCPWriteOptions) reconciler(c client.Client) *controller.TailoringRecon
 		Scheme:              c.Scheme(),
 		ControllerNamespace: o.ControllerNamespace,
 		WorkloadSource:      o.WorkloadSource,
+		TargetKinds:         o.TargetKinds,
 		NewGitProvider:      o.NewGitProvider,
 	}
 }
@@ -492,7 +496,7 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 				}
 				for _, c := range a.Containers {
 					rec.Containers = append(rec.Containers, MCPContainerResources{
-						Name: c.Name, Current: c.Current, Recommended: c.Recommended,
+						Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
 						Guards: explained[c.Name].Guards, Warnings: explained[c.Name].Warnings,
 					})
 				}

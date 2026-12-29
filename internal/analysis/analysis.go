@@ -100,6 +100,10 @@ type WorkloadView struct {
 	// Containers is the pod template's containers, read for runtime memory
 	// caps; nil in metrics-only mode, where the pod spec is not available.
 	Containers []corev1.Container
+	// InitContainers are the init containers of the pod template, including
+	// native sidecars. They are reported, but only those in Current are sized
+	// for a write to Git. Nil in metrics-only mode.
+	InitContainers []corev1.Container
 	// LimitRanges holds the Container constraints of the namespace.
 	LimitRanges []policy.LimitRangeItem
 }
@@ -189,6 +193,7 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	result.Replicas = in.View.Replicas
 	result.Explanation = buildExplanation(in.Strategy, recommendations, in.View.Current, in.ExcludeContainers, summary, fit)
 	addPolicyExplanation(result.Explanation, outcome, summary, recommendations)
+	reportInitContainers(&result, in.View.InitContainers, in.ExcludeContainers)
 	result.Signals = safety.containerSignals()
 	result.Confidence = readConfidence(ctx, src, &in, metrics, recommendations, &safety, logger)
 	return &Result{

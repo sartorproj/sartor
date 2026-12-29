@@ -17,9 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -28,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
@@ -36,6 +39,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/pattern"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 const (
@@ -164,10 +168,24 @@ func (r *TailoringReconciler) prepareWriteBack(
 		return writeback.Request{}, writeback.Plan{}, err
 	}
 
+	if req.Definition, err = r.targetDefinition(tailoring.TargetIdentity()); err != nil {
+		return writeback.Request{}, writeback.Plan{}, err
+	}
+
 	excluded := tailoring.Spec.ExcludeContainers
+	roles := containerRoles(tailoring.Status.LastAnalysis)
+	// The status also has the init containers that are only reported.
+	live = maps.Clone(live)
+	maps.DeleteFunc(live, func(name string, _ autoscalingv1alpha1.ResourceRequirements) bool {
+		return !tailoring.WritesRole(roles[name])
+	})
 	for name := range live {
-		if !slices.Contains(excluded, name) {
-			req.Containers = append(req.Containers, name)
+		if slices.Contains(excluded, name) {
+			continue
+		}
+		req.Containers = append(req.Containers, name)
+		if roles[name] != "" {
+			req.InitContainers = append(req.InitContainers, name)
 		}
 	}
 	// A container may have been excluded since the last analysis.
@@ -190,8 +208,36 @@ func (r *TailoringReconciler) prepareWriteBack(
 	req.AlignedResources = alignedResources(tailoring)
 	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Undetected = undetectedThrottling(tailoring, plan)
-	req.Body = buildPRBody(tailoring, plan)
+	req.Body = buildPRBody(tailoring, plan, req.TargetName())
 	return req, plan, nil
+}
+
+// targetDefinition returns how to change the target's resource, nil for a
+// Deployment, StatefulSet or DaemonSet without a definition.
+func (r *TailoringReconciler) targetDefinition(target autoscalingv1alpha1.TargetIdentity) (*targetkind.Definition, error) {
+	if r.TargetKinds != nil {
+		if d := r.TargetKinds.Lookup(schema.GroupKind{Group: target.Group, Kind: target.Kind}); d != nil {
+			return d, nil
+		}
+	}
+	if targetkind.Builtin(target.Kind) {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("there is no definition for kind %s of API group %q, so it is not known where its resources are set", target.Kind, target.Group)
+}
+
+// containerRoles returns the roles of the init containers of an analysis.
+func containerRoles(a *autoscalingv1alpha1.AnalysisResult) map[string]autoscalingv1alpha1.ContainerRole {
+	roles := map[string]autoscalingv1alpha1.ContainerRole{}
+	for _, c := range a.Containers {
+		roles[c.Name] = c.Role
+	}
+	if a.Explanation != nil {
+		for _, c := range a.Explanation.Containers {
+			roles[c.Name] = cmp.Or(roles[c.Name], c.Role)
+		}
+	}
+	return roles
 }
 
 // GitProvider creates the Git provider from the credentials Secret that the
@@ -252,6 +298,10 @@ func buildWriteBackRequest(
 
 	target := tailoring.Spec.Target
 	ns := tailoring.TargetNamespace()
+	title := fmt.Sprintf("chore(sartor): right-size %s %s/%s", target.Kind, ns, target.Name)
+	if component := tailoring.TargetIdentity().Component; component != "" {
+		title += " (" + component + ")"
+	}
 	req := writeback.Request{
 		Provider:      string(gp.Type),
 		Repository:    repo,
@@ -262,8 +312,8 @@ func buildWriteBackRequest(
 		HelmValuePath: wb.HelmValuePath,
 		Target:        writeback.Target{Kind: target.Kind, Name: target.Name, Namespace: ns},
 		Workload:      tailoring.TargetIdentity(),
-		Title:         fmt.Sprintf("chore(sartor): right-size %s %s/%s", target.Kind, ns, target.Name),
-		CommitMessage: fmt.Sprintf("chore(sartor): right-size %s %s/%s", target.Kind, ns, target.Name),
+		Title:         title,
+		CommitMessage: title,
 		Labels:        labels,
 	}
 	return req, req.Validate()
@@ -309,8 +359,8 @@ func (r *TailoringReconciler) writeBackGuard(
 }
 
 // buildPRBody renders the PR description.
-func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) string {
-	opts := prDescriptionOptions(tailoring, plan)
+func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, target writer.TargetName) string {
+	opts := prDescriptionOptions(tailoring, plan, target)
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		if rec := tailoring.Status.ProfileRecommendation; rec != nil && rec.Applied {
 			// The warning about the throttling has its own place.
@@ -366,7 +416,7 @@ func undetectedThrottling(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 }
 
 // prDescriptionOptions describes the workload and its last analysis.
-func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) writer.PRDescriptionOptions {
+func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, target writer.TargetName) writer.PRDescriptionOptions {
 	last := tailoring.Status.LastAnalysis
 	metrics := make(map[string]*writer.MetricsInfo)
 	for _, c := range last.Containers {
@@ -380,9 +430,11 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 	opts := writer.PRDescriptionOptions{
 		Confidence:       confidenceText(last.Confidence),
 		AnalysisWindow:   last.AnalysisWindow.Duration.String(),
-		TargetName:       tailoring.Spec.Target.Name,
-		TargetKind:       tailoring.Spec.Target.Kind,
-		Namespace:        tailoring.TargetNamespace(),
+		TargetName:       target.Name,
+		TargetKind:       target.Kind,
+		TargetGroup:      target.Group,
+		Component:        target.Component,
+		Namespace:        target.Namespace,
 		CurrentResources: plan.Current,
 		CurrentLimits:    plan.CurrentLimits,
 		Metrics:          metrics,

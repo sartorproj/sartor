@@ -19,6 +19,7 @@ package writer
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -195,18 +196,24 @@ func (w *KustomizeWriter) UpdateExistingPatchFor(content []byte, target Manifest
 		return nil, nil, fmt.Errorf("spec.template.spec not found in patch")
 	}
 
-	containers := findKey(templateSpec, "containers")
-	if containers == nil {
+	containers := findKey(templateSpec, containersKey)
+	if containers == nil && slices.ContainsFunc(updates, func(u ResourceUpdate) bool { return !u.Init }) {
 		return nil, nil, fmt.Errorf("containers not found in patch")
 	}
 
 	var skipped []string
 	for _, update := range updates {
-		if skipMissing && !hasContainer(containers, update.ContainerName) {
+		list := containers
+		if update.Init {
+			if list, err = f.ensureSequence(templateSpec, initContainersKey); err != nil {
+				return nil, nil, err
+			}
+		}
+		if skipMissing && !hasContainer(list, update.ContainerName) {
 			skipped = append(skipped, update.ContainerName)
 			continue
 		}
-		if err := updateContainerInPatch(f, containers, update); err != nil {
+		if err := updateContainerInPatch(f, list, update); err != nil {
 			return nil, nil, fmt.Errorf("failed to update container %s: %w", update.ContainerName, err)
 		}
 	}

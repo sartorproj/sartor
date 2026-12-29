@@ -22,9 +22,9 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -33,12 +33,14 @@ import (
 // yamlFile is a parsed (possibly multi-document) YAML file that records edits so
 // that it can be written back with the smallest possible textual diff.
 //
-// When only existing scalar values change, the original bytes are patched in
-// place, so comments, blank lines, quoting and indentation are untouched. When
-// keys must be inserted, the node tree is re-encoded with a two-space indent.
+// The original bytes are patched in place, so comments, blank lines, quoting and
+// indentation outside of the changed values are untouched; see inserter for new
+// keys. When that is not possible, the node tree is re-encoded with a
+// two-space indent.
 const (
-	tagMap = "!!map"
-	tagStr = "!!str"
+	tagMap  = "!!map"
+	tagStr  = "!!str"
+	tagNull = "!!null"
 )
 
 type yamlFile struct {
@@ -99,7 +101,7 @@ func (f *yamlFile) ensureMapping(parent *yaml.Node, key string) (*yaml.Node, err
 		return node, nil
 	}
 	node := parent.Content[idx+1]
-	if node.Kind == yaml.ScalarNode && (node.Tag == "!!null" || node.Value == "" || node.Value == "~") {
+	if node.Kind == yaml.ScalarNode && (node.Tag == tagNull || node.Value == "" || node.Value == "~") {
 		// "resources:" or "resources: ~" with no value: turn it into a mapping.
 		f.markStructural(parent)
 		*node = yaml.Node{Kind: yaml.MappingNode, Tag: tagMap, LineComment: node.LineComment}
@@ -122,7 +124,7 @@ func (f *yamlFile) ensureSequence(parent *yaml.Node, key string) (*yaml.Node, er
 		return node, nil
 	}
 	node := parent.Content[idx+1]
-	if node.Kind == yaml.ScalarNode && (node.Tag == "!!null" || node.Value == "" || node.Value == "~") {
+	if node.Kind == yaml.ScalarNode && (node.Tag == tagNull || node.Value == "" || node.Value == "~") {
 		f.markStructural(parent)
 		*node = yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", LineComment: node.LineComment}
 		return node, nil
@@ -149,7 +151,7 @@ func (f *yamlFile) setScalar(mapping *yaml.Node, key, value string) {
 		return
 	}
 	node := mapping.Content[idx+1]
-	if node.Kind != yaml.ScalarNode {
+	if node.Kind != yaml.ScalarNode || node.Tag == tagNull {
 		f.structural = true
 		mapping.Content[idx+1] = &yaml.Node{Kind: yaml.ScalarNode, Value: value}
 		return
@@ -176,13 +178,11 @@ func sameQuantity(a, b string) bool {
 
 // render returns the updated file content.
 func (f *yamlFile) render() ([]byte, error) {
-	if !f.structural {
-		if len(f.edits) == 0 {
-			return f.src, nil
-		}
-		if out, ok := f.patchInPlace(); ok {
-			return out, nil
-		}
+	if !f.structural && len(f.edits) == 0 {
+		return f.src, nil
+	}
+	if out, ok := f.patchInPlace(); ok {
+		return out, nil
 	}
 	return f.reencode()
 }
@@ -203,34 +203,30 @@ func (f *yamlFile) reencode() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// patchInPlace rewrites only the bytes of edited scalars. It returns ok=false if
-// any edit cannot be located exactly or the result does not parse back to the
-// edited tree, in which case the caller falls back to re-encoding.
-func (f *yamlFile) patchInPlace() ([]byte, bool) {
-	lineStarts := []int{0}
-	for i, b := range f.src {
-		if b == '\n' {
-			lineStarts = append(lineStarts, i+1)
-		}
-	}
+// replacement is a change of the bytes from start to end.
+type replacement struct {
+	start, end int
+	text       string
+}
 
-	type replacement struct {
-		start, end int
-		text       string
+// patchInPlace rewrites only the bytes of edited scalars and inserts new keys.
+// It returns ok=false if any edit cannot be located exactly or the result does
+// not parse back to the edited tree, in which case the caller falls back to
+// re-encoding.
+func (f *yamlFile) patchInPlace() ([]byte, bool) {
+	in := newInserter(f)
+	if !in.run() {
+		return nil, false
 	}
-	reps := make([]replacement, 0, len(f.edits))
+	reps := in.out
 	for _, e := range f.edits {
-		if e.node.Line < 1 || e.node.Line > len(lineStarts) {
-			return nil, false
+		// A value in a mapping that is new as a whole is inserted with it.
+		if e.node.Line == 0 {
+			continue
 		}
-		start := lineStarts[e.node.Line-1]
-		// yaml.v3 columns count characters, not bytes.
-		for c := 1; c < e.node.Column; c++ {
-			if start >= len(f.src) {
-				return nil, false
-			}
-			_, size := utf8.DecodeRune(f.src[start:])
-			start += size
+		start, ok := in.offset(e.node)
+		if !ok {
+			return nil, false
 		}
 
 		var token, replacementText string
@@ -257,7 +253,10 @@ func (f *yamlFile) patchInPlace() ([]byte, bool) {
 		reps = append(reps, replacement{start: start, end: end, text: replacementText})
 	}
 
-	sort.Slice(reps, func(i, j int) bool { return reps[i].start > reps[j].start })
+	// They are applied from the end. At the same place, the entries of the inner
+	// mapping, which were found first, must come before those of the outer one.
+	slices.Reverse(reps)
+	sort.SliceStable(reps, func(i, j int) bool { return reps[i].start > reps[j].start })
 	out := append([]byte(nil), f.src...)
 	for i, r := range reps {
 		if i > 0 && r.end > reps[i-1].start {
