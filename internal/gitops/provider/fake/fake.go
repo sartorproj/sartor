@@ -20,12 +20,12 @@ package fake
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
-
-const stateOpen = "open"
 
 type pullRequest struct {
 	provider.PullRequest
@@ -48,6 +48,8 @@ type Provider struct {
 	// LabelErr, if set, makes CreatePullRequest open the PR without labels
 	// and report this error in its Warning.
 	LabelErr error
+
+	getPRErr error
 }
 
 var _ provider.Provider = (*Provider)(nil)
@@ -106,17 +108,62 @@ func (p *Provider) Body(number int) string {
 	return ""
 }
 
-// SetPRState changes a PR's state ("open", "closed") and merged flag.
+// SetPRState changes a PR's state ("open", "closed") and merged flag, and adds
+// labels. A merged PR is reported as merged now; use MergePR for a fixed time.
 func (p *Provider) SetPRState(number int, state string, merged bool, labels ...string) {
+	p.edit(number, func(pr *pullRequest) {
+		pr.Labels = append(pr.Labels, labels...)
+		if merged {
+			pr.merge(time.Now(), fmt.Sprintf("merge-%d", number))
+			return
+		}
+		pr.State, pr.IsMerged, pr.MergedAt, pr.MergeCommitSHA = state, false, nil, ""
+	})
+}
+
+// MergePR merges a PR at the given time with the given merge commit.
+func (p *Provider) MergePR(number int, at time.Time, sha string) {
+	p.edit(number, func(pr *pullRequest) { pr.merge(at, sha) })
+}
+
+// SetLabels replaces a PR's labels.
+func (p *Provider) SetLabels(number int, labels ...string) {
+	p.edit(number, func(pr *pullRequest) { pr.Labels = append([]string(nil), labels...) })
+}
+
+func (pr *pullRequest) merge(at time.Time, sha string) {
+	pr.State, pr.IsMerged, pr.MergedAt, pr.MergeCommitSHA = provider.StateMerged, true, &at, sha
+}
+
+func (p *Provider) edit(number int, f func(*pullRequest)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, pr := range p.prs {
 		if pr.Number == number {
-			pr.State = state
-			pr.IsMerged = merged
-			pr.Labels = append(pr.Labels, labels...)
+			f(pr)
 		}
 	}
+}
+
+// FailGetPullRequest makes GetPullRequest return err; nil restores it.
+func (p *Provider) FailGetPullRequest(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.getPRErr = err
+}
+
+// CallCount returns how many recorded calls start with prefix. Unlike Calls,
+// it is safe while other goroutines use the provider.
+func (p *Provider) CallCount(prefix string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, c := range p.Calls {
+		if strings.HasPrefix(c, prefix) {
+			n++
+		}
+	}
+	return n
 }
 
 // Commits returns the number of commits created.
@@ -217,7 +264,7 @@ func (p *Provider) CreatePullRequest(_ context.Context, req provider.CreatePRReq
 	defer p.mu.Unlock()
 	p.record("CreatePullRequest " + req.HeadBranch)
 	for _, pr := range p.prs {
-		if pr.State == stateOpen && pr.head == req.HeadBranch && pr.base == req.BaseBranch {
+		if pr.State == provider.StateOpen && pr.head == req.HeadBranch && pr.base == req.BaseBranch {
 			return nil, fmt.Errorf("pull request for %s: %w", req.HeadBranch, provider.ErrAlreadyExists)
 		}
 	}
@@ -225,7 +272,7 @@ func (p *Provider) CreatePullRequest(_ context.Context, req provider.CreatePRReq
 		PullRequest: provider.PullRequest{
 			Number: len(p.prs) + 1,
 			URL:    fmt.Sprintf("https://github.example/%s/pull/%d", req.Repository, len(p.prs)+1),
-			State:  stateOpen,
+			State:  provider.StateOpen,
 			Title:  req.Title,
 			Labels: append([]string(nil), req.Labels...),
 		},
@@ -266,7 +313,7 @@ func (p *Provider) FindOpenPullRequest(_ context.Context, _, head, base string) 
 	defer p.mu.Unlock()
 	p.record("FindOpenPullRequest " + head)
 	for _, pr := range p.prs {
-		if pr.State == stateOpen && pr.head == head && pr.base == base {
+		if pr.State == provider.StateOpen && pr.head == head && pr.base == base {
 			c := pr.PullRequest
 			return &c, nil
 		}
@@ -279,6 +326,9 @@ func (p *Provider) GetPullRequest(_ context.Context, _ string, number int) (*pro
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.record(fmt.Sprintf("GetPullRequest %d", number))
+	if p.getPRErr != nil {
+		return nil, p.getPRErr
+	}
 	for _, pr := range p.prs {
 		if pr.Number == number {
 			c := pr.PullRequest

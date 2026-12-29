@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 	"golang.org/x/oauth2"
@@ -138,6 +139,24 @@ func parseRepository(repository string) (owner, repo string, err error) {
 func isStatus(err error, code int) bool {
 	var ghErr *github.ErrorResponse
 	return errors.As(err, &ghErr) && ghErr.Response != nil && ghErr.Response.StatusCode == code
+}
+
+// asRateLimit wraps GitHub's primary and secondary rate limit errors in a
+// provider.RateLimitError and returns every other error unchanged.
+func asRateLimit(err error) error {
+	var primary *github.RateLimitError
+	if errors.As(err, &primary) {
+		return &provider.RateLimitError{ResetAt: primary.Rate.Reset.Time, Err: err}
+	}
+	var secondary *github.AbuseRateLimitError
+	if errors.As(err, &secondary) {
+		limited := &provider.RateLimitError{Err: err}
+		if secondary.RetryAfter != nil {
+			limited.ResetAt = time.Now().Add(*secondary.RetryAfter)
+		}
+		return limited
+	}
+	return err
 }
 
 // GetFileContent retrieves the content of a file from a repository.
@@ -361,7 +380,10 @@ func (p *Provider) GetPullRequest(ctx context.Context, repository string, number
 
 	pr, _, err := p.client.PullRequests.Get(ctx, owner, repo, number)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get pull request: %w", err)
+		if isStatus(err, http.StatusNotFound) {
+			return nil, fmt.Errorf("pull request #%d in %s: %w", number, repository, provider.ErrNotFound)
+		}
+		return nil, fmt.Errorf("failed to get pull request: %w", asRateLimit(err))
 	}
 
 	return convertPullRequest(pr), nil
@@ -415,15 +437,30 @@ func (p *Provider) HasLabel(ctx context.Context, repository string, number int, 
 	return false, nil
 }
 
+// convertPullRequest converts a GitHub pull request. GitHub reports merged ones
+// as closed; list responses leave out "merged" but carry "merged_at".
 func convertPullRequest(pr *github.PullRequest) *provider.PullRequest {
-	return &provider.PullRequest{
-		Number:   pr.GetNumber(),
-		URL:      pr.GetHTMLURL(),
-		State:    pr.GetState(),
-		Title:    pr.GetTitle(),
-		Labels:   extractLabels(pr.Labels),
-		IsMerged: pr.GetMerged(),
+	out := &provider.PullRequest{
+		Number: pr.GetNumber(),
+		URL:    pr.GetHTMLURL(),
+		Title:  pr.GetTitle(),
+		Labels: extractLabels(pr.Labels),
 	}
+	switch {
+	case pr.GetMerged() || pr.MergedAt != nil:
+		out.State, out.IsMerged = provider.StateMerged, true
+		if pr.MergedAt != nil {
+			mergedAt := pr.MergedAt.Time
+			out.MergedAt = &mergedAt
+		}
+		// Before the merge this field holds GitHub's throwaway test merge.
+		out.MergeCommitSHA = pr.GetMergeCommitSHA()
+	case pr.GetState() == "closed":
+		out.State = provider.StateClosed
+	default:
+		out.State = provider.StateOpen
+	}
+	return out
 }
 
 // extractLabels extracts label names from GitHub label objects.

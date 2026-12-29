@@ -18,6 +18,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -107,5 +108,45 @@ func TestValidateWorkloadSource(t *testing.T) {
 		if got != tt.want {
 			t.Fatalf("validateWorkloadSource(%q, %v) = %q, want %q", tt.value, tt.oom, got, tt.want)
 		}
+	}
+}
+
+func TestTracksPullRequests(t *testing.T) {
+	on, off := true, false
+	tests := []struct {
+		track     *bool
+		writeBack bool
+		want      bool
+	}{
+		{track: nil, writeBack: false, want: false},
+		{track: nil, writeBack: true, want: true},
+		{track: &on, writeBack: false, want: true},
+		{track: &off, writeBack: true, want: false},
+	}
+	for _, tt := range tests {
+		if got := tracksPullRequests(tt.track, tt.writeBack); got != tt.want {
+			t.Errorf("tracksPullRequests(%v, %v) = %v, want %v", tt.track, tt.writeBack, got, tt.want)
+		}
+	}
+}
+
+func TestSetupPullRequestTracking(t *testing.T) {
+	// Any call on a nil embedded Manager panics, proving nothing is set up.
+	if err := setupPullRequestTracking(&recordingManager{}, false, time.Minute, "example"); err != nil {
+		t.Fatalf("disabled: %v", err)
+	}
+	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
+		Scheme:  scheme,
+		Metrics: metricsserver.Options{BindAddress: "0"},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	rec := &recordingManager{Manager: mgr}
+	if err := setupPullRequestTracking(rec, true, time.Minute, "example"); err != nil {
+		t.Fatalf("enabled: %v", err)
+	}
+	if len(rec.added) != 1 {
+		t.Fatalf("added %d runnables, want 1", len(rec.added))
 	}
 }

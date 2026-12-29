@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -72,6 +73,8 @@ func main() {
 	var enableGitWriteBack bool
 	var analysisInterval time.Duration
 	var workloadSourceFlag string
+	var trackPullRequests *bool
+	var prCheckInterval time.Duration
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -99,6 +102,18 @@ func main() {
 	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
 		"Where workload state is read from: \"kubernetes\" (the Kubernetes API) or \"metrics\" "+
 			"(kube-state-metrics series in the metrics backend; the target cluster's API is not used).")
+	flag.BoolFunc("track-pull-requests",
+		"If set, check the pull requests Sartor opened and record in the Tailoring status when they are merged, "+
+			"closed or closed with the sartor-ignore label. Defaults to the value of --enable-git-writeback. "+
+			"Set it when pull requests are only opened through the server's MCP tools.",
+		func(value string) error {
+			v, err := strconv.ParseBool(value)
+			trackPullRequests = &v
+			return err
+		})
+	flag.DurationVar(&prCheckInterval, "pr-check-interval", controller.PRCheckInterval,
+		"Time between checks of an open pull request, at least 1m. Closed ones are checked hourly. "+
+			"Every check is one request to the Git provider.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -109,6 +124,11 @@ func main() {
 
 	if analysisInterval <= 0 {
 		setupLog.Error(nil, "--analysis-interval must be positive", "value", analysisInterval)
+		os.Exit(1)
+	}
+	if prCheckInterval < controller.MinPRCheckInterval {
+		setupLog.Error(nil, "--pr-check-interval is too short",
+			"value", prCheckInterval, "minimum", controller.MinPRCheckInterval)
 		os.Exit(1)
 	}
 	workloadSource, err := validateWorkloadSource(workloadSourceFlag, enableOOMPatching)
@@ -236,6 +256,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := setupPullRequestTracking(mgr, tracksPullRequests(trackPullRequests, enableGitWriteBack),
+		prCheckInterval, controllerNamespace); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "PullRequest")
+		os.Exit(1)
+	}
+
 	if err := setupOOMPatching(mgr, enableOOMPatching); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "OOM")
 		os.Exit(1)
@@ -284,6 +310,33 @@ func validateWorkloadSource(value string, enableOOMPatching bool) (controller.Wo
 		return "", fmt.Errorf("--enable-oom-patching cannot be used with --workload-source=%s", source)
 	}
 	return source, nil
+}
+
+// tracksPullRequests resolves --track-pull-requests: unset (nil) follows
+// --enable-git-writeback, so a controller that does not write to Git does not
+// read Git credentials either.
+func tracksPullRequests(track *bool, enableGitWriteBack bool) bool {
+	if track != nil {
+		return *track
+	}
+	return enableGitWriteBack
+}
+
+// setupPullRequestTracking registers the pull request controller only when
+// enabled; otherwise nothing polls the Git provider.
+func setupPullRequestTracking(
+	mgr ctrl.Manager, enabled bool, interval time.Duration, controllerNamespace string,
+) error {
+	if !enabled {
+		setupLog.Info("Pull request tracking disabled; merged and closed pull requests are not noticed")
+		return nil
+	}
+	return (&controller.PullRequestReconciler{
+		Client:              mgr.GetClient(),
+		APIReader:           mgr.GetAPIReader(),
+		ControllerNamespace: controllerNamespace,
+		CheckInterval:       interval,
+	}).SetupWithManager(mgr)
 }
 
 // setupOOMPatching registers the OOM controller only when enabled, so with

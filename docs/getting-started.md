@@ -134,8 +134,8 @@ kubectl get atelier default -o yaml
 # Check Tailoring status
 kubectl get tailoring my-app -n production -o yaml
 
-# Watch for Cut resources (PRs)
-kubectl get cuts -n production -w
+# Check the pull request: prState, prUrl, mergedAt and the PRMerged condition
+kubectl get tailoring my-app -n production -o jsonpath='{.status.prState} {.status.prUrl}{"\n"}'
 ```
 
 ## Next Steps

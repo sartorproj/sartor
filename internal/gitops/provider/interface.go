@@ -19,6 +19,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 var (
@@ -28,24 +29,38 @@ var (
 	ErrAlreadyExists = errors.New("already exists")
 )
 
+// Pull request states. Providers map their own values to exactly these.
+const (
+	// StateOpen is a pull request that can still be merged.
+	StateOpen = "open"
+	// StateMerged is a merged pull request.
+	StateMerged = "merged"
+	// StateClosed is a pull request closed without being merged.
+	StateClosed = "closed"
+)
+
 // PullRequest represents a Pull Request/Merge Request.
 type PullRequest struct {
 	// Number is the PR number.
 	Number int
 	// URL is the web URL of the PR.
 	URL string
-	// State is the PR state (open, closed, merged).
+	// State is StateOpen, StateMerged or StateClosed.
 	State string
 	// Title is the PR title.
 	Title string
 	// Labels are the labels on the PR.
 	Labels []string
-	// IsMerged indicates if the PR has been merged.
+	// IsMerged indicates if the PR has been merged; true exactly when State is StateMerged.
 	IsMerged bool
 	// Warning describes a problem that did not stop the pull request from
 	// being opened, such as labels that could not be added. Only
 	// CreatePullRequest sets it.
 	Warning string
+	// MergedAt is when the PR was merged; nil unless it is merged.
+	MergedAt *time.Time
+	// MergeCommitSHA is the commit the merge left on the base branch; empty unless the PR is merged.
+	MergeCommitSHA string
 }
 
 // CreatePRRequest contains the parameters for creating a PR.
@@ -119,7 +134,9 @@ type Provider interface {
 	// FindOpenPullRequest returns the open pull request from headBranch into baseBranch, or nil.
 	FindOpenPullRequest(ctx context.Context, repository, headBranch, baseBranch string) (*PullRequest, error)
 
-	// GetPullRequest retrieves a pull request by number.
+	// GetPullRequest retrieves a pull request by number. Its State is
+	// authoritative. A missing pull request returns an error wrapping
+	// ErrNotFound, an exhausted rate limit one wrapping a *RateLimitError.
 	GetPullRequest(ctx context.Context, repository string, number int) (*PullRequest, error)
 
 	// GetPullRequestByBranch retrieves a pull request by head branch.

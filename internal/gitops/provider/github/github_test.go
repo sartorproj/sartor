@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/stretchr/testify/assert"
@@ -329,4 +331,105 @@ func TestProvider_CheckConnection_Success(t *testing.T) {
 
 	// The actual test would need to mock the GitHub client properly
 	assert.NotNil(t, p)
+}
+
+// TestProvider_PullRequestState checks GitHub's responses against the
+// provider-neutral states.
+func TestProvider_PullRequestState(t *testing.T) {
+	mergedAt := time.Date(2026, 3, 4, 10, 30, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		body string
+		want provider.PullRequest
+	}{
+		{
+			name: "open, with GitHub's test merge commit",
+			body: `{"number":7,"html_url":"https://github.com/o/r/pull/7","state":"open","merged":false,"merge_commit_sha":"testmerge"}`,
+			want: provider.PullRequest{State: provider.StateOpen},
+		},
+		{
+			name: "merged",
+			body: `{"number":7,"html_url":"https://github.com/o/r/pull/7","state":"closed","merged":true,"merged_at":"2026-03-04T10:30:00Z","merge_commit_sha":"abc"}`,
+			want: provider.PullRequest{State: provider.StateMerged, IsMerged: true, MergedAt: &mergedAt, MergeCommitSHA: "abc"},
+		},
+		{
+			name: "merged, as list responses report it",
+			body: `{"number":7,"html_url":"https://github.com/o/r/pull/7","state":"closed","merged_at":"2026-03-04T10:30:00Z","merge_commit_sha":"abc"}`,
+			want: provider.PullRequest{State: provider.StateMerged, IsMerged: true, MergedAt: &mergedAt, MergeCommitSHA: "abc"},
+		},
+		{
+			name: "closed with a label",
+			body: `{"number":7,"html_url":"https://github.com/o/r/pull/7","state":"closed","merged":false,"merged_at":null,"merge_commit_sha":"testmerge","labels":[{"name":"sartor-ignore"}]}`,
+			want: provider.PullRequest{State: provider.StateClosed, Labels: []string{"sartor-ignore"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := testProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/v3/repos/o/r/pulls/7", r.URL.Path)
+				_, _ = w.Write([]byte(tt.body))
+			})
+			got, err := p.GetPullRequest(context.Background(), "o/r", 7)
+			require.NoError(t, err)
+			tt.want.Number, tt.want.URL = 7, "https://github.com/o/r/pull/7"
+			if tt.want.Labels == nil {
+				tt.want.Labels = []string{}
+			}
+			assert.Equal(t, &tt.want, got)
+		})
+	}
+}
+
+func TestProvider_GetPullRequest_Errors(t *testing.T) {
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	limit := func(err error) *provider.RateLimitError {
+		var limited *provider.RateLimitError
+		require.ErrorAs(t, err, &limited)
+		return limited
+	}
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		check   func(t *testing.T, err error)
+	}{
+		{"missing", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+			func(t *testing.T, err error) { assert.ErrorIs(t, err, provider.ErrNotFound) }},
+		{"primary rate limit", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		}, func(t *testing.T, err error) { assert.True(t, limit(err).ResetAt.Equal(reset)) }},
+		{"secondary rate limit", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit",` +
+				`"documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`))
+		}, func(t *testing.T, err error) {
+			assert.WithinDuration(t, time.Now().Add(2*time.Minute), limit(err).ResetAt, 10*time.Second)
+		}},
+		{"server error", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
+			func(t *testing.T, err error) {
+				var limited *provider.RateLimitError
+				assert.NotErrorAs(t, err, &limited)
+				assert.NotErrorIs(t, err, provider.ErrNotFound)
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := testProvider(t, tt.handler).GetPullRequest(context.Background(), "o/r", 7)
+			require.Error(t, err)
+			tt.check(t, err)
+		})
+	}
+}
+
+func testProvider(t *testing.T, handler http.HandlerFunc) *Provider {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	p, err := New(Config{Token: "test-token", BaseURL: server.URL})
+	require.NoError(t, err)
+	return p
 }

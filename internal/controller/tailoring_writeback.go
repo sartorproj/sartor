@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -34,14 +35,21 @@ import (
 	"github.com/sartorproj/sartor/internal/recommender"
 )
 
-const reasonWriteBackFailed = "WriteBackFailed"
+const (
+	reasonWriteBackFailed = "WriteBackFailed"
+
+	// ReasonIgnored is the reason of the Ready and PRMerged conditions of a
+	// Tailoring whose pull request was closed with the SartorIgnoreLabel.
+	ReasonIgnored = "Ignored"
+)
 
 // reconcileGitOps writes the latest analysis back to Git and records the
 // outcome in the Tailoring status and conditions. It never returns an error:
 // Git failures are reported as conditions and retried on the next analysis.
 //
 // Git is only contacted when --enable-git-writeback is set and the Tailoring
-// is not paused. It returns what was done to autoscalers in the Git file.
+// is neither paused nor ignored. It returns what was done to autoscalers in the
+// Git file.
 func (r *TailoringReconciler) reconcileGitOps(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
@@ -52,6 +60,12 @@ func (r *TailoringReconciler) reconcileGitOps(
 	if tailoring.Spec.Paused {
 		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Paused",
 			"Tailoring is paused, recommendations calculated but nothing written to Git")
+		return nil
+	}
+	if tailoring.Status.Ignored {
+		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, ReasonIgnored,
+			fmt.Sprintf("The last pull request was closed with the %s label: recommendations calculated but nothing written to Git",
+				SartorIgnoreLabel))
 		return nil
 	}
 	if !r.EnableGitWriteBack || tailoring.Status.LastAnalysis == nil {
@@ -148,8 +162,17 @@ func (r *TailoringReconciler) GitProvider(ctx context.Context, atelier *autoscal
 // status: the branch, the pull request and the PRCreated condition.
 func (r *TailoringReconciler) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
 	tailoring.Status.BranchName = req.Branch
-	if result.CommitSHA != "" {
+	newPR := result.PR != nil &&
+		(result.PR.Number != tailoring.Status.PRNumber || result.PR.URL != tailoring.Status.PRUrl)
+	// A pull request the status does not know was opened by a run whose status
+	// write was lost, so its cooldown has not started yet.
+	if result.CommitSHA != "" || newPR {
 		tailoring.Status.LastPRUpdateTime = &metav1.Time{Time: time.Now()}
+	}
+	if newPR {
+		tailoring.Status.MergedAt = nil
+		tailoring.Status.Ignored = false
+		meta.RemoveStatusCondition(&tailoring.Status.Conditions, ConditionTypePRMerged)
 	}
 	if result.PR != nil {
 		tailoring.Status.PRNumber = result.PR.Number

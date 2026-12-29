@@ -198,7 +198,9 @@ flowchart TB
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--analysis-interval` | `6h` | How often each Tailoring is re-analyzed. Neither status nor spec updates trigger an analysis; spec changes are picked up by the next scheduled one. Analyses are spread: first analyses (new Tailorings, or overdue ones after a controller start) over up to 10 minutes, later ones by up to a tenth of the interval. Failed analyses are retried after 5m, doubling up to the interval. |
-| `--enable-git-writeback` | `false` | Opens and updates GitHub pull requests with recommendations. When off, Sartor never reads Git credentials or calls GitHub and only writes recommendations to Tailoring status. Paused Tailorings never touch Git. |
+| `--enable-git-writeback` | `false` | Opens and updates GitHub pull requests with recommendations. When off, Sartor never reads Git credentials or calls GitHub (unless `--track-pull-requests` is set) and only writes recommendations to Tailoring status. Paused Tailorings never touch Git. |
+| `--track-pull-requests` | value of `--enable-git-writeback` | Checks what became of the pull requests Sartor opened and records it in the Tailoring status: open, merged, closed, or closed with the `sartor-ignore` label, which stops Git writes for that workload. When off, the recorded state stays `open`. See [pull request fields](docs/configuration.md#pull-request-fields). |
+| `--pr-check-interval` | `5m` | How often an open pull request is checked (at least `1m`). Closed ones are checked hourly, merged ones no more. Each check is one API request plus authentication, so with hundreds of open pull requests raise the interval to stay within the provider's rate limit. |
 | `--workload-source` | `kubernetes` | Where workload requests/limits, ResourceQuotas and autoscalers are read from: `kubernetes` (the API of the cluster the controller runs in) or `metrics` (kube-state-metrics series in the metrics backend). See *Metrics-only mode* below. |
 | `--enable-oom-patching` | `false` | Registers the OOM controller. When off, Sartor does not watch Pods and never patches workloads. When on, it patches only workloads targeted by a non-paused Tailoring, skips excluded containers, and handles each OOM once per cooldown. |
 
@@ -287,9 +289,6 @@ Cluster-scoped global configuration defining Prometheus connection, Git provider
 
 ### Tailoring
 Namespace-scoped configuration for a specific workload, defining optimization intent and write-back strategy.
-
-### Cut
-Represents a Git pull request created by Sartor, tracking PR status and changes.
 
 ## Intent Profiles
 
