@@ -18,6 +18,7 @@ package writeback
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -66,6 +67,7 @@ func baseRequest(t autoscalingv1alpha1.WriteBackType, path, helmPath string) Req
 		Type:          t,
 		HelmValuePath: helmPath,
 		Target:        Target{Kind: "Deployment", Name: "api", Namespace: "default"},
+		Containers:    []string{"api"},
 		Title:         "right-size api",
 		Body:          "body",
 		CommitMessage: "right-size api",
@@ -244,6 +246,65 @@ func TestApplyErrorsWithoutWriting(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantErr)
 			assert.Zero(t, p.Commits())
 			assert.Empty(t, p.PullRequests())
+		})
+	}
+}
+
+// TestApplyHelmNeedsOneContainer: helmValuePath holds the values of one
+// container, so Apply fails closed before any Git call unless the update is
+// for the workload's only container.
+func TestApplyHelmNeedsOneContainer(t *testing.T) {
+	agent := writer.ResourceUpdate{ContainerName: "agent", Requests: &writer.ResourceValues{CPU: q("10m")}}
+	const refused = "the pods run agent, api; list the other containers in spec.excludeContainers"
+	tests := []struct {
+		name       string
+		containers []string
+		updates    []writer.ResourceUpdate
+		wantErr    string
+	}{
+		{name: "single container", containers: []string{"api"}, updates: cpuUpdate("150m")},
+		{name: "two updates", containers: []string{"api", "agent"}, updates: append([]writer.ResourceUpdate{agent}, cpuUpdate("150m")...), wantErr: refused},
+		{name: "one update but two containers", containers: []string{"api", "agent"}, updates: cpuUpdate("150m"), wantErr: refused},
+		{name: "update for a container that is not listed", containers: []string{"api"}, updates: []writer.ResourceUpdate{agent}, wantErr: refused},
+		{name: "containers unknown", updates: cpuUpdate("150m"), wantErr: "needs the names of the workload's containers"},
+	}
+	for _, liveFromPods := range []bool{false, true} {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("liveFromPods=%v/%s", liveFromPods, tt.name), func(t *testing.T) {
+				p := fake.New("main", map[string]string{"values.yaml": helmValues})
+				req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+				req.LiveFromPods, req.Containers, req.Updates = liveFromPods, tt.containers, tt.updates
+
+				res, err := Apply(context.Background(), p, req)
+				if tt.wantErr != "" {
+					require.ErrorContains(t, err, tt.wantErr)
+					assert.Empty(t, p.Calls, "no Git call may happen")
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, OutcomeCreated, res.Outcome)
+				content, _ := p.File(req.Branch, "values.yaml")
+				assert.Contains(t, content, "cpu: 150m")
+			})
+		}
+	}
+}
+
+// TestApplyRawAndKustomizeWriteSeveralContainers: the other write-back types
+// find each container by name, so they are not limited to one.
+func TestApplyRawAndKustomizeWriteSeveralContainers(t *testing.T) {
+	manifest := deployment + "      - name: agent\n        resources:\n          requests:\n            cpu: 50m\n"
+	for _, typ := range []autoscalingv1alpha1.WriteBackType{autoscalingv1alpha1.WriteBackTypeRaw, autoscalingv1alpha1.WriteBackTypeKustomize} {
+		t.Run(string(typ), func(t *testing.T) {
+			p := fake.New("main", map[string]string{"deploy.yaml": manifest})
+			req := baseRequest(typ, "deploy.yaml", "")
+			req.Containers = []string{"api", "agent"}
+			req.Updates = append(cpuUpdate("150m"), writer.ResourceUpdate{ContainerName: "agent", Requests: &writer.ResourceValues{CPU: q("10m")}})
+			_, err := Apply(context.Background(), p, req)
+			require.NoError(t, err)
+			content, _ := p.File(req.Branch, "deploy.yaml")
+			want := strings.Replace(strings.Replace(manifest, "cpu: 100m", "cpu: 150m", 1), "cpu: 50m", "cpu: 10m", 1)
+			assert.Equal(t, want, content)
 		})
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -94,7 +95,9 @@ func (r *TailoringReconciler) reconcileGitOps(
 // as the controller writes it: the request from spec.writeBack and the
 // Atelier's prSettings, and the plan guarded by the safety rails and the
 // FitProfile's maxChangePercent against live, the live requests and limits
-// per container. It reads the FitProfile but neither Secrets nor Git.
+// per container. live must have an entry for every container of the workload,
+// because a Helm write-back is refused when several are not excluded.
+// It reads the FitProfile but neither Secrets nor Git.
 func (r *TailoringReconciler) PrepareWriteBack(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
@@ -110,8 +113,21 @@ func (r *TailoringReconciler) PrepareWriteBack(
 		return writeback.Request{}, writeback.Plan{}, err
 	}
 
-	plan := writeback.BuildPlan(tailoring.Status.LastAnalysis.Containers, live, r.writeBackGuard(ctx, tailoring, atelier, logger))
+	excluded := tailoring.Spec.ExcludeContainers
+	for name := range live {
+		if !contains(excluded, name) {
+			req.Containers = append(req.Containers, name)
+		}
+	}
+	// A container may have been excluded since the last analysis.
+	recommendations := slices.DeleteFunc(slices.Clone(tailoring.Status.LastAnalysis.Containers),
+		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return contains(excluded, c.Name) })
+
+	plan := writeback.BuildPlan(recommendations, live, r.writeBackGuard(ctx, tailoring, atelier, logger))
 	req.Updates = plan.Updates
+	if err := req.CheckContainers(); err != nil {
+		return writeback.Request{}, writeback.Plan{}, err
+	}
 	req.Current = plan.Current
 	req.Autoscalers = tailoring.Status.Autoscalers
 	req.LiveFromPods = r.metricsOnly()

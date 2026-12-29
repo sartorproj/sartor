@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -46,6 +47,10 @@ type Request struct {
 	Type          autoscalingv1alpha1.WriteBackType
 	HelmValuePath string
 	Target        Target
+	// Containers names every container of the workload except the excluded
+	// ones, including containers without an update. Helm write-back needs it
+	// to know whose values helmValuePath holds.
+	Containers    []string
 	Updates       []writer.ResourceUpdate
 	Title         string
 	Body          string
@@ -125,6 +130,29 @@ func (r Request) Validate() error {
 	return nil
 }
 
+// CheckContainers refuses a Helm write-back unless the updated container is
+// the only one of the workload: helmValuePath holds one container's values
+// and does not say whose. The number of updates cannot decide this, because a
+// container without usage samples has no update.
+func (r Request) CheckContainers() error {
+	if r.Type != autoscalingv1alpha1.WriteBackTypeHelm || len(r.Updates) == 0 {
+		return nil
+	}
+	if len(r.Containers) == 0 {
+		return fmt.Errorf("%s: helm write-back needs the names of the workload's containers", r.Path)
+	}
+	names := slices.Clone(r.Containers)
+	for _, u := range r.Updates {
+		names = append(names, u.ContainerName)
+	}
+	slices.Sort(names)
+	if names = slices.Compact(names); len(names) > 1 {
+		return fmt.Errorf("%s: helm write-back writes one container's values but the pods run %s; "+
+			"list the other containers in spec.excludeContainers", r.Path, strings.Join(names, ", "))
+	}
+	return nil
+}
+
 // Apply writes the request to Git idempotently:
 //   - if an open PR exists for the Tailoring's branch, the file is re-rendered
 //     from that branch and a commit is added only if the content changed;
@@ -133,6 +161,9 @@ func (r Request) Validate() error {
 //     one PR is opened. If GitHub reports the PR already exists, it is reused.
 func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, error) {
 	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	if err := req.CheckContainers(); err != nil {
 		return nil, err
 	}
 
@@ -242,16 +273,6 @@ func renderChanges(ctx context.Context, p provider.Provider, req Request, ref st
 		updated, r.autoscalers, r.skipped = res.Content, res.Autoscalers, res.Skipped
 
 	case autoscalingv1alpha1.WriteBackTypeHelm:
-		if req.LiveFromPods && len(req.Updates) > 1 {
-			// helmValuePath holds one container's values; with pod-level values
-			// an injected sidecar could otherwise be written there.
-			names := make([]string, 0, len(req.Updates))
-			for _, u := range req.Updates {
-				names = append(names, u.ContainerName)
-			}
-			return nil, fmt.Errorf("%s: helm write-back writes one container's values but the pods run %s; "+
-				"list the other containers in spec.excludeContainers", req.Path, strings.Join(names, ", "))
-		}
 		updated, err = writer.NewHelmWriter().UpdateValues(content, req.Updates, req.HelmValuePath)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", req.Path, err)

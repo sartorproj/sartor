@@ -265,6 +265,10 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 		return skipPodsDisagree, "the workload's pods report different requests or limits (for example during a rollout); " +
 			"the controller writes nothing until the next analysis"
 	}
+	if t.Spec.WriteBack.Type == autoscalingv1alpha1.WriteBackTypeHelm && a.Explanation == nil {
+		return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
+			"whose values spec.writeBack.helmValuePath holds; wait for the next analysis"
+	}
 	return "", ""
 }
 
@@ -572,11 +576,19 @@ func planChanges(plan writeback.Plan, live map[string]autoscalingv1alpha1.Resour
 }
 
 // liveFromAnalysis returns the requests and limits the last analysis saw,
-// which its recommendation was calculated against.
+// which its recommendation was calculated against. Containers without a
+// recommendation are only named by the explanation and have no values.
 func liveFromAnalysis(t *autoscalingv1alpha1.Tailoring) map[string]autoscalingv1alpha1.ResourceRequirements {
 	live := map[string]autoscalingv1alpha1.ResourceRequirements{}
 	for _, c := range t.Status.LastAnalysis.Containers {
 		live[c.Name] = c.Current
+	}
+	if ex := t.Status.LastAnalysis.Explanation; ex != nil {
+		for _, c := range ex.Containers {
+			if _, ok := live[c.Name]; !ok {
+				live[c.Name] = autoscalingv1alpha1.ResourceRequirements{}
+			}
+		}
 	}
 	return live
 }

@@ -33,8 +33,11 @@ func NewHelmWriter() *HelmWriter {
 
 // UpdateValues updates the resource requests/limits in a Helm values.yaml file.
 // valuePath specifies the path to the resources section (e.g., "resources" or "deployment.resources").
-// A single resources block is shared by the workload, so only the first update is applied.
+// The section holds one container's values, so more than one update is an error.
 func (w *HelmWriter) UpdateValues(content []byte, updates []ResourceUpdate, valuePath string) ([]byte, error) {
+	if len(updates) > 1 {
+		return nil, fmt.Errorf("path %s holds one container's resources, got updates for %d containers", valuePath, len(updates))
+	}
 	f, err := parseYAMLFile(content)
 	if err != nil {
 		return nil, err

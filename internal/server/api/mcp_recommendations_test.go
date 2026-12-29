@@ -647,6 +647,75 @@ func TestMCP_ApplyRecommendations_SkipsIneligible(t *testing.T) {
 	assert.Equal(t, int32(1), env.writes.Load(), "only the status of the written Tailoring is updated")
 }
 
+// TestMCP_ApplyRecommendations_HelmNeedsOneContainer: the last analysis only
+// has values for containers with a recommendation, but a Helm write-back must
+// also count the ones without, and the dry run must already report the refusal.
+func TestMCP_ApplyRecommendations_HelmNeedsOneContainer(t *testing.T) {
+	const values = "resources:\n  requests:\n    cpu: 500m\n    memory: 512Mi\n"
+	const refused = "the pods run agent, app; list the other containers in spec.excludeContainers"
+	agentRecommended := func(t *autoscalingv1alpha1.Tailoring) {
+		c := t.Status.LastAnalysis.Containers[0].DeepCopy()
+		c.Name, c.Recommended.Requests.CPU = "agent", qty("10m")
+		t.Status.LastAnalysis.Containers = append([]autoscalingv1alpha1.ContainerRecommendation{*c}, t.Status.LastAnalysis.Containers...)
+	}
+	agentUnmeasured := func(t *autoscalingv1alpha1.Tailoring) {
+		ex := t.Status.LastAnalysis.Explanation
+		ex.Containers = append(ex.Containers, autoscalingv1alpha1.ContainerExplanation{Name: "agent"})
+	}
+	excludeAgent := func(t *autoscalingv1alpha1.Tailoring) { t.Spec.ExcludeContainers = []string{"agent"} }
+	tests := []struct {
+		name        string
+		mutate      []func(*autoscalingv1alpha1.Tailoring)
+		wantReason  string
+		wantMessage string
+	}{
+		{name: "single container"},
+		{name: "two recommendations", mutate: []func(*autoscalingv1alpha1.Tailoring){agentRecommended},
+			wantReason: skipInvalidWriteBack, wantMessage: refused},
+		{name: "one recommendation but two containers", mutate: []func(*autoscalingv1alpha1.Tailoring){agentUnmeasured},
+			wantReason: skipInvalidWriteBack, wantMessage: refused},
+		{name: "the other container is excluded", mutate: []func(*autoscalingv1alpha1.Tailoring){agentUnmeasured, excludeAgent}},
+		{name: "excluded since the last analysis", mutate: []func(*autoscalingv1alpha1.Tailoring){agentRecommended, excludeAgent}},
+		{name: "analysis without an explanation", mutate: []func(*autoscalingv1alpha1.Tailoring){
+			func(t *autoscalingv1alpha1.Tailoring) { t.Status.LastAnalysis.Explanation = nil },
+		}, wantReason: skipNoRecommendation, wantMessage: "wait for the next analysis"},
+	}
+	for _, source := range []controller.WorkloadSource{controller.WorkloadSourceKubernetes, controller.WorkloadSourceMetrics} {
+		for _, tt := range tests {
+			t.Run(string(source)+"/"+tt.name, func(t *testing.T) {
+				tl := recTailoring(recClusterA, "web", tt.mutate...)
+				tl.Spec.WriteBack.Type, tl.Spec.WriteBack.HelmValuePath = autoscalingv1alpha1.WriteBackTypeHelm, "resources"
+				env := newRecEnv(t, recAtelier(), recSecret(), tl)
+				env.git.SetFile("main", tl.Spec.WriteBack.Path, values)
+				opts := env.writeOptions()
+				opts.WorkloadSource = source
+				s := &recSession{t: t, cs: connectMCPWithWrites(t, env.h, opts)}
+
+				dry := s.apply(map[string]any{"cluster": recClusterA})
+				require.Len(t, dry.Workloads, 1)
+				got := s.apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
+				require.Len(t, got.Workloads, 1)
+				if tt.wantReason != "" {
+					for _, w := range []MCPApplyItem{dry.Workloads[0], got.Workloads[0]} {
+						assert.Equal(t, applySkipped, w.Result)
+						assert.Equal(t, tt.wantReason, w.Reason)
+						assert.Contains(t, w.Message, tt.wantMessage)
+					}
+					env.requireNoWrites(t)
+					return
+				}
+				assert.Equal(t, applyPlanned, dry.Workloads[0].Result)
+				for _, c := range got.Workloads[0].Changes {
+					assert.Equal(t, "app", c.Container)
+				}
+				require.Equal(t, applyApplied, got.Workloads[0].Result, got.Workloads[0].Message)
+				content, _ := env.git.File(got.Workloads[0].PullRequest.Branch, tl.Spec.WriteBack.Path)
+				assert.Contains(t, content, "cpu: 200m")
+			})
+		}
+	}
+}
+
 func TestMCP_ApplyRecommendations_PartialFailure(t *testing.T) {
 	wrongKind := recTailoring(recClusterB, "web", func(t *autoscalingv1alpha1.Tailoring) { t.Spec.Target.Kind = "StatefulSet" })
 	env := newRecEnv(t, recAtelier(), recSecret(), recTailoring(recClusterA, "web"), wrongKind, recTailoring(recClusterC, "web"))

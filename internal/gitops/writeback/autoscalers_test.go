@@ -201,22 +201,3 @@ func TestApplyLiveFromPodsSkipsMissingContainers(t *testing.T) {
 	assert.Equal(t, []string{"injected-proxy"}, res.Skipped)
 	assert.Contains(t, p.Body(res.PR.Number), "`injected-proxy`: runs in the pods")
 }
-
-// TestApplyLiveFromPodsHelmNeedsOneContainer: Helm write-back has one values
-// path, so with pod-level values (which may include sidecars) more than one
-// container fails closed instead of writing a sidecar's values.
-func TestApplyLiveFromPodsHelmNeedsOneContainer(t *testing.T) {
-	p := fake.New("main", map[string]string{"values.yaml": helmValues})
-	req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
-	req.LiveFromPods = true
-	req.Updates = append([]writer.ResourceUpdate{{ContainerName: "envoy", Requests: &writer.ResourceValues{CPU: q("50m")}}}, cpuUpdate("300m")...)
-
-	_, err := Apply(context.Background(), p, req)
-	require.ErrorContains(t, err, "spec.excludeContainers")
-	assert.Zero(t, p.Commits())
-
-	req.Updates = cpuUpdate("300m")
-	res, err := Apply(context.Background(), p, req)
-	require.NoError(t, err)
-	assert.Equal(t, OutcomeCreated, res.Outcome)
-}

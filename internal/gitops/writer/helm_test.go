@@ -299,6 +299,15 @@ resources:
 	assert.Contains(t, string(output), "100m")
 }
 
+func TestHelmWriter_UpdateValues_RejectsSeveralContainers(t *testing.T) {
+	output, err := NewHelmWriter().UpdateValues([]byte("resources:\n  requests:\n    cpu: 100m\n"), []ResourceUpdate{
+		{ContainerName: "agent", Requests: &ResourceValues{CPU: resourcePtr("10m")}},
+		{ContainerName: "app", Requests: &ResourceValues{CPU: resourcePtr("200m")}},
+	}, "resources")
+	assert.ErrorContains(t, err, "updates for 2 containers")
+	assert.Nil(t, output)
+}
+
 func TestHelmWriter_UpdateValuesMultiContainer(t *testing.T) {
 	inputYAML := `app:
   resources:
