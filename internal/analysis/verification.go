@@ -1,0 +1,146 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package analysis
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
+)
+
+// ThrottlingRegression is by how many percentage points the throttled share of
+// a container has to grow for a change to count as a regression.
+const ThrottlingRegression = 10
+
+// ReadSignals returns the safety signals of the last in.Window for the limits
+// in in.View. Containers nothing is known about are left out, which is all of
+// them when src can't provide signals. A failed query is an error.
+func ReadSignals(ctx context.Context, src metricsapi.Source, in Input) ([]autoscalingv1alpha1.ContainerSignals, error) {
+	r, ok := src.(metricsapi.SafetySignalReader)
+	if !ok {
+		return nil, nil
+	}
+	read, err := r.GetSafetySignals(ctx, in.Namespace, in.Workload, in.Window)
+	switch {
+	case errors.Is(err, metricsapi.ErrNotSupported):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	st := settleSafety(read, &in, nil)
+	return st.containerSignals(), nil
+}
+
+// SignalPeriod is the signals of a workload's containers over a period.
+type SignalPeriod struct {
+	Signals []autoscalingv1alpha1.ContainerSignals
+	Length  time.Duration
+}
+
+func (p SignalPeriod) container(name string) autoscalingv1alpha1.ContainerSignals {
+	for _, s := range p.Signals {
+		if s.Name == name {
+			return s
+		}
+	}
+	return autoscalingv1alpha1.ContainerSignals{Name: name}
+}
+
+// SignalComparison is what changed for a workload between two periods.
+type SignalComparison struct {
+	// MoreOOMKills and MoreThrottling describe the containers that were
+	// OOM-killed more often, or throttled more.
+	MoreOOMKills, MoreThrottling []string
+	// Unknown describes the signals that can't be compared.
+	Unknown []string
+	// OOMKills is the number of OOM kills after the change.
+	OOMKills int32
+}
+
+// CompareSignals compares the periods before and after a change of the named
+// containers. OOM kills are compared with as many as a period of the same
+// length had before, rounded up; none before means none are expected.
+func CompareSignals(containers []string, before, after SignalPeriod) SignalComparison {
+	var out SignalComparison
+	for _, name := range containers {
+		b, a := before.container(name), after.container(name)
+		switch {
+		case b.OOMKills == nil || a.OOMKills == nil:
+			out.Unknown = append(out.Unknown, fmt.Sprintf("OOM kills of container %s %s the change", name, unknownSide(b.OOMKills, a.OOMKills)))
+		default:
+			out.OOMKills += *a.OOMKills
+			expected := 0.0
+			if before.Length > 0 {
+				expected = math.Ceil(float64(*b.OOMKills) * float64(after.Length) / float64(before.Length))
+			}
+			if float64(*a.OOMKills) > expected {
+				out.MoreOOMKills = append(out.MoreOOMKills, fmt.Sprintf("Container %s was OOM-killed %s in the %s after the rollout and %s in the %s before the change.",
+					name, timesText(*a.OOMKills), spanText(after.Length), timesText(*b.OOMKills), spanText(before.Length)))
+			}
+		}
+		switch {
+		case b.CPUThrottledPercent == nil || a.CPUThrottledPercent == nil:
+			out.Unknown = append(out.Unknown, fmt.Sprintf("cpu throttling of container %s %s the change", name, unknownSide(b.CPUThrottledPercent, a.CPUThrottledPercent)))
+		case *a.CPUThrottledPercent-*b.CPUThrottledPercent >= ThrottlingRegression:
+			out.MoreThrottling = append(out.MoreThrottling, fmt.Sprintf("Container %s was throttled in %d%% of its cpu periods after the rollout and in %d%% before the change.",
+				name, *a.CPUThrottledPercent, *b.CPUThrottledPercent))
+		}
+	}
+	return out
+}
+
+// Result returns the phase of a change whose observation is over, and why.
+func (c SignalComparison) Result(observed time.Duration) (autoscalingv1alpha1.VerificationPhase, string) {
+	if worse := append(append([]string{}, c.MoreOOMKills...), c.MoreThrottling...); len(worse) > 0 {
+		return autoscalingv1alpha1.VerificationRegressed, strings.Join(worse, " ")
+	}
+	if len(c.Unknown) > 0 {
+		return autoscalingv1alpha1.VerificationInconclusive, "The metrics don't report the " + strings.Join(c.Unknown, ", the ") + "."
+	}
+	if c.OOMKills > 0 {
+		return autoscalingv1alpha1.VerificationVerified, fmt.Sprintf(
+			"OOM-killed %s in the %s after the rollout, not more often than before the change, and no added cpu throttling.",
+			timesText(c.OOMKills), spanText(observed))
+	}
+	return autoscalingv1alpha1.VerificationVerified, fmt.Sprintf("No OOM kills and no added cpu throttling in the %s after the rollout.", spanText(observed))
+}
+
+func unknownSide(before, after *int32) string {
+	switch {
+	case before == nil && after == nil:
+		return "before and after"
+	case before == nil:
+		return "before"
+	}
+	return "after"
+}
+
+func timesText(n int32) string {
+	switch n {
+	case 0:
+		return "not at all"
+	case 1:
+		return "once"
+	}
+	return fmt.Sprintf("%d times", n)
+}

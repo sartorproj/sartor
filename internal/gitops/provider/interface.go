@@ -27,6 +27,9 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrAlreadyExists is returned (wrapped) when an open pull request already exists for a branch.
 	ErrAlreadyExists = errors.New("already exists")
+	// ErrBranchMoved is returned (wrapped) when a commit was not added because
+	// the branch is no longer at CommitRequest.ParentSHA.
+	ErrBranchMoved = errors.New("the branch has new commits")
 )
 
 // Pull request states. Providers map their own values to exactly these.
@@ -53,6 +56,9 @@ type PullRequest struct {
 	Labels []string
 	// IsMerged indicates if the PR has been merged; true exactly when State is StateMerged.
 	IsMerged bool
+	// HeadSHA is the last commit of the head branch; empty when the provider
+	// does not report it.
+	HeadSHA string
 	// Warning describes a problem that did not stop the pull request from
 	// being opened, such as labels that could not be added. Only
 	// CreatePullRequest sets it.
@@ -98,6 +104,10 @@ type CommitRequest struct {
 	Message string
 	// Changes are the file changes to commit.
 	Changes []FileChange
+	// ParentSHA, when set, is the commit the changes were made from. The
+	// commit fails with ErrBranchMoved when the branch is not at it anymore,
+	// so that it never undoes what somebody else pushed.
+	ParentSHA string
 }
 
 // Provider defines the interface for Git providers (GitHub, GitLab, etc.).

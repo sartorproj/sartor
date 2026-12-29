@@ -17,6 +17,7 @@ limitations under the License.
 package writer
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -600,4 +601,25 @@ func TestGeneratePRDescriptionDetailed_PolicyAndNotes(t *testing.T) {
 	plain := GeneratePRDescriptionDetailed(updates, PRDescriptionOptions{AnalysisWindow: "7d", Metrics: metrics})
 	assert.NotContains(t, plain, "Guards and warnings")
 	assert.Contains(t, plain, "Limits are based on P99 usage")
+}
+
+func TestGeneratePRDescriptionDetailed_CurrentLimits(t *testing.T) {
+	updates := []ResourceUpdate{{
+		ContainerName: "app",
+		Requests:      &ResourceValues{Memory: resourcePtr("512Mi")},
+		Limits:        &ResourceValues{CPU: resourcePtr("1"), Memory: resourcePtr("512Mi")},
+	}}
+	requests := map[string]*ResourceValues{"app": {CPU: resourcePtr("250m"), Memory: resourcePtr("512Mi")}}
+
+	limits := func(current map[string]*ResourceValues) string {
+		out := GeneratePRDescriptionDetailed(updates, PRDescriptionOptions{CurrentResources: requests, CurrentLimits: current})
+		_, table, ok := strings.Cut(out, "**Limits:**")
+		require.True(t, ok)
+		return table
+	}
+	shrinking := limits(map[string]*ResourceValues{"app": {Memory: resourcePtr("1Gi")}})
+	assert.Contains(t, shrinking, "| Memory | 1Gi | 512Mi | -50.0% |\n")
+	assert.Contains(t, shrinking, "| CPU | not set | 1 | new |\n", "the current request must not stand in for a limit")
+
+	assert.Contains(t, limits(nil), "| Memory | N/A | 512Mi |  |\n", "unknown is not the same as not set")
 }

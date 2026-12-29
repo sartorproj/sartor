@@ -19,9 +19,11 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -432,4 +434,56 @@ func testProvider(t *testing.T, handler http.HandlerFunc) *Provider {
 	p, err := New(Config{Token: "test-token", BaseURL: server.URL})
 	require.NoError(t, err)
 	return p
+}
+
+// TestProvider_Commit_ParentSHA: the commit goes on top of the given one, and
+// a branch that moved on since is not rewritten.
+func TestProvider_Commit_ParentSHA(t *testing.T) {
+	for name, tt := range map[string]struct {
+		status  int
+		message string
+		moved   bool
+	}{
+		"unchanged branch": {status: http.StatusOK},
+		"moved branch":     {status: http.StatusUnprocessableEntity, message: "Update is not a fast forward", moved: true},
+		"protected branch": {status: http.StatusUnprocessableEntity, message: "Changes must be made through a pull request."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := testProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				path := r.URL.Path[strings.Index(r.URL.Path, "/repos/"):]
+				var body map[string]any
+				if r.Method != http.MethodGet {
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				}
+				switch r.Method + " " + path {
+				case "GET /repos/acme/gitops/git/commits/head-1":
+					_, _ = w.Write([]byte(`{"sha":"head-1","tree":{"sha":"tree-1"}}`))
+				case "POST /repos/acme/gitops/git/blobs", "POST /repos/acme/gitops/git/trees":
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"sha":"new"}`))
+				case "POST /repos/acme/gitops/git/commits":
+					assert.Equal(t, []any{"head-1"}, body["parents"])
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"sha":"commit-2"}`))
+				case "PATCH /repos/acme/gitops/git/refs/heads/sartor/apps/web":
+					assert.NotEqual(t, true, body["force"])
+					w.WriteHeader(tt.status)
+					_ = json.NewEncoder(w).Encode(map[string]string{"message": tt.message})
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, path)
+				}
+			})
+			sha, err := p.Commit(context.Background(), provider.CommitRequest{
+				Repository: "acme/gitops", Branch: "sartor/apps/web", ParentSHA: "head-1",
+				Message: "example", Changes: []provider.FileChange{{Path: "values.yaml", Content: []byte("a: 1\n")}},
+			})
+			if tt.status == http.StatusOK {
+				require.NoError(t, err)
+				assert.Equal(t, "commit-2", sha)
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, tt.moved, errors.Is(err, provider.ErrBranchMoved))
+		})
+	}
 }

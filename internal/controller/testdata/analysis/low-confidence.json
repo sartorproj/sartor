@@ -1,0 +1,355 @@
+{
+  "queries": 13,
+  "status": {
+    "conditions": [
+      {
+        "type": "TargetFound",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "TargetFound",
+        "message": "Target workload found"
+      },
+      {
+        "type": "FitProfileResolved",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "FitProfileResolved",
+        "message": "Using FitProfile payments/balanced with the percentile strategy"
+      },
+      {
+        "type": "UnderProvisioned",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "Sufficient",
+        "message": "No OOM kills and no relevant cpu throttling in the last 7 days, and no request or memory limit is too low."
+      },
+      {
+        "type": "LowConfidence",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "LowConfidence",
+        "message": "Confidence is low (2 of 100). Usage was lower than usual in the last 7 days: the P99 cpu usage of container app was 150m, but 800m over the last 30 days, which is more than the recommendation covers. The newest version was rolled out 2 days ago, so part of the usage in the last 7 days can be from an earlier version. 3 of the 5 pods in the last 7 days lived for less than an hour, so startup usage weighs heavily. Usage was higher than usual in the last 7 days: the P95 memory usage of container app was 300Mi, but 200Mi over the last 30 days. Requests and limits are not lowered automatically until the score is at least 50."
+      },
+      {
+        "type": "Analyzed",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "AnalysisComplete",
+        "message": "Resource analysis completed"
+      },
+      {
+        "type": "Ready",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "Ready",
+        "message": "Recommendations calculated"
+      }
+    ],
+    "lastAnalysis": {
+      "timestamp": "2026-01-02T03:04:05Z",
+      "analysisWindow": "168h0m0s",
+      "containers": [
+        {
+          "name": "app",
+          "current": {
+            "requests": {
+              "cpu": "250m",
+              "memory": "512Mi"
+            },
+            "limits": {
+              "cpu": "1",
+              "memory": "1Gi"
+            }
+          },
+          "recommended": {
+            "requests": {
+              "cpu": "180m",
+              "memory": "512Mi"
+            },
+            "limits": {
+              "memory": "512Mi"
+            }
+          },
+          "p95CPU": "150m",
+          "p99CPU": "150m",
+          "p95Memory": "300Mi",
+          "p99Memory": "300Mi"
+        }
+      ],
+      "explanation": {
+        "strategy": "percentile",
+        "containers": [
+          {
+            "name": "app",
+            "cpu": {
+              "request": {
+                "value": "180m",
+                "steps": [
+                  {
+                    "key": "p95",
+                    "label": "P95 CPU usage of the busiest pod over the analysis window",
+                    "basis": "busiestPod",
+                    "output": {
+                      "value": "150",
+                      "unit": "millicores"
+                    }
+                  },
+                  {
+                    "key": "requestsBuffer",
+                    "label": "Added the 20% requests buffer",
+                    "basis": "busiestPod",
+                    "inputs": [
+                      {
+                        "name": "usage",
+                        "value": "150",
+                        "unit": "millicores"
+                      },
+                      {
+                        "name": "buffer",
+                        "value": "20",
+                        "unit": "percent"
+                      }
+                    ],
+                    "output": {
+                      "value": "180",
+                      "unit": "millicores"
+                    }
+                  }
+                ]
+              },
+              "limit": {
+                "reason": "No cpu limit is recommended (cpu limit policy no-limit): cpu is throttled rather than OOM-killed, and a limit only caps bursts. Write-back leaves an existing cpu limit in place, raising it only to keep it at or above the request."
+              }
+            },
+            "memory": {
+              "request": {
+                "value": "512Mi",
+                "steps": [
+                  {
+                    "key": "p95",
+                    "label": "P95 memory working set of the busiest pod over the analysis window",
+                    "basis": "busiestPod",
+                    "output": {
+                      "value": "314572800",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "requestsBuffer",
+                    "label": "Added the 20% requests buffer",
+                    "basis": "busiestPod",
+                    "inputs": [
+                      {
+                        "name": "usage",
+                        "value": "314572800",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "buffer",
+                        "value": "20",
+                        "unit": "percent"
+                      }
+                    ],
+                    "output": {
+                      "value": "377487360",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "limitEqualsRequest",
+                    "label": "Raised to the memory limit (memory limit policy limit-equals-request)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "377487360",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "limit",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "536870912",
+                      "unit": "bytes"
+                    }
+                  }
+                ]
+              },
+              "limit": {
+                "value": "512Mi",
+                "steps": [
+                  {
+                    "key": "limitEqualsRequest",
+                    "label": "Set to the memory request (memory limit policy limit-equals-request)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "request",
+                        "value": "377487360",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "377487360",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "observedPeakFloor",
+                    "label": "Raised to the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails), so usage peaks stay below the limit",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "377487360",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "observedPeak",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "536870912",
+                      "unit": "bytes"
+                    }
+                  }
+                ]
+              }
+            },
+            "guards": [
+              {
+                "guard": "PeakPodMemory",
+                "resource": "memory",
+                "clamped": false,
+                "message": "The memory request 360Mi covers the P95 working set of the busiest pod (300Mi)."
+              },
+              {
+                "guard": "ObservedPeak",
+                "resource": "memory",
+                "clamped": true,
+                "message": "The memory limit was raised from 360Mi to 512Mi, the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails); under limit-equals-request the request follows."
+              }
+            ]
+          }
+        ],
+        "autoscalingFit": {
+          "rule": "noChange",
+          "cpu": {
+            "currentController": {
+              "kind": "none"
+            },
+            "suggestedController": {
+              "kind": "none"
+            },
+            "change": false,
+            "reason": "No change suggested: no HPA or KEDA ScaledObject scales the workload on cpu.",
+            "evidence": {
+              "spikeThreshold": "2.00"
+            }
+          },
+          "memory": {
+            "currentController": {
+              "kind": "none"
+            },
+            "suggestedController": {
+              "kind": "none"
+            },
+            "change": false,
+            "reason": "No change suggested: no HPA or KEDA ScaledObject scales the workload on cpu.",
+            "evidence": {
+              "spikeThreshold": "2.00"
+            }
+          }
+        },
+        "policy": {
+          "memoryLimit": "limit-equals-request",
+          "cpuLimit": "no-limit",
+          "memoryRequestPercentile": 95,
+          "runtimeMemoryCap": "enabled",
+          "source": "default"
+        }
+      },
+      "signals": [
+        {
+          "name": "app",
+          "cpuThrottledPercent": 0,
+          "oomKills": 0,
+          "restarts": 0
+        }
+      ],
+      "confidence": {
+        "score": 2,
+        "level": "low",
+        "reasons": [
+          {
+            "code": "QuietWindow",
+            "message": "Usage was lower than usual in the last 7 days: the P99 cpu usage of container app was 150m, but 800m over the last 30 days, which is more than the recommendation covers.",
+            "impact": 55
+          },
+          {
+            "code": "RecentRollout",
+            "message": "The newest version was rolled out 2 days ago, so part of the usage in the last 7 days can be from an earlier version.",
+            "impact": 18
+          },
+          {
+            "code": "ShortLivedPods",
+            "message": "3 of the 5 pods in the last 7 days lived for less than an hour, so startup usage weighs heavily.",
+            "impact": 15
+          },
+          {
+            "code": "WindowsDisagree",
+            "message": "Usage was higher than usual in the last 7 days: the P95 memory usage of container app was 300Mi, but 200Mi over the last 30 days.",
+            "impact": 10
+          }
+        ],
+        "windows": [
+          {
+            "window": "168h0m0s",
+            "dataFrom": "2025-12-26T03:04:05Z",
+            "containers": [
+              {
+                "name": "app",
+                "p95CPU": "150m",
+                "p99CPU": "150m",
+                "p95Memory": "300Mi",
+                "p99Memory": "300Mi"
+              }
+            ]
+          },
+          {
+            "window": "720h0m0s",
+            "dataFrom": "2025-12-06T03:04:05Z",
+            "containers": [
+              {
+                "name": "app",
+                "p95CPU": "600m",
+                "p99CPU": "800m",
+                "p95Memory": "200Mi",
+                "p99Memory": "200Mi"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "recommendationHistory": [
+      {
+        "time": "2026-01-02T03:04:05Z",
+        "cpuRequestMilli": 180,
+        "memoryRequestMiB": 512
+      }
+    ],
+    "scaling": {
+      "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
+    },
+    "provisioning": "overProvisioned",
+    "targetFound": true,
+    "nextAnalysisTime": "2026-01-02T09:04:05Z",
+    "observedGeneration": 1
+  }
+}

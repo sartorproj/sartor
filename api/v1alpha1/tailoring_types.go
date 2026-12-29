@@ -177,6 +177,17 @@ type AnalysisResult struct {
 	// and advice on the workload's autoscalers.
 	// +optional
 	Explanation *RecommendationExplanation `json:"explanation,omitempty"`
+
+	// Signals holds the CPU throttling, OOM kills and restarts of the
+	// containers over the analysis window, sorted by name.
+	// +listType=atomic
+	// +optional
+	Signals []ContainerSignals `json:"signals,omitempty"`
+
+	// Confidence tells how far the recommendation can be trusted, and why.
+	// Unset for analyses made before it was introduced.
+	// +optional
+	Confidence *AnalysisConfidence `json:"confidence,omitempty"`
 }
 
 // TailoringSpec defines the desired state of Tailoring.
@@ -197,7 +208,7 @@ type TailoringSpec struct {
 	// AnalysisWindow is the time window for metrics analysis.
 	// Overrides the Atelier's defaultAnalysisWindow.
 	// +optional
-	AnalysisWindow *metav1.Duration `json:"analysisWindow,omitempty"`
+	AnalysisWindow *Duration `json:"analysisWindow,omitempty"`
 
 	// Paused stops Sartor from creating new Cuts for this Tailoring.
 	// Recommendations are still calculated and shown in status.
@@ -584,6 +595,11 @@ type TailoringStatus struct {
 	// OOM kill at the last analysis (from metrics). Their memory is not lowered.
 	// +optional
 	OOMKilledContainers []string `json:"oomKilledContainers,omitempty"`
+
+	// Provisioning tells whether the workload requested too much or too
+	// little at the last analysis.
+	// +optional
+	Provisioning ProvisioningState `json:"provisioning,omitempty"`
 
 	// ConsecutiveFailures counts the failed analyses since the last
 	// successful one; retries back off exponentially.

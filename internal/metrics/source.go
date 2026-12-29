@@ -82,3 +82,42 @@ type Source interface {
 	// of the cluster, or nil without an error when it is not reported.
 	GetLargestNodeMemory(ctx context.Context, cluster string) (*resource.Quantity, error)
 }
+
+// SafetySignalReader is implemented by sources that can tell whether a
+// workload ran short of CPU or memory. It is optional: check for it with a
+// type assertion and report the signals as unknown when it is missing.
+type SafetySignalReader interface {
+	// GetSafetySignals returns, by container, the CPU throttling, OOM kills
+	// and restarts of the workload's pods over window. A container without
+	// an entry has no signals.
+	GetSafetySignals(ctx context.Context, namespace string, w Workload, window time.Duration) (map[string]SafetySignals, error)
+}
+
+// SafetySignals are the signs that a container ran short of a resource. Nil
+// fields mean unknown, never zero.
+type SafetySignals struct {
+	// ThrottledPercent is the share of CPU scheduling periods in which the
+	// container was throttled, over all pods. Only a container with a CPU
+	// limit can be throttled, and backends report nothing for the others: a
+	// source that knows the container has no CPU limit returns 0 and sets
+	// NoCPULimit, so nil always means that throttling could not be read.
+	ThrottledPercent *float64
+	// NoCPULimit is true when the container is known to have no CPU limit.
+	NoCPULimit bool
+	// CPULimit is the average CPU limit in cores over the window: the limit
+	// the throttling was measured under. Without it the limit of a throttled
+	// container is kept but not raised.
+	CPULimit *float64
+	// OOMKills is the number of OOM kills, over all pods.
+	OOMKills *int32
+	// LastOOMKill is the time of the latest one, to within five minutes.
+	LastOOMKill *time.Time
+	// OOMKillMemory is the highest memory limit (or request, without a
+	// limit) in bytes a pod had when it was OOM-killed. Without it the memory
+	// of an OOM-killed container is kept but not raised.
+	OOMKillMemory *float64
+	// Restarts is the number of container restarts, over all pods.
+	Restarts *int32
+	// OldestSample is the time of the first usage sample in the window.
+	OldestSample *time.Time
+}

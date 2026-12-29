@@ -78,6 +78,7 @@ const (
 	skipPodsDisagree     = "podsDisagree"
 	skipInvalidWriteBack = "invalidWriteBack"
 	skipNoChange         = "noChange"
+	skipRanShort         = "ranShort"
 )
 
 // Results of one workload of apply_recommendations.
@@ -374,6 +375,9 @@ type MCPRecommendation struct {
 	// safety rails apply_recommendations enforces.
 	EstimatedSaving MCPEstimatedSaving `json:"estimatedSaving"`
 	Reason          string             `json:"reason"`
+	// Confidence is unset for analyses made before it was introduced. The
+	// controller lowers nothing while it is low; apply_recommendations does.
+	Confidence *MCPConfidence `json:"confidence,omitempty"`
 	// Policy is the recommendation policy the analysis applied.
 	Policy *autoscalingv1alpha1.AppliedPolicy `json:"policy,omitempty"`
 	// LimitRange holds the namespace's LimitRange constraints.
@@ -384,6 +388,22 @@ type MCPRecommendation struct {
 	NotApplicableReason  string          `json:"notApplicableReason,omitempty"`
 	NotApplicableMessage string          `json:"notApplicableMessage,omitempty"`
 	PullRequest          *MCPPullRequest `json:"pullRequest,omitempty"`
+}
+
+// MCPConfidence tells how far the measured usage represents the workload.
+type MCPConfidence struct {
+	Score int32 `json:"score"`
+	// Level is high, medium or low.
+	Level   string                                 `json:"level"`
+	Reasons []autoscalingv1alpha1.ConfidenceReason `json:"reasons,omitempty"`
+}
+
+func confidenceOf(t *autoscalingv1alpha1.Tailoring) *MCPConfidence {
+	if t.Status.LastAnalysis == nil || t.Status.LastAnalysis.Confidence == nil {
+		return nil
+	}
+	c := t.Status.LastAnalysis.Confidence
+	return &MCPConfidence{Score: c.Score, Level: string(c.Level), Reasons: c.Reasons}
 }
 
 // MCPRecommendationList is the list_recommendations result.
@@ -441,6 +461,7 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 				Containers:      []MCPContainerResources{},
 				EstimatedSaving: estimateSaving(t),
 				Reason:          recommendationReason(t),
+				Confidence:      confidenceOf(t),
 				PullRequest:     pullRequestOf(t),
 			}
 			if a := t.Status.LastAnalysis; a != nil {
@@ -492,6 +513,8 @@ type MCPApplyItem struct {
 	// Message explains a skip or a failure.
 	Message string              `json:"message,omitempty"`
 	Changes []MCPResourceChange `json:"changes,omitempty"`
+	// Confidence is unset when the workload is skipped for its state.
+	Confidence *MCPConfidence `json:"confidence,omitempty"`
 	// Notes lists per container what the LimitRange changed in the plan.
 	Notes map[string][]string `json:"notes,omitempty"`
 	// Outcome is the write-back outcome: Created (new pull request), Updated
@@ -659,9 +682,19 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 				skip(item, skipInvalidWriteBack, err.Error())
 				continue
 			}
-			item.Changes = planChanges(plan, live)
+			item.Changes, item.Confidence = planChanges(plan, live), confidenceOf(t)
 			if len(plan.Notes) > 0 {
 				item.Notes = plan.Notes
+			}
+			for name, why := range plan.Skipped {
+				if item.Notes == nil {
+					item.Notes = map[string][]string{}
+				}
+				item.Notes[name] = []string{"not written: " + why}
+			}
+			if len(plan.Updates) == 0 && len(plan.Skipped) > 0 {
+				skip(item, skipRanShort, "the containers ran short of cpu or memory, and a safety rail or LimitRange would lower their values (see notes)")
+				continue
 			}
 			if len(item.Changes) == 0 {
 				skip(item, skipNoChange, "after the safety rails and maxChangePercent, the values equal the current ones")
@@ -741,6 +774,9 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.TailoringReconcile
 		if result.PR.Warning != "" {
 			warnings = append(warnings, "the pull request was opened, but Sartor "+result.PR.Warning)
 		}
+	}
+	if text := controller.ShortfallText(result); text != "" {
+		warnings = append(warnings, strings.TrimPrefix(text, ". "))
 	}
 	key := client.ObjectKeyFromObject(w.tailoring)
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {

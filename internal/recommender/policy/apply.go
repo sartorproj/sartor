@@ -42,6 +42,9 @@ type ContainerInput struct {
 	VPABaseline bool
 	// Caps are the runtime memory caps of the container.
 	Caps []runtimecap.Cap
+	// Safety is the evidence that the container ran short of cpu or memory;
+	// nil without evidence.
+	Safety *Safety
 	// Warnings are passed through to the result (for example settings
 	// the runtime cap detection could not read).
 	Warnings []string
@@ -83,10 +86,13 @@ func Apply(recs []strategy.Recommendation, in Input) map[string]*Result {
 		c.res.Warnings = append(c.res.Warnings, c.ci.Warnings...)
 		c.memory()
 		c.cpu()
+		c.oomHistory()
+		c.cpuThrottling()
 		c.limitRange(ResourceCPU)
 		c.limitRange(ResourceMemory)
 		c.nodeMemory()
 		strategy.EnsureLimitsCoverRequests(rec)
+		c.checkSafety()
 		c.res.MinimumMemoryLimit = copyQ(c.limitFloor)
 		out[rec.ContainerName] = c.res
 	}
@@ -104,6 +110,8 @@ type container struct {
 	// observedPeak is the busiest pod's P99 working set plus the limits
 	// buffer, as the strategy sized the memory limit.
 	observedPeak *resource.Quantity
+	// oomLimit is the lowest memory limit after an OOM kill.
+	oomLimit *resource.Quantity
 }
 
 func (c *container) guard(g autoscalingv1alpha1.GuardKind, res string, clamped bool, format string, args ...interface{}) {
@@ -363,8 +371,10 @@ func (c *container) limitRange(res string) {
 	var floor *resource.Quantity
 	if res == ResourceMemory {
 		reqV, limV, floor = strategy.MemoryRequest, strategy.MemoryLimit, c.limitFloor
-		if c.observedPeak != nil && (floor == nil || c.observedPeak.Cmp(*floor) > 0) {
-			floor = c.observedPeak
+		for _, q := range []*resource.Quantity{c.observedPeak, c.oomLimit} {
+			if q != nil && (floor == nil || q.Cmp(*floor) > 0) {
+				floor = q
+			}
 		}
 	}
 	if reqV.Get(c.rec) == nil {
@@ -467,6 +477,9 @@ func ceilMiB(b float64) *resource.Quantity {
 	n := int64(math.Ceil(math.Min(b, 1<<50)/float64(mib) - 1e-9))
 	return resource.NewQuantity(n*mib, resource.BinarySI)
 }
+
+// FormatQuantity renders q for messages, with byte counts in MiB or GiB.
+func FormatQuantity(q *resource.Quantity) string { return quantityText(q) }
 
 // quantityText renders q for messages; byte counts the strategy computed
 // are shown in MiB or GiB instead of as raw numbers.

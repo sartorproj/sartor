@@ -501,7 +501,7 @@ var _ = Describe("Tailoring Controller", func() {
 		})
 
 		It("Should store custom analysis window", func() {
-			window := metav1.Duration{Duration: 14 * 24 * time.Hour} // 14 days
+			window := autoscalingv1alpha1.NewDuration(14 * 24 * time.Hour) // 14 days
 
 			tailoring := &autoscalingv1alpha1.Tailoring{
 				ObjectMeta: metav1.ObjectMeta{
@@ -522,7 +522,7 @@ var _ = Describe("Tailoring Controller", func() {
 						Path:       "apps/deployment.yaml",
 						Branch:     "main",
 					},
-					AnalysisWindow: &window,
+					AnalysisWindow: window,
 				},
 			}
 			Expect(k8sClient.Create(ctx, tailoring)).Should(Succeed())
@@ -537,7 +537,7 @@ var _ = Describe("Tailoring Controller", func() {
 			}, timeout, interval).Should(BeTrue())
 
 			Expect(created.Spec.AnalysisWindow).ShouldNot(BeNil())
-			Expect(created.Spec.AnalysisWindow.Duration).Should(Equal(14 * 24 * time.Hour))
+			Expect(created.Spec.AnalysisWindow.Parse()).Should(Equal(14 * 24 * time.Hour))
 		})
 	})
 

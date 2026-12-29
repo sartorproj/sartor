@@ -886,3 +886,75 @@ func TestMCP_RecommendationToolAnnotations(t *testing.T) {
 	assert.True(t, found[toolListRecommendations])
 	assert.True(t, found[toolApplyRecommendations])
 }
+
+func TestMCP_ApplyRecommendations_SkipsContainersThatRanShort(t *testing.T) {
+	atelier := recAtelier()
+	atelier.Spec.SafetyRails = &autoscalingv1alpha1.SafetyRailsConfig{MaxMemory: qty("256Mi")}
+	env := newRecEnv(t, atelier, recSecret(), recTailoring(recClusterA, "web", func(t *autoscalingv1alpha1.Tailoring) {
+		c := &t.Status.LastAnalysis.Explanation.Containers[0]
+		c.Name = "app"
+		c.Guards = append(c.Guards, autoscalingv1alpha1.AppliedGuard{Guard: autoscalingv1alpha1.GuardOOMHistory, Resource: "memory"})
+	}))
+	got := env.connect(t).apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
+	assert.Equal(t, map[string]int{skipRanShort: 1}, got.SkippedByReason)
+	require.Len(t, got.Workloads, 1)
+	require.Len(t, got.Workloads[0].Notes["app"], 1)
+	assert.Contains(t, got.Workloads[0].Notes["app"][0], "not written: a safety rail or LimitRange would lower the memory request from 512Mi to 256Mi")
+	assert.Empty(t, env.git.PullRequests())
+}
+
+// TestMCP_ApplyRecommendations_WarnsAboutLoweredValues: somebody lowered a
+// container that ran short in the open pull request.
+func TestMCP_ApplyRecommendations_WarnsAboutLoweredValues(t *testing.T) {
+	atelier := recAtelier()
+	atelier.Spec.SafetyRails = &autoscalingv1alpha1.SafetyRailsConfig{MaxMemory: qty("256Mi")}
+	env := newRecEnv(t, atelier, recSecret(), recTailoring(recClusterA, "web", func(t *autoscalingv1alpha1.Tailoring) {
+		a := t.Status.LastAnalysis
+		current := autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{Memory: qty("512Mi")}}
+		a.Containers = append(a.Containers, autoscalingv1alpha1.ContainerRecommendation{Name: "sidecar", Current: current, Recommended: current})
+		a.Explanation.Containers = append(a.Explanation.Containers, autoscalingv1alpha1.ContainerExplanation{
+			Name: "sidecar", Guards: []autoscalingv1alpha1.AppliedGuard{{Guard: autoscalingv1alpha1.GuardOOMHistory, Resource: "memory"}},
+		})
+	}))
+	apply := map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true}
+	sidecar := "      - name: sidecar\n        resources:\n          requests:\n            memory: "
+	env.git.SetFile("main", recPath(recClusterA, "web"), recManifest("web")+sidecar+"512Mi\n")
+	got := env.connect(t).apply(apply)
+	require.Len(t, got.Workloads, 1)
+	assert.Empty(t, got.Workloads[0].Warning)
+	require.Len(t, env.git.PullRequests(), 1)
+
+	branch := "sartor/" + recNamespace + "/web-" + recClusterA
+	file, ok := env.git.File(branch, recPath(recClusterA, "web"))
+	require.True(t, ok)
+	env.git.SetFile(branch, recPath(recClusterA, "web"), strings.Replace(file, sidecar+"512Mi", sidecar+"128Mi", 1))
+	got = env.connect(t).apply(apply)
+	require.Len(t, got.Workloads, 1)
+	assert.Contains(t, got.Workloads[0].Warning, "Check pull request #1 before merging it: it lowers the memory request of container sidecar from 512Mi to 128Mi")
+}
+
+// TestMCP_Confidence: the tools report the confidence, and an explicit request
+// writes the decreases the controller holds back while it is low.
+func TestMCP_Confidence(t *testing.T) {
+	reasons := []autoscalingv1alpha1.ConfidenceReason{{Code: autoscalingv1alpha1.ConfidenceQuietWindow, Message: "example", Impact: 55}}
+	env := newRecEnv(t, recAtelier(), recSecret(), recTailoring(recClusterA, "web", func(t *autoscalingv1alpha1.Tailoring) {
+		t.Status.LastAnalysis.Confidence = &autoscalingv1alpha1.AnalysisConfidence{
+			Score: 45, Level: autoscalingv1alpha1.ConfidenceLow, Reasons: reasons,
+			Windows: []autoscalingv1alpha1.WindowUsage{{Window: metav1.Duration{Duration: time.Hour}}},
+		}
+	}), recTailoring(recClusterA, "old"))
+	want := &MCPConfidence{Score: 45, Level: "low", Reasons: reasons}
+	s := env.connect(t)
+	for _, r := range s.list(map[string]any{}).Recommendations {
+		if r.Target.Name == "web" {
+			assert.Equal(t, want, r.Confidence)
+		} else {
+			assert.Nil(t, r.Confidence, "analyzed before confidence was introduced")
+		}
+	}
+	got := s.apply(map[string]any{"workload": "web"})
+	require.Len(t, got.Workloads, 1)
+	assert.Equal(t, applyPlanned, got.Workloads[0].Result)
+	assert.Equal(t, want, got.Workloads[0].Confidence)
+	assert.NotEmpty(t, got.Workloads[0].Changes)
+}

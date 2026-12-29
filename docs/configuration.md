@@ -16,8 +16,19 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 | `prSettings` | PRSettingsConfig | No | Pull request behavior settings |
 | `argocd` | ArgoCDConfig | No | ArgoCD integration settings |
 | `batchMode` | bool | No | Batch multiple changes into single PR |
-| `defaultAnalysisWindow` | Duration | No | Default time window for analysis (default: 168h) |
+| `defaultAnalysisWindow` | [Duration](#durations) | No | Default time window for analysis (default: 168h) |
 | `recommendationPolicy` | RecommendationPolicy | No | Default limit policy and guards for every Tailoring; see [RecommendationPolicy](#recommendationpolicy) |
+
+### Durations
+
+`defaultAnalysisWindow`, `prSettings.cooldownPeriod` and a Tailoring's `analysisWindow` are written in hours, minutes and seconds, for example `168h`, `1h30m` or `90m`. Days and weeks are not supported: write `168h`, not `7d`. The API server rejects other values.
+
+Older CRDs accepted any text, so a value that can't be read may still be stored. It counts as unset, until you correct it:
+
+- For `analysisWindow` the Atelier's `defaultAnalysisWindow` is used, and `168h` when that can't be read either. The `Analyzed` condition of the Tailoring stays `True`, with reason `InvalidAnalysisWindow` and a message that names the value and the window used.
+- For `cooldownPeriod`, `168h` is used. The Atelier gets the condition `DurationsValid` with status `False`, which names the fields. It is absent when all durations can be read.
+
+Kubernetes 1.25 to 1.32 refuses status updates of an object while it holds such a value. There, the Tailoring is not analyzed until you correct it and the conditions above don't appear; the controller's log has the reason. Other Tailorings are not affected. This lists the Tailorings' values: `kubectl get tailorings -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,WINDOW:.spec.analysisWindow`.
 
 ### PrometheusConfig
 
@@ -105,7 +116,7 @@ recommendationPolicy:
 | Field | Default | Description |
 |-------|---------|-------------|
 | `limits.memory` | `limit-equals-request` | `limit-equals-request`: the memory limit equals the request, and the request is raised to cover the busiest pod's P99 plus the limits buffer (the limit the strategy derived), so the pod gets the Guaranteed memory it is scheduled for. `request-plus-headroom`: the limit is the request plus `memoryHeadroomPercent`, and at least the strategy's limit. |
-| `limits.cpu` | `no-limit` | `no-limit`: no cpu limit is recommended, because cpu is throttled rather than OOM-killed. Write-back leaves an existing cpu limit in place and only raises it to stay at or above the request. `limit-ratio`: the limit is the request times `cpuLimitRatio`, within the `maxCPU` rail. |
+| `limits.cpu` | `no-limit` | `no-limit`: no cpu limit is recommended, because cpu is throttled rather than OOM-killed. Write-back leaves an existing cpu limit in place and only raises it to stay at or above the request, or when the container is throttled (`CPUThrottling` guard). `limit-ratio`: the limit is the request times `cpuLimitRatio`, within the `maxCPU` rail. |
 | `memoryRequestPercentile` | `95` | The memory request is at least this percentile of the busiest pod's working set over the analysis window (the pod with the highest usage at each sample), not of the average pod. P95 and P99 reuse the usage queries; other percentiles add one query. When it cannot be read, P95 is used and a warning says so. |
 | `runtimeMemoryCap.enabled` | `true` | Detects runtime heap and memory caps in the targeted containers and keeps the memory limit at or above cap plus overhead. |
 
@@ -116,9 +127,39 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 1. `PeakPodMemory`: the memory request covers `memoryRequestPercentile` of the busiest pod (capped at the `maxMemory` rail).
 2. `ObservedPeak`: the memory limit covers the strategy's limit (P99 of the busiest pod plus the limits buffer, within the change rails).
 3. `RuntimeMemoryCap`: the memory limit covers the runtime cap plus overhead. This guard takes precedence over the `maxMemory` rail for the limit; the request stays within the rail. A warning names the setting to lower together with the limit.
-4. `LimitRange`: the values satisfy every `Container` LimitRange of the namespace: `min`, `max`, the `default` limit admission would apply when no limit is set, and `maxLimitRequestRatio`. When the LimitRange requires a limit (a `maxLimitRequestRatio`, or a default limit below the request), one is set regardless of the limit policy. When the LimitRange contradicts a runtime cap (a `max` below cap plus overhead), the LimitRange wins, because admission would reject anything else, and a warning says the container can be OOM-killed.
-5. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported.
-6. `Autoscaler`: see [Autoscalers](#autoscalers).
+4. `OOMHistory`: when the container was OOM-killed during the analysis window, its memory request and limit are not lowered below the current values, and the limit is raised to 20% above what the container had when it was killed (the request, when it has no limit), within the `maxMemory` rail. When the memory at the OOM kill is not known, the current values are only kept.
+5. `CPUThrottling`: when the container was throttled in at least 25% of its cpu periods, its cpu request and limit are not lowered, and an existing cpu limit is raised to 50% above the average limit it was throttled at, within the `maxCPU` rail, also with `limits.cpu: no-limit`. From 5% on, a warning says that the measured cpu usage is a lower bound.
+6. `LimitRange`: the values satisfy every `Container` LimitRange of the namespace: `min`, `max`, the `default` limit admission would apply when no limit is set, and `maxLimitRequestRatio`. When the LimitRange requires a limit (a `maxLimitRequestRatio`, or a default limit below the request), one is set regardless of the limit policy. When the LimitRange contradicts a runtime cap (a `max` below cap plus overhead), the LimitRange wins, because admission would reject anything else, and a warning says the container can be OOM-killed.
+7. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported.
+8. `Autoscaler`: see [Autoscalers](#autoscalers).
+
+**OOM kills and throttling.** Both raises start from the values during the OOM kill or the throttling, not from the current ones, so the same evidence never raises a value twice. A raised cpu or memory limit is written even when the requests change by less than `minChangePercent`. The signals need these metrics; without them the guards don't apply and `status.provisioning` can be `unknown`:
+
+| Signal | Metrics |
+|--------|---------|
+| Throttling | `container_cpu_cfs_throttled_periods_total` and `container_cpu_cfs_periods_total` (cAdvisor), `kube_pod_container_resource_limits` |
+| OOM kills | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason` and `kube_pod_created` (kube-state-metrics), or `container_oom_events_total` (cAdvisor) where it counts more; the memory at the OOM kill from `kube_pod_container_resource_limits` and `kube_pod_container_resource_requests` |
+| No cpu limit (metrics-only mode) | `kube_pod_container_resource_requests` without a cpu limit series |
+
+An OOM kill in a pod that is deleted before the metrics backend scrapes the restart is not seen. See the [API reference](api-reference.md#oom-kills-and-throttling) for the status fields.
+
+<a id="confidence"></a>**Confidence.** Every recommendation gets a score from 0 to 100 that tells how far the usage it was calculated from represents the workload. It starts at 100 and loses points for:
+
+| Reason | When | Points |
+|--------|------|--------|
+| `ShortHistory` | Usage covers less than 90% of the analysis window | Up to 60, in proportion to what is missing; at least 60 with less than a day of data |
+| `ShortHistory` | The window is covered, but usage goes back less than 1.25 times as far, so there is nothing to compare it with | 10 |
+| `RecentRollout` | The newest version (without ReplicaSets, the oldest running pod) is younger than 90% of the window, and the window also has usage from before it | Up to 25, less the longer it has run |
+| `ShortLivedPods` | At least half of the pods in the window lived for less than an hour | 15 |
+| `QuietWindow` | P95 or P99 over the last 30 days is at least 25% above the one in the window, and the recommendation does not cover it | 15 to 55, half a point for each percent |
+| `WindowsDisagree` | P95 or P99 in the window is at least 50% above the one over the last 30 days | 10 to 25 |
+| `MissingSignals` | CPU throttling, OOM kills or the longer usage can't be read | 10 for each |
+
+The score is about the containers of the workload's spec; injected sidecars don't count. A container without a cpu limit can't be throttled, so nothing is missing for it. Differences below 20m of cpu or 32Mi of memory are ignored, and an analysis window above 20 days is not compared.
+
+From 80 points on the confidence is high, from 50 medium, and below that low. **While it is low, the controller lowers no request or limit**, and doesn't write VPA bounds for a resource it keeps; raises are still written when they reach `minChangePercent`. The `LowConfidence` condition says why, the `Ready` condition (reason `WriteBackSkipped` when nothing was written) and the pull request name the values that stay. A pull request that was opened before keeps its values, but doesn't get lower ones. `apply_recommendations` of the [MCP server](../README.md#connecting-an-mcp-client) is an explicit request and writes the decreases anyway. That also helps when usage dropped for good, for example after an optimization: the 30 days before keep the confidence low until they are mostly past.
+
+Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
 
 **Runtime memory caps.** Only the containers of the pod template are read; init containers are ignored. Each container's caps only affect its own recommendation.
 
@@ -132,9 +173,11 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 **Autoscalers.** HPAs (`autoscaling/v2`) and KEDA ScaledObjects that target the workload are considered; HPAs that target another workload are not. Only cpu and memory `Utilization` targets (Resource and ContainerResource metrics, and KEDA `cpu`/`memory` triggers with `metricType: Utilization`) depend on the request; `AverageValue` targets and other metrics do not. For those targets, `status.scaling.containers[].{cpu,memory}.impact` reports the target, the per-pod usage, the current and recommended utilization, the typical replica count and the replica count the HPA algorithm is estimated to settle at (10% tolerance, within `minReplicas`/`maxReplicas`). When a request is sized per pod (no replica history, competing autoscalers) and the estimated utilization would exceed the target, the request is raised to `usage / target` (`utilizationGuard` step), so a smaller request does not scale the workload out.
 
-**Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. A limit is only introduced where the workload has none when the LimitRange requires one. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
+**Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
 
-**Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`.
+**Open pull requests.** When a container runs short after Sartor opened a pull request that lowers its protected values, merging it would make things worse. The next analysis therefore adds a commit that sets those values back to the live ones, also during the cooldown and below `minChangePercent`; it doesn't start the cooldown again. The `Ready` condition and the pull request description name the corrected values, and the description says when the pull request no longer changes anything and can be closed. Commits other people pushed to the branch are kept: Sartor commits on top of them, and corrects only values that are still the ones it wrote. A lowered value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported in the `Ready` condition: check the pull request before merging it. The correction needs an analysis, so a pull request merged before the next one is not corrected.
+
+**Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`. Workloads whose [confidence](#confidence) is low are not made smaller anymore until it rises.
 
 The controller needs `get`, `list` and `watch` on `limitranges` (included in the generated ClusterRole).
 
@@ -149,7 +192,7 @@ The `Tailoring` resource is namespace-scoped and defines per-workload optimizati
 | `target` | TargetRef | Yes | Workload to optimize |
 | `fitProfileRef` | FitProfileRef | Yes | FitProfile with the recommendation strategy and its parameters |
 | `writeBack` | WriteBackConfig | Yes | GitOps configuration |
-| `analysisWindow` | Duration | No | Time window for metrics (default from Atelier) |
+| `analysisWindow` | [Duration](#durations) | No | Time window for metrics (default from Atelier) |
 | `paused` | bool | No | Dry-run mode (no PRs created) |
 | `excludeContainers` | []string | No | Containers that get no recommendation and are never written to Git, such as sidecars |
 | `recommendationPolicy` | RecommendationPolicy | No | Overrides fields of the Atelier's `recommendationPolicy` for this workload |
@@ -209,27 +252,30 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 - `vpaDetected`: Whether VPA is managing the workload
 - `autoscalers`: HPAs, VPAs and KEDA ScaledObjects that target the workload, with their replica bounds, Utilization targets and other metrics
 - `scaling`: How the recommendation was combined with the autoscalers: expected replica range, requests sized for HPA Utilization targets, spiky usage with recommended VPA bounds, conflicts and a short reason (see the [API reference](api-reference.md#scaling-summary))
+- `provisioning`: Whether the workload has too much or too little cpu and memory: `underProvisioned`, `overProvisioned`, `ok` or `unknown` (see the [API reference](api-reference.md#oom-kills-and-throttling))
 - `oomKilledContainers`: Containers whose last termination was an OOM kill (metrics-only mode)
 - `consecutiveFailures`: Failed analyses in a row; drives the retry backoff
 - `nextAnalysisTime`: When the next analysis is scheduled
 - `lastAnalysis`: Latest analysis results
   - `lastAnalysis.replicas`: Desired replica count of the target at analysis time, from kube-state-metrics; unset when not reported (see the [API reference](api-reference.md#tailoring-status-fields))
   - `lastAnalysis.explanation.policy`, `.limitRange`, `.containers[].guards`, `.containers[].warnings`, `.containers[].runtimeMemoryCaps`: The applied [recommendation policy](#recommendationpolicy), the LimitRange constraints, and per container the guards, warnings and runtime caps
+  - `lastAnalysis.signals`: Per container the cpu throttling, OOM kills and restarts of the analysis window
+  - `lastAnalysis.confidence`: How far the recommendation can be trusted, why, and the usage of the windows that were compared (see [Confidence](#confidence))
 - `recommendationHistory`: One recommendation total per UTC day for the last 35 days with an analysis, oldest first (see the [API reference](api-reference.md#recommendation-history))
-- `changes`: The last 10 pull or merge requests Sartor opened, newest first, with their merge time and the values before and after (see the [API reference](api-reference.md#change-records))
+- `changes`: The last 10 pull or merge requests Sartor opened, newest first, with their merge time, the values before and after, and the verification after the merge (see the [API reference](api-reference.md#change-records))
 - `recommendedResources`: Current recommendations
-- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown) `AutoscalerConflict` (`True` when two autoscalers act on the same resource) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
+- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown), `AutoscalerConflict` (`True` when two autoscalers act on the same resource), `UnderProvisioned` (`True` when the workload was OOM-killed, throttled or requests too little), `LowConfidence` (`True` when requests and limits are not lowered because the [confidence](#confidence) is low), `SavingsVerified` (whether the workload still had enough cpu and memory after the last merged pull request, see [below](#after-the-merge)) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
 
 #### Pull request fields
 
 These `TailoringStatus` fields describe the last pull request (PR) or merge request (MR) Sartor opened for the workload. With `--track-pull-requests` (on by default when `--enable-git-writeback` is on) the controller keeps them current by asking the Git provider every `--pr-check-interval`.
 
-- `prNumber`, `prUrl`, `branchName`, `commitSha`: The PR or MR and the last commit Sartor pushed to it
+- `prNumber`, `prUrl`, `branchName`: The PR or MR and the branch Sartor pushes to. `commitSha` exists in the CRD, but is not set
 - `prState`: `open`, `merged` or `closed` (closed without merging)
 - `prMessage`: A problem that did not stop the pull request from being opened, such as `prSettings.labels` that could not be added
 - `mergedAt`: When it was merged, as reported by the Git provider
 - `ignored`: `true` when it was closed without merging and carries the `sartor-ignore` label
-- `lastPRUpdateTime`: When Sartor last wrote to it; starts the cooldown
+- `lastPRUpdateTime`: When Sartor last wrote a recommendation to it; starts the cooldown
 - `conditions`, type `PRMerged`: `True` once merged, otherwise `False`, with the reason and a message that links the PR or MR:
 
 | Reason | Meaning | Next check |
@@ -243,6 +289,8 @@ These `TailoringStatus` fields describe the last pull request (PR) or merge requ
 | `PullRequestCheckFailed` | Another error, given in the message | Backs off up to an hour |
 
 After a failed check `prState`, `mergedAt`, `ignored` and the condition's status keep their last known values (`Unknown` when nothing is known yet). Paused Tailorings are not checked.
+
+<a id="after-the-merge"></a>**After the merge.** The analyses that follow a merge check whether the written values are live, and then watch the workload for 72 hours. The `SavingsVerified` condition is `Unknown` until the result is known, then `True` (`Verified`) when there were no more OOM kills and no added cpu throttling, or `False` (`Regressed`) with the container and the numbers from before and after. It stays `Unknown` (`Inconclusive`) when that can't be told, for example because the OOM kill or throttling metrics are missing. Sartor does not revert a change that regressed: the next recommendation raises the values, or you revert the pull request. This needs `--track-pull-requests`, adds two queries per analysis (three after an OOM kill) while a workload is observed, and also runs for paused Tailorings whose merge was recorded before. See the [API reference](api-reference.md#verification-after-the-merge) for the phases and [verified savings](api-reference.md#verified-savings) for the totals.
 
 **Stopping Sartor for a workload from Git.** Add the `sartor-ignore` label to the PR or MR and close it without merging, in either order. Sartor keeps analyzing the workload and updating its recommendation, but writes nothing to Git and, from the next analysis that would have written, reports the `Ready` reason `Ignored`. The label has no effect while the PR or MR is open or once it is merged. To resume, remove the label or reopen the PR or MR; the next check picks that up. When it can no longer be checked, for example because it was deleted or tracking was turned off, clear the field yourself:
 

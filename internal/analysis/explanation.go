@@ -14,9 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package analysis
 
 import (
+	"slices"
 	"sort"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -57,7 +58,7 @@ func buildExplanation(
 			continue
 		}
 		reason := "No usage samples were found for this container in the analysis window, so nothing is recommended."
-		if contains(excluded, name) {
+		if slices.Contains(excluded, name) {
 			reason = "The container is excluded by spec.excludeContainers, so nothing is recommended."
 		}
 		missing := autoscalingv1alpha1.ValueDerivation{Reason: reason}

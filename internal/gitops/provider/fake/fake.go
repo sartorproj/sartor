@@ -37,6 +37,8 @@ type pullRequest struct {
 type Provider struct {
 	mu       sync.Mutex
 	branches map[string]map[string][]byte
+	heads    map[string]string
+	pushes   int
 	prs      []*pullRequest
 	commits  int
 
@@ -49,6 +51,10 @@ type Provider struct {
 	// and report this error in its Warning.
 	LabelErr error
 
+	// BeforeCommit, if set, runs once before the next commit, for example to
+	// push to the branch in between.
+	BeforeCommit func()
+
 	getPRErr error
 }
 
@@ -56,7 +62,7 @@ var _ provider.Provider = (*Provider)(nil)
 
 // New returns a provider whose base branch holds files.
 func New(baseBranch string, files map[string]string) *Provider {
-	p := &Provider{branches: map[string]map[string][]byte{baseBranch: {}}}
+	p := &Provider{branches: map[string]map[string][]byte{baseBranch: {}}, heads: map[string]string{baseBranch: "base"}}
 	for k, v := range files {
 		p.branches[baseBranch][k] = []byte(v)
 	}
@@ -83,6 +89,8 @@ func (p *Provider) SetFile(branch, path, content string) {
 		p.branches[branch] = map[string][]byte{}
 	}
 	p.branches[branch][path] = []byte(content)
+	p.pushes++
+	p.heads[branch] = fmt.Sprintf("push-%d", p.pushes)
 }
 
 // PullRequests returns all pull requests ever created.
@@ -190,6 +198,11 @@ func (p *Provider) GetFileContent(_ context.Context, _, path, ref string) ([]byt
 	defer p.mu.Unlock()
 	p.record("GetFileContent " + ref + ":" + path)
 	files, ok := p.branches[ref]
+	for branch, head := range p.heads {
+		if head == ref {
+			files, ok = p.branches[branch], true
+		}
+	}
 	if !ok {
 		return nil, fmt.Errorf("branch %s: %w", ref, provider.ErrNotFound)
 	}
@@ -228,7 +241,7 @@ func (p *Provider) copyBranch(branch, base string) error {
 	for k, v := range src {
 		dst[k] = append([]byte(nil), v...)
 	}
-	p.branches[branch] = dst
+	p.branches[branch], p.heads[branch] = dst, p.heads[base]
 	return nil
 }
 
@@ -243,6 +256,10 @@ func (p *Provider) BranchExists(_ context.Context, _, branch string) (bool, erro
 
 // Commit implements provider.Provider.
 func (p *Provider) Commit(_ context.Context, req provider.CommitRequest) (string, error) {
+	if hook := p.BeforeCommit; hook != nil {
+		p.BeforeCommit = nil
+		hook()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.record("Commit " + req.Branch)
@@ -250,11 +267,15 @@ func (p *Provider) Commit(_ context.Context, req provider.CommitRequest) (string
 	if !ok {
 		return "", fmt.Errorf("branch %s: %w", req.Branch, provider.ErrNotFound)
 	}
+	if req.ParentSHA != "" && req.ParentSHA != p.heads[req.Branch] {
+		return "", fmt.Errorf("branch %s: %w", req.Branch, provider.ErrBranchMoved)
+	}
 	for _, c := range req.Changes {
 		files[c.Path] = append([]byte(nil), c.Content...)
 	}
 	p.commits++
-	return fmt.Sprintf("sha-%d", p.commits), nil
+	p.heads[req.Branch] = fmt.Sprintf("sha-%d", p.commits)
+	return p.heads[req.Branch], nil
 }
 
 // CreatePullRequest implements provider.Provider. Like GitHub, it refuses a
@@ -284,12 +305,18 @@ func (p *Provider) CreatePullRequest(_ context.Context, req provider.CreatePRReq
 	if p.CreatePRErr != nil {
 		return nil, p.CreatePRErr
 	}
-	c := pr.PullRequest
+	c := p.view(pr)
 	if p.LabelErr != nil && len(req.Labels) > 0 {
 		pr.Labels, c.Labels = nil, nil
 		c.Warning = p.LabelErr.Error()
 	}
 	return &c, nil
+}
+
+func (p *Provider) view(pr *pullRequest) provider.PullRequest {
+	c := pr.PullRequest
+	c.HeadSHA = p.heads[pr.head]
+	return c
 }
 
 // UpdatePullRequest implements provider.Provider.
@@ -300,7 +327,7 @@ func (p *Provider) UpdatePullRequest(_ context.Context, _ string, number int, ti
 	for _, pr := range p.prs {
 		if pr.Number == number {
 			pr.Title, pr.body = title, body
-			c := pr.PullRequest
+			c := p.view(pr)
 			return &c, nil
 		}
 	}
@@ -314,7 +341,7 @@ func (p *Provider) FindOpenPullRequest(_ context.Context, _, head, base string) 
 	p.record("FindOpenPullRequest " + head)
 	for _, pr := range p.prs {
 		if pr.State == provider.StateOpen && pr.head == head && pr.base == base {
-			c := pr.PullRequest
+			c := p.view(pr)
 			return &c, nil
 		}
 	}

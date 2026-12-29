@@ -67,6 +67,13 @@ type Request struct {
 	// Live holds the live requests and limits per container; only recorded,
 	// as the state before the change.
 	Live map[string]autoscalingv1alpha1.ResourceRequirements
+	// NoShrink holds the containers that ran short of cpu or memory. Values an
+	// open pull request lowers for them are set back to Live, when Change says
+	// that Sartor wrote them.
+	NoShrink map[string]NoShrink
+	// Change is the record of the pull request the Tailoring has open; nil
+	// when there is none.
+	Change *autoscalingv1alpha1.ChangeRecord
 	// Autoscalers are the autoscalers detected for the workload.
 	Autoscalers []autoscalingv1alpha1.DetectedAutoscaler
 	// LiveFromPods means the live values were read from running pods
@@ -103,6 +110,9 @@ type Result struct {
 	Autoscalers []writer.AutoscalerNote
 	// Skipped lists containers not written because they are not in Git.
 	Skipped []string
+	// Shortfall is what the open pull request took from containers in
+	// Request.NoShrink; nil without an open pull request.
+	Shortfall *Shortfall
 }
 
 // rendered is the outcome of rendering the request at one ref.
@@ -167,6 +177,9 @@ func (r Request) CheckContainers() error {
 //   - otherwise, if the base branch already has the values, nothing is written;
 //   - otherwise the branch is reset to the base branch, one commit is added and
 //     one PR is opened. If GitHub reports the PR already exists, it is reused.
+//
+// A commit is only added to the version of the branch the file was read from,
+// so commits others push to an open PR are never undone.
 func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -174,7 +187,10 @@ func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if err := req.CheckContainers(); err != nil {
 		return nil, err
 	}
+	return retryMoved(func() (*Result, error) { return apply(ctx, p, req) })
+}
 
+func apply(ctx context.Context, p provider.Provider, req Request) (*Result, error) {
 	open, err := p.FindOpenPullRequest(ctx, req.Repository, req.Branch, req.BaseBranch)
 	if err != nil {
 		return nil, err
@@ -184,7 +200,11 @@ func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		return updateOpen(ctx, p, req, open)
 	}
 
-	r, err := renderChanges(ctx, p, req, req.BaseBranch)
+	content, err := p.GetFileContent(ctx, req.Repository, req.Path, req.BaseBranch)
+	if err != nil {
+		return nil, err
+	}
+	r, err := render(content, req, req.Updates)
 	if err != nil {
 		return nil, err
 	}
@@ -234,11 +254,19 @@ func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 }
 
 func updateOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Result, error) {
-	r, err := renderChanges(ctx, p, req, req.Branch)
+	content, err := readOpen(ctx, p, req, open)
 	if err != nil {
 		return nil, err
 	}
-	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped}
+	short, err := inspect(content, req, open)
+	if err != nil {
+		return nil, err
+	}
+	r, err := render(content, req, slices.Concat(req.Updates, short.Corrections))
+	if err != nil {
+		return nil, err
+	}
+	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short}
 	if len(r.changes) == 0 {
 		return result, nil
 	}
@@ -247,11 +275,12 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 		Branch:     req.Branch,
 		Message:    req.CommitMessage,
 		Changes:    r.changes,
+		ParentSHA:  open.HeadSHA,
 	})
 	if err != nil {
 		return nil, err
 	}
-	updated, err := p.UpdatePullRequest(ctx, req.Repository, open.Number, req.Title, req.Body+autoscalingSection(req, r))
+	updated, err := p.UpdatePullRequest(ctx, req.Repository, open.Number, req.Title, req.Body+autoscalingSection(req, r)+shortfallSection(short))
 	if err != nil {
 		return nil, err
 	}
@@ -259,18 +288,15 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	return result, nil
 }
 
-// renderChanges returns the file changes needed at ref, omitting files whose content is unchanged.
-func renderChanges(ctx context.Context, p provider.Provider, req Request, ref string) (*rendered, error) {
-	content, err := p.GetFileContent(ctx, req.Repository, req.Path, ref)
-	if err != nil {
-		return nil, err
-	}
+// render writes updates into content and returns the file changes, omitting files whose content is unchanged.
+func render(content []byte, req Request, updates []writer.ResourceUpdate) (*rendered, error) {
 	target := writer.ManifestTarget{Kind: req.Target.Kind, Name: req.Target.Name}
 	r := &rendered{}
 	var updated []byte
+	var err error
 	switch req.Type {
 	case autoscalingv1alpha1.WriteBackTypeRaw:
-		res, err := writer.NewRawWriter().Update(content, target, req.Updates,
+		res, err := writer.NewRawWriter().Update(content, target, updates,
 			writer.RawOptions{
 				SkipMissingContainers:  req.LiveFromPods,
 				KeepUtilizationTargets: req.AlignedResources,
@@ -282,13 +308,13 @@ func renderChanges(ctx context.Context, p provider.Provider, req Request, ref st
 		updated, r.autoscalers, r.skipped = res.Content, res.Autoscalers, res.Skipped
 
 	case autoscalingv1alpha1.WriteBackTypeHelm:
-		updated, err = writer.NewHelmWriter().UpdateValues(content, req.Updates, req.HelmValuePath)
+		updated, err = writer.NewHelmWriter().UpdateValues(content, updates, req.HelmValuePath)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", req.Path, err)
 		}
 
 	case autoscalingv1alpha1.WriteBackTypeKustomize:
-		updated, r.skipped, err = writer.NewKustomizeWriter().UpdateExistingPatchFor(content, target, req.Updates, req.LiveFromPods)
+		updated, r.skipped, err = writer.NewKustomizeWriter().UpdateExistingPatchFor(content, target, updates, req.LiveFromPods)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", req.Path, err)
 		}

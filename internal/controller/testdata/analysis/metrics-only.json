@@ -1,0 +1,363 @@
+{
+  "queries": 10,
+  "status": {
+    "conditions": [
+      {
+        "type": "TargetFound",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "TargetFound",
+        "message": "Target workload found"
+      },
+      {
+        "type": "OOMKilled",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "LastTerminationOOMKilled",
+        "message": "Last termination of app was an OOM kill; memory is not lowered below the current values"
+      },
+      {
+        "type": "FitProfileResolved",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "FitProfileResolved",
+        "message": "Using FitProfile payments/balanced with the percentile strategy"
+      },
+      {
+        "type": "UnderProvisioned",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "OOMKilled",
+        "message": "Container app was OOM-killed at its last termination. Container app needs a memory request of 1Gi, it has 512Mi."
+      },
+      {
+        "type": "LowConfidence",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SufficientConfidence",
+        "message": "Confidence is high (80 of 100). The metrics backend does not tell: OOM kills, how the usage compares with earlier weeks."
+      },
+      {
+        "type": "Analyzed",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "AnalysisComplete",
+        "message": "Resource analysis completed"
+      },
+      {
+        "type": "Ready",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "Ready",
+        "message": "Recommendations calculated"
+      }
+    ],
+    "lastAnalysis": {
+      "timestamp": "2026-01-02T03:04:05Z",
+      "analysisWindow": "168h0m0s",
+      "containers": [
+        {
+          "name": "app",
+          "current": {
+            "requests": {
+              "cpu": "250m",
+              "memory": "512Mi"
+            },
+            "limits": {
+              "memory": "1Gi"
+            }
+          },
+          "recommended": {
+            "requests": {
+              "cpu": "180m",
+              "memory": "1Gi"
+            },
+            "limits": {
+              "memory": "1Gi"
+            }
+          },
+          "p95CPU": "150m",
+          "p99CPU": "150m",
+          "p95Memory": "300Mi",
+          "p99Memory": "300Mi"
+        }
+      ],
+      "replicas": 3,
+      "explanation": {
+        "strategy": "percentile",
+        "containers": [
+          {
+            "name": "app",
+            "cpu": {
+              "request": {
+                "value": "180m",
+                "steps": [
+                  {
+                    "key": "p95",
+                    "label": "P95 CPU usage of the busiest pod over the analysis window",
+                    "basis": "busiestPod",
+                    "output": {
+                      "value": "150",
+                      "unit": "millicores"
+                    }
+                  },
+                  {
+                    "key": "requestsBuffer",
+                    "label": "Added the 20% requests buffer",
+                    "basis": "busiestPod",
+                    "inputs": [
+                      {
+                        "name": "usage",
+                        "value": "150",
+                        "unit": "millicores"
+                      },
+                      {
+                        "name": "buffer",
+                        "value": "20",
+                        "unit": "percent"
+                      }
+                    ],
+                    "output": {
+                      "value": "180",
+                      "unit": "millicores"
+                    }
+                  }
+                ]
+              },
+              "limit": {
+                "reason": "No cpu limit is recommended (cpu limit policy no-limit): cpu is throttled rather than OOM-killed, and a limit only caps bursts. Write-back leaves an existing cpu limit in place, raising it only to keep it at or above the request."
+              }
+            },
+            "memory": {
+              "request": {
+                "value": "1Gi",
+                "steps": [
+                  {
+                    "key": "p95",
+                    "label": "P95 memory working set of the busiest pod over the analysis window",
+                    "basis": "busiestPod",
+                    "output": {
+                      "value": "314572800",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "requestsBuffer",
+                    "label": "Added the 20% requests buffer",
+                    "basis": "busiestPod",
+                    "inputs": [
+                      {
+                        "name": "usage",
+                        "value": "314572800",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "buffer",
+                        "value": "20",
+                        "unit": "percent"
+                      }
+                    ],
+                    "output": {
+                      "value": "377487360",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "oomFloor",
+                    "label": "Kept at the current memory request because the container was OOM-killed",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "377487360",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "current",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "536870912",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "limitEqualsRequest",
+                    "label": "Raised to the memory limit (memory limit policy limit-equals-request)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "limit",
+                        "value": "1073741824",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "1073741824",
+                      "unit": "bytes"
+                    }
+                  }
+                ]
+              },
+              "limit": {
+                "value": "1Gi",
+                "steps": [
+                  {
+                    "key": "limitEqualsRequest",
+                    "label": "Set to the memory request (memory limit policy limit-equals-request)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "request",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "536870912",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "oomFloor",
+                    "label": "Kept at the current memory limit because the container was OOM-killed",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "current",
+                        "value": "1073741824",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "1073741824",
+                      "unit": "bytes"
+                    }
+                  }
+                ]
+              }
+            },
+            "guards": [
+              {
+                "guard": "PeakPodMemory",
+                "resource": "memory",
+                "clamped": false,
+                "message": "The memory request 512Mi covers the P95 working set of the busiest pod (300Mi)."
+              },
+              {
+                "guard": "ObservedPeak",
+                "resource": "memory",
+                "clamped": false,
+                "message": "The memory limit 512Mi covers the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails: 512Mi)."
+              },
+              {
+                "guard": "OOMHistory",
+                "resource": "memory",
+                "clamped": true,
+                "message": "The container was OOM-killed at its last termination: the memory request and limit are never lowered below the current values and were raised to 1Gi and 1Gi."
+              }
+            ]
+          }
+        ],
+        "autoscalingFit": {
+          "rule": "noChange",
+          "cpu": {
+            "currentController": {
+              "kind": "none"
+            },
+            "suggestedController": {
+              "kind": "none"
+            },
+            "change": false,
+            "reason": "No change suggested: no HPA or KEDA ScaledObject scales the workload on cpu.",
+            "evidence": {
+              "spikeThreshold": "2.00"
+            }
+          },
+          "memory": {
+            "currentController": {
+              "kind": "none"
+            },
+            "suggestedController": {
+              "kind": "none"
+            },
+            "change": false,
+            "reason": "No change suggested: no HPA or KEDA ScaledObject scales the workload on cpu.",
+            "evidence": {
+              "spikeThreshold": "2.00"
+            }
+          }
+        },
+        "policy": {
+          "memoryLimit": "limit-equals-request",
+          "cpuLimit": "no-limit",
+          "memoryRequestPercentile": 95,
+          "runtimeMemoryCap": "unavailable",
+          "source": "default"
+        }
+      },
+      "signals": [
+        {
+          "name": "app",
+          "cpuThrottledPercent": 0,
+          "noCPULimit": true
+        }
+      ],
+      "confidence": {
+        "score": 80,
+        "level": "high",
+        "reasons": [
+          {
+            "code": "MissingSignals",
+            "message": "The metrics backend does not tell: OOM kills, how the usage compares with earlier weeks.",
+            "impact": 20
+          }
+        ],
+        "windows": [
+          {
+            "window": "168h0m0s",
+            "containers": [
+              {
+                "name": "app",
+                "p95CPU": "150m",
+                "p99CPU": "150m",
+                "p95Memory": "300Mi",
+                "p99Memory": "300Mi"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "recommendationHistory": [
+      {
+        "time": "2026-01-02T03:04:05Z",
+        "replicas": 3,
+        "cpuRequestMilli": 180,
+        "memoryRequestMiB": 1024
+      }
+    ],
+    "scaling": {
+      "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
+    },
+    "oomKilledContainers": [
+      "app"
+    ],
+    "provisioning": "underProvisioned",
+    "targetFound": true,
+    "nextAnalysisTime": "2026-01-02T09:04:05Z",
+    "observedGeneration": 1
+  }
+}

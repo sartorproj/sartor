@@ -1,0 +1,31 @@
+{
+  "queries": 8,
+  "status": {
+    "conditions": [
+      {
+        "type": "TargetFound",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "TargetFound",
+        "message": "Target workload found"
+      },
+      {
+        "type": "FitProfileResolved",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "FitProfileResolved",
+        "message": "Using FitProfile payments/golden with the arima strategy"
+      },
+      {
+        "type": "Analyzed",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "CalculationError",
+        "message": "invalid strategy config: unknown parameter \"confidenceLevel\""
+      }
+    ],
+    "consecutiveFailures": 1,
+    "targetFound": true,
+    "nextAnalysisTime": "2026-01-02T03:09:05Z"
+  }
+}

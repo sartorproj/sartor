@@ -1,0 +1,437 @@
+{
+  "queries": 17,
+  "status": {
+    "conditions": [
+      {
+        "type": "TargetFound",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "TargetFound",
+        "message": "Target workload found"
+      },
+      {
+        "type": "FitProfileResolved",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "FitProfileResolved",
+        "message": "Using FitProfile payments/balanced with the percentile strategy"
+      },
+      {
+        "type": "UnderProvisioned",
+        "status": "Unknown",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SignalsUnavailable",
+        "message": "No request or memory limit is too low for the measured usage, but the metrics don't tell whether app ran out of memory or was throttled."
+      },
+      {
+        "type": "LowConfidence",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SufficientConfidence",
+        "message": "Confidence is medium (70 of 100). The metrics backend does not tell: cpu throttling, OOM kills, how the usage compares with earlier weeks."
+      },
+      {
+        "type": "AutoscalerConflict",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "NoConflict",
+        "message": "No two autoscalers act on the same resource"
+      },
+      {
+        "type": "ScalingPointShifted",
+        "status": "False",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "SizedForUtilizationTarget",
+        "message": "The cpu requests are sized so the HPA Utilization target matches the typical per-pod usage at the typical replica count"
+      },
+      {
+        "type": "Analyzed",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "AnalysisComplete",
+        "message": "Resource analysis completed"
+      },
+      {
+        "type": "Ready",
+        "status": "True",
+        "lastTransitionTime": "2026-01-02T03:04:05Z",
+        "reason": "Ready",
+        "message": "Recommendations calculated"
+      }
+    ],
+    "lastAnalysis": {
+      "timestamp": "2026-01-02T03:04:05Z",
+      "analysisWindow": "168h0m0s",
+      "containers": [
+        {
+          "name": "app",
+          "current": {
+            "requests": {
+              "cpu": "250m",
+              "memory": "512Mi"
+            },
+            "limits": {
+              "cpu": "1",
+              "memory": "1Gi"
+            }
+          },
+          "recommended": {
+            "requests": {
+              "cpu": "150m",
+              "memory": "512Mi"
+            },
+            "limits": {
+              "memory": "512Mi"
+            }
+          },
+          "p95CPU": "150m",
+          "p99CPU": "150m",
+          "p95Memory": "300Mi",
+          "p99Memory": "300Mi"
+        }
+      ],
+      "explanation": {
+        "strategy": "percentile",
+        "containers": [
+          {
+            "name": "app",
+            "cpu": {
+              "request": {
+                "value": "150m",
+                "steps": [
+                  {
+                    "key": "totalMedian",
+                    "label": "Median over the analysis window of the cpu usage summed over all pods",
+                    "basis": "total",
+                    "output": {
+                      "value": "270",
+                      "unit": "millicores"
+                    }
+                  },
+                  {
+                    "key": "divideByReplicas",
+                    "label": "Divided by 3 typical replicas (the median replica count over the analysis window, within the bounds of HorizontalPodAutoscaler api)",
+                    "basis": "averagePerPod",
+                    "inputs": [
+                      {
+                        "name": "total",
+                        "value": "270",
+                        "unit": "millicores"
+                      },
+                      {
+                        "name": "typicalReplicas",
+                        "value": "3",
+                        "unit": "replicas"
+                      }
+                    ],
+                    "output": {
+                      "value": "90",
+                      "unit": "millicores"
+                    }
+                  },
+                  {
+                    "key": "divideByTargetUtilization",
+                    "label": "Divided by the 60% cpu Utilization target of HorizontalPodAutoscaler api",
+                    "basis": "averagePerPod",
+                    "inputs": [
+                      {
+                        "name": "usage",
+                        "value": "90",
+                        "unit": "millicores"
+                      },
+                      {
+                        "name": "targetUtilization",
+                        "value": "60",
+                        "unit": "percent"
+                      }
+                    ],
+                    "output": {
+                      "value": "150",
+                      "unit": "millicores"
+                    }
+                  }
+                ]
+              },
+              "limit": {
+                "reason": "No cpu limit is recommended (cpu limit policy no-limit): cpu is throttled rather than OOM-killed, and a limit only caps bursts. Write-back leaves an existing cpu limit in place, raising it only to keep it at or above the request."
+              },
+              "reason": "Sized so the 60% cpu Utilization target of HorizontalPodAutoscaler api matches the typical per-pod usage (90m, median of the summed usage per replica) at 3 replicas."
+            },
+            "memory": {
+              "request": {
+                "value": "512Mi",
+                "steps": [
+                  {
+                    "key": "p95",
+                    "label": "P95 memory working set of the busiest pod over the analysis window",
+                    "basis": "busiestPod",
+                    "output": {
+                      "value": "314572800",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "requestsBuffer",
+                    "label": "Added the 20% requests buffer",
+                    "basis": "busiestPod",
+                    "inputs": [
+                      {
+                        "name": "usage",
+                        "value": "314572800",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "buffer",
+                        "value": "20",
+                        "unit": "percent"
+                      }
+                    ],
+                    "output": {
+                      "value": "377487360",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "limitEqualsRequest",
+                    "label": "Raised to the memory limit (memory limit policy limit-equals-request)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "377487360",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "limit",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "536870912",
+                      "unit": "bytes"
+                    }
+                  }
+                ]
+              },
+              "limit": {
+                "value": "512Mi",
+                "steps": [
+                  {
+                    "key": "limitEqualsRequest",
+                    "label": "Set to the memory request (memory limit policy limit-equals-request)",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "request",
+                        "value": "377487360",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "377487360",
+                      "unit": "bytes"
+                    }
+                  },
+                  {
+                    "key": "observedPeakFloor",
+                    "label": "Raised to the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails), so usage peaks stay below the limit",
+                    "basis": "rule",
+                    "inputs": [
+                      {
+                        "name": "value",
+                        "value": "377487360",
+                        "unit": "bytes"
+                      },
+                      {
+                        "name": "observedPeak",
+                        "value": "536870912",
+                        "unit": "bytes"
+                      }
+                    ],
+                    "output": {
+                      "value": "536870912",
+                      "unit": "bytes"
+                    }
+                  }
+                ]
+              },
+              "reason": "HorizontalPodAutoscaler api does not scale on memory Utilization: sized per pod."
+            },
+            "guards": [
+              {
+                "guard": "Autoscaler",
+                "resource": "cpu",
+                "clamped": false,
+                "message": "With the recommended cpu request 150m, the estimated cpu utilization goes from 36% to 60% against the 60% target of HorizontalPodAutoscaler/api; at 3 typical replicas it is estimated to settle at 3."
+              },
+              {
+                "guard": "PeakPodMemory",
+                "resource": "memory",
+                "clamped": false,
+                "message": "The memory request 360Mi covers the P95 working set of the busiest pod (300Mi)."
+              },
+              {
+                "guard": "ObservedPeak",
+                "resource": "memory",
+                "clamped": true,
+                "message": "The memory limit was raised from 360Mi to 512Mi, the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails); under limit-equals-request the request follows."
+              }
+            ]
+          }
+        ],
+        "autoscalingFit": {
+          "rule": "hpaCPUWithSteadyMemory",
+          "cpu": {
+            "currentController": {
+              "kind": "hpa",
+              "name": "api",
+              "metric": "cpu Utilization",
+              "targetUtilization": 60
+            },
+            "suggestedController": {
+              "kind": "hpa",
+              "name": "api",
+              "metric": "cpu Utilization",
+              "targetUtilization": 60
+            },
+            "change": false,
+            "reason": "Keep HPA api scaling on cpu Utilization; a VPA must not also control cpu, because it would change the requests the HPA utilization is relative to.",
+            "evidence": {
+              "peakToBaseline": "1.50",
+              "container": "app",
+              "spikeThreshold": "2.00",
+              "steady": true
+            }
+          },
+          "memory": {
+            "currentController": {
+              "kind": "none"
+            },
+            "suggestedController": {
+              "kind": "vpa",
+              "controlledResources": [
+                "memory"
+              ]
+            },
+            "change": true,
+            "reason": "Memory has no autoscaler and is steady (P99/P50 1.07, spiky from 2.00): a VPA with controlledResources [memory] can size the memory requests alongside HPA api, which keeps scaling on cpu.",
+            "evidence": {
+              "peakToBaseline": "1.07",
+              "container": "app",
+              "spikeThreshold": "2.00",
+              "steady": true
+            }
+          }
+        },
+        "policy": {
+          "memoryLimit": "limit-equals-request",
+          "cpuLimit": "no-limit",
+          "memoryRequestPercentile": 95,
+          "runtimeMemoryCap": "enabled",
+          "source": "default"
+        }
+      },
+      "confidence": {
+        "score": 70,
+        "level": "medium",
+        "reasons": [
+          {
+            "code": "MissingSignals",
+            "message": "The metrics backend does not tell: cpu throttling, OOM kills, how the usage compares with earlier weeks.",
+            "impact": 30
+          }
+        ],
+        "windows": [
+          {
+            "window": "168h0m0s",
+            "containers": [
+              {
+                "name": "app",
+                "p95CPU": "150m",
+                "p99CPU": "150m",
+                "p95Memory": "300Mi",
+                "p99Memory": "300Mi"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "recommendationHistory": [
+      {
+        "time": "2026-01-02T03:04:05Z",
+        "cpuRequestMilli": 150,
+        "memoryRequestMiB": 512
+      }
+    ],
+    "autoscalers": [
+      {
+        "kind": "HorizontalPodAutoscaler",
+        "name": "api",
+        "utilizationResources": [
+          "cpu"
+        ],
+        "minReplicas": 2,
+        "maxReplicas": 10,
+        "utilizationTargets": [
+          {
+            "resource": "cpu",
+            "averageUtilization": 60
+          }
+        ]
+      }
+    ],
+    "scaling": {
+      "autoscalers": [
+        "HorizontalPodAutoscaler/api"
+      ],
+      "replicas": {
+        "min": 2,
+        "typical": 3,
+        "max": 6,
+        "source": "History"
+      },
+      "alignedResources": [
+        "cpu"
+      ],
+      "containers": [
+        {
+          "name": "app",
+          "cpu": {
+            "sizing": "HPAUtilization",
+            "perPodRequest": "180m",
+            "request": "150m",
+            "targetUtilization": 60,
+            "perPodUsage": "90m",
+            "peakToBaseline": "1.50",
+            "impact": {
+              "autoscaler": "HorizontalPodAutoscaler/api",
+              "targetUtilization": 60,
+              "perPodUsage": "90m",
+              "currentRequest": "250m",
+              "currentUtilization": 36,
+              "recommendedUtilization": 60,
+              "typicalReplicas": 3,
+              "estimatedReplicas": 3,
+              "message": "With the recommended cpu request 150m, the estimated cpu utilization goes from 36% to 60% against the 60% target of HorizontalPodAutoscaler/api; at 3 typical replicas it is estimated to settle at 3."
+            },
+            "reason": "Sized so the 60% cpu Utilization target of HorizontalPodAutoscaler api matches the typical per-pod usage (90m, median of the summed usage per replica) at 3 replicas."
+          },
+          "memory": {
+            "sizing": "PerPod",
+            "perPodRequest": "360Mi",
+            "request": "512Mi",
+            "peakToBaseline": "1.07",
+            "reason": "HorizontalPodAutoscaler api does not scale on memory Utilization: sized per pod."
+          }
+        }
+      ],
+      "reason": "Requests for cpu sized for the Utilization target of HorizontalPodAutoscaler api at 3 replicas (2-6)."
+    },
+    "provisioning": "overProvisioned",
+    "targetFound": true,
+    "nextAnalysisTime": "2026-01-02T09:04:05Z",
+    "observedGeneration": 1
+  }
+}

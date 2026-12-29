@@ -1,0 +1,297 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package analysis turns the usage metrics and the state of a workload into a
+// recommendation. It only reads from the metrics source: it never writes to
+// Kubernetes or Git.
+package analysis
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/recommender"
+	"github.com/sartorproj/sartor/internal/recommender/policy"
+	"github.com/sartorproj/sartor/internal/recommender/scaling"
+	"github.com/sartorproj/sartor/internal/recommender/strategy"
+)
+
+// DefaultWindow is the usage window callers analyze when none is configured.
+const DefaultWindow = 7 * 24 * time.Hour
+
+// ErrNoMetrics means the source has no usage samples for the workload.
+var ErrNoMetrics = errors.New("no metrics found for target workload")
+
+// CalculationError means the strategy could not calculate a recommendation,
+// for example because its parameters are invalid.
+type CalculationError struct{ Err error }
+
+func (e *CalculationError) Error() string { return e.Err.Error() }
+
+func (e *CalculationError) Unwrap() error { return e.Err }
+
+// Input is everything an analysis needs besides the metrics.
+type Input struct {
+	Namespace         string
+	Workload          metricsapi.Workload
+	View              WorkloadView
+	Window            time.Duration
+	ExcludeContainers []string
+	// WriteBackType decides whether recommended VPA bounds can be written.
+	WriteBackType autoscalingv1alpha1.WriteBackType
+
+	Strategy            string
+	Parameters          map[string]interface{}
+	EnablePeakDetection bool
+	EnableNormalization bool
+	Policy              policy.Config
+	// SafetyRails already include the override of the FitProfile.
+	SafetyRails recommender.SafetyRails
+	// MinChangePercent is the change from which a workload counts as over- or
+	// under-provisioned; DefaultMinChangePercent when zero.
+	MinChangePercent int32
+	// ComparisonWindow is the longer window the usage is compared with;
+	// DefaultComparisonWindow when zero.
+	ComparisonWindow time.Duration
+
+	// Now returns the current time; time.Now when nil.
+	Now func() time.Time
+}
+
+// WorkloadView is the workload state an analysis works from.
+type WorkloadView struct {
+	Current     map[string]autoscalingv1alpha1.ResourceRequirements
+	Quota       *recommender.ResourceQuota
+	Autoscalers []autoscalingv1alpha1.DetectedAutoscaler
+	// Replicas is the desired replica count from kube-state-metrics, nil
+	// when it is not reported.
+	Replicas *int32
+	// Disagreeing and OOMKilled are only known in metrics-only mode.
+	Disagreeing []string
+	OOMKilled   []string
+	// RollingOut is true while pods of an earlier version are not replaced
+	// yet. In metrics-only mode it is not known, but Disagreeing is.
+	RollingOut bool
+	// VPAPolicies holds the container policies of each detected VPA by name.
+	VPAPolicies map[string][]scaling.VPAPolicy
+	// Containers is the pod template's containers, read for runtime memory
+	// caps; nil in metrics-only mode, where the pod spec is not available.
+	Containers []corev1.Container
+	// LimitRanges holds the Container constraints of the namespace.
+	LimitRanges []policy.LimitRangeItem
+}
+
+// Result is the outcome of an analysis.
+type Result struct {
+	Analysis *autoscalingv1alpha1.AnalysisResult
+	Scaling  *autoscalingv1alpha1.ScalingSummary
+	// Recommendations are the final values with their calculation steps.
+	Recommendations []strategy.Recommendation
+	// Policy holds the guards and warnings of the policy by container name.
+	Policy map[string]*policy.Result
+	// Signals are the safety signals by container, settled against the limits
+	// the workload has now: a container without a cpu limit has a
+	// ThrottledPercent of 0 and NoCPULimit, not nil.
+	Signals map[string]metricsapi.SafetySignals
+	// Provisioning tells whether the workload has too much or too little.
+	Provisioning Provisioning
+	// NeedsHigherLimit is true when a container that was throttled or
+	// OOM-killed needs a limit at least MinChangePercent above its current one.
+	NeedsHigherLimit bool
+}
+
+// Analyze reads the usage of the workload from src and calculates its
+// recommendation. Errors are ErrNoMetrics, a *CalculationError, or the
+// failure of the usage query; other failed queries only degrade the result
+// and are logged to the logger of ctx.
+func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, error) {
+	logger := logr.FromContextOrDiscard(ctx)
+	if in.Now == nil {
+		in.Now = time.Now
+	}
+	if in.MinChangePercent <= 0 {
+		in.MinChangePercent = DefaultMinChangePercent
+	}
+
+	metrics, err := src.GetContainerMetrics(ctx, in.Namespace, in.Workload, in.Window)
+	if err != nil {
+		return nil, err
+	}
+	metrics = filterExcludedContainers(metrics, in.ExcludeContainers)
+	if len(metrics) == 0 {
+		return nil, ErrNoMetrics
+	}
+
+	peakNotes := setPeakPodMemory(ctx, src, &in, metrics, logger)
+
+	calculator := recommender.NewCalculator()
+	if s, ok := calculator.GetRegistry().Get(in.Strategy); ok {
+		if hs, ok := s.(strategy.HistoryStrategy); ok {
+			addUsageHistory(ctx, src, &in, metrics, hs.HistoryStep(in.Window), logger)
+		}
+	}
+	recommendations, err := calculator.Calculate(
+		ctx,
+		metrics,
+		in.View.Current,
+		autoscalingv1alpha1.IntentBalanced, // Default, FitProfile overrides this
+		in.SafetyRails,
+		in.View.Quota,
+		in.Window,
+		in.Strategy,
+		in.Parameters,
+		in.EnablePeakDetection,
+		in.EnableNormalization,
+	)
+	if err != nil {
+		return nil, &CalculationError{Err: err}
+	}
+
+	safety := readSafety(ctx, src, &in, metrics, logger)
+	applySafetyFloors(recommendations, in.View.Current, safety.oomKilled, safety.throttled)
+	summary, scalingIn := applyScaling(ctx, src, &in, metrics, recommendations, &safety, logger)
+	outcome := applyRecommendationPolicy(ctx, src, &in, metrics, recommendations, summary, &safety, peakNotes, logger)
+	fit := finishScaling(recommendations, scalingIn, summary)
+
+	// Convert strategy recommendations to old format for compatibility
+	legacyRecommendations := convertStrategyRecommendations(recommendations)
+
+	result := buildAnalysisResult(metrics, legacyRecommendations, in.View.Current, in.Window, in.Now())
+	result.Replicas = in.View.Replicas
+	result.Explanation = buildExplanation(in.Strategy, recommendations, in.View.Current, in.ExcludeContainers, summary, fit)
+	addPolicyExplanation(result.Explanation, outcome, summary, recommendations)
+	result.Signals = safety.containerSignals()
+	result.Confidence = readConfidence(ctx, src, &in, metrics, recommendations, &safety, logger)
+	return &Result{
+		Analysis: &result, Scaling: summary, Recommendations: recommendations, Policy: outcome.results,
+		Signals:          safety.signals,
+		Provisioning:     safety.provisioning(recommendations, in.View.Current, in.MinChangePercent, in.Window),
+		NeedsHigherLimit: safety.needsHigherLimit(recommendations, in.View.Current, in.MinChangePercent),
+	}, nil
+}
+
+// filterExcludedContainers removes excluded containers from the metrics.
+func filterExcludedContainers(metrics []metricsapi.ContainerMetrics, excluded []string) []metricsapi.ContainerMetrics {
+	if len(excluded) == 0 {
+		return metrics
+	}
+
+	excludeSet := make(map[string]bool)
+	for _, name := range excluded {
+		excludeSet[name] = true
+	}
+
+	filtered := make([]metricsapi.ContainerMetrics, 0, len(metrics))
+	for _, m := range metrics {
+		if !excludeSet[m.ContainerName] {
+			filtered = append(filtered, m)
+		}
+	}
+
+	return filtered
+}
+
+// addUsageHistory fills the usage history of metrics for strategies that
+// forecast from it. Without history those strategies fall back to the
+// percentiles, so a failed query does not fail the analysis.
+func addUsageHistory(
+	ctx context.Context,
+	src metricsapi.Source,
+	in *Input,
+	metrics []metricsapi.ContainerMetrics,
+	step time.Duration,
+	logger logr.Logger,
+) {
+	history, err := src.GetContainerHistory(ctx, in.Namespace, in.Workload, in.Window, step)
+	if err != nil {
+		logger.Error(err, "Failed to get usage history, falling back to percentiles")
+		return
+	}
+	for i := range metrics {
+		h := history[metrics[i].ContainerName]
+		metrics[i].CPUHistory = h.CPU
+		metrics[i].MemoryHistory = h.Memory
+	}
+}
+
+// convertStrategyRecommendations converts strategy.Recommendation to the old format for compatibility.
+func convertStrategyRecommendations(strategyRecs []strategy.Recommendation) []recommender.Recommendation {
+	recs := make([]recommender.Recommendation, 0, len(strategyRecs))
+	for _, sr := range strategyRecs {
+		recs = append(recs, recommender.Recommendation{
+			ContainerName: sr.ContainerName,
+			Requests: recommender.ResourceValues{
+				CPU:    sr.Requests.CPU,
+				Memory: sr.Requests.Memory,
+			},
+			Limits: recommender.ResourceValues{
+				CPU:    sr.Limits.CPU,
+				Memory: sr.Limits.Memory,
+			},
+			Capped:       sr.Capped,
+			CappedReason: sr.CappedReason,
+		})
+	}
+	return recs
+}
+
+// buildAnalysisResult creates an AnalysisResult from metrics and recommendations.
+func buildAnalysisResult(metrics []metricsapi.ContainerMetrics, recommendations []recommender.Recommendation, currentResources map[string]autoscalingv1alpha1.ResourceRequirements, window time.Duration, now time.Time) autoscalingv1alpha1.AnalysisResult {
+	result := autoscalingv1alpha1.AnalysisResult{
+		Timestamp:      metav1.NewTime(now),
+		AnalysisWindow: metav1.Duration{Duration: window},
+		Containers:     make([]autoscalingv1alpha1.ContainerRecommendation, 0, len(recommendations)),
+	}
+
+	metricsMap := make(map[string]metricsapi.ContainerMetrics)
+	for _, m := range metrics {
+		metricsMap[m.ContainerName] = m
+	}
+
+	for _, rec := range recommendations {
+		m := metricsMap[rec.ContainerName]
+		current := currentResources[rec.ContainerName]
+
+		containerRec := autoscalingv1alpha1.ContainerRecommendation{
+			Name:    rec.ContainerName,
+			Current: current, // Include current resources for UI comparison
+			Recommended: autoscalingv1alpha1.ResourceRequirements{
+				Requests: &autoscalingv1alpha1.ResourceValues{
+					CPU:    rec.Requests.CPU,
+					Memory: rec.Requests.Memory,
+				},
+				Limits: &autoscalingv1alpha1.ResourceValues{
+					CPU:    rec.Limits.CPU,
+					Memory: rec.Limits.Memory,
+				},
+			},
+			P95CPU:    m.P95CPU,
+			P99CPU:    m.P99CPU,
+			P95Memory: m.P95Memory,
+			P99Memory: m.P99Memory,
+		}
+		result.Containers = append(result.Containers, containerRec)
+	}
+
+	return result
+}

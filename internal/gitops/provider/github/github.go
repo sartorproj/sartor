@@ -275,14 +275,17 @@ func (p *Provider) Commit(ctx context.Context, req provider.CommitRequest) (stri
 		return "", err
 	}
 
-	// Get the current commit on the branch
-	ref, _, err := p.client.Git.GetRef(ctx, owner, repo, "refs/heads/"+req.Branch)
-	if err != nil {
-		return "", fmt.Errorf("failed to get branch ref: %w", err)
+	branchRef, parentSHA := "refs/heads/"+req.Branch, req.ParentSHA
+	if parentSHA == "" {
+		ref, _, err := p.client.Git.GetRef(ctx, owner, repo, branchRef)
+		if err != nil {
+			return "", fmt.Errorf("failed to get branch ref: %w", err)
+		}
+		parentSHA = ref.GetObject().GetSHA()
 	}
 
-	// Get the tree of the current commit
-	commit, _, err := p.client.Git.GetCommit(ctx, owner, repo, ref.GetObject().GetSHA())
+	// Get the tree of the parent commit
+	commit, _, err := p.client.Git.GetCommit(ctx, owner, repo, parentSHA)
 	if err != nil {
 		return "", fmt.Errorf("failed to get commit: %w", err)
 	}
@@ -308,15 +311,18 @@ func (p *Provider) Commit(ctx context.Context, req provider.CommitRequest) (stri
 	newCommit, _, err := p.client.Git.CreateCommit(ctx, owner, repo, github.Commit{
 		Message: new(req.Message),
 		Tree:    tree,
-		Parents: []*github.Commit{{SHA: ref.Object.SHA}},
+		Parents: []*github.Commit{{SHA: new(parentSHA)}},
 	}, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to create commit: %w", err)
 	}
 
 	// Fast-forward the branch reference
-	_, _, err = p.client.Git.UpdateRef(ctx, owner, repo, ref.GetRef(), github.UpdateRef{SHA: newCommit.GetSHA()})
+	_, _, err = p.client.Git.UpdateRef(ctx, owner, repo, branchRef, github.UpdateRef{SHA: newCommit.GetSHA()})
 	if err != nil {
+		if isStatus(err, http.StatusUnprocessableEntity) && strings.Contains(err.Error(), "fast forward") {
+			return "", fmt.Errorf("failed to update %s: %w", branchRef, provider.ErrBranchMoved)
+		}
 		return "", fmt.Errorf("failed to update branch ref: %w", err)
 	}
 
@@ -445,6 +451,8 @@ func convertPullRequest(pr *github.PullRequest) *provider.PullRequest {
 		URL:    pr.GetHTMLURL(),
 		Title:  pr.GetTitle(),
 		Labels: extractLabels(pr.Labels),
+
+		HeadSHA: pr.GetHead().GetSHA(),
 	}
 	switch {
 	case pr.GetMerged() || pr.MergedAt != nil:

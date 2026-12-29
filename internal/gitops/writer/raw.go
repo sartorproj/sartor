@@ -19,6 +19,8 @@ package writer
 import (
 	"bytes"
 	"fmt"
+	"maps"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -253,6 +255,9 @@ func updateResourceSection(f *yamlFile, resources *yaml.Node, sectionName string
 type PRDescriptionOptions struct {
 	// AnalysisWindow is the time window used for analysis.
 	AnalysisWindow string
+	// Confidence is the confidence in the recommendation, followed by what
+	// lowered it; empty when unknown.
+	Confidence []string
 	// Intent is the optimization intent (Eco, Balanced, Critical).
 	Intent string
 	// TargetName is the name of the target workload.
@@ -261,8 +266,11 @@ type PRDescriptionOptions struct {
 	TargetKind string
 	// Namespace is the workload namespace.
 	Namespace string
-	// CurrentResources maps container names to their current resources.
+	// CurrentResources and CurrentLimits map container names to their current
+	// requests and limits. A nil value in an entry means that it is not set; a
+	// container without an entry has unknown values.
 	CurrentResources map[string]*ResourceValues
+	CurrentLimits    map[string]*ResourceValues
 	// Metrics contains the observed metrics.
 	Metrics map[string]*MetricsInfo
 	// Policy describes the recommendation policy that was applied; empty
@@ -271,6 +279,8 @@ type PRDescriptionOptions struct {
 	// Notes holds per container the guards that changed a value and the
 	// warnings to act on.
 	Notes map[string][]string
+	// Skipped holds, by container, why its recommendation is not written.
+	Skipped map[string]string
 }
 
 // MetricsInfo holds metrics information for a container.
@@ -300,24 +310,24 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 		fmt.Fprintf(&buf, "- **Target:** `%s/%s` in namespace `%s`\n", opts.TargetKind, opts.TargetName, opts.Namespace)
 	}
 	fmt.Fprintf(&buf, "- **Analysis window:** %s\n", opts.AnalysisWindow)
+	if len(opts.Confidence) > 0 {
+		fmt.Fprintf(&buf, "- **Confidence:** %s\n", opts.Confidence[0])
+		for _, reason := range opts.Confidence[1:] {
+			fmt.Fprintf(&buf, "  - %s\n", reason)
+		}
+	}
 	if opts.Intent != "" {
 		fmt.Fprintf(&buf, "- **Optimization intent:** %s\n", opts.Intent)
 	}
 	fmt.Fprintf(&buf, "- **Containers modified:** %d\n\n", len(updates))
+
+	writeSkipped(&buf, opts.Skipped)
 
 	// Changes section
 	buf.WriteString("### Changes\n\n")
 
 	for _, update := range updates {
 		fmt.Fprintf(&buf, "#### Container: `%s`\n\n", update.ContainerName)
-
-		// Get current resources if available
-		var currentRes *ResourceValues
-		if opts.CurrentResources != nil {
-			if current, ok := opts.CurrentResources[update.ContainerName]; ok {
-				currentRes = current
-			}
-		}
 
 		// Get metrics if available
 		var metrics *MetricsInfo
@@ -326,8 +336,8 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 		}
 
 		// Write resource tables
-		writeResourceTable(&buf, "Requests", update.Requests, currentRes)
-		writeResourceTable(&buf, "Limits", update.Limits, currentRes)
+		writeResourceTable(&buf, "Requests", update.Requests, opts.CurrentResources[update.ContainerName])
+		writeResourceTable(&buf, "Limits", update.Limits, opts.CurrentLimits[update.ContainerName])
 
 		writeNotes(&buf, opts.Notes[update.ContainerName])
 
@@ -371,39 +381,51 @@ func calculateChangePercent(current, recommended *resource.Quantity) string {
 	return fmt.Sprintf("%.1f%%", change)
 }
 
-// writeResourceTable writes a resource table (Requests or Limits) to the buffer.
+// writeResourceTable writes a resource table (Requests or Limits) to the
+// buffer; current is nil when the current values are unknown.
 func writeResourceTable(buf *bytes.Buffer, label string, update *ResourceValues, current *ResourceValues) {
 	if update == nil || (update.CPU == nil && update.Memory == nil) {
 		return
 	}
 
+	known := current != nil
 	fmt.Fprintf(buf, "**%s:**\n\n", label)
 	buf.WriteString("| Resource | Current | Recommended | Change |\n")
 	buf.WriteString("|----------|---------|-------------|--------|\n")
 
-	if update.CPU != nil {
-		currentCPU := notAvailable
-		change := ""
-		if current != nil && current.CPU != nil {
-			currentCPU = current.CPU.String()
-			change = calculateChangePercent(current.CPU, update.CPU)
+	row := func(name string, updated, current *resource.Quantity) {
+		if updated == nil {
+			return
 		}
-		fmt.Fprintf(buf, "| CPU | %s | %s | %s |\n", currentCPU, update.CPU.String(), change)
-	}
-
-	if update.Memory != nil {
-		currentMem := notAvailable
-		change := ""
-		if current != nil && current.Memory != nil {
-			currentMem = current.Memory.String()
-			change = calculateChangePercent(current.Memory, update.Memory)
+		was, change := notAvailable, ""
+		switch {
+		case current != nil:
+			was, change = current.String(), calculateChangePercent(current, updated)
+		case known:
+			was, change = "not set", "new"
 		}
-		fmt.Fprintf(buf, "| Memory | %s | %s | %s |\n", currentMem, update.Memory.String(), change)
+		fmt.Fprintf(buf, "| %s | %s | %s | %s |\n", name, was, updated.String(), change)
 	}
+	if current == nil {
+		current = &ResourceValues{}
+	}
+	row("CPU", update.CPU, current.CPU)
+	row("Memory", update.Memory, current.Memory)
 	buf.WriteString("\n")
 }
 
 // writeNotes lists the guards and warnings of a container.
+func writeSkipped(buf *bytes.Buffer, skipped map[string]string) {
+	if len(skipped) == 0 {
+		return
+	}
+	buf.WriteString("**Not changed:**\n\n")
+	for _, name := range slices.Sorted(maps.Keys(skipped)) {
+		fmt.Fprintf(buf, "- `%s`: %s\n", name, skipped[name])
+	}
+	buf.WriteString("\n")
+}
+
 func writeNotes(buf *bytes.Buffer, notes []string) {
 	if len(notes) == 0 {
 		return

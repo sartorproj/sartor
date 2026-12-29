@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
@@ -102,6 +103,26 @@ type TailoringSummary struct {
 	AutoscalerKinds []string `json:"autoscalerKinds"`
 	// AutoscalerConflicts is the number of entries in status.scaling.conflicts.
 	AutoscalerConflicts int `json:"autoscalerConflicts"`
+	// Provisioning is status.provisioning.
+	Provisioning string `json:"provisioning,omitempty"`
+	// OOMKills is the number of OOM kills of all containers in the analysis
+	// window; absent when unknown.
+	OOMKills *int32 `json:"oomKills,omitempty"`
+	// MaxCPUThrottledPercent is the throttled share of cpu periods of the most
+	// throttled container; 0 when no container has a cpu limit, absent when
+	// unknown.
+	MaxCPUThrottledPercent *int32 `json:"maxCpuThrottledPercent,omitempty"`
+	// NoCPULimit is true when no container has a cpu limit, so none can be
+	// throttled.
+	NoCPULimit bool `json:"noCPULimit,omitempty"`
+	// SignalsUnknown is true when the OOM kills or the throttling of at least
+	// one container are unknown; OOMKills and MaxCPUThrottledPercent are then
+	// about the others.
+	SignalsUnknown bool `json:"signalsUnknown,omitempty"`
+	// ConfidenceScore (0 to 100) and ConfidenceLevel (high, medium, low) are
+	// those of status.lastAnalysis.confidence; absent when it has none.
+	ConfidenceScore *int32 `json:"confidenceScore,omitempty"`
+	ConfidenceLevel string `json:"confidenceLevel,omitempty"`
 }
 
 // AtelierSummary is a summary of an Atelier resource.
@@ -149,6 +170,9 @@ type DashboardStats struct {
 	MergedPRs        int `json:"mergedPRs"`
 	ClosedPRs        int `json:"closedPRs"`
 	IgnoredPRs       int `json:"ignoredPRs"`
+	// UnderProvisioned counts the Tailorings whose workload has too little
+	// cpu or memory.
+	UnderProvisioned int `json:"underProvisioned"`
 }
 
 // writeJSON writes a JSON response.
@@ -214,11 +238,19 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		TargetFound: t.Status.TargetFound,
 		VPADetected: t.Status.VPADetected,
 	}
+	summary.Provisioning = string(t.Status.Provisioning)
 	summary.AutoscalerKinds, summary.AutoscalerConflicts = autoscalerSummary(&t.Status)
 
 	if t.Status.LastAnalysis != nil {
 		summary.LastAnalysis = t.Status.LastAnalysis.Timestamp.Format("2006-01-02T15:04:05Z")
 		summary.ContainerCount = len(t.Status.LastAnalysis.Containers)
+		signals := summarizeSignals(t.Status.LastAnalysis)
+		summary.OOMKills, summary.MaxCPUThrottledPercent = signals.oomKills, signals.maxThrottled
+		summary.NoCPULimit, summary.SignalsUnknown = signals.noCPULimit, signals.unknown
+		if c := t.Status.LastAnalysis.Confidence; c != nil {
+			score := c.Score
+			summary.ConfidenceScore, summary.ConfidenceLevel = &score, string(c.Level)
+		}
 	}
 
 	for _, c := range t.Status.Conditions {
@@ -308,26 +340,26 @@ type ExplanationResponse struct {
 
 func buildExplanationResponse(t *autoscalingv1alpha1.Tailoring) ExplanationResponse {
 	out := ExplanationResponse{Namespace: t.Namespace, Name: t.Name, Containers: []autoscalingv1alpha1.ContainerExplanation{}}
-	analysis := t.Status.LastAnalysis
+	last := t.Status.LastAnalysis
 	switch {
-	case analysis == nil:
+	case last == nil:
 		out.Reason = "The Tailoring has not been analyzed yet."
 		return out
-	case analysis.Explanation == nil:
+	case last.Explanation == nil:
 		out.Reason = "The last analysis did not record an explanation; it is recorded from the next analysis on."
 	default:
-		out.Strategy = analysis.Explanation.Strategy
-		out.AutoscalingFit = analysis.Explanation.AutoscalingFit
-		out.Policy, out.LimitRange = analysis.Explanation.Policy, analysis.Explanation.LimitRange
-		if len(analysis.Explanation.Containers) > 0 {
-			out.Containers = analysis.Explanation.Containers
+		out.Strategy = last.Explanation.Strategy
+		out.AutoscalingFit = last.Explanation.AutoscalingFit
+		out.Policy, out.LimitRange = last.Explanation.Policy, last.Explanation.LimitRange
+		if len(last.Explanation.Containers) > 0 {
+			out.Containers = last.Explanation.Containers
 		} else {
 			out.Reason = "The last analysis found no usage samples for any container of the workload."
 		}
 	}
-	ts := analysis.Timestamp
+	ts := last.Timestamp
 	out.AnalyzedAt = &ts
-	out.Window = analysis.AnalysisWindow.Duration.String()
+	out.Window = last.AnalysisWindow.Duration.String()
 	return out
 }
 
@@ -391,6 +423,9 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 			stats.PausedTailorings++
 		} else {
 			stats.ActiveTailorings++
+		}
+		if t.Status.Provisioning == autoscalingv1alpha1.ProvisioningUnder {
+			stats.UnderProvisioned++
 		}
 	}
 
@@ -876,12 +911,7 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Determine analysis window
-	analysisWindow := 7 * 24 * time.Hour
-	if tailoring.Spec.AnalysisWindow != nil {
-		analysisWindow = tailoring.Spec.AnalysisWindow.Duration
-	} else if atelier.Spec.DefaultAnalysisWindow != nil {
-		analysisWindow = atelier.Spec.DefaultAnalysisWindow.Duration
-	}
+	analysisWindow, _ := analysis.ConfiguredWindow(tailoring, atelier)
 
 	// Query Prometheus for metrics
 	containerMetrics, err := promClient.GetContainerMetrics(ctx, tailoring.TargetNamespace(), metrics.Workload{
@@ -1935,6 +1965,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/analytics/savings", h.GetSavings)
 	mux.HandleFunc("/api/v1/analytics/savings/workloads", h.GetWorkloadSavings)
 	mux.HandleFunc("/api/v1/analytics/top-gains", h.GetTopGains)
+	mux.HandleFunc("/api/v1/analytics/verified-savings", h.GetVerifiedSavings)
 	mux.HandleFunc("/api/v1/analytics/fleet", h.GetFleet)
 
 	// FitProfiles

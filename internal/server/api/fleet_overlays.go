@@ -33,9 +33,9 @@ const (
 	// forward when no newer one was recorded.
 	maxRecommendationAge = 2
 
-	fleetEventMerged = "merged"
-	fleetBasisMerged = "merged"
-	fleetRecommended = "recommended"
+	fleetEventMerged   = "merged"
+	fleetBasisVerified = "verified"
+	fleetRecommended   = "recommended"
 )
 
 // FleetChanges is what the merged pull and merge requests of Sartor changed,
@@ -68,15 +68,20 @@ type FleetEvent struct {
 	// replicas: negative when they shrink. Absent when unknown.
 	CPUCores  *float64 `json:"cpuCores,omitempty"`
 	MemoryGiB *float64 `json:"memoryGiB,omitempty"`
+	// Verification is the phase of the verification after the merge.
+	Verification autoscalingv1alpha1.VerificationPhase `json:"verification"`
+	// RolledOutAt is when the new requests were first seen live (RFC 3339);
+	// absent before.
+	RolledOutAt string `json:"rolledOutAt,omitempty"`
 }
 
-// FleetSavings is the running total of the request decreases of the events,
-// one value per timestamp: null before EventsFrom, negative when the requests
-// grew.
+// FleetSavings is the running total of the request decreases of the verified
+// events, one value per timestamp: null before EventsFrom, negative when the
+// requests grew.
 type FleetSavings struct {
 	CPUCores  []*float64 `json:"cpuCores"`
 	MemoryGiB []*float64 `json:"memoryGiB"`
-	// Basis is merged: changes count from their merge.
+	// Basis is verified: verified changes count from their merge.
 	Basis string `json:"basis"`
 }
 
@@ -86,11 +91,13 @@ func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, times
 	type merge struct {
 		at    time.Time
 		event FleetEvent
+		saved changeSaving
 	}
 	var merges []merge
 	var from, completeFrom time.Time
 	for _, t := range items {
 		var oldest time.Time
+		savings := verifiedSavings(t)
 		for i := range t.Status.Changes {
 			c := &t.Status.Changes[i]
 			// One without values was opened before changes were recorded.
@@ -104,9 +111,10 @@ func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, times
 				Time: c.MergedAt.UTC().Format(time.RFC3339), Type: fleetEventMerged,
 				Provider: c.Provider, Number: c.PRNumber, URL: c.PRUrl,
 				Cluster: t.Spec.Target.Cluster, Namespace: t.Namespace, Tailoring: t.Name,
+				Verification: verificationPhase(c), RolledOutAt: timeText(c.RolledOutAt),
 			}
 			e.CPUCores, e.MemoryGiB = changeSize(c)
-			merges = append(merges, merge{c.MergedAt.Time, e})
+			merges = append(merges, merge{c.MergedAt.Time, e, savings[i]})
 		}
 		if !oldest.IsZero() && (from.IsZero() || oldest.Before(from)) {
 			from = oldest
@@ -137,15 +145,15 @@ func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, times
 	}
 
 	out.Savings = &FleetSavings{
-		CPUCores: make([]*float64, len(timestamps)), MemoryGiB: make([]*float64, len(timestamps)), Basis: fleetBasisMerged,
+		CPUCores: make([]*float64, len(timestamps)), MemoryGiB: make([]*float64, len(timestamps)), Basis: fleetBasisVerified,
 	}
 	var cores, gib float64
 	next := 0
 	for i, ts := range timestamps {
 		for ; next < len(merges) && merges[next].at.Unix() <= ts; next++ {
-			if e := merges[next].event; e.CPUCores != nil {
-				cores -= *e.CPUCores
-				gib -= *e.MemoryGiB
+			if saved := merges[next].saved; saved.cores != nil {
+				cores += *saved.cores
+				gib += *saved.gib
 			}
 		}
 		if ts >= from.Unix() {
@@ -164,12 +172,7 @@ func changeSize(c *autoscalingv1alpha1.ChangeRecord) (cores, gib *float64) {
 	}
 	var milli, bytes int64
 	for _, w := range c.Written {
-		var before autoscalingv1alpha1.ResourceRequirements
-		for _, b := range c.Before {
-			if b.Name == w.Name {
-				before = b.ResourceRequirements
-			}
-		}
+		before := recordOf(c.Before, w.Name)
 		milli += requestChange(before, w.ResourceRequirements, cpuRequest, true)
 		bytes += requestChange(before, w.ResourceRequirements, memoryRequest, false)
 	}
@@ -188,13 +191,20 @@ func requestChange(
 	if !ok {
 		return 0
 	}
-	old, ok := requestValue(request(before), milli)
+	return after - effectiveRequest(before, request, milli)
+}
+
+// effectiveRequest returns a request of a container. Kubernetes requests the
+// limit when there is only a limit. Without either, nothing is requested.
+func effectiveRequest(
+	r autoscalingv1alpha1.ResourceRequirements,
+	request func(autoscalingv1alpha1.ResourceRequirements) *resource.Quantity, milli bool,
+) int64 {
+	v, ok := requestValue(request(r), milli)
 	if !ok {
-		// Kubernetes requests the limit when there is only a limit. Without
-		// either, nothing was requested.
-		old, _ = requestValue(request(autoscalingv1alpha1.ResourceRequirements{Requests: before.Limits}), milli)
+		v, _ = requestValue(request(autoscalingv1alpha1.ResourceRequirements{Requests: r.Limits}), milli)
 	}
-	return after - old
+	return v
 }
 
 // dayRecommendation is what the Tailorings recommended on one day.

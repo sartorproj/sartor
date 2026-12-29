@@ -79,10 +79,17 @@ func (r *TailoringReconciler) reconcileGitOps(
 		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
 	}
 
-	req, _, err := r.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
+	req, plan, err := r.prepareWriteBack(ctx, tailoring, atelier, live, lowConfidenceHold(tailoring, atelier), logger)
 	if err != nil {
 		fail(err)
 		return nil
+	}
+	if len(plan.Skipped) > 0 {
+		logger.Info("Not writing containers whose values must not be lowered", "skipped", plan.Skipped)
+		if len(plan.Updates) == 0 {
+			r.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped, skippedMessage(plan), logger)
+			return nil
+		}
 	}
 
 	gitProvider, err := r.GitProvider(ctx, atelier)
@@ -102,22 +109,39 @@ func (r *TailoringReconciler) reconcileGitOps(
 	if result.PR != nil {
 		logger.Info("Git write-back done", "outcome", result.Outcome, "pr", result.PR.URL)
 	}
-	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated")
+	message := "Recommendations calculated"
+	if len(plan.Skipped) > 0 {
+		message = skippedMessage(plan)
+	}
+	message += ShortfallText(result)
+	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", message)
 	return result.Autoscalers
 }
 
 // PrepareWriteBack builds the Git write-back of the Tailoring's last analysis
-// as the controller writes it: the request from spec.writeBack and the
-// Atelier's prSettings, and the plan guarded by the safety rails and the
-// FitProfile's maxChangePercent against live, the live requests and limits
-// per container. live must have an entry for every container of the workload,
-// because a Helm write-back is refused when several are not excluded.
-// It reads the FitProfile but neither Secrets nor Git.
+// for an explicit request, which also writes a recommendation with low
+// confidence. Apart from that it is what the controller writes: the request
+// from spec.writeBack and the Atelier's prSettings, and the plan guarded by
+// the safety rails and the FitProfile's maxChangePercent against live, the
+// live requests and limits per container. live must have an entry for every
+// container of the workload, because a Helm write-back is refused when several
+// are not excluded. It reads the FitProfile but neither Secrets nor Git.
 func (r *TailoringReconciler) PrepareWriteBack(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
+	logger logr.Logger,
+) (writeback.Request, writeback.Plan, error) {
+	return r.prepareWriteBack(ctx, tailoring, atelier, live, nil, logger)
+}
+
+func (r *TailoringReconciler) prepareWriteBack(
+	ctx context.Context,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	atelier *autoscalingv1alpha1.Atelier,
+	live map[string]autoscalingv1alpha1.ResourceRequirements,
+	hold *writeback.Hold,
 	logger logr.Logger,
 ) (writeback.Request, writeback.Plan, error) {
 	if tailoring.Status.LastAnalysis == nil {
@@ -130,15 +154,19 @@ func (r *TailoringReconciler) PrepareWriteBack(
 
 	excluded := tailoring.Spec.ExcludeContainers
 	for name := range live {
-		if !contains(excluded, name) {
+		if !slices.Contains(excluded, name) {
 			req.Containers = append(req.Containers, name)
 		}
 	}
 	// A container may have been excluded since the last analysis.
 	recommendations := slices.DeleteFunc(slices.Clone(tailoring.Status.LastAnalysis.Containers),
-		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return contains(excluded, c.Name) })
+		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return slices.Contains(excluded, c.Name) })
 
-	plan := writeback.BuildPlan(recommendations, live, r.writeBackGuard(ctx, tailoring, atelier, logger))
+	guard := r.writeBackGuard(ctx, tailoring, atelier, logger)
+	guard.Hold = hold
+	plan := writeback.BuildPlan(recommendations, live, guard)
+	req.NoShrink = guard.NoShrink
+	req.Change = findChange(tailoring.Status.Changes, tailoring.Status.PRNumber, tailoring.Status.PRUrl)
 	req.Updates = plan.Updates
 	if err := req.CheckContainers(); err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
@@ -148,7 +176,7 @@ func (r *TailoringReconciler) PrepareWriteBack(
 	req.Autoscalers = tailoring.Status.Autoscalers
 	req.LiveFromPods = r.metricsOnly()
 	req.AlignedResources = alignedResources(tailoring)
-	req.VPABounds = vpaWriteBackBounds(tailoring)
+	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Body = buildPRBody(tailoring, plan)
 	return req, plan, nil
 }
@@ -250,6 +278,7 @@ func (r *TailoringReconciler) writeBackGuard(
 	}
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		guard.LimitRange = ex.LimitRange
+		guard.NoShrink = noShrink(ex)
 		for _, c := range ex.Containers {
 			for _, rc := range c.RuntimeMemoryCaps {
 				if f := guard.MemoryLimitFloors[c.Name]; f == nil || rc.MinimumLimit.Cmp(*f) > 0 {
@@ -267,28 +296,8 @@ func (r *TailoringReconciler) writeBackGuard(
 
 // buildPRBody renders the PR description.
 func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) string {
-	analysis := tailoring.Status.LastAnalysis
-	metrics := make(map[string]*writer.MetricsInfo)
-	for _, c := range analysis.Containers {
-		metrics[c.Name] = &writer.MetricsInfo{
-			P95CPU:    quantityString(c.P95CPU),
-			P99CPU:    quantityString(c.P99CPU),
-			P95Memory: quantityString(c.P95Memory),
-			P99Memory: quantityString(c.P99Memory),
-		}
-	}
-
-	opts := writer.PRDescriptionOptions{
-		AnalysisWindow:   analysis.AnalysisWindow.Duration.String(),
-		TargetName:       tailoring.Spec.Target.Name,
-		TargetKind:       tailoring.Spec.Target.Kind,
-		Namespace:        tailoring.TargetNamespace(),
-		CurrentResources: plan.Current,
-		Metrics:          metrics,
-		Notes:            map[string][]string{},
-	}
-	if ex := analysis.Explanation; ex != nil {
-		opts.Policy = policyLines(ex.Policy)
+	opts := prDescriptionOptions(tailoring, plan)
+	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		for _, c := range ex.Containers {
 			var notes []string
 			for _, g := range c.Guards {
@@ -304,6 +313,36 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) 
 		opts.Notes[name] = append(opts.Notes[name], n...)
 	}
 	return writer.GeneratePRDescriptionDetailed(plan.Updates, opts)
+}
+
+// prDescriptionOptions describes the workload and its last analysis.
+func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) writer.PRDescriptionOptions {
+	analysis := tailoring.Status.LastAnalysis
+	metrics := make(map[string]*writer.MetricsInfo)
+	for _, c := range analysis.Containers {
+		metrics[c.Name] = &writer.MetricsInfo{
+			P95CPU:    quantityString(c.P95CPU),
+			P99CPU:    quantityString(c.P99CPU),
+			P95Memory: quantityString(c.P95Memory),
+			P99Memory: quantityString(c.P99Memory),
+		}
+	}
+	opts := writer.PRDescriptionOptions{
+		Confidence:       confidenceText(analysis.Confidence),
+		AnalysisWindow:   analysis.AnalysisWindow.Duration.String(),
+		TargetName:       tailoring.Spec.Target.Name,
+		TargetKind:       tailoring.Spec.Target.Kind,
+		Namespace:        tailoring.TargetNamespace(),
+		CurrentResources: plan.Current,
+		CurrentLimits:    plan.CurrentLimits,
+		Metrics:          metrics,
+		Notes:            map[string][]string{},
+		Skipped:          plan.Skipped,
+	}
+	if ex := analysis.Explanation; ex != nil {
+		opts.Policy = policyLines(ex.Policy)
+	}
+	return opts
 }
 
 // policyLines describes the applied recommendation policy for the PR body.
