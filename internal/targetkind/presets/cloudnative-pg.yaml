@@ -1,0 +1,25 @@
+name: cloudnative-pg
+description: CloudNativePG clusters and poolers
+kinds:
+- group: postgresql.cnpg.io
+  kind: Cluster
+  resource: clusters
+  versions: [v1]
+  components:
+  - name: instances
+    replicas: spec.instances
+    containers:
+    - name: postgres
+      resources: spec.resources
+- group: postgresql.cnpg.io
+  kind: Pooler
+  resource: poolers
+  versions: [v1]
+  components:
+  - name: pooler
+    pods: {createdBy: Deployment, name: "{name}"}
+    replicas: spec.instances
+    podSpec: spec.template.spec
+    containers:
+    - name: pgbouncer
+      resources: spec.template.spec.containers[name=pgbouncer].resources

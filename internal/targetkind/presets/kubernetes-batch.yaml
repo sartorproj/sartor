@@ -1,0 +1,20 @@
+name: kubernetes-batch
+description: Kubernetes CronJobs and Jobs
+kinds:
+- group: batch
+  kind: CronJob
+  resource: cronjobs
+  versions: [v1]
+  runs: true
+  components:
+  - name: pods
+    pods: {createdBy: Job}
+    podSpec: spec.jobTemplate.spec.template.spec
+- group: batch
+  kind: Job
+  resource: jobs
+  versions: [v1]
+  runs: true
+  components:
+  - name: pods
+    podSpec: spec.template.spec

@@ -67,6 +67,12 @@ They use `SARTOR_CLICKHOUSE_BIN` (for example, to test another version), `bin/cl
 
 `TestFleetMatchesPromQL` also needs `promtool` in `PATH`: it evaluates the Prometheus client's queries on the same samples and compares the totals. `TestSnapshotMatchesPromQL` in `internal/metrics/prometheus` needs it too. `make promtool` downloads it to `bin/promtool` (about 110 MB). `SARTOR_REQUIRE_PROMTOOL=1` makes both fail without it.
 
+### Target Kind Presets
+
+The tests in `internal/targetkind` compare the presets with the operators' own CRDs. `make upstream-crds` downloads the releases pinned in `hack/crds/sources.json` to `bin/crds`; without them these tests are skipped, and `SARTOR_REQUIRE_UPSTREAM_CRDS=1` makes them fail instead. `TestCluster` also needs envtest: it creates the resources in `testdata/samples.yaml` on an API server with those CRDs.
+
+A weekly workflow runs them with the newest releases. When it fails, an operator changed a field that a preset uses: run `make update-upstream-crds`, fix the preset, and commit both. See [hack/crds](hack/crds/README.md).
+
 ### Specific Package
 
 ```bash

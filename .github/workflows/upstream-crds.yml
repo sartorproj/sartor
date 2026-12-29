@@ -1,0 +1,42 @@
+name: Upstream CRDs
+
+# Tests the target kind presets with the newest release of each operator. A
+# failure means that an operator changed a field a preset uses.
+on:
+  schedule:
+  - cron: 0 6 * * 1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  newest:
+    name: Newest releases
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Setup envtest
+        run: |
+          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
+          setup-envtest use 1.37.x --bin-dir "$PWD/bin"
+
+      - name: Download the newest CRDs
+        run: |
+          make update-upstream-crds
+          git diff hack/crds/sources.json
+
+      - name: Test the presets
+        env:
+          SARTOR_REQUIRE_UPSTREAM_CRDS: "1"
+        run: |
+          export KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.x --bin-dir "$PWD/bin" -p path)"
+          go test ./internal/targetkind/...

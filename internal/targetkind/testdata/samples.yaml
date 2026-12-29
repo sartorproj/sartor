@@ -1,0 +1,267 @@
+# One or more resources of every preset kind. The API server checks them
+# against the operators' CRDs.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata: {name: example}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: example}}
+  strategy: {canary: {}}
+  template:
+    metadata: {labels: {app: example}}
+    spec:
+      initContainers:
+      - {name: migrate, image: example, resources: {requests: {cpu: 50m}}}
+      - {name: proxy, image: example, restartPolicy: Always, resources: {requests: {memory: 32Mi}}}
+      containers:
+      - {name: app, image: example, resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {memory: 2Gi}}}
+      - {name: agent, image: example}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata: {name: by-reference}
+spec:
+  replicas: 2
+  strategy: {canary: {}}
+  workloadRef: {apiVersion: apps/v1, kind: Deployment, name: example}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: example}
+spec:
+  schedule: "0 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+          - {name: report, image: example, resources: {requests: {cpu: 1, memory: 1Gi}}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: example}
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - {name: import, image: example, resources: {limits: {memory: 512Mi}}}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata: {name: example}
+spec:
+  jobTargetRef:
+    template:
+      spec:
+        restartPolicy: Never
+        containers:
+        - {name: worker, image: example, resources: {requests: {cpu: 250m}}}
+  triggers:
+  - {type: cron, metadata: {timezone: UTC, start: "0 * * * *", end: "5 * * * *", desiredReplicas: "1"}}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: example}
+spec:
+  instances: 3
+  storage: {size: 1Gi}
+  resources: {requests: {cpu: 1, memory: 2Gi}, limits: {memory: 2Gi}}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: no-resources}
+spec:
+  instances: 1
+  storage: {size: 1Gi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata: {name: example-pooler}
+spec:
+  cluster: {name: example}
+  instances: 2
+  type: rw
+  pgbouncer: {poolMode: session}
+  template:
+    spec:
+      containers:
+      - {name: pgbouncer, resources: {requests: {cpu: 100m, memory: 64Mi}}}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata: {name: no-template}
+spec:
+  cluster: {name: example}
+  pgbouncer: {poolMode: session}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata: {name: brokers, labels: {strimzi.io/cluster: example}}
+spec:
+  replicas: 3
+  roles: [broker]
+  storage: {type: ephemeral}
+  resources: {requests: {cpu: 2, memory: 8Gi}, limits: {memory: 8Gi}}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata: {name: example}
+spec:
+  kafka:
+    listeners:
+    - {name: plain, port: 9092, type: internal, tls: false}
+  entityOperator:
+    topicOperator: {resources: {requests: {cpu: 100m, memory: 256Mi}}}
+    userOperator: {}
+  cruiseControl: {}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata: {name: only-topics}
+spec:
+  kafka:
+    listeners:
+    - {name: plain, port: 9092, type: internal, tls: false}
+  entityOperator:
+    topicOperator: {}
+  kafkaExporter: {resources: {limits: {memory: 128Mi}}}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnect
+metadata: {name: example}
+spec:
+  replicas: 2
+  bootstrapServers: example-kafka-bootstrap:9092
+  groupId: example
+  configStorageTopic: example-configs
+  statusStorageTopic: example-status
+  offsetStorageTopic: example-offsets
+  resources: {requests: {memory: 2Gi}}
+---
+apiVersion: clickhouse.altinity.com/v1
+kind: ClickHouseInstallation
+metadata: {name: example}
+spec:
+  defaults: {templates: {podTemplate: default}}
+  configuration:
+    clusters:
+    - {name: main, layout: {shardsCount: 2, replicasCount: 2}}
+  templates:
+    podTemplates:
+    - name: default
+      spec:
+        containers:
+        - {name: clickhouse, image: example, resources: {requests: {cpu: 4, memory: 16Gi}}}
+        - {name: backup, image: example}
+---
+apiVersion: clickhouse.altinity.com/v1
+kind: ClickHouseInstallation
+metadata: {name: two-templates}
+spec:
+  configuration:
+    clusters:
+    - {name: main, layout: {shardsCount: 1}}
+  templates:
+    podTemplates:
+    - {name: small, spec: {containers: [{name: clickhouse, image: example}]}}
+    - {name: large, spec: {containers: [{name: clickhouse, image: example}]}}
+---
+apiVersion: clickhouse.altinity.com/v1
+kind: ClickHouseInstallation
+metadata: {name: no-template}
+spec:
+  configuration:
+    clusters:
+    - {name: main, layout: {shardsCount: 1}}
+---
+apiVersion: clickhouse-keeper.altinity.com/v1
+kind: ClickHouseKeeperInstallation
+metadata: {name: example}
+spec:
+  defaults: {templates: {podTemplate: default}}
+  configuration:
+    clusters:
+    - {name: main, layout: {replicasCount: 3}}
+  templates:
+    podTemplates:
+    - name: default
+      spec:
+        containers:
+        - {name: clickhouse-keeper, image: example, resources: {requests: {memory: 512Mi}}}
+---
+apiVersion: redis.redis.opstreelabs.in/v1beta2
+kind: Redis
+metadata: {name: example}
+spec:
+  kubernetesConfig: {image: example, resources: {requests: {cpu: 100m}}}
+  redisExporter: {enabled: true, image: example, resources: {requests: {cpu: 10m}}}
+---
+apiVersion: redis.redis.opstreelabs.in/v1beta2
+kind: RedisCluster
+metadata: {name: example}
+spec:
+  clusterSize: 3
+  kubernetesConfig: {image: example, resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 256Mi}}}
+  redisLeader: {replicas: 3, resources: {requests: {cpu: 200m}}}
+---
+apiVersion: redis.redis.opstreelabs.in/v1beta2
+kind: RedisReplication
+metadata: {name: example-replication}
+spec:
+  clusterSize: 2
+  kubernetesConfig: {image: example}
+  redisExporter: {enabled: false, image: example}
+  sentinel: {image: example, size: 3, resources: {requests: {memory: 64Mi}}}
+---
+apiVersion: redis.redis.opstreelabs.in/v1beta2
+kind: RedisSentinel
+metadata: {name: example}
+spec:
+  clusterSize: 3
+  kubernetesConfig: {image: example, resources: {requests: {memory: 64Mi}}}
+---
+apiVersion: databases.spotahome.com/v1
+kind: RedisFailover
+metadata: {name: example}
+spec:
+  redis: {replicas: 3, resources: {requests: {cpu: 100m, memory: 100Mi}}, exporter: {enabled: true, image: example}}
+  sentinel: {replicas: 3}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata: {name: defaults}
+spec: {}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata: {name: overridden}
+spec:
+  replicas: 3
+  resources: {requests: {cpu: 1, memory: 4Gi}, limits: {cpu: 2, memory: 4Gi}}
+  override:
+    statefulSet:
+      spec:
+        template:
+          spec:
+            containers:
+            - {name: rabbitmq, resources: {limits: {memory: 6Gi}}}
+            - {name: shovel, image: example, resources: {requests: {cpu: 50m}}}
+---
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+metadata: {name: example}
+spec:
+  version: 9.2.0
+  nodeSets:
+  - name: masters
+    count: 3
+  - name: data
+    count: 4
+    podTemplate:
+      spec:
+        containers:
+        - {name: elasticsearch, resources: {requests: {cpu: 2, memory: 8Gi}, limits: {memory: 8Gi}}}
+        - {name: exporter, image: example, resources: {requests: {cpu: 20m}}}
+    resources: {requests: {cpu: 3}}

@@ -1,0 +1,31 @@
+name: altinity-clickhouse
+description: ClickHouse and ClickHouse Keeper with the Altinity operator
+kinds:
+- group: clickhouse.altinity.com
+  kind: ClickHouseInstallation
+  resource: clickhouseinstallations
+  versions: [v1]
+  components:
+  # The operator creates a StatefulSet for each host. Their names don't tell
+  # which pod template they use, so only a single one can be sized.
+  - name: "{item.name}"
+    forEach: spec.templates.podTemplates
+    single: true
+    pods: {createdBy: StatefulSet, name: "chi-{name}-*"}
+    podSpec: item.spec
+    containers:
+    - name: clickhouse
+      resources: item.spec.containers[name=clickhouse].resources
+- group: clickhouse-keeper.altinity.com
+  kind: ClickHouseKeeperInstallation
+  resource: clickhousekeeperinstallations
+  versions: [v1]
+  components:
+  - name: "{item.name}"
+    forEach: spec.templates.podTemplates
+    single: true
+    pods: {createdBy: StatefulSet, name: "chk-{name}-*"}
+    podSpec: item.spec
+    containers:
+    - name: clickhouse-keeper
+      resources: item.spec.containers[name=clickhouse-keeper].resources

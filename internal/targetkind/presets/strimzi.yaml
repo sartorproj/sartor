@@ -1,0 +1,57 @@
+name: strimzi
+description: Strimzi Kafka operator. The resources of brokers and controllers are in their KafkaNodePool.
+intermediates:
+- group: core.strimzi.io
+  kind: StrimziPodSet
+  resource: strimzipodsets
+  versions: [v1, v1beta2]
+kinds:
+- group: kafka.strimzi.io
+  kind: KafkaNodePool
+  resource: kafkanodepools
+  versions: [v1, v1beta2]
+  components:
+  - name: kafka
+    pods: {createdBy: StrimziPodSet, name: "{label:strimzi.io/cluster}-{name}"}
+    replicas: spec.replicas
+    containers:
+    - name: kafka
+      resources: spec.resources
+- group: kafka.strimzi.io
+  kind: Kafka
+  resource: kafkas
+  versions: [v1, v1beta2]
+  components:
+  - name: entity-operator
+    when: spec.entityOperator
+    pods: {createdBy: Deployment, name: "{name}-entity-operator"}
+    containers:
+    - name: topic-operator
+      when: spec.entityOperator.topicOperator
+      resources: spec.entityOperator.topicOperator.resources
+    - name: user-operator
+      when: spec.entityOperator.userOperator
+      resources: spec.entityOperator.userOperator.resources
+  - name: cruise-control
+    when: spec.cruiseControl
+    pods: {createdBy: Deployment, name: "{name}-cruise-control"}
+    containers:
+    - name: cruise-control
+      resources: spec.cruiseControl.resources
+  - name: kafka-exporter
+    when: spec.kafkaExporter
+    pods: {createdBy: Deployment, name: "{name}-kafka-exporter"}
+    containers:
+    - name: "{name}-kafka-exporter"
+      resources: spec.kafkaExporter.resources
+- group: kafka.strimzi.io
+  kind: KafkaConnect
+  resource: kafkaconnects
+  versions: [v1, v1beta2]
+  components:
+  - name: connect
+    pods: {createdBy: StrimziPodSet, name: "{name}-connect"}
+    replicas: spec.replicas
+    containers:
+    - name: "{name}-connect"
+      resources: spec.resources

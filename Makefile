@@ -301,6 +301,14 @@ clickhouse: $(LOCALBIN) ## Download the ClickHouse server the metrics tests run 
 promtool: $(LOCALBIN) ## Download promtool, which some tests check PromQL with.
 	./hack/install-promtool.sh "$(LOCALBIN)/promtool"
 
+.PHONY: upstream-crds
+upstream-crds: $(LOCALBIN) ## Download the operators' CRDs that the target kind presets are tested with.
+	go run ./hack/crds "$(LOCALBIN)/crds"
+
+.PHONY: update-upstream-crds
+update-upstream-crds: $(LOCALBIN) ## Move hack/crds/sources.json to the newest release of each operator.
+	go run ./hack/crds -update "$(LOCALBIN)/crds"
+
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): $(LOCALBIN)

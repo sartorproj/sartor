@@ -1,0 +1,12 @@
+name: keda
+description: KEDA ScaledJobs. A ScaledObject scales another workload, which is the target then.
+kinds:
+- group: keda.sh
+  kind: ScaledJob
+  resource: scaledjobs
+  versions: [v1alpha1]
+  runs: true
+  components:
+  - name: pods
+    pods: {createdBy: Job}
+    podSpec: spec.jobTargetRef.template.spec
