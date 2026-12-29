@@ -69,6 +69,14 @@ const (
 	// configured analysis window can't be read and another one was used.
 	ReasonInvalidAnalysisWindow = "InvalidAnalysisWindow"
 
+	// ReasonAtelierNotFound is set on the Ready condition when there is no
+	// Atelier to analyze with.
+	ReasonAtelierNotFound = "AtelierNotFound"
+
+	// ReasonTargetNotFound is set on the TargetFound and Ready conditions when
+	// the target workload could not be read.
+	ReasonTargetNotFound = "TargetNotFound"
+
 	// SartorIgnoreLabel is the label that indicates the PR should be ignored.
 	SartorIgnoreLabel = "sartor-ignore"
 
@@ -172,8 +180,9 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	atelier, err := r.getAtelier(ctx)
 	if err != nil {
 		logger.Error(err, "Failed to get Atelier")
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeReady, "AtelierNotFound", err.Error())
+		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeReady, ReasonAtelierNotFound, err.Error())
 	}
+	clearNotReady(tailoring, ReasonAtelierNotFound)
 
 	promClient, err := factory.New(ctx, r.Client, atelier, r.ControllerNamespace, factory.Options{
 		// Without the Kubernetes API, ownership always comes from kube-state-metrics.
@@ -190,13 +199,15 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		logger.Error(err, "Failed to read target workload")
 		if errors.Is(err, workload.ErrNotFound) || !r.metricsOnly() {
 			tailoring.Status.TargetFound = false
-			return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeTargetFound, "TargetNotFound", err.Error())
+			r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonTargetNotFound, err.Error())
+			return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeTargetFound, ReasonTargetNotFound, err.Error())
 		}
 		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
 	}
 	currentResources := view.Current
 	tailoring.Status.TargetFound = true
 	r.setCondition(tailoring, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", "Target workload found")
+	clearNotReady(tailoring, ReasonTargetNotFound)
 	r.setWorkloadStatus(tailoring, view)
 
 	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
@@ -550,6 +561,17 @@ func (r *TailoringReconciler) setCondition(tailoring *autoscalingv1alpha1.Tailor
 		Message:            message,
 	}
 	meta.SetStatusCondition(&tailoring.Status.Conditions, condition)
+}
+
+// clearNotReady removes a Ready condition that is False only because of reason,
+// once that is resolved. A successful analysis sets Ready again; until then the
+// Tailoring is like one that was never analyzed, and Ready must not blame a
+// problem that is gone.
+func clearNotReady(tailoring *autoscalingv1alpha1.Tailoring, reason string) {
+	c := meta.FindStatusCondition(tailoring.Status.Conditions, ConditionTypeReady)
+	if c != nil && c.Status == metav1.ConditionFalse && c.Reason == reason {
+		meta.RemoveStatusCondition(&tailoring.Status.Conditions, ConditionTypeReady)
+	}
 }
 
 // tailoringPredicates filters Tailoring events: only creation, deletion and
