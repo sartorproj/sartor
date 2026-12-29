@@ -283,6 +283,21 @@ const (
 // signozSuffix ends the names of databases with the tables of SigNoz.
 const signozSuffix = "_signoz"
 
+// unordered marshals attributes in any order, as SigNoz's collector stores them.
+type unordered attrs
+
+func (a unordered) MarshalJSON() ([]byte, error) {
+	var pairs []string
+	for k, v := range a {
+		pair, err := json.Marshal(attrs{k: v})
+		if err != nil {
+			return nil, err
+		}
+		pairs = append(pairs, strings.Trim(string(pair), "{}"))
+	}
+	return []byte("{" + strings.Join(pairs, ",") + "}"), nil
+}
+
 func insertSigNoz(t testing.TB, database string, samples []sample) {
 	t.Helper()
 	var points, series bytes.Buffer
@@ -301,7 +316,7 @@ func insertSigNoz(t testing.TB, database string, samples []sample) {
 		delete(row, "value")
 		delete(row, "flags")
 		row["unix_milli"] = s.at.Truncate(time.Hour).UnixMilli()
-		row["resource_attrs"], row["attrs"] = attrs{}.with(s.resource), attrs{}.with(s.attributes)
+		row["resource_attrs"], row["attrs"] = unordered(s.resource), unordered(s.attributes)
 		if key := fmt.Sprint(row["fingerprint"], row["unix_milli"]); !seen[key] {
 			seen[key] = true
 			require.NoError(t, json.NewEncoder(&series).Encode(row))

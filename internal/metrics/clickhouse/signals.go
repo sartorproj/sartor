@@ -120,18 +120,29 @@ func (c *Client) GetSafetySignals(ctx context.Context, namespace string, w metri
 type throttlingRow struct {
 	Container        string `json:"container"`
 	ThrottledPercent number `json:"throttled_percent"`
+	Coverage         number `json:"coverage"`
 	CPULimit         number `json:"cpu_limit"`
 	OldestSample     number `json:"oldest_sample"`
 	Requested        number `json:"requested"`
 }
 
+// minThrottlingCoverage is the share of the usage under a CPU limit that the
+// throttling counters must cover to rule throttling out. Without the rest, the
+// throttled share is off by at most 10 percentage points.
+const minThrottlingCoverage = 0.9
+
 func (r throttlingRow) addTo(s *metrics.SafetySignals) {
 	s.ThrottledPercent, s.CPULimit, s.OldestSample = r.ThrottledPercent.ptr(), r.CPULimit.ptr(), unixTime(r.OldestSample)
-	if s.ThrottledPercent != nil {
-		*s.ThrottledPercent = min(*s.ThrottledPercent, 100)
+	if p := s.ThrottledPercent; p != nil {
+		*p = min(*p, 100)
+		// Counters that miss a part of the window can still prove throttling.
+		if (!r.Coverage.valid || r.Coverage.value < minThrottlingCoverage) && math.Round(*p) < metrics.ThrottledPercent {
+			s.ThrottledPercent = nil
+		}
 	}
-	// Requests and limits are reported by the same source.
-	if r.Requested.value > 0 && s.ThrottledPercent == nil && s.CPULimit == nil {
+	// Requests and limits are reported by the same source. Throttled periods
+	// contradict it.
+	if r.Requested.value > 0 && r.ThrottledPercent.value == 0 && s.CPULimit == nil {
 		s.ThrottledPercent, s.NoCPULimit = new(float64), true
 	}
 }

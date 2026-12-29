@@ -94,6 +94,10 @@ type SafetySignalReader interface {
 	GetSafetySignals(ctx context.Context, namespace string, w Workload, window time.Duration) (map[string]SafetySignals, error)
 }
 
+// ThrottledPercent is the share of throttled CPU periods from which a container
+// counts as short of CPU.
+const ThrottledPercent = 25
+
 // SafetySignals are the signs that a container ran short of a resource. Nil
 // fields mean unknown, never zero.
 type SafetySignals struct {
@@ -101,7 +105,8 @@ type SafetySignals struct {
 	// container was throttled, over all pods. Only a container with a CPU
 	// limit can be throttled, and backends report nothing for the others: a
 	// source that knows the container has no CPU limit returns 0 and sets
-	// NoCPULimit, so nil always means that throttling could not be read.
+	// NoCPULimit, so nil always means that throttling could not be read. It
+	// is nil too when the counters say too little to rule throttling out.
 	ThrottledPercent *float64
 	// NoCPULimit is true when the container is known to have no CPU limit.
 	NoCPULimit bool

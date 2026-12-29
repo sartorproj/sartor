@@ -98,7 +98,7 @@ var resultColumns = map[string][]string{
 	queryReplicas:       {columnValue},
 	queryScalingSignals: {columnContainer, "cpu_p50", "cpu_max", "cpu_total_p50", "mem_p50", "mem_max", "mem_total_p50"},
 	queryReplicaHistory: {"min_replicas", "median_replicas", "max_replicas"},
-	queryThrottling:     {columnContainer, "throttled_percent", "cpu_limit", columnOldestSample, "requested"},
+	queryThrottling:     {columnContainer, "throttled_percent", "coverage", "cpu_limit", columnOldestSample, "requested"},
 	queryRestarts:       {columnContainer, "restarts", "oom_kills", "oom_events", "last_oom", "oom_memory", "terminations"},
 	queryPodHistory:     {"last_rollout", "oldest_pod", "pods", "short_lived_pods"},
 	queryWorkloadState:  {"metric", "labels", columnValue},

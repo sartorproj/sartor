@@ -107,7 +107,7 @@ Matching by name misses pods whose generated name was cut to 63 characters and c
 | Usage and replica history of autoscaled workloads | Yes | Yes |
 | Restarts | `kube_pod_container_status_restarts_total` | `k8s.container.restarts` |
 | OOM kills | `kube_pod_container_status_last_terminated_reason` or `container_oom_events_total` | With the resource attribute `k8s.container.status.last_terminated_reason` of the k8s_cluster receiver, which is off by default |
-| CPU throttling | `container_cpu_cfs_throttled_periods_total` and `container_cpu_cfs_periods_total` | Unknown: the receivers don't report it. Containers whose requests are reported without a CPU limit count as not throttled |
+| CPU throttling | `container_cpu_cfs_throttled_periods_total` and `container_cpu_cfs_periods_total` | The same counters, when the collector also [scrapes cAdvisor](#clickhouse-throttling); without them it is unknown. Containers whose requests are reported without a CPU limit count as not throttled |
 | Usage over 30 days, for the [confidence](#confidence) | Yes | Yes |
 | Newest version of a Deployment | `kube_replicaset_created` and `kube_replicaset_owner`; without them as with `otel` | When the first pod with the version in its name was created, among the pods of the analysis window |
 | Oldest pod, short-lived pods | `kube_pod_created` | `k8s.pod.phase` with `k8s.pod.start_time`. Without the start time it is unknown how long pods lived, and `RecentRollout` and `ShortLivedPods` don't apply |
@@ -132,6 +132,38 @@ receivers:
 The `scaletargetref` attributes matter with `--workload-source=metrics`: without them it is unknown which workload an autoscaler scales, and the analysis of every workload in its namespace fails. To analyze autoscaled workloads too, scrape kube-state-metrics and use `prometheus-names`, or replace the query `workloadState`.
 
 A restart is counted when a container's restart count rises within the window, or from zero when the pod was created in it. For the latter, `prometheus-names` needs `kube_pod_created` and the other presets `k8s.pod.start_time`, which the k8sattributes processor adds to the metrics of the k8s_cluster receiver when its `pod_association` includes `k8s.pod.uid`.
+
+<a id="clickhouse-throttling"></a>**CPU throttling with `otel` and `signoz`.** The kubeletstats and k8s_cluster receivers don't report throttling. Without it, a container that its CPU limit holds back looks as if it needed less CPU, so Sartor may lower its CPU. To close the gap, scrape the two counters of cAdvisor with the collector's prometheus receiver, in the same metrics pipeline:
+
+```yaml
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: cadvisor
+          scheme: https
+          metrics_path: /metrics/cadvisor
+          honor_labels: true
+          authorization:
+            credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+          tls_config:
+            ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          kubernetes_sd_configs:
+            - role: node
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: container_cpu_cfs_(throttled_)?periods_total
+              action: keep
+```
+
+The collector's service account needs `get`, `list` and `watch` on `nodes` and `get` on `nodes/metrics`.
+
+- The labels `namespace`, `pod` and `container` must arrive under these names, as attributes of the data point or of the resource. Without `honor_labels`, target labels of the same name move them to `exported_namespace` and so on, and the counters are not found.
+- The counters must stay cumulative, so don't send them through the cumulativetodelta processor. Their names may lack `_total`, which the receiver drops with `trim_metric_suffixes`.
+- With `clusterAttribute`, the attribute must be on these metrics too.
+- Both counters are compared per container cgroup, and a counter that restarts from zero is handled as in Prometheus.
+
+Whether the counters are usable is checked for every container. They must cover at least 90% of the time in which the container used memory under a CPU limit, over all its pods. Time counts as not covered when one of the two counters is missing, when they have stopped, and when they stand still although the container uses CPU. Below 90% the throttling is unknown, unless what was measured already shows at least 25% throttled periods, which is enough to act on. The same check applies to `prometheus-names`.
 
 **Fleet overview.** `GET /api/v1/analytics/fleet` reads the usage metrics above for every container, and the requests and limits from these metrics. It adds them up the way it does for Prometheus.
 
@@ -166,8 +198,8 @@ metricsSource:
 | `replicas` | `value`; no row when unknown | Replica count |
 | `scalingSignals` | `container`, `cpu_p50`, `cpu_max`, `mem_p50`, `mem_max` (median and maximum of the busiest pod), `cpu_total_p50`, `mem_total_p50` (median of all pods together) | Autoscaled workloads |
 | `replicaHistory` | `min_replicas`, `median_replicas`, `max_replicas`; no row when unknown | Autoscaled workloads |
-| `throttlingSamples` | `container`, `series`, `metric` (`throttled_periods` and `periods` for counters, `cpu_limit`, `memory_bytes`, or `request` for any reported request), `t`, `v` | Samples `throttling` is calculated from |
-| `throttling` | `container`, `throttled_percent`, `cpu_limit` (average, cores), `oldest_sample` (unix seconds), `requested` (1 when requests are reported) | CPU throttling |
+| `throttlingSamples` | `pod`, `container`, `series` (the same for both counters of a cgroup), `metric` (`throttled_periods` and `periods` for counters, `cpu_limit`, `memory_bytes`, `cpu_seconds` for a counter or `cpu_cores`, or `request` for any reported request), `t`, `v` | Samples `throttling` is calculated from |
+| `throttling` | `container`, `throttled_percent`, `coverage` (share of the usage under a CPU limit that the throttling was measured in, 0 to 1; below 0.9 less than 25% throttling is unknown), `cpu_limit` (average, cores), `oldest_sample` (unix seconds), `requested` (1 when requests are reported) | CPU throttling |
 | `restartSamples` | `pod`, `uid`, `container`, `counter` (container ID of `oom_events`, otherwise empty), `metric` (`restarts`, `oom_killed` with 1 or 0 for the reason of the last termination, `memory_limit`, `memory_request`, `pod_created` or `oom_events`), `t`, `v` | Samples `restarts` is calculated from |
 | `restarts` | `container`, `restarts`, `oom_kills`, `oom_events` (counted by the kernel), `last_oom` (unix seconds), `oom_memory` (bytes), `terminations` (1 when the reason of a termination is known) | Restarts and OOM kills |
 | `podSamples` | `pod`, `series`, `metric` (`pod_created`, or `replicaset_created` for a ReplicaSet of the Deployment, with `pod` empty), `t`, `v` (creation time in unix seconds; 0 when unknown, NaN where the series ended) | Samples `podHistory` is calculated from |
