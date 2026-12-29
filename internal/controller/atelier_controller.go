@@ -35,7 +35,6 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
-	"github.com/sartorproj/sartor/internal/gitops/provider/github"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 )
 
@@ -64,6 +63,8 @@ type AtelierReconciler struct {
 	// EnableGitWriteBack enables the Git provider connectivity check. When false
 	// the controller never contacts the Git provider.
 	EnableGitWriteBack bool
+	// NewGitProvider creates the Git provider; defaults to DefaultGitProviderFactory.
+	NewGitProvider GitProviderFactory
 }
 
 // +kubebuilder:rbac:groups=autoscaling.sartorproj.io,resources=ateliers,verbs=get;list;watch;create;update;patch;delete
@@ -202,20 +203,14 @@ func (r *AtelierReconciler) checkPrometheusConnection(ctx context.Context, ateli
 func (r *AtelierReconciler) checkGitProviderConnection(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) bool {
 	logger := log.FromContext(ctx)
 
-	cfg, err := loadGitHubConfig(ctx, r.Client, atelier, r.ControllerNamespace)
+	gitProvider, err := newGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
 	if err != nil {
-		logger.Error(err, "Failed to load Git provider credentials")
+		logger.Error(err, "Failed to create Git provider")
 		return false
 	}
 
-	provider, err := github.New(cfg)
-	if err != nil {
-		logger.Error(err, "Failed to create GitHub provider")
-		return false
-	}
-
-	if err := provider.CheckConnection(ctx); err != nil {
-		logger.Error(err, "GitHub connection check failed")
+	if err := gitProvider.CheckConnection(ctx); err != nil {
+		logger.Error(err, "Git provider connection check failed")
 		return false
 	}
 

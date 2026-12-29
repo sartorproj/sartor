@@ -35,12 +35,14 @@ prometheus:
 
 ```yaml
 gitProvider:
-  type: github  # github, gitlab, bitbucket
+  type: github  # github; gitlab and bitbucket are accepted but not supported yet
   secretRef:
     name: github-token
     namespace: sartor-system
-  baseURL: ""  # For self-hosted instances
+  baseURL: ""  # For self-hosted instances, e.g. https://github.example.com
 ```
+
+`type` selects the provider. The Secret is read from the controller's namespace only. For `github` it holds either a `token`, or the GitHub App keys `appId`, `installationId` and `privateKey`.
 
 ### SafetyRailsConfig
 
@@ -64,6 +66,8 @@ prSettings:
     - "automation"
     - "resource-optimization"
 ```
+
+`labels` are added when Sartor opens a pull request. Pull requests that are already open are left alone, so a label you remove stays removed. When the labels cannot be added, for example because the token may not edit them, the pull request is still opened and the reason is in the Tailoring's `status.prMessage`.
 
 ### ArgoCDConfig
 
@@ -170,6 +174,8 @@ writeBack:
   branch: "main"
 ```
 
+`repository` can be written as `org/repo`, as a URL (`https://github.com/org/repo`, with or without the scheme and `.git`) or as an SSH address (`git@github.com:org/repo.git`). Requests always go to the Atelier's Git provider with its credentials, so a repository on another host is rejected: with `gitProvider.baseURL` set, URLs must use that host. GitHub repositories are exactly `org/repo`.
+
 #### Helm write-back
 
 With `type: helm`, `path` is a values file and `helmValuePath` is the path of the `resources` section in it:
@@ -219,6 +225,7 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 - `prState`: PR state (open/merged/closed)
 - `prUrl`: URL to the pull request
 - `prNumber`: PR number
+- `prMessage`: A problem that did not stop the pull request from being opened, such as `prSettings.labels` that could not be added
 - `commitSHA`: Git commit SHA
 - `ignored`: Whether PR has sartor-ignore label
 - `argoCDSyncTriggered`: Whether ArgoCD sync was triggered

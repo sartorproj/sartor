@@ -308,29 +308,3 @@ func TestApplyRawAndKustomizeWriteSeveralContainers(t *testing.T) {
 		})
 	}
 }
-
-func TestNormalizeRepository(t *testing.T) {
-	tests := []struct {
-		in, want string
-		wantErr  bool
-	}{
-		{in: "acme/gitops", want: "acme/gitops"},
-		{in: "github.com/acme/gitops", want: "acme/gitops"},
-		{in: "https://github.com/acme/gitops.git", want: "acme/gitops"},
-		{in: "https://github.com/acme/gitops/", want: "acme/gitops"},
-		{in: "acme", wantErr: true},
-		{in: "https://github.com/acme/gitops/tree/main", wantErr: true},
-		{in: "", wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.in, func(t *testing.T) {
-			got, err := NormalizeRepository(tt.in)
-			if tt.wantErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}

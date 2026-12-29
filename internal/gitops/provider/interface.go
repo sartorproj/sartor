@@ -42,6 +42,10 @@ type PullRequest struct {
 	Labels []string
 	// IsMerged indicates if the PR has been merged.
 	IsMerged bool
+	// Warning describes a problem that did not stop the pull request from
+	// being opened, such as labels that could not be added. Only
+	// CreatePullRequest sets it.
+	Warning string
 }
 
 // CreatePRRequest contains the parameters for creating a PR.
@@ -56,7 +60,8 @@ type CreatePRRequest struct {
 	HeadBranch string
 	// BaseBranch is the target branch.
 	BaseBranch string
-	// Labels are labels to add to the PR.
+	// Labels are labels to add to the PR. Failing to add them is reported in
+	// PullRequest.Warning, not as an error.
 	Labels []string
 }
 

@@ -84,6 +84,7 @@ func (r *TailoringReconciler) reconcileGitOps(
 	}
 
 	r.RecordWriteBack(tailoring, req, result)
+	RecordPRMessage(tailoring, req, result)
 	if result.PR != nil {
 		logger.Info("Git write-back done", "outcome", result.Outcome, "pr", result.PR.URL)
 	}
@@ -140,15 +141,7 @@ func (r *TailoringReconciler) PrepareWriteBack(
 // GitProvider creates the Git provider from the credentials Secret that the
 // Atelier references, read from the controller namespace only.
 func (r *TailoringReconciler) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
-	ghCfg, err := loadGitHubConfig(ctx, r.Client, atelier, r.ControllerNamespace)
-	if err != nil {
-		return nil, err
-	}
-	newProvider := r.NewGitProvider
-	if newProvider == nil {
-		newProvider = DefaultGitProviderFactory
-	}
-	return newProvider(ghCfg)
+	return newGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring
@@ -173,18 +166,21 @@ func buildWriteBackRequest(
 	atelier *autoscalingv1alpha1.Atelier,
 ) (writeback.Request, error) {
 	wb := tailoring.Spec.WriteBack
-	repo, err := writeback.NormalizeRepository(wb.Repository)
+	gp := atelier.Spec.GitProvider
+	repo, err := provider.NormalizeRepository(string(gp.Type), gp.BaseURL, wb.Repository)
 	if err != nil {
 		return writeback.Request{}, err
 	}
 
 	base := wb.Branch
 	var prefix string
+	var labels []string
 	if ps := atelier.Spec.PRSettings; ps != nil {
 		if base == "" {
 			base = ps.BaseBranch
 		}
 		prefix = ps.BranchPrefix
+		labels = ps.Labels
 	}
 
 	target := tailoring.Spec.Target
@@ -199,6 +195,7 @@ func buildWriteBackRequest(
 		Target:        writeback.Target{Kind: target.Kind, Name: target.Name, Namespace: ns},
 		Title:         fmt.Sprintf("chore(sartor): right-size %s %s/%s", target.Kind, ns, target.Name),
 		CommitMessage: fmt.Sprintf("chore(sartor): right-size %s %s/%s", target.Kind, ns, target.Name),
+		Labels:        labels,
 	}
 	return req, req.Validate()
 }

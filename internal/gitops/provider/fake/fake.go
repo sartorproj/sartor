@@ -45,6 +45,9 @@ type Provider struct {
 	// CreatePRErr, if set, is returned by CreatePullRequest after the PR is
 	// stored, simulating a lost response or a concurrent creator.
 	CreatePRErr error
+	// LabelErr, if set, makes CreatePullRequest open the PR without labels
+	// and report this error in its Warning.
+	LabelErr error
 }
 
 var _ provider.Provider = (*Provider)(nil)
@@ -235,6 +238,10 @@ func (p *Provider) CreatePullRequest(_ context.Context, req provider.CreatePRReq
 		return nil, p.CreatePRErr
 	}
 	c := pr.PullRequest
+	if p.LabelErr != nil && len(req.Labels) > 0 {
+		pr.Labels, c.Labels = nil, nil
+		c.Warning = p.LabelErr.Error()
+	}
 	return &c, nil
 }
 
