@@ -254,7 +254,7 @@ In `cmd/controller/main.go`, register your strategy:
 // Create strategy registry and register default strategies
 strategyRegistry := strategy.NewStrategyRegistry()
 strategyRegistry.Register(strategy.NewPercentileStrategy())
-strategyRegistry.Register(strategy.NewDSPStrategy(60))
+strategyRegistry.Register(strategy.NewDSPStrategy(strategy.DefaultDSPSampleInterval))
 strategyRegistry.Register(strategy.NewARIMAStrategy(strategy.DefaultARIMASampleInterval))
 strategyRegistry.Register(strategy.NewMyStrategy()) // Add your strategy
 
@@ -299,7 +299,7 @@ The `prometheus.ContainerMetrics` struct provides:
 - `CPUHistory`: CPU usage over the analysis window in cores (history-based strategies only)
 - `MemoryHistory`: Memory usage over the analysis window in bytes (history-based strategies only)
 
-The history is only queried for strategies that implement the optional `strategy.HistoryStrategy` interface. `HistoryStep(window)` returns the query resolution for an analysis window, and must keep `window / step` at or below `prometheus.MaxHistoryPoints`. The history may be missing (for example when the query fails) or contain gaps, so such strategies must fall back to the percentile values. See `internal/recommender/strategy/arima.go` for an example.
+The history is only queried for strategies that implement the optional `strategy.HistoryStrategy` interface. `HistoryStep(window)` returns the query resolution for an analysis window, and must keep `window / step` at or below `prometheus.MaxHistoryPoints`. The history may be missing (for example when the query fails) or contain gaps, so such strategies must fall back to the percentile values. `preprocessing.RegularSeries` turns it into a gap-free series or returns why that is not possible. See `internal/recommender/strategy/arima.go` for an example.
 
 ## StrategyConfig Fields
 

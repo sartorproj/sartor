@@ -19,7 +19,10 @@ package strategy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -31,6 +34,10 @@ import (
 )
 
 const (
+	// DefaultDSPSampleInterval is the default history resolution. It matches
+	// the 5m resolution of the percentile queries.
+	DefaultDSPSampleInterval = 5 * time.Minute
+
 	// methodFFT is the FFT prediction method.
 	methodFFT = "fft"
 	// methodMaxValue is the max value prediction method.
@@ -39,22 +46,48 @@ const (
 	resourceTypeCPU = "cpu"
 	// resourceTypeMemory is the memory resource type.
 	resourceTypeMemory = "memory"
+
+	// dspMinCyclesOfPeriod is how many cycles of a configured period the
+	// history must cover.
+	dspMinCyclesOfPeriod = 2
+
+	minDSPPeriodSeconds = 600
+	maxDSPPeriodSeconds = 30 * 24 * 3600
+	maxDSPSpectrumItems = 100
+
+	paramMethod                 = "method"
+	paramPeriod                 = "period"
+	paramMarginFraction         = "marginFraction"
+	paramLowAmplitudeThreshold  = "lowAmplitudeThreshold"
+	paramHighFrequencyThreshold = "highFrequencyThreshold"
+	paramMinSpectrumItems       = "minNumOfSpectrumItems"
+	paramMaxSpectrumItems       = "maxNumOfSpectrumItems"
 )
 
-// DSPStrategy implements DSP-based time series prediction for recommendations.
+// DSPStrategy predicts the next cycle of CPU and memory usage that repeats
+// (for example daily) and recommends the P95 of that cycle as the request and
+// its maximum as the limit, plus a margin. Resources whose history does not
+// repeat fall back to the percentile strategy; the reason is recorded in the
+// recommendation's metadata and explanation.
 // Inspired by Crane's DSP algorithm: https://gocrane.io/docs/core-concept/timeseries-forecasting-by-dsp/
 type DSPStrategy struct {
-	dspProcessor *dsp.DSP
-	preprocessor *preprocessing.Preprocessor
-	peakDetector *preprocessing.PeakDetector
+	sampleInterval time.Duration
+	percentile     *PercentileStrategy
+	preprocessor   *preprocessing.Preprocessor
+	peakDetector   *preprocessing.PeakDetector
 }
 
-// NewDSPStrategy creates a new DSP-based strategy.
+// NewDSPStrategy creates a DSP strategy that requests usage history at
+// sampleInterval resolution (DefaultDSPSampleInterval if not positive).
 func NewDSPStrategy(sampleInterval time.Duration) *DSPStrategy {
+	if sampleInterval <= 0 {
+		sampleInterval = DefaultDSPSampleInterval
+	}
 	return &DSPStrategy{
-		dspProcessor: dsp.NewDSP(int64(sampleInterval.Seconds())),
-		preprocessor: preprocessing.NewPreprocessor(),
-		peakDetector: preprocessing.NewPeakDetector(),
+		sampleInterval: sampleInterval,
+		percentile:     NewPercentileStrategy(),
+		preprocessor:   preprocessing.NewPreprocessor(),
+		peakDetector:   preprocessing.NewPeakDetector(),
 	}
 }
 
@@ -63,425 +96,293 @@ func (s *DSPStrategy) Name() string {
 	return StrategyNameDSP
 }
 
-// Calculate computes recommendations using DSP-based time series prediction.
+// HistoryStep returns the sample interval, coarsened for long windows so the
+// history stays within prometheus.MaxHistoryPoints samples.
+func (s *DSPStrategy) HistoryStep(window time.Duration) time.Duration {
+	return historyStep(s.sampleInterval, window)
+}
+
+// dspParams holds the parsed FitProfile parameters.
+type dspParams struct {
+	method         string
+	marginFraction float64
+	// period replaces the detected period when positive.
+	period time.Duration
+	filter dsp.SpectrumFilter
+}
+
+func (p dspParams) marginPercent() float64 { return p.marginFraction * 100 }
+
+// dspPrediction is the predicted next cycle of one resource, without margin.
+type dspPrediction struct {
+	period     time.Duration
+	confidence float64
+	interval   time.Duration
+	samples    int
+	peaks      int
+	// p95 and max summarize the predicted cycle.
+	p95, max float64
+	// observedMin and observedMax are the range of the history.
+	observedMin, observedMax float64
+	// last is the timestamp of the newest sample.
+	last int64
+}
+
+// Calculate computes recommendations from the predicted next cycle of each
+// container's usage history, using the percentile strategy's gradual change,
+// safety rails and quota handling.
 func (s *DSPStrategy) Calculate(
-	ctx context.Context,
+	_ context.Context,
 	metrics []prometheus.ContainerMetrics,
 	currentResources map[string]autoscalingv1alpha1.ResourceRequirements,
 	config StrategyConfig,
 ) ([]Recommendation, error) {
-	recommendations := make([]Recommendation, 0, len(metrics))
-
-	// Enable preprocessing based on config
-	s.preprocessor.EnableNormalization = config.EnableNormalization
-	s.preprocessor.EnableOutlierRemoval = config.EnableOutlierRemoval
-
-	for _, m := range metrics {
-		rec, err := s.calculateForContainer(ctx, m, currentResources[m.ContainerName], config)
-		if err != nil {
-			return nil, fmt.Errorf("failed to calculate for container %s: %w", m.ContainerName, err)
-		}
-		recommendations = append(recommendations, rec)
+	params, paramErr := parseDSPParameters(config.Parameters)
+	if paramErr != nil {
+		paramErr = fmt.Errorf("invalid dsp parameters: %w", paramErr)
+		config.Parameters = nil
 	}
+	intentConfig := s.percentile.getIntentConfigFromParameters(config)
 
+	recommendations := make([]Recommendation, 0, len(metrics))
+	for _, m := range metrics {
+		predict := func(history []prometheus.TimeSeriesPoint) (dspPrediction, error) {
+			if paramErr != nil {
+				return dspPrediction{}, paramErr
+			}
+			return s.predict(history, params, config)
+		}
+		recommendations = append(recommendations,
+			s.calculateForContainer(m, currentResources[m.ContainerName], intentConfig, config, params, predict))
+	}
 	return recommendations, nil
 }
 
-// calculateForContainer computes recommendation for a single container using DSP.
+// calculateForContainer replaces the P95/P99 inputs of the percentile
+// calculation with the prediction of every resource whose usage repeats, so
+// both paths share the same post-processing.
 func (s *DSPStrategy) calculateForContainer(
-	_ context.Context,
 	metrics prometheus.ContainerMetrics,
-	_ autoscalingv1alpha1.ResourceRequirements,
+	current autoscalingv1alpha1.ResourceRequirements,
+	intentConfig IntentConfig,
 	config StrategyConfig,
-) (Recommendation, error) {
-	rec := Recommendation{
-		ContainerName: metrics.ContainerName,
-		Method:        StrategyNameDSP,
-		Metadata:      make(map[string]interface{}),
-	}
-
-	// Get time series data from metrics
-	// Note: This assumes metrics contain time series data
-	// In practice, you'd fetch historical time series from Prometheus
-	cpuSeries, memSeries, err := s.extractTimeSeries(metrics)
-	if err != nil {
-		return rec, err
-	}
-
-	// Process time series
-	if config.EnableNormalization || config.EnableOutlierRemoval {
-		cpuSeries = s.preprocessor.Process(cpuSeries)
-		memSeries = s.preprocessor.Process(memSeries)
-	}
-
-	// Detect peaks if enabled
-	if config.EnablePeakDetection {
-		cpuPeaks := s.peakDetector.DetectPeaks(preprocessing.ExtractValues(cpuSeries))
-		memPeaks := s.peakDetector.DetectPeaks(preprocessing.ExtractValues(memSeries))
-		rec.Metadata["cpu_peaks"] = len(cpuPeaks)
-		rec.Metadata["memory_peaks"] = len(memPeaks)
-	}
-
-	// Get DSP parameters from config
-	dspParams := s.getDSPParameters(config)
-
+	params dspParams,
+	predict func([]prometheus.TimeSeriesPoint) (dspPrediction, error),
+) Recommendation {
 	sources := percentileSources(metrics)
-	method := dspMethod(config)
-
-	// Predict CPU using DSP
-	if len(cpuSeries) > 0 {
-		cpuPrediction, confidence, err := s.predictResource(cpuSeries, dspParams, resourceTypeCPU, config)
-		if err == nil && cpuPrediction != nil {
-			// Use predicted values for requests and limits
-			rec.Requests.CPU = cpuPrediction.Requests
-			rec.Limits.CPU = cpuPrediction.Limits
-			recordDSPPrediction(&rec, CPURequest, CPULimit, sources[CPURequest], cpuPrediction, method)
-			rec.Confidence = confidence
-			rec.Metadata["cpu_period"] = dspParams.Period
-		} else {
-			// Fallback to P95/P99 if DSP fails
-			if metrics.P95CPU != nil {
-				rec.Requests.CPU = metrics.P95CPU
-				recordSource(&rec, CPURequest, sources[CPURequest])
-			}
-			if metrics.P99CPU != nil {
-				rec.Limits.CPU = metrics.P99CPU
-				recordSource(&rec, CPULimit, sources[CPULimit])
-			}
-		}
-	}
-
-	// Predict Memory using DSP
-	if len(memSeries) > 0 {
-		memPrediction, confidence, err := s.predictResource(memSeries, dspParams, resourceTypeMemory, config)
-		if err == nil && memPrediction != nil {
-			rec.Requests.Memory = memPrediction.Requests
-			rec.Limits.Memory = memPrediction.Limits
-			recordDSPPrediction(&rec, MemoryRequest, MemoryLimit, sources[MemoryRequest], memPrediction, method)
-			if confidence < rec.Confidence {
-				rec.Confidence = confidence
-			}
-			rec.Metadata["memory_period"] = dspParams.Period
-		} else {
-			// Fallback to P95/P99 if DSP fails
-			if metrics.P95Memory != nil {
-				rec.Requests.Memory = metrics.P95Memory
-				recordSource(&rec, MemoryRequest, sources[MemoryRequest])
-			}
-			if metrics.P99Memory != nil {
-				rec.Limits.Memory = metrics.P99Memory
-				recordSource(&rec, MemoryLimit, sources[MemoryLimit])
-			}
-		}
-	}
-
-	// Apply safety rails
-	s.applySafetyRails(&rec, config.SafetyRails)
-
-	// Apply quota limits
-	if config.ResourceQuota != nil {
-		s.applyQuotaLimits(&rec, config.ResourceQuota)
-	}
-
-	EnsureLimitsCoverRequests(&rec)
-
-	return rec, nil
-}
-
-// extractTimeSeries extracts time series from metrics.
-// In practice, this would fetch historical data from Prometheus.
-// nolint:unparam // Error return is for future expansion when fetching real historical data.
-func (s *DSPStrategy) extractTimeSeries(metrics prometheus.ContainerMetrics) ([]preprocessing.TimeSeries, []preprocessing.TimeSeries, error) {
-	// For now, create synthetic time series from P95/P99 values
-	// In production, fetch actual historical time series from Prometheus
-	now := time.Now().Unix()
-	sampleInterval := s.dspProcessor.SampleInterval
-
-	cpuSeries := make([]preprocessing.TimeSeries, 0)
-	memSeries := make([]preprocessing.TimeSeries, 0)
-
-	// Create a week of data points (assuming daily periodicity)
-	for i := 0; i < 7*24; i++ {
-		timestamp := now - int64((7*24-i)*int(sampleInterval))
-
-		// Use P95/P99 as base values with some variation
-		if metrics.P95CPU != nil {
-			cpuValue := metrics.P95CPU.AsApproximateFloat64()
-			cpuSeries = append(cpuSeries, preprocessing.TimeSeries{
-				Timestamp: timestamp,
-				Value:     cpuValue,
-			})
-		}
-
-		if metrics.P95Memory != nil {
-			memValue := metrics.P95Memory.AsApproximateFloat64()
-			memSeries = append(memSeries, preprocessing.TimeSeries{
-				Timestamp: timestamp,
-				Value:     memValue,
-			})
-		}
-	}
-
-	return cpuSeries, memSeries, nil
-}
-
-// predictResource predicts resource usage using DSP.
-func (s *DSPStrategy) predictResource(
-	series []preprocessing.TimeSeries,
-	params dsp.FFTConfig,
-	resourceType string,
-	config StrategyConfig,
-) (*ResourcePrediction, float64, error) {
-	if len(series) == 0 {
-		return nil, 0, fmt.Errorf("empty time series")
-	}
-
-	// Detect period
-	period, confidence, err := s.dspProcessor.DetectPeriod(series)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	if period == 0 {
-		// No period detected, use default
-		period = 86400 // 1 day
-		confidence = 0.5
-	}
-
-	params.Period = period
-
-	var predicted []preprocessing.TimeSeries
-
-	switch dspMethod(config) {
-	case methodMaxValue:
-		marginFraction := params.MarginFraction
-		predicted = s.dspProcessor.PredictMaxValue(series, period, marginFraction)
-	case methodFFT:
-		fallthrough
-	default:
-		predicted = s.dspProcessor.PredictFFT(series, params)
-	}
-
-	if len(predicted) == 0 {
-		return nil, 0, fmt.Errorf("prediction returned empty result")
-	}
-
-	// Find max values in predicted series for limits
-	maxValue := predicted[0].Value
-	p95Value := predicted[0].Value
-	for _, point := range predicted {
-		if point.Value > maxValue {
-			maxValue = point.Value
-		}
-	}
-
-	// Calculate P95 of predicted values
-	values := preprocessing.ExtractValues(predicted)
-	p95Idx := int(float64(len(values)) * 0.95)
-	if p95Idx < len(values) {
-		p95Value = values[p95Idx]
-	}
-
-	// Convert to resource.Quantity
-	var requests, limits *resource.Quantity
-	if resourceType == resourceTypeCPU {
-		requests = resource.NewMilliQuantity(int64(p95Value*1000), resource.DecimalSI)
-		limits = resource.NewMilliQuantity(int64(maxValue*1000), resource.DecimalSI)
-	} else {
-		requests = resource.NewQuantity(int64(p95Value), resource.BinarySI)
-		limits = resource.NewQuantity(int64(maxValue), resource.BinarySI)
-	}
-
-	return &ResourcePrediction{
-		Requests: requests,
-		Limits:   limits,
-	}, confidence, nil
-}
-
-// dspMethod returns the configured prediction method, fft by default.
-func dspMethod(config StrategyConfig) string {
-	if m, ok := config.Parameters["method"].(string); ok {
-		return m
-	}
-	return methodFFT
-}
-
-func recordSource(rec *Recommendation, v Value, src usageSource) {
-	rec.Explanation.Add(v, NewStep(src.key, src.label, autoscalingv1alpha1.StepBasisBusiestPod, QuantityValue("", v.Resource(), src.q)))
-}
-
-// recordDSPPrediction records a request and limit predicted from a series
-// built from the P95 usage src.
-func recordDSPPrediction(rec *Recommendation, req, lim Value, src usageSource, p *ResourcePrediction, method string) {
-	res := req.Resource()
+	metadata := make(map[string]interface{})
+	confidence := 1.0
 	for _, r := range []struct {
-		v     Value
-		q     *resource.Quantity
-		key   string
-		label string
+		name           string
+		history        []prometheus.TimeSeriesPoint
+		request, limit Value
+		quantity       func(float64) *resource.Quantity
 	}{
-		{req, p.Requests, "dspPrediction", "P95 of the DSP prediction (" + method + ") of a series built from the busiest pod's P95 usage"},
-		{lim, p.Limits, "dspPredictionMax", "Maximum of the DSP prediction (" + method + ") of a series built from the busiest pod's P95 usage"},
+		{resourceTypeCPU, metrics.CPUHistory, CPURequest, CPULimit, cpuQuantity},
+		{resourceTypeMemory, metrics.MemoryHistory, MemoryRequest, MemoryLimit, memoryQuantity},
 	} {
-		recordSource(rec, r.v, src)
-		rec.Explanation.Add(r.v, NewStep(r.key, r.label, autoscalingv1alpha1.StepBasisBusiestPod,
-			QuantityValue("", res, r.q), QuantityValue("usage", res, src.q)))
+		p, err := predict(r.history)
+		if err != nil {
+			metadata[r.name+metaFallback] = "percentile: " + err.Error()
+			for _, v := range []Value{r.request, r.limit} {
+				sources[v].label += ", because the dsp strategy cannot predict from the usage history: " + err.Error()
+			}
+			confidence = math.Min(confidence, 0.8)
+			continue
+		}
+		confidence = math.Min(confidence, p.confidence)
+		sources[r.request] = params.source(p, sources[r.request], "dspPrediction", "P95", r.quantity(p.p95))
+		sources[r.limit] = params.source(p, sources[r.limit], "dspPredictionMax", "Maximum", r.quantity(p.max))
+		metadata[r.name+"_period"] = p.period.String()
+		metadata[r.name+"_sample_interval"] = p.interval.String()
+		metadata[r.name+"_samples"] = p.samples
+		if config.EnablePeakDetection {
+			metadata[r.name+"_peaks"] = p.peaks
+		}
+	}
+
+	rec := s.percentile.calculateFromSources(metrics.ContainerName, sources, current, intentConfig, config)
+	rec.Method = StrategyNameDSP
+	rec.Confidence = confidence
+	for key, value := range metadata {
+		rec.Metadata[key] = value
+	}
+	return rec
+}
+
+// source returns the usage a value is sized from: the predicted value, or the
+// measured usage if that is higher. Smoothing can put a prediction below what
+// the workload already uses, which must not lower a request or limit.
+func (p dspParams) source(prediction dspPrediction, measured usageSource, key, statistic string, predicted *resource.Quantity) usageSource {
+	margin := p.marginPercent()
+	if measured.q != nil && measured.q.Cmp(*predicted) > 0 {
+		measured.label += fmt.Sprintf(", which is above the %s predicted by the dsp strategy", predicted)
+		measured.margin = &margin
+		return measured
+	}
+	return usageSource{
+		q:   predicted,
+		key: key,
+		label: fmt.Sprintf("%s of the next %s cycle predicted by the DSP method %s from the busiest pod's usage history",
+			statistic, prediction.period, p.method),
+		margin: &margin,
 	}
 }
 
-// ResourcePrediction holds predicted resource values.
-type ResourcePrediction struct {
-	Requests *resource.Quantity
-	Limits   *resource.Quantity
+// predict predicts the next cycle of history. Any error means the resource
+// falls back to the percentile calculation.
+func (s *DSPStrategy) predict(history []prometheus.TimeSeriesPoint, params dspParams, config StrategyConfig) (dspPrediction, error) {
+	var p dspPrediction
+	if len(history) == 0 {
+		return p, errors.New("no usage history")
+	}
+	values, start, interval, err := preprocessing.RegularSeries(history, s.sampleInterval, prometheus.MaxHistoryPoints+1)
+	if err != nil {
+		return p, err
+	}
+	p.interval, p.samples = interval, len(values)
+	p.last = start + int64(len(values)-1)*int64(interval/time.Second)
+	p.observedMin, p.observedMax = minMax(values)
+	if config.EnablePeakDetection {
+		p.peaks = len(s.peakDetector.DetectPeaks(values))
+	}
+	if config.EnableOutlierRemoval {
+		values = s.withoutOutliers(values)
+	}
+
+	span := time.Duration(len(values)) * interval
+	if params.period > 0 {
+		p.period, p.confidence = params.period, 0.8
+		if span < dspMinCyclesOfPeriod*p.period {
+			return p, fmt.Errorf("history too short: %s covers less than %d cycles of the configured %s period",
+				span, dspMinCyclesOfPeriod, p.period)
+		}
+	} else if p.period, p.confidence = dsp.DetectPeriod(values, interval); p.period == 0 {
+		return p, fmt.Errorf("no pattern repeats at least %d times in %s of usage", dsp.MinCycles, span)
+	}
+
+	var cycle []float64
+	cycleSamples := float64(p.period) / float64(interval)
+	if params.method == methodMaxValue {
+		cycle = dsp.PredictMaxValue(values, cycleSamples)
+	} else {
+		cycle = dsp.PredictFFT(values, interval, cycleSamples, params.filter)
+	}
+	if len(cycle) == 0 {
+		return p, fmt.Errorf("the %s period is shorter than one %s sample", p.period, interval)
+	}
+	slices.Sort(cycle)
+	p.p95, p.max = cycle[int(math.Ceil(0.95*float64(len(cycle))))-1], cycle[len(cycle)-1]
+	switch {
+	case !(p.p95 > 0):
+		return p, errors.New("the predicted cycle has no usage")
+	case p.max > arimaMaxValue:
+		return p, fmt.Errorf("the predicted usage %.4g is out of range", p.max)
+	}
+	return p, nil
 }
 
-// getDSPParameters extracts DSP parameters from config.
-func (s *DSPStrategy) getDSPParameters(config StrategyConfig) dsp.FFTConfig {
-	params := dsp.FFTConfig{
-		Period:                 86400, // Default 1 day
-		MarginFraction:         0.2,
-		LowAmplitudeThreshold:  1.0,
-		HighFrequencyThreshold: 0.05,
-		MinNumOfSpectrumItems:  10,
-		MaxNumOfSpectrumItems:  20,
+func (s *DSPStrategy) withoutOutliers(values []float64) []float64 {
+	series := make([]preprocessing.TimeSeries, len(values))
+	for i, v := range values {
+		series[i].Value = v
 	}
-
-	if config.Parameters != nil {
-		if period, ok := config.Parameters["period"].(int64); ok {
-			params.Period = period
-		}
-		if mf, ok := config.Parameters["marginFraction"].(float64); ok {
-			params.MarginFraction = mf
-		}
-		if lat, ok := config.Parameters["lowAmplitudeThreshold"].(float64); ok {
-			params.LowAmplitudeThreshold = lat
-		}
-		if hft, ok := config.Parameters["highFrequencyThreshold"].(float64); ok {
-			params.HighFrequencyThreshold = hft
-		}
-		if min, ok := config.Parameters["minNumOfSpectrumItems"].(int); ok {
-			params.MinNumOfSpectrumItems = min
-		}
-		if max, ok := config.Parameters["maxNumOfSpectrumItems"].(int); ok {
-			params.MaxNumOfSpectrumItems = max
-		}
-	}
-
-	return params
+	return preprocessing.ExtractValues(s.preprocessor.Process(series))
 }
 
-// applySafetyRails applies safety rails to recommendations.
-func (s *DSPStrategy) applySafetyRails(rec *Recommendation, rails SafetyRailsConfig) {
-	if rails.MinCPU != nil && rec.Requests.CPU != nil && rec.Requests.CPU.Cmp(*rails.MinCPU) < 0 {
-		rec.Explanation.RecordRail(CPURequest, "min", rec.Requests.CPU, rails.MinCPU)
-		cpuCopy := rails.MinCPU.DeepCopy()
-		rec.Requests.CPU = &cpuCopy
-		rec.Capped = true
-		rec.CappedReason = "capped at minimum CPU safety rail"
+// parseDSPParameters validates FitProfile parameters and applies defaults.
+// Unknown parameters are ignored.
+func parseDSPParameters(parameters map[string]interface{}) (dspParams, error) {
+	p := dspParams{
+		method:         methodFFT,
+		marginFraction: 0.2,
+		filter: dsp.SpectrumFilter{
+			MinAmplitude: 1.0,
+			MaxFrequency: 0.05,
+			MinItems:     10,
+			MaxItems:     20,
+		},
 	}
-	if rails.MaxCPU != nil && rec.Limits.CPU != nil && rec.Limits.CPU.Cmp(*rails.MaxCPU) > 0 {
-		rec.Explanation.RecordRail(CPULimit, "max", rec.Limits.CPU, rails.MaxCPU)
-		cpuCopy := rails.MaxCPU.DeepCopy()
-		rec.Limits.CPU = &cpuCopy
-		rec.Capped = true
-		rec.CappedReason = "capped at maximum CPU safety rail"
+	if v, ok := parameters[paramMethod]; ok {
+		method, isString := v.(string)
+		if !isString || (method != methodFFT && method != methodMaxValue) {
+			return p, fmt.Errorf("method must be '%s' or '%s', got %v", methodFFT, methodMaxValue, v)
+		}
+		p.method = method
 	}
-	if rails.MinMemory != nil && rec.Requests.Memory != nil && rec.Requests.Memory.Cmp(*rails.MinMemory) < 0 {
-		rec.Explanation.RecordRail(MemoryRequest, "min", rec.Requests.Memory, rails.MinMemory)
-		memCopy := rails.MinMemory.DeepCopy()
-		rec.Requests.Memory = &memCopy
-		rec.Capped = true
-		rec.CappedReason = "capped at minimum memory safety rail"
+
+	var err error
+	if p.marginFraction, err = numberParam(parameters, paramMarginFraction, p.marginFraction, 0, 2); err != nil {
+		return p, err
 	}
-	if rails.MaxMemory != nil && rec.Limits.Memory != nil && rec.Limits.Memory.Cmp(*rails.MaxMemory) > 0 {
-		rec.Explanation.RecordRail(MemoryLimit, "max", rec.Limits.Memory, rails.MaxMemory)
-		memCopy := rails.MaxMemory.DeepCopy()
-		rec.Limits.Memory = &memCopy
-		rec.Capped = true
-		rec.CappedReason = "capped at maximum memory safety rail"
+	if _, ok := parameters[paramPeriod]; ok {
+		seconds, err := numberParam(parameters, paramPeriod, 0, minDSPPeriodSeconds, maxDSPPeriodSeconds)
+		if err != nil {
+			return p, err
+		}
+		p.period = time.Duration(seconds * float64(time.Second))
 	}
+	if p.filter.MinAmplitude, err = numberParam(parameters, paramLowAmplitudeThreshold, p.filter.MinAmplitude, 0, math.MaxFloat64); err != nil {
+		return p, err
+	}
+	if p.filter.MaxFrequency, err = numberParam(parameters, paramHighFrequencyThreshold, p.filter.MaxFrequency, 0, 1); err != nil {
+		return p, err
+	}
+	if p.filter.MinItems, err = spectrumItemsParam(parameters, paramMinSpectrumItems, p.filter.MinItems); err != nil {
+		return p, err
+	}
+	if p.filter.MaxItems, err = spectrumItemsParam(parameters, paramMaxSpectrumItems, p.filter.MaxItems); err != nil {
+		return p, err
+	}
+	_, hasMin := parameters[paramMinSpectrumItems]
+	_, hasMax := parameters[paramMaxSpectrumItems]
+	if hasMin && hasMax && p.filter.MinItems > p.filter.MaxItems {
+		return p, fmt.Errorf("%s (%d) must be <= %s (%d)",
+			paramMinSpectrumItems, p.filter.MinItems, paramMaxSpectrumItems, p.filter.MaxItems)
+	}
+	for _, key := range postProcessingKeys {
+		if _, err := numberParam(parameters, key, 0, 0, 1000); err != nil {
+			return p, err
+		}
+	}
+	return p, nil
 }
 
-// applyQuotaLimits applies quota limits to recommendations.
-func (s *DSPStrategy) applyQuotaLimits(rec *Recommendation, quota *ResourceQuotaConfig) {
-	capAtQuota(rec, quota)
+func spectrumItemsParam(parameters map[string]interface{}, key string, def int) (int, error) {
+	n, err := numberParam(parameters, key, float64(def), 0, maxDSPSpectrumItems)
+	if err != nil {
+		return 0, err
+	}
+	if n != math.Trunc(n) {
+		return 0, fmt.Errorf("%s must be a whole number, got %g", key, n)
+	}
+	return int(n), nil
 }
 
-// ValidateConfig validates the DSP strategy configuration.
-func (s *DSPStrategy) ValidateConfig(config StrategyConfig) error {
-	// Intent is optional now (can use FitProfile instead)
+// ValidateConfig accepts every configuration: with invalid parameters the
+// strategy falls back to percentiles instead of failing the analysis.
+func (s *DSPStrategy) ValidateConfig(_ StrategyConfig) error {
 	return nil
 }
 
 // ValidateFitProfileParameters validates FitProfile parameters for DSP strategy.
 func (s *DSPStrategy) ValidateFitProfileParameters(parameters map[string]interface{}) error {
-	if parameters == nil {
-		return nil // Parameters are optional
-	}
-
-	// Validate method
-	if method, ok := parameters["method"].(string); ok {
-		if method != methodFFT && method != methodMaxValue {
-			return fmt.Errorf("method must be '%s' or '%s', got %s", methodFFT, methodMaxValue, method)
-		}
-	}
-
-	// Validate marginFraction
-	if mf, ok := parameters["marginFraction"].(float64); ok {
-		if mf < 0 || mf > 2.0 {
-			return fmt.Errorf("marginFraction must be between 0 and 2.0, got %f", mf)
-		}
-	}
-
-	// Validate lowAmplitudeThreshold
-	if lat, ok := parameters["lowAmplitudeThreshold"].(float64); ok {
-		if lat < 0 {
-			return fmt.Errorf("lowAmplitudeThreshold must be >= 0, got %f", lat)
-		}
-	}
-
-	// Validate highFrequencyThreshold
-	if hft, ok := parameters["highFrequencyThreshold"].(float64); ok {
-		if hft < 0 || hft > 1.0 {
-			return fmt.Errorf("highFrequencyThreshold must be between 0 and 1.0, got %f", hft)
-		}
-	}
-
-	// Validate minNumOfSpectrumItems
-	if min, ok := parameters["minNumOfSpectrumItems"].(float64); ok {
-		if min < 0 || min > 100 {
-			return fmt.Errorf("minNumOfSpectrumItems must be between 0 and 100, got %f", min)
-		}
-	}
-
-	// Validate maxNumOfSpectrumItems
-	if max, ok := parameters["maxNumOfSpectrumItems"].(float64); ok {
-		if max < 0 || max > 100 {
-			return fmt.Errorf("maxNumOfSpectrumItems must be between 0 and 100, got %f", max)
-		}
-	}
-
-	// Validate min/max relationship
-	if min, ok := parameters["minNumOfSpectrumItems"].(float64); ok {
-		if max, ok2 := parameters["maxNumOfSpectrumItems"].(float64); ok2 {
-			if min > max {
-				return fmt.Errorf("minNumOfSpectrumItems (%f) must be <= maxNumOfSpectrumItems (%f)", min, max)
-			}
-		}
-	}
-
-	return nil
+	_, err := parseDSPParameters(parameters)
+	return err
 }
 
 // GetDefaultFitProfileSpec returns the default FitProfile spec for DSP strategy.
 func (s *DSPStrategy) GetDefaultFitProfileSpec() FitProfileSpec {
 	exampleParams := map[string]interface{}{
-		"method":                 "fft",
-		"marginFraction":         0.2,
-		"lowAmplitudeThreshold":  1.0,
-		"highFrequencyThreshold": 0.05,
-		"minNumOfSpectrumItems":  10,
-		"maxNumOfSpectrumItems":  20,
+		paramMethod:                 methodFFT,
+		paramMarginFraction:         0.2,
+		paramLowAmplitudeThreshold:  1.0,
+		paramHighFrequencyThreshold: 0.05,
+		paramMinSpectrumItems:       10,
+		paramMaxSpectrumItems:       20,
+		paramRequestsBufferPercent:  20.0,
+		paramLimitsBufferPercent:    30.0,
+		paramMaxChangePercent:       50.0,
 	}
 
 	var paramsSchema map[string]interface{}
@@ -491,42 +392,69 @@ func (s *DSPStrategy) GetDefaultFitProfileSpec() FitProfileSpec {
 			"method": {
 				"type": "string",
 				"enum": ["fft", "maxValue"],
-				"description": "Prediction method: 'fft' for frequency filtering, 'maxValue' for max across cycles",
+				"description": "Prediction method: 'fft' for the highest smoothed usage across cycles, 'maxValue' for the highest measured usage across cycles",
 				"default": "fft"
 			},
 			"marginFraction": {
 				"type": "number",
-				"description": "Multiplier for predicted values (1 + marginFraction)",
+				"description": "Margin added to predicted values: they are multiplied by 1 + marginFraction",
 				"minimum": 0,
 				"maximum": 2.0,
 				"default": 0.2
 			},
+			"period": {
+				"type": "number",
+				"description": "Length of a cycle in seconds; detected from the usage history when not set",
+				"minimum": 600,
+				"maximum": 2592000
+			},
 			"lowAmplitudeThreshold": {
 				"type": "number",
-				"description": "Minimum spectral amplitude to keep",
+				"description": "Method 'fft' only: minimum spectral amplitude to keep",
 				"minimum": 0,
 				"default": 1.0
 			},
 			"highFrequencyThreshold": {
 				"type": "number",
-				"description": "Maximum frequency (Hz) to keep",
+				"description": "Method 'fft' only: maximum frequency (Hz) to keep",
 				"minimum": 0,
 				"maximum": 1.0,
 				"default": 0.05
 			},
 			"minNumOfSpectrumItems": {
 				"type": "integer",
-				"description": "Minimum frequency components to retain",
+				"description": "Method 'fft' only: strongest frequency components to keep even below lowAmplitudeThreshold",
 				"minimum": 0,
 				"maximum": 100,
 				"default": 10
 			},
 			"maxNumOfSpectrumItems": {
 				"type": "integer",
-				"description": "Maximum frequency components to retain",
+				"description": "Method 'fft' only: maximum frequency components to keep",
 				"minimum": 0,
 				"maximum": 100,
 				"default": 20
+			},
+			"requestsBufferPercent": {
+				"type": "number",
+				"description": "Buffer percentage added to the P95 when falling back to percentiles",
+				"minimum": 0,
+				"maximum": 1000,
+				"default": 20
+			},
+			"limitsBufferPercent": {
+				"type": "number",
+				"description": "Buffer percentage added to the P99 when falling back to percentiles",
+				"minimum": 0,
+				"maximum": 1000,
+				"default": 30
+			},
+			"maxChangePercent": {
+				"type": "number",
+				"description": "Maximum change percentage per recommendation",
+				"minimum": 0,
+				"maximum": 1000,
+				"default": 50
 			}
 		}
 	}`), &paramsSchema)
@@ -534,47 +462,52 @@ func (s *DSPStrategy) GetDefaultFitProfileSpec() FitProfileSpec {
 	return FitProfileSpec{
 		Strategy:          StrategyNameDSP,
 		DisplayName:       "DSP-based Time Series Prediction",
-		Description:       "Uses FFT and autocorrelation to detect periodic patterns and predict future usage",
+		Description:       "Uses FFT and autocorrelation to detect usage that repeats and sizes for its next cycle; falls back to percentiles",
 		ParametersSchema:  paramsSchema,
 		ExampleParameters: exampleParams,
 	}
 }
 
-// GetChartLines returns chart lines for DSP strategy (predicted values, min, max).
+// GetChartLines returns the predicted request and limit (with margin) and the
+// range of the usage history of each resource whose usage repeats.
 func (s *DSPStrategy) GetChartLines(
-	ctx context.Context,
+	_ context.Context,
 	metrics []prometheus.ContainerMetrics,
-	currentResources map[string]autoscalingv1alpha1.ResourceRequirements,
+	_ map[string]autoscalingv1alpha1.ResourceRequirements,
 	recommendations []Recommendation,
 	config StrategyConfig,
 ) (map[string]map[int64]float64, error) {
-	lines := make(map[string]map[int64]float64)
-
-	for _, rec := range recommendations {
-		containerName := rec.ContainerName
-
-		// Find metrics for this container
-		containerMetrics := findContainerMetrics(metrics, containerName)
-		if containerMetrics == nil {
-			continue
-		}
-
-		// Convert metrics to time series
-		cpuSeries, memSeries, err := s.extractTimeSeries(*containerMetrics)
-		if err != nil {
-			continue
-		}
-
-		// Get DSP parameters
-		params := s.getDSPParameters(config)
-
-		// Process CPU chart lines
-		s.addResourceChartLines(lines, cpuSeries, params, resourceTypeCPU, config)
-
-		// Process Memory chart lines
-		s.addResourceChartLines(lines, memSeries, params, resourceTypeMemory, config)
+	params, err := parseDSPParameters(config.Parameters)
+	if err != nil {
+		return nil, fmt.Errorf("invalid dsp parameters: %w", err)
 	}
-
+	lines := make(map[string]map[int64]float64)
+	for _, rec := range recommendations {
+		m := findContainerMetrics(metrics, rec.ContainerName)
+		if m == nil {
+			continue
+		}
+		for name, history := range map[string][]prometheus.TimeSeriesPoint{
+			resourceTypeCPU:    m.CPUHistory,
+			resourceTypeMemory: m.MemoryHistory,
+		} {
+			p, err := s.predict(history, params, config)
+			if err != nil {
+				continue
+			}
+			for key, value := range map[string]float64{
+				name + "_predicted_requests": p.p95 * (1 + params.marginFraction),
+				name + "_predicted_limits":   p.max * (1 + params.marginFraction),
+				name + "_min":                p.observedMin,
+				name + "_max":                p.observedMax,
+			} {
+				if lines[key] == nil {
+					lines[key] = make(map[int64]float64)
+				}
+				lines[key][p.last] = value
+			}
+		}
+	}
 	return lines, nil
 }
 
@@ -586,103 +519,4 @@ func findContainerMetrics(metrics []prometheus.ContainerMetrics, containerName s
 		}
 	}
 	return nil
-}
-
-// addResourceChartLines adds chart lines for a specific resource type (cpu or memory).
-func (s *DSPStrategy) addResourceChartLines(
-	lines map[string]map[int64]float64,
-	series []preprocessing.TimeSeries,
-	params dsp.FFTConfig,
-	resourceType string,
-	config StrategyConfig,
-) {
-	if len(series) == 0 {
-		return
-	}
-
-	pred, _, err := s.predictResource(series, params, resourceType, config)
-	if err != nil || pred == nil {
-		return
-	}
-
-	latestTs := series[len(series)-1].Timestamp
-
-	// Add predicted requests and limits
-	s.addPredictionLines(lines, pred, resourceType, latestTs)
-
-	// Add min/max from time series
-	s.addMinMaxLines(lines, series, resourceType, latestTs)
-}
-
-// addPredictionLines adds predicted request/limit lines for a resource type.
-func (s *DSPStrategy) addPredictionLines(
-	lines map[string]map[int64]float64,
-	pred *ResourcePrediction,
-	resourceType string,
-	timestamp int64,
-) {
-	reqKey := resourceType + "_predicted_requests"
-	limKey := resourceType + "_predicted_limits"
-
-	if lines[reqKey] == nil {
-		lines[reqKey] = make(map[int64]float64)
-	}
-	if lines[limKey] == nil {
-		lines[limKey] = make(map[int64]float64)
-	}
-
-	if pred.Requests != nil {
-		if resourceType == resourceTypeCPU {
-			lines[reqKey][timestamp] = float64(pred.Requests.MilliValue()) / 1000.0
-		} else {
-			lines[reqKey][timestamp] = float64(pred.Requests.Value())
-		}
-	}
-	if pred.Limits != nil {
-		if resourceType == resourceTypeCPU {
-			lines[limKey][timestamp] = float64(pred.Limits.MilliValue()) / 1000.0
-		} else {
-			lines[limKey][timestamp] = float64(pred.Limits.Value())
-		}
-	}
-}
-
-// addMinMaxLines adds min/max lines for a resource type.
-func (s *DSPStrategy) addMinMaxLines(
-	lines map[string]map[int64]float64,
-	series []preprocessing.TimeSeries,
-	resourceType string,
-	timestamp int64,
-) {
-	minKey := resourceType + "_min"
-	maxKey := resourceType + "_max"
-
-	if lines[minKey] == nil {
-		lines[minKey] = make(map[int64]float64)
-	}
-	if lines[maxKey] == nil {
-		lines[maxKey] = make(map[int64]float64)
-	}
-
-	minVal, maxVal := getMinMax(series)
-	lines[minKey][timestamp] = minVal
-	lines[maxKey][timestamp] = maxVal
-}
-
-// getMinMax returns the min and max values from a time series.
-func getMinMax(series []preprocessing.TimeSeries) (min, max float64) {
-	if len(series) == 0 {
-		return 0, 0
-	}
-	min = series[0].Value
-	max = series[0].Value
-	for _, point := range series {
-		if point.Value < min {
-			min = point.Value
-		}
-		if point.Value > max {
-			max = point.Value
-		}
-	}
-	return min, max
 }

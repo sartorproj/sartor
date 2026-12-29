@@ -36,6 +36,17 @@ func TestNewCalculator(t *testing.T) {
 	assert.NotNil(t, calc.GetRegistry())
 }
 
+func TestNewCalculator_ForecastingStrategiesReceiveHistory(t *testing.T) {
+	registry := NewCalculator().GetRegistry()
+	for _, name := range []string{strategy.StrategyNameDSP, strategy.StrategyNameARIMA} {
+		s, ok := registry.Get(name)
+		require.True(t, ok, name)
+		history, ok := s.(strategy.HistoryStrategy)
+		require.True(t, ok, "%s must implement HistoryStrategy", name)
+		assert.Equal(t, 5*time.Minute, history.HistoryStep(7*24*time.Hour), name)
+	}
+}
+
 func TestCalculator_Calculate(t *testing.T) {
 	calc := NewCalculator()
 	ctx := context.Background()

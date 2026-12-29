@@ -305,12 +305,12 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 
 | Key | Basis | Recorded by |
 |-----|-------|-------------|
-| `p95`, `p99` | `busiestPod` | Percentile strategy (requests from P95, limits from P99), and the ARIMA strategy when it falls back to percentiles |
+| `p95`, `p99` | `busiestPod` | Percentile strategy (requests from P95, limits from P99), and the ARIMA and DSP strategies when they fall back to percentiles. The DSP strategy adds the reason to the label. It also uses them when they are above its prediction |
 | `forecastUpperBound` | `busiestPod` | ARIMA strategy: the highest upper bound of the forecast's prediction interval |
-| `dspPrediction`, `dspPredictionMax` | `busiestPod` | DSP strategy: requests and limits predicted from a series built from the P95 usage |
-| `requestsBuffer`, `limitsBuffer` | `busiestPod` | Percentile and ARIMA strategies: the FitProfile buffer |
-| `maxChange` | `rule` | Percentile and ARIMA strategies: the change from the current value limited to `maxChangePercent` |
-| `minCPU`, `maxCPU`, `minMemory`, `maxMemory` | `rule` | Safety rails (the DSP strategy applies the minimum to requests and the maximum to limits only) |
+| `dspPrediction`, `dspPredictionMax` | `busiestPod` | DSP strategy: the P95 (requests) and the maximum (limits) of the next cycle predicted from the usage history |
+| `requestsBuffer`, `limitsBuffer` | `busiestPod` | The FitProfile buffer; for a value predicted by the DSP strategy, its `marginFraction` |
+| `maxChange` | `rule` | The change from the current value limited to `maxChangePercent` |
+| `minCPU`, `maxCPU`, `minMemory`, `maxMemory` | `rule` | Safety rails |
 | `resourceQuota` | `rule` | Capped at the namespace ResourceQuota |
 | `totalMedian` | `total` | HPA alignment: median over the window of the usage summed over all pods |
 | `divideByReplicas` | `averagePerPod` | HPA alignment: divided by the typical replica count (the median of the replica history clamped to the HPA bounds, else the current count) |

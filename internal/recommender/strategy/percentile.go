@@ -103,13 +103,13 @@ func (s *PercentileStrategy) getIntentConfigFromParameters(config StrategyConfig
 	intentConfig := s.intentConfigs[autoscalingv1alpha1.IntentBalanced]
 
 	if config.Parameters != nil {
-		if requestsBuffer, ok := config.Parameters["requestsBufferPercent"].(float64); ok {
+		if requestsBuffer, ok := toFloat(config.Parameters["requestsBufferPercent"]); ok {
 			intentConfig.RequestsBufferPercent = requestsBuffer
 		}
-		if limitsBuffer, ok := config.Parameters["limitsBufferPercent"].(float64); ok {
+		if limitsBuffer, ok := toFloat(config.Parameters["limitsBufferPercent"]); ok {
 			intentConfig.LimitsBufferPercent = limitsBuffer
 		}
-		if maxChange, ok := config.Parameters["maxChangePercent"].(float64); ok {
+		if maxChange, ok := toFloat(config.Parameters["maxChangePercent"]); ok {
 			intentConfig.MaxChangePercent = maxChange
 		}
 	}
@@ -120,13 +120,13 @@ func (s *PercentileStrategy) getIntentConfigFromParameters(config StrategyConfig
 			intentConfig = baseConfig
 			// Override with parameters if provided
 			if config.Parameters != nil {
-				if requestsBuffer, ok := config.Parameters["requestsBufferPercent"].(float64); ok {
+				if requestsBuffer, ok := toFloat(config.Parameters["requestsBufferPercent"]); ok {
 					intentConfig.RequestsBufferPercent = requestsBuffer
 				}
-				if limitsBuffer, ok := config.Parameters["limitsBufferPercent"].(float64); ok {
+				if limitsBuffer, ok := toFloat(config.Parameters["limitsBufferPercent"]); ok {
 					intentConfig.LimitsBufferPercent = limitsBuffer
 				}
-				if maxChange, ok := config.Parameters["maxChangePercent"].(float64); ok {
+				if maxChange, ok := toFloat(config.Parameters["maxChangePercent"]); ok {
 					intentConfig.MaxChangePercent = maxChange
 				}
 			}
@@ -142,22 +142,24 @@ type usageSource struct {
 	q     *resource.Quantity
 	key   string
 	label string
+	// margin replaces the requests or limits buffer, in percent.
+	margin *float64
 }
 
 // percentileSources returns the P95 (requests) and P99 (limits) usage of m.
 // The memory request uses the configured percentile of the busiest pod when
 // m.PeakPodMemory is set.
 func percentileSources(m prometheus.ContainerMetrics) [numValues]usageSource {
-	memReq := usageSource{m.P95Memory, "p95", "P95 memory working set of the busiest pod over the analysis window"}
+	memReq := usageSource{q: m.P95Memory, key: "p95", label: "P95 memory working set of the busiest pod over the analysis window"}
 	if m.PeakPodMemory != nil && m.MemoryRequestPercentile > 0 && m.MemoryRequestPercentile != 95 {
-		memReq = usageSource{m.PeakPodMemory, fmt.Sprintf("p%d", m.MemoryRequestPercentile),
-			fmt.Sprintf("P%d memory working set of the busiest pod over the analysis window", m.MemoryRequestPercentile)}
+		memReq = usageSource{q: m.PeakPodMemory, key: fmt.Sprintf("p%d", m.MemoryRequestPercentile),
+			label: fmt.Sprintf("P%d memory working set of the busiest pod over the analysis window", m.MemoryRequestPercentile)}
 	}
 	return [numValues]usageSource{
-		CPURequest:    {m.P95CPU, "p95", "P95 CPU usage of the busiest pod over the analysis window"},
-		CPULimit:      {m.P99CPU, "p99", "P99 CPU usage of the busiest pod over the analysis window"},
+		CPURequest:    {q: m.P95CPU, key: "p95", label: "P95 CPU usage of the busiest pod over the analysis window"},
+		CPULimit:      {q: m.P99CPU, key: "p99", label: "P99 CPU usage of the busiest pod over the analysis window"},
 		MemoryRequest: memReq,
-		MemoryLimit:   {m.P99Memory, "p99", "P99 memory working set of the busiest pod over the analysis window"},
+		MemoryLimit:   {q: m.P99Memory, key: "p99", label: "P99 memory working set of the busiest pod over the analysis window"},
 	}
 }
 
@@ -176,9 +178,9 @@ func (s *PercentileStrategy) calculateForContainer(
 }
 
 // calculateFromSources sizes every value with a source: requests are the
-// source plus the requests buffer, limits the source plus the limits buffer,
-// each then limited to maxChangePercent from its current value, kept within
-// the safety rails and capped at the quota.
+// source plus the requests buffer, limits the source plus the limits buffer
+// (or the margin of the source), each then limited to maxChangePercent from
+// its current value, kept within the safety rails and capped at the quota.
 func (s *PercentileStrategy) calculateFromSources(
 	containerName string,
 	sources [numValues]usageSource,
@@ -199,10 +201,10 @@ func (s *PercentileStrategy) calculateFromSources(
 			continue
 		}
 		res := v.Resource()
-		buffer, bufferKey, bufferName := intentConfig.RequestsBufferPercent, "requestsBuffer", "requests"
+		buffer, bufferKey, bufferName := intentConfig.RequestsBufferPercent, "requestsBuffer", "requests buffer"
 		currentValue, minQ, maxQ := getCPU(current.Requests), config.SafetyRails.MinCPU, config.SafetyRails.MaxCPU
 		if v.IsLimit() {
-			buffer, bufferKey, bufferName = intentConfig.LimitsBufferPercent, "limitsBuffer", "limits"
+			buffer, bufferKey, bufferName = intentConfig.LimitsBufferPercent, "limitsBuffer", "limits buffer"
 			currentValue = getCPU(current.Limits)
 		}
 		if res == resourceTypeMemory {
@@ -211,10 +213,13 @@ func (s *PercentileStrategy) calculateFromSources(
 				currentValue = getMemory(current.Limits)
 			}
 		}
+		if src.margin != nil {
+			buffer, bufferName = *src.margin, "margin"
+		}
 
 		rec.Explanation.Add(v, NewStep(src.key, src.label, autoscalingv1alpha1.StepBasisBusiestPod, QuantityValue("", res, src.q)))
 		q := applyBuffer(src.q, buffer)
-		rec.Explanation.Add(v, NewStep(bufferKey, "Added the "+formatDecimal(buffer)+"% "+bufferName+" buffer",
+		rec.Explanation.Add(v, NewStep(bufferKey, "Added the "+formatDecimal(buffer)+"% "+bufferName,
 			autoscalingv1alpha1.StepBasisBusiestPod, QuantityValue("", res, q),
 			QuantityValue("usage", res, src.q), PercentValue("buffer", buffer)))
 		if limited := s.applyGradualChange(q, currentValue, intentConfig.MaxChangePercent); limited.Cmp(*q) != 0 {
@@ -230,9 +235,9 @@ func (s *PercentileStrategy) calculateFromSources(
 		rec.Metadata[percentileMetadataKeys[v]] = src.q.String()
 		switch v {
 		case CPURequest:
-			rec.Metadata["requests_buffer_percent"] = intentConfig.RequestsBufferPercent
+			rec.Metadata["requests_buffer_percent"] = buffer
 		case CPULimit:
-			rec.Metadata["limits_buffer_percent"] = intentConfig.LimitsBufferPercent
+			rec.Metadata["limits_buffer_percent"] = buffer
 		}
 	}
 
@@ -359,21 +364,21 @@ func (s *PercentileStrategy) ValidateFitProfileParameters(parameters map[string]
 	}
 
 	// Validate requestsBufferPercent
-	if requestsBuffer, ok := parameters["requestsBufferPercent"].(float64); ok {
+	if requestsBuffer, ok := toFloat(parameters["requestsBufferPercent"]); ok {
 		if requestsBuffer < 0 || requestsBuffer > 1000 {
 			return fmt.Errorf("requestsBufferPercent must be between 0 and 1000, got %f", requestsBuffer)
 		}
 	}
 
 	// Validate limitsBufferPercent
-	if limitsBuffer, ok := parameters["limitsBufferPercent"].(float64); ok {
+	if limitsBuffer, ok := toFloat(parameters["limitsBufferPercent"]); ok {
 		if limitsBuffer < 0 || limitsBuffer > 1000 {
 			return fmt.Errorf("limitsBufferPercent must be between 0 and 1000, got %f", limitsBuffer)
 		}
 	}
 
 	// Validate maxChangePercent
-	if maxChange, ok := parameters["maxChangePercent"].(float64); ok {
+	if maxChange, ok := toFloat(parameters["maxChangePercent"]); ok {
 		if maxChange < 0 || maxChange > 1000 {
 			return fmt.Errorf("maxChangePercent must be between 0 and 1000, got %f", maxChange)
 		}

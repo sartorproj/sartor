@@ -244,7 +244,7 @@ func main() {
 	// Create strategy registry and register default strategies
 	strategyRegistry := strategy.NewStrategyRegistry()
 	strategyRegistry.Register(strategy.NewPercentileStrategy())
-	strategyRegistry.Register(strategy.NewDSPStrategy(60))
+	strategyRegistry.Register(strategy.NewDSPStrategy(strategy.DefaultDSPSampleInterval))
 	strategyRegistry.Register(strategy.NewARIMAStrategy(strategy.DefaultARIMASampleInterval))
 
 	if err := (&controller.FitProfileReconciler{
