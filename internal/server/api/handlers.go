@@ -17,6 +17,7 @@ limitations under the License.
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -106,6 +107,10 @@ type TailoringSummary struct {
 	PRState        string `json:"prState,omitempty"`
 	PRNumber       *int   `json:"prNumber,omitempty"`
 	PRUrl          string `json:"prUrl,omitempty"`
+	// NotReadyReason and NotReadyMessage tell why ReadyCondition is not True;
+	// absent when it is, and before the first analysis attempt.
+	NotReadyReason  string `json:"notReadyReason,omitempty"`
+	NotReadyMessage string `json:"notReadyMessage,omitempty"`
 	// AnalyzedCondition, AnalyzedReason and AnalyzedMessage are the status,
 	// reason and message of the Analyzed condition.
 	AnalyzedCondition string `json:"analyzedCondition,omitempty"`
@@ -357,6 +362,9 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 			summary.AnalyzedMessage = c.Message
 		}
 	}
+	if c := notReadyCause(t.Status.Conditions); c != nil {
+		summary.NotReadyReason, summary.NotReadyMessage = c.Reason, c.Message
+	}
 	summary.ConsecutiveFailures = t.Status.ConsecutiveFailures
 	if t.Status.NextAnalysisTime != nil {
 		summary.NextAnalysisTime = t.Status.NextAnalysisTime.UTC().Format(time.RFC3339)
@@ -374,6 +382,28 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		summary.PRUrl = t.Status.PRUrl
 	}
 	return summary
+}
+
+// notReadyCause returns the condition that explains why a Tailoring is not
+// ready, or nil when it is ready or no condition is False. An analysis goes
+// through the Atelier, the target, the metrics and the write-back, and stops at
+// the first that fails. So the first failure in this order is what to fix, and
+// a later one is left from an earlier analysis.
+func notReadyCause(conditions []metav1.Condition) *metav1.Condition {
+	failed := func(conditionType string) *metav1.Condition {
+		if c := meta.FindStatusCondition(conditions, conditionType); c != nil && c.Status == metav1.ConditionFalse {
+			return c
+		}
+		return nil
+	}
+	ready := failed(controller.ConditionTypeReady)
+	if ready == nil && meta.IsStatusConditionTrue(conditions, controller.ConditionTypeReady) {
+		return nil
+	}
+	if ready != nil && ready.Reason == controller.ReasonAtelierNotFound {
+		return ready
+	}
+	return cmp.Or(failed(controller.ConditionTypeTargetFound), failed(controller.ConditionTypeAnalyzed), ready)
 }
 
 // GetTailoring returns a specific Tailoring.
