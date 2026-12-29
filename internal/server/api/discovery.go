@@ -30,6 +30,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/scan"
@@ -56,8 +57,9 @@ type DiscoveryOptions struct {
 	Interval time.Duration
 	// Namespaces limits the scans; all namespaces when empty.
 	Namespaces []string
-	// Cluster is the value of the Atelier's prometheus.clusterLabel for the
-	// cluster the server runs in.
+	// Cluster is the value of the Atelier's prometheus.clusterLabel or
+	// metricsSource.clickhouse.clusterAttribute for the cluster the server runs
+	// in.
 	Cluster string
 }
 
@@ -74,7 +76,7 @@ type discovery struct {
 
 // StartDiscovery scans the workloads of the cluster now and every
 // opts.Interval until ctx ends, sooner after a failed scan. It only reads.
-// Call it before the handler serves requests.
+// Call it after SetControllerNamespace and before the handler serves requests.
 func (h *Handler) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
 	h.discovery = &discovery{opts: opts}
 	go func() {
@@ -146,7 +148,7 @@ func (h *Handler) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 	case err != nil:
 		return nil, fmt.Errorf("read the Atelier: %w", err)
 	default:
-		if err := metrics.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, opts.Cluster); err != nil {
+		if err := factory.ValidateCluster(atelier, opts.Cluster); err != nil {
 			return nil, fmt.Errorf("--auto-discover-cluster: %w", err)
 		}
 		if src, err = h.createPrometheusClient(ctx, atelier); err != nil {

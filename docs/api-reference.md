@@ -1133,7 +1133,7 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 | `--auto-discover` | `false` | Turns the scans on |
 | `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
 | `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
-| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` for this cluster. Required when the Atelier sets that label. |
+| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` for this cluster. Required when the Atelier sets it. |
 
 With an Atelier, a scan uses its metrics source, `recommendationPolicy`, `safetyRails`, `prSettings.minChangePercent` and [`pricing`](configuration.md#pricingconfig). Without one it looks for a Prometheus, VictoriaMetrics or Thanos Query among the services of the cluster, and the report has no cost: the server never guesses a cloud provider. FitProfiles and the settings of Tailorings are not used, so the figures of a workload can differ from those of its Tailoring.
 

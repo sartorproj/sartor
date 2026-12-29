@@ -243,7 +243,7 @@ With `--mcp-allow-writes`, a sixth tool writes recommendations to Git:
 
 - `apply_recommendations`: the same filters, plus `dryRun` (default `true`) and `confirm`. With `dryRun=true`, or without `confirm=true`, it returns the plan (every workload and every value `from` → `to`) and changes nothing: no Kubernetes write, no Git call. With `dryRun=false` and `confirm=true` it writes each workload through the controller's Git write-back and returns per workload `applied` (with the write-back outcome `Created`, `Updated` or `Unchanged`, the pull request and the commit), `skipped` (with the reason) or `failed` (with the error).
 
-**Filters.** Every Tailoring is one workload, and its `spec.target.cluster` names the cluster the workload runs in (the Atelier's `prometheus.clusterLabel` value), so the filters select workloads across all clusters whose Tailorings this server can read. They are combined with AND:
+**Filters.** Every Tailoring is one workload, and its `spec.target.cluster` names the cluster the workload runs in (the value of the Atelier's `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute`), so the filters select workloads across all clusters whose Tailorings this server can read. They are combined with AND:
 
 | Filter | Matches | Syntax |
 |--------|---------|--------|
