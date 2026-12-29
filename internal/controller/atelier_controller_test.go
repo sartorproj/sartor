@@ -488,6 +488,44 @@ var _ = Describe("Atelier Controller", func() {
 			Expect(created.Spec.OpenCost.Enabled).Should(BeTrue())
 			Expect(created.Spec.OpenCost.URL).Should(Equal("http://opencost.opencost:9003"))
 		})
+
+		It("Should validate the pricing configuration", func() {
+			create := func(pricing autoscalingv1alpha1.PricingConfig) error {
+				return k8sClient.Create(ctx, &autoscalingv1alpha1.Atelier{
+					ObjectMeta: metav1.ObjectMeta{Name: atelierName},
+					Spec: autoscalingv1alpha1.AtelierSpec{
+						Prometheus: autoscalingv1alpha1.PrometheusConfig{URL: "http://prometheus:9090"},
+						GitProvider: autoscalingv1alpha1.GitProviderConfig{
+							Type:      autoscalingv1alpha1.GitProviderGitHub,
+							SecretRef: corev1.SecretReference{Name: "github-token", Namespace: "default"},
+						},
+						Pricing: &pricing,
+					},
+				})
+			}
+			Expect(create(autoscalingv1alpha1.PricingConfig{Region: "us-east-1"})).
+				Should(MatchError(ContainSubstring("region needs provider")))
+			Expect(create(autoscalingv1alpha1.PricingConfig{Provider: "example"})).
+				Should(MatchError(ContainSubstring("Unsupported value")))
+			Expect(create(autoscalingv1alpha1.PricingConfig{CPUPerCoreHour: "-1"})).
+				Should(MatchError(ContainSubstring("spec.pricing.cpuPerCoreHour")))
+			Expect(create(autoscalingv1alpha1.PricingConfig{Provider: "aws", Region: "eu-central-1", MemoryPerGiBHour: "0.004"})).
+				Should(Succeed())
+
+			created := &autoscalingv1alpha1.Atelier{}
+			Eventually(func() string {
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: atelierName}, created); err != nil {
+					return err.Error()
+				}
+				for _, c := range created.Status.Conditions {
+					if c.Type == ConditionTypePricingValid {
+						return c.Message
+					}
+				}
+				return ""
+			}, timeout, interval).Should(Equal("Savings are priced with source static (aws, eu-central-1)"))
+			Expect(created.Spec.Pricing.Source).Should(Equal(autoscalingv1alpha1.PricingSourceStatic))
+		})
 	})
 
 	Context("When Atelier has batch mode and default analysis window", func() {

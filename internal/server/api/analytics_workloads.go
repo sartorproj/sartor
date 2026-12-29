@@ -185,7 +185,7 @@ func workloadDirection(netMilli, netBytes float64) string {
 
 // buildWorkloadRow builds the row of Tailoring t from the result of
 // evaluateSavings.
-func buildWorkloadRow(t *autoscalingv1alpha1.Tailoring, ts tailoringSavings, reason string, pricing SavingsPricing) WorkloadSavings {
+func buildWorkloadRow(t *autoscalingv1alpha1.Tailoring, ts tailoringSavings, reason string, prices SavingsPricing) WorkloadSavings {
 	kinds, conflicts := autoscalerSummary(&t.Status)
 	row := WorkloadSavings{
 		Cluster:             t.Spec.Target.Cluster,
@@ -209,7 +209,7 @@ func buildWorkloadRow(t *autoscalingv1alpha1.Tailoring, ts tailoringSavings, rea
 
 	var acc savingsAccumulator
 	acc.add(ts)
-	amounts := acc.amounts(pricing)
+	amounts := acc.amounts(prices)
 	direction := workloadDirection(ts.perPodNetMilli, ts.perPodNetBytes)
 	row.Direction = &direction
 	row.CPU = &WorkloadCPU{
@@ -538,8 +538,8 @@ func parseWorkloadPage(query url.Values, q *workloadQuery) error {
 		}
 		return fmt.Errorf("invalid sort %q: must be one of %s", sortName, strings.Join(names, ", "))
 	}
-	if q.sort.needsPrice && !q.pricing.priced() {
-		return fmt.Errorf("sort %s needs cpuPricePerCoreHour or memPricePerGiBHour, or pricingProvider", q.sort.name)
+	if q.sort.needsPrice && !q.pricing.Priced() {
+		return fmt.Errorf("sort %s needs cpuPricePerCoreHour or memPricePerGiBHour, or pricingProvider, or spec.pricing in the Atelier", q.sort.name)
 	}
 	order, ok, err := singleParam(query, "order")
 	if err != nil {
@@ -559,14 +559,10 @@ func parseWorkloadPage(query url.Values, q *workloadQuery) error {
 	return err
 }
 
-// parseWorkloadQuery reads the parameters of GetWorkloadSavings. Unknown
-// parameters are ignored.
-func parseWorkloadQuery(query url.Values) (workloadQuery, error) {
-	var q workloadQuery
-	var err error
-	if q.pricing, err = parsePricing(query); err != nil {
-		return workloadQuery{}, err
-	}
+// parseWorkloadQuery reads the parameters of GetWorkloadSavings other than
+// the prices, which decide the valid sort keys. Unknown parameters are ignored.
+func parseWorkloadQuery(query url.Values, prices SavingsPricing) (workloadQuery, error) {
+	q := workloadQuery{pricing: prices}
 	if err := parseWorkloadFilters(query, &q); err != nil {
 		return workloadQuery{}, err
 	}
@@ -617,7 +613,7 @@ func buildWorkloadSavingsReport(items []autoscalingv1alpha1.Tailoring, q workloa
 	if end < total {
 		report.NextOffset = &end
 	}
-	if q.pricing.priced() {
+	if q.pricing.Priced() || q.pricing.Note != "" {
 		report.Pricing = &q.pricing
 	}
 	return report
@@ -635,7 +631,13 @@ func (h *Handler) GetWorkloadSavings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "malformed query string: "+err.Error())
 		return
 	}
-	q, err := parseWorkloadQuery(query)
+	prices, err := parsePricing(query)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.addDefaultPrices(r.Context(), &prices)
+	q, err := parseWorkloadQuery(query, prices)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

@@ -34,10 +34,16 @@ import (
 // HoursPerMonth converts an hourly price to a monthly one (365 x 24 / 12).
 const HoursPerMonth = 730
 
+// MaxPrice bounds a price given by the user, so that cost figures stay finite;
+// JSON cannot encode infinite values.
+const MaxPrice = 1e9
+
 // Values of UnitPrice.Source.
 const (
 	// SourceStatic is a price of the built-in tables.
 	SourceStatic = "static"
+	// SourceOpenCost is an effective price derived from OpenCost allocations.
+	SourceOpenCost = "opencost"
 	// SourceOverride is a price given by the user.
 	SourceOverride = "override"
 )

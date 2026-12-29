@@ -157,6 +157,22 @@ func TestGetVerifiedSavings(t *testing.T) {
 	assert.Nil(t, got.Totals.Cost)
 	assert.Nil(t, got.Pricing)
 
+	atelier := atelierFor("http://prometheus.example:9090")
+	atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{Provider: "aws", Region: "eu-west-1"}
+	withDefaults := NewHandler(newFakeClient(&api, &web, atelier))
+	_, got, _ = getVerifiedSavings(t, withDefaults, "/api/v1/analytics/verified-savings")
+	want := builtinPricing(mustLookup(t, "aws", "eu-west-1"))
+	assert.Equal(t, &want, got.Pricing)
+	require.NotNil(t, got.Totals.Cost)
+	assert.InDelta(t, (6**want.CPUPricePerCoreHour+8**want.MemPricePerGiBHour)*730, got.Totals.Cost.NetPerMonth, 1e-9)
+
+	atelier.Spec.Pricing.Region = "mars-1"
+	withDefaults = NewHandler(newFakeClient(&api, &web, atelier))
+	_, got, _ = getVerifiedSavings(t, withDefaults, "/api/v1/analytics/verified-savings")
+	assert.Nil(t, got.Totals.Cost)
+	require.NotNil(t, got.Pricing)
+	assert.Contains(t, got.Pricing.Note, "mars-1")
+
 	code, _, message := getVerifiedSavings(t, h, "/api/v1/analytics/verified-savings?cpuPricePerCoreHour=cheap")
 	assert.Equal(t, http.StatusBadRequest, code)
 	assert.Contains(t, message, "cpuPricePerCoreHour")

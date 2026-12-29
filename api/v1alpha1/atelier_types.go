@@ -211,6 +211,10 @@ type AtelierSpec struct {
 	// +optional
 	OpenCost *OpenCostConfig `json:"opencost,omitempty"`
 
+	// Pricing defines the default unit prices of the savings figures.
+	// +optional
+	Pricing *PricingConfig `json:"pricing,omitempty"`
+
 	// BatchMode enables batching multiple changes to the same repository into a single PR.
 	// +optional
 	// +kubebuilder:default=false

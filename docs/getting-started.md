@@ -13,6 +13,8 @@ Before installing Sartor, ensure you have:
 
 ## Installation
 
+To see what Sartor would save before you install it, run the read-only [`sartor scan`](scan.md) with your kubeconfig.
+
 ### Option 1: Helm (Recommended)
 
 ```bash

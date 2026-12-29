@@ -26,6 +26,8 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/savings"
 )
 
 const (
@@ -81,8 +83,39 @@ type FleetEvent struct {
 type FleetSavings struct {
 	CPUCores  []*float64 `json:"cpuCores"`
 	MemoryGiB []*float64 `json:"memoryGiB"`
+	// CostPerMonth is what CPUCores and MemoryGiB cost in a month at the
+	// prices of Pricing: today's, for every timestamp. Absent without a price.
+	CostPerMonth []*float64 `json:"costPerMonth,omitempty"`
 	// Basis is verified: verified changes count from their merge.
 	Basis string `json:"basis"`
+	// Pricing is the default pricing of the Atelier; absent when it sets none.
+	// Without CostPerMonth, its note says why there is no price.
+	Pricing *SavingsPricing `json:"pricing,omitempty"`
+}
+
+// addCost prices the savings.
+func (s *FleetSavings) addCost(p SavingsPricing) {
+	if !p.Priced() {
+		if p.Note != "" {
+			s.Pricing = &p
+		}
+		return
+	}
+	s.Pricing = &p
+	price := func(v *float64) float64 {
+		if v == nil {
+			return 0
+		}
+		return *v
+	}
+	cpu, memory := price(p.CPUPricePerCoreHour), price(p.MemPricePerGiBHour)
+	s.CostPerMonth = make([]*float64, len(s.CPUCores))
+	for i, cores := range s.CPUCores {
+		if gib := s.MemoryGiB[i]; cores != nil && gib != nil {
+			v := (*cores*cpu + *gib*memory) * pricing.HoursPerMonth
+			s.CostPerMonth[i] = &v
+		}
+	}
 }
 
 // fleetChanges returns the changes merged since start, and the savings at
@@ -97,7 +130,7 @@ func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, times
 	var from, completeFrom time.Time
 	for _, t := range items {
 		var oldest time.Time
-		savings := verifiedSavings(t)
+		saved := verifiedSavings(t)
 		for i := range t.Status.Changes {
 			c := &t.Status.Changes[i]
 			// One without values was opened before changes were recorded.
@@ -114,7 +147,7 @@ func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, times
 				Verification: verificationPhase(c), RolledOutAt: timeText(c.RolledOutAt),
 			}
 			e.CPUCores, e.MemoryGiB = changeSize(c)
-			merges = append(merges, merge{c.MergedAt.Time, e, savings[i]})
+			merges = append(merges, merge{c.MergedAt.Time, e, saved[i]})
 		}
 		if !oldest.IsZero() && (from.IsZero() || oldest.Before(from)) {
 			from = oldest
@@ -187,7 +220,7 @@ func requestChange(
 	before, written autoscalingv1alpha1.ResourceRequirements,
 	request func(autoscalingv1alpha1.ResourceRequirements) *resource.Quantity, milli bool,
 ) int64 {
-	after, ok := requestValue(request(written), milli)
+	after, ok := savings.RequestValue(request(written), milli)
 	if !ok {
 		return 0
 	}
@@ -200,9 +233,9 @@ func effectiveRequest(
 	r autoscalingv1alpha1.ResourceRequirements,
 	request func(autoscalingv1alpha1.ResourceRequirements) *resource.Quantity, milli bool,
 ) int64 {
-	v, ok := requestValue(request(r), milli)
+	v, ok := savings.RequestValue(request(r), milli)
 	if !ok {
-		v, _ = requestValue(request(autoscalingv1alpha1.ResourceRequirements{Requests: r.Limits}), milli)
+		v, _ = savings.RequestValue(request(autoscalingv1alpha1.ResourceRequirements{Requests: r.Limits}), milli)
 	}
 	return v
 }

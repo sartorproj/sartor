@@ -262,7 +262,7 @@ func (r *TailoringReconciler) writeBackGuard(
 	atelier *autoscalingv1alpha1.Atelier,
 	logger logr.Logger,
 ) writeback.Guard {
-	rails := r.getSafetyRails(atelier)
+	rails := SafetyRails(atelier)
 	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
 	applySafetyRailsOverride(&rails, profile.safetyRails)
 	params := profile.params

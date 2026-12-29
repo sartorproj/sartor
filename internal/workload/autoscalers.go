@@ -40,9 +40,10 @@ import (
 
 const labelKEDAScaledObject = "scaledobject.keda.sh/name"
 
+// The optional kinds a Reader lists besides the built-in ones.
 var (
-	gvkVPAList          = schema.GroupVersionKind{Group: "autoscaling.k8s.io", Version: "v1", Kind: "VerticalPodAutoscalerList"}
-	gvkScaledObjectList = schema.GroupVersionKind{Group: "keda.sh", Version: "v1alpha1", Kind: "ScaledObjectList"}
+	VPAListKind          = schema.GroupVersionKind{Group: "autoscaling.k8s.io", Version: "v1", Kind: "VerticalPodAutoscalerList"}
+	ScaledObjectListKind = schema.GroupVersionKind{Group: "keda.sh", Version: "v1alpha1", Kind: "ScaledObjectList"}
 )
 
 // detectAutoscalers lists the HPAs, VPAs and KEDA ScaledObjects that target
@@ -87,7 +88,7 @@ func (r Reader) detectAutoscalers(
 	}
 
 	vpas := &unstructured.UnstructuredList{}
-	vpas.SetGroupVersionKind(gvkVPAList)
+	vpas.SetGroupVersionKind(VPAListKind)
 	if err := reader.List(ctx, vpas, client.InNamespace(ns)); err != nil {
 		ignore("VerticalPodAutoscaler", err)
 	}
@@ -110,7 +111,7 @@ func (r Reader) detectAutoscalers(
 	}
 
 	scaledObjects := &unstructured.UnstructuredList{}
-	scaledObjects.SetGroupVersionKind(gvkScaledObjectList)
+	scaledObjects.SetGroupVersionKind(ScaledObjectListKind)
 	if err := reader.List(ctx, scaledObjects, client.InNamespace(ns)); err != nil {
 		ignore("ScaledObject", err)
 	}
