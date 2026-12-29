@@ -209,10 +209,10 @@ func goldenScenarios() []goldenScenario {
 		{
 			name: "low-confidence",
 			backend: goldenBackend(func(b *metricsBackend, _ *workloadSnapshot) {
-				signals := quietSignals(goldenNow)
-				signals["last_rollout"] = float64(goldenNow.Add(-48 * time.Hour).Unix())
-				signals["pods"], signals["short_lived_pods"] = 5, 3
-				b.safety = safetySamples(signals)
+				b.setQuiet(goldenNow)
+				b.safety = append(b.safety, safetySamples(map[string]float64{
+					"last_rollout": float64(goldenNow.Add(-48 * time.Hour).Unix()), "pods": 5, "short_lived_pods": 3,
+				})...)
 			}),
 			objects: []client.Object{deployment(exampleAPI())},
 		},

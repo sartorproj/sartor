@@ -194,8 +194,33 @@ type metricsBackend struct {
 	// history, when set, answers range queries with one "app" series whose
 	// value at a timestamp it returns; otherwise range queries get a vector.
 	history func(ts float64, memory bool) float64
+	// month answers the range queries over more than a week, which compare
+	// the analysis window with the time before it; nil means no usage.
+	month *usageMonth
 	// signals, when set, answers the scaling signal queries.
 	signals func(q string) []promSample
+}
+
+// usageMonth is the usage of container app over the last month.
+type usageMonth struct {
+	from           float64
+	p95CPU, p99CPU float64
+	memory         float64
+}
+
+func (m usageMonth) points(memory bool) [][]interface{} {
+	values := make([][]interface{}, 100)
+	for i := range values {
+		v := m.p95CPU
+		if i >= 98 {
+			v = m.p99CPU
+		}
+		if memory {
+			v = m.memory
+		}
+		values[i] = []interface{}{m.from + float64(i)*1500, strconv.FormatFloat(v, 'f', -1, 64)}
+	}
+	return values
 }
 
 func (b *metricsBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -204,20 +229,26 @@ func (b *metricsBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.queries = append(b.queries, q)
 	fail, snapshots := b.fail, b.snapshots
 	cpuUsage, memUsage, noUsage := b.cpuUsage, b.memUsage, b.noUsage
-	history, signals, safety := b.history, b.signals, b.safety
+	history, signals, safety, month := b.history, b.signals, b.safety, b.month
 	b.mu.Unlock()
 	if fail {
 		http.Error(w, "backend unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if history != nil && strings.HasSuffix(r.URL.Path, "/query_range") {
-		start, _ := strconv.ParseFloat(r.FormValue("start"), 64)
-		end, _ := strconv.ParseFloat(r.FormValue("end"), 64)
+	start, _ := strconv.ParseFloat(r.FormValue("start"), 64)
+	end, _ := strconv.ParseFloat(r.FormValue("end"), 64)
+	overMonth := end-start > 7*86400
+	if (history != nil || overMonth) && strings.HasSuffix(r.URL.Path, "/query_range") {
 		step, _ := strconv.ParseFloat(r.FormValue("step"), 64)
 		memory := strings.Contains(q, "container_memory_working_set_bytes")
-		var values [][]interface{}
-		for ts := start; ts <= end; ts += step {
-			values = append(values, []interface{}{ts, strconv.FormatFloat(history(ts, memory), 'f', -1, 64)})
+		values := [][]interface{}{}
+		switch {
+		case !overMonth:
+			for ts := start; ts <= end; ts += step {
+				values = append(values, []interface{}{ts, strconv.FormatFloat(history(ts, memory), 'f', -1, 64)})
+			}
+		case month != nil:
+			values = month.points(memory)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -379,7 +410,7 @@ func TestMetricsMode_WriteBackWithAutoscalers(t *testing.T) {
 
 	require.True(t, tl.Status.TargetFound)
 	assert.Equal(t, "Ready", reason(tl, ConditionTypeReady), tl.Status.Conditions)
-	assert.Equal(t, 12, fx.backend.count(), "1 snapshot + 4 usage queries + 3 scaling signal queries + 2 safety signal queries + 2 window signal queries")
+	assert.Equal(t, 13, fx.backend.count(), "1 snapshot + 4 usage queries + 3 scaling signal queries + 2 safety signal queries + 3 window signal queries")
 	assert.Equal(t, []autoscalingv1alpha1.DetectedAutoscaler{
 		{
 			Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "keda-hpa-web", UtilizationResources: []string{"cpu"}, ManagedBy: "web",
@@ -539,7 +570,7 @@ func TestMetricsMode_RecordsReplicas(t *testing.T) {
 
 			require.NotNil(t, tl.Status.LastAnalysis)
 			assert.Equal(t, tt.want, tl.Status.LastAnalysis.Replicas)
-			assert.Equal(t, 9, fx.backend.count(), "1 snapshot + 4 usage queries + 2 safety signal queries + 2 window signal queries")
+			assert.Equal(t, 10, fx.backend.count(), "1 snapshot + 4 usage queries + 2 safety signal queries + 3 window signal queries")
 		})
 	}
 }
@@ -709,7 +740,7 @@ func TestMetricsMode_ARIMAForecastsFromHistory(t *testing.T) {
 	_, tl := fx.reconcile(t, "web")
 
 	require.NotNil(t, tl.Status.LastAnalysis, tl.Status.Conditions)
-	assert.Equal(t, 11, fx.backend.count(), "1 snapshot + 4 usage queries + 2 history queries + 2 safety signal queries + 2 window signal queries")
+	assert.Equal(t, 12, fx.backend.count(), "1 snapshot + 4 usage queries + 2 history queries + 2 safety signal queries + 3 window signal queries")
 	rec := tl.Status.LastAnalysis.Containers[0].Recommended
 	cpu := rec.Requests.CPU.AsApproximateFloat64()
 	assert.True(t, cpu >= 0.99*0.8*1.2 && cpu <= 1.07*0.8*1.2, "requests.cpu %s sized from the daily peak of 0.8 cores", rec.Requests.CPU)
@@ -727,7 +758,7 @@ func TestMetricsMode_ARIMAWithoutHistory(t *testing.T) {
 	_, tl := fx.reconcile(t, "web")
 
 	require.NotNil(t, tl.Status.LastAnalysis, tl.Status.Conditions)
-	assert.Equal(t, 10, fx.backend.count(), "the failed CPU history query ends the history fetch")
+	assert.Equal(t, 11, fx.backend.count(), "the failed CPU history query ends the history fetch")
 	rec := tl.Status.LastAnalysis.Containers[0].Recommended
 	assert.Equal(t, "1200m", rec.Requests.CPU.String(), "P95 of 1 core plus the 20% buffer")
 }
@@ -750,7 +781,7 @@ func TestMetricsMode_LimitRange(t *testing.T) {
 	_, tl := fx.reconcile(t, "web")
 
 	require.NotNil(t, tl.Status.LastAnalysis)
-	assert.Equal(t, 9, fx.backend.count(), "1 snapshot + 4 usage queries + 2 safety signal queries + 2 window signal queries")
+	assert.Equal(t, 10, fx.backend.count(), "1 snapshot + 4 usage queries + 2 safety signal queries + 3 window signal queries")
 	rec := tl.Status.LastAnalysis.Containers[0].Recommended
 	assert.Equal(t, "640Mi", rec.Limits.Memory.String(), "the LimitRange maximum caps the 720Mi limit")
 	assert.Equal(t, "640Mi", rec.Requests.Memory.String())

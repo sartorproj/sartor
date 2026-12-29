@@ -556,10 +556,7 @@ func (c *Client) GetUsageSeries(
 	return out, nil
 }
 
-// rangeValues runs a range query and returns its finite, non-negative
-// samples by unix timestamp, keeping the largest when a backend returns
-// several series.
-func (c *Client) rangeValues(ctx context.Context, query string, r promv1.Range) (map[int64]float64, error) {
+func (c *Client) rangeMatrix(ctx context.Context, query string, r promv1.Range) (model.Matrix, error) {
 	result, warnings, _, err := c.api.QueryRange(ctx, query, r)
 	if err != nil {
 		return nil, err
@@ -570,6 +567,17 @@ func (c *Client) rangeValues(ctx context.Context, query string, r promv1.Range) 
 	matrix, ok := result.(model.Matrix)
 	if !ok {
 		return nil, fmt.Errorf("unexpected result type: %T", result)
+	}
+	return matrix, nil
+}
+
+// rangeValues runs a range query and returns its finite, non-negative
+// samples by unix timestamp, keeping the largest when a backend returns
+// several series.
+func (c *Client) rangeValues(ctx context.Context, query string, r promv1.Range) (map[int64]float64, error) {
+	matrix, err := c.rangeMatrix(ctx, query, r)
+	if err != nil {
+		return nil, err
 	}
 	out := map[int64]float64{}
 	for _, series := range matrix {

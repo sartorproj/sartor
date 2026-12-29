@@ -31,22 +31,19 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
 
-// quietSignals report a month in which container app used far more cpu than in
-// the analysis window, and memory like in it.
-func quietSignals(now time.Time) map[string]float64 {
+// setQuiet reports a month in which container app used far more cpu than in
+// the analysis window, and no sign of running short.
+func (b *metricsBackend) setQuiet(now time.Time) {
 	start := float64(now.Add(-7 * 24 * time.Hour).Unix())
-	return map[string]float64{
-		"throttled_percent": 0, "cpu_limit": 1, "restarts": 0, "oldest_sample": start,
-		"longer_p95_cpu": 0.6, "longer_p99_cpu": 0.8, "longer_p95_memory": 200 * mi, "longer_p99_memory": 200 * mi,
-		"longer_oldest_sample": start - 20*86400,
-	}
+	b.safety = safetySamples(map[string]float64{"throttled_percent": 0, "cpu_limit": 1, "restarts": 0, "oldest_sample": start})
+	b.month = &usageMonth{from: start - 20*86400, p95CPU: 0.6, p99CPU: 0.8, memory: 200 * mi}
 }
 
 func TestReconcile_LowConfidenceLowersNothing(t *testing.T) {
 	fx := newMetricsModeFixture(t, mmTailoring("web"))
 	fx.backend.set(func(b *metricsBackend) {
 		b.cpuUsage, b.memUsage = 0.1, 200*mi
-		b.safety = safetySamples(quietSignals(fx.now))
+		b.setQuiet(fx.now)
 	})
 	_, tl := fx.reconcile(t, "web")
 
@@ -68,9 +65,8 @@ func TestReconcile_LowConfidenceLowersNothing(t *testing.T) {
 
 	// The next analysis sees a window like the month before it.
 	fx.backend.set(func(b *metricsBackend) {
-		signals := quietSignals(fx.now)
-		signals["longer_p95_cpu"], signals["longer_p99_cpu"] = 0.1, 0.1
-		b.safety = safetySamples(signals)
+		b.setQuiet(fx.now)
+		b.month.p95CPU, b.month.p99CPU = 0.1, 0.1
 	})
 	fx.now = fx.now.Add(7 * time.Hour)
 	_, tl = fx.reconcile(t, "web")
@@ -85,9 +81,8 @@ func TestReconcile_LowConfidenceStillRaises(t *testing.T) {
 	fx := newMetricsModeFixture(t, mmTailoring("web"))
 	fx.backend.set(func(b *metricsBackend) {
 		b.cpuUsage, b.memUsage = 0.1, 600*mi
-		signals := quietSignals(fx.now)
-		signals["longer_p95_memory"], signals["longer_p99_memory"] = 600*mi, 600*mi
-		b.safety = safetySamples(signals)
+		b.setQuiet(fx.now)
+		b.month.memory = 600 * mi
 	})
 	_, tl := fx.reconcile(t, "web")
 	assert.Equal(t, "LowConfidence", reason(tl, ConditionTypeLowConfidence))
@@ -109,7 +104,7 @@ func TestReconcile_LowConfidenceKeepsTheOpenPullRequest(t *testing.T) {
 	commits, body := fx.git.Commits(), fx.git.Body(1)
 	fx.backend.set(func(b *metricsBackend) {
 		b.cpuUsage = 0.05
-		b.safety = safetySamples(quietSignals(fx.now))
+		b.setQuiet(fx.now)
 	})
 	tl := &autoscalingv1alpha1.Tailoring{}
 	require.NoError(t, fx.client.Get(fx.ctx, types.NamespacedName{Namespace: mmTailoringNS, Name: "web"}, tl))

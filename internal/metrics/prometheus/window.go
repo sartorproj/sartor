@@ -21,10 +21,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
+	promv1 "github.com/prometheus/client_golang/api/prometheus/v1"
+	"github.com/prometheus/common/model"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 
 	"github.com/sartorproj/sartor/internal/metrics"
 )
@@ -32,11 +36,6 @@ import (
 var _ metrics.WindowSignalReader = (*Client)(nil)
 
 const (
-	sigP95CPU      = "longer_p95_cpu"
-	sigP99CPU      = "longer_p99_cpu"
-	sigP95Memory   = "longer_p95_memory"
-	sigP99Memory   = "longer_p99_memory"
-	sigLongerStart = "longer_oldest_sample"
 	sigLastRollout = "last_rollout"
 	sigOldestPod   = "oldest_pod"
 	sigPods        = "pods"
@@ -44,29 +43,20 @@ const (
 )
 
 // longerStep is the step at which the usage over longer is sampled. It gives
-// about as many points as the analysis window has at five minutes. The backend
-// still reads all raw samples of longer, so the query costs more than the ones
-// for the window.
+// about as many points as the analysis window has at five minutes, and stays
+// below the 11000 points per series that Prometheus returns at most.
 func longerStep(window, longer time.Duration) time.Duration {
 	n := math.Ceil(longer.Seconds() / window.Seconds())
 	return min(time.Duration(n)*5*time.Minute, time.Hour)
 }
 
-// longerUsageQuery returns the percentiles of the busiest pod over longer,
-// reduced like those of the analysis window.
-func longerUsageQuery(sel podSelector, window, longer time.Duration) string {
-	cpu, mem := containerUsageExprs(sel)
-	subquery := fmt.Sprintf("[%s:%s]", formatDuration(longer), formatDuration(longerStep(window, longer)))
-	quantile := func(q, expr, signal string) string {
-		return tag(fmt.Sprintf(`quantile_over_time(%s, (%s)%s)`, q, expr, subquery), signalLabel, signal)
+// longerRange returns the points at which the subquery [longer:step] is
+// evaluated at the given time: the multiples of step since the Unix epoch.
+func longerRange(at time.Time, longer, step time.Duration) promv1.Range {
+	align := func(t time.Time) time.Time {
+		return time.UnixMilli(t.UnixMilli() / step.Milliseconds() * step.Milliseconds())
 	}
-	return strings.Join([]string{
-		quantile("0.95", cpu, sigP95CPU),
-		quantile("0.99", cpu, sigP99CPU),
-		quantile("0.95", mem, sigP95Memory),
-		quantile("0.99", mem, sigP99Memory),
-		tag(fmt.Sprintf(`min_over_time((%s * 0 + time())%s)`, mem, subquery), signalLabel, sigLongerStart),
-	}, " or ")
+	return promv1.Range{Start: align(at.Add(-longer)).Add(step), End: align(at), Step: step}
 }
 
 // podHistoryQuery returns when the running version and the oldest pod were
@@ -104,7 +94,7 @@ func (c *Client) GetWindowSignals(ctx context.Context, namespace string, workloa
 	out := &metrics.WindowSignals{}
 	var usageErr error
 	if longer > 0 {
-		out.Longer, usageErr = c.longerUsage(ctx, longerUsageQuery(sel, window, longer), at)
+		out.Longer, usageErr = c.longerUsage(ctx, sel, window, longer, at)
 	}
 
 	vector, err := c.instantVector(ctx, podHistoryQuery(sel, window), at)
@@ -134,37 +124,79 @@ func (c *Client) GetWindowSignals(ctx context.Context, namespace string, workloa
 	return out, usageErr
 }
 
-func (c *Client) longerUsage(ctx context.Context, query string, at time.Time) (map[string]metrics.LongerUsage, error) {
-	vector, err := c.instantVector(ctx, query, at)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query the usage over the longer period: %w", err)
-	}
+// longerUsage returns the percentiles of the busiest pod over longer, reduced
+// like those of the analysis window. They are calculated here because one
+// range query for each resource replaces a subquery for each percentile, and
+// the backend reads all raw samples for every subquery. The result has one
+// series per container, however many pods the workload has.
+func (c *Client) longerUsage(ctx context.Context, sel podSelector, window, longer time.Duration, at time.Time) (map[string]metrics.LongerUsage, error) {
+	r := longerRange(at, longer, longerStep(window, longer))
+	cpu, mem := containerUsageExprs(sel)
 	out := map[string]metrics.LongerUsage{}
-	for _, s := range vector {
-		name := string(s.Metric["container"])
-		v, ok := signalValue(float64(s.Value))
-		if name == "" || !ok {
-			continue
+	for _, q := range []struct {
+		query string
+		set   func(u *metrics.LongerUsage, points []model.SamplePair, p95, p99 *float64)
+	}{
+		{cpu, func(u *metrics.LongerUsage, _ []model.SamplePair, p95, p99 *float64) {
+			u.P95CPU, u.P99CPU = cpuQuantity(p95), cpuQuantity(p99)
+		}},
+		{mem, func(u *metrics.LongerUsage, points []model.SamplePair, p95, p99 *float64) {
+			u.P95Memory, u.P99Memory = memoryQuantity(p95), memoryQuantity(p99)
+			u.OldestSample = ptr.To(points[0].Timestamp.Time().UTC())
+		}},
+	} {
+		matrix, err := c.rangeMatrix(ctx, q.query, r)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query the usage over the longer period: %w", err)
 		}
-		u := out[name]
-		u.ContainerName = name
-		switch string(s.Metric[signalLabel]) {
-		case sigP95CPU:
-			u.P95CPU = resource.NewMilliQuantity(int64(v*1000), resource.DecimalSI)
-		case sigP99CPU:
-			u.P99CPU = resource.NewMilliQuantity(int64(v*1000), resource.DecimalSI)
-		case sigP95Memory:
-			u.P95Memory = resource.NewQuantity(int64(v), resource.BinarySI)
-		case sigP99Memory:
-			u.P99Memory = resource.NewQuantity(int64(v), resource.BinarySI)
-		case sigLongerStart:
-			u.OldestSample = sampleTime(v)
-		default:
-			continue
+		for _, series := range matrix {
+			name := string(series.Metric["container"])
+			if name == "" || len(series.Values) == 0 {
+				continue
+			}
+			values := make([]float64, len(series.Values))
+			for i, s := range series.Values {
+				values[i] = float64(s.Value)
+			}
+			slices.Sort(values)
+			p95, p99 := sortedQuantile(0.95, values), sortedQuantile(0.99, values)
+			if p95 == nil && p99 == nil {
+				continue
+			}
+			u := out[name]
+			u.ContainerName = name
+			q.set(&u, series.Values, p95, p99)
+			out[name] = u
 		}
-		out[name] = u
 	}
 	return out, nil
+}
+
+// sortedQuantile interpolates like quantile_over_time does; nil when the
+// result is no usage.
+func sortedQuantile(q float64, sorted []float64) *float64 {
+	rank := q * float64(len(sorted)-1)
+	lower := int(rank)
+	upper := min(lower+1, len(sorted)-1)
+	weight := rank - float64(lower)
+	if v, ok := signalValue(sorted[lower]*(1-weight) + sorted[upper]*weight); ok {
+		return &v
+	}
+	return nil
+}
+
+func cpuQuantity(cores *float64) *resource.Quantity {
+	if cores == nil {
+		return nil
+	}
+	return resource.NewMilliQuantity(int64(*cores*1000), resource.DecimalSI)
+}
+
+func memoryQuantity(bytes *float64) *resource.Quantity {
+	if bytes == nil {
+		return nil
+	}
+	return resource.NewQuantity(int64(*bytes), resource.BinarySI)
 }
 
 // sampleTime converts a sample that holds a Unix time; nil when it can't be one.
