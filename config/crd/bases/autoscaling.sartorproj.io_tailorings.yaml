@@ -349,6 +349,173 @@ spec:
                 description: BranchName is the name of the branch created for this
                   recommendation.
                 type: string
+              changes:
+                description: |-
+                  Changes records the pull or merge requests Sartor opened, newest first.
+                  The controller keeps the newest 10.
+                items:
+                  description: |-
+                    ChangeRecord is one pull or merge request (PR or MR) Sartor opened for the
+                    workload: the resources it changes and what became of it.
+                  properties:
+                    before:
+                      description: |-
+                        Before holds the live requests and limits of the written containers
+                        from before Sartor's first commit. It is empty when the PR or MR was
+                        opened before records were kept.
+                      items:
+                        description: ContainerResourcesRecord is the requests and
+                          limits of one container.
+                        properties:
+                          limits:
+                            description: Limits describes the maximum amount of compute
+                              resources allowed.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is the CPU resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is the memory resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            type: object
+                          name:
+                            description: Name is the container name.
+                            type: string
+                          requests:
+                            description: Requests describes the minimum amount of
+                              compute resources required.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is the CPU resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is the memory resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            type: object
+                        required:
+                        - name
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    createdAt:
+                      description: |-
+                        CreatedAt is when Sartor first wrote to the PR or MR. For one opened
+                        before records were kept it is the last known write or merge time.
+                      format: date-time
+                      type: string
+                    mergeCommitSHA:
+                      description: MergeCommitSHA is the commit the merge left on
+                        the base branch.
+                      type: string
+                    mergedAt:
+                      description: MergedAt is the merge time reported by the Git
+                        provider.
+                      format: date-time
+                      type: string
+                    prNumber:
+                      description: PRNumber is the PR number, or the MR iid on GitLab.
+                      type: integer
+                    prUrl:
+                      description: PRUrl is the web URL of the PR or MR.
+                      type: string
+                    provider:
+                      description: Provider is the type of the Git provider, such
+                        as github or gitlab.
+                      type: string
+                    replicas:
+                      description: |-
+                        Replicas is the workload's desired replica count at the last analysis
+                        before the merge was seen; until then, at the last analysis before
+                        CreatedAt. Unset when the metrics backend did not report it.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    state:
+                      description: State is open, merged, or closed without merging.
+                      enum:
+                      - open
+                      - merged
+                      - closed
+                      type: string
+                    written:
+                      description: |-
+                        Written holds the last requests and limits written to Git. A value
+                        that is absent was not written. It is empty when Before is.
+                      items:
+                        description: ContainerResourcesRecord is the requests and
+                          limits of one container.
+                        properties:
+                          limits:
+                            description: Limits describes the maximum amount of compute
+                              resources allowed.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is the CPU resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is the memory resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            type: object
+                          name:
+                            description: Name is the container name.
+                            type: string
+                          requests:
+                            description: Requests describes the minimum amount of
+                              compute resources required.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is the CPU resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is the memory resource value.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            type: object
+                        required:
+                        - name
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - before
+                  - createdAt
+                  - prNumber
+                  - state
+                  - written
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               commitSha:
                 description: CommitSHA is the SHA of the commit created for this recommendation.
                 type: string
@@ -421,8 +588,10 @@ spec:
                 type: integer
               ignored:
                 description: |-
-                  Ignored indicates the PR was closed with a sartor-ignore label.
-                  When true, the Tailoring should be paused.
+                  Ignored indicates the last pull request was closed without merging and
+                  carries the sartor-ignore label. While true, Sartor keeps analyzing the
+                  workload and updating its recommendation, but writes nothing to Git.
+                  Reopening the pull request or removing the label clears it.
                 type: boolean
               lastAnalysis:
                 description: LastAnalysis contains the results of the most recent

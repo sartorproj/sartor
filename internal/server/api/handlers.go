@@ -50,6 +50,7 @@ type Handler struct {
 	// forecastSlots bounds the number of concurrent forecast fits.
 	forecastSlots   chan struct{}
 	forecastTimeout time.Duration
+	fleet           *fleetCache
 }
 
 // NewHandler creates a new API Handler.
@@ -59,6 +60,7 @@ func NewHandler(c client.Client) *Handler {
 		calculator:      recommender.NewCalculator(),
 		forecastSlots:   make(chan struct{}, maxConcurrentForecasts),
 		forecastTimeout: defaultForecastTimeout,
+		fleet:           newFleetCache(),
 	}
 }
 
@@ -1933,6 +1935,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/analytics/savings", h.GetSavings)
 	mux.HandleFunc("/api/v1/analytics/savings/workloads", h.GetWorkloadSavings)
 	mux.HandleFunc("/api/v1/analytics/top-gains", h.GetTopGains)
+	mux.HandleFunc("/api/v1/analytics/fleet", h.GetFleet)
 
 	// FitProfiles
 	mux.HandleFunc("/api/v1/fitprofiles", h.ListFitProfiles)

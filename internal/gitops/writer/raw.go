@@ -341,7 +341,7 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 	// How to reject
 	buf.WriteString("### Actions\n\n")
 	buf.WriteString("- **Approve & Merge:** The changes will be applied on next GitOps sync\n")
-	buf.WriteString("- **Close with `sartor-ignore` label:** Sartor will pause this Tailoring and stop creating PRs\n")
+	buf.WriteString("- **Close with `sartor-ignore` label:** Sartor will stop opening PRs for this workload, but keep analyzing it\n")
 	buf.WriteString("- **Close without label:** Sartor will create a new PR on next analysis\n\n")
 
 	buf.WriteString("---\n")

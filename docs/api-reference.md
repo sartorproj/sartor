@@ -25,6 +25,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/analytics/savings` | [Request savings across all Tailorings](#savings), with optional cost figures |
 | `GET /api/v1/analytics/savings/workloads` | [Request savings per workload](#workload-savings), filtered, sorted and paginated |
 | `GET /api/v1/analytics/top-gains` | [Containers with the largest reclaimable requests](#top-gains) |
+| `GET /api/v1/analytics/fleet` | [Total requests, limits and usage over time](#fleet-overview) |
 | `GET /api/v1/fitprofiles`, `GET /api/v1/fitprofiles/{namespace}/{name}` | FitProfiles |
 | `GET /api/v1/strategies`, `GET /api/v1/strategies/{name}` | Recommendation strategies and their parameter schemas |
 | `GET /api/v1/metrics/{namespace}/{tailoring}` | P95/P99 usage of a Tailoring's containers |
@@ -63,6 +64,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `PRMerged` condition | `True` (reason `PullRequestMerged`) once the last pull or merge request is merged. Otherwise `False` with reason `PullRequestOpen`, `PullRequestClosed` or `Ignored`. When a check fails the status keeps its last known value, or is `Unknown`, with reason `PullRequestNotFound`, `RateLimited` or `PullRequestCheckFailed`. Absent before the first check of a pull request. |
 | `status.lastAnalysis.explanation` | The calculation steps of every recommended value and the autoscaling advice; see [Recommendation explanation](#recommendation-explanation). Unset for analyses made before it was introduced. |
 | `status.recommendationHistory` | One recommendation total per UTC day, at most 35; see [Recommendation history](#recommendation-history). |
+| `status.changes` | The last 10 pull or merge requests Sartor opened, with the values before and after; see [Change records](#change-records). |
 | `AutoscalerConflict` condition | `True` (reason `AutoscalersConflict`) when two autoscalers act on the same resource (for example a VPA that is not `Off` and an HPA with a Utilization target on cpu) or several HPAs or VPAs target the workload; the message lists them. `False` (reason `NoConflict`) otherwise; absent without autoscalers. |
 | `RuntimeMemoryCap` condition | `True` (reason `LimitRaisedForRuntimeCap`) when a runtime heap or memory cap (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`) raised a memory limit; the message names the setting to lower together with the limit. `False` (reason `LimitFitsRuntimeCap`) when the limit already leaves room for the cap. Absent when no container has a cap. |
 | `ScalingPointShifted` condition | `True` when a request an HPA Utilization target is relative to changes and nothing keeps the scaling point. `False` with reason `SizedForUtilizationTarget` when the only changed requests are the ones sized for the target. |
@@ -91,6 +93,47 @@ status:
 - A container without a recommended request counts at its current request. When it has neither, or no container was analyzed, the resource is unset for that day rather than understated.
 - Recording starts with the first analysis after upgrading both the controller and the Tailoring CRD. Earlier days cannot be filled in. With an older CRD the API server drops the field and analyses keep working.
 - The history is deleted with the Tailoring. The Tailoring list and the MCP tools leave it out.
+
+### Change Records
+
+`status.changes` records every pull request (PR) or merge request (MR) Sartor opened for the workload, through the controller or the MCP `apply_recommendations` tool. The newest is first and the newest 10 are kept.
+
+```yaml
+status:
+  changes:
+  - provider: github
+    prNumber: 12
+    prUrl: https://github.com/example/platform/pull/12
+    state: merged
+    createdAt: "2026-12-01T08:12:40Z"
+    mergedAt: "2026-12-01T10:00:00Z"
+    mergeCommitSHA: 6f1c2d9e8b7a4c3d2e1f0a9b8c7d6e5f4a3b2c1d
+    replicas: 3
+    before:
+    - name: app
+      requests: {cpu: "1", memory: 1Gi}
+      limits: {memory: 2Gi}
+    written:
+    - name: app
+      requests: {cpu: 500m, memory: 768Mi}
+      limits: {memory: 1Gi}
+```
+
+| Field | Description |
+|-------|-------------|
+| `provider`, `prNumber`, `prUrl` | Where the PR or MR is. On GitLab the number is the MR `iid` |
+| `state` | `open`, `merged` or `closed` (closed without merging) |
+| `createdAt` | When Sartor first wrote to it |
+| `mergedAt`, `mergeCommitSHA` | The merge time and commit reported by the Git provider |
+| `replicas` | `status.lastAnalysis.replicas` when the merge was seen; until then, when the PR or MR was opened |
+| `before` | Live requests and limits of the written containers, from before Sartor's first commit |
+| `written` | The last values Sartor wrote to Git. A value that is absent was not written |
+
+- Later commits to the same PR or MR change `written`, never `before`. Values someone else pushes to the branch are not seen.
+- `state`, `mergedAt`, `mergeCommitSHA` and the final `replicas` need `--track-pull-requests`. Without it a record stays `open`.
+- An earlier PR or MR that can no longer be found, for example because `spec.writeBack.repository` changed, is recorded as `closed`.
+- A PR or MR merged before records were kept gets a record with empty `before` and `written`: its values are not known anymore.
+- Like the recommendation history, records need the updated Tailoring CRD and are deleted with the Tailoring.
 
 ### Scaling Summary
 
@@ -632,6 +675,129 @@ curl -H "X-API-Key: $API_KEY" \
 | `400` | `limit` is empty, not an integer, below 1 or above 200 |
 | `405` | Method other than `GET` |
 | `500` | Tailorings cannot be listed |
+
+## Fleet Overview
+
+`GET /api/v1/analytics/fleet` returns the total CPU and memory requests, limits and average usage over time, for overview charts, together with what Sartor recommended and what its merged pull requests changed.
+
+Requests, limits and usage are read from the metrics backend for the whole window, so they also cover the time before Sartor was installed, as far back as the backend keeps data. Recommendations and merges come from the status of the Tailorings (`recommendationHistory` and `changes`), so they start when a Sartor version that records them is installed, with its CRDs. They are lost when a Tailoring is deleted.
+
+### Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `scope` | `managed` | `managed`: the workloads with a Tailoring; `all`: every pod in the metrics backend |
+| `window` | `168h` | `168h` (1h steps), `336h` (2h steps) or `720h` (4h steps) |
+| `cluster` | | List: values of the cluster label; needs an Atelier with `prometheus.clusterLabel` |
+| `namespace` | | List: workload namespaces |
+
+List parameters accept several values, comma-separated or repeated. Unknown parameters are ignored.
+
+### Response
+
+```json
+{
+  "success": true,
+  "data": {
+    "scope": "managed",
+    "workloads": 142,
+    "excluded": {"notAnalyzed": 2, "invalidTarget": 0},
+    "window": "168h",
+    "step": "1h",
+    "supported": true,
+    "partial": false,
+    "dataFrom": "2026-12-21T14:00:00Z",
+    "timestamps": [1798455600, 1798459200, 1798462800],
+    "cpu": {
+      "requested": [120.5, 120.5, 98.25],
+      "limits": [240, 240, 196.5],
+      "usage": [38.2, 41.7, 39.9],
+      "recommended": [55, 55, 55],
+      "containersWithoutLimit": 12
+    },
+    "memory": {
+      "requested": [512, 512, 430],
+      "limits": [768, 768, 640],
+      "usage": [301.4, 305.9, null],
+      "recommended": [350, 350, 350],
+      "containersWithoutLimit": 0
+    },
+    "recommendedFrom": "2026-12-22T00:00:00Z",
+    "eventsFrom": "2026-12-20T09:12:00Z",
+    "events": [
+      {
+        "time": "2026-12-28T12:40:00Z",
+        "type": "merged",
+        "provider": "github",
+        "number": 12,
+        "url": "https://github.com/example/apps/pull/12",
+        "cluster": "",
+        "namespace": "apps",
+        "tailoring": "example-api",
+        "cpuCores": -22.25,
+        "memoryGiB": -82
+      }
+    ],
+    "savings": {"cpuCores": [0, 0, 22.25], "memoryGiB": [0, 0, 82], "basis": "merged"},
+    "errors": [{"resource": "memory", "series": "usage", "message": "..."}]
+  }
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `workloads` | Workloads with a Tailoring that match the filters: in scope `managed` the ones added up, in scope `all` for information |
+| `excluded` | Tailorings that match the filters but are left out of scope `managed`: not analyzed yet, so their containers are unknown, or with a target that cannot be queried, such as one without a cluster when the Atelier sets a `clusterLabel`. Absent when there are none. |
+| `supported` | `false` when the metrics source cannot provide these series; `timestamps` is then empty, and `cpu` and `memory` are absent |
+| `partial` | `true` when some days were not read within 12 seconds. They are `null` for now and are read in the background, newest first: repeat the request to get them. |
+| `dataFrom` | First step with data (RFC 3339, UTC). Later than the start of the window when the backend has less history. Absent without any data and while `partial`. |
+| `timestamps` | The steps in Unix seconds, aligned to the step in UTC, the newest last. The arrays below have one value for each. |
+| `cpu`, `memory` | CPU in cores, memory in GiB. A value is `null` when there is no data at that step; it is never zero for that reason. |
+| `requested`, `limits` | Total of the pending and running pods at the timestamp. A container without a limit adds nothing to `limits`. |
+| `usage` | Average total usage during the step that ends at the timestamp. It is lower than the P95 that recommendations are based on. |
+| `recommended` | What `requested` would be with that day's recommendations applied, see [below](#recommendations-and-merges). Absent when no recommendation is recorded in the window. |
+| `containersWithoutLimit` | Containers without that limit at the last timestamp; absent when unknown |
+| `recommendedFrom` | First step with a `recommended` value (RFC 3339, UTC). Absent without any and while `partial`. |
+| `eventsFrom` | Since when all changes are recorded (RFC 3339, UTC); can be before the window. Absent when no change is recorded. |
+| `events` | Pull and merge requests of Sartor that were merged in the window, oldest first; empty when there are none. `namespace` and `tailoring` name the Tailoring, `cluster` is that of its target. `cpuCores` and `memoryGiB` are the change of the requests, negative when they shrink, and absent when unknown. |
+| `savings` | Running total of the decreases in `events` since the start of the window: `null` before `eventsFrom`, negative when requests grew overall. Absent when no change is recorded. `basis` is `merged`: a change counts from its merge, whether or not it is rolled out. |
+| `errors` | Series that could not be read for at least one day, with the first message; their values are `null` on those days. `series` is the name of the field, including `recommended`. Tried again after a minute. |
+
+### What Is Counted
+
+- Requests and limits come from kube-state-metrics: `kube_pod_container_resource_requests`, `kube_pod_container_resource_limits`, `kube_pod_container_info` and `kube_pod_status_phase`. Finished pods don't count, although kube-state-metrics still reports their requests. Usage comes from the cAdvisor metrics that the analysis uses.
+- Init containers and pod overhead are not counted. Old and new pods both count while they overlap in a rollout.
+- Several replicas of kube-state-metrics or Prometheus count once.
+- Scope `managed` uses the current Tailorings for the whole window, so adding a Tailoring does not look like a jump in requests. It counts the containers of each Tailoring's last analysis. A container that had no usage samples then is missing, and so are injected sidecars that the analysis does not cover.
+- Scope `managed` finds the pods of a workload by their name, as described under pod matching in the [README](../README.md), and not by owner. It can therefore count a pod that happens to be named like one of the workload, for example a pod `example-bcd-x2x2x` of a DaemonSet `example-bcd` for a Deployment `example`. It misses pods whose name Kubernetes shortened because it exceeded 63 characters.
+
+### Recommendations and Merges
+
+- A recommendation counts for its whole UTC day: the recommended request of one pod times the replicas at that analysis. A day without one uses that of up to two days before; after that the workload has none.
+- `recommended` is a total of the same workloads as `requested`. In scope `managed`, a workload without a recommendation on a day counts at what it requested. In scope `all`, every pod counts at what it requested, except those of workloads with a recommendation. When these requests are unknown, the value is `null` rather than too low, and so it is on days when no workload has a recommendation.
+- Because the replicas are those of the analysis, `recommended` does not follow a horizontal autoscaler during the day.
+- The size of an event is the request written minus the one before, times the `replicas` of the [change record](#change-records). If there was no request but a limit, the limit counts, as Kubernetes uses it as the request. Merges from before changes were recorded have no size and are not in `savings`.
+- `requested` drops later than the merge, when the change is deployed and the pods are replaced.
+- A Tailoring keeps its last 10 changes. When one has reached that number, `eventsFrom` is not before the oldest of them. Older events of other Tailorings are still listed.
+- Events also include Tailorings that are left out of the totals as `excluded`. In scope `all`, `events` and `savings` are the same as in scope `managed`.
+
+### Caching and Cost
+
+The window is read one UTC day at a time, with at most four queries in parallel. A finished day is cached for 24 hours, the current day for 5 minutes, both in memory and separately for each scope, filter and set of workloads. Requests for the same data share one set of queries. On days when only some workloads have a recommendation, and in scope `all` on every day with recommendations, the requests of one group of workloads are read as well.
+
+With 5,600 containers scraped every 30 seconds, on Prometheus with 8 CPU cores, `168h` took 10 to 12 seconds the first time and `720h` 32 to 39 seconds, spread over several `partial` responses. Cached responses took about 0.2 seconds, most of it for reading the 1,500 Tailorings. An event takes about 220 bytes of the response.
+
+The largest query held 1.6 million samples in memory, 3% of Prometheus' default `--query.max-samples`. If a backend refuses a query because of its limits, the series is listed in `errors`: filter by `cluster` or `namespace`, or raise the limit.
+
+### Status Codes
+
+| Status | When |
+|--------|------|
+| `200` | A report, possibly partial, with failed series, or without data |
+| `400` | An unsupported `window` or `scope`, an invalid `namespace`, `cluster` without a cluster label on the Atelier, `scope` or `window` given more than once, or a malformed query string |
+| `404` | There is no Atelier |
+| `405` | Method other than `GET` |
+| `500` | Tailorings or the credentials of the metrics source cannot be read |
 
 ## Container Usage Time Series
 

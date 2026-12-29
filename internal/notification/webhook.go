@@ -226,7 +226,7 @@ func (m *NotificationManager) NotifyPRMerged(ctx context.Context, namespace, tai
 func (m *NotificationManager) NotifyPRClosed(ctx context.Context, namespace, tailoringName, cutName, prURL string, prNumber int, ignored bool) error {
 	message := fmt.Sprintf("PR #%d closed for %s", prNumber, tailoringName)
 	if ignored {
-		message = fmt.Sprintf("PR #%d closed with sartor-ignore for %s (Tailoring paused)", prNumber, tailoringName)
+		message = fmt.Sprintf("PR #%d closed with sartor-ignore for %s: Sartor opens no more PRs for this workload, but keeps analyzing it", prNumber, tailoringName)
 	}
 
 	return m.webhooks.Send(ctx, Event{

@@ -37,6 +37,8 @@ type Target struct {
 
 // Request describes one write-back for one Tailoring.
 type Request struct {
+	// Provider is the Git provider type of the Atelier; only recorded.
+	Provider string
 	// Repository is the path returned by provider.NormalizeRepository, such
 	// as "owner/repo".
 	Repository string
@@ -62,6 +64,9 @@ type Request struct {
 	// Current holds the live requests of the updated containers; it decides
 	// which resources' requests change (for HPA scaling-point notes).
 	Current map[string]*writer.ResourceValues
+	// Live holds the live requests and limits per container; only recorded,
+	// as the state before the change.
+	Live map[string]autoscalingv1alpha1.ResourceRequirements
 	// Autoscalers are the autoscalers detected for the workload.
 	Autoscalers []autoscalingv1alpha1.DetectedAutoscaler
 	// LiveFromPods means the live values were read from running pods

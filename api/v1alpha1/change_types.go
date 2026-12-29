@@ -1,0 +1,82 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// MaxChangeRecords is how many change records a Tailoring keeps, about 70
+// days at the default cooldown of 7 days.
+const MaxChangeRecords = 10
+
+// ChangeRecord is one pull or merge request (PR or MR) Sartor opened for the
+// workload: the resources it changes and what became of it.
+type ChangeRecord struct {
+	// Provider is the type of the Git provider, such as github or gitlab.
+	// +optional
+	Provider string `json:"provider,omitempty"`
+
+	// PRNumber is the PR number, or the MR iid on GitLab.
+	PRNumber int `json:"prNumber"`
+
+	// PRUrl is the web URL of the PR or MR.
+	// +optional
+	PRUrl string `json:"prUrl,omitempty"`
+
+	// State is open, merged, or closed without merging.
+	// +kubebuilder:validation:Enum=open;merged;closed
+	State string `json:"state"`
+
+	// CreatedAt is when Sartor first wrote to the PR or MR. For one opened
+	// before records were kept it is the last known write or merge time.
+	CreatedAt metav1.Time `json:"createdAt"`
+
+	// MergedAt is the merge time reported by the Git provider.
+	// +optional
+	MergedAt *metav1.Time `json:"mergedAt,omitempty"`
+
+	// MergeCommitSHA is the commit the merge left on the base branch.
+	// +optional
+	MergeCommitSHA string `json:"mergeCommitSHA,omitempty"`
+
+	// Replicas is the workload's desired replica count at the last analysis
+	// before the merge was seen; until then, at the last analysis before
+	// CreatedAt. Unset when the metrics backend did not report it.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// Before holds the live requests and limits of the written containers
+	// from before Sartor's first commit. It is empty when the PR or MR was
+	// opened before records were kept.
+	// +listType=atomic
+	Before []ContainerResourcesRecord `json:"before"`
+
+	// Written holds the last requests and limits written to Git. A value
+	// that is absent was not written. It is empty when Before is.
+	// +listType=atomic
+	Written []ContainerResourcesRecord `json:"written"`
+}
+
+// ContainerResourcesRecord is the requests and limits of one container.
+type ContainerResourcesRecord struct {
+	// Name is the container name.
+	Name string `json:"name"`
+
+	ResourceRequirements `json:",inline"`
+}

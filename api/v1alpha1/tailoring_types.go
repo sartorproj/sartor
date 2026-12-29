@@ -560,6 +560,12 @@ type TailoringStatus struct {
 	// +optional
 	RecommendationHistory []RecommendationPoint `json:"recommendationHistory,omitempty"`
 
+	// Changes records the pull or merge requests Sartor opened, newest first.
+	// The controller keeps the newest 10.
+	// +listType=atomic
+	// +optional
+	Changes []ChangeRecord `json:"changes,omitempty"`
+
 	// VPADetected indicates if a VPA exists for the target workload.
 	// +optional
 	VPADetected bool `json:"vpaDetected,omitempty"`
@@ -618,8 +624,10 @@ type TailoringStatus struct {
 	// +optional
 	BranchName string `json:"branchName,omitempty"`
 
-	// Ignored indicates the PR was closed with a sartor-ignore label.
-	// When true, the Tailoring should be paused.
+	// Ignored indicates the last pull request was closed without merging and
+	// carries the sartor-ignore label. While true, Sartor keeps analyzing the
+	// workload and updating its recommendation, but writes nothing to Git.
+	// Reopening the pull request or removing the label clears it.
 	// +optional
 	Ignored bool `json:"ignored,omitempty"`
 

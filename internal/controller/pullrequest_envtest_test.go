@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -166,6 +167,16 @@ func TestEnvtest_PullRequestTracking(t *testing.T) {
 	assert.True(t, tl.Status.MergedAt.Time.Equal(prMergedAt))
 	assert.Equal(t, opened.Status.LastAnalysis, tl.Status.LastAnalysis)
 	assert.Equal(t, "Created", reason(tl, ConditionTypePRCreated))
+	require.Len(t, tl.Status.Changes, 1)
+	change := tl.Status.Changes[0]
+	assert.Equal(t, "merged", change.State)
+	assert.Equal(t, "github", change.Provider)
+	assert.Equal(t, "abc", change.MergeCommitSHA)
+	assert.True(t, change.MergedAt.Time.Equal(prMergedAt))
+	require.Len(t, change.Before, 1)
+	assert.Equal(t, "1", change.Before[0].Requests.CPU.String())
+	require.Len(t, change.Written, 1)
+	assert.Equal(t, opened.Status.Changes[0].Written, change.Written)
 	calls := e.git.CallCount("GetPullRequest")
 	time.Sleep(time.Second)
 	assert.Equal(t, calls, e.git.CallCount("GetPullRequest"), "a merged pull request is not polled")
@@ -192,7 +203,21 @@ func TestEnvtest_PullRequestTracking(t *testing.T) {
 	e.git.SetLabels(2)
 	waitFor("label removed", autoscalingv1alpha1.PRStateClosed, false, ReasonPullRequestClosed)
 	e.git.SetPRState(2, "open", false)
-	waitFor("reopened", autoscalingv1alpha1.PRStateOpen, false, ReasonPullRequestOpen)
+	tl = waitFor("reopened", autoscalingv1alpha1.PRStateOpen, false, ReasonPullRequestOpen)
+	require.Len(t, tl.Status.Changes, 2)
+	assert.Equal(t, "open", tl.Status.Changes[0].State)
+	assert.Equal(t, change, tl.Status.Changes[1])
+
+	// A pull request from before records were kept: the API server must accept
+	// its empty value lists.
+	e.git.MergePR(2, prMergedAt, "def")
+	waitFor("second merge", autoscalingv1alpha1.PRStateMerged, false, ReasonPullRequestMerged)
+	require.NoError(t, e.client.Status().Patch(ctx, tl, client.RawPatch(types.MergePatchType, []byte(`{"status":{"changes":null,"prState":"open"}}`))))
+	tl = waitFor("merge without a record", autoscalingv1alpha1.PRStateMerged, false, ReasonPullRequestMerged)
+	require.Len(t, tl.Status.Changes, 1)
+	assert.Equal(t, "def", tl.Status.Changes[0].MergeCommitSHA)
+	assert.Empty(t, tl.Status.Changes[0].Before)
+	assert.Empty(t, tl.Status.Changes[0].Written)
 }
 
 // TestEnvtest_PullRequestPatchDuringAnalysis checks that a merge recorded while

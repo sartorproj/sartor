@@ -62,17 +62,49 @@ func PodNameRegex(w Workload) (string, error) {
 	if w.Name == "" {
 		return "", fmt.Errorf("workload name is required")
 	}
-	name := regexp.QuoteMeta(w.Name)
-	switch w.Kind {
-	case KindDeployment:
-		return fmt.Sprintf("^%s-%s{1,10}-%s{5}$", name, k8sSuffixChars, k8sSuffixChars), nil
-	case KindStatefulSet:
-		return fmt.Sprintf("^%s-(0|[1-9][0-9]{0,3})$", name), nil
-	case KindDaemonSet:
-		return fmt.Sprintf("^%s-%s{5}$", name, k8sSuffixChars), nil
-	default:
-		return "", fmt.Errorf("unsupported workload kind %q", w.Kind)
+	suffix, err := podNameSuffix(w.Kind)
+	if err != nil {
+		return "", err
 	}
+	return "^" + regexp.QuoteMeta(w.Name) + suffix + "$", nil
+}
+
+// podNameSuffix returns the regular expression of what follows the workload
+// name in the names of its pods.
+func podNameSuffix(kind string) (string, error) {
+	switch kind {
+	case KindDeployment:
+		return fmt.Sprintf("-%s{1,10}-%s{5}", k8sSuffixChars, k8sSuffixChars), nil
+	case KindStatefulSet:
+		return "-(0|[1-9][0-9]{0,3})", nil
+	case KindDaemonSet:
+		return fmt.Sprintf("-%s{5}", k8sSuffixChars), nil
+	default:
+		return "", fmt.Errorf("unsupported workload kind %q", kind)
+	}
+}
+
+// PodNamesRegex returns one regular expression that matches exactly the pod
+// names PodNameRegex matches for any of names, all of the same kind.
+func PodNamesRegex(kind string, names []string) (string, error) {
+	if len(names) == 1 {
+		return PodNameRegex(Workload{Kind: kind, Name: names[0]})
+	}
+	suffix, err := podNameSuffix(kind)
+	if err != nil {
+		return "", err
+	}
+	if len(names) == 0 {
+		return "", fmt.Errorf("workload name is required")
+	}
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		if name == "" {
+			return "", fmt.Errorf("workload name is required")
+		}
+		quoted[i] = regexp.QuoteMeta(name)
+	}
+	return "^(" + strings.Join(quoted, "|") + ")" + suffix + "$", nil
 }
 
 // ValidateQueryTarget checks that namespace, workload name and (optional)
