@@ -137,12 +137,15 @@ func (r *TailoringReconciler) correctOpenPullRequest(
 	}
 	req.CommitMessage = fmt.Sprintf("chore(sartor): stop lowering %s %s/%s, which ran short of resources",
 		req.Target.Kind, req.Target.Namespace, req.Target.Name)
+	if component := req.Workload.Component; component != "" {
+		req.CommitMessage += " (" + component + ")"
+	}
 	gitProvider, err := r.GitProvider(ctx, atelier)
 	if err != nil {
 		return nil, err
 	}
 	result, err := writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
-		return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan))
+		return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName()))
 	})
 	if errors.Is(err, writeback.ErrOtherTarget) {
 		return nil, nil

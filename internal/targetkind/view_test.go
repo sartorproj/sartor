@@ -230,6 +230,51 @@ func TestView_Errors(t *testing.T) {
 	}
 }
 
+// A manifest can lack the label that the names of the pods need.
+func TestViewManifest(t *testing.T) {
+	obj := parse(t, "apiVersion: kafka.strimzi.io/v1\nkind: KafkaNodePool\nmetadata: {name: p}\nspec: {replicas: \"${REPLICAS}\"}\n")
+	d := newRegistry(t, "").Lookup(nodePoolKind)
+	_, err := d.View(obj)
+	require.Error(t, err)
+	views, err := d.ViewManifest(obj)
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	assert.Empty(t, views[0].CreatorName)
+	assert.Equal(t, "spec.resources", views[0].Containers[0].Fields.Resources.String())
+}
+
+func TestFields(t *testing.T) {
+	r := newRegistry(t, "")
+	got := map[string]Fields{}
+	for _, obj := range samples(t) {
+		views, _ := r.Lookup(obj.GroupVersionKind().GroupKind()).View(obj)
+		for _, v := range views {
+			for _, c := range v.Containers {
+				got[obj.GetKind()+"/"+obj.GetName()+"/"+v.Name+"/"+c.Name] = c.Fields
+			}
+		}
+	}
+	es := got["Elasticsearch/example/data/elasticsearch"]
+	assert.Equal(t, "spec.nodeSets[1].podTemplate.spec.containers[name=elasticsearch].resources", es.Resources.String())
+	assert.Equal(t, "spec.nodeSets[1].resources", es.OverriddenBy.String())
+	assert.True(t, es.AddToList && es.Operator)
+	exporter := got["Elasticsearch/example/data/exporter"]
+	assert.Equal(t, "spec.nodeSets[1].podTemplate.spec.containers[name=exporter].resources", exporter.Resources.String())
+	assert.False(t, exporter.AddToList || exporter.Operator)
+	assert.Equal(t, "spec.kubernetesConfig.resources", got["RedisCluster/example/follower/example-follower"].InheritsFrom.String())
+	assert.Equal(t, "spec.template.spec.initContainers[name=proxy].resources", got["Rollout/example/pods/proxy"].Resources.String())
+	assert.False(t, got["ClickHouseInstallation/example/default/clickhouse"].AddToList, "its operator refuses a container without an image")
+}
+
+func TestParsePlace(t *testing.T) {
+	p, err := ParsePlace("a.b[name=x.y].c")
+	require.NoError(t, err)
+	assert.Equal(t, Place{{Field: "a"}, {Field: "b"}, {Item: true, Name: "x.y"}, {Field: "c"}}, p)
+	assert.Equal(t, "a.b[name=x.y].c", p.String())
+	_, err = ParsePlace("a[0]")
+	assert.Error(t, err)
+}
+
 // null and an absent field mean the same to the API server. An empty object
 // doesn't: with it, a RedisCluster leader no longer inherits.
 func TestView_NullAndEmpty(t *testing.T) {

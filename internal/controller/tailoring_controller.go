@@ -42,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
+	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/workload"
 )
 
@@ -111,6 +112,11 @@ type TailoringReconciler struct {
 	// WorkloadSource selects where workload state is read from
 	// (--workload-source). Defaults to WorkloadSourceKubernetes.
 	WorkloadSource WorkloadSource
+
+	// TargetKinds says where resources other than Deployments, StatefulSets
+	// and DaemonSets have the values of their containers. Without it, only
+	// those three can be written to Git.
+	TargetKinds *targetkind.Registry
 
 	// APIReader reads autoscalers without the cache; defaults to the client.
 	APIReader client.Reader
@@ -208,6 +214,9 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeTargetFound, ReasonTargetNotFound, err.Error())
 		}
 		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
+	}
+	if tailoring.Spec.WriteBack.IncludeInitContainers {
+		view.IncludeSidecars()
 	}
 	currentResources := view.Current
 	tailoring.Status.TargetFound = true

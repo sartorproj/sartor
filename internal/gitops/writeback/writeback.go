@@ -26,6 +26,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 // Target identifies the workload being written back.
@@ -52,6 +53,12 @@ type Request struct {
 	Target        Target
 	// Workload is the target as the Tailoring status records it.
 	Workload autoscalingv1alpha1.TargetIdentity
+	// Definition says where a resource other than a Deployment, StatefulSet or
+	// DaemonSet has the values of its containers; nil for those.
+	Definition *targetkind.Definition
+	// InitContainers names the init containers and native sidecars among
+	// Containers.
+	InitContainers []string
 	// Containers names every container of the workload except the excluded
 	// ones, including containers without an update. Helm write-back needs it
 	// to know whose values helmValuePath holds.
@@ -129,6 +136,16 @@ type rendered struct {
 	changes     []provider.FileChange
 	autoscalers []writer.AutoscalerNote
 	skipped     []string
+	notes       []string
+}
+
+// TargetName returns the target as pull requests name it.
+func (r Request) TargetName() writer.TargetName {
+	t := writer.TargetName{Kind: r.Target.Kind, Name: r.Target.Name, Namespace: r.Target.Namespace, Component: r.Workload.Component}
+	if r.Definition != nil {
+		t.Group = r.Definition.Group
+	}
+	return t
 }
 
 // Validate checks a request without contacting Git.
@@ -239,7 +256,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	pr, err := p.CreatePullRequest(ctx, provider.CreatePRRequest{
 		Repository: req.Repository,
 		Title:      req.Title,
-		Body:       req.Body + autoscalingSection(req, r),
+		Body:       req.Body + autoscalingSection(req, r) + notesSection(r),
 		HeadBranch: req.Branch,
 		BaseBranch: req.BaseBranch,
 		Labels:     req.Labels,
@@ -275,7 +292,7 @@ func findOpen(ctx context.Context, p provider.Provider, req Request) (*provider.
 	if c := req.Change; c != nil && c.PRNumber == open.Number && c.Target != nil && *c.Target != req.Workload {
 		return nil, fmt.Errorf("pull request #%d changes %s: %w", open.Number, c.Target, ErrOtherTarget)
 	}
-	want := writer.TargetText(req.Target.Kind, req.Target.Name, req.Target.Namespace)
+	want := writer.TargetText(req.TargetName())
 	if got := writer.DescribedTarget(open.Body); got != "" && got != want {
 		return nil, fmt.Errorf("pull request #%d changes %s: %w", open.Number, got, ErrOtherTarget)
 	}
@@ -310,7 +327,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	updated, err := p.UpdatePullRequest(ctx, req.Repository, open.Number, req.Title, req.Body+autoscalingSection(req, r)+shortfallSection(short))
+	updated, err := p.UpdatePullRequest(ctx, req.Repository, open.Number, req.Title, req.Body+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short))
 	if err != nil {
 		return nil, err
 	}
@@ -330,24 +347,44 @@ func updateWarning(ctx context.Context, p provider.Provider, req Request, open *
 
 // render writes updates into content and returns the file changes, omitting files whose content is unchanged.
 func render(content []byte, req Request, updates []writer.ResourceUpdate) (*rendered, error) {
-	target := writer.ManifestTarget{Kind: req.Target.Kind, Name: req.Target.Name}
+	target := req.manifestTarget()
 	r := &rendered{}
 	var updated []byte
 	var err error
+	updates = slices.Clone(updates)
+	for i := range updates {
+		updates[i].Init = slices.Contains(req.InitContainers, updates[i].ContainerName)
+	}
+	raw := writer.RawOptions{
+		SkipMissingContainers:  req.LiveFromPods,
+		KeepUtilizationTargets: req.AlignedResources,
+		VPABounds:              req.VPABounds,
+	}
+	if req.Definition != nil && req.Type != autoscalingv1alpha1.WriteBackTypeHelm {
+		res, err := writer.UpdateDefined(content, target, updates, writer.DefinedOptions{
+			RawOptions: raw, Patch: req.Type == autoscalingv1alpha1.WriteBackTypeKustomize, Live: req.live(),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", req.Path, err)
+		}
+		r.autoscalers, r.skipped, r.notes = res.Autoscalers, res.Skipped, res.Notes
+		r.changes = changed(req.Path, content, res.Content)
+		return r, nil
+	}
 	switch req.Type {
 	case autoscalingv1alpha1.WriteBackTypeRaw:
-		res, err := writer.NewRawWriter().Update(content, target, updates,
-			writer.RawOptions{
-				SkipMissingContainers:  req.LiveFromPods,
-				KeepUtilizationTargets: req.AlignedResources,
-				VPABounds:              req.VPABounds,
-			})
+		res, err := writer.NewRawWriter().Update(content, target, updates, raw)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", req.Path, err)
 		}
 		updated, r.autoscalers, r.skipped = res.Content, res.Autoscalers, res.Skipped
 
 	case autoscalingv1alpha1.WriteBackTypeHelm:
+		if req.Definition != nil && req.Definition.HasOperatorContainers() && len(updates) == 1 {
+			if updates, r.notes, err = req.keepLive(content, updates[0]); err != nil {
+				return nil, fmt.Errorf("%s: %w", req.Path, err)
+			}
+		}
 		updated, err = writer.NewHelmWriter().UpdateValues(content, updates, req.HelmValuePath)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", req.Path, err)
@@ -364,6 +401,44 @@ func render(content []byte, req Request, updates []writer.ResourceUpdate) (*rend
 	}
 	r.changes = changed(req.Path, content, updated)
 	return r, nil
+}
+
+func (r Request) manifestTarget() writer.ManifestTarget {
+	return writer.ManifestTarget{
+		Kind: r.Target.Kind, Name: r.Target.Name, Namespace: r.Target.Namespace,
+		Definition: r.Definition, Component: r.Workload.Component,
+	}
+}
+
+// live returns the values the containers run with.
+func (r Request) live() map[string]writer.ResourceUpdate {
+	out := make(map[string]writer.ResourceUpdate, len(r.Live))
+	for name, l := range r.Live {
+		out[name] = writer.ResourceUpdate{ContainerName: name, Requests: values(l.Requests), Limits: values(l.Limits)}
+	}
+	return out
+}
+
+// keepLive adds the live values to the update of a values file that sets none,
+// because a default of the operator only applies until the first value is set.
+func (r Request) keepLive(content []byte, u writer.ResourceUpdate) ([]writer.ResourceUpdate, []string, error) {
+	have, err := writer.ReadHelmValues(content, r.HelmValuePath)
+	if err != nil || !have.Empty() {
+		return []writer.ResourceUpdate{u}, nil, err
+	}
+	u, note := writer.KeepLive(u, r.live()[u.ContainerName], "The file sets no resources for it, and a default of the operator would no longer apply")
+	if note == "" {
+		return []writer.ResourceUpdate{u}, nil, nil
+	}
+	return []writer.ResourceUpdate{u}, []string{note}, nil
+}
+
+// notesSection tells reviewers what was written besides the recommendation.
+func notesSection(r *rendered) string {
+	if len(r.notes) == 0 {
+		return ""
+	}
+	return "\n\n### About this file\n\n- " + strings.Join(r.notes, "\n- ") + "\n"
 }
 
 func changed(p string, before, after []byte) []provider.FileChange {

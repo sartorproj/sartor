@@ -65,17 +65,21 @@ func (r Reader) Read(
 	wl metricsapi.Workload,
 	logger logr.Logger,
 ) (*analysis.WorkloadView, error) {
-	containers, rollingOut, err := r.getContainers(ctx, ns, wl)
+	pod, rollingOut, err := r.getPodSpec(ctx, ns, wl)
 	if err != nil {
 		if client.IgnoreNotFound(err) == nil {
 			return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
 		}
 		return nil, err
 	}
+	containers := pod.Containers
 	if containers == nil {
 		containers = []corev1.Container{}
 	}
-	view := &analysis.WorkloadView{Current: containerResources(containers), Containers: containers, RollingOut: rollingOut, VPAPolicies: map[string][]scaling.VPAPolicy{}}
+	view := &analysis.WorkloadView{
+		Current: containerResources(containers), Containers: containers, InitContainers: pod.InitContainers,
+		RollingOut: rollingOut, VPAPolicies: map[string][]scaling.VPAPolicy{},
+	}
 	if view.Quota, err = r.getResourceQuota(ctx, ns); err != nil {
 		logger.Error(err, "Failed to get ResourceQuota")
 	}
@@ -92,10 +96,9 @@ func (r Reader) Read(
 	return view, nil
 }
 
-// getContainers returns the containers of the workload's pod template, and
-// whether pods of an earlier template are not replaced yet; init containers
-// are not part of the recommendation.
-func (r Reader) getContainers(ctx context.Context, ns string, target metricsapi.Workload) ([]corev1.Container, bool, error) {
+// getPodSpec returns the pod spec of the workload's pod template, and whether
+// pods of an earlier template are not replaced yet.
+func (r Reader) getPodSpec(ctx context.Context, ns string, target metricsapi.Workload) (*corev1.PodSpec, bool, error) {
 	key := types.NamespacedName{Name: target.Name, Namespace: ns}
 	switch target.Kind {
 	case "Deployment":
@@ -104,7 +107,7 @@ func (r Reader) getContainers(ctx context.Context, ns string, target metricsapi.
 			return nil, false, err
 		}
 		rolling := d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedReplicas < d.Status.Replicas
-		return d.Spec.Template.Spec.Containers, rolling, nil
+		return &d.Spec.Template.Spec, rolling, nil
 
 	case "StatefulSet":
 		s := &appsv1.StatefulSet{}
@@ -112,7 +115,7 @@ func (r Reader) getContainers(ctx context.Context, ns string, target metricsapi.
 			return nil, false, err
 		}
 		rolling := s.Status.ObservedGeneration < s.Generation || s.Status.CurrentRevision != s.Status.UpdateRevision
-		return s.Spec.Template.Spec.Containers, rolling, nil
+		return &s.Spec.Template.Spec, rolling, nil
 
 	case "DaemonSet":
 		d := &appsv1.DaemonSet{}
@@ -120,7 +123,7 @@ func (r Reader) getContainers(ctx context.Context, ns string, target metricsapi.
 			return nil, false, err
 		}
 		rolling := d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedNumberScheduled < d.Status.DesiredNumberScheduled
-		return d.Spec.Template.Spec.Containers, rolling, nil
+		return &d.Spec.Template.Spec, rolling, nil
 	}
 	return nil, false, fmt.Errorf("unsupported target kind: %s", target.Kind)
 }
@@ -128,31 +131,10 @@ func (r Reader) getContainers(ctx context.Context, ns string, target metricsapi.
 // containerResources returns the requests and limits of the containers.
 func containerResources(containers []corev1.Container) map[string]autoscalingv1alpha1.ResourceRequirements {
 	resources := make(map[string]autoscalingv1alpha1.ResourceRequirements, len(containers))
-	for _, container := range containers {
-		resources[container.Name] = autoscalingv1alpha1.ResourceRequirements{
-			Requests: convertResourceValues(container.Resources.Requests),
-			Limits:   convertResourceValues(container.Resources.Limits),
-		}
+	for i := range containers {
+		resources[containers[i].Name] = analysis.CurrentResources(&containers[i])
 	}
 	return resources
-}
-
-// convertResourceValues converts corev1.ResourceList to autoscalingv1alpha1.ResourceValues.
-func convertResourceValues(rl corev1.ResourceList) *autoscalingv1alpha1.ResourceValues {
-	if rl == nil {
-		return nil
-	}
-
-	rv := &autoscalingv1alpha1.ResourceValues{}
-
-	if cpu, ok := rl[corev1.ResourceCPU]; ok {
-		rv.CPU = &cpu
-	}
-	if memory, ok := rl[corev1.ResourceMemory]; ok {
-		rv.Memory = &memory
-	}
-
-	return rv
 }
 
 // getResourceQuota retrieves the ResourceQuota for a namespace.

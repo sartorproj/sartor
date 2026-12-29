@@ -253,7 +253,9 @@ type listTailoringsInput struct {
 // MCPContainerResources are the current and recommended values of one
 // container of a Tailoring's last analysis.
 type MCPContainerResources struct {
-	Name        string                                   `json:"name"`
+	Name string `json:"name"`
+	// Role is Init or Sidecar for an init container.
+	Role        autoscalingv1alpha1.ContainerRole        `json:"role,omitempty"`
 	Current     autoscalingv1alpha1.ResourceRequirements `json:"current"`
 	Recommended autoscalingv1alpha1.ResourceRequirements `json:"recommended"`
 	// Guards are the guards the recommendation passed (list_recommendations only).
@@ -312,7 +314,7 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 			item.Replicas = a.Replicas
 			for _, c := range a.Containers {
 				item.Containers = append(item.Containers, MCPContainerResources{
-					Name: c.Name, Current: c.Current, Recommended: c.Recommended,
+					Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
 				})
 			}
 		}

@@ -200,6 +200,9 @@ func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string
 	ts := tailoringSavings{tailoring: t}
 	for j := range analysis.Containers {
 		c := &analysis.Containers[j]
+		if !t.WritesRole(c.Role) {
+			continue
+		}
 		s := containerSaving{
 			tailoring: t,
 			replicas:  replicas,
