@@ -165,18 +165,18 @@ var (
 	versionRE = regexp.MustCompile(`^v[1-9][0-9]*((alpha|beta)[1-9][0-9]*)?$`)
 )
 
-// builtin are the kinds Sartor sizes without a definition.
-func builtin(gk schema.GroupKind) bool {
-	return gk.Group == groupApps && slices.Contains([]string{kindDeployment, kindStatefulSet, kindDaemonSet}, gk.Kind)
+// Builtin reports whether Sartor sizes the kind without a definition. The API
+// group of these kinds was never looked at, so a kind without a definition is
+// built in whatever its group.
+func Builtin(kind string) bool {
+	return slices.Contains([]string{kindDeployment, kindStatefulSet, kindDaemonSet}, kind)
 }
 
-// Builtin reports whether Sartor sizes the kind without a definition. The API
-// group doesn't matter: spec.target.apiVersion was always ignored for these.
-func Builtin(kind string) bool { return builtin(schema.GroupKind{Group: groupApps, Kind: kind}) }
+func builtin(gk schema.GroupKind) bool { return gk.Group == groupApps && Builtin(gk.Kind) }
 
-// NeedsComponent reports whether a target of the kind has to name a component,
-// because its resources can run several. A target of any other kind must not
-// name one, so that every workload has a single identity.
+// NeedsComponent reports whether a target of the kind must name a component.
+// The definition decides and not the resource: when that has one component now
+// and another one later, a target without a name would silently change.
 func (k *Kind) NeedsComponent() bool {
 	return len(k.Components) > 1 || !k.Components[0].ForEach.IsZero()
 }

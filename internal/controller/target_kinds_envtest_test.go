@@ -381,7 +381,8 @@ func TestEnvtest_Components(t *testing.T) {
 	obj := kafka(k.key.Namespace, "bus", "topicOperator", "cruiseControl")
 	k.create(t, obj, nil)
 	k.components(t, obj)
-	now := time.Now()
+	// Later than the creation of the Tailorings below, so that they are due.
+	now := time.Now().Add(time.Minute)
 	analyzer := k.analyzer(func() time.Time { return now })
 	analyzer.TargetKinds = k.registry
 	ref := autoscalingv1alpha1.TargetRef{APIVersion: "kafka.strimzi.io/v1", Kind: "Kafka", Name: "bus"}

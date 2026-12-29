@@ -104,12 +104,11 @@ type MCPWriteOptions struct {
 	// WorkloadSource is the controller's --workload-source; it decides how
 	// containers missing from the Git file are handled.
 	WorkloadSource controller.WorkloadSource
+	// TargetKinds is TailoringReconciler.TargetKinds.
+	TargetKinds *targetkind.Registry
 	// NewGitProvider creates the Git provider; defaults to
 	// controller.DefaultGitProviderFactory.
 	NewGitProvider controller.GitProviderFactory
-	// TargetKinds are the kinds a Tailoring can target besides Deployment,
-	// StatefulSet and DaemonSet; nil means none.
-	TargetKinds *targetkind.Registry
 }
 
 func (o *MCPWriteOptions) reconciler(c client.Client) *controller.TailoringReconciler {
@@ -118,8 +117,8 @@ func (o *MCPWriteOptions) reconciler(c client.Client) *controller.TailoringRecon
 		Scheme:              c.Scheme(),
 		ControllerNamespace: o.ControllerNamespace,
 		WorkloadSource:      o.WorkloadSource,
-		NewGitProvider:      o.NewGitProvider,
 		TargetKinds:         o.TargetKinds,
+		NewGitProvider:      o.NewGitProvider,
 	}
 }
 
