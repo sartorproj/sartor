@@ -54,18 +54,14 @@ To see what Sartor would save before you install it, run the read-only [`sartor 
 
 ### Installation
 
-#### Using Helm (Recommended)
+With Helm 3.8 or later:
 
 ```bash
-helm repo add sartor https://sartorproj.github.io/sartor
-helm install sartor sartor/sartor --namespace sartor-system --create-namespace
+helm install sartor oci://ghcr.io/sartorproj/charts/sartor \
+  --namespace sartor-system --create-namespace --wait
 ```
 
-#### Using kubectl
-
-```bash
-kubectl apply -f https://github.com/sartorproj/sartor/releases/latest/download/install.yaml
-```
+This installs the CRDs and the controller, which only recommends and changes nothing. The [chart's README](https://github.com/sartorproj/sartorproj-helm#readme) describes how to turn on pull requests, the API server and the UI, and how to upgrade. You can also [install from source](docs/getting-started.md#option-2-from-source).
 
 ### Basic Configuration
 
@@ -111,7 +107,7 @@ spec:
     branch: "main"
 ```
 
-3. **Start the controller with `--enable-git-writeback` and watch Sartor create optimization PRs.**
+3. **Start the controller with `--enable-git-writeback` (chart value `controller.gitWriteback.enabled`) and watch Sartor create optimization PRs.**
 
 ## Documentation
 
@@ -263,24 +259,24 @@ Safety limits: at least one filter that can exclude workloads is required (an em
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--enable-mcp` | `true` | Serve the MCP server on `/mcp`. |
-| `--mcp-auth` | `false` | Require the REST API's API keys on `/mcp` (`Authorization: Bearer <key>` or `X-API-Key`). When `false`, `/mcp` is served without API-key checks even if API keys are loaded, and a warning is logged at startup. The REST API keeps its authentication either way, and so does every other path, including `/mcp/...`. |
-| `--mcp-allow-writes` | `false` | Register `apply_recommendations`. When `false`, the tool does not exist. When `true` but `--mcp-auth=false`, or when no API key is loaded, the tool is not registered and an error is logged at startup, so an unauthenticated `/mcp` can never write. |
+| `--enable-mcp` | `true` | Serve the MCP server on `/mcp`. When API keys are configured, it requires one of them, like the REST API. Without API keys, `/mcp` and the REST API are open, and a warning is logged at startup. |
+| `--mcp-allow-writes` | `false` | Register `apply_recommendations`. When `false`, the tool does not exist. When `true` but no API key is loaded, the tool is not registered and an error is logged at startup, so an unauthenticated `/mcp` can never write. |
+| `--mcp-auth` | | Deprecated and without effect: configured API keys always apply to `/mcp`. The server still accepts the flag, and logs a warning when `false` is ignored. |
 | `--workload-source` | `kubernetes` | Set it to the controller's `--workload-source`. With `metrics`, `apply_recommendations` skips containers that are missing from the Git file, as the controller does in metrics-only mode. Only used with `--mcp-allow-writes`. |
 
-Without `--mcp-auth` (the default), limit who can reach the server, for example with a NetworkPolicy, and connect with:
-
-```bash
-claude mcp add --transport http sartor http://sartor.example.com:8080/mcp
-```
-
-With `--mcp-auth=true`, pass one of the API keys:
+With [API keys](docs/api-reference.md#conventions), pass one of them:
 
 ```bash
 claude mcp add --transport http sartor http://sartor.example.com:8080/mcp --header "Authorization: Bearer $SARTOR_API_KEY"
 ```
 
-With `--mcp-auth=true --mcp-allow-writes`, the same command also exposes `apply_recommendations`. MCP clients see it annotated as destructive and not idempotent, and the server instructions ask agents to show the dry-run plan and get approval before calling it with `dryRun=false` and `confirm=true`.
+Without API keys, limit who can reach the server, for example with a NetworkPolicy, and connect with:
+
+```bash
+claude mcp add --transport http sartor http://sartor.example.com:8080/mcp
+```
+
+With an API key and `--mcp-allow-writes`, the first command also exposes `apply_recommendations`. MCP clients see it annotated as destructive and not idempotent, and the server instructions ask agents to show the dry-run plan and get approval before calling it with `dryRun=false` and `confirm=true`.
 
 Requests that reach the server on a loopback address must use a loopback `Host` (DNS-rebinding protection), so a proxy in front of the server should connect to the pod IP rather than `127.0.0.1`. `kubectl port-forward` to `http://localhost:8080/mcp` works.
 
@@ -376,7 +372,7 @@ limitations under the License.
 
 ## Community
 
-- 📖 [Documentation](https://sartorproj.github.io/sartor)
+- 📖 [Documentation](docs/getting-started.md)
 - 💬 [Discussions](https://github.com/sartorproj/sartor/discussions)
 - 🐛 [Issue Tracker](https://github.com/sartorproj/sartor/issues)
 - 📧 [Email](mailto:info@sartorproj.io)
@@ -390,6 +386,6 @@ limitations under the License.
 
 <div align="center">
 
-[Website](https://sartorproj.io) • [Documentation](https://sartorproj.github.io/sartor) • [Blog](https://sartorproj.io/blog)
+[Website](https://sartorproj.io) • [Documentation](docs/getting-started.md) • [Blog](https://sartorproj.io/blog)
 
 </div>

@@ -143,13 +143,11 @@ release:
     ### Installation
 
     ```bash
-    # Using kubectl
-    kubectl apply -f https://github.com/sartorproj/sartor/releases/download/{{ .Tag }}/install.yaml
-
-    # Using Helm
-    helm repo add sartor https://sartorproj.github.io/sartor
-    helm install sartor sartor/sartor --version {{ .Version }}
+    helm install sartor oci://ghcr.io/sartorproj/charts/sartor --version {{ .Version }} \
+      --namespace sartor-system --create-namespace --wait
     ```
+
+    The [Helm chart](https://github.com/sartorproj/sartorproj-helm) with the same version uses the images of this release. It is published shortly after them. For an existing installation, see [Upgrading](https://github.com/sartorproj/sartorproj-helm#upgrading).
 
   footer: |
     **Full Changelog**: https://github.com/sartorproj/sartor/compare/{{ .PreviousTag }}...{{ .Tag }}
