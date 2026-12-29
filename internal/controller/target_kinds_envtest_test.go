@@ -26,6 +26,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
@@ -135,6 +137,12 @@ func (k *kindsEnv) generate(t *testing.T, obj *unstructured.Unstructured, v targ
 	pod := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "added", Image: "example"}}}}
 	for _, c := range v.Containers {
 		c.Image = "example"
+		if c.Resources.Requests == nil && c.Resources.Limits == nil {
+			// Operators often have defaults of their own.
+			c.Resources.Requests = corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi"),
+			}
+		}
 		if c.Init || c.Sidecar {
 			pod.Spec.InitContainers = append(pod.Spec.InitContainers, c.Container)
 		} else {
@@ -210,12 +218,16 @@ func (k *kindsEnv) samples(t *testing.T) []*unstructured.Unstructured {
 	return out
 }
 
+// presetContainers are the containers of the samples, and one that no resource
+// can set.
+const presetContainers = "app,agent,added,rabbitmq,shovel,postgres,pgbouncer,kafka,topic-operator,user-operator,cruise-control," +
+	"only-topics-extra-metrics,only-topics-kafka-exporter,example-connect,clickhouse,backup,clickhouse-keeper,example,redis-exporter,example-leader," +
+	"example-follower,example-replication,sentinel,example-sentinel,redis,elasticsearch,exporter"
+
 // TestEnvtest_EveryPresetKind has a Tailoring for every component of a sample of
 // every kind, with the controller running and only the permissions it needs.
 func TestEnvtest_EveryPresetKind(t *testing.T) {
-	k := newKindsEnv(t, "app,agent,added,rabbitmq,shovel,postgres,pgbouncer,kafka,topic-operator,user-operator,cruise-control,"+
-		"only-topics-extra-metrics,only-topics-kafka-exporter,example-connect,clickhouse,backup,clickhouse-keeper,example,redis-exporter,example-leader,"+
-		"example-follower,example-replication,sentinel,example-sentinel,redis,elasticsearch,exporter")
+	k := newKindsEnv(t, presetContainers)
 	k.create(t, &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: k.key.Namespace},
 		Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "x"}}, Template: corev1.PodTemplateSpec{
@@ -617,4 +629,91 @@ func TestEnvtest_ComponentChangedWithOpenPullRequest(t *testing.T) {
 	edit("entity-operator", "topicOperator.resources")
 	tl = k.reconcile(t, analyzer, key)
 	assert.NotEqual(t, ReasonOtherTargetPullRequest, reason(tl, ConditionTypeReady), "its pull request is still open")
+}
+
+// TestEnvtest_PullRequestForEveryPresetKind runs from the analysis to the pull
+// request, and then applies what the pull request has to the cluster: the values
+// must arrive in the containers of the component, and nowhere else.
+func TestEnvtest_PullRequestForEveryPresetKind(t *testing.T) {
+	k := newKindsEnv(t, presetContainers)
+	files := map[string]string{}
+	samples := k.samples(t)
+	for i, obj := range samples {
+		clean := obj.DeepCopy()
+		for _, field := range []string{"uid", "resourceVersion", "generation", "creationTimestamp", "managedFields"} {
+			unstructured.RemoveNestedField(clean.Object, "metadata", field)
+		}
+		data, err := yaml.Marshal(clean.Object)
+		require.NoError(t, err)
+		files[fmt.Sprintf("%d.yaml", i)] = string(data)
+	}
+	k.git = fakegit.New("main", files)
+	now := time.Now().Add(time.Minute)
+	analyzer := k.analyzer(func() time.Time { return now })
+	analyzer.TargetKinds = k.registry
+
+	written := map[string]bool{}
+	for i, obj := range samples {
+		d := k.registry.Lookup(obj.GroupVersionKind().GroupKind())
+		views, err := d.View(obj)
+		if err != nil || d.Runs {
+			continue
+		}
+		for j, v := range views {
+			if v.Template != nil {
+				continue // The template is in another file.
+			}
+			k.generate(t, obj, v)
+			target := autoscalingv1alpha1.TargetRef{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Name: obj.GetName()}
+			if d.NeedsComponent() {
+				target.Component = v.Name
+			}
+			name := fmt.Sprintf("%s-%d-%d", strings.ToLower(obj.GetKind()), i, j)
+			key, file := k.tailoring(t, name, target), fmt.Sprintf("%d.yaml", i)
+			tl := k.get(t, key)
+			tl.Spec.Paused, tl.Spec.WriteBack.Path = false, file
+			require.NoError(t, k.client.Update(t.Context(), tl))
+
+			t.Run(name+"-"+v.Name, func(t *testing.T) {
+				tl := k.reconcile(t, analyzer, key)
+				first := v.Containers[0].Resources
+				if first.Requests == nil && (v.CreatedBy == "" || first.Limits != nil) {
+					// As for a Deployment without requests.
+					assert.Equal(t, "BelowThreshold", reason(tl, ConditionTypeReady))
+					return
+				}
+				require.Len(t, tl.Status.Changes, 1, "%s", condition(tl, ConditionTypeReady).Message)
+				change := tl.Status.Changes[0]
+				assert.Equal(t, tl.TargetIdentity(), *change.Target)
+				content, ok := k.git.File("sartor/example/"+name, file)
+				require.True(t, ok)
+
+				changed := &unstructured.Unstructured{}
+				j, err := yaml.YAMLToJSON([]byte(content))
+				require.NoError(t, err)
+				require.NoError(t, changed.UnmarshalJSON(j))
+				changed.SetResourceVersion(obj.GetResourceVersion())
+				require.NoError(t, k.client.Update(t.Context(), changed, client.DryRunAll), "the API server refuses it")
+				after, err := d.View(changed)
+				require.NoError(t, err)
+				require.Len(t, after, len(views))
+				for n := range views {
+					for m, c := range after[n].Containers {
+						at := slices.IndexFunc(change.Written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool { return w.Name == c.Name })
+						if after[n].Name != v.Name || at < 0 {
+							assert.Equal(t, views[n].Containers[m].Resources, c.Resources, "%s of %s", c.Name, after[n].Name)
+							continue
+						}
+						want := change.Written[at].Requests
+						assert.Zero(t, want.CPU.Cmp(*c.Resources.Requests.Cpu()), "%s: %s, not %s", c.Name, c.Resources.Requests.Cpu(), want.CPU)
+						assert.Zero(t, want.Memory.Cmp(*c.Resources.Requests.Memory()), "%s: %s, not %s", c.Name, c.Resources.Requests.Memory(), want.Memory)
+					}
+				}
+			})
+			written[d.GroupKind().String()] = true
+		}
+	}
+	for _, d := range k.registry.Definitions() {
+		assert.Equal(t, !d.Runs, written[d.GroupKind().String()], d.GroupKind())
+	}
 }
