@@ -1,0 +1,205 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package targetkind
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/yaml"
+)
+
+const userKafka = `
+definitions:
+- name: my-kafka
+  kinds:
+  - group: kafka.strimzi.io
+    kind: Kafka
+    resource: kafkas
+    versions: [v1beta2]
+    components:
+    - name: zookeeper
+      when: spec.zookeeper
+      pods: {createdBy: StatefulSet, name: "{name}-zookeeper"}
+      containers:
+      - {name: zookeeper, resources: spec.zookeeper.resources}
+`
+
+var (
+	kafkaKind    = schema.GroupKind{Group: "kafka.strimzi.io", Kind: "Kafka"}
+	nodePoolKind = schema.GroupKind{Group: "kafka.strimzi.io", Kind: "KafkaNodePool"}
+	rabbitKind   = schema.GroupKind{Group: "rabbitmq.com", Kind: "RabbitmqCluster"}
+)
+
+func newRegistry(t *testing.T, config string) *Registry {
+	t.Helper()
+	c, err := ParseConfig([]byte(config))
+	require.NoError(t, err)
+	r, err := New(c)
+	require.NoError(t, err)
+	return r
+}
+
+func TestPresets(t *testing.T) {
+	seen := map[schema.GroupKind]string{}
+	for _, s := range Presets() {
+		assert.NotEmpty(t, s.Description, s.Name)
+		for _, k := range s.Kinds {
+			assert.Empty(t, seen[k.GroupKind()], "%s is in two presets", k.GroupKind())
+			seen[k.GroupKind()] = s.Name
+		}
+	}
+	assert.Len(t, newRegistry(t, "").Definitions(), len(seen), "every preset is on by default")
+}
+
+// Users can copy a preset into their configuration, so it must survive a round trip.
+func TestPresets_SameFormatAsDefinitions(t *testing.T) {
+	data, err := yaml.Marshal(Config{Definitions: Presets()})
+	require.NoError(t, err)
+	c, err := ParseConfig(data)
+	require.NoError(t, err)
+	assert.Equal(t, Presets(), c.Definitions)
+	r, err := New(c)
+	require.NoError(t, err)
+	assert.False(t, r.Lookup(rabbitKind).Preset)
+}
+
+func TestRegistry_Override(t *testing.T) {
+	r := newRegistry(t, userKafka)
+	d := r.Lookup(kafkaKind)
+	assert.Equal(t, "my-kafka", d.Set)
+	assert.False(t, d.Preset)
+	require.Len(t, d.Components, 1, "a definition replaces the preset's as a whole")
+	assert.Equal(t, "strimzi", r.Lookup(nodePoolKind).Set, "the other kinds of the preset stay")
+}
+
+func TestRegistry_Disable(t *testing.T) {
+	r := newRegistry(t, "presets: {strimzi: {enabled: false}, rabbitmq: {enabled: true}, keda: {}}")
+	assert.Nil(t, r.Lookup(kafkaKind))
+	assert.Nil(t, r.Lookup(nodePoolKind))
+	assert.NotNil(t, r.Lookup(rabbitKind))
+	assert.NotNil(t, r.Lookup(schema.GroupKind{Group: "keda.sh", Kind: "ScaledJob"}))
+
+	r = newRegistry(t, "presets: {strimzi: {enabled: false}}\n"+userKafka)
+	assert.Equal(t, "my-kafka", r.Lookup(kafkaKind).Set, "a definition also works for the kind of a disabled preset")
+	assert.Nil(t, r.Lookup(nodePoolKind))
+}
+
+func TestRegistry_LookupKind(t *testing.T) {
+	r := newRegistry(t, `
+definitions:
+- name: other
+  kinds:
+  - {group: example.com, kind: Cluster, resource: clusters, versions: [v1], components: [{name: pods, podSpec: spec.template.spec}]}
+`)
+	clusters := r.LookupKind("Cluster")
+	require.Len(t, clusters, 2)
+	assert.Equal(t, "example.com", clusters[0].Group)
+	assert.Equal(t, "postgresql.cnpg.io", clusters[1].Group)
+	assert.Empty(t, r.LookupKind("Deployment"))
+}
+
+func TestConfig_Errors(t *testing.T) {
+	// definition returns a configuration with the given fields of a kind.
+	definition := func(kind string) string {
+		return "definitions:\n- name: mine\n  kinds:\n  - {" + kind + "}\n"
+	}
+	const valid = "group: example.com, kind: App, resource: apps, versions: [v1]"
+	component := func(c string) string { return definition(valid + ", components: [{" + c + "}]") }
+
+	tests := []struct {
+		name, config, want string
+	}{
+		{"unknown preset", "presets: {kafka: {enabled: false}}", "presets.kafka: there is no such preset; the presets are altinity-clickhouse, "},
+		{"unknown field", "preset: {}", `unknown field "preset"`},
+		{"unknown field of a component", component("name: a, podspec: spec"), `unknown field "definitions[0].kinds[0].components[0].podspec"`},
+		{"no name", "definitions:\n- kinds: []", "definitions[0].name: "},
+		{"no kinds", "definitions:\n- name: mine\n  kinds: []", "definitions[0].kinds: at least one is required"},
+		{"built-in kind", definition("group: apps, kind: Deployment, resource: deployments, versions: [v1], components: [{name: a, podSpec: spec}]"),
+			"definitions[0].kinds[0]: Deployment.apps is built in"},
+		{"no version", definition("group: example.com, kind: App, resource: apps, components: [{name: a, podSpec: spec}]"), "kinds[0]: versions: at least one"},
+		{"group in version", definition("group: example.com, kind: App, resource: apps, versions: [example.com/v1], components: [{name: a, podSpec: spec}]"), "is not an API version"},
+		{"resource is a kind", definition("group: example.com, kind: App, resource: App, versions: [v1], components: [{name: a, podSpec: spec}]"), "is not the plural name"},
+		{"no components", definition(valid), "kinds[0].components: at least one is required"},
+		{"nothing to size", component("name: a"), "kinds[0].components[0].containers: podSpec or containers is required"},
+		{"index in a path", component("name: a, podSpec: 'spec.templates[0].spec'"), "components[0].podSpec: invalid path"},
+		{"empty step", component("name: a, podSpec: spec..template"), "invalid path"},
+		{"leading dot", component("name: a, podSpec: .spec"), "invalid path"},
+		{"item without forEach", component("name: a, podSpec: item.spec"), `podSpec: "item.spec" needs forEach`},
+		{"item name without forEach", component("name: '{item.name}', podSpec: spec"), "name: {item.…} needs forEach"},
+		{"same name for every item", component("name: a, forEach: spec.sets, podSpec: item.spec"), "must have a placeholder such as {item.name}"},
+		{"forEach in an item", component("name: '{item.name}', forEach: item.sets, podSpec: item.spec"), `forEach: "item.sets" needs forEach`},
+		{"single without forEach", component("name: a, single: true, podSpec: spec"), "single: needs forEach"},
+		{"unknown placeholder", component("name: '{nane}', podSpec: spec"), "unknown placeholder {nane}"},
+		{"wildcard in a component", component("name: 'a*', podSpec: spec"), "* is only allowed in pods.name"},
+		{"wildcard in a container", component("name: a, containers: [{name: '*', resources: spec.resources}]"), "containers[0].name: * is only allowed in pods.name"},
+		{"container without field", component("name: a, containers: [{name: b}]"), "containers[0].resources: is required"},
+		{"container twice", component("name: a, containers: [{name: b, resources: spec.b}, {name: b, resources: spec.c}]"), `containers[1].name: "b" is used twice`},
+		{"component twice", definition(valid + ", components: [{name: a, podSpec: spec.a}, {name: a, podSpec: spec.b}]"), `the name "a" is used twice`},
+		{"unknown creator", component("name: a, podSpec: spec, pods: {createdBy: PodSet, name: x}"), `pods.createdBy: "PodSet" must be`},
+		{"creator without name", component("name: a, podSpec: spec, pods: {createdBy: StatefulSet}"), "pods.name: is required, the name of the StatefulSet"},
+		{"name for a generated one", component("name: a, podSpec: spec, pods: {createdBy: ReplicaSet, name: x}"), "pods.name: only allowed for"},
+		{"bad creator name", component("name: a, podSpec: spec, pods: {createdBy: StatefulSet, name: 'A_b'}"), "can't be part of a Kubernetes name"},
+		{"jobs without runs", component("name: a, podSpec: spec, pods: {createdBy: Job}"), "runs must be true"},
+		{"runs without jobs", definition(valid + ", runs: true, components: [{name: a, podSpec: spec}]"), "runs must be true"},
+		{"kind twice in a definition", "definitions:\n- name: mine\n  kinds:\n" + strings.Repeat("  - {"+valid+", components: [{name: a, podSpec: spec}]}\n", 2), "App.example.com is defined twice"},
+		{"kind in two definitions", component("name: a, podSpec: spec") + "- name: other\n  kinds:\n  - {" + valid + ", components: [{name: a, podSpec: spec}]}\n",
+			"definitions[1]: App.example.com is already defined in definitions[0]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := ParseConfig([]byte(tt.config))
+			if err == nil {
+				_, err = New(c)
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+}
+
+// Every problem is reported at once.
+func TestConfig_AllErrors(t *testing.T) {
+	c, err := ParseConfig([]byte("presets: {a: {}, b: {}}\ndefinitions:\n- name: mine\n  kinds:\n  - {kind: x}\n"))
+	require.NoError(t, err)
+	_, err = New(c)
+	require.Error(t, err)
+	for _, want := range []string{"presets.a", "presets.b", "definitions[0].kinds[0]: kind", "definitions[0].kinds[0].components"} {
+		assert.Contains(t, err.Error(), want)
+	}
+}
+
+func TestMatchName(t *testing.T) {
+	tests := []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"example-server", "example-server", true},
+		{"example-server", "example-server-0", false},
+		{"example-server", "my-example-server", false},
+		{"chi-example-*", "chi-example-main-0-0", true},
+		{"chi-example-*", "chi-example-", false},
+		{"chi-example-*", "chi-example2-main-0-0", false},
+		{"a.b", "axb", false},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, matchName(tt.pattern, tt.name), "%s %s", tt.pattern, tt.name)
+	}
+}

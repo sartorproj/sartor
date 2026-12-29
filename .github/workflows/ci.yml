@@ -81,8 +81,12 @@ jobs:
           make clickhouse promtool
           echo "$PWD/bin" >> "$GITHUB_PATH"
 
+      - name: Download the CRDs of the operators with a preset
+        run: make upstream-crds
+
       - name: Run tests with coverage
         env:
+          SARTOR_REQUIRE_UPSTREAM_CRDS: "1"
           SARTOR_REQUIRE_CLICKHOUSE: "1"
           SARTOR_REQUIRE_PROMTOOL: "1"
         run: |

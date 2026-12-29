@@ -1,0 +1,163 @@
+[
+  {
+    "preset": "altinity-clickhouse",
+    "repository": "Altinity/clickhouse-operator",
+    "ref": "release-0.28.1",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "path": "deploy/operator/clickhouse-operator-install-bundle.yaml",
+        "sha256": "7e5e52ac784b3a3c9b6ac533f6d51a30c736dfe988ec73d57bb12ba02a9674f2"
+      }
+    ]
+  },
+  {
+    "preset": "argo-rollouts",
+    "repository": "argoproj/argo-rollouts",
+    "ref": "v1.11.0",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "path": "manifests/crds/rollout-crd.yaml",
+        "sha256": "4c4f84b29ee91ea5ca8f86b2f019f168f2091821a661b78e3cb3d0dc0f9baf1d"
+      }
+    ]
+  },
+  {
+    "preset": "cloudnative-pg",
+    "repository": "cloudnative-pg/cloudnative-pg",
+    "ref": "v1.31.0",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "path": "config/crd/bases/postgresql.cnpg.io_clusters.yaml",
+        "sha256": "c52d637d96fde0a1b5169b7da322b01fdf2e1530c9446b64c601a579c4a36fce"
+      },
+      {
+        "path": "config/crd/bases/postgresql.cnpg.io_poolers.yaml",
+        "sha256": "fc3193ea04fe7c95ab4eb0f814007c35b4d16cc6ac8e854c11211570ab7166a3"
+      }
+    ]
+  },
+  {
+    "preset": "elastic",
+    "repository": "elastic/cloud-on-k8s",
+    "ref": "v3.6.0",
+    "license": "Elastic-2.0",
+    "files": [
+      {
+        "path": "config/crds/v1/all-crds.yaml",
+        "sha256": "c11a0191c261999578af439079f9667a9f82b0694189612c33b48c1ffd6bd086"
+      }
+    ]
+  },
+  {
+    "preset": "keda",
+    "repository": "kedacore/keda",
+    "ref": "v2.21.2",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "path": "config/crd/bases/keda.sh_scaledjobs.yaml",
+        "sha256": "917ad920607b67f1eb18a7101e74d0a1643883d9f4d4a0b4fb4f78bbb1bc517f"
+      }
+    ]
+  },
+  {
+    "preset": "opstree-redis",
+    "repository": "OT-CONTAINER-KIT/redis-operator",
+    "ref": "v0.28.1",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "path": "config/crd/bases/redis.redis.opstreelabs.in_redis.yaml",
+        "sha256": "cc171533922160db87d59430c9dfc6e5ba0138637000fae872f153386bc63f17"
+      },
+      {
+        "path": "config/crd/bases/redis.redis.opstreelabs.in_redisclusters.yaml",
+        "sha256": "2d70bf2b2111023dfac0653d8128e07a43c6e6f6d2501fff3c5e59b8bee84b47"
+      },
+      {
+        "path": "config/crd/bases/redis.redis.opstreelabs.in_redisreplications.yaml",
+        "sha256": "01dbc57af9711bd81b38da181905fb70b4df9906118f877554d60ad258593bf1"
+      },
+      {
+        "path": "config/crd/bases/redis.redis.opstreelabs.in_redissentinels.yaml",
+        "sha256": "5b119926c54876486817e54213214516cb96c3e451c159ec2f54f00aafea1754"
+      }
+    ]
+  },
+  {
+    "preset": "rabbitmq",
+    "repository": "rabbitmq/cluster-operator",
+    "ref": "v2.23.3",
+    "license": "MPL-2.0",
+    "files": [
+      {
+        "path": "config/crd/bases/rabbitmq.com_rabbitmqclusters.yaml",
+        "sha256": "958bd71a52210784cb92afeed7695cb369bb3e2255ec8fa7c22c4b39cc27678a"
+      }
+    ]
+  },
+  {
+    "preset": "spotahome-redis",
+    "repository": "spotahome/redis-operator",
+    "ref": "v1.2.4",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "path": "manifests/databases.spotahome.com_redisfailovers.yaml",
+        "sha256": "9432313e682415cb968820a9524ef51d90953ba3d877a888afc659bcd291c255"
+      }
+    ]
+  },
+  {
+    "preset": "strimzi",
+    "repository": "strimzi/strimzi-kafka-operator",
+    "ref": "1.4.0",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "path": "install/cluster-operator/040-Crd-kafka.yaml",
+        "sha256": "fe17d1eef1c859567bde41a1bdb4eb5751752d405839c8c1a42fe46547013fc6"
+      },
+      {
+        "path": "install/cluster-operator/041-Crd-kafkaconnect.yaml",
+        "sha256": "375e4b1fea39cb6220a3013bf2e63bc69a771bc154c7b615778f451a3d4df832"
+      },
+      {
+        "path": "install/cluster-operator/042-Crd-strimzipodset.yaml",
+        "sha256": "e669bc6b5bbebd4dd911e5ad0b9817cbbee9b920f1a8a1ab0fc8dda116bb2fc8"
+      },
+      {
+        "path": "install/cluster-operator/045-Crd-kafkanodepool.yaml",
+        "sha256": "4ed765d914883518081d7425a32137c22ed518a2e48f3c13ab1834c982c96917"
+      }
+    ]
+  },
+  {
+    "preset": "strimzi",
+    "repository": "strimzi/strimzi-kafka-operator",
+    "ref": "0.51.0",
+    "license": "Apache-2.0",
+    "fixed": true,
+    "files": [
+      {
+        "path": "install/cluster-operator/040-Crd-kafka.yaml",
+        "sha256": "4966bceb2f85a238132fb3ba7e8b37fe86b28cf30344c15d4cf2b77bc7c2c951"
+      },
+      {
+        "path": "install/cluster-operator/041-Crd-kafkaconnect.yaml",
+        "sha256": "6a0f64d67f4ee60a2cff51cd29ac54f02413d3c972dd560d8b760d90b18a7282"
+      },
+      {
+        "path": "install/cluster-operator/042-Crd-strimzipodset.yaml",
+        "sha256": "9a9a3f94c2dd888b3457322c569951809d7dfc872fd831fad2793fd47ff7ee89"
+      },
+      {
+        "path": "install/cluster-operator/045-Crd-kafkanodepool.yaml",
+        "sha256": "d7499207dd3767e4b1a4fcc33fe7966aeb2faf698c1940e450ad9b754e54915b"
+      }
+    ]
+  }
+]

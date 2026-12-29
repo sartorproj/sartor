@@ -1,0 +1,14 @@
+name: argo-rollouts
+description: Argo Rollouts
+kinds:
+- group: argoproj.io
+  kind: Rollout
+  resource: rollouts
+  versions: [v1alpha1]
+  components:
+  - name: pods
+    pods: {createdBy: ReplicaSet}
+    replicas: spec.replicas
+    podSpec: spec.template.spec
+    # A Rollout can take its pod template from a Deployment instead.
+    templateRef: spec.workloadRef

@@ -1,0 +1,72 @@
+name: opstree-redis
+description: Redis with the Opstree operator (OT-CONTAINER-KIT/redis-operator)
+kinds:
+- group: redis.redis.opstreelabs.in
+  kind: Redis
+  resource: redis
+  versions: [v1beta2]
+  components:
+  - name: redis
+    pods: {createdBy: StatefulSet, name: "{name}"}
+    containers:
+    - name: "{name}"
+      resources: spec.kubernetesConfig.resources
+    - name: redis-exporter
+      when: spec.redisExporter.enabled
+      resources: spec.redisExporter.resources
+- group: redis.redis.opstreelabs.in
+  kind: RedisCluster
+  resource: redisclusters
+  versions: [v1beta2]
+  # Leaders and followers share spec.redisExporter.resources, so the exporter
+  # is not sized.
+  components:
+  - name: leader
+    pods: {createdBy: StatefulSet, name: "{name}-leader"}
+    replicas: spec.redisLeader.replicas
+    containers:
+    - name: "{name}-leader"
+      resources: spec.redisLeader.resources
+      inheritsFrom: spec.kubernetesConfig.resources
+  - name: follower
+    pods: {createdBy: StatefulSet, name: "{name}-follower"}
+    replicas: spec.redisFollower.replicas
+    containers:
+    - name: "{name}-follower"
+      resources: spec.redisFollower.resources
+      inheritsFrom: spec.kubernetesConfig.resources
+- group: redis.redis.opstreelabs.in
+  kind: RedisReplication
+  resource: redisreplications
+  versions: [v1beta2]
+  components:
+  - name: redis
+    pods: {createdBy: StatefulSet, name: "{name}"}
+    replicas: spec.clusterSize
+    containers:
+    - name: "{name}"
+      resources: spec.kubernetesConfig.resources
+    - name: redis-exporter
+      when: spec.redisExporter.enabled
+      resources: spec.redisExporter.resources
+  - name: sentinel
+    when: spec.sentinel
+    pods: {createdBy: StatefulSet, name: "{name}-s"}
+    replicas: spec.sentinel.size
+    containers:
+    - name: sentinel
+      resources: spec.sentinel.resources
+- group: redis.redis.opstreelabs.in
+  kind: RedisSentinel
+  resource: redissentinels
+  versions: [v1beta2]
+  components:
+  - name: sentinel
+    pods: {createdBy: StatefulSet, name: "{name}-sentinel"}
+    replicas: spec.clusterSize
+    containers:
+    - name: "{name}-sentinel"
+      resources: spec.kubernetesConfig.resources
+    - name: redis-exporter
+      when: spec.redisExporter.enabled
+      resources: spec.redisExporter.resources

@@ -1,0 +1,26 @@
+name: spotahome-redis
+description: Redis with the Spotahome operator
+kinds:
+- group: databases.spotahome.com
+  kind: RedisFailover
+  resource: redisfailovers
+  versions: [v1]
+  components:
+  - name: redis
+    pods: {createdBy: StatefulSet, name: "rfr-{name}"}
+    replicas: spec.redis.replicas
+    containers:
+    - name: redis
+      resources: spec.redis.resources
+    - name: redis-exporter
+      when: spec.redis.exporter.enabled
+      resources: spec.redis.exporter.resources
+  - name: sentinel
+    pods: {createdBy: Deployment, name: "rfs-{name}"}
+    replicas: spec.sentinel.replicas
+    containers:
+    - name: sentinel
+      resources: spec.sentinel.resources
+    - name: sentinel-exporter
+      when: spec.sentinel.exporter.enabled
+      resources: spec.sentinel.exporter.resources

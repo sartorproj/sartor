@@ -1,0 +1,17 @@
+name: rabbitmq
+description: RabbitMQ with the cluster operator
+kinds:
+- group: rabbitmq.com
+  kind: RabbitmqCluster
+  resource: rabbitmqclusters
+  versions: [v1beta1]
+  components:
+  - name: server
+    pods: {createdBy: StatefulSet, name: "{name}-server"}
+    replicas: spec.replicas
+    # Sidecars are added through the override.
+    podSpec: spec.override.statefulSet.spec.template.spec
+    containers:
+    - name: rabbitmq
+      resources: spec.resources
+      overriddenBy: spec.override.statefulSet.spec.template.spec.containers[name=rabbitmq].resources

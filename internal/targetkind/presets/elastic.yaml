@@ -1,0 +1,17 @@
+name: elastic
+description: Elasticsearch with Elastic Cloud on Kubernetes (ECK)
+kinds:
+- group: elasticsearch.k8s.elastic.co
+  kind: Elasticsearch
+  resource: elasticsearches
+  versions: [v1]
+  components:
+  - name: "{item.name}"
+    forEach: spec.nodeSets
+    pods: {createdBy: StatefulSet, name: "{name}-es-{item.name}"}
+    replicas: item.count
+    podSpec: item.podTemplate.spec
+    containers:
+    - name: elasticsearch
+      resources: item.podTemplate.spec.containers[name=elasticsearch].resources
+      overriddenBy: item.resources
