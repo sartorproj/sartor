@@ -64,7 +64,14 @@ spec:
                 description: |-
                   AnalysisWindow is the time window for metrics analysis.
                   Overrides the Atelier's defaultAnalysisWindow.
+                maxLength: 64
                 type: string
+                x-kubernetes-validations:
+                - message: must be a duration in hours, minutes and seconds, such
+                    as 168h or 1h30m; days are not supported, so write 168h instead
+                    of 7d
+                  rule: self.matches('^[+-]?(0|(([0-9]+[.]?[0-9]*|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                    && duration(self) <= duration('2562047h')
               excludeContainers:
                 description: ExcludeContainers is a list of container names to exclude
                   from optimization.

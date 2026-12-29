@@ -43,7 +43,7 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 |-------|-------------|
 | `readyCondition` | Status of the `Ready` condition (`True`, `False`, or empty) |
 | `analyzedCondition` | Status of the `Analyzed` condition; absent before the first analysis attempt |
-| `analyzedReason` | Reason of the `Analyzed` condition, for example `AnalysisComplete`, `FitProfileFallback`, `MetricsQueryError` or `NoMetrics` |
+| `analyzedReason` | Reason of the `Analyzed` condition, for example `AnalysisComplete`, `FitProfileFallback`, `InvalidAnalysisWindow`, `MetricsQueryError` or `NoMetrics` |
 | `analyzedMessage` | Message of the `Analyzed` condition |
 | `nextAnalysisTime` | When the next analysis is scheduled (RFC 3339, UTC); absent when none is scheduled |
 | `consecutiveFailures` | Failed analyses since the last successful one (`0` when healthy); retries back off exponentially |
@@ -64,7 +64,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 |-------|-------------|
 | `status.lastAnalysis.replicas` | Desired replica count of the target at analysis time, read from kube-state-metrics in the same metrics backend as the usage (`kube_deployment_spec_replicas`, `kube_statefulset_replicas`, or `kube_daemonset_status_desired_number_scheduled` for a DaemonSet), scoped by the Atelier's `prometheus.clusterLabel` and `spec.target.cluster`. Unset (not `0`) when the series is missing or the query fails; `0` means the workload is scaled to zero. With an HPA it is the replica count at that moment. |
 | `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
-| `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured. |
+| `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured, or `InvalidAnalysisWindow` when the [analysis window can't be read](configuration.md#durations) and another one was used. |
 | `status.lastAnalysis.signals[]`, `status.provisioning`, `UnderProvisioned` condition | [OOM kills and throttling](#oom-kills-and-throttling) |
 | `status.lastAnalysis.confidence`, `LowConfidence` condition | [Recommendation confidence](#recommendation-confidence) |
 | `status.autoscalers[]` | Detected HPAs, VPAs and KEDA ScaledObjects. Besides `kind`, `name`, `updateMode`, `utilizationResources` and `managedBy`: `minReplicas`/`maxReplicas` (KEDA defaults 0/100 when unset), `utilizationTargets` (`resource`, optional `container`, `averageUtilization` in percent) and `otherMetrics` (the other metrics or triggers, for example `External queue_depth`, `cpu AverageValue`, `rabbitmq`). |

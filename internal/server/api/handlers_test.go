@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -152,6 +153,23 @@ func TestHandler_ListTailorings(t *testing.T) {
 			assert.Len(t, summaries, tt.expectedCount)
 		})
 	}
+}
+
+// TestHandler_ListTailorings_UnreadableDuration: a stored duration that can't
+// be read must not hide the Tailorings.
+func TestHandler_ListTailorings_UnreadableDuration(t *testing.T) {
+	tailoring := func(name, window string) *autoscalingv1alpha1.Tailoring {
+		return &autoscalingv1alpha1.Tailoring{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps"},
+			Spec:       autoscalingv1alpha1.TailoringSpec{AnalysisWindow: ptr.To(autoscalingv1alpha1.Duration(window))},
+		}
+	}
+	handler := NewHandler(newFakeClient(tailoring("example-api", "168h"), tailoring("example-worker", "7d")))
+	w := httptest.NewRecorder()
+	handler.ListTailorings(w, httptest.NewRequest(http.MethodGet, "/api/v1/tailorings", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), "example-api")
+	assert.Contains(t, w.Body.String(), "example-worker")
 }
 
 func TestHandler_ListTailorings_AnalysisHealth(t *testing.T) {

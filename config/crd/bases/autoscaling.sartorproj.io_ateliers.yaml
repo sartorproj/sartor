@@ -117,7 +117,14 @@ spec:
                 default: 168h
                 description: DefaultAnalysisWindow is the default time window for
                   metrics analysis.
+                maxLength: 64
                 type: string
+                x-kubernetes-validations:
+                - message: must be a duration in hours, minutes and seconds, such
+                    as 168h or 1h30m; days are not supported, so write 168h instead
+                    of 7d
+                  rule: self.matches('^[+-]?(0|(([0-9]+[.]?[0-9]*|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                    && duration(self) <= duration('2562047h')
               gitProvider:
                 description: GitProvider defines the Git provider connection settings.
                 properties:
@@ -183,7 +190,14 @@ spec:
                     default: 168h
                     description: CooldownPeriod is the minimum time between PRs for
                       the same workload.
+                    maxLength: 64
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be a duration in hours, minutes and seconds, such
+                        as 168h or 1h30m; days are not supported, so write 168h instead
+                        of 7d
+                      rule: self.matches('^[+-]?(0|(([0-9]+[.]?[0-9]*|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                        && duration(self) <= duration('2562047h')
                   labels:
                     description: Labels are labels to add to PRs created by Sartor.
                     items:

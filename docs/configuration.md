@@ -16,8 +16,19 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 | `prSettings` | PRSettingsConfig | No | Pull request behavior settings |
 | `argocd` | ArgoCDConfig | No | ArgoCD integration settings |
 | `batchMode` | bool | No | Batch multiple changes into single PR |
-| `defaultAnalysisWindow` | Duration | No | Default time window for analysis (default: 168h) |
+| `defaultAnalysisWindow` | [Duration](#durations) | No | Default time window for analysis (default: 168h) |
 | `recommendationPolicy` | RecommendationPolicy | No | Default limit policy and guards for every Tailoring; see [RecommendationPolicy](#recommendationpolicy) |
+
+### Durations
+
+`defaultAnalysisWindow`, `prSettings.cooldownPeriod` and a Tailoring's `analysisWindow` are written in hours, minutes and seconds, for example `168h`, `1h30m` or `90m`. Days and weeks are not supported: write `168h`, not `7d`. The API server rejects other values.
+
+Older CRDs accepted any text, so a value that can't be read may still be stored. It counts as unset, until you correct it:
+
+- For `analysisWindow` the Atelier's `defaultAnalysisWindow` is used, and `168h` when that can't be read either. The `Analyzed` condition of the Tailoring stays `True`, with reason `InvalidAnalysisWindow` and a message that names the value and the window used.
+- For `cooldownPeriod`, `168h` is used. The Atelier gets the condition `DurationsValid` with status `False`, which names the fields. It is absent when all durations can be read.
+
+Kubernetes 1.25 to 1.32 refuses status updates of an object while it holds such a value. There, the Tailoring is not analyzed until you correct it and the conditions above don't appear; the controller's log has the reason. Other Tailorings are not affected. This lists the Tailorings' values: `kubectl get tailorings -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,WINDOW:.spec.analysisWindow`.
 
 ### PrometheusConfig
 
@@ -181,7 +192,7 @@ The `Tailoring` resource is namespace-scoped and defines per-workload optimizati
 | `target` | TargetRef | Yes | Workload to optimize |
 | `fitProfileRef` | FitProfileRef | Yes | FitProfile with the recommendation strategy and its parameters |
 | `writeBack` | WriteBackConfig | Yes | GitOps configuration |
-| `analysisWindow` | Duration | No | Time window for metrics (default from Atelier) |
+| `analysisWindow` | [Duration](#durations) | No | Time window for metrics (default from Atelier) |
 | `paused` | bool | No | Dry-run mode (no PRs created) |
 | `excludeContainers` | []string | No | Containers that get no recommendation and are never written to Git, such as sidecars |
 | `recommendationPolicy` | RecommendationPolicy | No | Overrides fields of the Atelier's `recommendationPolicy` for this workload |

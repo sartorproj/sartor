@@ -400,7 +400,7 @@ var _ = Describe("Atelier Controller", func() {
 		})
 
 		It("Should store PR settings configuration", func() {
-			cooldown := metav1.Duration{Duration: 7 * 24 * time.Hour}
+			cooldown := autoscalingv1alpha1.NewDuration(7 * 24 * time.Hour)
 			minChange := int32(15)
 
 			atelier := &autoscalingv1alpha1.Atelier{
@@ -419,7 +419,7 @@ var _ = Describe("Atelier Controller", func() {
 						},
 					},
 					PRSettings: &autoscalingv1alpha1.PRSettingsConfig{
-						CooldownPeriod:   &cooldown,
+						CooldownPeriod:   cooldown,
 						MinChangePercent: &minChange,
 						BaseBranch:       "main",
 						BranchPrefix:     "sartor/",
@@ -435,7 +435,7 @@ var _ = Describe("Atelier Controller", func() {
 				return err == nil && created.Spec.PRSettings != nil
 			}, timeout, interval).Should(BeTrue())
 
-			Expect(created.Spec.PRSettings.CooldownPeriod.Duration).Should(Equal(7 * 24 * time.Hour))
+			Expect(created.Spec.PRSettings.CooldownPeriod.Parse()).Should(Equal(7 * 24 * time.Hour))
 			Expect(*created.Spec.PRSettings.MinChangePercent).Should(Equal(int32(15)))
 			Expect(created.Spec.PRSettings.BaseBranch).Should(Equal("main"))
 			Expect(created.Spec.PRSettings.BranchPrefix).Should(Equal("sartor/"))
@@ -502,7 +502,7 @@ var _ = Describe("Atelier Controller", func() {
 		})
 
 		It("Should store batch mode and default analysis window", func() {
-			window := metav1.Duration{Duration: 14 * 24 * time.Hour}
+			window := autoscalingv1alpha1.NewDuration(14 * 24 * time.Hour)
 
 			atelier := &autoscalingv1alpha1.Atelier{
 				ObjectMeta: metav1.ObjectMeta{
@@ -520,7 +520,7 @@ var _ = Describe("Atelier Controller", func() {
 						},
 					},
 					BatchMode:             true,
-					DefaultAnalysisWindow: &window,
+					DefaultAnalysisWindow: window,
 				},
 			}
 			Expect(k8sClient.Create(ctx, atelier)).Should(Succeed())
@@ -532,7 +532,7 @@ var _ = Describe("Atelier Controller", func() {
 			}, timeout, interval).Should(BeTrue())
 
 			Expect(created.Spec.BatchMode).Should(BeTrue())
-			Expect(created.Spec.DefaultAnalysisWindow.Duration).Should(Equal(14 * 24 * time.Hour))
+			Expect(created.Spec.DefaultAnalysisWindow.Parse()).Should(Equal(14 * 24 * time.Hour))
 		})
 	})
 

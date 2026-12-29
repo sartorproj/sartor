@@ -65,7 +65,7 @@ type prEnv struct {
 	key    client.ObjectKey
 }
 
-func newPREnv(t *testing.T) *prEnv {
+func newPREnv(t *testing.T, configure ...func(*envtest.Environment)) *prEnv {
 	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS not set; envtest binaries unavailable")
@@ -74,6 +74,9 @@ func newPREnv(t *testing.T) *prEnv {
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
+	}
+	for _, f := range configure {
+		f(env)
 	}
 	cfg, err := env.Start()
 	require.NoError(t, err)
@@ -94,7 +97,7 @@ func newPREnv(t *testing.T) *prEnv {
 				Type: autoscalingv1alpha1.GitProviderGitHub, SecretRef: corev1.SecretReference{Name: "git"},
 			}
 			o.Spec.PRSettings = &autoscalingv1alpha1.PRSettingsConfig{
-				BaseBranch: "main", BranchPrefix: "sartor/", CooldownPeriod: &metav1.Duration{Duration: time.Nanosecond},
+				BaseBranch: "main", BranchPrefix: "sartor/", CooldownPeriod: autoscalingv1alpha1.NewDuration(time.Nanosecond),
 			}
 		case *autoscalingv1alpha1.Tailoring:
 			o.Spec.Paused = false

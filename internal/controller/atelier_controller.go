@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 )
@@ -48,6 +50,11 @@ const (
 	// ConditionTypeSecretRefsValid indicates all secretRefs point to Secrets
 	// the controller is allowed to read.
 	ConditionTypeSecretRefsValid = "SecretRefsValid"
+	// ConditionTypeDurationsValid is False when a duration in the spec can't be
+	// read, and absent otherwise.
+	ConditionTypeDurationsValid = "DurationsValid"
+	// ReasonInvalidDuration is the reason of that condition.
+	ReasonInvalidDuration = "InvalidDuration"
 
 	// ConnectivityCheckInterval is the interval between connectivity checks.
 	ConnectivityCheckInterval = 5 * time.Minute
@@ -94,6 +101,12 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		r.setCondition(atelier, ConditionTypeSecretRefsValid, metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error())
 	} else {
 		r.setCondition(atelier, ConditionTypeSecretRefsValid, metav1.ConditionTrue, "Valid", "All secretRefs are in the controller namespace")
+	}
+
+	if invalid := unreadableDurations(atelier); invalid != "" {
+		r.setCondition(atelier, ConditionTypeDurationsValid, metav1.ConditionFalse, ReasonInvalidDuration, invalid)
+	} else {
+		meta.RemoveStatusCondition(&atelier.Status.Conditions, ConditionTypeDurationsValid)
 	}
 
 	// Check Prometheus connectivity
@@ -159,6 +172,25 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		"managedTailorings", atelier.Status.ManagedTailorings)
 
 	return ctrl.Result{RequeueAfter: ConnectivityCheckInterval}, nil
+}
+
+// unreadableDurations names the settings with a duration that can't be read
+// and what is used instead; empty when there are none.
+func unreadableDurations(atelier *autoscalingv1alpha1.Atelier) string {
+	var invalid []string
+	check := func(name string, value *autoscalingv1alpha1.Duration, used time.Duration) {
+		if value == nil {
+			return
+		}
+		if _, err := value.Parse(); err != nil {
+			invalid = append(invalid, fmt.Sprintf("%s %q is not a valid duration, so %dh is used instead.", name, string(*value), int(used.Hours())))
+		}
+	}
+	check("spec.defaultAnalysisWindow", atelier.Spec.DefaultAnalysisWindow, analysis.DefaultWindow)
+	if atelier.Spec.PRSettings != nil {
+		check("spec.prSettings.cooldownPeriod", atelier.Spec.PRSettings.CooldownPeriod, defaultCooldown)
+	}
+	return strings.Join(invalid, " ")
 }
 
 // validateSecretRefs checks that every secretRef in the Atelier can be read

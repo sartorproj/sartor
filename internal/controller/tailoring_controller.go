@@ -65,6 +65,10 @@ const (
 	// configured and fell back to default strategy settings.
 	ReasonFitProfileFallback = "FitProfileFallback"
 
+	// ReasonInvalidAnalysisWindow is set on the Analyzed condition when the
+	// configured analysis window can't be read and another one was used.
+	ReasonInvalidAnalysisWindow = "InvalidAnalysisWindow"
+
 	// SartorIgnoreLabel is the label that indicates the PR should be ignored.
 	SartorIgnoreLabel = "sartor-ignore"
 
@@ -159,6 +163,11 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	logger.Info("Reconciling Tailoring", "name", tailoring.Name, "namespace", tailoring.Namespace)
 
+	if err := r.checkStatusWritable(ctx, tailoring); err != nil {
+		logger.Error(err, "Tailoring can't be analyzed until its spec is corrected", "name", tailoring.Name, "namespace", tailoring.Namespace)
+		return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+	}
+
 	// Get the Atelier configuration
 	atelier, err := r.getAtelier(ctx)
 	if err != nil {
@@ -191,7 +200,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	r.setWorkloadStatus(tailoring, view)
 
 	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
-	input := r.analysisInput(atelier, tailoring, view, profile)
+	input, windowFallback := r.analysisInput(atelier, tailoring, view, profile)
 	result, err := analysis.Analyze(ctx, promClient, input)
 	var calcErr *analysis.CalculationError
 	switch {
@@ -221,10 +230,14 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	tailoring.Status.ConsecutiveFailures = 0
 	r.verifyChanges(ctx, promClient, tailoring, input, logger)
 	tailoring.Status.NextAnalysisTime = &metav1.Time{Time: r.nextAnalysisAt(tailoring)}
-	if profile.fallback != "" {
+	switch {
+	case profile.fallback != "":
 		r.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, ReasonFitProfileFallback,
-			"Resource analysis completed with a fallback: "+profile.fallback)
-	} else {
+			strings.TrimSpace("Resource analysis completed with a fallback: "+profile.fallback+" "+windowFallback))
+	case windowFallback != "":
+		r.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, ReasonInvalidAnalysisWindow,
+			"Resource analysis completed with a fallback: "+windowFallback)
+	default:
 		r.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, "AnalysisComplete", "Resource analysis completed")
 	}
 
@@ -270,19 +283,32 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return r.updateStatusAndRequeue(ctx, tailoring, logger)
 }
 
+// checkStatusWritable returns an error when the API server refuses status
+// updates because of an unreadable analysisWindow in the spec, as Kubernetes
+// before 1.33 does. Without a saved status every retry would analyze again,
+// and open another pull request after the last one was closed.
+func (r *TailoringReconciler) checkStatusWritable(ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring) error {
+	if tailoring.Spec.AnalysisWindow == nil {
+		return nil
+	}
+	if _, err := tailoring.Spec.AnalysisWindow.Parse(); err == nil {
+		return nil
+	}
+	if err := r.Status().Update(ctx, tailoring.DeepCopy(), client.DryRunAll); apierrors.IsInvalid(err) {
+		return err
+	}
+	return nil
+}
+
 // analysisInput resolves the settings of the analysis of tailoring.
+// windowFallback says which analysis window could not be read, if any.
 func (r *TailoringReconciler) analysisInput(
 	atelier *autoscalingv1alpha1.Atelier,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	view *analysis.WorkloadView,
 	profile resolvedFitProfile,
-) analysis.Input {
-	window := analysis.DefaultWindow
-	if tailoring.Spec.AnalysisWindow != nil {
-		window = tailoring.Spec.AnalysisWindow.Duration
-	} else if atelier.Spec.DefaultAnalysisWindow != nil {
-		window = atelier.Spec.DefaultAnalysisWindow.Duration
-	}
+) (input analysis.Input, windowFallback string) {
+	window, windowFallback := analysis.ConfiguredWindow(tailoring, atelier)
 	safetyRails := r.getSafetyRails(atelier)
 	applySafetyRailsOverride(&safetyRails, profile.safetyRails)
 
@@ -301,7 +327,7 @@ func (r *TailoringReconciler) analysisInput(
 		SafetyRails:         safetyRails,
 		MinChangePercent:    getMinChangePercent(atelier),
 		Now:                 r.clock,
-	}
+	}, windowFallback
 }
 
 // updateStatusAndRequeue persists the status after an analysis and schedules
@@ -354,14 +380,19 @@ func applySafetyRailsOverride(safetyRails *recommender.SafetyRails, override *au
 	}
 }
 
+// defaultCooldown applies when the Atelier has no readable cooldownPeriod.
+const defaultCooldown = 7 * 24 * time.Hour
+
 // checkCooldownPeriod checks if the cooldown period has elapsed since the last PR update.
 func (r *TailoringReconciler) checkCooldownPeriod(tailoring *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) bool {
 	if tailoring.Status.LastPRUpdateTime == nil {
 		return true // No previous PR, cooldown doesn't apply
 	}
-	cooldown := 7 * 24 * time.Hour // Default 7 days
+	cooldown := defaultCooldown
 	if atelier.Spec.PRSettings != nil && atelier.Spec.PRSettings.CooldownPeriod != nil {
-		cooldown = atelier.Spec.PRSettings.CooldownPeriod.Duration
+		if d, err := atelier.Spec.PRSettings.CooldownPeriod.Parse(); err == nil {
+			cooldown = d
+		}
 	}
 	return time.Since(tailoring.Status.LastPRUpdateTime.Time) >= cooldown
 }

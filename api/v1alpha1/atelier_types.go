@@ -98,7 +98,7 @@ type PRSettingsConfig struct {
 	// CooldownPeriod is the minimum time between PRs for the same workload.
 	// +optional
 	// +kubebuilder:default="168h"
-	CooldownPeriod *metav1.Duration `json:"cooldownPeriod,omitempty"`
+	CooldownPeriod *Duration `json:"cooldownPeriod,omitempty"`
 
 	// MinChangePercent is the minimum percentage change required to create a PR.
 	// +optional
@@ -219,7 +219,7 @@ type AtelierSpec struct {
 	// DefaultAnalysisWindow is the default time window for metrics analysis.
 	// +optional
 	// +kubebuilder:default="168h"
-	DefaultAnalysisWindow *metav1.Duration `json:"defaultAnalysisWindow,omitempty"`
+	DefaultAnalysisWindow *Duration `json:"defaultAnalysisWindow,omitempty"`
 
 	// RecommendationPolicy is the default limit policy, memory sizing and
 	// runtime memory cap settings of every Tailoring. A Tailoring's

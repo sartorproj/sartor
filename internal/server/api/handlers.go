@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
@@ -339,26 +340,26 @@ type ExplanationResponse struct {
 
 func buildExplanationResponse(t *autoscalingv1alpha1.Tailoring) ExplanationResponse {
 	out := ExplanationResponse{Namespace: t.Namespace, Name: t.Name, Containers: []autoscalingv1alpha1.ContainerExplanation{}}
-	analysis := t.Status.LastAnalysis
+	last := t.Status.LastAnalysis
 	switch {
-	case analysis == nil:
+	case last == nil:
 		out.Reason = "The Tailoring has not been analyzed yet."
 		return out
-	case analysis.Explanation == nil:
+	case last.Explanation == nil:
 		out.Reason = "The last analysis did not record an explanation; it is recorded from the next analysis on."
 	default:
-		out.Strategy = analysis.Explanation.Strategy
-		out.AutoscalingFit = analysis.Explanation.AutoscalingFit
-		out.Policy, out.LimitRange = analysis.Explanation.Policy, analysis.Explanation.LimitRange
-		if len(analysis.Explanation.Containers) > 0 {
-			out.Containers = analysis.Explanation.Containers
+		out.Strategy = last.Explanation.Strategy
+		out.AutoscalingFit = last.Explanation.AutoscalingFit
+		out.Policy, out.LimitRange = last.Explanation.Policy, last.Explanation.LimitRange
+		if len(last.Explanation.Containers) > 0 {
+			out.Containers = last.Explanation.Containers
 		} else {
 			out.Reason = "The last analysis found no usage samples for any container of the workload."
 		}
 	}
-	ts := analysis.Timestamp
+	ts := last.Timestamp
 	out.AnalyzedAt = &ts
-	out.Window = analysis.AnalysisWindow.Duration.String()
+	out.Window = last.AnalysisWindow.Duration.String()
 	return out
 }
 
@@ -910,12 +911,7 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Determine analysis window
-	analysisWindow := 7 * 24 * time.Hour
-	if tailoring.Spec.AnalysisWindow != nil {
-		analysisWindow = tailoring.Spec.AnalysisWindow.Duration
-	} else if atelier.Spec.DefaultAnalysisWindow != nil {
-		analysisWindow = atelier.Spec.DefaultAnalysisWindow.Duration
-	}
+	analysisWindow, _ := analysis.ConfiguredWindow(tailoring, atelier)
 
 	// Query Prometheus for metrics
 	containerMetrics, err := promClient.GetContainerMetrics(ctx, tailoring.TargetNamespace(), metrics.Workload{

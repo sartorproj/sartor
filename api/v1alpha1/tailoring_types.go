@@ -208,7 +208,7 @@ type TailoringSpec struct {
 	// AnalysisWindow is the time window for metrics analysis.
 	// Overrides the Atelier's defaultAnalysisWindow.
 	// +optional
-	AnalysisWindow *metav1.Duration `json:"analysisWindow,omitempty"`
+	AnalysisWindow *Duration `json:"analysisWindow,omitempty"`
 
 	// Paused stops Sartor from creating new Cuts for this Tailoring.
 	// Recommendations are still calculated and shown in status.

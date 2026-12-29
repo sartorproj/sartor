@@ -240,7 +240,7 @@ func (in *AtelierSpec) DeepCopyInto(out *AtelierSpec) {
 	}
 	if in.DefaultAnalysisWindow != nil {
 		in, out := &in.DefaultAnalysisWindow, &out.DefaultAnalysisWindow
-		*out = new(metav1.Duration)
+		*out = new(Duration)
 		**out = **in
 	}
 	if in.RecommendationPolicy != nil {
@@ -985,7 +985,7 @@ func (in *PRSettingsConfig) DeepCopyInto(out *PRSettingsConfig) {
 	*out = *in
 	if in.CooldownPeriod != nil {
 		in, out := &in.CooldownPeriod, &out.CooldownPeriod
-		*out = new(metav1.Duration)
+		*out = new(Duration)
 		**out = **in
 	}
 	if in.MinChangePercent != nil {
@@ -1503,7 +1503,7 @@ func (in *TailoringSpec) DeepCopyInto(out *TailoringSpec) {
 	out.WriteBack = in.WriteBack
 	if in.AnalysisWindow != nil {
 		in, out := &in.AnalysisWindow, &out.AnalysisWindow
-		*out = new(metav1.Duration)
+		*out = new(Duration)
 		**out = **in
 	}
 	if in.ExcludeContainers != nil {
