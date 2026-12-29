@@ -53,18 +53,14 @@ To see what Sartor would save before you install it, run the read-only [`sartor 
 
 ### Installation
 
-#### Using Helm (Recommended)
+With Helm 3.8 or later:
 
 ```bash
-helm repo add sartor https://sartorproj.github.io/sartor
-helm install sartor sartor/sartor --namespace sartor-system --create-namespace
+helm install sartor oci://ghcr.io/sartorproj/charts/sartor \
+  --namespace sartor-system --create-namespace --wait
 ```
 
-#### Using kubectl
-
-```bash
-kubectl apply -f https://github.com/sartorproj/sartor/releases/latest/download/install.yaml
-```
+This installs the CRDs and the controller, which only recommends and changes nothing. The [chart's README](https://github.com/sartorproj/sartorproj-helm#readme) describes how to turn on pull requests, the API server and the UI, and how to upgrade. You can also [install from source](docs/getting-started.md#option-2-from-source).
 
 ### Basic Configuration
 
@@ -110,7 +106,7 @@ spec:
     branch: "main"
 ```
 
-3. **Start the controller with `--enable-git-writeback` and watch Sartor create optimization PRs.**
+3. **Start the controller with `--enable-git-writeback` (chart value `controller.gitWriteback.enabled`) and watch Sartor create optimization PRs.**
 
 ## Documentation
 
@@ -372,7 +368,7 @@ limitations under the License.
 
 ## Community
 
-- 📖 [Documentation](https://sartorproj.github.io/sartor)
+- 📖 [Documentation](docs/getting-started.md)
 - 💬 [Discussions](https://github.com/sartorproj/sartor/discussions)
 - 🐛 [Issue Tracker](https://github.com/sartorproj/sartor/issues)
 - 📧 [Email](mailto:info@sartorproj.io)
@@ -386,6 +382,6 @@ limitations under the License.
 
 <div align="center">
 
-[Website](https://sartorproj.io) • [Documentation](https://sartorproj.github.io/sartor) • [Blog](https://sartorproj.io/blog)
+[Website](https://sartorproj.io) • [Documentation](docs/getting-started.md) • [Blog](https://sartorproj.io/blog)
 
 </div>
