@@ -53,6 +53,11 @@ type Config struct {
 	// OwnerJoinOnly always selects pods through kube-state-metrics ownership
 	// series, skipping the probe and the pod-name fallback.
 	OwnerJoinOnly bool
+	// Transport sends the requests; nil uses a default one, configured with
+	// InsecureSkipVerify, which a given Transport ignores.
+	Transport http.RoundTripper
+	// GETOnly sends every query as GET instead of trying POST first.
+	GETOnly bool
 }
 
 // Client provides methods to query Prometheus for container metrics.
@@ -131,14 +136,15 @@ func NewClient(cfg Config) (*Client, error) {
 	user := endpoint.User
 	endpoint.User = nil // errors quote the endpoint
 
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: cfg.InsecureSkipVerify,
-		},
+	rt := cfg.Transport
+	if rt == nil {
+		rt = &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: cfg.InsecureSkipVerify,
+			},
+		}
 	}
-
-	var rt http.RoundTripper = transport
 	if cfg.Username != "" {
 		rt = &basicAuthRoundTripper{
 			username: cfg.Username,
@@ -156,6 +162,9 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	if len(params) > 0 {
 		rt = &queryParamsRoundTripper{params: params, rt: rt}
+	}
+	if cfg.GETOnly {
+		rt = getOnlyRoundTripper{rt: rt}
 	}
 
 	client, err := api.NewClient(api.Config{

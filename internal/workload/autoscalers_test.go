@@ -51,7 +51,7 @@ func autoscalerScheme(t *testing.T, withCRDs bool) *runtime.Scheme {
 	s := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(s))
 	if withCRDs {
-		for _, list := range []schema.GroupVersionKind{gvkVPAList, gvkScaledObjectList} {
+		for _, list := range []schema.GroupVersionKind{VPAListKind, ScaledObjectListKind} {
 			item := list.GroupVersion().WithKind(list.Kind[:len(list.Kind)-len("List")])
 			s.AddKnownTypeWithName(item, &unstructured.Unstructured{})
 			s.AddKnownTypeWithName(list, &unstructured.UnstructuredList{})

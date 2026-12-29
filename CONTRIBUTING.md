@@ -113,7 +113,7 @@ Then create a Pull Request on GitHub.
 ```
 sartor/
 ├── api/              # CRD definitions
-├── cmd/              # Entry points (controller, server)
+├── cmd/              # Entry points (controller, server, sartor CLI)
 ├── internal/         # Private packages
 │   ├── controller/   # Kubernetes controllers
 │   ├── gitops/       # Git operations

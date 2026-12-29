@@ -141,6 +141,9 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 
+	r.updateOpenCostStatus(ctx, atelier)
+	r.updatePricingStatus(atelier)
+
 	// Count managed Tailorings
 	tailoringList := &autoscalingv1alpha1.TailoringList{}
 	if err := r.List(ctx, tailoringList); err != nil {

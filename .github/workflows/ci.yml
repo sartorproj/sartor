@@ -137,3 +137,6 @@ jobs:
 
       - name: Build server
         run: go build -v -o bin/server ./cmd/server
+
+      - name: Build CLI
+        run: go build -v -o bin/sartor ./cmd/sartor

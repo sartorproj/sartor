@@ -19,7 +19,7 @@ When a Tailoring's FitProfile uses `strategy: dsp`, the controller runs two extr
 1. **Remove the trend**: The mean and the linear trend are subtracted, so neither the level nor the growth of the usage hides or imitates a pattern.
 2. **Find candidates**: A Fast Fourier Transform (FFT) gives the strength of every frequency. Those that are stronger than chance would explain (1% false alarm rate for a series in random order) are candidates.
 3. **Verify**: The autocorrelation says how closely the usage resembles itself one period earlier. It must have a distinct peak of at least 0.4 near a candidate. The series is not wrapped around, so only samples that exist are compared.
-4. **Choose**: The shortest period is used unless a longer one correlates clearly better. A period close to a day or a week is set to exactly 24h or 168h.
+4. **Choose**: The shortest period is used unless a longer one correlates clearly better. Usage that repeats daily also repeats every two or three days, so a multiple of a shorter period must correlate better by 0.3; for a day or a week, 0.05 is enough. A period close to a day or a week is set to exactly 24h or 168h.
 
 The history must contain **at least 3 cycles**: 3 days for a daily pattern, 21 days for a weekly one. With the default analysis window of 7 days, only the daily cycle of a workload with quiet weekends can be found. Use a longer analysis window on the Tailoring (or the Atelier's `defaultAnalysisWindow`) for weekly patterns.
 

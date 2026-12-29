@@ -38,7 +38,9 @@ func workloadReport(t *testing.T, items []autoscalingv1alpha1.Tailoring, rawQuer
 	t.Helper()
 	values, err := url.ParseQuery(rawQuery)
 	require.NoError(t, err)
-	q, err := parseWorkloadQuery(values)
+	prices, err := parsePricing(values)
+	require.NoError(t, err)
+	q, err := parseWorkloadQuery(values, prices)
 	require.NoError(t, err)
 	return buildWorkloadSavingsReport(items, q)
 }
@@ -704,7 +706,10 @@ func TestParseWorkloadQuery_Errors(t *testing.T) {
 		t.Run(tt.query, func(t *testing.T) {
 			values, err := url.ParseQuery(tt.query)
 			require.NoError(t, err)
-			_, err = parseWorkloadQuery(values)
+			prices, err := parsePricing(values)
+			if err == nil {
+				_, err = parseWorkloadQuery(values, prices)
+			}
 			assert.ErrorContains(t, err, tt.wantErr)
 		})
 	}
@@ -726,7 +731,9 @@ func TestParseWorkloadQuery_Valid(t *testing.T) {
 		t.Run(query, func(t *testing.T) {
 			values, err := url.ParseQuery(query)
 			require.NoError(t, err)
-			_, err = parseWorkloadQuery(values)
+			prices, err := parsePricing(values)
+			require.NoError(t, err)
+			_, err = parseWorkloadQuery(values, prices)
 			assert.NoError(t, err)
 		})
 	}

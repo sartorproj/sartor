@@ -27,6 +27,7 @@
 - 📊 **Flexible Recommendation Strategies**: Plugin-based system supporting percentile, DSP-based and ARIMA-based prediction
 - 🔬 **DSP-Based Prediction**: Advanced time series forecasting using FFT and autocorrelation (inspired by [Crane](https://gocrane.io))
 - 📉 **ARIMA Forecasting**: Seasonal ARIMA models size workloads for the upper prediction bound of their usage forecast
+- 🧭 **FitProfile Recommendation**: Every analysis classifies the usage pattern (steady, bursty, seasonal, HPA-driven, constrained) and recommends the strategy settings that suit it, with a confidence and a reason; opt-in auto mode applies them
 - 📈 **Peak Detection**: Advanced algorithms for detecting anomalous peaks in resource usage
 - 🧹 **Data Preprocessing**: Automatic imputation, outlier removal, and normalization
 - 🔄 **GitOps Integration**: Creates PRs for raw YAML, Helm, and Kustomize
@@ -37,9 +38,11 @@
 - 🛡️ **Safety Rails**: Configurable min/max limits to prevent over-optimization
 - 🧱 **Limit Policy and Guards**: Memory limit equals request and no cpu limit by default (configurable globally and per workload); memory limits never drop below runtime heap caps (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`), values always satisfy the namespace LimitRange, and every recommendation lists the guards that applied
 - ⏸️ **Dry-Run Mode**: Preview recommendations without creating PRs
-- 📈 **Cost-Aware**: OpenCost integration for cost-based prioritization (coming soon)
+- 📈 **Cost-Aware**: Savings in money, from built-in cloud prices, OpenCost or your own prices; see [PricingConfig](docs/configuration.md#pricingconfig)
 
 ## Quick Start
+
+To see what Sartor would save before you install it, run the read-only [`sartor scan`](docs/scan.md) with your kubeconfig.
 
 ### Prerequisites
 
@@ -112,6 +115,7 @@ spec:
 ## Documentation
 
 - [Getting Started Guide](docs/getting-started.md)
+- [Scan a Cluster](docs/scan.md) - A read-only savings report, without installing anything
 - [Configuration Reference](docs/configuration.md)
 - [Recommendation Strategies](docs/recommendation-strategies.md) - Percentile, DSP and ARIMA strategies
 - [Intent Profiles Explained](docs/intent-profiles.md)
@@ -283,7 +287,6 @@ These fields exist in the API but are not implemented yet:
 
 - **GitLab and Bitbucket**: only `gitProvider.type: github` can write back.
 - **ArgoCD**: Sartor checks connectivity (`status.argoCDConnected`), but `syncOnMerge`, `refreshOnPRCreate` and `hardRefresh` do nothing yet.
-- **OpenCost**: `spec.opencost` is not used by the controller.
 
 ## Concepts
 

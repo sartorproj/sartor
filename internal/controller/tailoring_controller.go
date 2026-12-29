@@ -218,6 +218,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	recommendations := result.Recommendations
 
 	r.setFitProfileCondition(tailoring, profile)
+	r.setProfileRecommendation(ctx, tailoring, result.Profile, profile, logger)
 	tailoring.Status.Scaling = result.Scaling
 	r.setRuntimeCapCondition(tailoring, result.Policy)
 	r.setProvisioning(tailoring, result.Provisioning)
@@ -264,7 +265,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	// Check if changes exceed threshold
-	minChangePercent := getMinChangePercent(atelier)
+	minChangePercent := MinChangePercent(atelier)
 	if !result.NeedsHigherLimit && !recommender.ShouldCreateCut(recommendations, currentResources, minChangePercent) {
 		logger.Info("Changes do not exceed threshold, skipping PR creation")
 		r.withholdWriteBack(ctx, tailoring, atelier, currentResources, "BelowThreshold", "Resource changes below threshold", logger)
@@ -309,7 +310,7 @@ func (r *TailoringReconciler) analysisInput(
 	profile resolvedFitProfile,
 ) (input analysis.Input, windowFallback string) {
 	window, windowFallback := analysis.ConfiguredWindow(tailoring, atelier)
-	safetyRails := r.getSafetyRails(atelier)
+	safetyRails := SafetyRails(atelier)
 	applySafetyRailsOverride(&safetyRails, profile.safetyRails)
 
 	return analysis.Input{
@@ -325,7 +326,8 @@ func (r *TailoringReconciler) analysisInput(
 		EnableNormalization: profile.enableNormalization,
 		Policy:              recommendationPolicy(atelier, tailoring),
 		SafetyRails:         safetyRails,
-		MinChangePercent:    getMinChangePercent(atelier),
+		MinChangePercent:    MinChangePercent(atelier),
+		Profile:             profileOptions(tailoring, profile),
 		Now:                 r.clock,
 	}, windowFallback
 }
@@ -397,8 +399,8 @@ func (r *TailoringReconciler) checkCooldownPeriod(tailoring *autoscalingv1alpha1
 	return time.Since(tailoring.Status.LastPRUpdateTime.Time) >= cooldown
 }
 
-// getMinChangePercent returns the minimum change percentage threshold from atelier settings.
-func getMinChangePercent(atelier *autoscalingv1alpha1.Atelier) int32 {
+// MinChangePercent returns the minimum change percentage threshold from atelier settings.
+func MinChangePercent(atelier *autoscalingv1alpha1.Atelier) int32 {
 	minChangePercent := int32(analysis.DefaultMinChangePercent)
 	if atelier.Spec.PRSettings != nil && atelier.Spec.PRSettings.MinChangePercent != nil {
 		minChangePercent = *atelier.Spec.PRSettings.MinChangePercent
@@ -438,8 +440,8 @@ func metricsSourceFailure(atelier *autoscalingv1alpha1.Atelier, err error) (reas
 	return reason, fmt.Sprintf("failed to get %s secret: %v", factory.DisplayName(atelier), err)
 }
 
-// getSafetyRails extracts safety rails from the Atelier.
-func (r *TailoringReconciler) getSafetyRails(atelier *autoscalingv1alpha1.Atelier) recommender.SafetyRails {
+// SafetyRails extracts safety rails from the Atelier.
+func SafetyRails(atelier *autoscalingv1alpha1.Atelier) recommender.SafetyRails {
 	rails := recommender.SafetyRails{}
 
 	if atelier.Spec.SafetyRails != nil {

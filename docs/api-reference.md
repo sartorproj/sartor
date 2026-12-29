@@ -27,6 +27,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/analytics/top-gains` | [Containers with the largest reclaimable requests](#top-gains) |
 | `GET /api/v1/analytics/verified-savings` | [What merged pull requests saved](#verified-savings), and whether the workloads still had enough cpu and memory |
 | `GET /api/v1/analytics/fleet` | [Total requests, limits and usage over time](#fleet-overview) |
+| `GET /api/v1/discovery/report` | [What right-sizing every workload of the cluster would save](#discovery-report), also without Tailorings (when enabled) |
 | `GET /api/v1/fitprofiles`, `GET /api/v1/fitprofiles/{namespace}/{name}` | FitProfiles |
 | `GET /api/v1/strategies`, `GET /api/v1/strategies/{name}` | Recommendation strategies and their parameter schemas |
 | `GET /api/v1/metrics/{namespace}/{tailoring}` | P95/P99 usage of a Tailoring's containers |
@@ -70,6 +71,10 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | `noCPULimit` | `true` when no container has a cpu limit, so none can be throttled; absent when one has a limit or it is not known |
 | `signalsUnknown` | `true` when the OOM kills or the throttling of at least one container are unknown, so `oomKills` and `maxCpuThrottledPercent` can be too low; absent otherwise and before the first analysis |
 | `confidenceScore`, `confidenceLevel` | Score (`0` to `100`) and level (`high`, `medium`, `low`) of `status.lastAnalysis.confidence` ([Recommendation confidence](#recommendation-confidence)); absent before the first analysis with it |
+| `workloadPattern` | Usage pattern of the workload, from `status.profileRecommendation.pattern` ([Profile recommendation](#profile-recommendation)); absent before the first analysis |
+| `recommendedStrategy` | Strategy that suits the pattern; absent before the first analysis |
+| `profileConfidence` | How certain the pattern is, 0-100; absent before the first analysis |
+| `profileMatchesActive` | Whether the last analysis used about the recommended settings; absent before the first analysis |
 
 ## Tailoring Status Fields
 
@@ -78,10 +83,11 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | Field | Description |
 |-------|-------------|
 | `status.lastAnalysis.replicas` | Desired replica count of the target at analysis time, read from kube-state-metrics in the same metrics backend as the usage (`kube_deployment_spec_replicas`, `kube_statefulset_replicas`, or `kube_daemonset_status_desired_number_scheduled` for a DaemonSet), scoped by the Atelier's `prometheus.clusterLabel` and `spec.target.cluster`. Unset (not `0`) when the series is missing or the query fails; `0` means the workload is scaled to zero. With an HPA it is the replica count at that moment. |
-| `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
+| `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured, or reason `RecommendedProfileApplied` when `spec.fitProfileMode: auto` used the recommended settings instead; the message names them. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
 | `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured, or `InvalidAnalysisWindow` when the [analysis window can't be read](configuration.md#durations) and another one was used. |
 | `status.lastAnalysis.signals[]`, `status.provisioning`, `UnderProvisioned` condition | [OOM kills and throttling](#oom-kills-and-throttling) |
 | `status.lastAnalysis.confidence`, `LowConfidence` condition | [Recommendation confidence](#recommendation-confidence) |
+| `status.profileRecommendation` | The usage pattern and the strategy settings that suit it; see [Profile recommendation](#profile-recommendation). |
 | `status.autoscalers[]` | Detected HPAs, VPAs and KEDA ScaledObjects. Besides `kind`, `name`, `updateMode`, `utilizationResources` and `managedBy`: `minReplicas`/`maxReplicas` (KEDA defaults 0/100 when unset), `utilizationTargets` (`resource`, optional `container`, `averageUtilization` in percent) and `otherMetrics` (the other metrics or triggers, for example `External queue_depth`, `cpu AverageValue`, `rabbitmq`). |
 | `status.scaling` | How the recommendation was combined with the autoscalers; see [Scaling summary](#scaling-summary). |
 | `status.prState`, `status.mergedAt`, `status.ignored` | What became of the last pull or merge request: `open`, `merged` or `closed`, the provider's merge time, and whether it was closed with the `sartor-ignore` label. Kept current by the controller with `--track-pull-requests`; see [Pull request fields](configuration.md#pull-request-fields). |
@@ -171,6 +177,40 @@ status:
 | `windows[].containers[]` | `p95CPU`, `p99CPU`, `p95Memory` and `p99Memory` of the busiest pod, as in `status.lastAnalysis.containers`; an absent value is unknown |
 
 The `LowConfidence` condition is `True` with reason `LowConfidence` when the level is `low`, and `False` with reason `SufficientConfidence` otherwise. Its message has the score and the reasons. The MCP tools `list_recommendations` and `apply_recommendations` return `score`, `level` and `reasons` as `confidence`.
+
+### Profile Recommendation
+
+`status.profileRecommendation` is written by every successful analysis; a failed one leaves it as it is. [FitProfile recommendation](configuration.md#fitprofile-recommendation) explains how it is used.
+
+```json
+{
+  "pattern": "seasonal",
+  "strategy": "dsp",
+  "parameters": {"maxChangePercent": 50},
+  "confidence": 92,
+  "reason": "CPU usage of container app repeats daily (24h autocorrelation 0.87) and peaks at 3.1x its daily low, so a seasonal profile fits better than a flat percentile.",
+  "evidence": [
+    {"key": "history", "label": "Usage history", "value": "7.0 days"},
+    {"key": "autocorrelation24h", "label": "24h autocorrelation of CPU usage of container app", "value": "0.87"},
+    {"key": "dailySwingRatio", "label": "Daily high to low ratio of CPU usage of container app", "value": "3.1"}
+  ],
+  "matchesActive": false,
+  "applied": false,
+  "evaluatedAt": "2026-01-02T03:04:05Z"
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `pattern` | `steady`, `bursty`, `seasonal`, `hpaDriven`, `constrained`, `irregular` or `unknown` ([what they mean](recommendation-strategies.md#choosing-a-strategy)). New patterns can be added. |
+| `strategy`, `parameters` | The recommended settings, in the format of a FitProfile. Parameters that are left out keep the strategy's defaults; `maxChangePercent` is the FitProfile's own. For `unknown` they are the settings in use. |
+| `fitProfileRef` | An existing FitProfile with about these settings; absent when there is none. |
+| `confidence` | How certain the pattern is, 0-100; `0` for `unknown`. Not the same as `status.lastAnalysis.confidence` ([Recommendation confidence](#recommendation-confidence)). |
+| `reason` | One sentence that explains the recommendation. |
+| `evidence[]` | The measured values behind the pattern: a stable `key`, a `label` and the `value` as text. A signal without metrics has the value `unknown`. |
+| `matchesActive` | `true` when the analysis used about these settings: the same strategy, with buffers at most 5 percentage points off. Also `true` for `unknown`. |
+| `applied` | `true` when `spec.fitProfileMode: auto` used these settings instead of the FitProfile's. |
+| `evaluatedAt` | Time of the analysis. |
 
 ### Recommendation History
 
@@ -540,7 +580,9 @@ A Tailoring is included when it has a last analysis, a replica count (`status.la
 | `pricingProvider` | no | Use the [built-in prices](#built-in-prices) of `aws`, `azure` or `gcp` |
 | `pricingRegion` | no | Region of `pricingProvider`, for example `eu-central-1`; the provider's default region when left out |
 
-There are no default prices: without a price parameter the response has no `cost` and no `pricing`. With only `cpuPricePerCoreHour` or only `memPricePerGiBHour`, the cost covers only that resource. These prices are in whatever currency they are given in. The monthly figures are the hourly ones x 730.
+Prices that the request does not give come from [`spec.pricing`](configuration.md#pricingconfig) of the Atelier. Without it there are no default prices: a response without a price parameter has no `cost` and no `pricing`. The order is: price parameters, `pricingProvider`, the prices in `spec.pricing`, its `source`. `pricingProvider` prices both resources, so nothing from `spec.pricing` is used with it.
+
+Without `spec.pricing`, and with only `cpuPricePerCoreHour` or only `memPricePerGiBHour`, the cost covers only that resource. These prices are in whatever currency they are given in. The monthly figures are the hourly ones x 730.
 
 With `pricingProvider`, both resources are priced from the built-in table. `cpuPricePerCoreHour` and `memPricePerGiBHour` each replace the built-in price of their resource, for example to use a negotiated CPU price with the listed memory price; give it in USD then, the currency of the table.
 
@@ -581,9 +623,10 @@ With `pricingProvider`, both resources are priced from the built-in table. `cpuP
 | `cpu.netPercent`, `memory.netPercent` | `netCores` / `totalRequestedCores` (`netGiB` / `totalRequestedGiB`) x 100: positive when requests shrink, negative when they grow. `null` when the total is zero (no included Tailorings, zero replicas, or no current requests). |
 | `cost` | Only with a price: the same three figures priced per hour and per month (730 hours) |
 | `tailorings` (top level) | How many Tailorings exist, were included and were skipped, by reason |
-| `pricing` | The prices used; absent without a price parameter |
-| `pricing.source` | `static` when a price comes from the built-in table, `override` when all prices were given in the request |
-| `pricing.provider`, `pricing.region`, `pricing.currency`, `pricing.asOf` | Only with `source: static`: the table row used, and the day its price was read from the provider |
+| `pricing` | The prices used; absent without a price parameter and without `spec.pricing` |
+| `pricing.source` | `static` when a price comes from the built-in table, `opencost` when one comes from OpenCost, `override` when all prices were given in the request or in `spec.pricing` |
+| `pricing.provider`, `pricing.region`, `pricing.currency`, `pricing.asOf` | With `source: static`: the table row used, and the day its price was read from the provider. With `source: opencost` only `asOf`, the day the price was computed: OpenCost does not report its currency. |
+| `pricing.note` | Why the source in `spec.pricing` was not used, or why a resource has no price. Absent when there is nothing to report. |
 
 With no Tailorings the response is `200` with zero totals, `netPercent: null`, and empty `byCluster` and `byNamespace` lists.
 
@@ -640,7 +683,7 @@ All parameters are optional; unknown parameters are ignored. Filters combine wit
 | `conflicts` | | `true`: only rows with autoscaler conflicts; `false`: only rows without |
 | `included` | | `true`: only included rows; `false`: only excluded rows |
 | `search` | | Case-insensitive substring of the Tailoring name or the workload name, up to 253 characters; empty does not filter |
-| `sort` | `cluster` | A row field: `cluster`, `namespace`, `tailoring`, `workloadKind`, `workloadName`, `workloadNamespace`, `replicas`, `cpu.currentPerPodCores`, `cpu.recommendedPerPodCores`, `cpu.totalRequestedCores`, `cpu.totalRecommendedCores`, `cpu.reclaimableCores`, `cpu.increaseCores`, `cpu.netCores`, `cpu.netPercent`, the same eight `memory.*GiB`/`memory.netPercent` fields, `cost.reclaimablePerHour`, `cost.increasePerHour`, `cost.netPerHour`, `cost.reclaimablePerMonth`, `cost.increasePerMonth`, `cost.netPerMonth` (`cost.*` only with a price parameter), `autoscalerConflicts` |
+| `sort` | `cluster` | A row field: `cluster`, `namespace`, `tailoring`, `workloadKind`, `workloadName`, `workloadNamespace`, `replicas`, `cpu.currentPerPodCores`, `cpu.recommendedPerPodCores`, `cpu.totalRequestedCores`, `cpu.totalRecommendedCores`, `cpu.reclaimableCores`, `cpu.increaseCores`, `cpu.netCores`, `cpu.netPercent`, the same eight `memory.*GiB`/`memory.netPercent` fields, `cost.reclaimablePerHour`, `cost.increasePerHour`, `cost.netPerHour`, `cost.reclaimablePerMonth`, `cost.increasePerMonth`, `cost.netPerMonth` (`cost.*` only with a price parameter or `spec.pricing`), `autoscalerConflicts` |
 | `order` | `asc` | `asc` or `desc` |
 | `limit` | `50` | Rows per page, an integer from 1 to 500 |
 | `offset` | `0` | Rows to skip, an integer from 0 to 2147483647 |
@@ -739,7 +782,7 @@ Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: nu
 | `nextOffset` | Offset of the next page; `null` on the last page or beyond it |
 | `sort`, `order` | The sort applied, with the field name as listed above |
 | `totals`, `tailorings` | Savings totals and Tailoring counts of all rows matching the filters, over all pages. Without filters they equal the savings `totals` and `tailorings`. |
-| `pricing` | The prices used, as in the [savings](#savings) response; absent without a price parameter |
+| `pricing` | The prices used, as in the [savings](#savings) response |
 
 An empty result, or an offset beyond the end, is a `200` with `"workloads": []`, `nextOffset: null`, and the `total` and `totals` of the matching rows.
 
@@ -818,7 +861,7 @@ curl -H "X-API-Key: $API_KEY" \
 
 `GET /api/v1/analytics/verified-savings` lists the merged pull and merge requests in the [change records](#change-records) of all Tailorings, with their [verification](#verification-after-the-merge), and adds up what the verified ones saved. It reads only the status of the Tailorings.
 
-It accepts the optional price parameters of the [savings endpoint](#savings), including the [built-in prices](#built-in-prices). There are no default prices.
+It accepts the price parameters of the [savings endpoint](#savings), including the [built-in prices](#built-in-prices), and uses the same default prices from [`spec.pricing`](configuration.md#pricingconfig).
 
 ```json
 {
@@ -866,7 +909,7 @@ It accepts the optional price parameters of the [savings endpoint](#savings), in
 | Field | Description |
 |-------|-------------|
 | `totals` | Decrease of the requests by the changes in phase `Verified`, times the replicas at the merge; negative when requests grew. `cost.netPerMonth` counts 730 hours and is absent without a price |
-| `pricing` | The prices used, as in the [savings](#savings) response; absent without a price parameter |
+| `pricing` | The prices used, with the fields of [Savings](#savings); absent without a price parameter and without `spec.pricing` |
 | `counts` | Number of merged changes in each phase |
 | `changes` | The merged changes, newest merge first. `namespace` and `tailoring` name the Tailoring |
 | `changes[].cpuCores`, `memoryGiB` | The decrease of the requests times the replicas. For a verified change, only what is still in place; otherwise what was written. Absent when the replicas or the values are unknown |
@@ -945,7 +988,21 @@ List parameters accept several values, comma-separated or repeated. Unknown para
         "rolledOutAt": "2026-12-24T14:00:00Z"
       }
     ],
-    "savings": {"cpuCores": [0, 0, 22.25], "memoryGiB": [0, 0, 82], "basis": "verified"},
+    "savings": {
+      "cpuCores": [0, 0, 22.25],
+      "memoryGiB": [0, 0, 82],
+      "costPerMonth": [0, 0, 894.49],
+      "basis": "verified",
+      "pricing": {
+        "cpuPricePerCoreHour": 0.038955,
+        "memPricePerGiBHour": 0.004373,
+        "source": "static",
+        "provider": "aws",
+        "region": "eu-west-1",
+        "currency": "USD",
+        "asOf": "2026-12-28"
+      }
+    },
     "errors": [{"resource": "memory", "series": "usage", "message": "..."}]
   }
 }
@@ -968,6 +1025,8 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 | `eventsFrom` | Since when all changes are recorded (RFC 3339, UTC); can be before the window. Absent when no change is recorded. |
 | `events` | Pull and merge requests of Sartor that were merged in the window, oldest first; empty when there are none. `namespace` and `tailoring` name the Tailoring, `cluster` is that of its target. `cpuCores` and `memoryGiB` are the change of the requests, negative when they shrink, and absent when unknown. `verification` is the [phase](#verification-after-the-merge) of the change and `rolledOutAt` when its values were first seen live. |
 | `savings` | Running total of the decreases by the `Verified` changes in `events` since the start of the window: `null` before `eventsFrom`, negative when requests grew overall. Absent when no change is recorded. `basis` is `verified`: a change counts from its merge, but only once it is verified, about three days after the rollout, and as far as it is still in place ([verified savings](#verified-savings)). |
+| `savings.costPerMonth` | What `cpuCores` and `memoryGiB` cost in a month (730 hours) with the default pricing of the Atelier, [`spec.pricing`](configuration.md#pricingconfig). The whole trend uses today's prices, so it moves with the changes and not with prices. `null` where the resources are. Absent when there is no price. A resource without a price is not counted, and `pricing.note` says so. |
+| `savings.pricing` | The prices used, with the fields of [Savings](#savings). `note` says why the configured source was replaced or why there is no price. Absent when the Atelier has no `spec.pricing`. |
 | `errors` | Series that could not be read for at least one day, with the first message; their values are `null` on those days. `series` is the name of the field, including `recommended`. Tried again after a minute. |
 
 ### What Is Counted
@@ -1005,6 +1064,100 @@ The largest query held 1.6 million samples in memory, 3% of Prometheus' default 
 | `404` | There is no Atelier |
 | `405` | Method other than `GET` |
 | `500` | Tailorings or the credentials of the metrics source cannot be read |
+
+## Discovery Report
+
+With `--auto-discover`, the server scans the Deployments, StatefulSets and DaemonSets of its cluster at start and on an interval, whether they have a Tailoring or not. `GET /api/v1/discovery/report` returns the last report. A scan is read-only: it creates no Tailorings and no other resources.
+
+```json
+{
+  "success": true,
+  "data": {
+    "schemaVersion": 1,
+    "generatedAt": "2026-12-28T10:00:00Z",
+    "cluster": "",
+    "window": "168h",
+    "comparisonWindow": "720h",
+    "partial": false,
+    "metricsSource": "Atelier default",
+    "totals": {
+      "workloads": 2, "analyzed": 1, "underProvisioned": 0, "protected": 0, "signalsUnknown": 0,
+      "cpuCores": 3.2, "memoryGiB": 4, "requestedCpuCores": 6, "requestedMemoryGiB": 12,
+      "cost": {"reclaimablePerHour": 0.142148, "increasePerHour": 0, "netPerHour": 0.142148, "reclaimablePerMonth": 103.77, "increasePerMonth": 0, "netPerMonth": 103.77},
+      "lowConfidence": {"workloads": 0, "cpuCores": 0, "memoryGiB": 0, "cost": {}}
+    },
+    "pricing": {"cpuPricePerCoreHour": 0.038955, "memPricePerGiBHour": 0.004373, "source": "static", "provider": "aws", "region": "eu-west-1", "currency": "USD", "asOf": "2026-12-28"},
+    "workloads": [
+      {
+        "namespace": "apps", "kind": "Deployment", "name": "example-api", "replicas": 3,
+        "containers": [{"name": "app", "current": {}, "recommended": {}}],
+        "provisioning": "overProvisioned",
+        "protected": false,
+        "signals": [{"name": "app", "cpuThrottledPercent": 0, "oomKills": 0, "restarts": 0}],
+        "confidence": {"score": 100, "level": "high"},
+        "cpuCores": 3.2, "memoryGiB": 4, "requestedCpuCores": 6, "requestedMemoryGiB": 12,
+        "cost": {},
+        "notes": []
+      }
+    ],
+    "skipped": [{"namespace": "apps", "kind": "Deployment", "name": "example-old", "reason": "scaledToZero"}]
+  }
+}
+```
+
+`data` is the report that [`sartor scan -o json`](scan.md) prints; `containers`, `current`, `recommended` and `cost` are shortened here.
+
+| Field | Description |
+|-------|-------------|
+| `schemaVersion` | Changes when a field is removed or changes its meaning, not when one is added |
+| `cluster` | `--auto-discover-cluster`; empty without it |
+| `comparisonWindow` | The longer window that the usage was compared with for the [confidence](#recommendation-confidence); absent when no workload could be compared |
+| `partial` | `true` when workloads are missing because the time ran out or a query failed; they are in `skipped` |
+| `metricsSource` | Where the usage was read from |
+| `totals`, `workloads[]` | `cpuCores` and `memoryGiB` are what requests shrink times the replicas, negative when they grow. `cost` is what they cost, as in [Savings](#savings); absent without a price. |
+| `totals.lowConfidence` | What requests would shrink in workloads with a low confidence. Sartor does not lower them automatically, so this is not part of the other totals; `workloads` counts those concerned. |
+| `totals.underProvisioned`, `totals.protected` | Workloads that have too little, and those among them that were OOM-killed or throttled |
+| `totals.signalsUnknown` | Workloads of which the metrics do not tell whether they were OOM-killed or throttled. They are not known to be healthy. |
+| `workloads[].protected` | The workload was OOM-killed or throttled. It never counts as a saving, only with what it needs more. |
+| `workloads[].reason`, `message` | Why the workload has too little, or that its signals are unavailable |
+| `workloads[].signals` | OOM kills, restarts and throttling by container. A missing value is unknown, not zero. |
+| `workloads[].confidence` | `score`, `level` and `reasons`, as in [Recommendation Confidence](#recommendation-confidence) |
+| `workloads[].notes`, `warnings` | What to know about the figures of the workload, and problems that affect the whole report |
+| `skipped[].reason` | `noMetrics`, `scaledToZero`, `timeout` or `failed` (see `message`) |
+| `pricing` | The prices used; `note` says why there is none or why the configured source was replaced |
+
+### Settings
+
+| Server flag | Default | Description |
+|-------------|---------|-------------|
+| `--auto-discover` | `false` | Turns the scans on |
+| `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
+| `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
+| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` for this cluster. Required when the Atelier sets that label. |
+
+With an Atelier, a scan uses its metrics source, `recommendationPolicy`, `safetyRails`, `prSettings.minChangePercent` and [`pricing`](configuration.md#pricingconfig). Without one it looks for a Prometheus, VictoriaMetrics or Thanos Query among the services of the cluster, and the report has no cost: the server never guesses a cloud provider. FitProfiles and the settings of Tailorings are not used, so the figures of a workload can differ from those of its Tailoring.
+
+A scan sends about 13 queries per workload, two at a time, and ends after one hour or the interval, whichever is shorter. Reports are kept in memory: they are lost on a restart, and every replica of the server scans for itself.
+
+Besides its other permissions, the server needs `list` in the scanned namespaces, or cluster-wide without `--auto-discover-namespaces`:
+
+| API group | Resources |
+|-----------|-----------|
+| `apps` | `deployments`, `statefulsets`, `daemonsets` |
+| `autoscaling` | `horizontalpodautoscalers` |
+| `autoscaling.k8s.io`, `keda.sh` | `verticalpodautoscalers`, `scaledobjects` |
+| core | `resourcequotas`, `limitranges`; `services` only without an Atelier |
+
+Only those in `apps` are required. The report lists in `warnings` which of the others could not be read.
+
+### Status Codes
+
+| Status | When |
+|--------|------|
+| `200` | The last report. When a later scan failed, `warnings` says so. |
+| `404` | Discovery is off |
+| `405` | Method other than `GET` |
+| `503` | There is no report yet: the first scan has not finished, or it failed, and `error` says why |
 
 ## Container Usage Time Series
 

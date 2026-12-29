@@ -59,6 +59,9 @@ type Handler struct {
 	forecastSlots   chan struct{}
 	forecastTimeout time.Duration
 	fleet           *fleetCache
+	openCostPrices  *openCostPriceCache
+	// discovery is nil unless StartDiscovery was called.
+	discovery *discovery
 }
 
 // NewHandler creates a new API Handler.
@@ -69,6 +72,7 @@ func NewHandler(c client.Client) *Handler {
 		forecastSlots:   make(chan struct{}, maxConcurrentForecasts),
 		forecastTimeout: defaultForecastTimeout,
 		fleet:           newFleetCache(),
+		openCostPrices:  newOpenCostPriceCache(),
 	}
 }
 
@@ -136,6 +140,8 @@ type TailoringSummary struct {
 	// those of status.lastAnalysis.confidence; absent when it has none.
 	ConfidenceScore *int32 `json:"confidenceScore,omitempty"`
 	ConfidenceLevel string `json:"confidenceLevel,omitempty"`
+
+	ProfileFitSummary
 }
 
 // AtelierSummary is a summary of an Atelier resource. The URLs are for showing,
@@ -326,6 +332,7 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		VPADetected: t.Status.VPADetected,
 	}
 	summary.Provisioning = string(t.Status.Provisioning)
+	summary.ProfileFitSummary = profileFitSummary(t.Status.ProfileRecommendation)
 	summary.AutoscalerKinds, summary.AutoscalerConflicts = autoscalerSummary(&t.Status)
 
 	if t.Status.LastAnalysis != nil {
@@ -2039,6 +2046,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/analytics/top-gains", h.GetTopGains)
 	mux.HandleFunc("/api/v1/analytics/verified-savings", h.GetVerifiedSavings)
 	mux.HandleFunc("/api/v1/analytics/fleet", h.GetFleet)
+
+	// Discovery
+	mux.HandleFunc("/api/v1/discovery/report", h.GetDiscoveryReport)
 
 	// FitProfiles
 	mux.HandleFunc("/api/v1/fitprofiles", h.ListFitProfiles)

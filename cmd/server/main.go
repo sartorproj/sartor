@@ -63,6 +63,7 @@ func main() {
 	var mcpAuth bool
 	var mcpAllowWrites bool
 	var workloadSourceFlag string
+	var discover discoverFlags
 
 	flag.StringVar(&addr, "addr", ":8080", "The address the server binds to.")
 	flag.StringVar(&apiKeySecretName, "api-key-secret-name", "sartor-api-keys", "Name of the Secret containing API keys.")
@@ -82,6 +83,7 @@ func main() {
 	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
 		"The controller's --workload-source (kubernetes or metrics). apply_recommendations writes back with "+
 			"the same rules as the controller; only used with --mcp-allow-writes.")
+	discover.bind(flag.CommandLine)
 
 	opts := zap.Options{
 		Development: true,
@@ -146,8 +148,19 @@ func main() {
 	if enableCORS && len(origins) == 0 {
 		setupLog.Info("--enable-cors has no effect without --cors-allowed-origins; CORS stays disabled")
 	}
+	discovery, err := discover.options()
+	if err != nil {
+		setupLog.Error(err, "invalid discovery flags")
+		os.Exit(1)
+	}
 	apiHandler := api.NewHandler(k8sClient)
 	apiHandler.SetControllerNamespace(controllerNamespace)
+	discoveryCtx, stopDiscovery := context.WithCancel(context.Background())
+	defer stopDiscovery()
+	if discovery != nil {
+		setupLog.Info("discovery enabled", "interval", discovery.Interval, "namespaces", discovery.Namespaces)
+		apiHandler.StartDiscovery(discoveryCtx, *discovery)
+	}
 	handler := newHandler(apiHandler, handlerOptions{
 		apiKeys:     apiKeys,
 		corsOrigins: origins,
@@ -180,6 +193,7 @@ func main() {
 	<-quit
 
 	setupLog.Info("shutting down server")
+	stopDiscovery()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

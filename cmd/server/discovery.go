@@ -1,0 +1,69 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"flag"
+	"fmt"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/sartorproj/sartor/internal/server/api"
+)
+
+// discoverFlags are the --auto-discover flags.
+type discoverFlags struct {
+	enabled    bool
+	interval   time.Duration
+	namespaces string
+	cluster    string
+}
+
+func (f *discoverFlags) bind(fs *flag.FlagSet) {
+	fs.BoolVar(&f.enabled, "auto-discover", false,
+		"Scan the workloads of the cluster at start and every --auto-discover-interval, and serve the savings report on "+
+			"/api/v1/discovery/report. Only reads.")
+	fs.DurationVar(&f.interval, "auto-discover-interval", api.DefaultDiscoveryInterval,
+		fmt.Sprintf("Time from the end of a scan to the next one, at least %s.", api.MinDiscoveryInterval))
+	fs.StringVar(&f.namespaces, "auto-discover-namespaces", "",
+		"Comma-separated namespaces to scan. Empty (default) scans all.")
+	fs.StringVar(&f.cluster, "auto-discover-cluster", "",
+		"Value of the Atelier's prometheus.clusterLabel for this cluster. Required when the Atelier sets that label.")
+}
+
+// options returns nil when discovery is off.
+func (f *discoverFlags) options() (*api.DiscoveryOptions, error) {
+	if !f.enabled {
+		return nil, nil
+	}
+	if f.interval < api.MinDiscoveryInterval {
+		return nil, fmt.Errorf("--auto-discover-interval must be at least %s", api.MinDiscoveryInterval)
+	}
+	opts := &api.DiscoveryOptions{Interval: f.interval, Cluster: f.cluster}
+	for ns := range strings.SplitSeq(f.namespaces, ",") {
+		if ns = strings.TrimSpace(ns); ns == "" {
+			continue
+		}
+		if errs := validation.IsDNS1123Label(ns); len(errs) > 0 {
+			return nil, fmt.Errorf("--auto-discover-namespaces: %q is not a namespace name", ns)
+		}
+		opts.Namespaces = append(opts.Namespaces, ns)
+	}
+	return opts, nil
+}

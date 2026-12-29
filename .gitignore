@@ -10,6 +10,7 @@ Dockerfile.cross
 # Built binaries in root
 /controller
 /server
+/sartor
 /main
 
 # Test binary, built with `go test -c`

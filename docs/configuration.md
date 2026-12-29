@@ -16,6 +16,8 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 | `safetyRails` | SafetyRailsConfig | No | Resource limits and constraints |
 | `prSettings` | PRSettingsConfig | No | Pull request behavior settings |
 | `argocd` | ArgoCDConfig | No | ArgoCD integration settings |
+| `opencost` | OpenCostConfig | No | OpenCost connection, for the cost pages and optionally for prices |
+| `pricing` | PricingConfig | No | Default unit prices of the savings figures; see [PricingConfig](#pricingconfig) |
 | `batchMode` | bool | No | Batch multiple changes into single PR |
 | `defaultAnalysisWindow` | [Duration](#durations) | No | Default time window for analysis (default: 168h) |
 | `recommendationPolicy` | RecommendationPolicy | No | Default limit policy and guards for every Tailoring; see [RecommendationPolicy](#recommendationpolicy) |
@@ -247,6 +249,40 @@ argocd:
   hardRefresh: false
 ```
 
+### OpenCostConfig
+
+```yaml
+opencost:
+  enabled: true
+  url: "http://opencost.opencost:9003"
+  insecureSkipVerify: false
+```
+
+While it is enabled, the controller checks the connection every 5 minutes and reports it in `status.openCostConnected` and the `OpenCostConnected` condition.
+
+### PricingConfig
+
+The savings endpoints and the MCP tool `get_savings_summary` price the recommended changes with these prices when a request gives none, and the fleet overview prices its savings trend with them. Without `spec.pricing` they return no cost figures: Sartor never guesses a provider.
+
+```yaml
+pricing:
+  source: static              # static (default) or opencost
+  provider: aws               # aws, azure or gcp
+  region: us-east-1
+  cpuPerCoreHour: "0.03"      # optional: your own price, as a string
+  memoryPerGiBHour: "0.004"   # optional
+```
+
+| Field | Description |
+|-------|-------------|
+| `source` | `static` uses the [built-in prices](api-reference.md#built-in-prices) of `provider` in `region`. `opencost` uses what OpenCost allocated to workloads over the last 7 days: CPU cost divided by core-hours, and memory cost divided by GiB-hours, so discounts known to OpenCost count. It needs `spec.opencost`. |
+| `provider`, `region` | The row of the built-in table; an empty `region` is `us-east-1`, `eastus` or `us-central1`. With `source: opencost` they are the fallback. |
+| `cpuPerCoreHour`, `memoryPerGiBHour` | Replace the price of the source for one resource. With both, no source is needed. |
+
+- The server refreshes the OpenCost price once an hour. While OpenCost does not answer, the built-in price of `provider` is used, or none without a `provider`, and `pricing.note` in the response says why.
+- A few regions have no built-in price. Sartor then reports no cost instead of using another region; choose a nearby region yourself, or set both prices.
+- The `PricingValid` condition of the Atelier is `False`, with the reason, when a price is missing or the configuration cannot be used.
+
 ### RecommendationPolicy
 
 Decides how limits are derived from the recommended requests, and which guards may raise or lower the result. Set it on the Atelier for every workload and on a Tailoring to override single fields for one workload; unset fields keep the Atelier's value, else the default.
@@ -345,6 +381,8 @@ The `Tailoring` resource is namespace-scoped and defines per-workload optimizati
 |-------|------|----------|-------------|
 | `target` | TargetRef | Yes | Workload to optimize |
 | `fitProfileRef` | FitProfileRef | Yes | FitProfile with the recommendation strategy and its parameters |
+| `fitProfileMode` | string | No | `recommend` (default) or `auto`, see [FitProfile recommendation](#fitprofile-recommendation) |
+| `fitProfileMinConfidence` | int (0-100) | No | Confidence from which `fitProfileMode: auto` uses the recommended settings (default 80) |
 | `writeBack` | WriteBackConfig | Yes | GitOps configuration |
 | `analysisWindow` | [Duration](#durations) | No | Time window for metrics (default from Atelier) |
 | `paused` | bool | No | Dry-run mode (no PRs created) |
@@ -390,6 +428,33 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 
 **Upgrading.** Earlier versions did not check this and could write one container's values into another container's `resources`. After an upgrade, Helm Tailorings of workloads with several containers open no pull requests until the other containers are excluded. Close pull requests that Sartor opened for them earlier instead of merging them, because a later commit to the same pull request does not remove a limit that belongs to another container. Compare values that were already merged with the container they are meant for.
 
+### FitProfile recommendation
+
+Every analysis classifies how the workload uses cpu and memory and records in `status.profileRecommendation` which strategy settings suit that pattern, how certain it is, and why. The patterns and their settings are described in [Choosing a strategy](recommendation-strategies.md#choosing-a-strategy). By default this is only information: `fitProfileRef` decides how the workload is sized.
+
+With `fitProfileMode: auto` the analysis uses the recommended settings instead of the FitProfile's:
+
+```yaml
+spec:
+  fitProfileRef:
+    name: balanced            # still required: the fallback
+  fitProfileMode: auto
+  fitProfileMinConfidence: 80
+```
+
+- They are used only when the confidence is at least `fitProfileMinConfidence` and the analysis before recommended the same settings, so one unusual analysis changes nothing. In any other case the analysis uses the FitProfile, also when a pattern that was applied becomes uncertain.
+- When the FitProfile already has about these settings, it stays in use with all its parameters.
+- `maxChangePercent` and `safetyRailsOverride` of the FitProfile stay in force, and so do the Atelier's safety rails, the recommendation policy and all [guards](#recommendationpolicy): a container that was OOM-killed or throttled is not made smaller, and nothing is lowered while the [confidence in the recommendation](#confidence) is low.
+- When the FitProfile is missing or invalid, nothing is applied, because its limits are not known.
+- When settings are applied, `status.profileRecommendation.applied` is `true`, the `FitProfileResolved` condition has the reason `RecommendedProfileApplied`, and the pull request says which strategy was used and why.
+- Sartor never creates or changes FitProfile objects. `status.profileRecommendation.fitProfileRef` names an existing one with about the recommended settings, when there is one in the namespace of the Tailoring or of its `fitProfileRef`. FitProfiles with a `safetyRailsOverride` are not suggested; of several, the one with the highest `priority` is.
+
+A change of these fields takes effect at the next scheduled analysis.
+
+This confidence is about the pattern. It is separate from the [confidence in the recommendation](#confidence), which tells whether the analysis window represents the workload. It is 15 points lower for each signal that is not known for a container: OOM kills and cpu throttling (see the [metrics they need](#recommendationpolicy)). When both are missing it stays below the default threshold of 80.
+
+**Cost.** The pattern needs the usage history of the analysis window, at most the last 28 days, at a 5m resolution: two more range queries per analysis (cpu and memory for all containers of the workload). They are shared with the `dsp` and `arima` strategies when those read the same range, and left out when OOM kills, throttling or an HPA already decide the pattern. When they fail, the pattern is `unknown` and the analysis continues.
+
 ## Status Fields
 
 ### AtelierStatus
@@ -398,6 +463,7 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 - `prometheusConnected`: Connection status (only when Prometheus is the metrics backend)
 - `gitProviderConnected`: Connection status
 - `argoCDConnected`: Connection status (if enabled)
+- `openCostConnected`: Connection status (if enabled)
 - `managedTailorings`: Count of active Tailorings
 - `conditions`: Kubernetes conditions
 
@@ -408,6 +474,7 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 - `autoscalers`: HPAs, VPAs and KEDA ScaledObjects that target the workload, with their replica bounds, Utilization targets and other metrics
 - `scaling`: How the recommendation was combined with the autoscalers: expected replica range, requests sized for HPA Utilization targets, spiky usage with recommended VPA bounds, conflicts and a short reason (see the [API reference](api-reference.md#scaling-summary))
 - `provisioning`: Whether the workload has too much or too little cpu and memory: `underProvisioned`, `overProvisioned`, `ok` or `unknown` (see the [API reference](api-reference.md#oom-kills-and-throttling))
+- `profileRecommendation`: The usage pattern and the strategy settings that suit it (see [FitProfile recommendation](#fitprofile-recommendation) and the [API reference](api-reference.md#profile-recommendation))
 - `oomKilledContainers`: Containers whose last termination was an OOM kill (metrics-only mode)
 - `consecutiveFailures`: Failed analyses in a row; drives the retry backoff
 - `nextAnalysisTime`: When the next analysis is scheduled
@@ -419,7 +486,7 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 - `recommendationHistory`: One recommendation total per UTC day for the last 35 days with an analysis, oldest first (see the [API reference](api-reference.md#recommendation-history))
 - `changes`: The last 10 pull or merge requests Sartor opened, newest first, with their merge time, the values before and after, and the verification after the merge (see the [API reference](api-reference.md#change-records))
 - `recommendedResources`: Current recommendations
-- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown), `AutoscalerConflict` (`True` when two autoscalers act on the same resource), `UnderProvisioned` (`True` when the workload was OOM-killed, throttled or requests too little), `LowConfidence` (`True` when requests and limits are not lowered because the [confidence](#confidence) is low), `SavingsVerified` (whether the workload still had enough cpu and memory after the last merged pull request, see [below](#after-the-merge)) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
+- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown; `True` with reason `RecommendedProfileApplied` when `fitProfileMode: auto` used the recommended settings), `AutoscalerConflict` (`True` when two autoscalers act on the same resource), `UnderProvisioned` (`True` when the workload was OOM-killed, throttled or requests too little), `LowConfidence` (`True` when requests and limits are not lowered because the [confidence](#confidence) is low), `SavingsVerified` (whether the workload still had enough cpu and memory after the last merged pull request, see [below](#after-the-merge)) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
 
 #### Pull request fields
 

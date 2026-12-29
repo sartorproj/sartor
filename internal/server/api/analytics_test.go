@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/pricing"
 )
 
 const delta = 1e-9
@@ -392,7 +393,7 @@ func TestBuildSavingsReport_Pricing(t *testing.T) {
 // accepted quantities, replica count and prices still give finite figures:
 // an infinite value would make the JSON response fail after the 200 status.
 func TestBuildSavingsReport_ExtremeValuesStayEncodable(t *testing.T) {
-	price := float64(maxPrice)
+	price := float64(pricing.MaxPrice)
 	items := make([]autoscalingv1alpha1.Tailoring, 0, 100)
 	for i := range 100 {
 		items = append(items, analyzed("example-namespace", "my-app-"+strconv.Itoa(i), "", replicas(math.MaxInt32),
