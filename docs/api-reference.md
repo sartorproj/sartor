@@ -4,7 +4,18 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 
 ## Conventions
 
-**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client). Every entry of the Secret named `api-key` or `key-…` is a valid key. The server reads them when it starts, so restart it after changing them. To replace a key without an interruption, add the new one, restart, move the clients, then remove the old one and restart again. Without API keys, every request is accepted.
+**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client). Every entry of the Secret named `api-key` or `key-…` is a valid key.
+
+Without API keys, every request is accepted. That is only the case when the Secret has the default name and doesn't exist, when it is empty, or with `--api-key-secret-name=""`. In every other case the server retries for 30 seconds and then stops with an error instead of serving without authentication:
+
+| Problem | What to do |
+|---------|------------|
+| The Kubernetes API can't be reached | Nothing: Kubernetes restarts the server, which tries again |
+| Access to the Secret is denied | Grant `get` on it |
+| The Secret has entries, but none named `api-key` or `key-…` with a value | Rename or fill the entries |
+| A Secret with another name than the default doesn't exist | Create it |
+
+The server checks the Secret every 30 seconds, so keys can be added, replaced and removed without a restart. To replace a key without an interruption, add the new one, move the clients, then remove the old one. When a server without keys finds some, it requires them from then on. When the Secret is deleted, emptied or can't be read anymore, the last keys stay valid until the server restarts.
 
 **Responses** use a common envelope:
 

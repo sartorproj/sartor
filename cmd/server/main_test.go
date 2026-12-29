@@ -178,7 +178,9 @@ func secretKeys(t *testing.T, data map[string]string) map[string]bool {
 		secret.Data[name] = []byte(value)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
-	return loadAPIKeys(c, secret.Namespace, secret.Name)
+	keys, err := apiKeySecret{reader: c, namespace: secret.Namespace, name: secret.Name}.load(context.Background())
+	require.NoError(t, err)
+	return keys
 }
 
 func TestMCP_SeveralAPIKeysAndRotation(t *testing.T) {
@@ -205,8 +207,9 @@ func TestMCP_SeveralAPIKeysAndRotation(t *testing.T) {
 		})
 	}
 
-	// An empty entry never lets a request without a key in.
-	h := testHandler(handlerOptions{apiKeys: secretKeys(t, map[string]string{"api-key": ""}), enableMCP: true})
+	// An empty entry next to a key never lets a request without a key in.
+	keys := secretKeys(t, map[string]string{"api-key": "", "key-2": "new"})
+	h := testHandler(handlerOptions{apiKeys: keys, enableMCP: true})
 	for _, headers := range []map[string]string{nil, bearer(""), {"X-API-Key": ""}} {
 		assert.Equal(t, http.StatusUnauthorized, do(h, http.MethodPost, mcpPath, headers, initializeBody).Code)
 	}

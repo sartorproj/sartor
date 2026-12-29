@@ -21,17 +21,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -66,7 +64,9 @@ func main() {
 	var discover discoverFlags
 
 	flag.StringVar(&addr, "addr", ":8080", "The address the server binds to.")
-	flag.StringVar(&apiKeySecretName, "api-key-secret-name", "sartor-api-keys", "Name of the Secret containing API keys.")
+	flag.StringVar(&apiKeySecretName, "api-key-secret-name", defaultAPIKeySecretName,
+		"Name of the Secret containing API keys. Every request needs one of them, unless the Secret is empty or, with the "+
+			"default name, missing. Set it to \"\" to serve without authentication.")
 	flag.StringVar(&apiKeySecretNamespace, "api-key-secret-namespace", "sartor-system", "Namespace of the API key Secret.")
 	flag.BoolVar(&enableCORS, "enable-cors", false,
 		"Deprecated: CORS is enabled by setting --cors-allowed-origins.")
@@ -106,15 +106,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Load API keys from Secret
-	apiKeys := loadAPIKeys(k8sClient, apiKeySecretNamespace, apiKeySecretName)
-	if len(apiKeys) == 0 {
-		setupLog.Info("Warning: No API keys loaded. API will be unauthenticated!")
-	} else {
-		setupLog.Info("Loaded API keys", "count", len(apiKeys))
+	background, stopBackground := context.WithCancel(context.Background())
+	defer stopBackground()
+	keySecret := apiKeySecret{reader: k8sClient, namespace: apiKeySecretNamespace, name: apiKeySecretName}
+	apiKeys, err := keySecret.loadAtStart(background, apiKeyStartTimeout, apiKeyRetryPeriod, setupLog)
+	if err != nil {
+		setupLog.Error(err, "not starting, because the API could be served without the authentication it needs")
+		os.Exit(1)
 	}
-
-	logMCP(enableMCP, mcpAuth, len(apiKeys), setupLog)
 
 	workloadSource, err := controller.ParseWorkloadSource(workloadSourceFlag)
 	if err != nil {
@@ -122,16 +121,6 @@ func main() {
 		os.Exit(1)
 	}
 	controllerNamespace := controller.ResolveControllerNamespace()
-
-	var mcpWrites *api.MCPWriteOptions
-	if mcpWritesAllowed(enableMCP, mcpAllowWrites, len(apiKeys), setupLog) {
-		mcpWrites = &api.MCPWriteOptions{
-			ControllerNamespace: controllerNamespace,
-			WorkloadSource:      workloadSource,
-		}
-		setupLog.Info("MCP writes enabled: apply_recommendations is registered",
-			"credentialsNamespace", mcpWrites.ControllerNamespace, "workloadSource", workloadSource)
-	}
 
 	origins := api.ParseOrigins(corsAllowedOrigins)
 	if enableCORS && len(origins) == 0 {
@@ -144,18 +133,32 @@ func main() {
 	}
 	apiHandler := api.NewHandler(k8sClient)
 	apiHandler.SetControllerNamespace(controllerNamespace)
-	discoveryCtx, stopDiscovery := context.WithCancel(context.Background())
-	defer stopDiscovery()
 	if discovery != nil {
 		setupLog.Info("discovery enabled", "interval", discovery.Interval, "namespaces", discovery.Namespaces)
-		apiHandler.StartDiscovery(discoveryCtx, *discovery)
+		apiHandler.StartDiscovery(background, *discovery)
 	}
-	handler := newHandler(apiHandler, handlerOptions{
-		apiKeys:     apiKeys,
-		corsOrigins: origins,
-		enableMCP:   enableMCP,
-		mcpWrites:   mcpWrites,
-	})
+	handler := &swapHandler{}
+	useAPIKeys := func(keys map[string]bool) {
+		switch {
+		case len(keys) == 0:
+			setupLog.Info("Warning: No API keys loaded. API will be unauthenticated!")
+		case !maps.Equal(keys, rejectAll):
+			setupLog.Info("Loaded API keys", "count", len(keys))
+		}
+		logMCP(enableMCP, mcpAuth, len(keys), setupLog)
+		opts := handlerOptions{apiKeys: keys, corsOrigins: origins, enableMCP: enableMCP}
+		if mcpWritesAllowed(enableMCP, mcpAllowWrites, len(keys), setupLog) {
+			opts.mcpWrites = &api.MCPWriteOptions{
+				ControllerNamespace: controllerNamespace,
+				WorkloadSource:      workloadSource,
+			}
+			setupLog.Info("MCP writes enabled: apply_recommendations is registered",
+				"credentialsNamespace", controllerNamespace, "workloadSource", workloadSource)
+		}
+		handler.set(newHandler(apiHandler, opts))
+	}
+	useAPIKeys(apiKeys)
+	go keySecret.watch(background, apiKeys, apiKeyReloadPeriod, setupLog, useAPIKeys)
 
 	// Create server
 	server := &http.Server{
@@ -181,7 +184,7 @@ func main() {
 	<-quit
 
 	setupLog.Info("shutting down server")
-	stopDiscovery()
+	stopBackground()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -270,25 +273,4 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, writes))
 	}
 	return api.WrapHandler(mux, opts.apiKeys, opts.corsOrigins)
-}
-
-// loadAPIKeys loads API keys from a Kubernetes Secret.
-func loadAPIKeys(c client.Client, namespace, name string) map[string]bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	secret := &corev1.Secret{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, secret); err != nil {
-		setupLog.Info("Could not load API key secret", "error", err.Error())
-		return nil
-	}
-
-	keys := make(map[string]bool)
-	for keyName, value := range secret.Data {
-		if strings.HasPrefix(keyName, "key-") || keyName == "api-key" {
-			keys[string(value)] = true
-		}
-	}
-
-	return keys
 }
