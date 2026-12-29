@@ -5,6 +5,7 @@ intermediates:
   kind: StrimziPodSet
   resource: strimzipodsets
   versions: [v1, v1beta2]
+  pods: spec.pods
 kinds:
 - group: kafka.strimzi.io
   kind: KafkaNodePool
@@ -17,6 +18,8 @@ kinds:
     containers:
     - name: kafka
       resources: spec.resources
+      # From jvmOptions of the node pool, or else of the Kafka.
+      memorySettings: [{runtime: jvm, variable: KAFKA_HEAP_OPTS}]
 - group: kafka.strimzi.io
   kind: Kafka
   resource: kafkas
@@ -29,15 +32,26 @@ kinds:
     - name: topic-operator
       when: spec.entityOperator.topicOperator
       resources: spec.entityOperator.topicOperator.resources
+      memorySettings: [{runtime: jvm, variable: STRIMZI_JAVA_OPTS}]
     - name: user-operator
       when: spec.entityOperator.userOperator
       resources: spec.entityOperator.userOperator.resources
+      memorySettings: [{runtime: jvm, variable: STRIMZI_JAVA_OPTS}]
   - name: cruise-control
     when: spec.cruiseControl
     pods: {createdBy: Deployment, name: "{name}-cruise-control"}
     containers:
     - name: cruise-control
       resources: spec.cruiseControl.resources
+      memorySettings: [{runtime: jvm, variable: KAFKA_HEAP_OPTS}]
+  # Replaces kafkaExporter from Strimzi 1.4.
+  - name: extra-metrics
+    when: spec.extraMetrics
+    pods: {createdBy: Deployment, name: "{name}-extra-metrics"}
+    containers:
+    - name: "{name}-extra-metrics"
+      resources: spec.extraMetrics.resources
+      memorySettings: [{runtime: jvm, variable: STRIMZI_JAVA_OPTS}]
   - name: kafka-exporter
     when: spec.kafkaExporter
     pods: {createdBy: Deployment, name: "{name}-kafka-exporter"}
@@ -55,3 +69,4 @@ kinds:
     containers:
     - name: "{name}-connect"
       resources: spec.resources
+      memorySettings: [{runtime: jvm, variable: KAFKA_HEAP_OPTS}]

@@ -21,11 +21,15 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path"
 	"slices"
 	"strings"
 	"sync"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
@@ -75,6 +79,35 @@ type PresetConfig struct {
 	Enabled *bool `json:"enabled,omitempty"`
 }
 
+// Load returns the registry for the configuration in a file, or that with every
+// preset when there is none.
+func Load(file string) (*Registry, error) {
+	if file == "" {
+		return New(Config{})
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("target kinds: %w", err)
+	}
+	c, err := ParseConfig(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	r, err := New(c)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return r, nil
+}
+
+// ConfigFlag and ConfigFlagUsage describe the flag with the file for Load, which
+// every binary has.
+const (
+	ConfigFlag      = "target-kinds-config"
+	ConfigFlagUsage = "YAML `file` that turns off presets of target kinds or adds definitions; see docs/target-kinds.md. " +
+		"It is read once at start. Without it, every preset is on."
+)
+
 // ParseConfig reads a configuration in YAML or JSON. Unknown fields are errors.
 func ParseConfig(data []byte) (Config, error) {
 	var c Config
@@ -108,8 +141,10 @@ type Registry struct {
 	definitions map[schema.GroupKind]*Definition
 	// between are the kinds that are only read to follow owners.
 	between map[schema.GroupKind]Object
-	// intermediates are the entries of between that come from a Set.
+	// intermediates are the entries of between that come from a Set, and
+	// podLists the fields with their pods.
 	intermediates map[schema.GroupKind]*Definition
+	podLists      map[schema.GroupKind]Path
 	disabled      []*Definition
 }
 
@@ -122,6 +157,7 @@ func New(c Config) (*Registry, error) {
 			{Group: groupBatch, Kind: kindJob}:       {Group: groupBatch, Kind: kindJob, Resource: "jobs", Versions: []string{"v1"}},
 		},
 		intermediates: map[schema.GroupKind]*Definition{},
+		podLists:      map[schema.GroupKind]Path{},
 	}
 	for kind, resource := range map[string]string{kindDeployment: "deployments", kindStatefulSet: "statefulsets", kindDaemonSet: "daemonsets"} {
 		o := Object{Group: groupApps, Kind: kind, Resource: resource, Versions: []string{"v1"}}
@@ -171,8 +207,9 @@ func New(c Config) (*Registry, error) {
 
 func (r *Registry) add(s *Set, preset bool) {
 	for _, o := range s.Intermediates {
-		r.between[o.GroupKind()] = o
-		r.intermediates[o.GroupKind()] = &Definition{Kind: Kind{Object: o}, Set: s.Name, Preset: preset}
+		r.between[o.GroupKind()] = o.Object
+		r.intermediates[o.GroupKind()] = &Definition{Kind: Kind{Object: o.Object}, Set: s.Name, Preset: preset}
+		r.podLists[o.GroupKind()] = o.Pods
 	}
 	for _, k := range s.Kinds {
 		r.definitions[k.GroupKind()] = &Definition{Kind: k, Set: s.Name, Preset: preset}
@@ -191,6 +228,49 @@ func (r *Registry) LookupKind(kind string) []*Definition {
 
 // Definitions returns the definitions in use, sorted by group and kind.
 func (r *Registry) Definitions() []*Definition { return sorted(maps.Values(r.definitions)) }
+
+// Disabled returns the disabled preset that defines a kind, or "".
+func (r *Registry) Disabled(gk schema.GroupKind) string {
+	for _, d := range r.disabled {
+		if d.GroupKind() == gk && r.Lookup(gk) == nil {
+			return d.Set
+		}
+	}
+	return ""
+}
+
+// Intermediate returns the intermediate kind with the name, which PodSource
+// refers to.
+func (r *Registry) Intermediate(kind string) (Intermediate, bool) {
+	for gk, d := range r.intermediates {
+		if gk.Kind == kind {
+			return Intermediate{Object: d.Object, Pods: r.podLists[gk]}, true
+		}
+	}
+	return Intermediate{}, false
+}
+
+// PodSpecs returns the specs of the pods that an object of the kind creates; nil
+// when the definition doesn't say where they are.
+func (i Intermediate) PodSpecs(obj *unstructured.Unstructured) ([]corev1.PodSpec, error) {
+	pods, err := i.Pods.list(obj.Object, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]corev1.PodSpec, 0, len(pods))
+	for _, p := range pods {
+		var pod corev1.PodTemplateSpec
+		m, ok := p.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%s: %w: want a list of pods", i.Pods, errWrongType)
+		}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(map[string]any{"spec": m["spec"]}, &pod); err != nil {
+			return nil, fmt.Errorf("%s: %w", i.Pods, err)
+		}
+		out = append(out, pod.Spec)
+	}
+	return out, nil
+}
 
 func sorted(seq func(func(*Definition) bool)) []*Definition {
 	return slices.SortedFunc(seq, func(a, b *Definition) int {

@@ -303,9 +303,9 @@ func TestSnapshot_Pages(t *testing.T) {
 			return nil
 		},
 	}).Build()
-	s, err := takeSnapshot(context.Background(), c, nil)
+	s, err := takeSnapshot(context.Background(), c, nil, nil)
 	require.NoError(t, err)
-	assert.Len(t, s.targets(), 3)
+	assert.Len(t, s.targets(t.Context(), ""), 3)
 
 	var got appsv1.Deployment
 	require.NoError(t, s.Get(context.Background(), client.ObjectKey{Namespace: "apps", Name: "example-1"}, &got))

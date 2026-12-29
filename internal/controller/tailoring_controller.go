@@ -113,9 +113,9 @@ type TailoringReconciler struct {
 	// (--workload-source). Defaults to WorkloadSourceKubernetes.
 	WorkloadSource WorkloadSource
 
-	// TargetKinds says where resources other than Deployments, StatefulSets
-	// and DaemonSets have the values of their containers. Without it, only
-	// those three can be written to Git.
+	// TargetKinds are the kinds a Tailoring can target besides Deployment,
+	// StatefulSet and DaemonSet (--target-kinds-config). Nil means none. They
+	// are not used with WorkloadSourceMetrics.
 	TargetKinds *targetkind.Registry
 
 	// APIReader reads autoscalers without the cache; defaults to the client.
@@ -205,27 +205,29 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, reason, message)
 	}
 
-	view, err := r.readWorkload(ctx, tailoring, promClient, logger)
+	target, view, err := r.readWorkload(ctx, tailoring, promClient, logger)
 	if err != nil {
 		logger.Error(err, "Failed to read target workload")
-		if errors.Is(err, workload.ErrNotFound) || !r.metricsOnly() {
-			tailoring.Status.TargetFound = false
-			r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonTargetNotFound, err.Error())
-			return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeTargetFound, ReasonTargetNotFound, err.Error())
-		}
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
+		return r.handleTargetError(ctx, tailoring, logger, err)
 	}
+	tailoring.Status.TargetFound = true
+	tailoring.Status.PodSource = target.PodSource()
+	r.setCondition(tailoring, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", targetFoundMessage(target))
+	clearNotReady(tailoring, ReasonTargetNotFound)
+	if view == nil {
+		return r.handleUnusableTarget(ctx, tailoring, logger, ReasonRunsNotSupported,
+			fmt.Sprintf("The pods of a %s run to completion. They have to be sized from the peak of each run, which is not supported yet", target.ID.Kind))
+	}
+	clearUnusableTarget(tailoring)
 	if tailoring.Spec.WriteBack.IncludeInitContainers {
 		view.IncludeSidecars()
 	}
 	currentResources := view.Current
-	tailoring.Status.TargetFound = true
-	r.setCondition(tailoring, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", "Target workload found")
-	clearNotReady(tailoring, ReasonTargetNotFound)
+	ownerTargeted := r.checkOwner(ctx, tailoring, logger)
 	r.setWorkloadStatus(tailoring, view)
 
 	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
-	input, windowFallback := r.analysisInput(atelier, tailoring, view, profile)
+	input, windowFallback := r.analysisInput(atelier, tailoring, target, view, profile)
 	result, err := analysis.Analyze(ctx, promClient, input)
 	var calcErr *analysis.CalculationError
 	switch {
@@ -250,8 +252,8 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	r.setConfidence(tailoring, result.Analysis.Confidence)
 	r.setConflictCondition(tailoring)
 	r.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
-	target := tailoring.TargetIdentity()
-	tailoring.Status.ObservedTarget = &target
+	identity := tailoring.TargetIdentity()
+	tailoring.Status.ObservedTarget = &identity
 	tailoring.Status.LastAnalysis = result.Analysis
 	tailoring.Status.RecommendationHistory = appendRecommendation(tailoring.Status.RecommendationHistory, result.Analysis, result.Analysis.Timestamp.Time)
 	tailoring.Status.ObservedGeneration = tailoring.Generation
@@ -273,6 +275,12 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if tailoring.Spec.Paused {
 		logger.Info("Tailoring is paused, skipping Cut creation")
 		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Paused", "Tailoring is paused, recommendations calculated but no Cut created")
+		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
+	}
+
+	if reason, message := withheld(target, ownerTargeted); reason != "" {
+		logger.Info("Nothing is written to Git", "reason", reason, "message", message)
+		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reason, message)
 		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
 	}
 
@@ -340,19 +348,24 @@ func (r *TailoringReconciler) checkStatusWritable(ctx context.Context, tailoring
 func (r *TailoringReconciler) analysisInput(
 	atelier *autoscalingv1alpha1.Atelier,
 	tailoring *autoscalingv1alpha1.Tailoring,
+	target *workload.Target,
 	view *analysis.WorkloadView,
 	profile resolvedFitProfile,
 ) (input analysis.Input, windowFallback string) {
 	window, windowFallback := analysis.ConfiguredWindow(tailoring, atelier)
 	safetyRails := SafetyRails(atelier)
 	applySafetyRailsOverride(&safetyRails, profile.safetyRails)
+	if target.Definition != nil {
+		safetyRails.RequireCPU()
+	}
 
 	return analysis.Input{
 		Namespace:           tailoring.TargetNamespace(),
-		Workload:            targetWorkload(tailoring),
+		Workload:            target.Metrics,
 		View:                *view,
 		Window:              window,
 		ExcludeContainers:   tailoring.Spec.ExcludeContainers,
+		Containers:          target.SizedContainers(),
 		WriteBackType:       tailoring.Spec.WriteBack.Type,
 		Strategy:            profile.strategy,
 		Parameters:          profile.params,

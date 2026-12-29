@@ -71,8 +71,27 @@ func (t *Tailoring) TargetIdentity() TargetIdentity {
 		group = schema.FromAPIVersionAndKind(target.APIVersion, target.Kind).Group
 	}
 	return TargetIdentity{
-		Group: group, Kind: target.Kind, Namespace: t.TargetNamespace(), Name: target.Name, Cluster: target.Cluster,
+		Group: group, Kind: target.Kind, Namespace: t.TargetNamespace(), Name: target.Name,
+		Component: target.Component, Cluster: target.Cluster,
 	}
+}
+
+// PodSource names the objects that create the pods of a target: what its
+// operator generated, or the target itself.
+type PodSource struct {
+	// Kind is the kind of the objects.
+	Kind string `json:"kind"`
+
+	// Names are the names of the objects, all in the target's namespace.
+	// +kubebuilder:validation:MinItems=1
+	// +listType=atomic
+	Names []string `json:"names"`
+
+	// Through is ReplicaSet or Job when objects of that kind are between Kind
+	// and the pods, and Itself when Kind is another kind that owns its pods. It
+	// is unset for a Deployment, StatefulSet or DaemonSet.
+	// +optional
+	Through string `json:"through,omitempty"`
 }
 
 // TargetChanged reports whether the status describes another workload than the

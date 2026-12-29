@@ -672,6 +672,61 @@ spec:
                   PrometheusConnected indicates whether the Prometheus connection is
                   healthy. Only set when Prometheus is the metrics backend.
                 type: boolean
+              targetKinds:
+                description: |-
+                  TargetKinds are the kinds that Tailorings can target besides Deployment,
+                  StatefulSet and DaemonSet, and whether this cluster has them. Not set when
+                  workloads are read from metrics.
+                items:
+                  description: |-
+                    TargetKindStatus is the state of one kind besides Deployment, StatefulSet and
+                    DaemonSet.
+                  properties:
+                    definition:
+                      description: |-
+                        Definition is the name of the preset, or of the definition in the
+                        configuration, that describes the kind.
+                      type: string
+                    group:
+                      description: Group is the API group of the kind.
+                      type: string
+                    kind:
+                      description: Kind is the name of the kind.
+                      type: string
+                    message:
+                      description: Message says what is wrong; empty when nothing
+                        is.
+                      type: string
+                    preset:
+                      description: Preset is true for a built-in definition.
+                      type: boolean
+                    state:
+                      description: |-
+                        State is Active when resources of the kind can be read, NotInstalled when
+                        the cluster doesn't have the kind, VersionNotServed when it has other
+                        versions than the definition is for, Forbidden when the permission to read
+                        it is missing, Disabled when the preset is turned off, and Unknown when
+                        the check failed.
+                      enum:
+                      - Active
+                      - NotInstalled
+                      - VersionNotServed
+                      - Forbidden
+                      - Disabled
+                      - Unknown
+                      type: string
+                    version:
+                      description: Version is the API version that is read; empty
+                        when there is none.
+                      type: string
+                  required:
+                  - definition
+                  - group
+                  - kind
+                  - state
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         required:
         - spec

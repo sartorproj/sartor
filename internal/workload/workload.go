@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 // ErrNotFound marks a missing workload.
@@ -44,8 +45,12 @@ var ErrNotFound = errors.New("target workload not found")
 // Reader reads workloads from the Kubernetes API.
 type Reader struct {
 	client.Reader
-	// Autoscalers reads the autoscalers; Reader when nil.
+	// Autoscalers reads the autoscalers and the resources with a target kind
+	// definition; Reader when nil. A cached one would start a watch on each.
 	Autoscalers client.Reader
+	// TargetKinds are the definitions of kinds besides Deployment, StatefulSet
+	// and DaemonSet; nil means that there are none.
+	TargetKinds *targetkind.Registry
 }
 
 func (r Reader) autoscalerReader() client.Reader {
@@ -80,12 +85,7 @@ func (r Reader) Read(
 		Current: containerResources(containers), Containers: containers, InitContainers: pod.InitContainers,
 		RollingOut: rollingOut, VPAPolicies: map[string][]scaling.VPAPolicy{},
 	}
-	if view.Quota, err = r.getResourceQuota(ctx, ns); err != nil {
-		logger.Error(err, "Failed to get ResourceQuota")
-	}
-	if view.LimitRanges, err = r.readLimitRanges(ctx, ns); err != nil {
-		logger.Error(err, "Failed to get LimitRanges")
-	}
+	r.readNamespace(ctx, ns, view, logger)
 	view.Autoscalers = r.detectAutoscalers(ctx, ns, wl, logger, view.VPAPolicies)
 	// The replica count only feeds reporting, so a failed query leaves it unset.
 	if promClient != nil {
@@ -94,6 +94,17 @@ func (r Reader) Read(
 		}
 	}
 	return view, nil
+}
+
+// readNamespace adds the quota and limit ranges of the namespace to view.
+func (r Reader) readNamespace(ctx context.Context, ns string, view *analysis.WorkloadView, logger logr.Logger) {
+	var err error
+	if view.Quota, err = r.getResourceQuota(ctx, ns); err != nil {
+		logger.Error(err, "Failed to get ResourceQuota")
+	}
+	if view.LimitRanges, err = r.readLimitRanges(ctx, ns); err != nil {
+		logger.Error(err, "Failed to get LimitRanges")
+	}
 }
 
 // getPodSpec returns the pod spec of the workload's pod template, and whether
@@ -106,26 +117,35 @@ func (r Reader) getPodSpec(ctx context.Context, ns string, target metricsapi.Wor
 		if err := r.Get(ctx, key, d); err != nil {
 			return nil, false, err
 		}
-		rolling := d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedReplicas < d.Status.Replicas
-		return &d.Spec.Template.Spec, rolling, nil
+		return &d.Spec.Template.Spec, deploymentRolling(d), nil
 
 	case "StatefulSet":
 		s := &appsv1.StatefulSet{}
 		if err := r.Get(ctx, key, s); err != nil {
 			return nil, false, err
 		}
-		rolling := s.Status.ObservedGeneration < s.Generation || s.Status.CurrentRevision != s.Status.UpdateRevision
-		return &s.Spec.Template.Spec, rolling, nil
+		return &s.Spec.Template.Spec, statefulSetRolling(s), nil
 
 	case "DaemonSet":
 		d := &appsv1.DaemonSet{}
 		if err := r.Get(ctx, key, d); err != nil {
 			return nil, false, err
 		}
-		rolling := d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedNumberScheduled < d.Status.DesiredNumberScheduled
-		return &d.Spec.Template.Spec, rolling, nil
+		return &d.Spec.Template.Spec, daemonSetRolling(d), nil
 	}
 	return nil, false, fmt.Errorf("unsupported target kind: %s", target.Kind)
+}
+
+func deploymentRolling(d *appsv1.Deployment) bool {
+	return d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedReplicas < d.Status.Replicas
+}
+
+func statefulSetRolling(s *appsv1.StatefulSet) bool {
+	return s.Status.ObservedGeneration < s.Generation || s.Status.CurrentRevision != s.Status.UpdateRevision
+}
+
+func daemonSetRolling(d *appsv1.DaemonSet) bool {
+	return d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedNumberScheduled < d.Status.DesiredNumberScheduled
 }
 
 // containerResources returns the requests and limits of the containers.

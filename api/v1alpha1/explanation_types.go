@@ -181,7 +181,7 @@ type AppliedGuard struct {
 
 // RuntimeMemoryCap is a runtime heap or memory cap set in the pod template.
 type RuntimeMemoryCap struct {
-	// Runtime is nodejs, jvm or go.
+	// Runtime is nodejs, jvm, go or postgresql.
 	Runtime string `json:"runtime"`
 
 	// Setting is the flag or variable as written, for example

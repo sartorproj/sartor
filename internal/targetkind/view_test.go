@@ -102,6 +102,7 @@ var wantSamples = map[string]map[string]wantComponent{
 	},
 	"Kafka/only-topics": {
 		"entity-operator": {"Deployment", "only-topics-entity-operator", -1, "", map[string]string{"topic-operator": "- - / - -"}},
+		"extra-metrics":   {"Deployment", "only-topics-extra-metrics", -1, "", map[string]string{"only-topics-extra-metrics": "50m - / - -"}},
 		"kafka-exporter": {"Deployment", "only-topics-kafka-exporter", -1, "", map[string]string{
 			"only-topics-kafka-exporter": "- - / - 128Mi",
 		}},

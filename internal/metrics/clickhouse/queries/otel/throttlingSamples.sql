@@ -28,7 +28,7 @@
     if(
         MetricName IN ({{template "cfsMetrics"}}),
         tupleElement({{template "cfsLabels"}}, 1) = {namespace:String}
-        AND startsWith(tupleElement({{template "cfsLabels"}}, 2), substring({workload:String}, 1, 58))
+        AND arrayExists(name -> startsWith(tupleElement({{template "cfsLabels"}}, 2), substring(name, 1, 58)), {workloads:Array(String)})
         AND tupleElement({{template "cfsLabels"}}, 3) NOT IN ('', 'POD')
         AND {{template "clusterFilter" .}},
         {{template "containerFilter" .}}

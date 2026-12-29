@@ -25,6 +25,15 @@ import (
 	"github.com/sartorproj/sartor/internal/controller"
 )
 
+// targetGroup returns the API group of the target, or "" for apps, which every
+// target had before other kinds were supported.
+func targetGroup(t *autoscalingv1alpha1.Tailoring) string {
+	if group := t.TargetIdentity().Group; group != "apps" {
+		return group
+	}
+	return ""
+}
+
 // hideOtherTarget removes the results of the last analysis when it is of
 // another workload than the one t targets now, as the controller does when it
 // analyzes the new one. status.observedTarget still names the old one. Every

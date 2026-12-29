@@ -82,7 +82,7 @@ func ForgetTarget(s *autoscalingv1alpha1.TailoringStatus) {
 	s.Conditions = slices.DeleteFunc(s.Conditions, func(c metav1.Condition) bool {
 		return c.Type != ConditionTypePRCreated && c.Type != ConditionTypePRMerged && c.Type != ConditionTypeSavingsVerified
 	})
-	s.LastAnalysis, s.ObservedGeneration = nil, 0
+	s.LastAnalysis, s.ObservedGeneration, s.PodSource = nil, 0, nil
 	s.ProfileRecommendation, s.RecommendationHistory = nil, nil
 	s.VPADetected, s.Autoscalers, s.Scaling = false, nil, nil
 	s.OOMKilledContainers, s.Provisioning = nil, ""

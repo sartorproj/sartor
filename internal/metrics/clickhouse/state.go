@@ -34,6 +34,9 @@ func (c *Client) GetWorkloadState(ctx context.Context, namespace string, w metri
 	if err != nil {
 		return nil, err
 	}
+	if !w.ReportsReplicas() {
+		return nil, fmt.Errorf("the state of a %s can't be read from metrics", w.Kind)
+	}
 	p.setInstant(c.now(), lookback)
 	rows, err := run[struct {
 		Metric string            `json:"metric"`

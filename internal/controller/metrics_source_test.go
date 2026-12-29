@@ -100,7 +100,7 @@ func TestMetricsSource_AnyBackend(t *testing.T) {
 	tl := mmTailoring("web")
 
 	r := &TailoringReconciler{WorkloadSource: WorkloadSourceMetrics}
-	view, err := r.readWorkload(ctx, tl, src, logr.Discard())
+	_, view, err := r.readWorkload(ctx, tl, src, logr.Discard())
 	require.NoError(t, err)
 	assert.Equal(t, "250m", view.Current["app"].Requests.CPU.String())
 

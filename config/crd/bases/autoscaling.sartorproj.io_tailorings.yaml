@@ -204,7 +204,10 @@ spec:
                 properties:
                   apiVersion:
                     default: apps/v1
-                    description: APIVersion is the API version of the target resource.
+                    description: |-
+                      APIVersion is the API version of the target resource. Kinds other than
+                      Deployment, StatefulSet and DaemonSet need it, for example
+                      argoproj.io/v1alpha1 for a Rollout.
                     type: string
                   cluster:
                     description: |-
@@ -212,13 +215,21 @@ spec:
                       selects the target workload's cluster in the metrics backend.
                       Required when clusterLabel is set.
                     type: string
+                  component:
+                    description: |-
+                      Component is the part of the target to size, for kinds that run several,
+                      such as entity-operator of a Kafka or a node set of an Elasticsearch.
+                      Required for those kinds and not allowed for others.
+                    maxLength: 253
+                    pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                    type: string
                   kind:
-                    description: Kind is the kind of the target resource (Deployment,
-                      StatefulSet, etc.).
-                    enum:
-                    - Deployment
-                    - StatefulSet
-                    - DaemonSet
+                    description: |-
+                      Kind is the kind of the target resource: Deployment, StatefulSet,
+                      DaemonSet, or a kind with a target kind definition, such as Rollout. The
+                      status of the Atelier lists those.
+                    maxLength: 63
+                    pattern: ^[A-Z][A-Za-z0-9]*$
                     type: string
                   name:
                     description: Name is the name of the target resource.
@@ -1839,7 +1850,7 @@ spec:
                                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                                     x-kubernetes-int-or-string: true
                                   runtime:
-                                    description: Runtime is nodejs, jvm or go.
+                                    description: Runtime is nodejs, jvm, go or postgresql.
                                     type: string
                                   setting:
                                     description: |-
@@ -2142,6 +2153,32 @@ spec:
                 items:
                   type: string
                 type: array
+              podSource:
+                description: |-
+                  PodSource tells which objects create the pods of the target. Unset for a
+                  Deployment, StatefulSet or DaemonSet, which do so themselves.
+                properties:
+                  kind:
+                    description: Kind is the kind of the objects.
+                    type: string
+                  names:
+                    description: Names are the names of the objects, all in the target's
+                      namespace.
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  through:
+                    description: |-
+                      Through is ReplicaSet or Job when objects of that kind are between Kind
+                      and the pods, and Itself when Kind is another kind that owns its pods. It
+                      is unset for a Deployment, StatefulSet or DaemonSet.
+                    type: string
+                required:
+                - kind
+                - names
+                type: object
               prMessage:
                 description: PRMessage contains any error or status message.
                 type: string

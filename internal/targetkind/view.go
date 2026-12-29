@@ -63,8 +63,16 @@ type ContainerView struct {
 	// one that keeps running next to the other containers.
 	Init    bool
 	Sidecar bool
+	// Memory are its memory settings: those of the resource with their value.
+	Memory []MemoryValue
 	// Fields are where the resource has the requests and limits.
 	Fields Fields
+}
+
+// MemoryValue is a memory setting. Value is only known for a field of the
+// resource; Variable names an environment variable of the generated container.
+type MemoryValue struct {
+	Runtime, Field, Value, Variable string
 }
 
 // Fields are the places of a container's requests and limits in a resource.
@@ -279,16 +287,20 @@ func (c *Component) containers(obj *unstructured.Unstructured, at listItem) ([]C
 		if err != nil {
 			return nil, err
 		}
+		memory, err := ct.memory(obj.Object, item)
+		if err != nil {
+			return nil, err
+		}
 		i := slices.IndexFunc(out, func(v ContainerView) bool { return v.Name == name })
 		if i < 0 {
 			i = len(out)
 			out = append(out, ContainerView{Container: corev1.Container{Name: name}})
 		}
-		out[i].Resources = *resources
 		out[i].Fields = Fields{
 			Resources: ct.Resources.place(at.place), OverriddenBy: ct.OverriddenBy.place(at.place),
 			InheritsFrom: ct.InheritsFrom.place(at.place), AddToList: ct.AddToList, Operator: true,
 		}
+		out[i].Resources, out[i].Memory = *resources, memory
 	}
 	return out, nil
 }
@@ -323,6 +335,26 @@ func podSpecContainers(p Path, base Place, spec map[string]any) ([]ContainerView
 			v.Fields.Resources = slices.Concat(p.place(base), Place{{Field: field}, {Item: true, Name: v.Name}, {Field: "resources"}})
 			out = append(out, v)
 		}
+	}
+	return out, nil
+}
+
+// memory returns the memory settings that are set, and the variables to look for.
+func (c *Container) memory(root, item map[string]any) ([]MemoryValue, error) {
+	var out []MemoryValue
+	for _, m := range c.MemorySettings {
+		v := MemoryValue{Runtime: m.Runtime, Field: m.Field.String(), Variable: m.Variable}
+		if m.Variable == "" {
+			value, err := m.Field.lookup(root, item)
+			if err != nil {
+				return nil, err
+			}
+			if value == nil {
+				continue
+			}
+			v.Value = fmt.Sprint(value)
+		}
+		out = append(out, v)
 	}
 	return out, nil
 }

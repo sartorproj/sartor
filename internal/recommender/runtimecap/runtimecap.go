@@ -39,6 +39,8 @@ const (
 	NodeJS Runtime = "nodejs"
 	JVM    Runtime = "jvm"
 	Go     Runtime = "go"
+	// PostgreSQL is not a runtime, but takes shared_buffers from the start.
+	PostgreSQL Runtime = "postgresql"
 )
 
 const (
@@ -80,7 +82,7 @@ func DefaultOverhead(r Runtime) Overhead {
 	switch r {
 	case NodeJS:
 		return Overhead{Percent: 25, Min: 64 * mib}
-	case JVM:
+	case JVM, PostgreSQL:
 		return Overhead{Percent: 25, Min: 128 * mib}
 	default:
 		return Overhead{Percent: 10, Min: 32 * mib}
@@ -152,6 +154,39 @@ func Detect(c corev1.Container) Result {
 	}
 	if val, ok := d.env[envGoMemLimit]; ok {
 		d.goMemLimit(val)
+	}
+	return Result{Caps: d.effective(), Warnings: d.warnings}
+}
+
+// CanParse reports whether Parse knows how the runtime's setting is written.
+func CanParse(r Runtime) bool { return r == JVM || r == PostgreSQL }
+
+var (
+	// Without a unit, shared_buffers counts blocks of 8 KiB.
+	postgresSize  = regexp.MustCompile(`^([0-9]+) *(B|kB|MB|GB|TB)?$`)
+	postgresUnits = map[string]int64{"": 8 << 10, "B": 1, "kB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30, "TB": 1 << 40}
+)
+
+// Parse returns the caps in a setting that is not part of a container spec. The
+// value of a JVM is a heap size or command-line options, that of PostgreSQL its
+// shared_buffers.
+func Parse(r Runtime, value, source string) Result {
+	d := &detector{}
+	value = strings.TrimSpace(value)
+	switch {
+	case r == JVM && jvmSize.MatchString(value):
+		d.jvmHeap(value, value, source, 0)
+	case r == JVM:
+		d.scanOptions(value, source, 0)
+	case r == PostgreSQL && value != "":
+		m := postgresSize.FindStringSubmatch(value)
+		if m == nil {
+			d.warn("Ignored malformed shared_buffers %s in %s: the size must be a whole number with an optional B, kB, MB, GB or TB unit", value, source)
+			break
+		}
+		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil && n <= noCapAbove/postgresUnits[m[2]] {
+			d.add(PostgreSQL, "shared_buffers="+value, source, 0, n*postgresUnits[m[2]])
+		}
 	}
 	return Result{Caps: d.effective(), Warnings: d.warnings}
 }

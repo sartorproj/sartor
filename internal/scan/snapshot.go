@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
+	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/workload"
 )
 
@@ -50,6 +51,10 @@ type snapshot struct {
 	items map[schema.GroupVersionKind]map[string][]runtime.Object
 	// warnings name the kinds that could not be read.
 	warnings []string
+	// kinds are the definitions whose resources are part of the snapshot.
+	kinds *targetkind.Registry
+	// absent has the error for reading each of their kinds without objects.
+	absent map[schema.GroupKind]error
 }
 
 var _ client.Reader = (*snapshot)(nil)
@@ -57,7 +62,7 @@ var _ client.Reader = (*snapshot)(nil)
 // takeSnapshot lists everything workload.Reader reads in the namespaces, or in
 // the whole cluster when there are none. It fails when the workloads
 // themselves cannot be listed; other kinds only leave a warning.
-func takeSnapshot(ctx context.Context, reader client.Reader, namespaces []string) (*snapshot, error) {
+func takeSnapshot(ctx context.Context, reader client.Reader, namespaces []string, kinds *targetkind.Registry) (*snapshot, error) {
 	required := []client.ObjectList{&appsv1.DeploymentList{}, &appsv1.StatefulSetList{}, &appsv1.DaemonSetList{}}
 	lists := append(slices.Clone(required),
 		&corev1.ResourceQuotaList{}, &corev1.LimitRangeList{}, &autoscalingv2.HorizontalPodAutoscalerList{})
@@ -69,6 +74,8 @@ func takeSnapshot(ctx context.Context, reader client.Reader, namespaces []string
 	if len(namespaces) == 0 {
 		namespaces = []string{""}
 	}
+	s := &snapshot{items: map[schema.GroupVersionKind]map[string][]runtime.Object{}, kinds: kinds, absent: map[schema.GroupKind]error{}}
+	lists = append(lists, s.availableKinds(ctx, reader, namespaces)...)
 
 	results := make([]map[string][]runtime.Object, len(lists))
 	errs := make([]error, len(lists))
@@ -78,7 +85,6 @@ func takeSnapshot(ctx context.Context, reader client.Reader, namespaces []string
 	}
 	wg.Wait()
 
-	s := &snapshot{items: map[schema.GroupVersionKind]map[string][]runtime.Object{}}
 	for i, list := range lists {
 		gvk, err := apiutil.GVKForObject(list, clientgoscheme.Scheme)
 		if err != nil {
@@ -98,6 +104,57 @@ func takeSnapshot(ctx context.Context, reader client.Reader, namespaces []string
 	}
 	return s, nil
 }
+
+// availableKinds returns lists of the resources with a definition that can be
+// read, and of the kinds between them and their pods. It records why the
+// others can't. Resources whose pods run to completion are not scanned.
+func (s *snapshot) availableKinds(ctx context.Context, reader client.Reader, namespaces []string) []client.ObjectList {
+	withMapper, ok := reader.(interface{ RESTMapper() meta.RESTMapper })
+	if s.kinds == nil || !ok {
+		s.kinds = nil
+		return nil
+	}
+	var lists []client.ObjectList
+	for _, a := range s.kinds.Check(ctx, reader, withMapper.RESTMapper(), namespaces...) {
+		gk := a.GroupKind()
+		if a.Runs {
+			s.absent[gk] = &meta.NoKindMatchError{GroupKind: gk, SearchedVersions: a.Versions}
+			continue
+		}
+		// Without an intermediate kind, only the owner of a pod is unknown.
+		if a.NeedsAttention() && s.kinds.Lookup(gk) != nil {
+			s.warnings = append(s.warnings, fmt.Sprintf("%ss are not part of the report: %s", a.Kind.Kind, a.Message))
+		}
+		switch a.State {
+		case targetkind.StateActive:
+			u := &unstructured.UnstructuredList{}
+			u.SetGroupVersionKind(gk.WithVersion(a.Version).GroupVersion().WithKind(gk.Kind + "List"))
+			lists = append(lists, u)
+		case targetkind.StateForbidden:
+			forbidden := apierrors.NewForbidden(schema.GroupResource{}, "", nil)
+			forbidden.ErrStatus.Message = a.Message
+			s.absent[gk] = forbidden
+		default:
+			s.absent[gk] = &meta.NoKindMatchError{GroupKind: gk, SearchedVersions: a.Versions}
+		}
+	}
+	return lists
+}
+
+// missing returns the error for reading a kind that the snapshot has no list of.
+func (s *snapshot) missing(gvk schema.GroupVersionKind) error {
+	if err := s.absent[gvk.GroupKind()]; err != nil {
+		return err
+	}
+	if s.kinds != nil && s.kinds.Lookup(gvk.GroupKind()) != nil {
+		// It has a list in another version.
+		return &meta.NoKindMatchError{GroupKind: gvk.GroupKind(), SearchedVersions: []string{gvk.Version}}
+	}
+	return fmt.Errorf("%s is not part of the scan", gvk.Kind)
+}
+
+// reader returns a reader of the workloads in the snapshot.
+func (s *snapshot) reader() workload.Reader { return workload.Reader{Reader: s, TargetKinds: s.kinds} }
 
 // listAll returns the objects of list's kind by namespace.
 func listAll(ctx context.Context, reader client.Reader, list client.ObjectList, namespaces []string) (map[string][]runtime.Object, error) {
@@ -137,7 +194,7 @@ func (s *snapshot) List(_ context.Context, list client.ObjectList, opts ...clien
 	}
 	byNamespace, ok := s.items[gvk]
 	if !ok {
-		return fmt.Errorf("%s is not part of the scan", gvk.Kind)
+		return s.missing(gvk.GroupVersion().WithKind(strings.TrimSuffix(gvk.Kind, "List")))
 	}
 	var o client.ListOptions
 	o.ApplyOptions(opts)
@@ -150,81 +207,15 @@ func (s *snapshot) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 	if err != nil {
 		return err
 	}
-	for _, item := range s.items[gvk.GroupVersion().WithKind(gvk.Kind+"List")][key.Namespace] {
+	byNamespace, ok := s.items[gvk.GroupVersion().WithKind(gvk.Kind+"List")]
+	if !ok {
+		return s.missing(gvk)
+	}
+	for _, item := range byNamespace[key.Namespace] {
 		if item.(client.Object).GetName() == key.Name {
 			reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(item).Elem())
 			return nil
 		}
 	}
 	return apierrors.NewNotFound(schema.GroupResource{Group: gvk.Group, Resource: gvk.Kind}, key.Name)
-}
-
-// target is a workload to analyze.
-type target struct {
-	namespace, kind, name string
-	replicas              int32
-	// weight orders the targets by the size of their requests.
-	weight float64
-}
-
-// targets returns the workloads of the snapshot, those with the largest
-// requests first, so that a scan that runs out of time covers most of the
-// cluster's cost.
-func (s *snapshot) targets() []target {
-	var out []target
-	for _, byNamespace := range s.items {
-		for _, objs := range byNamespace {
-			for _, obj := range objs {
-				if t, ok := newTarget(obj); ok {
-					out = append(out, t)
-				}
-			}
-		}
-	}
-	slices.SortFunc(out, func(a, b target) int {
-		switch {
-		case a.weight > b.weight:
-			return -1
-		case a.weight < b.weight:
-			return 1
-		}
-		return strings.Compare(a.id(), b.id())
-	})
-	return out
-}
-
-func (t target) id() string { return t.namespace + "/" + t.kind + "/" + t.name }
-
-func newTarget(obj runtime.Object) (target, bool) {
-	var t target
-	var pod *corev1.PodSpec
-	switch o := obj.(type) {
-	case *appsv1.Deployment:
-		t = target{namespace: o.Namespace, kind: "Deployment", name: o.Name, replicas: specReplicas(o.Spec.Replicas)}
-		pod = &o.Spec.Template.Spec
-	case *appsv1.StatefulSet:
-		t = target{namespace: o.Namespace, kind: "StatefulSet", name: o.Name, replicas: specReplicas(o.Spec.Replicas)}
-		pod = &o.Spec.Template.Spec
-	case *appsv1.DaemonSet:
-		t = target{namespace: o.Namespace, kind: "DaemonSet", name: o.Name, replicas: o.Status.DesiredNumberScheduled}
-		pod = &o.Spec.Template.Spec
-	default:
-		return t, false
-	}
-	// A core costs roughly as much as 8 GiB of memory on every provider.
-	const gibPerCore = 8
-	for _, c := range pod.Containers {
-		t.weight += c.Resources.Requests.Cpu().AsApproximateFloat64()
-		t.weight += c.Resources.Requests.Memory().AsApproximateFloat64() / bytesPerGiB / gibPerCore
-	}
-	t.weight *= float64(t.replicas)
-	return t, true
-}
-
-// specReplicas is spec.replicas with the default of the Kubernetes API.
-func specReplicas(n *int32) int32 {
-	if n == nil {
-		return 1
-	}
-	return *n
 }

@@ -1,10 +1,10 @@
 -- What happened to the workload's pods in the window: when the newest version
 -- and the oldest pod that exists now were created, how many pods there were,
 -- and how many of those that are gone lived for less than shortLifetime.
--- Without creation times of ReplicaSets, the version of a Deployment is as old
--- as its first pod in the window.
+-- Without creation times of ReplicaSets, the version of a workload that has them
+-- is as old as its first pod in the window.
 SELECT
-    coalesce(max(newest_replicaset), if({kind:String} = 'Deployment', max(first_pod), NULL)) AS last_rollout,
+    coalesce(max(newest_replicaset), if({replicaSets:Bool}, max(first_pod), NULL)) AS last_rollout,
     min(oldest_running) AS oldest_pod,
     nullIf(sum(known_pods), 0) AS pods,
     if(max(first_pod) IS NULL, NULL, sum(short_lived)) AS short_lived_pods
@@ -38,6 +38,6 @@ FROM (
         ) AS series_pods
         GROUP BY pod, metric
     )
-    GROUP BY if({kind:String} = 'Deployment', replaceRegexpOne(pod, '-[^-]*$', ''), '')
+    GROUP BY if({replicaSets:Bool}, replaceRegexpOne(pod, '-[^-]*$', ''), '')
 )
 HAVING count() > 0

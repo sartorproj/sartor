@@ -120,6 +120,16 @@ type SafetyRails struct {
 	MaxMemory *resource.Quantity
 }
 
+// RequireCPU raises the lowest cpu value to 1m. Usage below that is rounded to
+// 0, which a pod may request, but operators can refuse the whole resource then,
+// as Strimzi does.
+func (r *SafetyRails) RequireCPU() {
+	lowest := resource.NewMilliQuantity(1, resource.DecimalSI)
+	if r.MinCPU == nil || r.MinCPU.Cmp(*lowest) < 0 {
+		r.MinCPU = lowest
+	}
+}
+
 // ResourceQuota defines namespace resource quota limits.
 type ResourceQuota struct {
 	CPULimit    *resource.Quantity

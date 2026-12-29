@@ -30,6 +30,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sartorproj/sartor/internal/metrics"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files in testdata")
@@ -53,6 +55,9 @@ func TestClient_GoldenQueries(t *testing.T) {
 		{"Deployment, owner join only, cluster label", inCluster(deployment), Config{ClusterLabel: "cluster", OwnerJoinOnly: true}, false},
 		{"StatefulSet, owner join, cluster label", inCluster(Workload{Kind: KindStatefulSet, Name: "example-db"}), Config{ClusterLabel: "cluster"}, true},
 		{"DaemonSet, pod names", Workload{Kind: KindDaemonSet, Name: "example-agent"}, Config{}, false},
+		{"Rollout, owner join", Workload{Kind: "Rollout", Name: "example-api", Pods: metrics.PodsByReplicaSet}, Config{}, true},
+		{"CronJob, owner join", Workload{Kind: "CronJob", Name: "example-job", Pods: metrics.PodsByJob}, Config{}, true},
+		{"several StatefulSets, pod names", metrics.WorkloadOf(KindStatefulSet, "", "", "example-0", "example-1"), Config{}, false},
 	}
 
 	var got strings.Builder
@@ -110,7 +115,14 @@ func TestClient_GoldenQueries(t *testing.T) {
 			{"GetScalingSignals", func() error { _, err := c.GetScalingSignals(ctx, "apps", w, window); return err }},
 			{"GetSafetySignals", func() error { _, err := c.GetSafetySignals(ctx, "apps", w, window); return err }},
 			{"GetWindowSignals", func() error { _, err := c.GetWindowSignals(ctx, "apps", w, window, 30*24*time.Hour); return err }},
-			{"GetWorkloadState", func() error { _, err := c.GetWorkloadState(ctx, "apps", w); return err }},
+			{"GetWorkloadState", func() error {
+				_, err := c.GetWorkloadState(ctx, "apps", w)
+				if !w.ReportsReplicas() {
+					require.Error(t, err)
+					return nil
+				}
+				return err
+			}},
 			{"GetReplicas", func() error { _, err := c.GetReplicas(ctx, "apps", w); return err }},
 			{"GetLargestNodeMemory", func() error { _, err := c.GetLargestNodeMemory(ctx, w.Cluster); return err }},
 		}

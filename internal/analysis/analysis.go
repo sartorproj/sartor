@@ -22,6 +22,7 @@ package analysis
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -32,6 +33,7 @@ import (
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
+	"github.com/sartorproj/sartor/internal/recommender/runtimecap"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
@@ -57,6 +59,8 @@ type Input struct {
 	View              WorkloadView
 	Window            time.Duration
 	ExcludeContainers []string
+	// Containers limits the analysis to these containers; nil means all.
+	Containers []string
 	// WriteBackType decides whether recommended VPA bounds can be written.
 	WriteBackType autoscalingv1alpha1.WriteBackType
 
@@ -104,6 +108,8 @@ type WorkloadView struct {
 	// native sidecars. They are reported, but only those in Current are sized
 	// for a write to Git. Nil in metrics-only mode.
 	InitContainers []corev1.Container
+	// MemorySettings are caps by container that are not set in its spec.
+	MemorySettings map[string]runtimecap.Result
 	// LimitRanges holds the Container constraints of the namespace.
 	LimitRanges []policy.LimitRangeItem
 }
@@ -148,6 +154,9 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 		return nil, err
 	}
 	metrics = filterExcludedContainers(metrics, in.ExcludeContainers)
+	if in.Containers != nil {
+		metrics = slices.DeleteFunc(metrics, func(m metricsapi.ContainerMetrics) bool { return !slices.Contains(in.Containers, m.ContainerName) })
+	}
 	if len(metrics) == 0 {
 		return nil, ErrNoMetrics
 	}

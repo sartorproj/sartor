@@ -128,9 +128,6 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 			"max (busiest pod, the default), avg or sum. include [\"podCount\"] adds the number of pods with " +
 			"samples at each step. This is live usage, not a recommendation; use get_tailoring for recommendations.",
 		InputSchema: mustInputSchema[workloadMetricsInput](func(s *jsonschema.Schema) {
-			s.Properties["kind"].Enum = []any{
-				metrics.KindDeployment, metrics.KindStatefulSet, metrics.KindDaemonSet,
-			}
 			s.Properties["resource"].Enum = []any{metrics.ResourceTypeCPU, metrics.ResourceTypeMemory}
 			s.Properties["aggregation"].Enum = []any{
 				metrics.AggregationMax, metrics.AggregationAvg, metrics.AggregationSum,
@@ -163,7 +160,8 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 			"(peak-pod memory, observed peak, runtime memory cap, autoscaler, LimitRange, node size) with whether each " +
 			"changed a value, and warnings to act on, " +
 			"and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, " +
-			"ignored, targetNotFound, podsDisagree, targetChanged, targetUnknown, otherTargetPullRequest). Results are sorted by cluster, namespace and workload and paginated: " +
+			"ignored, targetNotFound, podsDisagree, targetChanged, targetUnknown, otherTargetPullRequest, ownerTargeted, " +
+			"resourcesOverridden). Results are sorted by cluster, namespace and workload and paginated: " +
 			"at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
 		InputSchema: mustInputSchema[listRecommendationsInput](nil),
 		Annotations: readOnlyAnnotations("List recommendations"),
@@ -383,8 +381,9 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 
 type workloadMetricsInput struct {
 	Namespace   string   `json:"namespace" jsonschema:"Namespace of the workload."`
-	Workload    string   `json:"workload" jsonschema:"Name of the workload (Deployment, StatefulSet or DaemonSet), not of a pod."`
-	Kind        string   `json:"kind,omitempty" jsonschema:"Kind of the workload. Default Deployment."`
+	Workload    string   `json:"workload" jsonschema:"Name of the workload, such as a Deployment, not of a pod."`
+	Kind        string   `json:"kind,omitempty" jsonschema:"Kind of the workload: Deployment (default), StatefulSet, DaemonSet, or another kind that an analyzed Tailoring targets."`
+	Component   string   `json:"component,omitempty" jsonschema:"Component of the workload, as in the target of the Tailoring. Only needed when several of its components have a container of this name."`
 	Container   string   `json:"container" jsonschema:"Name of the container in the workload's pods."`
 	Resource    string   `json:"resource" jsonschema:"cpu (in cores) or memory (in MiB)."`
 	Window      string   `json:"window,omitempty" jsonschema:"How far back to query, as a Go duration such as 30m, 6h or 168h. Default 1h, at most 744h (31 days)."`
@@ -410,7 +409,7 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	}
 	if err := checkLengths(map[string]string{
 		paramNamespace: in.Namespace, "workload": in.Workload, "container": in.Container,
-		"window": in.Window, "cluster": in.Cluster,
+		"window": in.Window, "cluster": in.Cluster, "kind": in.Kind, "component": in.Component,
 	}); err != nil {
 		return nil, nil, err
 	}
@@ -418,6 +417,7 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 		paramNamespace:  {in.Namespace},
 		paramName:       {in.Workload},
 		"kind":          {in.Kind},
+		"component":     {in.Component},
 		"containerName": {in.Container},
 		"resourceType":  {in.Resource},
 		"cluster":       {in.Cluster},
@@ -425,7 +425,9 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 		"aggregation":   {in.Aggregation},
 		"include":       {strings.Join(in.Include, ",")},
 	}
-	q, err := parseContainerQuery(query, time.Hour)
+	ctx, cancel := context.WithTimeout(ctx, mcpMetricsTimeout)
+	defer cancel()
+	q, err := h.containerQuery(ctx, query, time.Hour)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -433,8 +435,6 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	if err != nil {
 		return nil, nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, mcpMetricsTimeout)
-	defer cancel()
 	series, err := h.usageSeries(ctx, q, *opts)
 	if err != nil {
 		var nf *notFoundError

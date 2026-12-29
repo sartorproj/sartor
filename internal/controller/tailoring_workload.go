@@ -72,24 +72,41 @@ func (r *TailoringReconciler) metricsOnly() bool {
 	return r.WorkloadSource == WorkloadSourceMetrics
 }
 
-func targetWorkload(t *autoscalingv1alpha1.Tailoring) metricsapi.Workload {
-	return metricsapi.Workload{Kind: t.Spec.Target.Kind, Name: t.Spec.Target.Name, Cluster: t.Spec.Target.Cluster}
+// reader reads workloads from the Kubernetes API, or finds out which kinds are
+// supported without it.
+func (r *TailoringReconciler) reader() workload.Reader {
+	reader := workload.Reader{Reader: r.Client, Autoscalers: r.APIReader}
+	if !r.metricsOnly() {
+		reader.TargetKinds = r.TargetKinds
+	}
+	return reader
 }
 
 // readWorkload reads the target's current resources, quota and autoscalers
 // from the configured source. Errors wrapping workload.ErrNotFound mean the
-// target is gone; others are read failures.
+// target is gone, workload.ErrInvalidTarget that spec.target must be changed,
+// and workload.ErrForbidden that a permission is missing; others are read
+// failures. Pods that run to completion are not analyzed: the view is nil.
 func (r *TailoringReconciler) readWorkload(
 	ctx context.Context,
 	t *autoscalingv1alpha1.Tailoring,
 	promClient metricsapi.Source,
 	logger logr.Logger,
-) (*analysis.WorkloadView, error) {
-	if r.metricsOnly() {
-		return workload.ReadFromMetrics(ctx, promClient, t.TargetNamespace(), targetWorkload(t))
+) (*workload.Target, *analysis.WorkloadView, error) {
+	reader := r.reader()
+	target, err := reader.Resolve(ctx, t.TargetIdentity())
+	if err != nil {
+		return nil, nil, err
 	}
-	reader := workload.Reader{Reader: r.Client, Autoscalers: r.APIReader}
-	return reader.Read(ctx, promClient, t.TargetNamespace(), targetWorkload(t), logger)
+	var view *analysis.WorkloadView
+	switch {
+	case r.metricsOnly():
+		view, err = workload.ReadFromMetrics(ctx, promClient, t.TargetNamespace(), target.Metrics)
+	case target.Definition != nil && target.Definition.Runs:
+	default:
+		view, err = reader.ReadTarget(ctx, promClient, target, logger)
+	}
+	return target, view, err
 }
 
 // setWorkloadStatus records the detected autoscalers and OOM kills.

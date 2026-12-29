@@ -18,9 +18,10 @@ package prometheus
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/sartorproj/sartor/internal/metrics"
 )
 
 // promString renders s as a PromQL/MetricsQL double-quoted string literal.
@@ -68,7 +69,10 @@ func (s podSelector) matchers(extra ...string) string {
 	podMatch := s.podRegex
 	if s.ownerJoin {
 		// The join is authoritative; the prefix only narrows the series scanned.
-		podMatch = regexp.QuoteMeta(s.workload.Name) + "-.+"
+		podMatch = anyOf(s.workload.Names()) + "-.+"
+		if s.workload.Others != "" {
+			podMatch = "(" + anyOf(s.workload.Names()) + ")-.+"
+		}
 	}
 	parts := append([]string{
 		s.scopeMatchers(),
@@ -89,28 +93,48 @@ func (s podSelector) scope(expr string) string {
 // the workload, labelled with namespace and pod.
 func (s podSelector) ownedPods() string {
 	scope := s.scopeMatchers()
-	name := promString(s.workload.Name)
-	if s.workload.Kind == KindDeployment {
+	through := func(kind, label, owner string) string {
 		return fmt.Sprintf(
 			`max by (namespace, pod) (`+
-				`label_replace(kube_pod_owner{%s, owner_kind="ReplicaSet"}, "replicaset", "$1", "owner_name", "(.+)")`+
-				` * on (namespace, replicaset) group_left() `+
-				`max by (namespace, replicaset) (kube_replicaset_owner{%s, owner_kind="Deployment", owner_name=%s})`+
+				`label_replace(kube_pod_owner{%s, owner_kind="%s"}, "%s", "$1", "owner_name", "(.+)")`+
+				` * on (namespace, %s) group_left() `+
+				`max by (namespace, %s) (%s{%s, %s})`+
 				`)`,
-			scope, scope, name)
+			scope, kind, label, label, label, owner, scope, s.ownerMatchers())
 	}
-	return fmt.Sprintf(`max by (namespace, pod) (kube_pod_owner{%s, owner_kind=%s, owner_name=%s})`,
-		scope, promString(s.workload.Kind), name)
+	switch {
+	case s.workload.OwnsReplicaSets():
+		return through("ReplicaSet", "replicaset", "kube_replicaset_owner")
+	case s.workload.Pods == metrics.PodsByJob:
+		return through("Job", "job_name", "kube_job_owner")
+	}
+	return fmt.Sprintf(`max by (namespace, pod) (kube_pod_owner{%s, %s})`, scope, s.ownerMatchers())
+}
+
+// ownerMatchers selects the ownership series of the objects of the workload.
+func (s podSelector) ownerMatchers() string {
+	name := "=" + promString(s.workload.Name)
+	if s.workload.Others != "" {
+		name = "=~" + promString(anyOf(s.workload.Names()))
+	}
+	return "owner_kind=" + promString(s.workload.Kind) + ", owner_name" + name
+}
+
+// activePods returns an expression with one series (value 1) per pending or
+// running pod of the workload.
+func (s podSelector) activePods() string {
+	return s.scope(fmt.Sprintf(`max by (namespace, pod) (kube_pod_status_phase{%s} == 1)`, s.matchers(`phase=~"Pending|Running"`)))
 }
 
 // ownerProbeQuery returns an instant query that is non-empty when
 // kube-state-metrics ownership series exist for the workload.
 func (s podSelector) ownerProbeQuery() string {
-	scope := s.scopeMatchers()
-	name := promString(s.workload.Name)
-	if s.workload.Kind == KindDeployment {
-		return fmt.Sprintf(`count(kube_replicaset_owner{%s, owner_kind="Deployment", owner_name=%s})`, scope, name)
+	metric := "kube_pod_owner"
+	switch {
+	case s.workload.OwnsReplicaSets():
+		metric = "kube_replicaset_owner"
+	case s.workload.Pods == metrics.PodsByJob:
+		metric = "kube_job_owner"
 	}
-	return fmt.Sprintf(`count(kube_pod_owner{%s, owner_kind=%s, owner_name=%s})`,
-		scope, promString(s.workload.Kind), name)
+	return fmt.Sprintf(`count(%s{%s, %s})`, metric, s.scopeMatchers(), s.ownerMatchers())
 }

@@ -117,10 +117,15 @@ var untyped = map[string]struct{ path, below string }{
 	"ClickHouseKeeperInstallation": {"item.spec", "spec"},
 }
 
+// notYet has the pinned old release that doesn't have a component yet.
+var notYet = map[string]string{"extra-metrics": "0.51.0"}
+
 // schemaChecker checks the paths of a definition against the schema of a CRD.
 type schemaChecker struct {
 	kind              string
 	root, podTemplate map[string]any
+	// ref is the release the CRD is from.
+	ref string
 	// visited are the last fields of the paths that were found, with the
 	// properties they are in.
 	visited []property
@@ -179,7 +184,9 @@ func child(s map[string]any, name string) map[string]any {
 func (s *schemaChecker) check(k *Kind) error {
 	errs := make([]error, 0, len(k.Components))
 	for _, c := range k.Components {
-		errs = append(errs, s.checkComponent(c))
+		if notYet[c.Name.raw] != s.ref {
+			errs = append(errs, s.checkComponent(c))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -242,6 +249,18 @@ func (s *schemaChecker) checkComponent(c Component) error {
 		resources(ct.Resources)
 		resources(ct.OverriddenBy)
 		resources(ct.InheritsFrom)
+		for _, m := range ct.MemorySettings {
+			if m.Field.IsZero() {
+				continue
+			}
+			// The parameters of PostgreSQL are a map without field names.
+			parent := m.Field
+			last := parent.steps[len(parent.steps)-1].field
+			parent.steps = parent.steps[:len(parent.steps)-1]
+			if node := want(parent, "object"); node != nil && node["additionalProperties"] == nil && child(node, last) == nil {
+				errs = append(errs, fmt.Errorf("%s: no field %q", m.Field, last))
+			}
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -274,7 +293,10 @@ func TestPresets_MatchUpstreamCRDs(t *testing.T) {
 		if s.Name == "kubernetes-batch" {
 			continue // Built into Kubernetes; TestCluster creates them.
 		}
-		objects := slices.Clone(s.Intermediates)
+		objects := make([]Object, 0, len(s.Intermediates)+len(s.Kinds))
+		for _, i := range s.Intermediates {
+			objects = append(objects, i.Object)
+		}
 		for _, k := range s.Kinds {
 			objects = append(objects, k.Object)
 		}
@@ -291,9 +313,15 @@ func TestPresets_MatchUpstreamCRDs(t *testing.T) {
 							continue
 						}
 						usable, tested[version] = true, true
+						for _, i := range s.Intermediates {
+							if i.GroupKind() == o.GroupKind() && !i.Pods.IsZero() {
+								_, err := (&schemaChecker{kind: o.Kind, root: root}).at(i.Pods, nil)
+								assert.NoError(t, err, "%s %s", crd.release.Ref, version)
+							}
+						}
 						for i := range s.Kinds {
 							if s.Kinds[i].GroupKind() == o.GroupKind() {
-								checker := &schemaChecker{kind: o.Kind, root: root, podTemplate: podTemplate}
+								checker := &schemaChecker{kind: o.Kind, root: root, podTemplate: podTemplate, ref: crd.release.Ref}
 								assert.NoError(t, checker.check(&s.Kinds[i]), "%s %s", crd.release.Ref, version)
 							}
 						}
@@ -322,12 +350,12 @@ func TestSchemaChecker_NoticesEveryField(t *testing.T) {
 					if !slices.Contains(k.Versions, version) {
 						continue
 					}
-					first := &schemaChecker{kind: k.Kind, root: root, podTemplate: podTemplate}
+					first := &schemaChecker{kind: k.Kind, root: root, podTemplate: podTemplate, ref: crd.release.Ref}
 					require.NoError(t, first.check(k))
 					for _, p := range first.visited {
 						saved := p.properties[p.field]
 						delete(p.properties, p.field)
-						again := &schemaChecker{kind: k.Kind, root: root, podTemplate: podTemplate}
+						again := &schemaChecker{kind: k.Kind, root: root, podTemplate: podTemplate, ref: crd.release.Ref}
 						assert.Error(t, again.check(k), "%s: %s without %s", k.Kind, p.path, p.field)
 						p.properties[p.field] = saved
 						removed++

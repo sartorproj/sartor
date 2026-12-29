@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -208,23 +209,50 @@ func (r *Resolver) read(ctx context.Context, namespace string, ref metav1.OwnerR
 	if !ok {
 		return c, nil
 	}
-	key := types.NamespacedName{Namespace: namespace, Name: ref.Name}
-	for _, version := range object.Versions {
-		obj, err := r.Get(ctx, c.gk.WithVersion(version), key)
-		switch {
-		case err == nil && obj.GetUID() != ref.UID, apierrors.IsNotFound(err):
-			return nil, nil
-		case err == nil:
-			c.obj, c.err = obj, nil
-			return c, nil
-		case meta.IsNoMatchError(err), apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
-			// Another version may be served.
-			c.err = errors.Join(c.err, err)
-		default:
-			return nil, err
-		}
+	obj, err := object.Read(ctx, r.Get, types.NamespacedName{Namespace: namespace, Name: ref.Name})
+	switch {
+	case err == nil && obj.GetUID() != ref.UID, apierrors.IsNotFound(err):
+		return nil, nil
+	case err == nil || Unreadable(err):
+		c.obj, c.err = obj, err
+		return c, nil
 	}
-	return c, nil
+	return nil, err
+}
+
+// Unreadable reports whether an error of Object.Read means that the cluster
+// doesn't serve the kind, or that the permission to read it is missing.
+func Unreadable(err error) bool { return meta.IsNoMatchError(err) || Forbidden(err) }
+
+// Forbidden reports whether an error means that a permission is missing.
+func Forbidden(err error) bool { return apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) }
+
+// Read returns the object in the first version that can be read.
+func (o Object) Read(ctx context.Context, get Getter, key types.NamespacedName) (*unstructured.Unstructured, error) {
+	var errs []error
+	for _, version := range o.Versions {
+		obj, err := get(ctx, o.GroupKind().WithVersion(version), key)
+		if err == nil || !Unreadable(err) {
+			return obj, err
+		}
+		errs = append(errs, err)
+	}
+	return nil, errors.Join(errs...)
+}
+
+// List returns the objects of a namespace in the first version that can be read.
+func (o Object) List(ctx context.Context, r client.Reader, namespace string) ([]unstructured.Unstructured, error) {
+	var errs []error
+	for _, version := range o.Versions {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(o.GroupKind().WithVersion(version).GroupVersion().WithKind(o.Kind + "List"))
+		err := r.List(ctx, list, client.InNamespace(namespace))
+		if err == nil || !Unreadable(err) {
+			return list.Items, err
+		}
+		errs = append(errs, err)
+	}
+	return nil, errors.Join(errs...)
 }
 
 // object returns how to read a kind that can be part of a chain of owners.
@@ -298,6 +326,14 @@ func componentOf(d *Definition, obj *unstructured.Unstructured, child *Ref) stri
 // pods, or one of the pods when the resource creates them itself.
 func (v *ComponentView) creates(child Ref) bool {
 	return createdBy(v.CreatedBy, child) && (v.CreatorName == "" || matchName(v.CreatorName, child.Name))
+}
+
+// MatchCreator reports whether an object of this name can create the pods.
+func (v *ComponentView) MatchCreator(name string) bool { return matchName(v.CreatorName, name) }
+
+// ExactCreator reports whether CreatorName is the name of one object.
+func (v *ComponentView) ExactCreator() bool {
+	return v.CreatorName != "" && !strings.Contains(v.CreatorName, wildcard)
 }
 
 func refTo(obj *unstructured.Unstructured) Ref {

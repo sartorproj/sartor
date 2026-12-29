@@ -6,7 +6,7 @@
 sartor scan
 ```
 
-It analyzes every Deployment, StatefulSet and DaemonSet the way the controller does, with the `Balanced` intent, the percentile strategy and the default policy.
+It analyzes every Deployment, StatefulSet and DaemonSet, and the resources of common operators ([target kinds](target-kinds.md)), the way the controller does, with the `Balanced` intent, the percentile strategy and the default policy.
 
 ## Install
 
@@ -41,6 +41,7 @@ sartor scan --metrics-url http://localhost:9090
 | `--compare-30d` | `false` | Compare the usage with that of the last 30 days, see [Confidence](#confidence) |
 | `--pricing-provider`, `--pricing-region` | Read from the nodes | Price the savings with the built-in prices of this provider and region |
 | `--output`, `-o` | `table` | `table`, `json` or `markdown` |
+| `--target-kinds-config` | | File that turns off or adds [target kinds](target-kinds.md#configuration) |
 | `--concurrency` | `10` | How many workloads to analyze at a time |
 | `--timeout` | `1m` | Stop after this time and report what is finished |
 
@@ -106,6 +107,7 @@ team-03/Deployment/example-283:
 - **unknown** in the column "OOM / throttling" means that the metrics backend does not have those metrics. It does not mean that the workload is healthy. When the throttling of a container with a cpu limit is unknown, its recommendation may be too low, and the notes [say so](configuration.md#throttling-not-detected).
 - Savings are net: what requests shrink minus what they grow, times the replicas. A container without a request has nothing to compare with and counts as neither.
 - A lower request saves money only when it leads to fewer or smaller nodes. Take the amount as the value of the resources that become free.
+- A workload that an operator generated is listed as the [resource](target-kinds.md) it was generated from, such as `RabbitmqCluster/queue`, with the component for kinds that run several. When the notes say that something else manages a workload, it has no definition, and a change to the workload can be reverted.
 - Workloads without usage data and those scaled to zero are listed as skipped and are not part of the totals.
 
 `table` shows the 20 largest workloads of each section. `markdown` and `json` show all of them. In JSON, `partial` is `true` when workloads are missing because of the timeout or an error.
@@ -148,9 +150,19 @@ rules:
 - apiGroups: [""]
   resources: ["services/proxy"]
   verbs: ["get"]
+# The operators in your cluster, see docs/target-kinds.md. For example:
+- apiGroups: ["argoproj.io"]
+  resources: ["rollouts"]
+  verbs: ["list"]
+- apiGroups: ["kafka.strimzi.io"]
+  resources: ["kafkas", "kafkanodepools", "kafkaconnects"]
+  verbs: ["list"]
+- apiGroups: ["core.strimzi.io"]
+  resources: ["strimzipodsets"]
+  verbs: ["list"]
 ```
 
-Only the workloads are required. Without the others the scan goes on, and the report says what it could not take into account. `services` and `services/proxy` are not needed with `--metrics-url`. With `--namespace`, a Role in those namespaces is enough for everything except `nodes`; a metrics service is then only found in those and in namespaces such as `monitoring`, where the same permissions are needed.
+Only the workloads are required. Without the others the scan goes on, and the report says what it could not take into account. A workload whose resource could not be read is listed as skipped with `noPermission`, because changing the generated workload would have no effect. `services` and `services/proxy` are not needed with `--metrics-url`. With `--namespace`, a Role in those namespaces is enough for everything except `nodes`; a metrics service is then only found in those and in namespaces such as `monitoring`, where the same permissions are needed.
 
 > [!NOTE]
 > `get` on `services/proxy` allows `GET` requests to every service in the cluster. Bind it with a Role in the namespace of the metrics backend and set `resourceNames` (`<service>:<port>`) to limit it, or use `--metrics-url`.

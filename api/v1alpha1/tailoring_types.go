@@ -49,14 +49,19 @@ const (
 
 // TargetRef identifies the workload to optimize.
 type TargetRef struct {
-	// APIVersion is the API version of the target resource.
+	// APIVersion is the API version of the target resource. Kinds other than
+	// Deployment, StatefulSet and DaemonSet need it, for example
+	// argoproj.io/v1alpha1 for a Rollout.
 	// +kubebuilder:default="apps/v1"
 	// +optional
 	APIVersion string `json:"apiVersion,omitempty"`
 
-	// Kind is the kind of the target resource (Deployment, StatefulSet, etc.).
+	// Kind is the kind of the target resource: Deployment, StatefulSet,
+	// DaemonSet, or a kind with a target kind definition, such as Rollout. The
+	// status of the Atelier lists those.
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=Deployment;StatefulSet;DaemonSet
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z0-9]*$`
 	Kind string `json:"kind"`
 
 	// Name is the name of the target resource.
@@ -69,6 +74,14 @@ type TargetRef struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
+
+	// Component is the part of the target to size, for kinds that run several,
+	// such as entity-operator of a Kafka or a node set of an Elasticsearch.
+	// Required for those kinds and not allowed for others.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
+	// +optional
+	Component string `json:"component,omitempty"`
 
 	// Cluster is the value of the Atelier's prometheus.clusterLabel that
 	// selects the target workload's cluster in the metrics backend.
@@ -647,6 +660,11 @@ type TailoringStatus struct {
 	// Unset when the status was last written by a version without this field.
 	// +optional
 	ObservedTarget *TargetIdentity `json:"observedTarget,omitempty"`
+
+	// PodSource tells which objects create the pods of the target. Unset for a
+	// Deployment, StatefulSet or DaemonSet, which do so themselves.
+	// +optional
+	PodSource *PodSource `json:"podSource,omitempty"`
 
 	// TargetFound indicates if the target workload exists.
 	// +optional

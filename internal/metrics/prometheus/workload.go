@@ -86,7 +86,11 @@ var replicaMetrics = map[string]string{
 }
 
 // replicasExpr returns an expression for the workload's desired replica count.
+// Without a metric for it, that is the number of pending and running pods.
 func replicasExpr(sel podSelector) (string, error) {
+	if !sel.workload.ReportsReplicas() {
+		return fmt.Sprintf(`count(%s)`, sel.activePods()), nil
+	}
 	wl, err := workloadLabel(sel.workload.Kind)
 	if err != nil {
 		return "", err
@@ -114,6 +118,9 @@ func tag(expr, label, value string) string {
 // sub-result is tagged with sartor_source (and sartor_agg) so that one round
 // trip replaces what the Kubernetes API path reads with several calls.
 func snapshotQuery(sel podSelector) (string, error) {
+	if !sel.workload.ReportsReplicas() {
+		return "", fmt.Errorf("the state of a %s can't be read from metrics", sel.workload.Kind)
+	}
 	wl, err := workloadLabel(sel.workload.Kind)
 	if err != nil {
 		return "", err
@@ -197,7 +204,7 @@ func (c *Client) GetWorkloadState(ctx context.Context, namespace string, workloa
 // kube-state-metrics. It returns nil without an error when no series exists.
 func (c *Client) GetReplicas(ctx context.Context, namespace string, workload Workload) (*int32, error) {
 	sel, err := newPodSelector(namespace, workload, c.config.ClusterLabel)
-	if err != nil {
+	if err != nil || !workload.ReportsReplicas() {
 		return nil, err
 	}
 	query, err := replicasExpr(sel)

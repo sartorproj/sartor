@@ -128,6 +128,8 @@ type ContainerGain struct {
 	Namespace         string `json:"namespace"`
 	Tailoring         string `json:"tailoring"`
 	WorkloadKind      string `json:"workloadKind"`
+	WorkloadGroup     string `json:"workloadGroup,omitempty"`
+	WorkloadComponent string `json:"workloadComponent,omitempty"`
 	WorkloadName      string `json:"workloadName"`
 	WorkloadNamespace string `json:"workloadNamespace"`
 	Container         string `json:"container"`
@@ -461,6 +463,8 @@ func rankGains(gains []containerSaving, value func(containerSaving) float64, lim
 			Namespace:           t.Namespace,
 			Tailoring:           t.Name,
 			WorkloadKind:        t.Spec.Target.Kind,
+			WorkloadGroup:       targetGroup(t),
+			WorkloadComponent:   t.Spec.Target.Component,
 			WorkloadName:        t.Spec.Target.Name,
 			WorkloadNamespace:   t.TargetNamespace(),
 			Container:           c.rec.Name,

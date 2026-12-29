@@ -1,5 +1,5 @@
 -- Creation times of the workload's pods over the window, and of the ReplicaSets
--- a Deployment has at the end of it, from kube-state-metrics.
+-- the workload has at the end of it, from kube-state-metrics.
 {{define "podSampleMetrics"}}'kube_pod_created', 'kube_replicaset_created'{{end}}
 {{define "podSampleFilter"}}
     (MetricName = 'kube_pod_created' AND {{template "podFilter" .}})
@@ -7,12 +7,12 @@
 {{end}}
 {{define "replicaSetOwnerMetrics"}}'kube_replicaset_owner'{{end}}
 {{define "replicaSetOwnerFilter"}}
-    Attributes['owner_kind'] = 'Deployment'
+    Attributes['owner_kind'] = {kind:String}
     AND Attributes['owner_name'] = {workload:String}
     AND {{template "replicaSetFilter" .}}
 {{end}}
 {{define "replicaSetFilter"}}
-    {kind:String} = 'Deployment'
+    {replicaSets:Bool}
     AND Attributes['namespace'] = {namespace:String}
     AND TimeUnix > toDateTime({end:UInt32} - {lookback:UInt32})
     AND {{template "clusterFilter" .}}

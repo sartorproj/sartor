@@ -47,6 +47,8 @@ import (
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 	"github.com/sartorproj/sartor/internal/redact"
+	"github.com/sartorproj/sartor/internal/targetkind"
+	"github.com/sartorproj/sartor/internal/workload"
 )
 
 // Handler provides HTTP handlers for the Sartor API.
@@ -63,6 +65,9 @@ type Handler struct {
 	openCostPrices  *openCostPriceCache
 	// discovery is nil unless StartDiscovery was called.
 	discovery *discovery
+	// targetKinds are the kinds a scan covers besides Deployment, StatefulSet
+	// and DaemonSet; nil means none.
+	targetKinds *targetkind.Registry
 }
 
 // NewHandler creates a new API Handler.
@@ -83,6 +88,12 @@ func (h *Handler) SetControllerNamespace(namespace string) {
 	h.controllerNamespace = namespace
 }
 
+// SetTargetKinds sets the kinds that a scan covers besides Deployment,
+// StatefulSet and DaemonSet. Call it before StartDiscovery.
+func (h *Handler) SetTargetKinds(kinds *targetkind.Registry) {
+	h.targetKinds = kinds
+}
+
 // Response is a generic API response.
 type Response struct {
 	Success bool        `json:"success"`
@@ -93,20 +104,25 @@ type Response struct {
 
 // TailoringSummary is a summary of a Tailoring resource.
 type TailoringSummary struct {
-	Name           string `json:"name"`
-	Namespace      string `json:"namespace"`
-	TargetKind     string `json:"targetKind"`
-	TargetName     string `json:"targetName"`
-	FitProfile     string `json:"fitProfile"`
-	Paused         bool   `json:"paused"`
-	TargetFound    bool   `json:"targetFound"`
-	VPADetected    bool   `json:"vpaDetected"`
-	LastAnalysis   string `json:"lastAnalysis,omitempty"`
-	ContainerCount int    `json:"containerCount"`
-	ReadyCondition string `json:"readyCondition"`
-	PRState        string `json:"prState,omitempty"`
-	PRNumber       *int   `json:"prNumber,omitempty"`
-	PRUrl          string `json:"prUrl,omitempty"`
+	Name       string `json:"name"`
+	Namespace  string `json:"namespace"`
+	TargetKind string `json:"targetKind"`
+	TargetName string `json:"targetName"`
+	// TargetGroup is the API group of the target, unless that is apps.
+	TargetGroup string `json:"targetGroup,omitempty"`
+	// TargetComponent is the part of the target that is sized, for kinds with
+	// several.
+	TargetComponent string `json:"targetComponent,omitempty"`
+	FitProfile      string `json:"fitProfile"`
+	Paused          bool   `json:"paused"`
+	TargetFound     bool   `json:"targetFound"`
+	VPADetected     bool   `json:"vpaDetected"`
+	LastAnalysis    string `json:"lastAnalysis,omitempty"`
+	ContainerCount  int    `json:"containerCount"`
+	ReadyCondition  string `json:"readyCondition"`
+	PRState         string `json:"prState,omitempty"`
+	PRNumber        *int   `json:"prNumber,omitempty"`
+	PRUrl           string `json:"prUrl,omitempty"`
 	// NotReadyReason and NotReadyMessage tell why ReadyCondition is not True;
 	// absent when it is, and before the first analysis attempt.
 	NotReadyReason  string `json:"notReadyReason,omitempty"`
@@ -167,7 +183,10 @@ type AtelierSummary struct {
 	OpenCostConnected    bool   `json:"openCostConnected"`
 	OpenCostURL          string `json:"openCostUrl,omitempty"`
 	ManagedTailorings    int    `json:"managedTailorings"`
-	BatchMode            bool   `json:"batchMode"`
+	// TargetKinds are the kinds that Tailorings can target besides Deployment,
+	// StatefulSet and DaemonSet, with their state in the cluster.
+	TargetKinds []autoscalingv1alpha1.TargetKindStatus `json:"targetKinds,omitempty"`
+	BatchMode   bool                                   `json:"batchMode"`
 }
 
 // MetricsSourceSummary is a summary of the Atelier's metrics backend.
@@ -330,10 +349,13 @@ func (h *Handler) listTailorings(ctx context.Context, namespace string) ([]autos
 // summarizeTailoring returns the TailoringSummary of t.
 func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 	summary := TailoringSummary{
-		Name:        t.Name,
-		Namespace:   t.Namespace,
-		TargetKind:  t.Spec.Target.Kind,
-		TargetName:  t.Spec.Target.Name,
+		Name:       t.Name,
+		Namespace:  t.Namespace,
+		TargetKind: t.Spec.Target.Kind,
+		TargetName: t.Spec.Target.Name,
+
+		TargetGroup: targetGroup(t), TargetComponent: t.Spec.Target.Component,
+
 		FitProfile:  t.Spec.FitProfileRef.Name, // Use FitProfile name instead
 		Paused:      t.Spec.Paused,
 		TargetFound: t.Status.TargetFound,
@@ -522,6 +544,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 		OpenCostEnabled:      atelier.Spec.OpenCost != nil && atelier.Spec.OpenCost.Enabled,
 		OpenCostConnected:    atelier.Status.OpenCostConnected,
 		ManagedTailorings:    int(atelier.Status.ManagedTailorings),
+		TargetKinds:          atelier.Status.TargetKinds,
 		BatchMode:            atelier.Spec.BatchMode,
 	}
 	if atelier.Spec.OpenCost != nil {
@@ -894,10 +917,10 @@ func (h *Handler) DetectArgoCDApp(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	namespace := r.URL.Query().Get("namespace")
-	workload := r.URL.Query().Get("workload")
+	workloadName := r.URL.Query().Get("workload")
 	cluster := r.URL.Query().Get("cluster")
 
-	if namespace == "" || workload == "" {
+	if namespace == "" || workloadName == "" {
 		writeError(w, http.StatusBadRequest, "namespace and workload query parameters are required")
 		return
 	}
@@ -924,7 +947,7 @@ func (h *Handler) DetectArgoCDApp(w http.ResponseWriter, r *http.Request) {
 	}
 	argoCDClient := argocd.NewClient(cfg, workloads)
 
-	app, err := argoCDClient.DetectApplication(ctx, namespace, workload)
+	app, err := argoCDClient.DetectApplication(ctx, namespace, workloadName)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{
 			Success: true,
@@ -1031,11 +1054,7 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	analysisWindow, _ := analysis.ConfiguredWindow(tailoring, atelier)
 
 	// Query Prometheus for metrics
-	containerMetrics, err := promClient.GetContainerMetrics(ctx, tailoring.TargetNamespace(), metrics.Workload{
-		Kind:    tailoring.Spec.Target.Kind,
-		Name:    tailoring.Spec.Target.Name,
-		Cluster: tailoring.Spec.Target.Cluster,
-	}, analysisWindow)
+	containerMetrics, err := promClient.GetContainerMetrics(ctx, tailoring.TargetNamespace(), workload.MetricsOf(tailoring), analysisWindow)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get metrics: %v", err))
 		return
@@ -1064,9 +1083,10 @@ type containerQuery struct {
 }
 
 // parseContainerQuery reads and validates the query parameters shared by the
-// Prometheus time series endpoints. window defaults to defaultWindow. Every
-// error is a client error.
-func parseContainerQuery(query url.Values, defaultWindow time.Duration) (containerQuery, error) {
+// Prometheus time series endpoints. window defaults to defaultWindow. found
+// replaces the workload that name and kind select, if given. Every error is a client
+// error.
+func parseContainerQuery(query url.Values, defaultWindow time.Duration, found *metrics.Workload) (containerQuery, error) {
 	// name is the workload name; podNamePrefix is the legacy parameter name.
 	workloadName := query.Get("name")
 	if workloadName == "" {
@@ -1082,6 +1102,9 @@ func parseContainerQuery(query url.Values, defaultWindow time.Duration) (contain
 		containerName: query.Get("containerName"),
 		resourceType:  query.Get("resourceType"),
 		window:        defaultWindow,
+	}
+	if found != nil {
+		q.workload = *found
 	}
 
 	if q.namespace == "" || workloadName == "" || q.containerName == "" || q.resourceType == "" {
@@ -1164,7 +1187,7 @@ type UsageSeriesResponse struct {
 
 // GetPrometheusMetrics returns time series metrics for a specific container.
 // Query parameters: namespace, name (or legacy podNamePrefix), kind
-// (Deployment, StatefulSet or DaemonSet; default Deployment), containerName,
+// (default Deployment), component (see Handler.containerQuery), containerName,
 // resourceType (cpu or memory), window and cluster (required when the Atelier
 // sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute).
 //
@@ -1175,7 +1198,7 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	q, err := parseContainerQuery(r.URL.Query(), time.Hour)
+	q, err := h.containerQuery(ctx, r.URL.Query(), time.Hour)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1326,7 +1349,7 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	q, err := parseContainerQuery(r.URL.Query(), defaultForecastWindow)
+	q, err := h.containerQuery(r.Context(), r.URL.Query(), defaultForecastWindow)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

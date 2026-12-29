@@ -44,6 +44,7 @@ import (
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/oom"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
+	"github.com/sartorproj/sartor/internal/targetkind"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -73,6 +74,7 @@ func main() {
 	var enableGitWriteBack bool
 	var analysisInterval time.Duration
 	var workloadSourceFlag string
+	var targetKindsConfig string
 	var trackPullRequests *bool
 	var prCheckInterval time.Duration
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
@@ -103,6 +105,7 @@ func main() {
 	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
 		"Where workload state is read from: \"kubernetes\" (the Kubernetes API) or \"metrics\" "+
 			"(kube-state-metrics series in the metrics backend; the target cluster's API is not used).")
+	flag.StringVar(&targetKindsConfig, targetkind.ConfigFlag, "", targetkind.ConfigFlagUsage)
 	flag.BoolFunc("track-pull-requests",
 		"If set, check the pull requests Sartor opened and record in the Tailoring status when they are merged, "+
 			"closed or closed with the sartor-ignore label. Defaults to the value of --enable-git-writeback. "+
@@ -136,6 +139,16 @@ func main() {
 	if err != nil {
 		setupLog.Error(err, "invalid flags")
 		os.Exit(1)
+	}
+
+	targetKinds, err := targetkind.Load(targetKindsConfig)
+	if err != nil {
+		setupLog.Error(err, "invalid --"+targetkind.ConfigFlag)
+		os.Exit(1)
+	}
+	if workloadSource == controller.WorkloadSourceMetrics {
+		// The resources are in the Kubernetes API, which this mode doesn't use.
+		targetKinds = nil
 	}
 
 	controllerNamespace := controller.ResolveControllerNamespace()
@@ -241,6 +254,7 @@ func main() {
 		APIReader:           mgr.GetAPIReader(),
 		AnalysisInterval:    analysisInterval,
 		WorkloadSource:      workloadSource,
+		TargetKinds:         targetKinds,
 		ControllerNamespace: controllerNamespace,
 		EnableGitWriteBack:  enableGitWriteBack,
 	}).SetupWithManager(mgr); err != nil {
@@ -249,6 +263,8 @@ func main() {
 	}
 	if err := (&controller.AtelierReconciler{
 		Client:              mgr.GetClient(),
+		APIReader:           mgr.GetAPIReader(),
+		TargetKinds:         targetKinds,
 		Scheme:              mgr.GetScheme(),
 		ControllerNamespace: controllerNamespace,
 		EnableGitWriteBack:  enableGitWriteBack,

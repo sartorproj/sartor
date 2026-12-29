@@ -39,6 +39,11 @@ const (
 	SkippedScaledToZero = "scaledToZero"
 	// SkippedTimeout workloads were not analyzed before the time ran out.
 	SkippedTimeout = "timeout"
+	// SkippedNoPermission workloads belong to a resource that can't be read, or
+	// can't be read themselves; Message names it.
+	SkippedNoPermission = "noPermission"
+	// SkippedNotSupported resources can't be sized as they are; Message says why.
+	SkippedNotSupported = "notSupported"
 	// SkippedFailed workloads could not be analyzed; Message says why.
 	SkippedFailed = "failed"
 )
@@ -112,6 +117,10 @@ type Workload struct {
 	Namespace string `json:"namespace"`
 	Kind      string `json:"kind"`
 	Name      string `json:"name"`
+	// Group is the API group of the kind, unless that is apps.
+	Group string `json:"group,omitempty"`
+	// Component is the part of the workload, for kinds that run several.
+	Component string `json:"component,omitempty"`
 	Replicas  int32  `json:"replicas"`
 	// Containers are the current and recommended resources of one pod.
 	Containers   []autoscalingv1alpha1.ContainerRecommendation `json:"containers"`
@@ -138,6 +147,9 @@ type Skipped struct {
 	Namespace string `json:"namespace"`
 	Kind      string `json:"kind"`
 	Name      string `json:"name"`
+	// Group and Component are those of Workload.
+	Group     string `json:"group,omitempty"`
+	Component string `json:"component,omitempty"`
 	Reason    string `json:"reason"`
 	Message   string `json:"message,omitempty"`
 }

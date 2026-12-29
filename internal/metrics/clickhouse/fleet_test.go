@@ -418,10 +418,17 @@ func TestGetFleetSeries_LimitRemoved(t *testing.T) {
 func TestFleetPodNames(t *testing.T) {
 	sql, err := queryFiles.ReadFile("queries/common/fleetSelected.sql")
 	require.NoError(t, err)
-	for _, kind := range []string{metrics.KindDeployment, metrics.KindStatefulSet, metrics.KindDaemonSet} {
-		re, err := metrics.PodNameRegex(metrics.Workload{Kind: kind, Name: "example"})
+	for _, w := range []metrics.Workload{
+		{Kind: metrics.KindDeployment}, {Kind: metrics.KindStatefulSet}, {Kind: metrics.KindDaemonSet},
+		{Kind: "Rollout", Pods: metrics.PodsByReplicaSet}, {Kind: "Cluster", Pods: metrics.PodsByItself}, {Kind: "Job", Pods: metrics.PodsByItself},
+		{Kind: "CronJob", Pods: metrics.PodsByJob}, {Kind: "ScaledJob", Pods: metrics.PodsByJob},
+	} {
+		w.Name = "example"
+		re, err := metrics.PodNameRegex(w)
 		require.NoError(t, err)
-		assert.Contains(t, string(sql), fmt.Sprintf("('%s', extract(pod, '%s'))", kind, strings.Replace(re, "example", "(.+)", 1)))
+		// The index of an indexed Job can't be told from a part of the name.
+		re = strings.ReplaceAll(strings.Replace(re, "example", "(.+)", 1), "(-[0-9]{1,5})?", "")
+		assert.Contains(t, string(sql), fmt.Sprintf("('%s', extract(pod, '%s'))", fleetKind(w), re))
 	}
 }
 

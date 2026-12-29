@@ -71,12 +71,12 @@ func podHistoryQuery(sel podSelector, window time.Duration) string {
 		tag(fmt.Sprintf(`count(%s)`, oldestAge), signalLabel, sigPods),
 		tag(fmt.Sprintf(`count((%s < %d) unless on (namespace, pod) (%s))`, oldestAge, int(metrics.ShortPodLifetime.Seconds()), now), signalLabel, sigShortLived),
 	}
-	if sel.workload.Kind == KindDeployment {
+	if sel.workload.OwnsReplicaSets() {
 		scope := sel.scopeMatchers()
 		parts = append(parts, tag(fmt.Sprintf(
 			`max(kube_replicaset_created{%s} * on (namespace, replicaset) group_left() `+
-				`max by (namespace, replicaset) (kube_replicaset_owner{%s, owner_kind="Deployment", owner_name=%s}))`,
-			scope, scope, promString(sel.workload.Name)), signalLabel, sigLastRollout))
+				`max by (namespace, replicaset) (kube_replicaset_owner{%s, %s}))`,
+			scope, scope, sel.ownerMatchers()), signalLabel, sigLastRollout))
 	}
 	return strings.Join(parts, " or ")
 }

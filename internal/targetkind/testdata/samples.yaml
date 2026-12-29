@@ -127,6 +127,7 @@ spec:
   entityOperator:
     topicOperator: {}
   kafkaExporter: {resources: {limits: {memory: 128Mi}}}
+  extraMetrics: {prometheusEndpoint: {}, resources: {requests: {cpu: 50m}}}
 ---
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaConnect
