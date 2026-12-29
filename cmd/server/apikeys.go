@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"net/http"
@@ -37,6 +38,29 @@ import (
 )
 
 const defaultAPIKeySecretName = "sartor-api-keys"
+
+// accessFlags say who can use the server, and whether through MCP.
+type accessFlags struct {
+	apiKeySecretName, apiKeySecretNamespace string
+	enableMCP, mcpAllowWrites               bool
+	// mcpAuth is deprecated. It is still accepted, so that servers started with
+	// it keep starting.
+	mcpAuth bool
+}
+
+func (f *accessFlags) bind(fs *flag.FlagSet) {
+	fs.StringVar(&f.apiKeySecretName, "api-key-secret-name", defaultAPIKeySecretName,
+		"Name of the Secret containing API keys. Every request needs one of them, unless the Secret is empty or, with the "+
+			"default name, missing. Set it to \"\" to serve without authentication.")
+	fs.StringVar(&f.apiKeySecretNamespace, "api-key-secret-namespace", "sartor-system", "Namespace of the API key Secret.")
+	fs.BoolVar(&f.enableMCP, "enable-mcp", true, "Serve the read-only MCP server on "+mcpPath+". "+
+		"It requires the API keys of the REST API when any are loaded.")
+	fs.BoolVar(&f.mcpAuth, "mcp-auth", true,
+		"Deprecated: has no effect. "+mcpPath+" always requires an API key when API keys are loaded.")
+	fs.BoolVar(&f.mcpAllowWrites, "mcp-allow-writes", false,
+		"Add the apply_recommendations MCP tool, which writes recommendations to Git. "+
+			"Only takes effect with at least one API key loaded.")
+}
 
 // apiKeyTiming says when the API key Secret is read.
 type apiKeyTiming struct {

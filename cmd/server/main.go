@@ -52,33 +52,19 @@ func init() {
 
 func main() {
 	var addr string
-	var apiKeySecretName string
-	var apiKeySecretNamespace string
 	var enableCORS bool
 	var corsAllowedOrigins string
-	var enableMCP bool
-	var mcpAuth bool
-	var mcpAllowWrites bool
 	var workloadSourceFlag string
 	var discover discoverFlags
+	var access accessFlags
 
 	flag.StringVar(&addr, "addr", ":8080", "The address the server binds to.")
-	flag.StringVar(&apiKeySecretName, "api-key-secret-name", defaultAPIKeySecretName,
-		"Name of the Secret containing API keys. Every request needs one of them, unless the Secret is empty or, with the "+
-			"default name, missing. Set it to \"\" to serve without authentication.")
-	flag.StringVar(&apiKeySecretNamespace, "api-key-secret-namespace", "sartor-system", "Namespace of the API key Secret.")
+	access.bind(flag.CommandLine)
 	flag.BoolVar(&enableCORS, "enable-cors", false,
 		"Deprecated: CORS is enabled by setting --cors-allowed-origins.")
 	flag.StringVar(&corsAllowedOrigins, "cors-allowed-origins", "",
 		"Comma-separated origins allowed to call the API cross-origin (e.g. https://sartor.example.com). "+
 			"Empty (default) disables CORS; serve the UI same-origin instead. Use \"*\" to allow any origin.")
-	flag.BoolVar(&enableMCP, "enable-mcp", true, "Serve the read-only MCP server on "+mcpPath+". "+
-		"It requires the API keys of the REST API when any are loaded.")
-	flag.BoolVar(&mcpAuth, "mcp-auth", true,
-		"Deprecated: has no effect. "+mcpPath+" always requires an API key when API keys are loaded.")
-	flag.BoolVar(&mcpAllowWrites, "mcp-allow-writes", false,
-		"Add the apply_recommendations MCP tool, which writes recommendations to Git. "+
-			"Only takes effect with at least one API key loaded.")
 	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
 		"The controller's --workload-source (kubernetes or metrics). apply_recommendations writes back with "+
 			"the same rules as the controller; only used with --mcp-allow-writes.")
@@ -127,12 +113,12 @@ func main() {
 	apiHandler := api.NewHandler(k8sClient)
 	apiHandler.SetControllerNamespace(controllerNamespace)
 	handler := &swapHandler{}
-	options := handlerOptions{corsOrigins: origins, enableMCP: enableMCP}
-	if mcpAllowWrites {
+	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP}
+	if access.mcpAllowWrites {
 		options.mcpWrites = &api.MCPWriteOptions{ControllerNamespace: controllerNamespace, WorkloadSource: workloadSource}
 	}
-	keySecret := apiKeySecret{reader: k8sClient, namespace: apiKeySecretNamespace, name: apiKeySecretName}
-	err = handler.start(background, keySecret, defaultAPIKeyTiming, apiHandler, options, mcpAuth, setupLog)
+	keySecret := apiKeySecret{reader: k8sClient, namespace: access.apiKeySecretNamespace, name: access.apiKeySecretName}
+	err = handler.start(background, keySecret, defaultAPIKeyTiming, apiHandler, options, access.mcpAuth, setupLog)
 	if err != nil {
 		setupLog.Error(err, "not starting, because the API could be served without the authentication it needs")
 		os.Exit(1)

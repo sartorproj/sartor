@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -292,4 +293,31 @@ func TestSwapHandler_Start(t *testing.T) {
 	r.set(map[string]string{"api-key": "second"}, nil)
 	require.Eventually(t, func() bool { return status("second") == http.StatusOK }, 5*time.Second, time.Millisecond)
 	assert.Equal(t, http.StatusForbidden, status("first"))
+}
+
+// Command lines written for earlier versions keep working.
+func TestAccessFlags(t *testing.T) {
+	defaults := accessFlags{
+		apiKeySecretName: defaultAPIKeySecretName, apiKeySecretNamespace: "sartor-system", enableMCP: true, mcpAuth: true,
+	}
+	for _, tt := range []struct {
+		args []string
+		want func(*accessFlags)
+	}{
+		{nil, func(*accessFlags) {}},
+		{[]string{"--mcp-auth"}, func(*accessFlags) {}},
+		{[]string{"--mcp-auth=true"}, func(*accessFlags) {}},
+		{[]string{"--mcp-auth=false"}, func(f *accessFlags) { f.mcpAuth = false }},
+		{[]string{"--mcp-auth=true", "--mcp-allow-writes"}, func(f *accessFlags) { f.mcpAllowWrites = true }},
+		{[]string{"--enable-mcp=false"}, func(f *accessFlags) { f.enableMCP = false }},
+		{[]string{"--api-key-secret-name="}, func(f *accessFlags) { f.apiKeySecretName = "" }},
+	} {
+		want := defaults
+		tt.want(&want)
+		var got accessFlags
+		fs := flag.NewFlagSet("server", flag.ContinueOnError)
+		got.bind(fs)
+		require.NoError(t, fs.Parse(tt.args), "%v", tt.args)
+		assert.Equal(t, want, got, "%v", tt.args)
+	}
 }
