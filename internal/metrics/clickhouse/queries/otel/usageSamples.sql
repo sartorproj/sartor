@@ -8,7 +8,11 @@
 {{define "podFilter"}}
     ResourceAttributes['k8s.namespace.name'] = {namespace:String}
     AND (
-        has({workloads:Array(String)}, ResourceAttributes[concat('k8s.', lower({kind:String}), '.name')])
+        (
+            -- Other kinds have no attribute, and k8s.cluster.name is not a Cluster.
+            {kind:String} IN ('Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob')
+            AND has({workloads:Array(String)}, ResourceAttributes[concat('k8s.', lower({kind:String}), '.name')])
+        )
         OR (
             ResourceAttributes['k8s.deployment.name'] = ''
             AND ResourceAttributes['k8s.statefulset.name'] = ''

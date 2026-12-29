@@ -28,12 +28,16 @@ import (
 )
 
 // otherKind stores the pods of a workload without an owner attribute, as the
-// collector does for kinds it doesn't know.
+// collector does for kinds it doesn't know. The Kubernetes cluster is called
+// like the Cluster in the tests.
 func (n naming) otherKind() naming {
 	container := n.container
 	n.container = func(namespace, workload, pod, name string) (attrs, attrs) {
 		resource, attributes := container(namespace, workload, pod, name)
 		delete(resource, "k8s.deployment.name")
+		if resource != nil {
+			resource["k8s.cluster.name"] = "pg"
+		}
 		return resource, attributes
 	}
 	return n

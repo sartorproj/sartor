@@ -49,6 +49,8 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel`, `prometheus-names` or `signoz` |
 | `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
 
+`targetKinds` lists the [target kinds](target-kinds.md#configuration) besides Deployment, StatefulSet and DaemonSet, from `status.targetKinds` of the Atelier.
+
 URLs, also `openCostUrl`, come without what may be a credential: the user and password are left out, and the values of query parameters are `REDACTED`, except `extra_label` and `extra_filters`. A URL that is not valid is empty.
 
 ## Tailoring List
@@ -57,8 +59,9 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 
 | Field | Description |
 |-------|-------------|
+| `targetGroup`, `targetComponent` | API group of the target unless it is `apps`, and its component, for [target kinds](target-kinds.md); otherwise absent |
 | `readyCondition` | Status of the `Ready` condition (`True`, `False`, or empty) |
-| `notReadyReason`, `notReadyMessage` | Why `readyCondition` is not `True`: the reason and message of the condition that explains it. Absent when it is `True` and before the first analysis attempt. When several conditions are `False`, the first of these is used, because an analysis stops there and the later ones are left from an earlier analysis: no Atelier (`AtelierNotFound`), missing target (`TargetNotFound`), failed analysis (the reasons of `analyzedReason`), and what stopped the write-back (`PodsDisagree`, `WriteBackFailed`, `PullRequestForOtherTarget`) |
+| `notReadyReason`, `notReadyMessage` | Why `readyCondition` is not `True`: the reason and message of the condition that explains it. Absent when it is `True` and before the first analysis attempt. When several conditions are `False`, the first of these is used, because an analysis stops there and the later ones are left from an earlier analysis: no Atelier (`AtelierNotFound`), missing target (`TargetNotFound`), a target that can't be used (`InvalidTarget`, `TargetForbidden`, `RunsNotSupported`), failed analysis (the reasons of `analyzedReason`), and what stopped the write-back (`PodsDisagree`, `WriteBackFailed`, `PullRequestForOtherTarget`, `OwnerTargeted`, `ResourcesOverridden`) |
 | `analyzedCondition` | Status of the `Analyzed` condition; absent before the first analysis attempt |
 | `analyzedReason` | Reason of the `Analyzed` condition, for example `AnalysisComplete`, `FitProfileFallback`, `InvalidAnalysisWindow`, `MetricsQueryError` or `NoMetrics` |
 | `analyzedMessage` | Message of the `Analyzed` condition |
@@ -86,8 +89,10 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `status.lastAnalysis.containers[].role` | `Sidecar` for a native sidecar, `Init` for an init container that ends before the others start; absent for other containers. See [Native sidecars and init containers](configuration.md#native-sidecars-and-init-containers). |
 | `status.lastAnalysis.replicas` | Desired replica count of the target at analysis time, read from kube-state-metrics in the same metrics backend as the usage (`kube_deployment_spec_replicas`, `kube_statefulset_replicas`, or `kube_daemonset_status_desired_number_scheduled` for a DaemonSet), scoped by the Atelier's `prometheus.clusterLabel` and `spec.target.cluster`. Unset (not `0`) when the series is missing or the query fails; `0` means the workload is scaled to zero. With an HPA it is the replica count at that moment. |
 | `TargetFound` condition, `status.targetFound` | Whether the last analysis attempt found the target workload. `False` with reason `TargetNotFound` when it was deleted or renamed, when it could not be read, or, in metrics-only mode (`--workload-source=metrics`), when it has no Pending or Running pods or no kube-state-metrics series. A deleted or recreated target is noticed at the next scheduled analysis (`status.nextAnalysisTime`). While it is `False`, the workload is left out of the savings totals, the number of under-provisioned workloads and the fleet view. |
+| `status.podSource` | What creates the pods of a [target kind](target-kinds.md) with a definition: `kind`, `names`, and `through` (`ReplicaSet`, `Job` or `Itself`) when it is no Deployment, StatefulSet or DaemonSet. Unset otherwise. |
+| `OwnedByResource` condition | `True` when a resource with a target kind definition [generated the target](target-kinds.md#generated-workloads), or takes its pod template from it; the message names it. Absent otherwise. |
 | `status.observedTarget` | The workload that the last analysis and the rest of the status describe; see [Changing the target](#changing-the-target). |
-| `Ready` condition | `True` when the last completed analysis could use its recommendation, also when nothing had to be written; the reason and message say what was done. `False` with reason `AtelierNotFound`, `TargetNotFound`, `PodsDisagree`, `WriteBackFailed` or `PullRequestForOtherTarget`. It stays as it was when only the metrics of an existing target can't be read: see `Analyzed`. Absent before the first completed analysis, and after a missing Atelier or target was found again until an analysis succeeds. |
+| `Ready` condition | `True` when the last completed analysis could use its recommendation, also when nothing had to be written; the reason and message say what was done. `False` with reason `AtelierNotFound`, `TargetNotFound`, `PodsDisagree`, `WriteBackFailed`, `PullRequestForOtherTarget`, or one of [the reasons for target kinds](target-kinds.md#when-nothing-is-written-to-git). It stays as it was when only the metrics of an existing target can't be read: see `Analyzed`. Absent before the first completed analysis, and after a missing Atelier or target was found again until an analysis succeeds. |
 | `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured, or reason `RecommendedProfileApplied` when `spec.fitProfileMode: auto` used the recommended settings instead; the message names them. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
 | `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured, or `InvalidAnalysisWindow` when the [analysis window can't be read](configuration.md#durations) and another one was used. |
 | `status.lastAnalysis.signals[]`, `status.provisioning`, `UnderProvisioned` condition | [OOM kills and throttling](#oom-kills-and-throttling) |
@@ -256,9 +261,9 @@ status:
     cluster: example-cluster
 ```
 
-`namespace` is always set, also when `spec.target.namespace` is not. `cluster` is absent without `spec.target.cluster`. `component` is reserved for targets that consist of several workloads.
+`namespace` is always set, also when `spec.target.namespace` is not. `cluster` is absent without `spec.target.cluster`. `component` is the part of the workload that is sized, for [target kinds](target-kinds.md) that run several.
 
-When `spec.target` names another workload, by name, kind, namespace or cluster:
+When `spec.target` names another workload, by name, kind, API group, component, namespace or cluster:
 
 - Nothing of the last analysis is shown or applied anymore: the API, the MCP tools and the totals treat the Tailoring as not analyzed. The controller removes these results and analyzes the new workload right away, once per change.
 - Recorded pull and merge requests stay, with their own `target`, and so does what they [saved](#verified-savings). One that was merged but not verified yet ends as `Inconclusive`, because its workload is no longer analyzed.
@@ -804,6 +809,7 @@ Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: nu
 |-------|-------------|
 | `namespace`, `tailoring` | The Tailoring (use with `GET /api/v1/tailorings/{namespace}/{name}`) |
 | `cluster`, `workloadKind`, `workloadName`, `workloadNamespace` | The target workload; the kind is passed through as written in the Tailoring |
+| `workloadGroup`, `workloadComponent` | The API group unless it is `apps`, and the component, for [target kinds](target-kinds.md); otherwise absent |
 | `included` | Whether the row counts in the savings totals |
 | `excludedReason` | `null` when included; otherwise the first that applies: `noAnalysis` (no last analysis yet), `targetNotFound` (the last analysis did not find the workload), `noReplicas` (no replica count), `noCurrentRequest` (no container with both a current and a recommended CPU or memory request) |
 | `replicas` | `status.lastAnalysis.replicas`, also for excluded rows; `null` when unknown or when the workload was not found |
@@ -879,7 +885,7 @@ curl -H "X-API-Key: $API_KEY" \
 | Field | Description |
 |-------|-------------|
 | `namespace`, `tailoring` | The Tailoring (use with `GET /api/v1/tailorings/{namespace}/{name}`) |
-| `workloadKind`, `workloadName`, `workloadNamespace`, `cluster` | The target workload |
+| `workloadKind`, `workloadName`, `workloadNamespace`, `cluster` | The target workload; `workloadGroup` and `workloadComponent` as in [Workload Savings](#workload-savings) |
 | `currentRequests`, `recommendedRequests` | Per-pod requests as Kubernetes quantities; a resource without a request is absent |
 | `replicas` | `status.lastAnalysis.replicas` |
 | `cpuSavingCores`, `memorySavingGiB` | `(current - recommended) x replicas`: positive when reclaimable, negative when an increase is needed, absent when either request is missing |
@@ -1105,7 +1111,7 @@ The largest query held 1.6 million samples in memory, 3% of Prometheus' default 
 
 ## Discovery Report
 
-With `--auto-discover`, the server scans the Deployments, StatefulSets and DaemonSets of its cluster at start and on an interval, whether they have a Tailoring or not. `GET /api/v1/discovery/report` returns the last report. A scan is read-only: it creates no Tailorings and no other resources.
+With `--auto-discover`, the server scans the Deployments, StatefulSets and DaemonSets of its cluster, and the resources with a [target kind](target-kinds.md) definition, at start and on an interval, whether they have a Tailoring or not. `GET /api/v1/discovery/report` returns the last report. A scan is read-only: it creates no Tailorings and no other resources.
 
 ```json
 {
@@ -1156,12 +1162,13 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 | `totals.lowConfidence` | What requests would shrink in workloads with a low confidence. Sartor does not lower them automatically, so this is not part of the other totals; `workloads` counts those concerned. |
 | `totals.underProvisioned`, `totals.protected` | Workloads that have too little, and those among them that were OOM-killed or throttled |
 | `totals.signalsUnknown` | Workloads of which the metrics do not tell whether they were OOM-killed or throttled. They are not known to be healthy. |
+| `workloads[].group`, `component`, also in `skipped[]` | The API group unless it is `apps`, and the part of the workload, for [target kinds](target-kinds.md); otherwise absent |
 | `workloads[].protected` | The workload was OOM-killed or throttled. It never counts as a saving, only with what it needs more. |
 | `workloads[].reason`, `message` | Why the workload has too little, or that its signals are unavailable |
 | `workloads[].signals` | OOM kills, restarts and throttling by container. A missing value is unknown, not zero. |
 | `workloads[].confidence` | `score`, `level` and `reasons`, as in [Recommendation Confidence](#recommendation-confidence) |
 | `workloads[].notes`, `warnings` | What to know about the figures of the workload, and problems that affect the whole report |
-| `skipped[].reason` | `noMetrics`, `scaledToZero`, `timeout` or `failed` (see `message`) |
+| `skipped[].reason` | `noMetrics`, `scaledToZero`, `timeout`, `failed`, `noPermission` (the resource that the workload belongs to could not be read) or `notSupported` (the resource does not fit its [target kind](target-kinds.md) definition); see `message` |
 | `pricing` | The prices used; `note` says why there is none or why the configured source was replaced |
 
 ### Settings
@@ -1169,6 +1176,7 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 | Server flag | Default | Description |
 |-------------|---------|-------------|
 | `--auto-discover` | `false` | Turns the scans on |
+| `--target-kinds-config` | | File that turns off or adds [target kinds](target-kinds.md#configuration); give the controller the same |
 | `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
 | `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
 | `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` for this cluster. Required when the Atelier sets it. |
@@ -1185,6 +1193,7 @@ Besides its other permissions, the server needs `list` in the scanned namespaces
 | `autoscaling` | `horizontalpodautoscalers` |
 | `autoscaling.k8s.io`, `keda.sh` | `verticalpodautoscalers`, `scaledobjects` |
 | core | `resourcequotas`, `limitranges`; `services` only without an Atelier |
+| Those of the [target kinds](target-kinds.md#permissions) | Their resources, such as `rollouts` |
 
 Only those in `apps` are required. The report lists in `warnings` which of the others could not be read.
 
@@ -1207,7 +1216,8 @@ Only those in `apps` are required. The report lists in `warnings` which of the o
 | `name` | yes | | Workload name (`podNamePrefix` is accepted as a legacy alias) |
 | `containerName` | yes | | Container name |
 | `resourceType` | yes | | `cpu` or `memory` |
-| `kind` | no | `Deployment` | `Deployment`, `StatefulSet` or `DaemonSet` |
+| `kind` | no | `Deployment` | `Deployment`, `StatefulSet`, `DaemonSet`, or another [target kind](target-kinds.md) that an analyzed Tailoring targets |
+| `component` | no | | The component, for a kind that runs several. Only needed when more than one has a container of this name |
 | `window` | no | `1h` | Go duration (`30m`, `24h`, `168h`), more than 0 and at most `744h` (31 days) |
 | `cluster` | when the Atelier sets `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` | | Value of the cluster label or attribute; must be empty when none is set |
 | `aggregation` | no | `max` | How the pods are combined at each step: `max` (the busiest pod), `avg` (the sum over the pods with samples divided by their number at that step) or `sum` (all pods together) |

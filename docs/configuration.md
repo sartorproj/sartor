@@ -198,6 +198,7 @@ metricsSource:
 | `replicas` | `value`; no row when unknown | Replica count |
 | `scalingSignals` | `container`, `cpu_p50`, `cpu_max`, `mem_p50`, `mem_max` (median and maximum of the busiest pod), `cpu_total_p50`, `mem_total_p50` (median of all pods together) | Autoscaled workloads |
 | `replicaHistory` | `min_replicas`, `median_replicas`, `max_replicas`; no row when unknown | Autoscaled workloads |
+| `podCounts` | `min_replicas`, `median_replicas`, `max_replicas` of the pods with usage; no row without any | The same for [target kinds](target-kinds.md) without a metric for their replicas |
 | `throttlingSamples` | `pod`, `container`, `series` (the same for both counters of a cgroup), `metric` (`throttled_periods` and `periods` for counters, `cpu_limit`, `memory_bytes`, `cpu_seconds` for a counter or `cpu_cores`, or `request` for any reported request), `t`, `v` | Samples `throttling` is calculated from |
 | `throttling` | `container`, `throttled_percent`, `coverage` (share of the usage under a CPU limit that the throttling was measured in, 0 to 1; below 0.9 less than 25% throttling is unknown), `cpu_limit` (average, cores), `oldest_sample` (unix seconds), `requested` (1 when requests are reported) | CPU throttling |
 | `restartSamples` | `pod`, `uid`, `container`, `counter` (container ID of `oom_events`, otherwise empty), `metric` (`restarts`, `oom_killed` with 1 or 0 for the reason of the last termination, `memory_limit`, `memory_request`, `pod_created` or `oom_events`), `t`, `v` | Samples `restarts` is calculated from |
@@ -215,7 +216,10 @@ A query can use these parameters, written as `{name:Type}` and bound by ClickHou
 
 | Parameters | Type | In |
 |------------|------|----|
-| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet` or `DaemonSet`), `podRegex` (matches the names of the workload's pods), `cluster` | `String` | All but the fleet queries; only `cluster` is set in `nodeMemory` |
+| `workloads` | `Array(String)` | All but the fleet queries. The names of all objects that create the pods, when an operator generated several; `workload` is the first one |
+| `podsBy` (`ReplicaSet`, `Job` or `Itself` when pods of a [target kind](target-kinds.md) belong to something else than a Deployment, StatefulSet or DaemonSet; otherwise empty) | `String` | All but the fleet queries |
+| `replicaSets` (whether the workload creates ReplicaSets) | `Bool` | All but the fleet queries |
+| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet`, `DaemonSet`, or that of the object that creates the pods), `podRegex` (matches the names of the workload's pods), `cluster` | `String` | All but the fleet queries; only `cluster` is set in `nodeMemory` |
 | `clusterAttribute` (empty when not set) | `String` | All queries |
 | `start`, `end` (unix seconds), `step`, `lookback` (seconds) | `UInt32` | All queries |
 | `quantile` (0 to 1) | `Float64` | `peakPodMemory` |
@@ -433,11 +437,15 @@ The `Tailoring` resource is namespace-scoped and defines per-workload optimizati
 
 ```yaml
 target:
-  kind: Deployment  # Deployment, StatefulSet, DaemonSet
+  apiVersion: apps/v1  # Default. Required for other kinds than the three below
+  kind: Deployment     # Deployment, StatefulSet, DaemonSet, or another target kind
   name: my-app
+  component: ""        # Part of the workload, for kinds that run several
   namespace: my-namespace  # Optional: defaults to the Tailoring's namespace; used in queries and write-back
   cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute
 ```
+
+Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the resources of operators, such as a `Rollout` or a `RabbitmqCluster`. See [Target kinds](target-kinds.md) for the kinds, for `component`, and for adding your own.
 
 ### WriteBackConfig
 
@@ -469,6 +477,17 @@ If the path goes through a list, select the item by its name: `nodeSets[name=dat
 `helmValuePath` holds the values of one container, so Sartor writes only when exactly one container of the workload is not in `spec.excludeContainers`. Otherwise it does not contact Git and sets the `Ready` and `PRCreated` conditions to `False` with reason `WriteBackFailed` and a message that names the containers. Containers without usage samples count too, because the only recommendation could then belong to the wrong container. Init containers do not count, except native sidecars with `includeInitContainers`. With `--workload-source=metrics`, containers injected into the pods count as well. MCP `apply_recommendations` counts every container in the last analysis, which can include injected ones or ones that were removed or renamed during the analysis window. Raw and Kustomize write-back find each container by name and are not limited to one.
 
 **Upgrading.** Earlier versions did not check this and could write one container's values into another container's `resources`. After an upgrade, Helm Tailorings of workloads with several containers open no pull requests until the other containers are excluded. Close pull requests that Sartor opened for them earlier instead of merging them, because a later commit to the same pull request does not remove a limit that belongs to another container. Compare values that were already merged with the container they are meant for.
+
+#### Custom resources
+
+For a [target kind](target-kinds.md) with a definition, Raw and Kustomize write-back find the resource by its API group, kind and name, and change the values where the definition says they are. For a component, that is a part of the resource, so the Tailorings of several components can use the same file.
+
+- When the file sets no resources for a container, Sartor also writes the values it runs with now. An operator's defaults for the other values would no longer apply otherwise.
+- New fields are added to the text of the file. Comments and formatting stay.
+- Nothing is written, and the `Ready` condition says why, when there are YAML anchors, aliases or merge keys on the way to a value, two documents match, the API version is not one of the definition, the component or container is missing, the request would be above the limit in the file, or the change would also change another container.
+- A container that is not in a list of the file is added only when the operator completes it, as ECK and the CloudNativePG `Pooler` do. A Kustomize patch gets no new list items.
+- A `Rollout` with `workloadRef` can only be written when the Deployment is in the same file.
+- A Kustomize patch doesn't show whether its base has an override that wins, for example `spec.override` of a `RabbitmqCluster`. The pull request says so.
 
 #### Native sidecars and init containers
 
@@ -523,12 +542,14 @@ This confidence is about the pattern. It is separate from the [confidence in the
 - `argoCDConnected`: Connection status (if enabled)
 - `openCostConnected`: Connection status (if enabled)
 - `managedTailorings`: Count of active Tailorings
+- `targetKinds`: The kinds that Tailorings can target besides Deployment, StatefulSet and DaemonSet, and whether the cluster has them and Sartor may read them (see [Target kinds](target-kinds.md#configuration)); also the `TargetKindsAvailable` condition
 - `conditions`: Kubernetes conditions
 
 ### TailoringStatus
 
 - `observedTarget`: The workload this status describes; its results don't count for another one (see [Changing the target](api-reference.md#changing-the-target))
 - `targetFound`: Whether target workload exists
+- `podSource`: What creates the pods of a [target kind](target-kinds.md) with a definition, such as the StatefulSet of an operator; unset for a Deployment, StatefulSet or DaemonSet
 - `vpaDetected`: Whether VPA is managing the workload
 - `autoscalers`: HPAs, VPAs and KEDA ScaledObjects that target the workload, with their replica bounds, Utilization targets and other metrics
 - `scaling`: How the recommendation was combined with the autoscalers: expected replica range, requests sized for HPA Utilization targets, spiky usage with recommended VPA bounds, conflicts and a short reason (see the [API reference](api-reference.md#scaling-summary))
@@ -545,7 +566,7 @@ This confidence is about the pattern. It is separate from the [confidence in the
 - `recommendationHistory`: One recommendation total per UTC day for the last 35 days with an analysis, oldest first (see the [API reference](api-reference.md#recommendation-history))
 - `changes`: The last 10 pull or merge requests Sartor opened, newest first, with their merge time, the values before and after, and the verification after the merge (see the [API reference](api-reference.md#change-records))
 - `recommendedResources`: Current recommendations
-- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown; `True` with reason `RecommendedProfileApplied` when `fitProfileMode: auto` used the recommended settings), `AutoscalerConflict` (`True` when two autoscalers act on the same resource), `UnderProvisioned` (`True` when the workload was OOM-killed, throttled or requests too little), `LowConfidence` (`True` when requests and limits are not lowered because the [confidence](#confidence) is low), `SavingsVerified` (whether the workload still had enough cpu and memory after the last merged pull request, see [below](#after-the-merge)) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
+- `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown; `True` with reason `RecommendedProfileApplied` when `fitProfileMode: auto` used the recommended settings), `AutoscalerConflict` (`True` when two autoscalers act on the same resource), `UnderProvisioned` (`True` when the workload was OOM-killed, throttled or requests too little), `LowConfidence` (`True` when requests and limits are not lowered because the [confidence](#confidence) is low), `SavingsVerified` (whether the workload still had enough cpu and memory after the last merged pull request, see [below](#after-the-merge)) `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit) and `OwnedByResource` (`True` when the target was [generated by a resource](target-kinds.md#generated-workloads) that can be targeted instead)
 
 #### Pull request fields
 

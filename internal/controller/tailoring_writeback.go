@@ -329,6 +329,9 @@ func (r *TailoringReconciler) writeBackGuard(
 	rails := SafetyRails(atelier)
 	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
 	applySafetyRailsOverride(&rails, profile.safetyRails)
+	if d, err := r.targetDefinition(tailoring.TargetIdentity()); err == nil && d != nil {
+		rails.RequireCPU()
+	}
 	params := profile.params
 
 	guard := writeback.Guard{

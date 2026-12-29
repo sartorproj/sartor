@@ -1,0 +1,203 @@
+# Target Kinds
+
+A Tailoring can target a Deployment, StatefulSet or DaemonSet, and the resources of operators: an Argo `Rollout`, a `RabbitmqCluster`, a `Kafka`. Sartor then sizes the pods the operator creates, and its pull request changes the resource you wrote, not the StatefulSet that the operator generated from it.
+
+What Sartor has to know about a kind is in a **definition**: which pods belong to it, and where its containers have their requests and limits. Definitions for common operators are built in as **presets**, and are on by default. You can turn presets off and add [your own definitions](#your-own-definitions).
+
+## Presets
+
+| Preset | Kinds | `component` |
+|--------|-------|-------------|
+| `altinity-clickhouse` | `ClickHouseInstallation`, `ClickHouseKeeperInstallation` | The name of the pod template |
+| `argo-rollouts` | `Rollout`, also with `workloadRef` | |
+| `cloudnative-pg` | `Cluster`, `Pooler` | |
+| `elastic` | `Elasticsearch` (ECK) | The name of the node set |
+| `opstree-redis` | `Redis`, `RedisSentinel` | |
+| | `RedisCluster` | `leader`, `follower` |
+| | `RedisReplication` | `redis`, `sentinel` |
+| `rabbitmq` | `RabbitmqCluster` | |
+| `spotahome-redis` | `RedisFailover` | `redis`, `sentinel` |
+| `strimzi` | `KafkaNodePool`, `KafkaConnect` | |
+| | `Kafka` | `entity-operator`, `cruise-control`, `extra-metrics`, `kafka-exporter` |
+| `keda` | `ScaledJob` | Not analyzed yet, see [Limits](#limits) |
+| `kubernetes-batch` | `CronJob`, `Job` | Not analyzed yet, see [Limits](#limits) |
+
+The definitions are in [`internal/targetkind/presets`](../internal/targetkind/presets).
+
+## Target a resource
+
+```yaml
+apiVersion: autoscaling.sartorproj.io/v1alpha1
+kind: Tailoring
+metadata:
+  name: queue
+  namespace: apps
+spec:
+  target:
+    apiVersion: rabbitmq.com/v1beta1  # required: the default is apps/v1
+    kind: RabbitmqCluster
+    name: queue
+  fitProfileRef:
+    name: balanced
+  writeBack:
+    type: raw
+    repository: example/platform
+    path: apps/queue.yaml
+```
+
+Some resources run several groups of different pods. Each is a **component** with its own Tailoring:
+
+```yaml
+spec:
+  target:
+    apiVersion: kafka.strimzi.io/v1
+    kind: Kafka
+    name: events
+    component: entity-operator
+```
+
+- `component` is required for every kind with a value in the table above, also when the resource has only one component now. For other kinds it must be empty. The `Ready` condition lists the components the resource has.
+- Another `component` is another target: the results of the previous one are discarded, and its pull request is left alone, as [for any change of the target](api-reference.md#changing-the-target).
+- The brokers and controllers of a Kafka cluster are in their `KafkaNodePool`, which has the resources.
+
+`status.podSource` says where the usage comes from, for example the StatefulSet `queue-server`.
+
+### What is sized
+
+Sartor reads the current requests and limits from the workload that the operator generated, because operators have defaults for values you don't set. When there is none, such as for a CloudNativePG `Cluster`, it reads them from the resource. HPAs, KEDA ScaledObjects and VPAs count when they target the resource or the generated workload.
+
+Only containers whose values the resource can set are sized. The `TargetFound` condition names the others, such as a sidecar that the operator adds.
+
+The memory limit is never lowered below what the program is configured to take: the heap of a Kafka broker, from the environment that Strimzi generates, and `shared_buffers` of a CloudNativePG `Cluster`. See the [runtime memory guard](configuration.md#recommendationpolicy).
+
+Native sidecars and init containers follow the [same rules](configuration.md#native-sidecars-and-init-containers) as those of a Deployment. The [write-back](configuration.md#custom-resources) describes how the files are changed.
+
+The CPU request of an idle container is at least 1m, not 0 as for a Deployment, because some operators refuse the whole resource with 0.
+
+A container without any requests gets a recommendation, but doesn't open a pull request by itself, as for a Deployment.
+
+### When nothing is written to Git
+
+| `Ready` condition | Meaning |
+|-------------------|---------|
+| `InvalidTarget` | `spec.target` must be changed: the API group is wrong, a component is missing or not allowed, or no definition covers the kind. The message says what to set |
+| `TargetNotFound` | The resource, its component or the workload the operator creates for it does not exist |
+| `TargetForbidden` | The [permission](#permissions) to read the resource is missing. The last analysis stays |
+| `RunsNotSupported` | The pods run to completion, see [Limits](#limits) |
+| `ResourcesOverridden` | The pods have other values than the resource sets. Something else sets them, such as an override in the resource or an admission webhook, or the operator has not applied the last change yet. The message names the values |
+| `OwnerTargeted` | The target was generated by a resource that has a Tailoring of its own, or has the pod template of a `Rollout` that has one. Two Tailorings would work against each other |
+
+In the last two cases the workload is still analyzed.
+
+### Generated workloads
+
+When a Tailoring targets a StatefulSet that an operator generated, the operator would revert a change to it. The `OwnedByResource` condition is then `True` and names the resource to target instead. A Deployment that a `Rollout` refers to with `workloadRef` gets it too.
+
+## Configuration
+
+Pass a YAML file with `--target-kinds-config` to the controller, the API server and `sartor scan`. Give all of them the same file. Without it every preset is on.
+
+```yaml
+presets:
+  strimzi: {enabled: false}
+definitions:
+- name: example
+  kinds: [...]
+```
+
+The file is read once at start. When it is missing or wrong, the program exits with an error that names every wrong field.
+
+`Atelier.status.targetKinds` lists every kind with its state in the cluster:
+
+| State | Meaning |
+|-------|---------|
+| `Active` | Can be used; `version` is the API version that is read |
+| `NotInstalled` | The cluster doesn't have the kind |
+| `VersionNotServed` | The cluster has it, but not in a version the definition was written for |
+| `Forbidden` | The permission to read it is missing |
+| `Disabled` | The preset is turned off |
+| `Unknown` | The check failed, see `message` |
+
+`VersionNotServed`, `Forbidden` and `Unknown` also set the `TargetKindsAvailable` condition of the Atelier to `False`. Everything else keeps working. The state is checked with the other connections of the Atelier.
+
+## Your own definitions
+
+A definition of a kind that a preset has replaces that one; the preset's other kinds stay.
+
+```yaml
+definitions:
+- name: example-cache
+  kinds:
+  - group: cache.example.com
+    kind: Cache
+    resource: caches          # the plural name, as in RBAC rules
+    versions: [v1]            # the versions these paths are valid for
+    components:
+    - name: server
+      pods: {createdBy: StatefulSet, name: "{name}-server"}
+      replicas: spec.server.replicas
+      containers:
+      - name: cache
+        resources: spec.server.resources
+```
+
+**Paths** are field names with dots between them. `[name=x]` selects the item of a list: `spec.containers[name=app].resources`.
+
+**Names** can contain `{name}`, the name of the resource, `{item.name}` with `forEach`, and `{label:example.com/key}`, the value of a label. In `pods.name`, `*` stands for one or more characters.
+
+| Field of a component | Description |
+|----------------------|-------------|
+| `name` | What `spec.target.component` has to be |
+| `forEach` | A list with one component for each item. Paths that start with `item.` are in the item |
+| `single` | Refuse a resource whose list has more than one item, when the pods don't tell which one they belong to |
+| `when` | The component exists only when this field does and is not `false` |
+| `pods.createdBy` | The kind that creates the pods: `Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `Job` or an intermediate. Leave it out when the resource itself does |
+| `pods.name` | The name of that object. Not for `ReplicaSet` and `Job`, which have generated names |
+| `replicas` | The field with the number of pods |
+| `podSpec` | A Kubernetes PodSpec, whose containers can all be sized |
+| `templateRef` | A reference to another workload that has the pod template |
+| `containers` | Containers whose resources have a field of their own |
+
+| Field of a container | Description |
+|----------------------|-------------|
+| `name` | The name of the container in the pods |
+| `when` | The container exists only when this field does and is not `false` |
+| `resources` | The field with `requests` and `limits` |
+| `overriddenBy` | A field whose values win over those in `resources` |
+| `inheritsFrom` | A field that is used while `resources` is not set at all |
+| `addToList` | `true` when the operator completes a list item that has only a name and resources, so that Sartor can add one |
+| `memorySettings` | Settings that fix how much memory the program takes. Each has a `runtime`, `jvm` or `postgresql`, and either `field`, a field of the resource, or `variable`, an environment variable of the generated container |
+
+`intermediates` of a definition are kinds between the resource and its pods, with `group`, `kind`, `resource` and `versions`, such as the `StrimziPodSet`. `pods` is the field with the list of pods in it, when there is one: Sartor then knows what the pods get, and not only what the resource asks for.
+
+A kind with `runs: true` has pods that run to completion.
+
+A definition needs `component` in the target when it has several components or `forEach`. Adding a second component to a definition therefore makes existing Tailorings of the kind invalid until they name theirs.
+
+## Permissions
+
+The controller needs `get` and `list` for every kind, and the API server `list` when it scans the cluster. `config/rbac/role.yaml` has them for all presets. Add them for your own definitions:
+
+```yaml
+- apiGroups: ["cache.example.com"]
+  resources: ["caches"]
+  verbs: ["get", "list"]
+```
+
+Intermediates need them too. Sartor reads neither pods nor ReplicaSets for this, and watches none of these kinds. It never writes to them: changes go through Git.
+
+## Metrics
+
+Prometheus finds the pods by `kube_pod_owner` and `kube_replicaset_owner` of kube-state-metrics. For kinds whose pods are not in a Deployment, StatefulSet or DaemonSet these are required, because the names of the pods don't tell their owner.
+
+ClickHouse reads the owner from the attributes that the k8sattributes processor adds. A Rollout, a CloudNativePG `Cluster` and a StrimziPodSet have no such attribute, so their pods are found by name, among the pods that have no other owner. With `prometheus-names` the owner comes from the same metrics as with Prometheus.
+
+With the `otel` and `signoz` presets, a Deployment and a Rollout with the same name can't be told apart: without an owner attribute, the pods of the Rollout count for the Deployment as well. And when the collector takes the name of the Deployment from the name of the ReplicaSet instead of its owner, the pods of a Rollout look like those of a Deployment, and the Rollout has no usage.
+
+## Limits
+
+- **CronJobs, Jobs and ScaledJobs** are recognized, but not analyzed. A run has to be sized from its peak, and percentiles over a mostly idle window would be too low. Their Tailorings are `RunsNotSupported`, and a scan doesn't list them.
+- **`--workload-source=metrics`** supports only Deployments, StatefulSets and DaemonSets, because the resources are in the Kubernetes API.
+- **ClickHouse (Altinity)**: only installations with a single pod template. The pods don't tell which one they use.
+- **`RedisCluster`**: the exporter is not sized, because leaders and followers share its values.
+- **`--enable-oom-patching`** patches Deployments, StatefulSets and DaemonSets only.

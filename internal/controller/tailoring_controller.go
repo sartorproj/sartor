@@ -355,6 +355,9 @@ func (r *TailoringReconciler) analysisInput(
 	window, windowFallback := analysis.ConfiguredWindow(tailoring, atelier)
 	safetyRails := SafetyRails(atelier)
 	applySafetyRailsOverride(&safetyRails, profile.safetyRails)
+	if target.Definition != nil {
+		safetyRails.RequireCPU()
+	}
 
 	return analysis.Input{
 		Namespace:           tailoring.TargetNamespace(),

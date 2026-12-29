@@ -171,6 +171,10 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		// Without a longer window there is nothing to compare.
 		comparison = s.opts.Window
 	}
+	rails := s.opts.SafetyRails
+	if t.Definition != nil {
+		rails.RequireCPU()
+	}
 	result, err := analysis.Analyze(logr.NewContext(ctx, logger), s.src, analysis.Input{
 		Namespace:        t.id.Namespace,
 		Workload:         t.Metrics,
@@ -179,7 +183,7 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		Window:           s.opts.Window,
 		Strategy:         strategy.StrategyNamePercentile,
 		Policy:           s.policy,
-		SafetyRails:      s.opts.SafetyRails,
+		SafetyRails:      rails,
 		MinChangePercent: s.opts.MinChangePercent,
 		ComparisonWindow: comparison,
 		Now:              s.opts.Now,

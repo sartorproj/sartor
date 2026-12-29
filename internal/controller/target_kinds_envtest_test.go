@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -90,7 +91,7 @@ type kindsEnv struct {
 	registry *targetkind.Registry
 }
 
-func newKindsEnv(t *testing.T, containers string) *kindsEnv {
+func newKindsEnv(t *testing.T, containers string, value ...string) *kindsEnv {
 	t.Helper()
 	crds := upstreamCRDFiles(t)
 	k := &kindsEnv{}
@@ -106,7 +107,7 @@ func newKindsEnv(t *testing.T, containers string) *kindsEnv {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		var result []map[string]any
 		for name := range strings.SplitSeq(containers, ",") {
-			result = append(result, map[string]any{"metric": map[string]string{"container": name}, "value": []any{1234567890.0, "0.25"}})
+			result = append(result, map[string]any{"metric": map[string]string{"container": name}, "value": []any{1234567890.0, append(value, "0.25")[0]}})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": result}})
 	}))
@@ -716,4 +717,29 @@ func TestEnvtest_PullRequestForEveryPresetKind(t *testing.T) {
 	for _, d := range k.registry.Definitions() {
 		assert.Equal(t, !d.Runs, written[d.GroupKind().String()], d.GroupKind())
 	}
+}
+
+// Strimzi doesn't reconcile a Kafka with a cpu request of 0 anymore. For a
+// Deployment nothing changes.
+func TestEnvtest_IdleContainers(t *testing.T) {
+	k := newKindsEnv(t, "topic-operator,app", "0.0001")
+	obj := kafka(k.key.Namespace, "bus", "topicOperator")
+	require.NoError(t, unstructured.SetNestedField(obj.Object, "1m", "spec", "entityOperator", "topicOperator", "resources", "requests", "cpu"))
+	k.create(t, obj, nil)
+	k.components(t, obj)
+	analyzer := k.analyzer(func() time.Time { return time.Now().Add(time.Minute) })
+	analyzer.TargetKinds = k.registry
+	key := k.tailoring(t, "bus", autoscalingv1alpha1.TargetRef{
+		APIVersion: "kafka.strimzi.io/v1", Kind: "Kafka", Name: "bus", Component: "entity-operator",
+	})
+	tl := k.reconcile(t, analyzer, key)
+	require.NotNil(t, tl.Status.LastAnalysis)
+	assert.Equal(t, "1m", tl.Status.LastAnalysis.Containers[0].Recommended.Requests.CPU.String())
+	logger := logr.Discard()
+	atelier := &autoscalingv1alpha1.Atelier{}
+	assert.Equal(t, "1m", analyzer.writeBackGuard(t.Context(), tl, atelier, logger).MinCPU.String())
+
+	web := k.reconcile(t, analyzer, k.key)
+	require.NotNil(t, web.Status.LastAnalysis)
+	assert.Nil(t, analyzer.writeBackGuard(t.Context(), web, atelier, logger).MinCPU)
 }
