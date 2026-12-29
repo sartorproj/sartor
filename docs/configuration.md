@@ -133,7 +133,7 @@ The `scaletargetref` attributes matter with `--workload-source=metrics`: without
 
 A restart is counted when a container's restart count rises within the window, or from zero when the pod was created in it. For the latter, `prometheus-names` needs `kube_pod_created` and the other presets `k8s.pod.start_time`, which the k8sattributes processor adds to the metrics of the k8s_cluster receiver when its `pod_association` includes `k8s.pod.uid`.
 
-<a id="clickhouse-throttling"></a>**CPU throttling with `otel` and `signoz`.** The kubeletstats and k8s_cluster receivers don't report throttling. Without it, a container that its CPU limit holds back looks as if it needed less CPU, so Sartor may lower its CPU. To close the gap, scrape the two counters of cAdvisor with the collector's prometheus receiver, in the same metrics pipeline:
+<a id="clickhouse-throttling"></a>**CPU throttling with `otel` and `signoz`.** The kubeletstats and k8s_cluster receivers don't report throttling. Without it, a container that its CPU limit holds back looks as if it needed less CPU, so Sartor may lower its CPU and [warns about it](#throttling-not-detected). To close the gap, scrape the two counters of cAdvisor with the collector's prometheus receiver, in the same metrics pipeline:
 
 ```yaml
 receivers:
@@ -363,6 +363,14 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 
 With ClickHouse the metrics depend on the [preset](#clickhouse).
 
+<a id="throttling-not-detected"></a>**Throttling not detected.** When a container has a cpu limit and the metrics source has no usable throttling counters for it, Sartor still recommends, and may lower its cpu, but it warns that throttling was not detected due to lack of signal. If the limit throttles the container, its measured cpu usage is too low, and so is the recommendation. The warning is in:
+
+- the description of every pull request Sartor opens or updates that changes such a container, with the names of the containers. In an open pull request it appears or disappears with the signal the next time Sartor writes the recommendation, even when the values stay the same; during the cooldown, or while the change is below `minChangePercent`, the pull request is not touched,
+- `status.lastAnalysis.explanation.containers[].warnings`,
+- `status.profileRecommendation.reason`.
+
+It is the same for Prometheus and ClickHouse and with either `fitProfileMode`. There is no warning for a container without a cpu limit, which can't be throttled. To get rid of it, provide the metrics above; for the ClickHouse presets `otel` and `signoz`, see [CPU throttling](#clickhouse-throttling).
+
 An OOM kill in a pod that is deleted before the metrics backend scrapes the restart is not seen. See the [API reference](api-reference.md#oom-kills-and-throttling) for the status fields.
 
 <a id="confidence"></a>**Confidence.** Every recommendation gets a score from 0 to 100 that tells how far the usage it was calculated from represents the workload. It starts at 100 and loses points for:
@@ -483,7 +491,7 @@ spec:
 
 A change of these fields takes effect at the next scheduled analysis.
 
-This confidence is about the pattern. It is separate from the [confidence in the recommendation](#confidence), which tells whether the analysis window represents the workload. It is 15 points lower for each signal that is not known for a container: OOM kills and cpu throttling (see the [metrics they need](#recommendationpolicy)). When both are missing it stays below the default threshold of 80.
+This confidence is about the pattern. It is separate from the [confidence in the recommendation](#confidence), which tells whether the analysis window represents the workload. It is 15 points lower for each signal that is not known for a container: OOM kills and cpu throttling (see the [metrics they need](#recommendationpolicy)). When both are missing it stays below the default threshold of 80. Unknown throttling alone doesn't stop `auto`, so the reason then says that [throttling was not detected](#throttling-not-detected).
 
 **Cost.** The pattern needs the usage history of the analysis window, at most the last 28 days, at a 5m resolution: two more range queries per analysis (cpu and memory for all containers of the workload). They are shared with the `dsp` and `arima` strategies when those read the same range, and left out when OOM kills, throttling or an HPA already decide the pattern. When they fail, the pattern is `unknown` and the analysis continues.
 

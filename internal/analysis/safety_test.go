@@ -19,6 +19,8 @@ package analysis
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,6 +239,41 @@ func TestAnalyze_NoCPULimit(t *testing.T) {
 		assert.Empty(t, res.Analysis.Signals)
 		assert.Nil(t, res.Signals["app"].ThrottledPercent)
 	})
+}
+
+func TestAnalyze_ThrottlingNotDetected(t *testing.T) {
+	defaultLimit := func(in *Input) {
+		in.View.LimitRanges = []policy.LimitRangeItem{{Default: autoscalingv1alpha1.ResourceValues{CPU: q("1")}}}
+	}
+	percent := func(p float64) metricsapi.SafetySignals { return metricsapi.SafetySignals{ThrottledPercent: &p} }
+	tests := []struct {
+		name   string
+		sig    metricsapi.SafetySignals
+		err    error
+		mutate []func(*Input)
+		warn   bool
+	}{
+		{name: "no counters", warn: true},
+		{name: "failed query", err: errors.New("backend down"), warn: true},
+		{name: "not supported", err: metricsapi.ErrNotSupported, warn: true},
+		{name: "the limit is newer than the counters", sig: metricsapi.SafetySignals{ThrottledPercent: ptr.To(0.0), NoCPULimit: true}, warn: true},
+		{name: "the limit comes from a LimitRange", mutate: []func(*Input){withoutCPULimit, defaultLimit}, warn: true},
+		{name: "never throttled", sig: percent(0)},
+		{name: "throttled", sig: percent(60)},
+		{name: "no cpu limit", mutate: []func(*Input){withoutCPULimit}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			classify := func(in *Input) { in.Profile = &ProfileOptions{} }
+			r := analyzeSignals(t, tt.sig, tt.err, append(tt.mutate, classify)...)
+			require.NotNil(t, r.Analysis.Explanation)
+			require.Len(t, r.Analysis.Explanation.Containers, 1)
+			got := slices.Contains(r.Analysis.Explanation.Containers[0].Warnings, ThrottlingNotDetected)
+			assert.Equal(t, tt.warn, got, r.Analysis.Explanation.Containers[0].Warnings)
+			require.NotNil(t, r.Profile)
+			assert.Equal(t, tt.warn, strings.HasSuffix(r.Profile.Reason, " CPU throttling was not detected due to lack of signal for container app."), r.Profile.Reason)
+		})
+	}
 }
 
 func TestAnalyze_ThrottledLimit(t *testing.T) {

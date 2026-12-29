@@ -450,6 +450,7 @@ func convertPullRequest(pr *github.PullRequest) *provider.PullRequest {
 		Number: pr.GetNumber(),
 		URL:    pr.GetHTMLURL(),
 		Title:  pr.GetTitle(),
+		Body:   pr.GetBody(),
 		Labels: extractLabels(pr.Labels),
 
 		HeadSHA: pr.GetHead().GetSHA(),

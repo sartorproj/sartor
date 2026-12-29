@@ -140,6 +140,9 @@ func applyRecommendationPolicy(
 		ci.Warnings = append(ci.Warnings, lrWarnings...)
 		ci.Warnings = append(ci.Warnings, notes[m.ContainerName]...)
 		ci.Safety = safety.policyInput(m.ContainerName, view.Current[m.ContainerName], in.Window)
+		if safety.undetected[m.ContainerName] {
+			ci.Warnings = append(ci.Warnings, ThrottlingNotDetected)
+		}
 		if p, ok := safety.throttledBefore[m.ContainerName]; ok {
 			ci.Warnings = append(ci.Warnings, fmt.Sprintf("The container was throttled in %d%% of its cpu periods in the analysis window. It has no cpu limit anymore, "+
 				"but the throttling kept its measured cpu usage low, so the P95 is a lower bound of what it needs.", p))

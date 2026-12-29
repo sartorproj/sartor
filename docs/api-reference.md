@@ -123,7 +123,7 @@ status:
 
 | Field | Description |
 |-------|-------------|
-| `cpuThrottledPercent` | Share of the cpu periods in which the container was throttled, over all its pods. Absent means unknown. A container without a cpu limit cannot be throttled, so it has `0` together with `noCPULimit: true` |
+| `cpuThrottledPercent` | Share of the cpu periods in which the container was throttled, over all its pods. Absent means unknown, also when the counters cover too little of the window ([ClickHouse](configuration.md#clickhouse-throttling)); a container with a cpu limit then gets a [warning](configuration.md#throttling-not-detected). A container without a cpu limit cannot be throttled, so it has `0` together with `noCPULimit: true` |
 | `noCPULimit` | `true` when neither the container nor a LimitRange default sets a cpu limit |
 | `oomKills`, `lastOOMKill` | Restarts after an OOM kill, and when the last one was seen. Absent means unknown |
 | `restarts` | All container restarts |
@@ -505,7 +505,7 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 | `containers[]` | One entry per container, sorted by name. Containers of the workload without usage samples, or excluded by `spec.excludeContainers`, are listed without values and with a `reason`. |
 | `containers[].cpu`, `containers[].memory` | `request` and `limit` derivations, and the `reason` of the autoscaler adjustment from `status.scaling` (absent without autoscalers) |
 | `containers[].guards[]` | The guards the recommendation passed, in order: `guard` (`Autoscaler`, `PeakPodMemory`, `ObservedPeak`, `RuntimeMemoryCap`, `OOMHistory`, `CPUThrottling`, `LimitRange`, `NodeAllocatable`), `resource`, `clamped` (`true` when the guard changed a value) and a `message` |
-| `containers[].warnings[]` | What to act on, for example a runtime cap to lower together with the memory limit, a LimitRange that contradicts the policy, a cap larger than any node, or a setting that could not be read (a variable from a ConfigMap, a malformed value) |
+| `containers[].warnings[]` | What to act on, for example a runtime cap to lower together with the memory limit, a LimitRange that contradicts the policy, a cap larger than any node, a setting that could not be read (a variable from a ConfigMap, a malformed value), or cpu throttling that [was not detected due to lack of signal](configuration.md#throttling-not-detected) |
 | `containers[].runtimeMemoryCaps[]` | The runtime caps found in the container spec: `runtime` (`nodejs`, `jvm`, `go`), `setting` as written, `source` (`command`, `args` or `env NAME`), `cap` and `minimumLimit` (cap plus overhead) |
 | `policy` | The applied [recommendation policy](configuration.md#recommendationpolicy): `memoryLimit`, `memoryHeadroomPercent` (request-plus-headroom), `cpuLimit`, `cpuLimitRatio` (limit-ratio), `memoryRequestPercentile`, `runtimeMemoryCap` (`enabled`, `disabled`, or `unavailable` in metrics-only mode) and `source` (`default`, `Atelier`, `Tailoring` or `Atelier+Tailoring`) |
 | `limitRange` | The combined `Container` constraints of the namespace's LimitRanges (`names`, `min`, `max`, `default`, `maxLimitRequestRatio`); absent without LimitRanges |

@@ -1,0 +1,61 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package writer
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestGeneratePRDescription_ThrottlingWarning(t *testing.T) {
+	assert.NotContains(t, GeneratePRDescriptionDetailed(nil, PRDescriptionOptions{}), "throttling")
+
+	body := GeneratePRDescriptionDetailed(nil, PRDescriptionOptions{Undetected: []string{"api", "proxy"}})
+	assert.Contains(t, body, "> [!WARNING]\n> **CPU throttling was not detected due to lack of signal** for containers `api`, `proxy`: ")
+	assert.Equal(t, GeneratePRDescriptionDetailed(nil, PRDescriptionOptions{}), WithThrottlingWarning(body, nil))
+}
+
+func TestWithThrottlingWarning(t *testing.T) {
+	const top, bottom = "### Summary\n\nReviewed by a person\n\n", "### Changes\n\nmore\n"
+	api, both := throttlingWarning([]string{"api"}), throttlingWarning([]string{"api", "proxy"})
+	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	tests := []struct {
+		name, body string
+		containers []string
+		want       string
+	}{
+		{"nothing to warn about", top + bottom, nil, top + bottom},
+		{"appears", top + bottom, []string{"api"}, top + api + bottom},
+		{"stays", top + api + bottom, []string{"api"}, top + api + bottom},
+		{"names another container", top + api + bottom, []string{"api", "proxy"}, top + both + bottom},
+		{"disappears", top + both + bottom, nil, top + bottom},
+		{"stays after an edit in the browser", crlf(top + api + bottom), []string{"api"}, crlf(top + api + bottom)},
+		{"disappears after an edit in the browser", crlf(top + api + bottom), nil, crlf(top + bottom)},
+		{"somebody removed the end", top + throttlingWarningStart + "\n" + bottom, []string{"api"}, top + api + bottom},
+		{"another description", "Rewritten by a person", []string{"api"}, api + "Rewritten by a person"},
+		{"at the end", top + strings.TrimSpace(api), nil, top},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := WithThrottlingWarning(tt.body, tt.containers)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, got, WithThrottlingWarning(got, tt.containers), "a second time changes nothing")
+		})
+	}
+}

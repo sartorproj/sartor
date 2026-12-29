@@ -288,6 +288,15 @@ func TestClassify(t *testing.T) {
 				history(10.0/24, func(int) float64 { return mib }))}},
 			want: Unknown, reason: "The usage pattern is not known yet: CPU usage of container app: history too short: 10 hours, need 24.",
 		},
+		{
+			name: "unknown throttling is part of every reason",
+			in: Input{Containers: []Container{
+				{Name: "app", OOMKills: ptr(int32(1)), ThrottledPercent: ptr(0.0)}, {Name: "proxy"}, {Name: "shipper"},
+			}},
+			want: Constrained, minConfidence: 95, maxConfidence: 95,
+			reason: "Container app was OOM killed once, so measured usage understates the need: size with large buffers until the limits no longer hold it back. " +
+				"CPU throttling was not detected due to lack of signal for containers proxy, shipper.",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

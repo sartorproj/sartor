@@ -116,7 +116,8 @@ type Result struct {
 	// Confidence is between 0 and 100.
 	Confidence int32
 	// Reason explains the pattern and the profile that suits it in one
-	// sentence.
+	// sentence. When the throttling of containers is unknown, a second one
+	// starts with ThrottlingNotDetected and names them.
 	Reason   string
 	Evidence []Evidence
 }
@@ -129,6 +130,12 @@ type Evidence struct {
 // Classify returns the pattern of a workload. The first that applies wins:
 // constrained, HPA-driven, seasonal, bursty, steady, irregular.
 func Classify(in Input) Result {
+	r := classify(in)
+	r.Reason += undetectedThrottling(in.Containers)
+	return r
+}
+
+func classify(in Input) Result {
 	if r, ok := constrained(in.Containers); ok {
 		return r
 	}
@@ -175,6 +182,29 @@ func constrained(containers []Container) (Result, bool) {
 			", so measured usage understates the need: size with large buffers until the limits no longer hold it back"),
 		Evidence: evidence,
 	}, true
+}
+
+// ThrottlingNotDetected starts the last sentence of a reason, which names the
+// containers whose throttling is unknown.
+const ThrottlingNotDetected = "CPU throttling was not detected due to lack of signal"
+
+// undetectedThrottling returns the sentence that throttling may have gone
+// unnoticed; empty when it is known for every container.
+func undetectedThrottling(containers []Container) string {
+	var names []string
+	for _, c := range containers {
+		if c.ThrottledPercent == nil {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	noun := "container"
+	if len(names) > 1 {
+		noun = "containers"
+	}
+	return fmt.Sprintf(" %s for %s %s.", ThrottlingNotDetected, noun, strings.Join(names, ", "))
 }
 
 // unknownSignals returns the safety signals that are missing for at least one
