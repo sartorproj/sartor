@@ -70,6 +70,9 @@ type Input struct {
 	// MinChangePercent is the change from which a workload counts as over- or
 	// under-provisioned; DefaultMinChangePercent when zero.
 	MinChangePercent int32
+	// Profile asks for a recommendation of strategy settings, which costs up
+	// to two range queries; nil skips it.
+	Profile *ProfileOptions
 	// ComparisonWindow is the longer window the usage is compared with;
 	// DefaultComparisonWindow when zero.
 	ComparisonWindow time.Duration
@@ -118,6 +121,9 @@ type Result struct {
 	// NeedsHigherLimit is true when a container that was throttled or
 	// OOM-killed needs a limit at least MinChangePercent above its current one.
 	NeedsHigherLimit bool
+	// Profile is the recommendation of strategy settings; nil unless
+	// Input.Profile asks for it.
+	Profile *autoscalingv1alpha1.ProfileRecommendation
 }
 
 // Analyze reads the usage of the workload from src and calculates its
@@ -144,10 +150,14 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 
 	peakNotes := setPeakPodMemory(ctx, src, &in, metrics, logger)
 
+	safety := readSafety(ctx, src, &in, metrics, logger)
+	history := &historyReader{src: src, in: &in}
+	profile := recommendProfile(ctx, &in, metrics, &safety, history, logger)
+
 	calculator := recommender.NewCalculator()
 	if s, ok := calculator.GetRegistry().Get(in.Strategy); ok {
 		if hs, ok := s.(strategy.HistoryStrategy); ok {
-			addUsageHistory(ctx, src, &in, metrics, hs.HistoryStep(in.Window), logger)
+			addUsageHistory(metrics, history.read(ctx, in.Window, hs.HistoryStep(in.Window), logger))
 		}
 	}
 	recommendations, err := calculator.Calculate(
@@ -167,7 +177,6 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 		return nil, &CalculationError{Err: err}
 	}
 
-	safety := readSafety(ctx, src, &in, metrics, logger)
 	applySafetyFloors(recommendations, in.View.Current, safety.oomKilled, safety.throttled)
 	summary, scalingIn := applyScaling(ctx, src, &in, metrics, recommendations, &safety, logger)
 	outcome := applyRecommendationPolicy(ctx, src, &in, metrics, recommendations, summary, &safety, peakNotes, logger)
@@ -187,6 +196,7 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 		Signals:          safety.signals,
 		Provisioning:     safety.provisioning(recommendations, in.View.Current, in.MinChangePercent, in.Window),
 		NeedsHigherLimit: safety.needsHigherLimit(recommendations, in.View.Current, in.MinChangePercent),
+		Profile:          profile,
 	}, nil
 }
 
@@ -212,21 +222,8 @@ func filterExcludedContainers(metrics []metricsapi.ContainerMetrics, excluded []
 }
 
 // addUsageHistory fills the usage history of metrics for strategies that
-// forecast from it. Without history those strategies fall back to the
-// percentiles, so a failed query does not fail the analysis.
-func addUsageHistory(
-	ctx context.Context,
-	src metricsapi.Source,
-	in *Input,
-	metrics []metricsapi.ContainerMetrics,
-	step time.Duration,
-	logger logr.Logger,
-) {
-	history, err := src.GetContainerHistory(ctx, in.Namespace, in.Workload, in.Window, step)
-	if err != nil {
-		logger.Error(err, "Failed to get usage history, falling back to percentiles")
-		return
-	}
+// forecast from it. Without history they fall back to the percentiles.
+func addUsageHistory(metrics []metricsapi.ContainerMetrics, history map[string]metricsapi.ContainerHistory) {
 	for i := range metrics {
 		h := history[metrics[i].ContainerName]
 		metrics[i].CPUHistory = h.CPU

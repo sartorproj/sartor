@@ -124,6 +124,85 @@ func TestDetectPeriod(t *testing.T) {
 	}
 }
 
+// Slow changes on top of a repeating shape make some multiples of its period
+// look stronger by chance. They must not hide the period, and a pattern that
+// really takes several days must still be found.
+func TestDetectPeriod_Multiples(t *testing.T) {
+	const runs = 50
+	always := func(share float64) map[int]float64 { return map[int]float64{7: share, 14: share, 28: share} }
+	for _, tt := range []struct {
+		name string
+		want time.Duration
+		// minShare is the share of the series to get right, by days of history.
+		minShare map[int]float64
+		usage    func(r *rand.Rand) func(i int) float64
+	}{
+		{"daily wave with drifting noise", day, always(1), func(r *rand.Rand) func(int) float64 {
+			amplitude, level := 0.4+0.4*r.Float64(), 0.0
+			return func(i int) float64 {
+				level = 0.98*level + 0.04*r.NormFloat64()
+				return 1.2 + amplitude*dailySine(i) + level
+			}
+		}},
+		{"daily wave of changing height", day, always(1), func(r *rand.Rand) func(int) float64 {
+			height := 0.0
+			return func(i int) float64 {
+				if i%perDay == 0 {
+					height = 0.5 + r.Float64()
+				}
+				return 2 + height*dailySine(i) + 0.05*r.NormFloat64()
+			}
+		}},
+		{"job every two days on a daily wave", 2 * day, always(1), func(r *rand.Rand) func(int) float64 {
+			height := 1 + 2*r.Float64()
+			return func(i int) float64 {
+				v := 1 + 0.4*dailySine(i) + 0.1*r.NormFloat64()
+				if i%(2*perDay) < perDay/4 {
+					v += height
+				}
+				return v
+			}
+		}},
+		{"office hours", week, map[int]float64{21: 1, 28: 1}, func(r *rand.Rand) func(int) float64 {
+			shift := r.Intn(7 * perDay)
+			return func(i int) float64 { return officeHours(i+shift, r) }
+		}},
+		{"weekly job on a daily wave", week, map[int]float64{21: 1, 28: 1}, func(r *rand.Rand) func(int) float64 {
+			height, shift := 1+2*r.Float64(), r.Intn(7*perDay)
+			return func(i int) float64 {
+				v := 1 + 0.4*dailySine(i) + 0.1*r.NormFloat64()
+				if (i+shift)%(7*perDay) < perDay/4 {
+					v += height
+				}
+				return v
+			}
+		}},
+		{"daily wave at 65% on weekends", week, map[int]float64{21: 0.9, 28: 0.9}, func(r *rand.Rand) func(int) float64 {
+			amplitude, shift := 0.4+0.4*r.Float64(), r.Intn(7*perDay)
+			return func(i int) float64 {
+				v := 1 + amplitude*dailySine(i+shift) + 0.08*r.NormFloat64()
+				if !isWeekday(i + shift) {
+					v *= 0.65
+				}
+				return v
+			}
+		}},
+	} {
+		for days, share := range tt.minShare {
+			found := map[time.Duration]int{}
+			for seed := range int64(runs) {
+				usage := tt.usage(rand.New(rand.NewSource(seed)))
+				values := series(days*perDay, seed, func(i int, _ *rand.Rand) float64 { return usage(i) })
+				period, _ := DetectPeriod(values, step)
+				found[period]++
+			}
+			if float64(found[tt.want]) < share*runs {
+				t.Errorf("%s, %d days: want %s in %.0f%% of %d series, got %v", tt.name, days, tt.want, 100*share, runs, found)
+			}
+		}
+	}
+}
+
 func TestDetectPeriod_FalseAlarms(t *testing.T) {
 	const runs = 200
 	for _, tt := range []struct {

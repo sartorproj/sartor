@@ -218,6 +218,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	recommendations := result.Recommendations
 
 	r.setFitProfileCondition(tailoring, profile)
+	r.setProfileRecommendation(ctx, tailoring, result.Profile, profile, logger)
 	tailoring.Status.Scaling = result.Scaling
 	r.setRuntimeCapCondition(tailoring, result.Policy)
 	r.setProvisioning(tailoring, result.Provisioning)
@@ -326,6 +327,7 @@ func (r *TailoringReconciler) analysisInput(
 		Policy:              recommendationPolicy(atelier, tailoring),
 		SafetyRails:         safetyRails,
 		MinChangePercent:    MinChangePercent(atelier),
+		Profile:             profileOptions(tailoring, profile),
 		Now:                 r.clock,
 	}, windowFallback
 }

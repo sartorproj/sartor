@@ -127,6 +127,8 @@ type TailoringSummary struct {
 	// those of status.lastAnalysis.confidence; absent when it has none.
 	ConfidenceScore *int32 `json:"confidenceScore,omitempty"`
 	ConfidenceLevel string `json:"confidenceLevel,omitempty"`
+
+	ProfileFitSummary
 }
 
 // AtelierSummary is a summary of an Atelier resource.
@@ -243,6 +245,7 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		VPADetected: t.Status.VPADetected,
 	}
 	summary.Provisioning = string(t.Status.Provisioning)
+	summary.ProfileFitSummary = profileFitSummary(t.Status.ProfileRecommendation)
 	summary.AutoscalerKinds, summary.AutoscalerConflicts = autoscalerSummary(&t.Status)
 
 	if t.Status.LastAnalysis != nil {

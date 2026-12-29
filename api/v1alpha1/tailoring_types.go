@@ -201,6 +201,21 @@ type TailoringSpec struct {
 	// +kubebuilder:validation:Required
 	FitProfileRef FitProfileRef `json:"fitProfileRef"`
 
+	// FitProfileMode is recommend (the default) to only report the strategy
+	// settings that suit the usage pattern of the workload in
+	// status.profileRecommendation, or auto to also size the workload with
+	// them once two analyses in a row agree. fitProfileRef applies until then
+	// and whenever the confidence is below fitProfileMinConfidence.
+	// +optional
+	FitProfileMode FitProfileMode `json:"fitProfileMode,omitempty"`
+
+	// FitProfileMinConfidence is the confidence from which fitProfileMode auto
+	// uses the recommended settings. Defaults to 80.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	FitProfileMinConfidence *int32 `json:"fitProfileMinConfidence,omitempty"`
+
 	// WriteBack defines how to write recommendations back to Git.
 	// +kubebuilder:validation:Required
 	WriteBack WriteBackConfig `json:"writeBack"`
@@ -564,6 +579,11 @@ type TailoringStatus struct {
 	// LastAnalysis contains the results of the most recent analysis.
 	// +optional
 	LastAnalysis *AnalysisResult `json:"lastAnalysis,omitempty"`
+
+	// ProfileRecommendation is the usage pattern of the workload at the last
+	// analysis and the strategy settings that suit it.
+	// +optional
+	ProfileRecommendation *ProfileRecommendation `json:"profileRecommendation,omitempty"`
 
 	// RecommendationHistory holds one point per UTC day with a successful
 	// analysis, oldest first. The controller keeps the newest 35.

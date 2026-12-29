@@ -27,6 +27,7 @@
 - 📊 **Flexible Recommendation Strategies**: Plugin-based system supporting percentile, DSP-based and ARIMA-based prediction
 - 🔬 **DSP-Based Prediction**: Advanced time series forecasting using FFT and autocorrelation (inspired by [Crane](https://gocrane.io))
 - 📉 **ARIMA Forecasting**: Seasonal ARIMA models size workloads for the upper prediction bound of their usage forecast
+- 🧭 **FitProfile Recommendation**: Every analysis classifies the usage pattern (steady, bursty, seasonal, HPA-driven, constrained) and recommends the strategy settings that suit it, with a confidence and a reason; opt-in auto mode applies them
 - 📈 **Peak Detection**: Advanced algorithms for detecting anomalous peaks in resource usage
 - 🧹 **Data Preprocessing**: Automatic imputation, outlier removal, and normalization
 - 🔄 **GitOps Integration**: Creates PRs for raw YAML, Helm, and Kustomize
