@@ -632,3 +632,29 @@ func TestFormatDuration(t *testing.T) {
 		assert.Equal(t, want, formatDuration(d))
 	}
 }
+
+// Init containers are reported with their values, but not counted: a Tailoring
+// changes sidecars only on request.
+func TestRun_InitContainers(t *testing.T) {
+	d := deployment("apps", "example-api", 1, "2", "4Gi")
+	always := corev1.ContainerRestartPolicyAlways
+	d.Spec.Template.Spec.InitContainers = []corev1.Container{{Name: "proxy", RestartPolicy: &always, Resources: corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
+	}}}
+	with := usage("1", "2Gi")
+	proxy := usage("1", "1Gi")[0]
+	proxy.ContainerName = "proxy"
+	run := func(m []metricsapi.ContainerMetrics) *Report {
+		c := fake.NewClientBuilder().WithObjects(d.DeepCopy()).Build()
+		r, err := Run(t.Context(), c, testSource(map[string][]metricsapi.ContainerMetrics{"example-api": m}), testPrices(), Options{Now: func() time.Time { return testNow }})
+		require.NoError(t, err)
+		require.Len(t, r.Workloads, 1)
+		return r
+	}
+	plain, r := run(with), run(append(with, proxy))
+	assert.Equal(t, plain.Totals.Savings, r.Totals.Savings)
+	w := r.Workloads[0]
+	require.Len(t, w.Containers, 2)
+	assert.Equal(t, "4", w.Containers[1].Current.Requests.CPU.String())
+	assert.Contains(t, w.Notes, "Container proxy is an init container (sidecar), so its recommendation is not counted as a saving or an increase.")
+}

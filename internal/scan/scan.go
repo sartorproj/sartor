@@ -185,6 +185,8 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 	}
 
 	containers := result.Analysis.Containers
+	// Init containers are reported, but a Tailoring doesn't change them by default.
+	counted := slices.DeleteFunc(slices.Clone(containers), func(c autoscalingv1alpha1.ContainerRecommendation) bool { return c.Role != "" })
 	protected := result.Provisioning.Reason == analysis.ReasonOOMKilled || result.Provisioning.Reason == analysis.ReasonCPUThrottled
 	w := &Workload{
 		Namespace:    t.namespace,
@@ -195,7 +197,7 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		Provisioning: result.Provisioning.State,
 		Protected:    protected,
 		Signals:      result.Analysis.Signals,
-		Savings:      s.savings(containers, t.replicas, protected),
+		Savings:      s.savings(counted, t.replicas, protected),
 	}
 	if result.Provisioning.Reason != analysis.ReasonSufficient {
 		w.Reason, w.Message = result.Provisioning.Reason, result.Provisioning.Message
@@ -212,7 +214,7 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		}
 	}
 	if w.lowConfidence() {
-		out.counted = s.savings(containers, t.replicas, true)
+		out.counted = s.savings(counted, t.replicas, true)
 	}
 	return out
 }
@@ -368,6 +370,11 @@ func requests(r autoscalingv1alpha1.ResourceRequirements) autoscalingv1alpha1.Re
 func notes(result *analysis.Result, view *analysis.WorkloadView) []string {
 	out := []string{}
 	for _, c := range result.Analysis.Containers {
+		if c.Role != "" {
+			out = append(out, fmt.Sprintf("Container %s is an init container (%s), so its recommendation is not counted as a saving or an increase.",
+				c.Name, strings.ToLower(string(c.Role))))
+			continue
+		}
 		cur := requests(c.Current)
 		var missing []string
 		if cur.CPU == nil {

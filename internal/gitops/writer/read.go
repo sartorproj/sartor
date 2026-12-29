@@ -18,29 +18,49 @@ package writer
 
 import (
 	"fmt"
-	"strings"
+	"maps"
 
 	"gopkg.in/yaml.v3"
 )
 
 // ReadContainers returns the requests and limits of the workload's containers
-// in a manifest or a Kustomize patch, by container name.
+// and init containers in a manifest or a Kustomize patch, by container name.
 func ReadContainers(content []byte, target ManifestTarget) (map[string]ResourceUpdate, error) {
 	f, err := parseYAMLFile(content)
 	if err != nil {
 		return nil, err
 	}
-	containers, err := findTargetContainers(f, target)
+	if target.Definition != nil {
+		r, err := findDefined(f, target, false)
+		if err != nil {
+			return nil, err
+		}
+		return r.read(), nil
+	}
+	spec, err := findTargetPodSpec(f, target)
 	if err != nil {
 		return nil, err
 	}
+	return readPodSpec(spec), nil
+}
+
+func readPodSpec(spec *yaml.Node) map[string]ResourceUpdate {
+	out := readContainers(findKey(spec, containersKey))
+	maps.Copy(out, readContainers(findKey(spec, initContainersKey)))
+	return out
+}
+
+func readContainers(list *yaml.Node) map[string]ResourceUpdate {
 	out := map[string]ResourceUpdate{}
-	for _, c := range containers.Content {
+	if list == nil {
+		return out
+	}
+	for _, c := range list.Content {
 		if name := scalarValue(findKey(c, "name")); name != "" {
 			out[name] = readResources(name, findKey(c, resourcesKey))
 		}
 	}
-	return out, nil
+	return out
 }
 
 // ReadHelmValues returns the requests and limits at valuePath of a Helm values
@@ -54,8 +74,12 @@ func ReadHelmValues(content []byte, valuePath string) (ResourceUpdate, error) {
 	if err != nil {
 		return ResourceUpdate{}, fmt.Errorf("failed to read the values: %w", err)
 	}
-	for part := range strings.SplitSeq(valuePath, ".") {
-		node = findKey(node, part)
+	steps, err := valueSteps(valuePath)
+	if err != nil {
+		return ResourceUpdate{}, err
+	}
+	for _, s := range steps {
+		node = stepInto(node, s)
 	}
 	return readResources("", node), nil
 }

@@ -230,6 +230,24 @@ func TestBuildSavingsReport_Totals(t *testing.T) {
 	}
 }
 
+// Savings count what write-back changes: sidecars only on request, and init
+// containers that end never.
+func TestEvaluateSavings_InitContainers(t *testing.T) {
+	sidecar, setup := ctr("proxy", "1", "1Gi", "500m", "1Gi"), ctr("setup", "2", "1Gi", "1", "1Gi")
+	sidecar.Role, setup.Role = autoscalingv1alpha1.ContainerRoleSidecar, autoscalingv1alpha1.ContainerRoleInit
+	tl := analyzed("apps", "web", "", replicas(2), ctr("app", "1", "1Gi", "800m", "1Gi"), sidecar, setup)
+
+	ts, reason := evaluateSavings(&tl)
+	require.Empty(t, reason)
+	assert.Len(t, ts.containers, 1)
+	assert.InDelta(t, 2000, ts.requestedMilli, 0.1)
+
+	tl.Spec.WriteBack.IncludeInitContainers = true
+	ts, _ = evaluateSavings(&tl)
+	assert.Len(t, ts.containers, 2)
+	assert.InDelta(t, 4000, ts.requestedMilli, 0.1)
+}
+
 func TestBuildSavingsReport_RequestedTotals(t *testing.T) {
 	type want struct {
 		cpuTotal, memTotal     float64

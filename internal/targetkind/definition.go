@@ -133,6 +133,10 @@ type Container struct {
 	// InheritsFrom is a field the operator uses instead while Resources is
 	// not set at all.
 	InheritsFrom Path `json:"inheritsFrom,omitzero"`
+	// AddToList allows adding the container to the list Resources goes
+	// through when it is not in it, with nothing but its name and resources.
+	// The operator must fill in the rest, such as the image.
+	AddToList bool `json:"addToList,omitempty"`
 }
 
 var (
@@ -140,9 +144,26 @@ var (
 	versionRE = regexp.MustCompile(`^v[1-9][0-9]*((alpha|beta)[1-9][0-9]*)?$`)
 )
 
-// builtin are the kinds Sartor sizes without a definition.
-func builtin(gk schema.GroupKind) bool {
-	return gk.Group == groupApps && slices.Contains([]string{kindDeployment, kindStatefulSet, kindDaemonSet}, gk.Kind)
+// Builtin reports whether Sartor sizes the kind without a definition. The API
+// group of these kinds was never looked at, so a kind without a definition is
+// built in whatever its group.
+func Builtin(kind string) bool {
+	return slices.Contains([]string{kindDeployment, kindStatefulSet, kindDaemonSet}, kind)
+}
+
+func builtin(gk schema.GroupKind) bool { return gk.Group == groupApps && Builtin(gk.Kind) }
+
+// NeedsComponent reports whether a target of the kind must name a component.
+// The definition decides and not the resource: when that has one component now
+// and another one later, a target without a name would silently change.
+func (k *Kind) NeedsComponent() bool {
+	return len(k.Components) > 1 || !k.Components[0].ForEach.IsZero()
+}
+
+// HasOperatorContainers reports whether an operator runs containers of its own in
+// the pods, for which it can have default resources.
+func (k *Kind) HasOperatorContainers() bool {
+	return slices.ContainsFunc(k.Components, func(c Component) bool { return len(c.Containers) > 0 })
 }
 
 // validate returns every problem of the set, with the field it is in.
@@ -269,6 +290,9 @@ func (c *Component) validate() error {
 		v.path(field+"resources", ct.Resources, true)
 		v.path(field+"overriddenBy", ct.OverriddenBy, false)
 		v.path(field+"inheritsFrom", ct.InheritsFrom, false)
+		if ct.AddToList && !ct.Resources.named() {
+			v.fail(field+"addToList", "needs resources with a list, such as containers[name=app].resources")
+		}
 	}
 	return errors.Join(v.errs...)
 }

@@ -23,3 +23,4 @@ kinds:
     containers:
     - name: pgbouncer
       resources: spec.template.spec.containers[name=pgbouncer].resources
+      addToList: true
