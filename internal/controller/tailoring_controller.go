@@ -276,6 +276,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		tailoring.Spec.ExcludeContainers, tailoring.Status.Scaling, fit)
 	addPolicyExplanation(analysisResult.Explanation, outcome, tailoring.Status.Scaling, recommendations)
 	tailoring.Status.LastAnalysis = &analysisResult
+	tailoring.Status.RecommendationHistory = appendRecommendation(tailoring.Status.RecommendationHistory, &analysisResult, analysisResult.Timestamp.Time)
 	tailoring.Status.ObservedGeneration = tailoring.Generation
 	tailoring.Status.ConsecutiveFailures = 0
 	tailoring.Status.NextAnalysisTime = &metav1.Time{Time: r.nextAnalysisAt(tailoring)}

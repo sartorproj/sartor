@@ -1569,6 +1569,46 @@ spec:
               prUrl:
                 description: PRUrl is the URL of the Pull Request.
                 type: string
+              recommendationHistory:
+                description: |-
+                  RecommendationHistory holds one point per UTC day with a successful
+                  analysis, oldest first. The controller keeps the newest 35.
+                items:
+                  description: |-
+                    RecommendationPoint is the recommendation of one UTC day: the requests of
+                    one pod if the recommendation were applied, summed over the containers of
+                    the day's last analysis.
+                  properties:
+                    cpuRequestMilli:
+                      description: |-
+                        CPURequestMilli is the CPU request per pod in millicores. A container
+                        without a recommended request counts at its current one; unset when a
+                        container has neither.
+                      format: int64
+                      type: integer
+                    memoryRequestMiB:
+                      description: |-
+                        MemoryRequestMiB is the memory request per pod in MiB, rounded up. A
+                        container without a recommended request counts at its current one;
+                        unset when a container has neither.
+                      format: int64
+                      type: integer
+                    replicas:
+                      description: |-
+                        Replicas is the target workload's desired replica count at that
+                        analysis. Unset when the metrics backend did not report it.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    time:
+                      description: Time is when the day's last analysis was performed.
+                      format: date-time
+                      type: string
+                  required:
+                  - time
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               scaling:
                 description: |-
                   Scaling explains how the last recommendation accounts for the

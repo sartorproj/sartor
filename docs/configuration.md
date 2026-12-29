@@ -209,6 +209,7 @@ excludeContainers: ["agent"]  # every container except the one helmValuePath con
 - `lastAnalysis`: Latest analysis results
   - `lastAnalysis.replicas`: Desired replica count of the target at analysis time, from kube-state-metrics; unset when not reported (see the [API reference](api-reference.md#tailoring-status-fields))
   - `lastAnalysis.explanation.policy`, `.limitRange`, `.containers[].guards`, `.containers[].warnings`, `.containers[].runtimeMemoryCaps`: The applied [recommendation policy](#recommendationpolicy), the LimitRange constraints, and per container the guards, warnings and runtime caps
+- `recommendationHistory`: One recommendation total per UTC day for the last 35 days with an analysis, oldest first (see the [API reference](api-reference.md#recommendation-history))
 - `recommendedResources`: Current recommendations
 - `lastCutRef`: Reference to most recent Cut
 - `conditions`: Kubernetes conditions, including `FitProfileResolved` (`False` with reason `FitProfileFallback` when the FitProfile is missing, its parameters are invalid or its strategy is unknown) `AutoscalerConflict` (`True` when two autoscalers act on the same resource) and `RuntimeMemoryCap` (`True` when a runtime heap or memory cap raised a memory limit)
