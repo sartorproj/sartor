@@ -464,9 +464,27 @@ writeBack:
 excludeContainers: ["agent"]  # every container except the one helmValuePath configures
 ```
 
-`helmValuePath` holds the values of one container, so Sartor writes only when exactly one container of the workload is not in `spec.excludeContainers`. Otherwise it does not contact Git and sets the `Ready` and `PRCreated` conditions to `False` with reason `WriteBackFailed` and a message that names the containers. Containers without usage samples count too, because the only recommendation could then belong to the wrong container. Init containers do not count. With `--workload-source=metrics`, containers injected into the pods count as well. MCP `apply_recommendations` counts every container in the last analysis, which can include injected ones or ones that were removed or renamed during the analysis window. Raw and Kustomize write-back find each container by name and are not limited to one.
+If the path goes through a list, select the item by its name: `nodeSets[name=data].resources`. The item must exist.
+
+`helmValuePath` holds the values of one container, so Sartor writes only when exactly one container of the workload is not in `spec.excludeContainers`. Otherwise it does not contact Git and sets the `Ready` and `PRCreated` conditions to `False` with reason `WriteBackFailed` and a message that names the containers. Containers without usage samples count too, because the only recommendation could then belong to the wrong container. Init containers do not count, except native sidecars with `includeInitContainers`. With `--workload-source=metrics`, containers injected into the pods count as well. MCP `apply_recommendations` counts every container in the last analysis, which can include injected ones or ones that were removed or renamed during the analysis window. Raw and Kustomize write-back find each container by name and are not limited to one.
 
 **Upgrading.** Earlier versions did not check this and could write one container's values into another container's `resources`. After an upgrade, Helm Tailorings of workloads with several containers open no pull requests until the other containers are excluded. Close pull requests that Sartor opened for them earlier instead of merging them, because a later commit to the same pull request does not remove a limit that belongs to another container. Compare values that were already merged with the container they are meant for.
+
+#### Native sidecars and init containers
+
+The status reports native sidecars (init containers with `restartPolicy: Always`) and other init containers next to the other containers, with their current values and, when there is usage, a recommendation. `role` is `Sidecar` or `Init`. By default they are not written to Git and don't count in the savings.
+
+```yaml
+writeBack:
+  type: raw
+  repository: "org/repo"
+  path: "apps/my-app/deployment.yaml"
+  includeInitContainers: true  # also write the values of native sidecars
+```
+
+- With `includeInitContainers: true`, native sidecars are sized, protected and written like the other containers, and count in the savings. `excludeContainers` can leave out single ones.
+- Init containers that end before the others start are never written. Their usage is not measured per run yet, so a value could be too low to start the pod.
+- With `--workload-source=metrics`, init containers are not known, and the setting has no effect.
 
 ### FitProfile recommendation
 

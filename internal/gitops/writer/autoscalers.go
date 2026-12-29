@@ -26,6 +26,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // Autoscaler kinds edited alongside the workload in raw manifests.
@@ -85,6 +86,8 @@ type RawResult struct {
 	// Autoscalers reports the VerticalPodAutoscaler and ScaledObject documents
 	// in the file that target the workload.
 	Autoscalers []AutoscalerNote
+	// Notes explain what else was written, in Markdown.
+	Notes []string
 }
 
 // Update writes the resource updates into the workload document matching
@@ -102,24 +105,35 @@ func (w *RawWriter) Update(content []byte, target ManifestTarget, updates []Reso
 	if err != nil {
 		return nil, err
 	}
-	containers, err := findTargetContainers(f, target)
+	spec, err := findTargetPodSpec(f, target)
 	if err != nil {
 		return nil, err
 	}
 
-	before := containerRequests(containers)
+	before := containerRequests(spec)
 	res := &RawResult{}
 	for _, update := range updates {
-		if opts.SkipMissingContainers && !hasContainer(containers, update.ContainerName) {
+		if opts.SkipMissingContainers && findPodContainer(spec, update) == nil {
 			res.Skipped = append(res.Skipped, update.ContainerName)
 			continue
 		}
-		if err := updateContainer(f, containers, update); err != nil {
+		if err := updatePodContainer(f, spec, update); err != nil {
 			return nil, fmt.Errorf("failed to update container %s: %w", update.ContainerName, err)
 		}
 	}
-	after := containerRequests(containers)
+	if res.Autoscalers, err = adjustAutoscalers(f, target, before, containerRequests(spec), opts); err != nil {
+		return nil, err
+	}
+	if res.Content, err = f.render(); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
 
+// adjustAutoscalers keeps the autoscalers of the target in f consistent with
+// its requests before and after the change.
+func adjustAutoscalers(f *yamlFile, target ManifestTarget, before, after podRequests, opts RawOptions) ([]AutoscalerNote, error) {
+	var notes []AutoscalerNote
 	for i := range f.docs {
 		doc, err := f.rootMapping(i)
 		if err != nil {
@@ -130,22 +144,17 @@ func (w *RawWriter) Update(content []byte, target ManifestTarget, updates []Reso
 		spec := findKey(doc, "spec")
 		switch {
 		case kind == KindVerticalPodAutoscaler && refMatches(findKey(spec, "targetRef"), target, ""):
-			note, err := adjustVPA(f, spec, name, before, after, opts.VPABounds[name])
+			note, err := adjustVPA(f, spec, name, before.all, after.all, opts.VPABounds[name])
 			if err != nil {
 				return nil, fmt.Errorf("VerticalPodAutoscaler %s: %w", name, err)
 			}
-			res.Autoscalers = append(res.Autoscalers, note)
+			notes = append(notes, note)
 		case kind == KindScaledObject && refMatches(findKey(spec, "scaleTargetRef"), target, "Deployment"):
-			res.Autoscalers = append(res.Autoscalers, adjustScaledObject(f, spec, name, before, after, opts.KeepUtilizationTargets))
+			notes = append(notes, adjustScaledObject(f, spec, name, before.containers, after.containers, opts.KeepUtilizationTargets))
 		}
 	}
 
-	out, err := f.render()
-	if err != nil {
-		return nil, err
-	}
-	res.Content = out
-	return res, nil
+	return notes, nil
 }
 
 func hasContainer(containers *yaml.Node, name string) bool {
@@ -173,20 +182,36 @@ func refMatches(ref *yaml.Node, target ManifestTarget, defaultKind string) bool 
 	if kind == "" {
 		kind = defaultKind
 	}
+	if v := scalarValue(findKey(ref, "apiVersion")); v != "" && target.Definition != nil {
+		if gv, err := schema.ParseGroupVersion(v); err != nil || gv.Group != target.Definition.Group {
+			return false
+		}
+	}
 	return target.Kind == "" || kind == target.Kind
 }
 
-// containerRequests reads each container's requests from the manifest.
-func containerRequests(containers *yaml.Node) map[string]*ResourceValues {
-	out := map[string]*ResourceValues{}
-	for _, c := range containers.Content {
-		name := scalarValue(findKey(c, "name"))
-		if name == "" {
-			continue
-		}
-		out[name] = readResources(name, findKey(c, resourcesKey)).Requests
+// podRequests are the requests of the containers of a pod by name.
+type podRequests struct {
+	containers map[string]*ResourceValues
+	// all includes the init containers, which a VPA can size but which a
+	// Utilization trigger doesn't follow here.
+	all map[string]*ResourceValues
+}
+
+func newPodRequests(containers, initContainers map[string]ResourceUpdate) podRequests {
+	r := podRequests{map[string]*ResourceValues{}, map[string]*ResourceValues{}}
+	for name, u := range containers {
+		r.containers[name], r.all[name] = u.Requests, u.Requests
 	}
-	return out
+	for name, u := range initContainers {
+		r.all[name] = u.Requests
+	}
+	return r
+}
+
+// containerRequests reads each container's requests from the pod spec.
+func containerRequests(spec *yaml.Node) podRequests {
+	return newPodRequests(readContainers(findKey(spec, containersKey)), readContainers(findKey(spec, initContainersKey)))
 }
 
 func parseQuantity(n *yaml.Node) *resource.Quantity {

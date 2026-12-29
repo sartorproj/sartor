@@ -54,7 +54,7 @@ func TestGetContainers_RollingOut(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := Reader{Reader: fake.NewClientBuilder().WithScheme(autoscalerScheme(t, false)).WithObjects(tt.object).Build()}
-			_, got, err := r.getContainers(context.Background(), "apps", metricsapi.Workload{Kind: tt.kind, Name: "example-api"})
+			_, got, err := r.getPodSpec(context.Background(), "apps", metricsapi.Workload{Kind: tt.kind, Name: "example-api"})
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})

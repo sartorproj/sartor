@@ -97,8 +97,16 @@ type WriteBackConfig struct {
 
 	// HelmValuePath is the path within values.yaml to the resource settings.
 	// Only used when Type is "helm". Example: "resources" or "deployment.resources".
+	// [name=x] selects an item of a list: "nodeSets[name=data].resources".
 	// +optional
 	HelmValuePath string `json:"helmValuePath,omitempty"`
+
+	// IncludeInitContainers also writes the recommendations for native sidecars,
+	// which are init containers with restartPolicy Always. Without it they are
+	// only reported in the status. Other init containers are never written,
+	// because their usage is not measured per run yet.
+	// +optional
+	IncludeInitContainers bool `json:"includeInitContainers,omitempty"`
 }
 
 // ResourceRequirements defines CPU and memory requirements.
@@ -127,6 +135,12 @@ type ResourceValues struct {
 type ContainerRecommendation struct {
 	// Name is the name of the container.
 	Name string `json:"name"`
+
+	// Role is Sidecar for an init container that keeps running next to the
+	// other containers (restartPolicy Always), and Init for one that ends
+	// before they start. Unset for all other containers.
+	// +optional
+	Role ContainerRole `json:"role,omitempty"`
 
 	// Current is the current resource configuration.
 	Current ResourceRequirements `json:"current"`

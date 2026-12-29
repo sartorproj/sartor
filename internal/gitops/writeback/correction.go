@@ -124,7 +124,7 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 
 	plan, noop := pullRequestPlan(req.Change, short.Corrections)
 	req.Updates, req.Current = plan.Updates, plan.Current
-	text := body(plan) + autoscalingSection(req, r) + shortfallSection(short)
+	text := body(plan) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short)
 	if noop {
 		text += "This pull request no longer changes any request or limit and can be closed.\n"
 	}
@@ -172,7 +172,7 @@ func inspect(content []byte, req Request, open *provider.PullRequest) (*Shortfal
 	if helm {
 		shared, err = writer.ReadHelmValues(content, req.HelmValuePath)
 	} else {
-		inFile, err = writer.ReadContainers(content, writer.ManifestTarget{Kind: req.Target.Kind, Name: req.Target.Name})
+		inFile, err = writer.ReadContainers(content, req.manifestTarget())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", req.Path, err)

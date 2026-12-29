@@ -19,6 +19,9 @@ package targetkind
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -60,15 +63,97 @@ type ContainerView struct {
 	// one that keeps running next to the other containers.
 	Init    bool
 	Sidecar bool
+	// Fields are where the resource has the requests and limits.
+	Fields Fields
+}
+
+// Fields are the places of a container's requests and limits in a resource.
+type Fields struct {
+	// Resources is where new values go. The other two are empty when the
+	// definition doesn't have them.
+	Resources Place
+	// OverriddenBy has values that win over those in Resources.
+	OverriddenBy Place
+	// InheritsFrom is used while Resources is not set.
+	InheritsFrom Place
+	// AddToList is Container.AddToList.
+	AddToList bool
+	// Operator is true for a container the definition names. The operator runs
+	// it, and can have defaults for values the resource doesn't set.
+	Operator bool
+}
+
+// Place is one place in a resource.
+type Place []PlaceStep
+
+// PlaceStep is a field of an object, or an item of a list.
+type PlaceStep struct {
+	Field string
+	// Item is true for an item of a list: the one called Name, or the one at
+	// Index when Name is empty.
+	Item  bool
+	Name  string
+	Index int
+}
+
+func (p Place) String() string {
+	var sb strings.Builder
+	for _, s := range p {
+		switch {
+		case !s.Item:
+			sb.WriteString("." + s.Field)
+		case s.Name != "":
+			sb.WriteString("[name=" + s.Name + "]")
+		default:
+			sb.WriteString("[" + strconv.Itoa(s.Index) + "]")
+		}
+	}
+	return strings.TrimPrefix(sb.String(), ".")
+}
+
+// ParsePlace reads a place written like the paths of a definition.
+func ParsePlace(raw string) (Place, error) {
+	p := parsePath(raw)
+	if p.err != nil {
+		return nil, p.err
+	}
+	return p.place(nil), nil
+}
+
+// place returns where the path leads; item is the place of the current item of
+// ForEach.
+func (p Path) place(item Place) Place {
+	var out Place
+	if p.item {
+		out = slices.Clone(item)
+	}
+	for _, s := range p.steps {
+		out = append(out, PlaceStep{Field: s.field})
+		if s.name != "" {
+			out = append(out, PlaceStep{Item: true, Name: s.name})
+		}
+	}
+	return out
 }
 
 // View returns the components of a resource, in the order of the definition.
 // Operators can add defaults the resource doesn't show.
 func (k *Kind) View(obj *unstructured.Unstructured) ([]ComponentView, error) {
+	return k.view(obj, true)
+}
+
+// ViewManifest is View for a manifest or a patch of the resource, which can lack
+// what the cluster or a later step adds, such as labels. It leaves out Replicas
+// and CreatorName.
+func (k *Kind) ViewManifest(obj *unstructured.Unstructured) ([]ComponentView, error) {
+	return k.view(obj, false)
+}
+
+func (k *Kind) view(obj *unstructured.Unstructured, pods bool) ([]ComponentView, error) {
 	var out []ComponentView
 	names := map[string]bool{}
 	for i := range k.Components {
-		views, err := k.Components[i].views(obj)
+		views, err := k.Components[i].views(obj, pods)
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", k.Kind, obj.GetName(), err)
 		}
@@ -83,9 +168,9 @@ func (k *Kind) View(obj *unstructured.Unstructured) ([]ComponentView, error) {
 	return out, nil
 }
 
-func (c *Component) views(obj *unstructured.Unstructured) ([]ComponentView, error) {
+func (c *Component) views(obj *unstructured.Unstructured, pods bool) ([]ComponentView, error) {
 	if c.ForEach.IsZero() {
-		v, err := c.view(obj, nil)
+		v, err := c.view(obj, listItem{}, pods)
 		if err != nil || v == nil {
 			return nil, err
 		}
@@ -104,7 +189,7 @@ func (c *Component) views(obj *unstructured.Unstructured) ([]ComponentView, erro
 		if !ok {
 			return nil, fmt.Errorf("%s: %w: item %d is not an object", c.ForEach, errWrongType, i)
 		}
-		v, err := c.view(obj, item)
+		v, err := c.view(obj, listItem{item, slices.Concat(c.ForEach.place(nil), Place{{Item: true, Index: i}})}, pods)
 		if err != nil {
 			return nil, err
 		}
@@ -115,8 +200,15 @@ func (c *Component) views(obj *unstructured.Unstructured) ([]ComponentView, erro
 	return out, nil
 }
 
+// listItem is the current item of ForEach.
+type listItem struct {
+	value map[string]any
+	place Place
+}
+
 // view returns nil when the resource doesn't have the component.
-func (c *Component) view(obj *unstructured.Unstructured, item map[string]any) (*ComponentView, error) {
+func (c *Component) view(obj *unstructured.Unstructured, at listItem, pods bool) (*ComponentView, error) {
+	item := at.value
 	if !c.When.IsZero() {
 		if ok, err := c.When.enabled(obj.Object, item); err != nil || !ok {
 			return nil, err
@@ -128,16 +220,18 @@ func (c *Component) view(obj *unstructured.Unstructured, item map[string]any) (*
 	if v.Name, err = c.Name.expand(name, labels, item); err != nil {
 		return nil, err
 	}
-	if v.CreatorName, err = c.Pods.Name.expand(name, labels, item); err != nil {
-		return nil, err
-	}
-	if v.Replicas, err = c.Replicas.integer(obj.Object, item); err != nil {
-		return nil, err
+	if pods {
+		if v.CreatorName, err = c.Pods.Name.expand(name, labels, item); err != nil {
+			return nil, err
+		}
+		if v.Replicas, err = c.Replicas.integer(obj.Object, item); err != nil {
+			return nil, err
+		}
 	}
 	if v.Template, err = c.templateRef(obj.Object, item); err != nil || v.Template != nil {
 		return v, err
 	}
-	if v.Containers, err = c.containers(obj, item); err != nil {
+	if v.Containers, err = c.containers(obj, at); err != nil {
 		return nil, err
 	}
 	return v, nil
@@ -159,12 +253,13 @@ func (c *Component) templateRef(root, item map[string]any) (*TemplateRef, error)
 
 // containers returns the containers of the PodSpec, followed by those of
 // c.Containers that are not in it.
-func (c *Component) containers(obj *unstructured.Unstructured, item map[string]any) ([]ContainerView, error) {
+func (c *Component) containers(obj *unstructured.Unstructured, at listItem) ([]ContainerView, error) {
+	item := at.value
 	spec, err := c.PodSpec.object(obj.Object, item)
 	if err != nil {
 		return nil, err
 	}
-	out, err := podSpecContainers(c.PodSpec, spec)
+	out, err := podSpecContainers(c.PodSpec, at.place, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -184,20 +279,21 @@ func (c *Component) containers(obj *unstructured.Unstructured, item map[string]a
 		if err != nil {
 			return nil, err
 		}
-		found := false
-		for i := range out {
-			if out[i].Name == name {
-				out[i].Resources, found = *resources, true
-			}
+		i := slices.IndexFunc(out, func(v ContainerView) bool { return v.Name == name })
+		if i < 0 {
+			i = len(out)
+			out = append(out, ContainerView{Container: corev1.Container{Name: name}})
 		}
-		if !found {
-			out = append(out, ContainerView{Container: corev1.Container{Name: name, Resources: *resources}})
+		out[i].Resources = *resources
+		out[i].Fields = Fields{
+			Resources: ct.Resources.place(at.place), OverriddenBy: ct.OverriddenBy.place(at.place),
+			InheritsFrom: ct.InheritsFrom.place(at.place), AddToList: ct.AddToList, Operator: true,
 		}
 	}
 	return out, nil
 }
 
-func podSpecContainers(p Path, spec map[string]any) ([]ContainerView, error) {
+func podSpecContainers(p Path, base Place, spec map[string]any) ([]ContainerView, error) {
 	var out []ContainerView
 	for _, field := range []string{"containers", "initContainers"} {
 		raw := spec[field]
@@ -224,6 +320,7 @@ func podSpecContainers(p Path, spec map[string]any) ([]ContainerView, error) {
 				v.Sidecar = ptr.Deref(v.RestartPolicy, "") == corev1.ContainerRestartPolicyAlways
 				v.Init = !v.Sidecar
 			}
+			v.Fields.Resources = slices.Concat(p.place(base), Place{{Field: field}, {Item: true, Name: v.Name}, {Field: "resources"}})
 			out = append(out, v)
 		}
 	}
