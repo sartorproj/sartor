@@ -102,6 +102,11 @@ func (r *TailoringReconciler) reconcileGitOps(
 	}
 
 	result, err := writeback.Apply(ctx, gitProvider, req)
+	if errors.Is(err, writeback.ErrOtherTarget) {
+		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonOtherTargetPullRequest,
+			"Recommendations calculated, but nothing written to Git: "+err.Error())
+		return nil
+	}
 	if err != nil {
 		fail(err)
 		return nil
@@ -149,6 +154,10 @@ func (r *TailoringReconciler) prepareWriteBack(
 ) (writeback.Request, writeback.Plan, error) {
 	if tailoring.Status.LastAnalysis == nil {
 		return writeback.Request{}, writeback.Plan{}, errors.New("the Tailoring has not been analyzed yet")
+	}
+	if tailoring.TargetChanged() {
+		return writeback.Request{}, writeback.Plan{}, fmt.Errorf("the last analysis is of %s, not of %s",
+			tailoring.Status.ObservedTarget, tailoring.TargetIdentity())
 	}
 	req, err := buildWriteBackRequest(tailoring, atelier)
 	if err != nil {
@@ -252,6 +261,7 @@ func buildWriteBackRequest(
 		Type:          wb.Type,
 		HelmValuePath: wb.HelmValuePath,
 		Target:        writeback.Target{Kind: target.Kind, Name: target.Name, Namespace: ns},
+		Workload:      tailoring.TargetIdentity(),
 		Title:         fmt.Sprintf("chore(sartor): right-size %s %s/%s", target.Kind, ns, target.Name),
 		CommitMessage: fmt.Sprintf("chore(sartor): right-size %s %s/%s", target.Kind, ns, target.Name),
 		Labels:        labels,

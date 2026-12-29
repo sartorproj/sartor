@@ -467,6 +467,12 @@
       "reason": "Requests for cpu sized for the Utilization target of HorizontalPodAutoscaler api at 3 replicas (2-6)."
     },
     "provisioning": "overProvisioned",
+    "observedTarget": {
+      "group": "apps",
+      "kind": "Deployment",
+      "namespace": "payments",
+      "name": "api"
+    },
     "targetFound": true,
     "nextAnalysisTime": "2026-01-02T09:04:05Z",
     "observedGeneration": 1

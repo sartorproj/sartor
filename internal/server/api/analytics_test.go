@@ -645,7 +645,7 @@ func TestGetSavings_Response(t *testing.T) {
 		body := rec.Body.String()
 		assert.Contains(t, body, `"byCluster":[]`)
 		assert.Contains(t, body, `"byNamespace":[]`)
-		assert.Contains(t, body, `"tailorings":{"total":0,"included":0,"skippedNoAnalysis":0,"skippedNoReplicas":0,"skippedNoCurrentRequest":0}`)
+		assert.Contains(t, body, `"tailorings":{"total":0,"included":0,"skippedNoAnalysis":0,"skippedTargetNotFound":0,"skippedNoReplicas":0,"skippedNoCurrentRequest":0}`)
 		assert.NotContains(t, body, `"pricing"`)
 		assert.NotContains(t, body, `"cost"`)
 		assert.Contains(t, body, `"cpu":{"reclaimableCores":0,"increaseCores":0,"netCores":0,"totalRequestedCores":0,"netPercent":null}`)

@@ -199,6 +199,8 @@ type metricsBackend struct {
 	month *usageMonth
 	// signals, when set, answers the scaling signal queries.
 	signals func(q string) []promSample
+	// onQuery, when set, runs before each answer.
+	onQuery func()
 }
 
 // usageMonth is the usage of container app over the last month.
@@ -230,7 +232,11 @@ func (b *metricsBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail, snapshots := b.fail, b.snapshots
 	cpuUsage, memUsage, noUsage := b.cpuUsage, b.memUsage, b.noUsage
 	history, signals, safety, month := b.history, b.signals, b.safety, b.month
+	onQuery := b.onQuery
 	b.mu.Unlock()
+	if onQuery != nil {
+		onQuery()
+	}
 	if fail {
 		http.Error(w, "backend unavailable", http.StatusServiceUnavailable)
 		return

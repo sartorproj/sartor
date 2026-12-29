@@ -509,6 +509,7 @@ This confidence is about the pattern. It is separate from the [confidence in the
 
 ### TailoringStatus
 
+- `observedTarget`: The workload this status describes; its results don't count for another one (see [Changing the target](api-reference.md#changing-the-target))
 - `targetFound`: Whether target workload exists
 - `vpaDetected`: Whether VPA is managing the workload
 - `autoscalers`: HPAs, VPAs and KEDA ScaledObjects that target the workload, with their replica bounds, Utilization targets and other metrics

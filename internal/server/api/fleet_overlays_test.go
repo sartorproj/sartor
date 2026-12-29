@@ -136,7 +136,7 @@ func TestFleetChanges(t *testing.T) {
 	grown.Provider = "gitlab"
 	web.Status.Changes = []autoscalingv1alpha1.ChangeRecord{grown, unsized}
 
-	got := fleetChanges([]*autoscalingv1alpha1.Tailoring{&web, &api}, start, timestamps)
+	got := fleetChanges([]autoscalingv1alpha1.Tailoring{web, api}, fleetQuery{}, start, timestamps)
 	value := func(v float64) *float64 { return &v }
 	assert.Equal(t, []FleetEvent{
 		{Time: "2026-12-01T10:30:00Z", Type: "merged", Provider: "github", Number: 3, Verification: "AwaitingRollout", URL: "https://example.com/pull/3", Namespace: "apps", Tailoring: "example-web"},
@@ -150,12 +150,12 @@ func TestFleetChanges(t *testing.T) {
 	api.Status.Changes = []autoscalingv1alpha1.ChangeRecord{verifiedChange(7, at(3)), verifiedChange(6, at(2))}
 	api.Status.Changes[1].Before = []autoscalingv1alpha1.ContainerResourcesRecord{resourceRecord("app", "3500m", "5Gi", "")}
 	api.Status.Changes[1].Written = []autoscalingv1alpha1.ContainerResourcesRecord{resourceRecord("app", "2", "3Gi", "")}
-	got = fleetChanges([]*autoscalingv1alpha1.Tailoring{&api}, start, timestamps)
+	got = fleetChanges([]autoscalingv1alpha1.Tailoring{api}, fleetQuery{}, start, timestamps)
 	assert.Equal(t, []any{nil, 0.0, 6.0, 12.0, 12.0}, floats(got.Savings.CPUCores), "unknown before the first record")
 	assert.Equal(t, []any{nil, 0.0, 8.0, 16.0, 16.0}, floats(got.Savings.MemoryGiB))
 
 	api.Status.Changes[0].Verification = nil
-	got = fleetChanges([]*autoscalingv1alpha1.Tailoring{&api}, start, timestamps)
+	got = fleetChanges([]autoscalingv1alpha1.Tailoring{api}, fleetQuery{}, start, timestamps)
 	assert.Equal(t, []any{nil, 0.0, 6.0, 6.0, 6.0}, floats(got.Savings.CPUCores), "not verified yet")
 	assert.Len(t, got.Events, 2)
 
@@ -164,12 +164,12 @@ func TestFleetChanges(t *testing.T) {
 	for i := range autoscalingv1alpha1.MaxChangeRecords {
 		web.Status.Changes = append(web.Status.Changes, mergedChange(20-i, at(4-0.1*float64(i))))
 	}
-	got = fleetChanges([]*autoscalingv1alpha1.Tailoring{&api, &web}, start, timestamps)
+	got = fleetChanges([]autoscalingv1alpha1.Tailoring{api, web}, fleetQuery{}, start, timestamps)
 	assert.Equal(t, "2026-12-01T12:06:00Z", got.EventsFrom)
 	assert.Equal(t, []any{nil, nil, nil}, floats(got.Savings.CPUCores[:3]))
 
 	api.Status.Changes = nil
-	got = fleetChanges([]*autoscalingv1alpha1.Tailoring{&api}, start, timestamps)
+	got = fleetChanges([]autoscalingv1alpha1.Tailoring{api}, fleetQuery{}, start, timestamps)
 	assert.Equal(t, FleetChanges{Events: []FleetEvent{}}, got, "no records is not zero savings")
 }
 

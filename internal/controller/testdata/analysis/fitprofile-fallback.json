@@ -356,6 +356,12 @@
       "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
     },
     "provisioning": "unknown",
+    "observedTarget": {
+      "group": "apps",
+      "kind": "Deployment",
+      "namespace": "payments",
+      "name": "api"
+    },
     "targetFound": true,
     "nextAnalysisTime": "2026-01-02T09:04:05Z",
     "observedGeneration": 1

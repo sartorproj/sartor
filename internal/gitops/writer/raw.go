@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -294,6 +295,24 @@ type MetricsInfo struct {
 	P99Memory string
 }
 
+const targetPrefix = "- **Target:** "
+
+// TargetText is how a PR description names the workload.
+func TargetText(kind, name, namespace string) string {
+	return fmt.Sprintf("`%s/%s` in namespace `%s`", kind, name, namespace)
+}
+
+// DescribedTarget returns the TargetText in a PR description, or "" when it has
+// none.
+func DescribedTarget(body string) string {
+	for line := range strings.Lines(body) {
+		if text, ok := strings.CutPrefix(strings.TrimSpace(line), targetPrefix); ok {
+			return text
+		}
+	}
+	return ""
+}
+
 // GeneratePRDescription generates a PR description for the changes.
 func GeneratePRDescription(updates []ResourceUpdate, analysisWindow string) string {
 	return GeneratePRDescriptionDetailed(updates, PRDescriptionOptions{
@@ -310,7 +329,7 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 	// Summary section
 	buf.WriteString("### Summary\n\n")
 	if opts.TargetName != "" {
-		fmt.Fprintf(&buf, "- **Target:** `%s/%s` in namespace `%s`\n", opts.TargetKind, opts.TargetName, opts.Namespace)
+		buf.WriteString(targetPrefix + TargetText(opts.TargetKind, opts.TargetName, opts.Namespace) + "\n")
 	}
 	fmt.Fprintf(&buf, "- **Analysis window:** %s\n", opts.AnalysisWindow)
 	if len(opts.Confidence) > 0 {

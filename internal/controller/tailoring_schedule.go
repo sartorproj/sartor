@@ -69,8 +69,13 @@ func (r *TailoringReconciler) failureBackoff(failures int32) time.Duration {
 
 // nextAnalysisAt returns when the Tailoring is due for its next analysis.
 // Spec changes do not make it due earlier: they are picked up by the next
-// scheduled analysis, so edits never cause extra queries.
+// scheduled analysis, so edits never cause extra queries. Only a change of the
+// target does, once, because nothing in the status applies to the new one.
 func (r *TailoringReconciler) nextAnalysisAt(t *autoscalingv1alpha1.Tailoring) time.Time {
+	// The status is about another workload, and so is its schedule.
+	if t.TargetChanged() {
+		return r.clock()
+	}
 	o := r.spreadOffset(t)
 	var due time.Time
 	switch last := t.Status.LastAnalysis; {

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -143,6 +144,9 @@ func (r *TailoringReconciler) correctOpenPullRequest(
 	result, err := writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
 		return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan))
 	})
+	if errors.Is(err, writeback.ErrOtherTarget) {
+		return nil, nil
+	}
 	if result != nil && result.CommitSHA != "" {
 		logger.Info("Corrected the open pull request", "pr", result.PR.URL, "corrected", result.Shortfall.Corrected)
 		req.Updates = nil

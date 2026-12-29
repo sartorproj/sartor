@@ -50,6 +50,8 @@ type Request struct {
 	Type          autoscalingv1alpha1.WriteBackType
 	HelmValuePath string
 	Target        Target
+	// Workload is the target as the Tailoring status records it.
+	Workload autoscalingv1alpha1.TargetIdentity
 	// Containers names every container of the workload except the excluded
 	// ones, including containers without an update. Helm write-back needs it
 	// to know whose values helmValuePath holds.
@@ -90,6 +92,10 @@ type Request struct {
 	// applied by raw write-back.
 	VPABounds map[string]map[string]writer.VPABounds
 }
+
+// ErrOtherTarget means that the open pull request of the Tailoring's branch was
+// opened for another workload. Its changes must not be mixed with new ones.
+var ErrOtherTarget = errors.New("it was opened for another workload; merge or close it first")
 
 // Outcome describes what Apply did.
 type Outcome string
@@ -194,7 +200,7 @@ func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 }
 
 func apply(ctx context.Context, p provider.Provider, req Request) (*Result, error) {
-	open, err := p.FindOpenPullRequest(ctx, req.Repository, req.Branch, req.BaseBranch)
+	open, err := findOpen(ctx, p, req)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +245,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		Labels:     req.Labels,
 	})
 	if errors.Is(err, provider.ErrAlreadyExists) {
-		existing, findErr := p.FindOpenPullRequest(ctx, req.Repository, req.Branch, req.BaseBranch)
+		existing, findErr := findOpen(ctx, p, req)
 		if findErr != nil {
 			return nil, findErr
 		}
@@ -255,6 +261,25 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	}
 	result.Outcome, result.PR = OutcomeCreated, pr
 	return result, nil
+}
+
+// findOpen returns the open pull request of the Tailoring's branch, or nil. It
+// refuses one of another workload, which there is after spec.target changed.
+// The description names the workload too, which also holds when there is no
+// record of it, for example because the Tailoring was deleted and created again.
+func findOpen(ctx context.Context, p provider.Provider, req Request) (*provider.PullRequest, error) {
+	open, err := p.FindOpenPullRequest(ctx, req.Repository, req.Branch, req.BaseBranch)
+	if err != nil || open == nil {
+		return nil, err
+	}
+	if c := req.Change; c != nil && c.PRNumber == open.Number && c.Target != nil && *c.Target != req.Workload {
+		return nil, fmt.Errorf("pull request #%d changes %s: %w", open.Number, c.Target, ErrOtherTarget)
+	}
+	want := writer.TargetText(req.Target.Kind, req.Target.Name, req.Target.Namespace)
+	if got := writer.DescribedTarget(open.Body); got != "" && got != want {
+		return nil, fmt.Errorf("pull request #%d changes %s: %w", open.Number, got, ErrOtherTarget)
+	}
+	return open, nil
 }
 
 func updateOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Result, error) {

@@ -27,6 +27,11 @@ const MaxChangeRecords = 10
 // ChangeRecord is one pull or merge request (PR or MR) Sartor opened for the
 // workload: the resources it changes and what became of it.
 type ChangeRecord struct {
+	// Target is the workload the PR or MR changes. It can differ from
+	// spec.target when that was changed later. Unset when it is not known.
+	// +optional
+	Target *TargetIdentity `json:"target,omitempty"`
+
 	// Provider is the type of the Git provider, such as github or gitlab.
 	// +optional
 	Provider string `json:"provider,omitempty"`

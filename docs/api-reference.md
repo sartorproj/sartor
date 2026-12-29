@@ -20,7 +20,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/tailorings`, `GET /api/v1/tailorings/{namespace}/{name}` | Tailorings (optional `namespace` filter on the list); see [Tailoring list](#tailoring-list) |
 | `GET /api/v1/tailorings/{namespace}/{name}/explanation` | [How each recommended value was calculated, and autoscaler advice](#recommendation-explanation) |
 | `GET /api/v1/atelier` | [Atelier summary](#atelier-summary) |
-| `GET /api/v1/dashboard/stats` | Dashboard statistics, including `underProvisioned`: the number of Tailorings whose `status.provisioning` is `underProvisioned` |
+| `GET /api/v1/dashboard/stats` | Dashboard statistics, including `underProvisioned`: the number of Tailorings whose `status.provisioning` is `underProvisioned` and whose target was found |
 | `GET /api/v1/recommendations/{namespace}/{tailoring}` | Last analysis of a Tailoring |
 | `GET /api/v1/analytics/savings` | [Request savings across all Tailorings](#savings), with optional cost figures |
 | `GET /api/v1/analytics/savings/workloads` | [Request savings per workload](#workload-savings), filtered, sorted and paginated |
@@ -58,7 +58,7 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | Field | Description |
 |-------|-------------|
 | `readyCondition` | Status of the `Ready` condition (`True`, `False`, or empty) |
-| `notReadyReason`, `notReadyMessage` | Why `readyCondition` is not `True`: the reason and message of the condition that explains it. Absent when it is `True` and before the first analysis attempt. When several conditions are `False`, the first of these is used, because an analysis stops there and the later ones are left from an earlier analysis: no Atelier (`AtelierNotFound`), missing target (`TargetNotFound`), failed analysis (the reasons of `analyzedReason`), and what stopped the write-back (`PodsDisagree`, `WriteBackFailed`) |
+| `notReadyReason`, `notReadyMessage` | Why `readyCondition` is not `True`: the reason and message of the condition that explains it. Absent when it is `True` and before the first analysis attempt. When several conditions are `False`, the first of these is used, because an analysis stops there and the later ones are left from an earlier analysis: no Atelier (`AtelierNotFound`), missing target (`TargetNotFound`), failed analysis (the reasons of `analyzedReason`), and what stopped the write-back (`PodsDisagree`, `WriteBackFailed`, `PullRequestForOtherTarget`) |
 | `analyzedCondition` | Status of the `Analyzed` condition; absent before the first analysis attempt |
 | `analyzedReason` | Reason of the `Analyzed` condition, for example `AnalysisComplete`, `FitProfileFallback`, `InvalidAnalysisWindow`, `MetricsQueryError` or `NoMetrics` |
 | `analyzedMessage` | Message of the `Analyzed` condition |
@@ -66,7 +66,7 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | `consecutiveFailures` | Failed analyses since the last successful one (`0` when healthy); retries back off exponentially |
 | `autoscalerKinds` | Autoscaler kinds detected at the last analysis, from `status.autoscalers`: `HPA`, `KEDA` and `VPA`, in this order (`[]` when none). An HPA owned by a KEDA ScaledObject (`managedBy` set) counts as `KEDA`, not `HPA`; unknown kinds are left out. |
 | `autoscalerConflicts` | Number of entries in `status.scaling.conflicts` (`0` when none) |
-| `provisioning` | `underProvisioned`, `overProvisioned`, `ok` or `unknown`, from `status.provisioning` ([OOM kills and throttling](#oom-kills-and-throttling)); absent before the first analysis |
+| `provisioning` | `underProvisioned`, `overProvisioned`, `ok` or `unknown`, from `status.provisioning` ([OOM kills and throttling](#oom-kills-and-throttling)); absent before the first analysis and when the target was not found |
 | `oomKills` | OOM kills in the last analysis window, summed over the containers for which they are known; absent when unknown for all |
 | `maxCpuThrottledPercent` | Highest share of throttled cpu periods of any container for which it is known, in the last analysis window; absent when unknown for all, `0` when no container has a cpu limit |
 | `noCPULimit` | `true` when no container has a cpu limit, so none can be throttled; absent when one has a limit or it is not known |
@@ -84,8 +84,9 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | Field | Description |
 |-------|-------------|
 | `status.lastAnalysis.replicas` | Desired replica count of the target at analysis time, read from kube-state-metrics in the same metrics backend as the usage (`kube_deployment_spec_replicas`, `kube_statefulset_replicas`, or `kube_daemonset_status_desired_number_scheduled` for a DaemonSet), scoped by the Atelier's `prometheus.clusterLabel` and `spec.target.cluster`. Unset (not `0`) when the series is missing or the query fails; `0` means the workload is scaled to zero. With an HPA it is the replica count at that moment. |
-| `TargetFound` condition, `status.targetFound` | Whether the last analysis attempt found the target workload. `False` with reason `TargetNotFound` when it was deleted or renamed, when it could not be read, or, in metrics-only mode (`--workload-source=metrics`), when it has no Pending or Running pods or no kube-state-metrics series. A deleted or recreated target is noticed at the next scheduled analysis (`status.nextAnalysisTime`). |
-| `Ready` condition | `True` when the last completed analysis could use its recommendation, also when nothing had to be written; the reason and message say what was done. `False` with reason `AtelierNotFound`, `TargetNotFound`, `PodsDisagree` or `WriteBackFailed`. It stays as it was when only the metrics of an existing target can't be read: see `Analyzed`. Absent before the first completed analysis, and after a missing Atelier or target was found again until an analysis succeeds. |
+| `TargetFound` condition, `status.targetFound` | Whether the last analysis attempt found the target workload. `False` with reason `TargetNotFound` when it was deleted or renamed, when it could not be read, or, in metrics-only mode (`--workload-source=metrics`), when it has no Pending or Running pods or no kube-state-metrics series. A deleted or recreated target is noticed at the next scheduled analysis (`status.nextAnalysisTime`). While it is `False`, the workload is left out of the savings totals, the number of under-provisioned workloads and the fleet view. |
+| `status.observedTarget` | The workload that the last analysis and the rest of the status describe; see [Changing the target](#changing-the-target). |
+| `Ready` condition | `True` when the last completed analysis could use its recommendation, also when nothing had to be written; the reason and message say what was done. `False` with reason `AtelierNotFound`, `TargetNotFound`, `PodsDisagree`, `WriteBackFailed` or `PullRequestForOtherTarget`. It stays as it was when only the metrics of an existing target can't be read: see `Analyzed`. Absent before the first completed analysis, and after a missing Atelier or target was found again until an analysis succeeds. |
 | `FitProfileResolved` condition | `True` (reason `FitProfileResolved`) when the referenced FitProfile was used as configured, or reason `RecommendedProfileApplied` when `spec.fitProfileMode: auto` used the recommended settings instead; the message names them. `False` with reason `FitProfileFallback` when the analysis fell back: the FitProfile does not exist or cannot be read (the percentile strategy with default parameters is used), its `parameters` are not a JSON object (default parameters are used), or its `strategy` is unknown (the percentile strategy is used). The message says which. |
 | `Analyzed` condition | After a successful analysis: reason `AnalysisComplete`, or `FitProfileFallback` with the fallback in the message when the FitProfile could not be used as configured, or `InvalidAnalysisWindow` when the [analysis window can't be read](configuration.md#durations) and another one was used. |
 | `status.lastAnalysis.signals[]`, `status.provisioning`, `UnderProvisioned` condition | [OOM kills and throttling](#oom-kills-and-throttling) |
@@ -240,6 +241,35 @@ status:
 - Recording starts with the first analysis after upgrading both the controller and the Tailoring CRD. Earlier days cannot be filled in. With an older CRD the API server drops the field and analyses keep working.
 - The history is deleted with the Tailoring. The Tailoring list and the MCP tools leave it out.
 
+### Changing the Target
+
+`status.observedTarget` names the workload the status describes:
+
+```yaml
+status:
+  observedTarget:
+    group: apps
+    kind: Deployment
+    namespace: apps
+    name: example-api
+    cluster: example-cluster
+```
+
+`namespace` is always set, also when `spec.target.namespace` is not. `cluster` is absent without `spec.target.cluster`. `component` is reserved for targets that consist of several workloads.
+
+When `spec.target` names another workload, by name, kind, namespace or cluster:
+
+- Nothing of the last analysis is shown or applied anymore: the API, the MCP tools and the totals treat the Tailoring as not analyzed. The controller removes these results and analyzes the new workload right away, once per change.
+- Recorded pull and merge requests stay, with their own `target`, and so does what they [saved](#verified-savings). One that was merged but not verified yet ends as `Inconclusive`, because its workload is no longer analyzed.
+- An open pull or merge request for the previous workload is not touched. Nothing is written to Git for the new one while it is open, and `Ready` is `False` with reason `PullRequestForOtherTarget`: merge or close it.
+- The [cooldown](configuration.md#prsettingsconfig) and `status.ignored` belong to the Tailoring and stay. Create another Tailoring instead when the new workload should start without them.
+
+Change `spec.writeBack` together with the target: Helm values don't name their workload, so Sartor can't notice that a path still belongs to the previous one.
+
+A change that is undone before the controller sees it has no effect. A workload that is deleted and created again under the same name is still the same target.
+
+After an upgrade from a version without `status.observedTarget`, the controller fills it in when it starts, without a new analysis, as long as the spec was not edited since the last one. If it was, the target of that analysis is not known: its results stay visible, but `apply_recommendations` skips them until an analysis succeeds. This needs the updated Tailoring CRD. With an older one, the API server drops the field, so a change of the target is only noticed at the next scheduled analysis.
+
 ### Change Records
 
 `status.changes` records every pull request (PR) or merge request (MR) Sartor opened for the workload, through the controller or the MCP `apply_recommendations` tool. The newest is first and the newest 10 are kept.
@@ -247,7 +277,8 @@ status:
 ```yaml
 status:
   changes:
-  - provider: github
+  - target: {group: apps, kind: Deployment, namespace: apps, name: example-api}
+    provider: github
     prNumber: 12
     prUrl: https://github.com/example/platform/pull/12
     state: merged
@@ -278,6 +309,7 @@ status:
 
 | Field | Description |
 |-------|-------------|
+| `target` | The workload the PR or MR changes, as in `status.observedTarget`. It differs from `spec.target` when that was [changed later](#changing-the-target). Absent in records from versions that did not keep it |
 | `provider`, `prNumber`, `prUrl` | Where the PR or MR is. On GitLab the number is the MR `iid` |
 | `state` | `open`, `merged` or `closed` (closed without merging) |
 | `createdAt` | When Sartor first wrote to it |
@@ -574,7 +606,7 @@ A VPA is never suggested for cpu while a horizontal autoscaler scales on cpu, as
 
 For every container of a Tailoring's last analysis that has both a current and a recommended request, the saving is `(current request - recommended request) x replicas`, per resource. Positive savings add to `reclaimable`, negative ones to `increase`, so an increase in one container never hides a decrease in another. Quantities in any unit (`250m`, `1.5`, `512Mi`, `1Gi`, `1048576Ki`, plain bytes) are converted to **cores** and **GiB** (2^30 bytes).
 
-A Tailoring is included when it has a last analysis, a replica count (`status.lastAnalysis.replicas`) and at least one container with both a current and a recommended CPU or memory request. Otherwise it is counted as skipped, with the first reason that applies: `skippedNoAnalysis`, `skippedNoReplicas`, `skippedNoCurrentRequest`. In an included Tailoring, a resource without both requests (for example no CPU request set) is left out of that container's saving. Negative or implausibly large quantities (above 2^20 cores or 2^50 bytes) are treated as missing.
+A Tailoring is included when it has a last analysis, a replica count (`status.lastAnalysis.replicas`) and at least one container with both a current and a recommended CPU or memory request. Otherwise it is counted as skipped, with the first reason that applies: `skippedNoAnalysis`, `skippedTargetNotFound` (the last analysis did not find the workload, for example because it was deleted), `skippedNoReplicas`, `skippedNoCurrentRequest`. After a [change of the target](#changing-the-target) it counts as `skippedNoAnalysis` until the new workload is analyzed. In an included Tailoring, a resource without both requests (for example no CPU request set) is left out of that container's saving. Negative or implausibly large quantities (above 2^20 cores or 2^50 bytes) are treated as missing.
 
 | Parameter | Required | Description |
 |-----------|----------|-------------|
@@ -609,7 +641,7 @@ With `pricingProvider`, both resources are priced from the built-in table. `cpuP
     "byNamespace": [
       {"cluster": "example-cluster", "namespace": "example-namespace", "tailorings": 3, "cpu": {}, "memory": {}, "cost": {}}
     ],
-    "tailorings": {"total": 10, "included": 8, "skippedNoAnalysis": 1, "skippedNoReplicas": 1, "skippedNoCurrentRequest": 0},
+    "tailorings": {"total": 10, "included": 8, "skippedNoAnalysis": 1, "skippedTargetNotFound": 0, "skippedNoReplicas": 1, "skippedNoCurrentRequest": 0},
     "pricing": {"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005, "source": "override"}
   }
 }
@@ -760,7 +792,7 @@ Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: nu
         "reclaimablePerMonth": 49.275, "increasePerMonth": 0, "netPerMonth": 49.275
       }
     },
-    "tailorings": {"total": 2, "included": 1, "skippedNoAnalysis": 0, "skippedNoReplicas": 1, "skippedNoCurrentRequest": 0},
+    "tailorings": {"total": 2, "included": 1, "skippedNoAnalysis": 0, "skippedTargetNotFound": 0, "skippedNoReplicas": 1, "skippedNoCurrentRequest": 0},
     "pricing": {"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005, "source": "override"}
   }
 }
@@ -771,8 +803,8 @@ Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: nu
 | `namespace`, `tailoring` | The Tailoring (use with `GET /api/v1/tailorings/{namespace}/{name}`) |
 | `cluster`, `workloadKind`, `workloadName`, `workloadNamespace` | The target workload; the kind is passed through as written in the Tailoring |
 | `included` | Whether the row counts in the savings totals |
-| `excludedReason` | `null` when included; otherwise the first that applies: `noAnalysis` (no last analysis yet), `noReplicas` (no replica count), `noCurrentRequest` (no container with both a current and a recommended CPU or memory request) |
-| `replicas` | `status.lastAnalysis.replicas`, also for excluded rows; `null` when unknown |
+| `excludedReason` | `null` when included; otherwise the first that applies: `noAnalysis` (no last analysis yet), `targetNotFound` (the last analysis did not find the workload), `noReplicas` (no replica count), `noCurrentRequest` (no container with both a current and a recommended CPU or memory request) |
+| `replicas` | `status.lastAnalysis.replicas`, also for excluded rows; `null` when unknown or when the workload was not found |
 | `direction` | From the sign of the per-pod net CPU and memory change: `over` (requests go down; one resource may be unchanged), `under` (requests go up), `mixed` (one goes down, the other up), `unchanged` (no net change). It does not depend on the replica count, so a workload scaled to zero still has one. `null` for excluded rows. |
 | `cpu.currentPerPodCores`, `memory.currentPerPodGiB` | Sum of the current requests of one pod (containers with a valid current request) |
 | `cpu.recommendedPerPodCores`, `memory.recommendedPerPodGiB` | The same with the recommendation applied; a container without both requests keeps its current request, so `current - recommended` is the net change |
@@ -837,7 +869,7 @@ curl -H "X-API-Key: $API_KEY" \
       }
     ],
     "byMemory": [],
-    "tailorings": {"total": 10, "included": 8, "skippedNoAnalysis": 1, "skippedNoReplicas": 1, "skippedNoCurrentRequest": 0}
+    "tailorings": {"total": 10, "included": 8, "skippedNoAnalysis": 1, "skippedTargetNotFound": 0, "skippedNoReplicas": 1, "skippedNoCurrentRequest": 0}
   }
 }
 ```
@@ -918,6 +950,7 @@ It accepts the price parameters of the [savings endpoint](#savings), including t
 | `changes[].cpuCores`, `memoryGiB` | The decrease of the requests times the replicas. For a verified change, only what is still in place; otherwise what was written. Absent when the replicas or the values are unknown |
 
 - A verified change counts only as far as it is still in place at the last analysis: when its values are raised again, by hand or by a later change, its saving shrinks, down to zero when it is reverted. The same saving never counts twice when a change is reverted and made again.
+- Changes of a workload that was deleted or is [no longer the target](#changing-the-target) stay in the report with what they saved: it says what the merged changes achieved, not what is requested now.
 - A Tailoring keeps its last 10 changes, so older ones are not included.
 
 | Status | When |
@@ -952,7 +985,7 @@ List parameters accept several values, comma-separated or repeated. Unknown para
   "data": {
     "scope": "managed",
     "workloads": 142,
-    "excluded": {"notAnalyzed": 2, "invalidTarget": 0},
+    "excluded": {"notAnalyzed": 2, "invalidTarget": 0, "targetNotFound": 0},
     "window": "168h",
     "step": "1h",
     "supported": true,
@@ -1014,7 +1047,7 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 | Field | Description |
 |-------|-------------|
 | `workloads` | Workloads with a Tailoring that match the filters: in scope `managed` the ones added up, in scope `all` for information |
-| `excluded` | Tailorings that match the filters but are left out of scope `managed`: not analyzed yet, so their containers are unknown, or with a target that cannot be queried, such as one without a cluster when the Atelier sets a cluster label or attribute. Absent when there are none. |
+| `excluded` | Tailorings that match the filters but are left out of scope `managed`: not analyzed yet, so their containers are unknown (`notAnalyzed`), with a workload that the last analysis did not find, for example because it was deleted (`targetNotFound`), or with a target that cannot be queried, such as one without a cluster when the Atelier sets a cluster label or attribute (`invalidTarget`). Absent when there are none. |
 | `supported` | `false` when the metrics source cannot provide these series; `timestamps` is then empty, and `cpu` and `memory` are absent |
 | `partial` | `true` when some days were not read within 12 seconds. They are `null` for now and are read in the background, newest first: repeat the request to get them. |
 | `dataFrom` | First step with data (RFC 3339, UTC). Later than the start of the window when the backend has less history. Absent without any data and while `partial`. |
@@ -1026,7 +1059,7 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 | `containersWithoutLimit` | Containers without that limit at the last timestamp; absent when unknown |
 | `recommendedFrom` | First step with a `recommended` value (RFC 3339, UTC). Absent without any and while `partial`. |
 | `eventsFrom` | Since when all changes are recorded (RFC 3339, UTC); can be before the window. Absent when no change is recorded. |
-| `events` | Pull and merge requests of Sartor that were merged in the window, oldest first; empty when there are none. `namespace` and `tailoring` name the Tailoring, `cluster` is that of its target. `cpuCores` and `memoryGiB` are the change of the requests, negative when they shrink, and absent when unknown. `verification` is the [phase](#verification-after-the-merge) of the change and `rolledOutAt` when its values were first seen live. |
+| `events` | Pull and merge requests of Sartor that were merged in the window, oldest first; empty when there are none. `namespace` and `tailoring` name the Tailoring, `cluster` is that of the workload it changed, also for the filters. `cpuCores` and `memoryGiB` are the change of the requests, negative when they shrink, and absent when unknown. `verification` is the [phase](#verification-after-the-merge) of the change and `rolledOutAt` when its values were first seen live. |
 | `savings` | Running total of the decreases by the `Verified` changes in `events` since the start of the window: `null` before `eventsFrom`, negative when requests grew overall. Absent when no change is recorded. `basis` is `verified`: a change counts from its merge, but only once it is verified, about three days after the rollout, and as far as it is still in place ([verified savings](#verified-savings)). |
 | `savings.costPerMonth` | What `cpuCores` and `memoryGiB` cost in a month (730 hours) with the default pricing of the Atelier, [`spec.pricing`](configuration.md#pricingconfig). The whole trend uses today's prices, so it moves with the changes and not with prices. `null` where the resources are. Absent when there is no price. A resource without a price is not counted, and `pricing.note` says so. |
 | `savings.pricing` | The prices used, with the fields of [Savings](#savings). `note` says why the configured source was replaced or why there is no price. Absent when the Atelier has no `spec.pricing`. |

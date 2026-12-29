@@ -166,10 +166,15 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	if dueIn := r.analysisDueIn(tailoring); dueIn > 0 {
 		logger.V(1).Info("Last analysis is fresh, skipping", "name", tailoring.Name, "namespace", tailoring.Namespace, "nextAnalysisIn", dueIn)
+		r.recordTarget(ctx, tailoring, logger)
 		return ctrl.Result{RequeueAfter: dueIn}, nil
 	}
 
 	logger.Info("Reconciling Tailoring", "name", tailoring.Name, "namespace", tailoring.Namespace)
+	read := tailoring.DeepCopy()
+	if before := tailoring.Status.ObservedTarget; observeTarget(tailoring) && before != nil {
+		logger.Info("The target changed, discarding the last analysis", "from", before.String(), "to", tailoring.Status.ObservedTarget.String())
+	}
 
 	if err := r.checkStatusWritable(ctx, tailoring); err != nil {
 		logger.Error(err, "Tailoring can't be analyzed until its spec is corrected", "name", tailoring.Name, "namespace", tailoring.Namespace)
@@ -236,6 +241,8 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	r.setConfidence(tailoring, result.Analysis.Confidence)
 	r.setConflictCondition(tailoring)
 	r.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
+	target := tailoring.TargetIdentity()
+	tailoring.Status.ObservedTarget = &target
 	tailoring.Status.LastAnalysis = result.Analysis
 	tailoring.Status.RecommendationHistory = appendRecommendation(tailoring.Status.RecommendationHistory, result.Analysis, result.Analysis.Timestamp.Time)
 	tailoring.Status.ObservedGeneration = tailoring.Generation
@@ -257,7 +264,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if tailoring.Spec.Paused {
 		logger.Info("Tailoring is paused, skipping Cut creation")
 		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Paused", "Tailoring is paused, recommendations calculated but no Cut created")
-		return r.updateStatusAndRequeue(ctx, tailoring, logger)
+		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
 	}
 
 	if len(view.Disagreeing) > 0 {
@@ -265,14 +272,21 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonPodsDisagree,
 			fmt.Sprintf("Pods of the target report different requests/limits for %s (e.g. during a rollout); write-back skipped until the next analysis",
 				strings.Join(view.Disagreeing, ", ")))
-		return r.updateStatusAndRequeue(ctx, tailoring, logger)
+		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
+	}
+
+	if r.EnableGitWriteBack {
+		if same, err := r.unchanged(ctx, read); err != nil || !same {
+			logger.Info("The Tailoring was changed during the analysis, starting over", "name", tailoring.Name, "namespace", tailoring.Namespace)
+			return ctrl.Result{RequeueAfter: time.Second}, err
+		}
 	}
 
 	// Check cooldown period
 	if !r.checkCooldownPeriod(tailoring, atelier) {
 		logger.Info("Cooldown period not elapsed, skipping PR creation")
 		r.withholdWriteBack(ctx, tailoring, atelier, currentResources, "CooldownActive", "Cooldown period has not elapsed", logger)
-		return r.updateStatusAndRequeue(ctx, tailoring, logger)
+		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
 	}
 
 	// Check if changes exceed threshold
@@ -280,7 +294,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if !result.NeedsHigherLimit && !recommender.ShouldCreateCut(recommendations, currentResources, minChangePercent) {
 		logger.Info("Changes do not exceed threshold, skipping PR creation")
 		r.withholdWriteBack(ctx, tailoring, atelier, currentResources, "BelowThreshold", "Resource changes below threshold", logger)
-		return r.updateStatusAndRequeue(ctx, tailoring, logger)
+		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
 	}
 
 	if notes := r.reconcileGitOps(ctx, tailoring, atelier, currentResources, logger); len(notes) > 0 {
@@ -292,7 +306,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 		r.setScalingPointCondition(tailoring, recommendations, currentResources, keptBy)
 	}
-	return r.updateStatusAndRequeue(ctx, tailoring, logger)
+	return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
 }
 
 // checkStatusWritable returns an error when the API server refuses status
@@ -348,10 +362,10 @@ func (r *TailoringReconciler) analysisInput(
 // the controller only reacts to generation (spec) changes.
 func (r *TailoringReconciler) updateStatusAndRequeue(
 	ctx context.Context,
-	tailoring *autoscalingv1alpha1.Tailoring,
+	tailoring, read *autoscalingv1alpha1.Tailoring,
 	logger logr.Logger,
 ) (ctrl.Result, error) {
-	if err := r.Status().Update(ctx, tailoring); err != nil {
+	if err := r.saveAnalysis(ctx, tailoring, read); err != nil {
 		logger.Error(err, "Failed to update status")
 		return ctrl.Result{}, err
 	}

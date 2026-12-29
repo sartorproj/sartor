@@ -321,6 +321,9 @@ func (h *Handler) listTailorings(ctx context.Context, namespace string) ([]autos
 	if err := h.client.List(ctx, tailoringList, listOpts...); err != nil {
 		return nil, err
 	}
+	for i := range tailoringList.Items {
+		hideOtherTarget(&tailoringList.Items[i])
+	}
 	return tailoringList.Items, nil
 }
 
@@ -336,7 +339,9 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		TargetFound: t.Status.TargetFound,
 		VPADetected: t.Status.VPADetected,
 	}
-	summary.Provisioning = string(t.Status.Provisioning)
+	if !targetGone(t) {
+		summary.Provisioning = string(t.Status.Provisioning)
+	}
 	summary.ProfileFitSummary = profileFitSummary(t.Status.ProfileRecommendation)
 	summary.AutoscalerKinds, summary.AutoscalerConflicts = autoscalerSummary(&t.Status)
 
@@ -430,6 +435,7 @@ func (h *Handler) GetTailoring(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	hideOtherTarget(tailoring)
 
 	var data any = tailoring
 	if explanation {
@@ -536,26 +542,26 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 	stats := DashboardStats{}
 
 	// Count Tailorings
-	tailoringList := &autoscalingv1alpha1.TailoringList{}
-	if err := h.client.List(ctx, tailoringList); err != nil {
+	tailorings, err := h.listTailorings(ctx, "")
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	stats.TotalTailorings = len(tailoringList.Items)
-	for _, t := range tailoringList.Items {
+	stats.TotalTailorings = len(tailorings)
+	for _, t := range tailorings {
 		if t.Spec.Paused {
 			stats.PausedTailorings++
 		} else {
 			stats.ActiveTailorings++
 		}
-		if t.Status.Provisioning == autoscalingv1alpha1.ProvisioningUnder {
+		if t.Status.Provisioning == autoscalingv1alpha1.ProvisioningUnder && !targetGone(&t) {
 			stats.UnderProvisioned++
 		}
 	}
 
 	// Count PRs from Tailorings
-	for _, t := range tailoringList.Items {
+	for _, t := range tailorings {
 		switch t.Status.PRState {
 		case autoscalingv1alpha1.PRStateOpen:
 			stats.OpenPRs++
@@ -601,6 +607,7 @@ func (h *Handler) GetRecommendations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	hideOtherTarget(tailoring)
 
 	if tailoring.Status.LastAnalysis == nil {
 		writeJSON(w, http.StatusOK, Response{

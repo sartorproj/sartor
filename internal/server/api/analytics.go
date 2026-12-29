@@ -49,6 +49,9 @@ type SavingsCounts struct {
 	Included int `json:"included"`
 	// SkippedNoAnalysis Tailorings have no last analysis yet.
 	SkippedNoAnalysis int `json:"skippedNoAnalysis"`
+	// SkippedTargetNotFound Tailorings have a workload that the last analysis
+	// did not find, for example because it was deleted.
+	SkippedTargetNotFound int `json:"skippedTargetNotFound"`
 	// SkippedNoReplicas Tailorings have an analysis without a replica count.
 	SkippedNoReplicas int `json:"skippedNoReplicas"`
 	// SkippedNoCurrentRequest Tailorings have no container with both a
@@ -174,12 +177,13 @@ type tailoringSavings struct {
 // Reasons a Tailoring is excluded from the savings, checked in this order.
 const (
 	excludedNoAnalysis       = "noAnalysis"
+	excludedTargetNotFound   = "targetNotFound"
 	excludedNoReplicas       = "noReplicas"
 	excludedNoCurrentRequest = "noCurrentRequest"
 )
 
 // evaluateSavings computes the container savings of a Tailoring that has a
-// last analysis, a replica count and at least one container with both a
+// last analysis, a workload, a replica count and at least one container with both a
 // current and a recommended request. Otherwise it returns the reason the
 // Tailoring is excluded.
 func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string) {
@@ -187,6 +191,8 @@ func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string
 	switch {
 	case analysis == nil:
 		return tailoringSavings{}, excludedNoAnalysis
+	case targetGone(t):
+		return tailoringSavings{}, excludedTargetNotFound
 	case analysis.Replicas == nil || *analysis.Replicas < 0:
 		return tailoringSavings{}, excludedNoReplicas
 	}
@@ -234,6 +240,8 @@ func (c *SavingsCounts) add(reason string) {
 		c.Included++
 	case excludedNoAnalysis:
 		c.SkippedNoAnalysis++
+	case excludedTargetNotFound:
+		c.SkippedTargetNotFound++
 	case excludedNoReplicas:
 		c.SkippedNoReplicas++
 	case excludedNoCurrentRequest:
@@ -502,12 +510,12 @@ func parseTopGainsLimit(query url.Values) (int, error) {
 func (h *Handler) listTailoringsForAnalytics(w http.ResponseWriter, r *http.Request) ([]autoscalingv1alpha1.Tailoring, bool) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	list := &autoscalingv1alpha1.TailoringList{}
-	if err := h.client.List(ctx, list); err != nil {
+	items, err := h.listTailorings(ctx, "")
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return nil, false
 	}
-	return list.Items, true
+	return items, true
 }
 
 // GetSavings returns the request change recommended by the last analysis of

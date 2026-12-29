@@ -339,3 +339,49 @@ func TestApplyRawAndKustomizeWriteSeveralContainers(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenPullRequestOfAnotherTarget(t *testing.T) {
+	ctx := context.Background()
+	describe := func(kind, namespace, name string) string {
+		return writer.GeneratePRDescriptionDetailed(nil, writer.PRDescriptionOptions{TargetKind: kind, Namespace: namespace, TargetName: name})
+	}
+	for name, tt := range map[string]struct {
+		body  string
+		other bool
+	}{
+		"same target":          {body: describe("Deployment", "default", "api")},
+		"edited around":        {body: "Please review.\r\n\r\n" + strings.ReplaceAll(describe("Deployment", "default", "api"), "\n", "\r\n")},
+		"no line about it":     {body: "Rewritten by hand"},
+		"other name":           {body: describe("Deployment", "default", "worker"), other: true},
+		"other kind":           {body: describe("StatefulSet", "default", "api"), other: true},
+		"other namespace":      {body: describe("Deployment", "jobs", "api"), other: true},
+		"other, CRLF endings":  {body: strings.ReplaceAll(describe("Deployment", "jobs", "api"), "\n", "\r\n"), other: true},
+		"name is only a start": {body: describe("Deployment", "default", "api-2"), other: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := fake.New("main", map[string]string{"values.yaml": helmValues})
+			req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+			req.Updates, req.Body = cpuUpdate("150m"), tt.body
+			_, err := Apply(ctx, p, req)
+			require.NoError(t, err)
+
+			commits := p.Commits()
+			req.Updates = cpuUpdate("180m")
+			result, err := Apply(ctx, p, req)
+			if !tt.other {
+				require.NoError(t, err)
+				assert.Equal(t, OutcomeUpdated, result.Outcome)
+				return
+			}
+			require.ErrorIs(t, err, ErrOtherTarget)
+			assert.ErrorContains(t, err, "pull request #1 changes `")
+			assert.Equal(t, commits, p.Commits(), "the pull request is left as it is")
+
+			req.Live = map[string]autoscalingv1alpha1.ResourceRequirements{"api": resources("100m", "128Mi", "256Mi")}
+			req.NoShrink = map[string]NoShrink{"api": {Memory: "the container was OOM-killed"}}
+			_, err = CorrectOpen(ctx, p, req, func(Plan) string { return "" })
+			require.ErrorIs(t, err, ErrOtherTarget)
+			assert.Equal(t, commits, p.Commits())
+		})
+	}
+}

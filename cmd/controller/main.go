@@ -98,7 +98,8 @@ func main() {
 	flag.BoolVar(&enableGitWriteBack, "enable-git-writeback", false,
 		"If set, write recommendations back to Git and open pull requests. When unset the controller never touches Git.")
 	flag.DurationVar(&analysisInterval, "analysis-interval", controller.DefaultAnalysisInterval,
-		"Time between analyses of a Tailoring. Spec changes are picked up by the next scheduled analysis.")
+		"Time between analyses of a Tailoring. Spec changes are picked up by the next scheduled analysis; "+
+			"only a new target is analyzed right away.")
 	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
 		"Where workload state is read from: \"kubernetes\" (the Kubernetes API) or \"metrics\" "+
 			"(kube-state-metrics series in the metrics backend; the target cluster's API is not used).")

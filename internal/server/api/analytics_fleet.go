@@ -103,6 +103,9 @@ type FleetExcluded struct {
 	// example without a cluster although the Atelier sets a cluster label or
 	// attribute.
 	InvalidTarget int `json:"invalidTarget"`
+	// TargetNotFound Tailorings have a workload that the last analysis did not
+	// find, for example because it was deleted.
+	TargetNotFound int `json:"targetNotFound"`
 }
 
 // FleetResource holds the totals of one resource, one value per timestamp;
@@ -164,10 +167,10 @@ func parseFleetQuery(query url.Values) (fleetQuery, error) {
 	return q, err
 }
 
-// matches reports whether the workload of t passes the filters.
-func (q fleetQuery) matches(t *autoscalingv1alpha1.Tailoring) bool {
-	return (q.clusters == nil || q.clusters[t.Spec.Target.Cluster]) &&
-		(q.namespaces == nil || q.namespaces[t.TargetNamespace()])
+// matches reports whether the workload passes the filters.
+func (q fleetQuery) matches(target autoscalingv1alpha1.TargetIdentity) bool {
+	return (q.clusters == nil || q.clusters[target.Cluster]) &&
+		(q.namespaces == nil || q.namespaces[target.Namespace])
 }
 
 // timeRange returns the first and last step of the window up to now.
@@ -285,6 +288,10 @@ func managedWorkloads(items []*autoscalingv1alpha1.Tailoring, clusterLabel strin
 			excluded.NotAnalyzed++
 			continue
 		}
+		if targetGone(t) {
+			excluded.TargetNotFound++
+			continue
+		}
 		if !validFleetTarget(key.namespace, key.Workload, clusterLabel, t.Status.LastAnalysis.Containers) {
 			excluded.InvalidTarget++
 			continue
@@ -336,7 +343,7 @@ func (c *fleetCache) report(
 ) (*FleetReport, error) {
 	matching := make([]*autoscalingv1alpha1.Tailoring, 0, len(items))
 	for i := range items {
-		if q.matches(&items[i]) {
+		if q.matches(items[i].TargetIdentity()) {
 			matching = append(matching, &items[i])
 		}
 	}
@@ -352,7 +359,7 @@ func (c *fleetCache) report(
 	}
 	reader, ok := source.(metrics.FleetReader)
 	if !ok {
-		report.FleetChanges = fleetChanges(matching, start, nil)
+		report.FleetChanges = fleetChanges(items, q, start, nil)
 		return report, nil
 	}
 	report.Supported = true
@@ -362,7 +369,7 @@ func (c *fleetCache) report(
 		Start: start, End: end, Step: q.window.step,
 	}
 	report.Timestamps = base.Steps()
-	report.FleetChanges = fleetChanges(matching, start, report.Timestamps)
+	report.FleetChanges = fleetChanges(items, q, start, report.Timestamps)
 	total := newFleetTotal(report.Timestamps)
 	if q.scope == fleetScopeAll || len(workloads) > 0 {
 		get := func(day metrics.FleetQuery) *fleetPart {

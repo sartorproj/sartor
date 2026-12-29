@@ -118,9 +118,9 @@ func (s *FleetSavings) addCost(p SavingsPricing) {
 	}
 }
 
-// fleetChanges returns the changes merged since start, and the savings at
+// fleetChanges returns the changes of workloads that match q merged since start, and the savings at
 // each of timestamps.
-func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, timestamps []int64) FleetChanges {
+func fleetChanges(items []autoscalingv1alpha1.Tailoring, q fleetQuery, start time.Time, timestamps []int64) FleetChanges {
 	type merge struct {
 		at    time.Time
 		event FleetEvent
@@ -128,11 +128,16 @@ func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, times
 	}
 	var merges []merge
 	var from, completeFrom time.Time
-	for _, t := range items {
+	for i := range items {
+		t := &items[i]
 		var oldest time.Time
 		saved := verifiedSavings(t)
 		for i := range t.Status.Changes {
 			c := &t.Status.Changes[i]
+			target := changeTarget(t, c)
+			if !q.matches(target) {
+				continue
+			}
 			// One without values was opened before changes were recorded.
 			if at := c.CreatedAt.Time; len(c.Written) > 0 && (oldest.IsZero() || at.Before(oldest)) {
 				oldest = at
@@ -143,7 +148,7 @@ func fleetChanges(items []*autoscalingv1alpha1.Tailoring, start time.Time, times
 			e := FleetEvent{
 				Time: c.MergedAt.UTC().Format(time.RFC3339), Type: fleetEventMerged,
 				Provider: c.Provider, Number: c.PRNumber, URL: c.PRUrl,
-				Cluster: t.Spec.Target.Cluster, Namespace: t.Namespace, Tailoring: t.Name,
+				Cluster: target.Cluster, Namespace: t.Namespace, Tailoring: t.Name,
 				Verification: verificationPhase(c), RolledOutAt: timeText(c.RolledOutAt),
 			}
 			e.CPUCores, e.MemoryGiB = changeSize(c)
