@@ -91,11 +91,15 @@ type MemorySavings struct {
 	NetPercent *float64 `json:"netPercent"`
 }
 
-// CostSavings prices a request change with the prices given in the request.
+// CostSavings prices a request change with the prices in SavingsPricing.
 type CostSavings struct {
 	ReclaimablePerHour float64 `json:"reclaimablePerHour"`
 	IncreasePerHour    float64 `json:"increasePerHour"`
 	NetPerHour         float64 `json:"netPerHour"`
+	// The monthly figures are the hourly ones x 730.
+	ReclaimablePerMonth float64 `json:"reclaimablePerMonth"`
+	IncreasePerMonth    float64 `json:"increasePerMonth"`
+	NetPerMonth         float64 `json:"netPerMonth"`
 }
 
 // SavingsAmounts is the request change of a set of containers, multiplied by
@@ -103,7 +107,7 @@ type CostSavings struct {
 type SavingsAmounts struct {
 	CPU    CPUSavings    `json:"cpu"`
 	Memory MemorySavings `json:"memory"`
-	// Cost is only present when a price is given.
+	// Cost is only present when a price or a pricing provider is given.
 	Cost *CostSavings `json:"cost,omitempty"`
 }
 
@@ -117,16 +121,6 @@ type SavingsGroup struct {
 	// Tailorings is the number of included Tailorings in the group.
 	Tailorings int `json:"tailorings"`
 	SavingsAmounts
-}
-
-// SavingsPricing echoes the prices used for the cost figures.
-type SavingsPricing struct {
-	CPUPricePerCoreHour *float64 `json:"cpuPricePerCoreHour,omitempty"`
-	MemPricePerGiBHour  *float64 `json:"memPricePerGiBHour,omitempty"`
-}
-
-func (p SavingsPricing) priced() bool {
-	return p.CPUPricePerCoreHour != nil || p.MemPricePerGiBHour != nil
 }
 
 // SavingsReport is the data returned by GetSavings.
@@ -383,11 +377,10 @@ func (a *savingsAccumulator) amounts(p SavingsPricing) SavingsAmounts {
 		}
 		return v
 	}
-	out.Cost = &CostSavings{
-		ReclaimablePerHour: price(out.CPU.ReclaimableCores, out.Memory.ReclaimableGiB),
-		IncreasePerHour:    price(out.CPU.IncreaseCores, out.Memory.IncreaseGiB),
-	}
-	out.Cost.NetPerHour = out.Cost.ReclaimablePerHour - out.Cost.IncreasePerHour
+	out.Cost = newCostSavings(
+		price(out.CPU.ReclaimableCores, out.Memory.ReclaimableGiB),
+		price(out.CPU.IncreaseCores, out.Memory.IncreaseGiB),
+	)
 	return out
 }
 
@@ -537,20 +530,6 @@ func parsePrice(query url.Values, name string) (*float64, error) {
 	return &v, nil
 }
 
-// parsePricing reads the optional cpuPricePerCoreHour and memPricePerGiBHour
-// parameters.
-func parsePricing(query url.Values) (SavingsPricing, error) {
-	var pricing SavingsPricing
-	var err error
-	if pricing.CPUPricePerCoreHour, err = parsePrice(query, "cpuPricePerCoreHour"); err != nil {
-		return SavingsPricing{}, err
-	}
-	if pricing.MemPricePerGiBHour, err = parsePrice(query, "memPricePerGiBHour"); err != nil {
-		return SavingsPricing{}, err
-	}
-	return pricing, nil
-}
-
 // parseTopGainsLimit reads the limit parameter: an integer from 1 to
 // maxTopGainsLimit, defaultTopGainsLimit when absent.
 func parseTopGainsLimit(query url.Values) (int, error) {
@@ -581,7 +560,8 @@ func (h *Handler) listTailoringsForAnalytics(w http.ResponseWriter, r *http.Requ
 // GetSavings returns the request change recommended by the last analysis of
 // every Tailoring, multiplied by the workload's replica count, in total, per
 // cluster and per workload namespace. The optional query parameters
-// cpuPricePerCoreHour and memPricePerGiBHour add hourly cost figures.
+// pricingProvider and pricingRegion, or cpuPricePerCoreHour and
+// memPricePerGiBHour, add cost figures.
 func (h *Handler) GetSavings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")

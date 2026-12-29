@@ -149,11 +149,11 @@ build: build-controller build-server ## Build all binaries.
 
 .PHONY: build-controller
 build-controller: manifests generate fmt vet ## Build controller binary.
-	go build -o bin/controller cmd/controller/main.go
+	go build -o bin/controller ./cmd/controller
 
 .PHONY: build-server
 build-server: fmt vet ## Build server binary.
-	go build -o bin/server cmd/server/main.go
+	go build -o bin/server ./cmd/server
 
 .PHONY: run
 run: run-controller ## Run the controller from your host (alias for run-controller).

@@ -362,6 +362,9 @@ func addAmounts(sum *SavingsAmounts, w WorkloadSavings) {
 		sum.Cost.ReclaimablePerHour += w.Cost.ReclaimablePerHour
 		sum.Cost.IncreasePerHour += w.Cost.IncreasePerHour
 		sum.Cost.NetPerHour += w.Cost.NetPerHour
+		sum.Cost.ReclaimablePerMonth += w.Cost.ReclaimablePerMonth
+		sum.Cost.IncreasePerMonth += w.Cost.IncreasePerMonth
+		sum.Cost.NetPerMonth += w.Cost.NetPerMonth
 	}
 }
 
@@ -380,6 +383,9 @@ func assertAmountsEqual(t *testing.T, want, got SavingsAmounts, msg string) {
 		assert.InDelta(t, want.Cost.ReclaimablePerHour, got.Cost.ReclaimablePerHour, delta, msg)
 		assert.InDelta(t, want.Cost.IncreasePerHour, got.Cost.IncreasePerHour, delta, msg)
 		assert.InDelta(t, want.Cost.NetPerHour, got.Cost.NetPerHour, delta, msg)
+		assert.InDelta(t, want.Cost.ReclaimablePerMonth, got.Cost.ReclaimablePerMonth, delta, msg)
+		assert.InDelta(t, want.Cost.IncreasePerMonth, got.Cost.IncreasePerMonth, delta, msg)
+		assert.InDelta(t, want.Cost.NetPerMonth, got.Cost.NetPerMonth, delta, msg)
 	}
 }
 
@@ -671,6 +677,7 @@ func TestParseWorkloadQuery_Errors(t *testing.T) {
 		{query: "sort=cpu.netCores,replicas", wantErr: "invalid sort"},
 		{query: "sort=name&sort=replicas", wantErr: "sort must be given at most once"},
 		{query: "sort=cost.netPerHour", wantErr: "sort cost.netPerHour needs cpuPricePerCoreHour or memPricePerGiBHour"},
+		{query: "sort=cost.netPerMonth", wantErr: "needs cpuPricePerCoreHour or memPricePerGiBHour, or pricingProvider"},
 		{query: "order=up", wantErr: "invalid order \"up\": must be asc or desc"},
 		{query: "order=", wantErr: "invalid order \"\""},
 		{query: "direction=sideways", wantErr: "invalid direction \"sideways\": must be one of over, under, unchanged, mixed"},
@@ -691,6 +698,7 @@ func TestParseWorkloadQuery_Errors(t *testing.T) {
 		{query: "search=a&search=b", wantErr: "search must be given at most once"},
 		{query: "cpuPricePerCoreHour=-1", wantErr: "invalid cpuPricePerCoreHour"},
 		{query: "memPricePerGiBHour=Inf", wantErr: "invalid memPricePerGiBHour"},
+		{query: "pricingProvider=example", wantErr: "unknown pricing provider \"example\": must be one of aws, azure, gcp"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.query, func(t *testing.T) {
@@ -707,7 +715,7 @@ func TestParseWorkloadQuery_Valid(t *testing.T) {
 		"",
 		"limit=1", "limit=500", "offset=0", "offset=2147483647",
 		"sort=cluster", "sort=workloadNamespace", "sort=memory.totalRecommendedGiB", "sort=Replicas&order=Desc",
-		"sort=cost.reclaimablePerHour&memPricePerGiBHour=0",
+		"sort=cost.reclaimablePerHour&memPricePerGiBHour=0", "sort=cost.netPerMonth&pricingProvider=aws",
 		"direction=", "direction=,", "direction=over,,under", "autoscalerKind=none", "autoscalerKind=keda,vpa",
 		"kind=Deployment", "kind=ExampleKind", "namespace=example-namespace,another-namespace",
 		"cluster=example-cluster", "cluster=Example Cluster/1",
@@ -793,7 +801,8 @@ func TestGetWorkloadSavings_GarbageParameters(t *testing.T) {
 	garbage := []string{"", "%20", "+", ",", "%", "%zz", ";", ",,,", "%00", "%FF%FE", "-0", "+1", "0x10", "1e3", "NaN", "Inf", "null", "true", "[]", "{}",
 		"%27%3B--", "%3Cscript%3E", strings.Repeat("a", 5000), "cpu.netCores%00", "..", "9223372036854775808"}
 	params := []string{"cluster", "namespace", "kind", "direction", "autoscalerKind", "conflicts", "included", "search",
-		"sort", "order", "limit", "offset", "cpuPricePerCoreHour", "memPricePerGiBHour"}
+		"sort", "order", "limit", "offset", "cpuPricePerCoreHour", "memPricePerGiBHour",
+		"pricingProvider", "pricingRegion", "pricingProvider=gcp&pricingRegion"}
 	for _, p := range params {
 		for _, v := range garbage {
 			target := "/api/v1/analytics/savings/workloads?" + p + "=" + v

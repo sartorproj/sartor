@@ -6,6 +6,9 @@
 !**/*.go
 **/*_test.go
 
+# Re-include data embedded with go:embed
+!internal/pricing/prices.json
+
 # Re-include Go module files
 !go.mod
 !go.sum
