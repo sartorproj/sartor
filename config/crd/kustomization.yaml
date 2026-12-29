@@ -4,6 +4,7 @@
 resources:
 - bases/autoscaling.sartorproj.io_tailorings.yaml
 - bases/autoscaling.sartorproj.io_ateliers.yaml
+- bases/autoscaling.sartorproj.io_fitprofiles.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

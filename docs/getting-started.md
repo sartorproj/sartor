@@ -17,30 +17,27 @@ To see what Sartor would save before you install it, run the read-only [`sartor 
 
 ### Option 1: Helm (Recommended)
 
-```bash
-# Add the Helm repository
-helm repo add sartor https://sartorproj.github.io/sartor
-helm repo update
+The chart is an OCI artifact, so there is no repository to add. It needs Helm 3.8 or later:
 
-# Install Sartor
-helm install sartor sartor/sartor \
-  --namespace sartor-system \
-  --create-namespace \
-  --set prometheus.url=http://prometheus:9090 \
-  --set gitProvider.type=github \
-  --set gitProvider.secretRef.name=github-token
+```bash
+helm install sartor oci://ghcr.io/sartorproj/charts/sartor \
+  --namespace sartor-system --create-namespace --wait
 ```
 
-### Option 2: kubectl
+Add `--version` for a certain version of the chart. `--wait` is needed on the first install when the chart also creates the Atelier (`atelier.create`): Helm then waits until the API server knows the new CRDs.
+
+To open pull requests, add `--set controller.gitWriteback.enabled=true`. To install the API server and the UI too, add `--set server.enabled=true --set ui.enabled=true`. The [chart's README](https://github.com/sartorproj/sartorproj-helm#readme) lists all values and describes upgrades.
+
+### Option 2: From source
+
+In a checkout of this repository, with a published image:
 
 ```bash
-# Install CRDs and controller
-kubectl apply -f https://github.com/sartorproj/sartor/releases/latest/download/install.yaml
-
-# Or from source, using a published image
 make install
 make deploy IMG=ghcr.io/sartorproj/sartor:<version>
 ```
+
+This installs into the namespace `sartorproj-system`. Use it instead of `sartor-system` below, also in the Atelier: the controller only reads Secrets from its own namespace.
 
 Release tags (`v*`) publish multi-arch (`linux/amd64`, `linux/arm64`) distroless images that run as UID/GID `65532`:
 
@@ -120,7 +117,7 @@ Apply it:
 kubectl apply -f tailoring.yaml
 ```
 
-Pull requests are only opened when the controller runs with `--enable-git-writeback`. Without it, recommendations are only written to the Tailoring status.
+Pull requests are only opened when the controller runs with `--enable-git-writeback` (chart value `controller.gitWriteback.enabled`). Without it, recommendations are only written to the Tailoring status.
 
 ## Verification
 
