@@ -142,7 +142,9 @@ func (c *Client) fleetParams(q metrics.FleetQuery) (params, externalTable, error
 			containers = []string{""}
 		}
 		for _, container := range containers {
-			table.rows = append(table.rows, []string{w.Cluster, w.Namespace, w.Kind, w.Name, container})
+			for _, name := range w.Names() {
+				table.rows = append(table.rows, []string{w.Cluster, w.Namespace, fleetKind(w.Workload), name, container})
+			}
 		}
 	}
 
@@ -153,6 +155,17 @@ func (c *Client) fleetParams(q metrics.FleetQuery) (params, externalTable, error
 	p.setStrings("namespaces", sortedSet(namespaces))
 	p.setBool("allWorkloads", q.Workloads == nil)
 	return p, table, nil
+}
+
+// fleetKind returns the kind that the fleet queries know a workload by.
+func fleetKind(w metrics.Workload) string {
+	switch {
+	case w.Pods == "", w.Kind == "Job", w.Kind == "CronJob":
+		return w.Kind
+	case w.Pods == metrics.PodsByItself:
+		return "by itself"
+	}
+	return "by " + string(w.Pods)
 }
 
 func sortedSet(values []string) []string {

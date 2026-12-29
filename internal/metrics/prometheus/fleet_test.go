@@ -391,7 +391,7 @@ func TestPodNamesRegex(t *testing.T) {
 		"web-0", "web-10000", "example-web-12", "web-xk2p4", "other-web-xk2p4", "web", "example-webx-7d9f8b6c5d-xk2p4",
 	}
 	for _, kind := range []string{KindDeployment, KindStatefulSet, KindDaemonSet} {
-		all, err := metrics.PodNamesRegex(kind, names)
+		all, err := metrics.PodNamesRegex(kind, "", names)
 		require.NoError(t, err)
 		for _, pod := range pods {
 			want := false
@@ -404,9 +404,9 @@ func TestPodNamesRegex(t *testing.T) {
 		}
 	}
 	for _, names := range [][]string{nil, {""}, {"web", ""}} {
-		_, err := metrics.PodNamesRegex(KindDeployment, names)
+		_, err := metrics.PodNamesRegex(KindDeployment, "", names)
 		assert.Error(t, err)
 	}
-	_, err := metrics.PodNamesRegex("Job", []string{"a", "b"})
+	_, err := metrics.PodNamesRegex("Job", "", []string{"a", "b"})
 	assert.Error(t, err)
 }

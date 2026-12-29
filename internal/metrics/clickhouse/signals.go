@@ -51,11 +51,15 @@ func (c *Client) GetScalingSignals(ctx context.Context, namespace string, w metr
 	if err != nil {
 		return nil, err
 	}
+	replicasQuery := queryReplicaHistory
+	if !w.ReportsReplicas() {
+		replicasQuery = queryPodCounts
+	}
 	replicas, err := run[struct {
 		Min    number `json:"min_replicas"`
 		Median number `json:"median_replicas"`
 		Max    number `json:"max_replicas"`
-	}](ctx, c, queryReplicaHistory, p)
+	}](ctx, c, replicasQuery, p)
 	if err != nil {
 		return nil, err
 	}

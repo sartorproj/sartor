@@ -96,6 +96,9 @@ func (c *Client) workloadParams(namespace string, w metrics.Workload, podRegex s
 	p := params{}
 	p.setString("namespace", namespace)
 	p.setString("workload", w.Name)
+	p.setStrings("workloads", w.Names())
+	p.setString("podsBy", string(w.Pods))
+	p.setBool("replicaSets", w.OwnsReplicaSets())
 	p.setString("kind", w.Kind)
 	p.setString("podRegex", podRegex)
 	p.setString("clusterAttribute", c.config.ClusterAttribute)
@@ -327,7 +330,7 @@ func (c *Client) GetUsageSeries(
 // GetReplicas implements metrics.Source.
 func (c *Client) GetReplicas(ctx context.Context, namespace string, w metrics.Workload) (*int32, error) {
 	p, err := c.target(namespace, w, "")
-	if err != nil {
+	if err != nil || !w.ReportsReplicas() {
 		return nil, err
 	}
 	p.setInstant(c.now(), replicasLookback)

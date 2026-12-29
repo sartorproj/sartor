@@ -11,6 +11,7 @@ kinds:
     containers:
     - name: postgres
       resources: spec.resources
+      memorySettings: [{runtime: postgresql, field: spec.postgresql.parameters.shared_buffers}]
 - group: postgresql.cnpg.io
   kind: Pooler
   resource: poolers

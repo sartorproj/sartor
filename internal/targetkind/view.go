@@ -19,6 +19,7 @@ package targetkind
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -60,6 +61,14 @@ type ContainerView struct {
 	// one that keeps running next to the other containers.
 	Init    bool
 	Sidecar bool
+	// Memory are its memory settings: those of the resource with their value.
+	Memory []MemoryValue
+}
+
+// MemoryValue is a memory setting. Value is only known for a field of the
+// resource; Variable names an environment variable of the generated container.
+type MemoryValue struct {
+	Runtime, Field, Value, Variable string
 }
 
 // View returns the components of a resource, in the order of the definition.
@@ -184,15 +193,15 @@ func (c *Component) containers(obj *unstructured.Unstructured, item map[string]a
 		if err != nil {
 			return nil, err
 		}
-		found := false
-		for i := range out {
-			if out[i].Name == name {
-				out[i].Resources, found = *resources, true
-			}
+		memory, err := ct.memory(obj.Object, item)
+		if err != nil {
+			return nil, err
 		}
-		if !found {
-			out = append(out, ContainerView{Container: corev1.Container{Name: name, Resources: *resources}})
+		i := slices.IndexFunc(out, func(v ContainerView) bool { return v.Name == name })
+		if i < 0 {
+			i, out = len(out), append(out, ContainerView{Container: corev1.Container{Name: name}})
 		}
+		out[i].Resources, out[i].Memory = *resources, memory
 	}
 	return out, nil
 }
@@ -226,6 +235,26 @@ func podSpecContainers(p Path, spec map[string]any) ([]ContainerView, error) {
 			}
 			out = append(out, v)
 		}
+	}
+	return out, nil
+}
+
+// memory returns the memory settings that are set, and the variables to look for.
+func (c *Container) memory(root, item map[string]any) ([]MemoryValue, error) {
+	var out []MemoryValue
+	for _, m := range c.MemorySettings {
+		v := MemoryValue{Runtime: m.Runtime, Field: m.Field.String(), Variable: m.Variable}
+		if m.Variable == "" {
+			value, err := m.Field.lookup(root, item)
+			if err != nil {
+				return nil, err
+			}
+			if value == nil {
+				continue
+			}
+			v.Value = fmt.Sprint(value)
+		}
+		out = append(out, v)
 	}
 	return out, nil
 }

@@ -295,6 +295,13 @@ type AtelierStatus struct {
 	// +optional
 	LastOpenCostCheck *metav1.Time `json:"lastOpenCostCheck,omitempty"`
 
+	// TargetKinds are the kinds that Tailorings can target besides Deployment,
+	// StatefulSet and DaemonSet, and whether this cluster has them. Not set when
+	// workloads are read from metrics.
+	// +listType=atomic
+	// +optional
+	TargetKinds []TargetKindStatus `json:"targetKinds,omitempty"`
+
 	// ManagedTailorings is the count of Tailoring resources using this Atelier.
 	// +optional
 	ManagedTailorings int32 `json:"managedTailorings,omitempty"`

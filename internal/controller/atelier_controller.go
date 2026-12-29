@@ -38,6 +38,7 @@ import (
 	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 const (
@@ -76,6 +77,12 @@ type AtelierReconciler struct {
 	EnableGitWriteBack bool
 	// NewGitProvider creates the Git provider; defaults to DefaultGitProviderFactory.
 	NewGitProvider GitProviderFactory
+
+	// TargetKinds are the kinds whose state is reported in the status; nil
+	// reports none.
+	TargetKinds *targetkind.Registry
+	// APIReader reads them without the cache; defaults to the client.
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=autoscaling.sartorproj.io,resources=ateliers,verbs=get;list;watch;create;update;patch;delete
@@ -141,6 +148,7 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 
+	r.updateTargetKinds(ctx, atelier)
 	r.updateOpenCostStatus(ctx, atelier)
 	r.updatePricingStatus(atelier)
 

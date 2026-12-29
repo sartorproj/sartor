@@ -40,6 +40,7 @@ func TestTailoring_TargetChanged(t *testing.T) {
 		{"core group", func(r *TargetRef) { r.APIVersion = "v1" }, true},
 		{"namespace", func(r *TargetRef) { r.Namespace = "jobs" }, true},
 		{"cluster", func(r *TargetRef) { r.Cluster = "west" }, true},
+		{"component", func(r *TargetRef) { r.Component = "primary" }, true},
 		{"no cluster", func(r *TargetRef) { r.Cluster = "" }, true},
 	}
 	for _, tt := range tests {

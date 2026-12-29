@@ -41,6 +41,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 var (
@@ -63,6 +64,7 @@ func main() {
 	var mcpAuth bool
 	var mcpAllowWrites bool
 	var workloadSourceFlag string
+	var targetKindsConfig string
 	var discover discoverFlags
 
 	flag.StringVar(&addr, "addr", ":8080", "The address the server binds to.")
@@ -83,6 +85,7 @@ func main() {
 	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
 		"The controller's --workload-source (kubernetes or metrics). apply_recommendations writes back with "+
 			"the same rules as the controller; only used with --mcp-allow-writes.")
+	flag.StringVar(&targetKindsConfig, targetkind.ConfigFlag, "", targetkind.ConfigFlagUsage)
 	discover.bind(flag.CommandLine)
 
 	opts := zap.Options{
@@ -92,6 +95,12 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	targetKinds, err := targetkind.Load(targetKindsConfig)
+	if err != nil {
+		setupLog.Error(err, "invalid --"+targetkind.ConfigFlag)
+		os.Exit(1)
+	}
 
 	// Create Kubernetes client
 	cfg, err := ctrl.GetConfig()
@@ -138,6 +147,7 @@ func main() {
 	if mcpWritesAllowed(enableMCP, mcpAllowWrites, mcpAuth, len(apiKeys), setupLog) {
 		mcpWrites = &api.MCPWriteOptions{
 			ControllerNamespace: controllerNamespace,
+			TargetKinds:         targetKinds,
 			WorkloadSource:      workloadSource,
 		}
 		setupLog.Info("MCP writes enabled: apply_recommendations is registered",
@@ -155,6 +165,7 @@ func main() {
 	}
 	apiHandler := api.NewHandler(k8sClient)
 	apiHandler.SetControllerNamespace(controllerNamespace)
+	apiHandler.SetTargetKinds(targetKinds)
 	discoveryCtx, stopDiscovery := context.WithCancel(context.Background())
 	defer stopDiscovery()
 	if discovery != nil {

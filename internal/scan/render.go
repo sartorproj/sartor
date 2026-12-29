@@ -143,7 +143,7 @@ func (r *Report) markdown() string {
 			if s.Message != "" {
 				reason += ": " + s.Message
 			}
-			fmt.Fprintf(&b, "| %s | %s |\n", escape(s.Namespace+"/"+s.Kind+"/"+s.Name), escape(reason))
+			fmt.Fprintf(&b, "| %s | %s |\n", escape(workloadID(s.Namespace, s.Kind, s.Name, s.Component)), escape(reason))
 		}
 	}
 	return b.String()
@@ -247,13 +247,24 @@ func (r *Report) clusterName() string {
 	return r.Cluster
 }
 
-func (w *Workload) id() string { return w.Namespace + "/" + w.Kind + "/" + w.Name }
+func (w *Workload) id() string { return workloadID(w.Namespace, w.Kind, w.Name, w.Component) }
+
+// workloadID names a workload, with its component if it has one.
+func workloadID(namespace, kind, name, component string) string {
+	id := namespace + "/" + kind + "/" + name
+	if component != "" {
+		id += "/" + component
+	}
+	return id
+}
 
 // skipReasons describes the values of Skipped.Reason.
 var skipReasons = map[string]string{
 	SkippedNoMetrics:    "no usage metrics",
 	SkippedScaledToZero: "scaled to zero",
 	SkippedTimeout:      "not reached in time",
+	SkippedNoPermission: "can't be read",
+	SkippedNotSupported: "not supported",
 	SkippedFailed:       "failed",
 }
 
@@ -288,7 +299,7 @@ func (r *Report) summary() [][2]string {
 	for _, s := range r.Skipped {
 		reasons[s.Reason]++
 	}
-	for _, reason := range []string{SkippedNoMetrics, SkippedScaledToZero, SkippedTimeout, SkippedFailed} {
+	for _, reason := range []string{SkippedNoMetrics, SkippedScaledToZero, SkippedTimeout, SkippedNoPermission, SkippedNotSupported, SkippedFailed} {
 		if n := reasons[reason]; n > 0 {
 			analyzed += fmt.Sprintf(", %d %s", n, skipReasons[reason])
 		}

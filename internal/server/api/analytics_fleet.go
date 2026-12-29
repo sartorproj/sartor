@@ -34,6 +34,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
+	"github.com/sartorproj/sartor/internal/workload"
 )
 
 const (
@@ -281,9 +282,7 @@ func managedWorkloads(items []*autoscalingv1alpha1.Tailoring, clusterLabel strin
 	byTarget := map[target]*managedWorkload{}
 	var excluded FleetExcluded
 	for _, t := range items {
-		key := target{t.TargetNamespace(), metrics.Workload{
-			Kind: t.Spec.Target.Kind, Name: t.Spec.Target.Name, Cluster: t.Spec.Target.Cluster,
-		}}
+		key := target{t.TargetNamespace(), workload.MetricsOf(t)}
 		if t.Status.LastAnalysis == nil || len(t.Status.LastAnalysis.Containers) == 0 {
 			excluded.NotAnalyzed++
 			continue
@@ -316,8 +315,8 @@ func managedWorkloads(items []*autoscalingv1alpha1.Tailoring, clusterLabel strin
 	// A stable order keeps the cache key of the same workloads the same.
 	slices.SortFunc(workloads, func(a, b managedWorkload) int {
 		return slices.Compare(
-			[]string{a.Cluster, a.Namespace, a.Kind, a.Name},
-			[]string{b.Cluster, b.Namespace, b.Kind, b.Name})
+			[]string{a.Cluster, a.Namespace, a.Kind, a.Name, string(a.Pods), a.Others},
+			[]string{b.Cluster, b.Namespace, b.Kind, b.Name, string(b.Pods), b.Others})
 	})
 	return workloads, excluded
 }

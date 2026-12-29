@@ -127,6 +127,7 @@ func (h *Handler) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 		MetricsCluster: opts.Cluster,
 		Namespaces:     opts.Namespaces,
 		Concurrency:    discoveryConcurrency,
+		TargetKinds:    h.targetKinds,
 	}
 	var src metrics.Source
 	var prices pricing.Prices

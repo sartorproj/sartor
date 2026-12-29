@@ -97,9 +97,14 @@ type WorkloadMemory struct {
 type WorkloadSavings struct {
 	Cluster string `json:"cluster"`
 	// Namespace and Tailoring name the Tailoring.
-	Namespace         string `json:"namespace"`
-	Tailoring         string `json:"tailoring"`
-	WorkloadKind      string `json:"workloadKind"`
+	Namespace    string `json:"namespace"`
+	Tailoring    string `json:"tailoring"`
+	WorkloadKind string `json:"workloadKind"`
+	// WorkloadGroup is the API group of the kind, unless that is apps, and
+	// WorkloadComponent the part of the workload that is sized, for kinds with
+	// several.
+	WorkloadGroup     string `json:"workloadGroup,omitempty"`
+	WorkloadComponent string `json:"workloadComponent,omitempty"`
 	WorkloadName      string `json:"workloadName"`
 	WorkloadNamespace string `json:"workloadNamespace"`
 	// Included tells whether the Tailoring counts in the savings totals.
@@ -192,6 +197,8 @@ func buildWorkloadRow(t *autoscalingv1alpha1.Tailoring, ts tailoringSavings, rea
 		Namespace:           t.Namespace,
 		Tailoring:           t.Name,
 		WorkloadKind:        t.Spec.Target.Kind,
+		WorkloadGroup:       targetGroup(t),
+		WorkloadComponent:   t.Spec.Target.Component,
 		WorkloadName:        t.Spec.Target.Name,
 		WorkloadNamespace:   t.TargetNamespace(),
 		Included:            reason == "",

@@ -281,3 +281,41 @@ func TestMinimumLimit(t *testing.T) {
 	q := Quantity(5120 * mib)
 	assert.Equal(t, "5Gi", q.String())
 }
+
+func TestParse(t *testing.T) {
+	const source = "spec.setting"
+	for _, tt := range []struct {
+		runtime  Runtime
+		value    string
+		bytes    int64
+		warnings int
+	}{
+		{JVM, "4g", 4 << 30, 0},
+		{JVM, "-Xms1g -Xmx2048m -XX:+UseG1GC", 2 << 30, 0},
+		{JVM, "-XX:MaxRAMPercentage=75", 0, 0},
+		{JVM, "", 0, 0},
+		{JVM, "-Xmx$(HEAP)", 0, 1},
+		{PostgreSQL, "256MB", 256 << 20, 0},
+		{PostgreSQL, "1GB", 1 << 30, 0},
+		{PostgreSQL, "16384", 128 << 20, 0},
+		{PostgreSQL, "", 0, 0},
+		{PostgreSQL, "a lot", 0, 1},
+		{PostgreSQL, "99999999999999999999GB", 0, 0},
+		{PostgreSQL, "9000000TB", 0, 0},
+	} {
+		got := Parse(tt.runtime, tt.value, source)
+		if len(got.Warnings) != tt.warnings {
+			t.Errorf("%s %q: warnings %v", tt.runtime, tt.value, got.Warnings)
+		}
+		var bytes int64
+		if len(got.Caps) > 0 {
+			bytes = got.Caps[0].Bytes
+			if got.Caps[0].Source != source {
+				t.Errorf("%s %q: source %q", tt.runtime, tt.value, got.Caps[0].Source)
+			}
+		}
+		if bytes != tt.bytes {
+			t.Errorf("%s %q: %d bytes, want %d", tt.runtime, tt.value, bytes, tt.bytes)
+		}
+	}
+}

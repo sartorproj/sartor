@@ -317,6 +317,8 @@ func runtimeName(r runtimecap.Runtime) string {
 		return "Node.js"
 	case runtimecap.JVM:
 		return "JVM"
+	case runtimecap.PostgreSQL:
+		return "PostgreSQL"
 	}
 	return "Go"
 }
@@ -327,6 +329,8 @@ func capTarget(r runtimecap.Runtime) string {
 		return "Node.js old-space heap"
 	case runtimecap.JVM:
 		return "JVM heap"
+	case runtimecap.PostgreSQL:
+		return "PostgreSQL shared memory"
 	}
 	return "Go runtime's memory"
 }

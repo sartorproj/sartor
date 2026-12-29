@@ -173,7 +173,7 @@ func fleetScopes(q metrics.FleetQuery, clusterLabel string) ([]fleetScope, error
 		return []fleetScope{{clusterLabel: clusterLabel, clusters: q.Clusters, namespaces: q.Namespaces}}, nil
 	}
 
-	type target struct{ cluster, namespace, containers, kind, name string }
+	type target struct{ cluster, namespace, containers, kind, pods, name string }
 	var targets []target
 	for _, w := range q.Workloads {
 		if err := ValidateCluster(clusterLabel, w.Cluster); err != nil {
@@ -186,12 +186,15 @@ func fleetScopes(q metrics.FleetQuery, clusterLabel string) ([]fleetScope, error
 			len(q.Namespaces) > 0 && !slices.Contains(q.Namespaces, w.Namespace) {
 			continue
 		}
-		targets = append(targets, target{w.Cluster, w.Namespace, anyOf(w.Containers), w.Kind, w.Name})
+		for _, name := range w.Names() {
+			targets = append(targets, target{w.Cluster, w.Namespace, anyOf(w.Containers), w.Kind, string(w.Pods), name})
+		}
 	}
 	slices.SortFunc(targets, func(a, b target) int {
 		return cmp.Or(
 			strings.Compare(a.cluster, b.cluster), strings.Compare(a.namespace, b.namespace),
-			strings.Compare(a.containers, b.containers), strings.Compare(a.kind, b.kind), strings.Compare(a.name, b.name))
+			strings.Compare(a.containers, b.containers), strings.Compare(a.kind, b.kind),
+			strings.Compare(a.pods, b.pods), strings.Compare(a.name, b.name))
 	})
 	targets = slices.Compact(targets)
 
@@ -219,7 +222,7 @@ func fleetScopes(q metrics.FleetQuery, clusterLabel string) ([]fleetScope, error
 			scopes = append(scopes, scope)
 			scope, size = fleetScope{clusterLabel: clusterLabel}, 0
 		}
-		podRegex, err := metrics.PodNamesRegex(first.kind, names)
+		podRegex, err := metrics.PodNamesRegex(first.kind, metrics.PodsBy(first.pods), names)
 		if err != nil {
 			return nil, err
 		}

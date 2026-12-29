@@ -42,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/scan"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 type scanOptions struct {
@@ -56,6 +57,7 @@ type scanOptions struct {
 	output          string
 	concurrency     int
 	timeout         time.Duration
+	targetKinds     *targetkind.Registry
 	// prices are the prices of the pricing flags.
 	prices pricing.Prices
 }
@@ -64,7 +66,7 @@ type scanOptions struct {
 // stderr.
 func parseScanFlags(args []string, stdout, stderr io.Writer) (*scanOptions, error) {
 	o := &scanOptions{}
-	var namespace, window string
+	var namespace, window, targetKindsConfig string
 	fs := flag.NewFlagSet("sartor scan", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&o.kubeconfig, "kubeconfig", "",
@@ -85,6 +87,7 @@ func parseScanFlags(args []string, stdout, stderr io.Writer) (*scanOptions, erro
 		"The provider's `region`. Needs --pricing-provider; defaults to its main region.")
 	fs.StringVar(&o.output, "output", scan.FormatTable, "Output `format`: table, json or markdown.")
 	fs.StringVar(&o.output, "o", scan.FormatTable, "Short for --output `format`.")
+	fs.StringVar(&targetKindsConfig, targetkind.ConfigFlag, "", targetkind.ConfigFlagUsage)
 	fs.IntVar(&o.concurrency, "concurrency", scan.DefaultConcurrency, "How many workloads to analyze at a time.")
 	fs.DurationVar(&o.timeout, "timeout", time.Minute, "Stop after this time and report what is finished.")
 
@@ -98,6 +101,9 @@ func parseScanFlags(args []string, stdout, stderr io.Writer) (*scanOptions, erro
 	}
 	if err == nil {
 		err = o.complete(fs.Args(), namespace, window)
+	}
+	if err == nil {
+		o.targetKinds, err = targetkind.Load(targetKindsConfig)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "sartor scan: %v\nRun \"sartor scan --help\" for the flags.\n", err)
@@ -212,6 +218,7 @@ func scanCluster(ctx context.Context, o *scanOptions, stderr io.Writer) (*scan.R
 		Window:         o.window,
 		Concurrency:    o.concurrency,
 		SkipComparison: !o.compare,
+		TargetKinds:    o.targetKinds,
 	})
 	if apierrors.IsForbidden(err) && len(o.namespaces) == 0 {
 		err = fmt.Errorf("%w; use --namespace to scan only the namespaces you can read", err)

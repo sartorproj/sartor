@@ -40,6 +40,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -105,6 +106,15 @@ func TestParseScanFlags(t *testing.T) {
 	o, err = parseScanFlags([]string{"--compare-30d"}, &bytes.Buffer{}, &bytes.Buffer{})
 	require.NoError(t, err)
 	assert.True(t, o.compare)
+	assert.NotNil(t, o.targetKinds.Lookup(schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"}))
+
+	file := filepath.Join(t.TempDir(), "kinds.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("presets: {argo-rollouts: {enabled: false}}"), 0o600))
+	o, err = parseScanFlags([]string{"--target-kinds-config", file}, &bytes.Buffer{}, &bytes.Buffer{})
+	require.NoError(t, err)
+	assert.Nil(t, o.targetKinds.Lookup(schema.GroupKind{Group: "argoproj.io", Kind: "Rollout"}))
+	_, err = parseScanFlags([]string{"--target-kinds-config", file + ".missing"}, &bytes.Buffer{}, &bytes.Buffer{})
+	assert.ErrorContains(t, err, "kinds.yaml.missing")
 }
 
 func TestRestConfig_ClusterName(t *testing.T) {

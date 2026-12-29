@@ -41,6 +41,7 @@ import (
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 // Tool names of the recommendation tools.
@@ -82,6 +83,8 @@ const (
 	skipTargetChanged    = "targetChanged"
 	skipTargetUnknown    = "targetUnknown"
 	skipOtherTargetPR    = "otherTargetPullRequest"
+	skipOwnerTargeted    = "ownerTargeted"
+	skipOverridden       = "resourcesOverridden"
 )
 
 // Results of one workload of apply_recommendations.
@@ -104,6 +107,9 @@ type MCPWriteOptions struct {
 	// NewGitProvider creates the Git provider; defaults to
 	// controller.DefaultGitProviderFactory.
 	NewGitProvider controller.GitProviderFactory
+	// TargetKinds are the kinds a Tailoring can target besides Deployment,
+	// StatefulSet and DaemonSet; nil means none.
+	TargetKinds *targetkind.Registry
 }
 
 func (o *MCPWriteOptions) reconciler(c client.Client) *controller.TailoringReconciler {
@@ -113,6 +119,7 @@ func (o *MCPWriteOptions) reconciler(c client.Client) *controller.TailoringRecon
 		ControllerNamespace: o.ControllerNamespace,
 		WorkloadSource:      o.WorkloadSource,
 		NewGitProvider:      o.NewGitProvider,
+		TargetKinds:         o.TargetKinds,
 	}
 }
 
@@ -247,6 +254,7 @@ func (h *Handler) listMatchingTailorings(ctx context.Context, f recommendationFi
 			strings.Compare(a.Spec.Target.Cluster, b.Spec.Target.Cluster),
 			strings.Compare(a.TargetNamespace(), b.TargetNamespace()),
 			strings.Compare(a.Spec.Target.Name, b.Spec.Target.Name),
+			strings.Compare(a.Spec.Target.Component, b.Spec.Target.Component),
 			strings.Compare(a.Namespace, b.Namespace),
 			strings.Compare(a.Name, b.Name),
 		)
@@ -271,9 +279,16 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 	case !t.Status.TargetFound:
 		return skipTargetNotFound, "status.targetFound is false: the target workload was not found by the last reconciliation"
 	}
-	if c := meta.FindStatusCondition(t.Status.Conditions, controller.ConditionTypeReady); c != nil && c.Reason == controller.ReasonPodsDisagree {
-		return skipPodsDisagree, "the workload's pods report different requests or limits (for example during a rollout); " +
-			"the controller writes nothing until the next analysis"
+	if c := meta.FindStatusCondition(t.Status.Conditions, controller.ConditionTypeReady); c != nil {
+		switch c.Reason {
+		case controller.ReasonPodsDisagree:
+			return skipPodsDisagree, "the workload's pods report different requests or limits (for example during a rollout); " +
+				"the controller writes nothing until the next analysis"
+		case controller.ReasonOwnerTargeted:
+			return skipOwnerTargeted, c.Message
+		case controller.ReasonResourcesOverridden:
+			return skipOverridden, c.Message
+		}
 	}
 	if controller.AnalysisTargetUnknown(t) {
 		return skipTargetUnknown, "the spec was edited after the last analysis, which does not say which workload it is of; it can be applied after the next successful analysis"
@@ -336,15 +351,20 @@ type MCPTailoringRef struct {
 
 // MCPTarget is the workload a Tailoring right-sizes.
 type MCPTarget struct {
+	// Group is the API group of the kind, unless that is apps.
+	Group     string `json:"group,omitempty"`
 	Kind      string `json:"kind"`
 	Name      string `json:"name"`
 	Namespace string `json:"namespace"`
+	// Component is the part of the workload that is sized, for kinds with several.
+	Component string `json:"component,omitempty"`
 	Cluster   string `json:"cluster,omitempty"`
 }
 
 func refsOf(t *autoscalingv1alpha1.Tailoring) (MCPTailoringRef, MCPTarget) {
 	return MCPTailoringRef{Namespace: t.Namespace, Name: t.Name}, MCPTarget{
-		Kind: t.Spec.Target.Kind, Name: t.Spec.Target.Name, Namespace: t.TargetNamespace(), Cluster: t.Spec.Target.Cluster,
+		Group: targetGroup(t), Kind: t.Spec.Target.Kind, Name: t.Spec.Target.Name, Namespace: t.TargetNamespace(),
+		Component: t.Spec.Target.Component, Cluster: t.Spec.Target.Cluster,
 	}
 }
 

@@ -59,16 +59,16 @@ func TestReadWorkload_KubernetesTargetNamespace(t *testing.T) {
 	r := &TailoringReconciler{Client: c}
 	tl := mmTailoring("web")
 
-	view, err := r.readWorkload(context.Background(), tl, nil, logr.Discard())
+	_, view, err := r.readWorkload(context.Background(), tl, nil, logr.Discard())
 	require.NoError(t, err)
 	assert.Equal(t, "100m", view.Current["app"].Requests.CPU.String())
 
 	tl.Spec.Target.Namespace = "blue"
-	view, err = r.readWorkload(context.Background(), tl, nil, logr.Discard())
+	_, view, err = r.readWorkload(context.Background(), tl, nil, logr.Discard())
 	require.NoError(t, err)
 	assert.Equal(t, "300m", view.Current["app"].Requests.CPU.String())
 
 	tl.Spec.Target.Namespace = "green"
-	_, err = r.readWorkload(context.Background(), tl, nil, logr.Discard())
+	_, _, err = r.readWorkload(context.Background(), tl, nil, logr.Discard())
 	assert.ErrorIs(t, err, workload.ErrNotFound)
 }

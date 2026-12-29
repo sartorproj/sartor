@@ -9,6 +9,7 @@
 # Re-include data embedded with go:embed
 !internal/pricing/prices.json
 !internal/metrics/clickhouse/queries/**/*.sql
+!internal/targetkind/presets/*.yaml
 
 # Re-include Go module files
 !go.mod

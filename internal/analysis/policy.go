@@ -19,6 +19,7 @@ package analysis
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -148,10 +149,10 @@ func applyRecommendationPolicy(
 				"but the throttling kept its measured cpu usage low, so the P95 is a lower bound of what it needs.", p))
 		}
 		if spec, ok := specs[m.ContainerName]; ok && cfg.RuntimeCap {
-			d := runtimecap.Detect(spec)
-			ci.Caps = d.Caps
-			ci.Warnings = append(ci.Warnings, d.Warnings...)
-			anyCap = anyCap || len(d.Caps) > 0
+			d, set := runtimecap.Detect(spec), view.MemorySettings[m.ContainerName]
+			ci.Caps = slices.Concat(d.Caps, set.Caps)
+			ci.Warnings = slices.Concat(ci.Warnings, d.Warnings, set.Warnings)
+			anyCap = anyCap || len(ci.Caps) > 0
 		}
 		policyIn.Containers[m.ContainerName] = ci
 	}

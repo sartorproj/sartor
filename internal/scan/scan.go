@@ -37,7 +37,7 @@ import (
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 	"github.com/sartorproj/sartor/internal/savings"
-	"github.com/sartorproj/sartor/internal/workload"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 const (
@@ -71,6 +71,10 @@ type Options struct {
 	// days, about 30% of the time of a scan. The confidence is then only based
 	// on Window.
 	SkipComparison bool
+	// TargetKinds are the kinds to scan besides Deployment, StatefulSet and
+	// DaemonSet; nil means none. A workload that such a resource generated is
+	// reported as the resource.
+	TargetKinds *targetkind.Registry
 	// Now returns the current time; time.Now when nil.
 	Now func() time.Time
 }
@@ -88,18 +92,19 @@ func (o *Options) setDefaults() {
 	o.Namespaces = slices.Compact(slices.Sorted(slices.Values(o.Namespaces)))
 }
 
-// Run analyzes the Deployments, StatefulSets and DaemonSets reader lists with
-// the usage in src. When ctx ends, it returns what is finished by then, marked
-// as partial. It fails when the workloads cannot be listed.
+// Run analyzes the Deployments, StatefulSets and DaemonSets reader lists, and
+// the resources of opts.TargetKinds, with the usage in src. When ctx ends, it
+// returns what is finished by then, marked as partial. It fails when the
+// Deployments, StatefulSets or DaemonSets cannot be listed.
 func Run(ctx context.Context, reader client.Reader, src metricsapi.Source, prices pricing.Prices, opts Options) (*Report, error) {
 	opts.setDefaults()
-	snap, err := takeSnapshot(ctx, reader, opts.Namespaces)
+	snap, err := takeSnapshot(ctx, reader, opts.Namespaces, opts.TargetKinds)
 	if err != nil {
 		return nil, err
 	}
 	s := &scanner{snap: snap, src: src, prices: prices, opts: opts, policy: policy.Resolve(opts.Policy, nil)}
 
-	targets := snap.targets()
+	targets := snap.targets(ctx, opts.MetricsCluster)
 	outcomes := make([]outcome, len(targets))
 	next := make(chan int)
 	var wg sync.WaitGroup
@@ -139,7 +144,13 @@ type outcome struct {
 
 func (s *scanner) analyze(ctx context.Context, t target) outcome {
 	skip := func(reason, message string) outcome {
-		return outcome{skipped: &Skipped{Namespace: t.namespace, Kind: t.kind, Name: t.name, Reason: reason, Message: message}}
+		return outcome{skipped: &Skipped{
+			Namespace: t.id.Namespace, Kind: t.id.Kind, Name: t.id.Name, Group: groupOf(t.id), Component: t.id.Component,
+			Reason: reason, Message: message,
+		}}
+	}
+	if t.skip != "" {
+		return skip(t.skip, t.note)
 	}
 	if t.replicas <= 0 {
 		return skip(SkippedScaledToZero, "")
@@ -150,8 +161,7 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 
 	log := &noteSink{}
 	logger := logr.New(log)
-	wl := metricsapi.Workload{Cluster: s.opts.MetricsCluster, Kind: t.kind, Name: t.name}
-	view, err := workload.Reader{Reader: s.snap}.Read(ctx, nil, t.namespace, wl, logger)
+	view, err := s.snap.reader().ReadTarget(ctx, nil, t.Target, logger)
 	if err != nil {
 		return skip(SkippedFailed, err.Error())
 	}
@@ -162,8 +172,9 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		comparison = s.opts.Window
 	}
 	result, err := analysis.Analyze(logr.NewContext(ctx, logger), s.src, analysis.Input{
-		Namespace:        t.namespace,
-		Workload:         wl,
+		Namespace:        t.id.Namespace,
+		Workload:         t.Metrics,
+		Containers:       t.SizedContainers(),
 		View:             *view,
 		Window:           s.opts.Window,
 		Strategy:         strategy.StrategyNamePercentile,
@@ -187,9 +198,11 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 	containers := result.Analysis.Containers
 	protected := result.Provisioning.Reason == analysis.ReasonOOMKilled || result.Provisioning.Reason == analysis.ReasonCPUThrottled
 	w := &Workload{
-		Namespace:    t.namespace,
-		Kind:         t.kind,
-		Name:         t.name,
+		Namespace:    t.id.Namespace,
+		Kind:         t.id.Kind,
+		Name:         t.id.Name,
+		Group:        groupOf(t.id),
+		Component:    t.id.Component,
 		Replicas:     t.replicas,
 		Containers:   containers,
 		Provisioning: result.Provisioning.State,
@@ -201,6 +214,12 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		w.Reason, w.Message = result.Provisioning.Reason, result.Provisioning.Message
 	}
 	w.Notes = append(notes(result, view), log.notes...)
+	if t.note != "" {
+		w.Notes = append(w.Notes, t.note)
+	}
+	for _, o := range t.Overridden {
+		w.Notes = append(w.Notes, "Something else sets the resources: "+o+".")
+	}
 	if protected {
 		w.Notes = append(w.Notes, higherLimits(containers)...)
 	}

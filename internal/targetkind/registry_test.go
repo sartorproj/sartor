@@ -17,11 +17,16 @@ limitations under the License.
 package targetkind
 
 import (
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
 )
@@ -159,6 +164,10 @@ func TestConfig_Errors(t *testing.T) {
 		{"bad creator name", component("name: a, podSpec: spec, pods: {createdBy: StatefulSet, name: 'A_b'}"), "can't be part of a Kubernetes name"},
 		{"jobs without runs", component("name: a, podSpec: spec, pods: {createdBy: Job}"), "runs must be true"},
 		{"runs without jobs", definition(valid + ", runs: true, components: [{name: a, podSpec: spec}]"), "runs must be true"},
+		{"unknown runtime", component("name: a, containers: [{name: b, resources: spec.b, memorySettings: [{runtime: ruby, field: spec.c}]}]"), `memorySettings[0].runtime: "ruby" must be jvm or postgresql`},
+		{"memory setting without a place", component("name: a, containers: [{name: b, resources: spec.b, memorySettings: [{runtime: jvm}]}]"), "memorySettings[0].field: either field or variable is required"},
+		{"memory setting with two places", component("name: a, containers: [{name: b, resources: spec.b, memorySettings: [{runtime: jvm, field: spec.c, variable: C}]}]"), "either field or variable is required"},
+		{"bad list of pods", "definitions:\n- name: mine\n  intermediates: [{group: a.b, kind: C, resource: cs, versions: [v1], pods: 'spec[0]'}]\n  kinds: []", "intermediates[0].pods: invalid path"},
 		{"kind twice in a definition", "definitions:\n- name: mine\n  kinds:\n" + strings.Repeat("  - {"+valid+", components: [{name: a, podSpec: spec}]}\n", 2), "App.example.com is defined twice"},
 		{"kind in two definitions", component("name: a, podSpec: spec") + "- name: other\n  kinds:\n  - {" + valid + ", components: [{name: a, podSpec: spec}]}\n",
 			"definitions[1]: App.example.com is already defined in definitions[0]"},
@@ -202,4 +211,89 @@ func TestMatchName(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, matchName(tt.pattern, tt.name), "%s %s", tt.pattern, tt.name)
 	}
+}
+
+func TestLoad(t *testing.T) {
+	all, err := Load("")
+	require.NoError(t, err)
+	assert.Len(t, all.Definitions(), len(newRegistry(t, "").Definitions()))
+
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	for content, want := range map[string]string{
+		"":                                     "",
+		"presets: {strimzi: {enabled: false}}": "",
+		"presets: {strimzy: {enabled: false}}": "config.yaml: target kinds: ",
+		"preset: {}":                           "config.yaml: target kinds: ",
+		"presets: [":                           "config.yaml: target kinds: ",
+	} {
+		require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+		_, err := Load(file)
+		if want == "" {
+			assert.NoError(t, err, content)
+			continue
+		}
+		assert.ErrorContains(t, err, want, content)
+	}
+	_, err = Load(file + ".missing")
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.ErrorContains(t, err, "config.yaml.missing")
+}
+
+// The installer's role has the permissions for every preset, and only those that
+// are read-only.
+func TestPresets_Permissions(t *testing.T) {
+	data, err := os.ReadFile("../../config/rbac/role.yaml")
+	require.NoError(t, err)
+	var role rbacv1.ClusterRole
+	require.NoError(t, yaml.Unmarshal(data, &role))
+	r := newRegistry(t, "")
+	want := map[string]bool{}
+	for _, d := range slices.Concat(r.Definitions(), slices.Collect(maps.Values(r.intermediates))) {
+		want[d.Resource+"."+d.Group] = true
+	}
+	for _, rule := range role.Rules {
+		for _, group := range rule.APIGroups {
+			for _, resource := range rule.Resources {
+				if want[resource+"."+group] {
+					assert.Equal(t, []string{"get", "list"}, rule.Verbs, resource)
+					delete(want, resource+"."+group)
+				}
+			}
+		}
+	}
+	assert.Empty(t, want, "no permission in internal/controller/target_kinds.go")
+}
+
+func TestKind_NeedsComponent(t *testing.T) {
+	got := map[string]bool{}
+	for _, d := range newRegistry(t, "").Definitions() {
+		if d.NeedsComponent() {
+			got[d.GroupKind().String()] = true
+		}
+	}
+	assert.Equal(t, map[string]bool{
+		"Kafka.kafka.strimzi.io": true, "Elasticsearch.elasticsearch.k8s.elastic.co": true, "RedisCluster.redis.redis.opstreelabs.in": true,
+		"RedisFailover.databases.spotahome.com": true, "ClickHouseInstallation.clickhouse.altinity.com": true,
+		"ClickHouseKeeperInstallation.clickhouse-keeper.altinity.com": true,
+		"RedisReplication.redis.redis.opstreelabs.in":                 true,
+	}, got, "a change makes existing Tailorings invalid")
+}
+
+func TestIntermediate_PodSpecs(t *testing.T) {
+	r := newRegistry(t, "")
+	kind, ok := r.Intermediate("StrimziPodSet")
+	require.True(t, ok)
+	specs, err := kind.PodSpecs(parse(t, "kind: StrimziPodSet\nspec: {pods: [{spec: {containers: [{name: kafka}]}}, {spec: {containers: [{name: kafka}]}}]}"))
+	require.NoError(t, err)
+	require.Len(t, specs, 2)
+	assert.Equal(t, "kafka", specs[0].Containers[0].Name)
+	specs, err = kind.PodSpecs(parse(t, "kind: StrimziPodSet\nspec: {}"))
+	require.NoError(t, err)
+	assert.Empty(t, specs)
+	for _, spec := range []string{"spec: {pods: x}", "spec: {pods: [x]}", "spec: {pods: [{spec: {containers: x}}]}"} {
+		_, err = kind.PodSpecs(parse(t, "kind: StrimziPodSet\n"+spec))
+		assert.Error(t, err, spec)
+	}
+	_, ok = r.Intermediate("Other")
+	assert.False(t, ok)
 }

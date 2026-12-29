@@ -32,7 +32,10 @@ import (
 
 const mib = 1 << 20
 
-var exampleAPI = metrics.Workload{Kind: metrics.KindDeployment, Name: "example-api"}
+var (
+	exampleAPI  = metrics.Workload{Kind: metrics.KindDeployment, Name: "example-api"}
+	shopRollout = metrics.Workload{Kind: "Rollout", Name: "shop", Pods: metrics.PodsByReplicaSet}
+)
 
 // naming is how a preset's metrics are stored.
 type naming struct {
@@ -342,6 +345,48 @@ func TestOTelWorkloadMatch(t *testing.T) {
 		},
 		"another kind with the same name": {
 			metrics.Workload{Kind: metrics.KindStatefulSet, Name: "example-api"}, container(attrs{"k8s.deployment.name": "example-api", "k8s.pod.name": "example-api-0"}), false,
+		},
+		"rollout": {shopRollout, container(attrs{"k8s.replicaset.name": "shop-bccd7f458", "k8s.pod.name": "shop-bccd7f458-9rjk4"}), true},
+		"deployment with the name of the rollout": {
+			shopRollout, container(attrs{"k8s.deployment.name": "shop", "k8s.pod.name": "shop-545b4ddc9c-ntwn5"}), false,
+		},
+		"scaled job with the name of the rollout": {
+			shopRollout, container(attrs{"k8s.job.name": "shop-dg2dr", "k8s.pod.name": "shop-dg2dr-wc824"}), false,
+		},
+		"cron job": {
+			metrics.Workload{Kind: "CronJob", Name: "report", Pods: metrics.PodsByJob},
+			container(attrs{"k8s.cronjob.name": "report", "k8s.job.name": "report-29976339", "k8s.pod.name": "report-29976339-skscq"}), true,
+		},
+		"cron job without its attribute": {
+			metrics.Workload{Kind: "CronJob", Name: "report", Pods: metrics.PodsByJob},
+			container(attrs{"k8s.job.name": "report-29976339", "k8s.pod.name": "report-29976339-skscq"}), true,
+		},
+		"scaled job": {
+			metrics.Workload{Kind: "ScaledJob", Name: "worker", Pods: metrics.PodsByJob},
+			container(attrs{"k8s.job.name": "worker-dg2dr", "k8s.pod.name": "worker-dg2dr-wc824"}), true,
+		},
+		"job": {
+			metrics.Workload{Kind: "Job", Name: "import", Pods: metrics.PodsByItself},
+			container(attrs{"k8s.job.name": "import", "k8s.pod.name": "import-sb4nd"}), true,
+		},
+		"another job with a matching pod name": {
+			metrics.Workload{Kind: "Job", Name: "import", Pods: metrics.PodsByItself},
+			container(attrs{"k8s.job.name": "import-sb4nd", "k8s.pod.name": "import-sb4nd"}), false,
+		},
+		"pods of a resource": {
+			metrics.Workload{Kind: "Cluster", Name: "pg", Pods: metrics.PodsByItself}, container(attrs{"k8s.pod.name": "pg-1"}), true,
+		},
+		"stateful set with the name of the resource": {
+			metrics.Workload{Kind: "Cluster", Name: "pg", Pods: metrics.PodsByItself},
+			container(attrs{"k8s.statefulset.name": "pg", "k8s.pod.name": "pg-1"}), false,
+		},
+		"one of several stateful sets": {
+			metrics.WorkloadOf(metrics.KindStatefulSet, "", "", "chi-0", "chi-1"),
+			container(attrs{"k8s.statefulset.name": "chi-1", "k8s.pod.name": "chi-1-0"}), true,
+		},
+		"stateful set that is not one of them": {
+			metrics.WorkloadOf(metrics.KindStatefulSet, "", "", "chi-0", "chi-1"),
+			container(attrs{"k8s.statefulset.name": "chi-2", "k8s.pod.name": "chi-2-0"}), false,
 		},
 		"dots are not wildcards": {
 			metrics.Workload{Kind: metrics.KindStatefulSet, Name: "db.main"}, container(attrs{"k8s.pod.name": "dbxmain-0"}), false,

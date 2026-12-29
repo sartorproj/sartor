@@ -30,6 +30,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/sartorproj/sartor/internal/recommender/runtimecap"
 )
 
 // Kinds that create pods without being a target kind of a Set.
@@ -53,8 +55,8 @@ type Set struct {
 	Description string `json:"description,omitempty"`
 	// Intermediates are other kinds between a resource and its pods. They are
 	// only read to find the owner of a pod.
-	Intermediates []Object `json:"intermediates,omitempty"`
-	Kinds         []Kind   `json:"kinds"`
+	Intermediates []Intermediate `json:"intermediates,omitempty"`
+	Kinds         []Kind         `json:"kinds"`
 }
 
 // Object is a kind of the Kubernetes API.
@@ -71,6 +73,15 @@ type Object struct {
 
 // GroupKind returns the group and kind.
 func (o Object) GroupKind() schema.GroupKind { return schema.GroupKind{Group: o.Group, Kind: o.Kind} }
+
+// Intermediate is a kind of object that an operator creates between its resource
+// and the pods.
+type Intermediate struct {
+	Object `json:",inline"`
+	// Pods is a list with the pods the object creates, each with a spec. It
+	// tells what the pods get, like the pod template of a StatefulSet.
+	Pods Path `json:"pods,omitzero"`
+}
 
 // Kind is a kind of resource that owns pods.
 type Kind struct {
@@ -133,6 +144,20 @@ type Container struct {
 	// InheritsFrom is a field the operator uses instead while Resources is
 	// not set at all.
 	InheritsFrom Path `json:"inheritsFrom,omitzero"`
+	// MemorySettings fix how much memory the container takes, whatever its
+	// usage was so far. Its memory limit is not lowered below them.
+	MemorySettings []MemorySetting `json:"memorySettings,omitempty"`
+}
+
+// MemorySetting is a setting for the memory of a program. Either Field or
+// Variable is set.
+type MemorySetting struct {
+	// Runtime is jvm or postgresql, which says how the value is written.
+	Runtime string `json:"runtime"`
+	// Field is the field of the resource with the value.
+	Field Path `json:"field,omitzero"`
+	// Variable is an environment variable of the generated container.
+	Variable string `json:"variable,omitempty"`
 }
 
 var (
@@ -143,6 +168,23 @@ var (
 // builtin are the kinds Sartor sizes without a definition.
 func builtin(gk schema.GroupKind) bool {
 	return gk.Group == groupApps && slices.Contains([]string{kindDeployment, kindStatefulSet, kindDaemonSet}, gk.Kind)
+}
+
+// Builtin reports whether Sartor sizes the kind without a definition. The API
+// group doesn't matter: spec.target.apiVersion was always ignored for these.
+func Builtin(kind string) bool { return builtin(schema.GroupKind{Group: groupApps, Kind: kind}) }
+
+// NeedsComponent reports whether a target of the kind has to name a component,
+// because its resources can run several. A target of any other kind must not
+// name one, so that every workload has a single identity.
+func (k *Kind) NeedsComponent() bool {
+	return len(k.Components) > 1 || !k.Components[0].ForEach.IsZero()
+}
+
+// UsesTemplates reports whether resources of the kind can take their pod
+// template from another workload.
+func (k *Kind) UsesTemplates() bool {
+	return slices.ContainsFunc(k.Components, func(c Component) bool { return !c.TemplateRef.IsZero() })
 }
 
 // validate returns every problem of the set, with the field it is in.
@@ -163,7 +205,10 @@ func (s *Set) validate() error {
 		return o.validate()
 	}
 	for i, o := range s.Intermediates {
-		errs = appendAt(errs, fmt.Sprintf("intermediates[%d]", i), object(o))
+		errs = appendAt(errs, fmt.Sprintf("intermediates[%d]", i), object(o.Object))
+		v := &pathValidator{errs: errs}
+		v.path(fmt.Sprintf("intermediates[%d].pods", i), o.Pods, false)
+		errs = v.errs
 	}
 	for i := range s.Kinds {
 		k := &s.Kinds[i]
@@ -210,7 +255,7 @@ func (o Object) validate() error {
 	return nil
 }
 
-func (k *Kind) validateComponents(intermediates []Object) error {
+func (k *Kind) validateComponents(intermediates []Intermediate) error {
 	var errs []error
 	if len(k.Components) == 0 {
 		errs = append(errs, errors.New("components: at least one is required"))
@@ -269,6 +314,16 @@ func (c *Component) validate() error {
 		v.path(field+"resources", ct.Resources, true)
 		v.path(field+"overriddenBy", ct.OverriddenBy, false)
 		v.path(field+"inheritsFrom", ct.InheritsFrom, false)
+		for j, m := range ct.MemorySettings {
+			field := fmt.Sprintf("%smemorySettings[%d].", field, j)
+			if !runtimecap.CanParse(runtimecap.Runtime(m.Runtime)) {
+				v.fail(field+"runtime", fmt.Sprintf("%q must be jvm or postgresql", m.Runtime))
+			}
+			v.path(field+"field", m.Field, false)
+			if m.Field.IsZero() == (m.Variable == "") {
+				v.fail(field+"field", "either field or variable is required")
+			}
+		}
 	}
 	return errors.Join(v.errs...)
 }
@@ -308,9 +363,9 @@ func (v *pathValidator) name(field string, t Template) {
 	}
 }
 
-func (p PodSource) validate(intermediates []Object) error {
+func (p PodSource) validate(intermediates []Intermediate) error {
 	named := slices.Contains([]string{kindDeployment, kindStatefulSet, kindDaemonSet}, p.CreatedBy) ||
-		slices.ContainsFunc(intermediates, func(o Object) bool { return o.Kind == p.CreatedBy })
+		slices.ContainsFunc(intermediates, func(o Intermediate) bool { return o.Kind == p.CreatedBy })
 	generated := []string{"", kindReplicaSet, kindJob}
 	switch {
 	case named:

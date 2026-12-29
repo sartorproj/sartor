@@ -19,6 +19,7 @@ package metrics
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -31,19 +32,68 @@ const (
 	KindDaemonSet   = "DaemonSet"
 )
 
+// PodsBy tells what creates the pods of a workload that is not a Deployment,
+// StatefulSet or DaemonSet.
+type PodsBy string
+
+const (
+	// PodsByReplicaSet workloads own ReplicaSets, like a Deployment does.
+	PodsByReplicaSet PodsBy = "ReplicaSet"
+	// PodsByJob workloads own Jobs, like a CronJob does.
+	PodsByJob PodsBy = "Job"
+	// PodsByItself workloads own their pods.
+	PodsByItself PodsBy = "Itself"
+)
+
+const (
+	kindJob     = "Job"
+	kindCronJob = "CronJob"
+)
+
 // k8sSuffixChars is the alphabet Kubernetes uses for generated name suffixes
 // and pod-template-hash values (k8s.io/apimachinery/pkg/util/rand).
 const k8sSuffixChars = "[bcdfghjklmnpqrstvwxz2456789]"
 
 // Workload identifies the workload whose pods are queried.
 type Workload struct {
-	// Kind is Deployment, StatefulSet or DaemonSet.
+	// Kind is Deployment, StatefulSet or DaemonSet, or any other kind with
+	// Pods set.
 	Kind string
 	// Name is the workload name.
 	Name string
 	// Cluster is matched against the source's cluster label, if one is set.
 	Cluster string
+	// Pods is empty for a Deployment, StatefulSet or DaemonSet.
+	Pods PodsBy
+	// Others are the names of more objects of Kind whose pods are queried
+	// together with those of Name, separated by commas. A Workload is
+	// comparable, which a slice would prevent.
+	Others string
 }
+
+// WorkloadOf returns the workload made of the objects with the given names,
+// at least one, in any order.
+func WorkloadOf(kind string, pods PodsBy, cluster string, names ...string) Workload {
+	names = slices.Compact(slices.Sorted(slices.Values(names)))
+	return Workload{Kind: kind, Name: names[0], Cluster: cluster, Pods: pods, Others: strings.Join(names[1:], ",")}
+}
+
+// Names returns the names of all objects of the workload.
+func (w Workload) Names() []string {
+	if w.Others == "" {
+		return []string{w.Name}
+	}
+	return append([]string{w.Name}, strings.Split(w.Others, ",")...)
+}
+
+// OwnsReplicaSets reports whether ReplicaSets create the workload's pods.
+func (w Workload) OwnsReplicaSets() bool {
+	return w.Kind == KindDeployment && w.Pods == "" || w.Pods == PodsByReplicaSet
+}
+
+// ReportsReplicas reports whether the usual metrics have the desired replica
+// count of the workload.
+func (w Workload) ReportsReplicas() bool { return w.Pods == "" && w.Others == "" }
 
 // PodNameRegex returns a fully anchored regular expression that matches the
 // names of pods created by the workload's controller and nothing else that the
@@ -52,6 +102,13 @@ type Workload struct {
 //   - Deployment:  <name>-<pod-template-hash>-<5 chars>
 //   - StatefulSet: <name>-<ordinal 0..9999>
 //   - DaemonSet:   <name>-<5 chars>
+//   - by ReplicaSets, such as an Argo Rollout: like a Deployment
+//   - CronJob:     <name>-<scheduled minute>-<5 chars>
+//   - Job:         <name>-<5 chars>
+//   - by other Jobs, such as a KEDA ScaledJob: <name>-<5 chars>-<5 chars>
+//   - by itself:   <name>-<number>, like a StatefulSet
+//
+// Pods of an indexed Job have the index before the last part.
 //
 // StatefulSet ordinals are capped at four digits so they can never collide
 // with a five-character DaemonSet suffix made of digits.
@@ -59,38 +116,43 @@ type Workload struct {
 // Names whose generated pod names exceed 63 characters are truncated by the
 // API server and will not match; the kube-state-metrics owner join covers them.
 func PodNameRegex(w Workload) (string, error) {
-	if w.Name == "" {
-		return "", fmt.Errorf("workload name is required")
-	}
-	suffix, err := podNameSuffix(w.Kind)
-	if err != nil {
-		return "", err
-	}
-	return "^" + regexp.QuoteMeta(w.Name) + suffix + "$", nil
+	return podNamesRegex(w, w.Names())
 }
 
 // podNameSuffix returns the regular expression of what follows the workload
 // name in the names of its pods.
-func podNameSuffix(kind string) (string, error) {
-	switch kind {
-	case KindDeployment:
-		return fmt.Sprintf("-%s{1,10}-%s{5}", k8sSuffixChars, k8sSuffixChars), nil
-	case KindStatefulSet:
-		return "-(0|[1-9][0-9]{0,3})", nil
-	case KindDaemonSet:
-		return fmt.Sprintf("-%s{5}", k8sSuffixChars), nil
-	default:
-		return "", fmt.Errorf("unsupported workload kind %q", kind)
+func podNameSuffix(w Workload) (string, error) {
+	const (
+		generated = "-" + k8sSuffixChars + "{5}"
+		hash      = "-" + k8sSuffixChars + "{1,10}"
+		number    = "-(0|[1-9][0-9]{0,3})"
+		index     = "(-[0-9]{1,5})?"
+	)
+	switch {
+	case w.OwnsReplicaSets():
+		return hash + generated, nil
+	case w.Pods == "" && w.Kind == KindStatefulSet, w.Pods == PodsByItself && w.Kind != kindJob:
+		return number, nil
+	case w.Pods == "" && w.Kind == KindDaemonSet:
+		return generated, nil
+	case w.Pods == PodsByItself:
+		return index + generated, nil
+	case w.Pods == PodsByJob && w.Kind == kindCronJob:
+		return "-[0-9]{8,10}" + index + generated, nil
+	case w.Pods == PodsByJob:
+		return generated + index + generated, nil
 	}
+	return "", fmt.Errorf("unsupported workload kind %q", w.Kind)
 }
 
 // PodNamesRegex returns one regular expression that matches exactly the pod
 // names PodNameRegex matches for any of names, all of the same kind.
-func PodNamesRegex(kind string, names []string) (string, error) {
-	if len(names) == 1 {
-		return PodNameRegex(Workload{Kind: kind, Name: names[0]})
-	}
-	suffix, err := podNameSuffix(kind)
+func PodNamesRegex(kind string, pods PodsBy, names []string) (string, error) {
+	return podNamesRegex(Workload{Kind: kind, Pods: pods}, names)
+}
+
+func podNamesRegex(w Workload, names []string) (string, error) {
+	suffix, err := podNameSuffix(w)
 	if err != nil {
 		return "", err
 	}
@@ -104,6 +166,9 @@ func PodNamesRegex(kind string, names []string) (string, error) {
 		}
 		quoted[i] = regexp.QuoteMeta(name)
 	}
+	if len(quoted) == 1 {
+		return "^" + quoted[0] + suffix + "$", nil
+	}
 	return "^(" + strings.Join(quoted, "|") + ")" + suffix + "$", nil
 }
 
@@ -113,8 +178,13 @@ func ValidateQueryTarget(namespace string, w Workload, containerName string) err
 	if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
 		return fmt.Errorf("invalid namespace %q: %s", namespace, strings.Join(errs, "; "))
 	}
-	if errs := validation.IsDNS1123Subdomain(w.Name); len(errs) > 0 {
-		return fmt.Errorf("invalid workload name %q: %s", w.Name, strings.Join(errs, "; "))
+	for _, name := range w.Names() {
+		if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
+			return fmt.Errorf("invalid workload name %q: %s", name, strings.Join(errs, "; "))
+		}
+	}
+	if w.Pods != "" && !kindRE.MatchString(w.Kind) {
+		return fmt.Errorf("invalid workload kind %q", w.Kind)
 	}
 	if containerName != "" {
 		if errs := validation.IsDNS1123Label(containerName); len(errs) > 0 {
@@ -125,6 +195,8 @@ func ValidateQueryTarget(namespace string, w Workload, containerName string) err
 }
 
 var (
+	kindRE = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+
 	labelNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 	// OpenTelemetry attribute names are dotted, for example k8s.cluster.name.
 	attributeNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_./-]*$`)
