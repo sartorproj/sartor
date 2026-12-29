@@ -181,8 +181,8 @@ func TestManagedWorkloads(t *testing.T) {
 	assert.NotNil(t, workloadRefs(got), "nil would mean every workload")
 
 	q := mustFleetQuery(t, "cluster=east&namespace=tools")
-	assert.True(t, q.matches(&items[6]))
-	assert.False(t, q.matches(&items[0]))
+	assert.True(t, q.matches(items[6].TargetIdentity()))
+	assert.False(t, q.matches(items[0].TargetIdentity()))
 }
 
 func TestFleetReport(t *testing.T) {

@@ -89,7 +89,7 @@ func CorrectOpen(ctx context.Context, p provider.Provider, req Request, body fun
 }
 
 func correctOpen(ctx context.Context, p provider.Provider, req Request, body func(Plan) string) (*Result, error) {
-	open, err := p.FindOpenPullRequest(ctx, req.Repository, req.Branch, req.BaseBranch)
+	open, err := findOpen(ctx, p, req)
 	if err != nil || open == nil {
 		return &Result{Outcome: OutcomeUnchanged}, err
 	}

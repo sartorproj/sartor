@@ -40,12 +40,15 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 	record := findChange(s.Changes, result.PR.Number, result.PR.URL)
 	if record == nil {
 		record = addChange(s, autoscalingv1alpha1.ChangeRecord{
+			Target:    req.Workload.DeepCopy(),
 			Provider:  req.Provider,
 			PRNumber:  result.PR.Number,
 			PRUrl:     result.PR.URL,
 			CreatedAt: metav1.NewTime(now),
-			Replicas:  analyzedReplicas(s),
 		})
+		if SameTarget(record.Target, s.ObservedTarget) {
+			record.Replicas = analyzedReplicas(s)
+		}
 	}
 	record.State = provider.StateOpen
 
@@ -72,7 +75,9 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 		written.Requests = mergeWritten(written.Requests, u.Requests)
 		written.Limits = mergeWritten(written.Limits, u.Limits)
 	}
-	setBaseline(record, s.LastAnalysis)
+	if SameTarget(record.Target, s.ObservedTarget) {
+		setBaseline(record, s.LastAnalysis)
+	}
 }
 
 // setBaseline records the signals of the last analysis for the written
@@ -120,11 +125,13 @@ func recordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider
 		})
 	}
 	if pr.State == provider.StateMerged && record.State != provider.StateMerged {
-		if replicas := analyzedReplicas(s); replicas != nil {
-			record.Replicas = replicas
-		}
-		if s.LastAnalysis != nil && mergedAt != nil && s.LastAnalysis.Timestamp.Before(mergedAt) {
-			setBaseline(record, s.LastAnalysis)
+		if SameTarget(record.Target, s.ObservedTarget) {
+			if replicas := analyzedReplicas(s); replicas != nil {
+				record.Replicas = replicas
+			}
+			if s.LastAnalysis != nil && mergedAt != nil && s.LastAnalysis.Timestamp.Before(mergedAt) {
+				setBaseline(record, s.LastAnalysis)
+			}
 		}
 		record.Verification = &autoscalingv1alpha1.ChangeVerification{
 			Phase: autoscalingv1alpha1.VerificationAwaitingRollout, Message: "Merged. The next analysis checks whether the values are live.",

@@ -104,7 +104,7 @@ type WorkloadSavings struct {
 	WorkloadNamespace string `json:"workloadNamespace"`
 	// Included tells whether the Tailoring counts in the savings totals.
 	Included bool `json:"included"`
-	// ExcludedReason is noAnalysis, noReplicas or noCurrentRequest; null
+	// ExcludedReason is noAnalysis, targetNotFound, noReplicas or noCurrentRequest; null
 	// when included.
 	ExcludedReason *string `json:"excludedReason"`
 	// Replicas is status.lastAnalysis.replicas; null when unknown.
@@ -198,7 +198,7 @@ func buildWorkloadRow(t *autoscalingv1alpha1.Tailoring, ts tailoringSavings, rea
 		AutoscalerKinds:     kinds,
 		AutoscalerConflicts: conflicts,
 	}
-	if a := t.Status.LastAnalysis; a != nil && a.Replicas != nil && *a.Replicas >= 0 {
+	if a := t.Status.LastAnalysis; a != nil && a.Replicas != nil && *a.Replicas >= 0 && reason != excludedTargetNotFound {
 		replicas := *a.Replicas
 		row.Replicas = &replicas
 	}

@@ -57,6 +57,7 @@ const (
 func (r *TailoringReconciler) verifyChanges(
 	ctx context.Context, src metricsapi.Source, t *autoscalingv1alpha1.Tailoring, in analysis.Input, logger logr.Logger,
 ) {
+	target := t.TargetIdentity()
 	var newest *autoscalingv1alpha1.ChangeRecord
 	for i := range t.Status.Changes {
 		c := &t.Status.Changes[i]
@@ -70,6 +71,10 @@ func (r *TailoringReconciler) verifyChanges(
 			c.Verification = &autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationAwaitingRollout}
 		}
 		before := c.Verification.Phase
+		if !SameTarget(c.Target, &target) {
+			r.leaveUnverified(c)
+			continue
+		}
 		switch before {
 		case autoscalingv1alpha1.VerificationAwaitingRollout:
 			r.awaitRollout(c, t.Status.Changes[:i], &in.View)
@@ -178,6 +183,29 @@ func (r *TailoringReconciler) observe(
 	}
 }
 
+// leaveUnverified handles a change of a workload that the Tailoring no longer
+// targets, so that is not looked at. The check goes on when the target is
+// changed back in time.
+func (r *TailoringReconciler) leaveUnverified(c *autoscalingv1alpha1.ChangeRecord) {
+	v, now := c.Verification, r.clock()
+	switch v.Phase {
+	case autoscalingv1alpha1.VerificationAwaitingRollout, autoscalingv1alpha1.VerificationObserving:
+	default:
+		return
+	}
+	end := c.CreatedAt.Add(rolloutTimeout)
+	if c.MergedAt != nil {
+		end = c.MergedAt.Add(rolloutTimeout)
+	}
+	if v.ObserveUntil != nil {
+		end = v.ObserveUntil.Add(signalsTimeout)
+	}
+	v.Message = fmt.Sprintf("The Tailoring no longer targets %s, so the change is not checked.", c.Target)
+	if now.After(end) {
+		v.Phase = autoscalingv1alpha1.VerificationInconclusive
+	}
+}
+
 func observingText(v *autoscalingv1alpha1.ChangeVerification) string {
 	return fmt.Sprintf("The values are live. Watching for OOM kills and cpu throttling until %s.", v.ObserveUntil.UTC().Format("2006-01-02 15:04 UTC"))
 }
@@ -226,7 +254,7 @@ func notLive(written []autoscalingv1alpha1.ContainerResourcesRecord, view *analy
 func replacement(c *autoscalingv1alpha1.ChangeRecord, newer []autoscalingv1alpha1.ChangeRecord) *autoscalingv1alpha1.ChangeRecord {
 	for i := range newer {
 		n := &newer[i]
-		if n.State == provider.StateMerged && slices.ContainsFunc(n.Written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool {
+		if n.State == provider.StateMerged && SameTarget(n.Target, c.Target) && slices.ContainsFunc(n.Written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool {
 			return containerRecord(c.Written, w.Name) != nil
 		}) {
 			return n

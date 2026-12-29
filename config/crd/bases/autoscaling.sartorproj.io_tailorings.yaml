@@ -537,6 +537,38 @@ spec:
                       - merged
                       - closed
                       type: string
+                    target:
+                      description: |-
+                        Target is the workload the PR or MR changes. It can differ from
+                        spec.target when that was changed later. Unset when it is not known.
+                      properties:
+                        cluster:
+                          description: Cluster is the cluster of the workload; empty
+                            when spec.target names none.
+                          type: string
+                        component:
+                          description: |-
+                            Component is the part of the workload that is sized, for kinds that run
+                            several; empty for the others.
+                          type: string
+                        group:
+                          description: Group is the API group of the workload; empty
+                            for the core group.
+                          type: string
+                        kind:
+                          description: Kind is the kind of the workload.
+                          type: string
+                        name:
+                          description: Name is the name of the workload.
+                          type: string
+                        namespace:
+                          description: Namespace is the namespace of the workload.
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      - namespace
+                      type: object
                     verification:
                       description: |-
                         Verification tells whether the workload still had enough CPU and memory
@@ -2041,9 +2073,44 @@ spec:
                 description: |-
                   ObservedGeneration is the metadata.generation of the spec that
                   LastAnalysis was computed from. Spec changes are picked up by the next
-                  scheduled analysis; they do not trigger one.
+                  scheduled analysis. Only a change of the target triggers one.
                 format: int64
                 type: integer
+              observedTarget:
+                description: |-
+                  ObservedTarget is the workload that LastAnalysis and the rest of this
+                  status describe. When it differs from spec.target, they do not apply to
+                  the new target: they are removed when the analysis of that one starts,
+                  except for the pull requests, which name their own target in Changes.
+                  Unset when the status was last written by a version without this field.
+                properties:
+                  cluster:
+                    description: Cluster is the cluster of the workload; empty when
+                      spec.target names none.
+                    type: string
+                  component:
+                    description: |-
+                      Component is the part of the workload that is sized, for kinds that run
+                      several; empty for the others.
+                    type: string
+                  group:
+                    description: Group is the API group of the workload; empty for
+                      the core group.
+                    type: string
+                  kind:
+                    description: Kind is the kind of the workload.
+                    type: string
+                  name:
+                    description: Name is the name of the workload.
+                    type: string
+                  namespace:
+                    description: Namespace is the namespace of the workload.
+                    type: string
+                required:
+                - kind
+                - name
+                - namespace
+                type: object
               oomKilledContainers:
                 description: |-
                   OOMKilledContainers lists the containers whose last termination was an

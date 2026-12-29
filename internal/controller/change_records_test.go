@@ -64,8 +64,9 @@ func TestChangeRecords_WriteBack(t *testing.T) {
 
 	f.reconciler.reconcileGitOps(ctx, tl, atelier, wbLive(), logr.Discard())
 	require.Len(t, tl.Status.Changes, 1)
+	target := tl.TargetIdentity()
 	want := autoscalingv1alpha1.ChangeRecord{
-		Provider: "github", PRNumber: 1, PRUrl: tl.Status.PRUrl, State: "open",
+		Target: &target, Provider: "github", PRNumber: 1, PRUrl: tl.Status.PRUrl, State: "open",
 		CreatedAt: metav1.NewTime(now), Replicas: ptr.To[int32](3),
 		Before:  []autoscalingv1alpha1.ContainerResourcesRecord{containerValues("api", values("100m", "128Mi"), nil)},
 		Written: []autoscalingv1alpha1.ContainerResourcesRecord{containerValues("api", values("130m", ""), nil)},
@@ -129,9 +130,10 @@ func TestRecordWrittenChange_Containers(t *testing.T) {
 		"sidecar": {Requests: values("100m", "")},
 		"proxy":   {},
 	}
+	workload := autoscalingv1alpha1.TargetIdentity{Group: "apps", Kind: "Deployment", Namespace: "apps", Name: "example-api"}
 	record := func(result writeback.Result, updates ...writer.ResourceUpdate) {
 		result.PR = pr
-		recordWrittenChange(s, writeback.Request{Live: live, Updates: updates}, &result, time.Now())
+		recordWrittenChange(s, writeback.Request{Workload: workload, Live: live, Updates: updates}, &result, time.Now())
 	}
 
 	record(writeback.Result{Skipped: []string{"proxy"}},
@@ -144,7 +146,7 @@ func TestRecordWrittenChange_Containers(t *testing.T) {
 
 	require.Len(t, s.Changes, 1)
 	assertChange(t, autoscalingv1alpha1.ChangeRecord{
-		PRNumber: 4, PRUrl: pr.URL, State: "open", CreatedAt: s.Changes[0].CreatedAt,
+		Target: &workload, PRNumber: 4, PRUrl: pr.URL, State: "open", CreatedAt: s.Changes[0].CreatedAt,
 		Before: []autoscalingv1alpha1.ContainerResourcesRecord{
 			containerValues("app", values("1", "1Gi"), values("", "2Gi")), containerValues("sidecar", values("100m", ""), nil),
 		},

@@ -626,6 +626,14 @@ type TailoringStatus struct {
 	// +optional
 	ConsecutiveFailures int32 `json:"consecutiveFailures,omitempty"`
 
+	// ObservedTarget is the workload that LastAnalysis and the rest of this
+	// status describe. When it differs from spec.target, they do not apply to
+	// the new target: they are removed when the analysis of that one starts,
+	// except for the pull requests, which name their own target in Changes.
+	// Unset when the status was last written by a version without this field.
+	// +optional
+	ObservedTarget *TargetIdentity `json:"observedTarget,omitempty"`
+
 	// TargetFound indicates if the target workload exists.
 	// +optional
 	TargetFound bool `json:"targetFound,omitempty"`
@@ -636,7 +644,7 @@ type TailoringStatus struct {
 
 	// ObservedGeneration is the metadata.generation of the spec that
 	// LastAnalysis was computed from. Spec changes are picked up by the next
-	// scheduled analysis; they do not trigger one.
+	// scheduled analysis. Only a change of the target triggers one.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 

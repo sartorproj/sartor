@@ -163,7 +163,7 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 			"(peak-pod memory, observed peak, runtime memory cap, autoscaler, LimitRange, node size) with whether each " +
 			"changed a value, and warnings to act on, " +
 			"and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, " +
-			"ignored, targetNotFound, podsDisagree). Results are sorted by cluster, namespace and workload and paginated: " +
+			"ignored, targetNotFound, podsDisagree, targetChanged, targetUnknown, otherTargetPullRequest). Results are sorted by cluster, namespace and workload and paginated: " +
 			"at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
 		InputSchema: mustInputSchema[listRecommendationsInput](nil),
 		Annotations: readOnlyAnnotations("List recommendations"),
@@ -361,6 +361,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 		}
 		return nil, nil, fmt.Errorf("reading Tailoring %s/%s: %w", in.Namespace, in.Name, err)
 	}
+	hideOtherTarget(t)
 	explanation := buildExplanationResponse(t)
 	status := *t.Status.DeepCopy()
 	if status.LastAnalysis != nil {

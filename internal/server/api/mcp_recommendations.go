@@ -79,6 +79,9 @@ const (
 	skipInvalidWriteBack = "invalidWriteBack"
 	skipNoChange         = "noChange"
 	skipRanShort         = "ranShort"
+	skipTargetChanged    = "targetChanged"
+	skipTargetUnknown    = "targetUnknown"
+	skipOtherTargetPR    = "otherTargetPullRequest"
 )
 
 // Results of one workload of apply_recommendations.
@@ -235,6 +238,9 @@ func (h *Handler) listMatchingTailorings(ctx context.Context, f recommendationFi
 	if err := h.client.List(ctx, list, opts...); err != nil {
 		return nil, fmt.Errorf("listing Tailorings: %w", err)
 	}
+	for i := range list.Items {
+		hideOtherTarget(&list.Items[i])
+	}
 	items := slices.DeleteFunc(list.Items, func(t autoscalingv1alpha1.Tailoring) bool { return !f.matches(&t) })
 	slices.SortFunc(items, func(a, b autoscalingv1alpha1.Tailoring) int {
 		return cmp.Or(
@@ -253,6 +259,9 @@ func (h *Handler) listMatchingTailorings(ctx context.Context, f recommendationFi
 func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 	a := t.Status.LastAnalysis
 	switch {
+	case t.TargetChanged():
+		return skipTargetChanged, fmt.Sprintf("the last analysis is of %s, and the Tailoring now targets %s: wait for the analysis of that workload",
+			t.Status.ObservedTarget, t.TargetIdentity())
 	case a == nil || len(a.Containers) == 0:
 		return skipNoRecommendation, "no recommendation yet: the Tailoring has not been analyzed, or no container had usage samples"
 	case t.Spec.Paused:
@@ -265,6 +274,13 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 	if c := meta.FindStatusCondition(t.Status.Conditions, controller.ConditionTypeReady); c != nil && c.Reason == controller.ReasonPodsDisagree {
 		return skipPodsDisagree, "the workload's pods report different requests or limits (for example during a rollout); " +
 			"the controller writes nothing until the next analysis"
+	}
+	if controller.AnalysisTargetUnknown(t) {
+		return skipTargetUnknown, "the spec was edited after the last analysis, which does not say which workload it is of; it can be applied after the next successful analysis"
+	}
+	if c := controller.OtherTargetPullRequest(t); c != nil {
+		return skipOtherTargetPR, fmt.Sprintf("pull request #%d for %s is still open; merge or close it, so that the values for %s get their own",
+			c.PRNumber, c.Target, t.TargetIdentity())
 	}
 	if t.Spec.WriteBack.Type == autoscalingv1alpha1.WriteBackTypeHelm && a.Explanation == nil {
 		return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
@@ -338,7 +354,7 @@ type MCPEstimatedSaving struct {
 	Replicas  *int32   `json:"replicas,omitempty"`
 	CPUCores  *float64 `json:"cpuCores,omitempty"`
 	MemoryGiB *float64 `json:"memoryGiB,omitempty"`
-	// Unavailable is noAnalysis, noReplicas or noCurrentRequest when no
+	// Unavailable is noAnalysis, targetNotFound, noReplicas or noCurrentRequest when no
 	// saving can be estimated.
 	Unavailable string `json:"unavailable,omitempty"`
 }
@@ -760,6 +776,16 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.TailoringReconcile
 		item.Result, item.Message = applyFailed, fmt.Sprintf("not attempted: %v", err)
 		return
 	}
+	key := client.ObjectKeyFromObject(w.tailoring)
+	current := &autoscalingv1alpha1.Tailoring{}
+	if err := h.client.Get(ctx, key, current); err != nil {
+		item.Result, item.Message = applyFailed, fmt.Sprintf("nothing was written: reading the Tailoring: %v", err)
+		return
+	}
+	if current.UID != w.tailoring.UID || current.Generation != w.tailoring.Generation {
+		item.Result, item.Message = applyFailed, "nothing was written: the Tailoring was edited after the plan was made; call again"
+		return
+	}
 	result, err := writeback.Apply(ctx, p, w.request)
 	if err != nil {
 		item.Result, item.Message = applyFailed, err.Error()
@@ -778,7 +804,6 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.TailoringReconcile
 	if text := controller.ShortfallText(result); text != "" {
 		warnings = append(warnings, strings.TrimPrefix(text, ". "))
 	}
-	key := client.ObjectKeyFromObject(w.tailoring)
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &autoscalingv1alpha1.Tailoring{}
 		if err := h.client.Get(ctx, key, current); err != nil {

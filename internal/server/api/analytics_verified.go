@@ -137,11 +137,15 @@ func verifiedRequests(
 		change int
 		saved  int64
 	}
+	type container struct {
+		target autoscalingv1alpha1.TargetIdentity
+		name   string
+	}
 	type history struct {
 		steps []step
 		value int64
 	}
-	containers := map[string]*history{}
+	containers := map[container]*history{}
 	moveTo := func(h *history, value int64) {
 		moved := value - h.value
 		for i := len(h.steps) - 1; i >= 0 && moved != 0; i-- {
@@ -167,18 +171,22 @@ func verifiedRequests(
 				continue
 			}
 			before := effectiveRequest(recordOf(c.Before, w.Name), request, milli)
-			h := containers[w.Name]
+			key := container{changeTarget(t, c), w.Name}
+			h := containers[key]
 			if h == nil {
 				h = &history{}
-				containers[w.Name] = h
+				containers[key] = h
 			}
 			moveTo(h, before)
 			h.steps, h.value = append(h.steps, step{i, before - written}), written
 		}
 	}
 	out := make([]int64, len(t.Status.Changes))
-	for name, h := range containers {
-		if live := liveResources(t, name); live != nil {
+	// The live values say nothing about a workload targeted earlier, so what
+	// was verified there stays.
+	analyzed := changeTarget(t, &autoscalingv1alpha1.ChangeRecord{})
+	for c, h := range containers {
+		if live := liveResources(t, c.name); live != nil && c.target == analyzed {
 			moveTo(h, effectiveRequest(*live, request, milli))
 		}
 		for _, s := range h.steps {
@@ -223,7 +231,7 @@ func buildVerifiedSavingsReport(items []autoscalingv1alpha1.Tailoring, prices Sa
 				continue
 			}
 			row := VerifiedChange{
-				Cluster: t.Spec.Target.Cluster, Namespace: t.Namespace, Tailoring: t.Name,
+				Cluster: changeTarget(t, c).Cluster, Namespace: t.Namespace, Tailoring: t.Name,
 				Provider: c.Provider, PRNumber: c.PRNumber, PRUrl: c.PRUrl, Phase: verificationPhase(c),
 				MergedAt: timeText(c.MergedAt), RolledOutAt: timeText(c.RolledOutAt),
 			}

@@ -905,7 +905,7 @@ func TestGetWorkloadSavings_Response(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code)
 		body := rec.Body.String()
 		assert.Contains(t, body, `"workloads":[],"total":0,"offset":0,"limit":50,"nextOffset":null,"sort":"cluster","order":"asc"`)
-		assert.Contains(t, body, `"tailorings":{"total":0,"included":0,"skippedNoAnalysis":0,"skippedNoReplicas":0,"skippedNoCurrentRequest":0}`)
+		assert.Contains(t, body, `"tailorings":{"total":0,"included":0,"skippedNoAnalysis":0,"skippedTargetNotFound":0,"skippedNoReplicas":0,"skippedNoCurrentRequest":0}`)
 		assert.Contains(t, body, `"netPercent":null`)
 		assert.NotContains(t, body, `"pricing"`)
 	})
