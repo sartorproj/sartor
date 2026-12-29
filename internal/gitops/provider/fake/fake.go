@@ -30,7 +30,6 @@ import (
 type pullRequest struct {
 	provider.PullRequest
 	head, base string
-	body       string
 }
 
 // Provider is an in-memory provider.Provider that records every call.
@@ -110,7 +109,7 @@ func (p *Provider) Body(number int) string {
 	defer p.mu.Unlock()
 	for _, pr := range p.prs {
 		if pr.Number == number {
-			return pr.body
+			return pr.Body
 		}
 	}
 	return ""
@@ -295,11 +294,11 @@ func (p *Provider) CreatePullRequest(_ context.Context, req provider.CreatePRReq
 			URL:    fmt.Sprintf("https://github.example/%s/pull/%d", req.Repository, len(p.prs)+1),
 			State:  provider.StateOpen,
 			Title:  req.Title,
+			Body:   req.Body,
 			Labels: append([]string(nil), req.Labels...),
 		},
 		head: req.HeadBranch,
 		base: req.BaseBranch,
-		body: req.Body,
 	}
 	p.prs = append(p.prs, pr)
 	if p.CreatePRErr != nil {
@@ -326,7 +325,7 @@ func (p *Provider) UpdatePullRequest(_ context.Context, _ string, number int, ti
 	p.record(fmt.Sprintf("UpdatePullRequest %d", number))
 	for _, pr := range p.prs {
 		if pr.Number == number {
-			pr.Title, pr.body = title, body
+			pr.Title, pr.Body = title, body
 			c := p.view(pr)
 			return &c, nil
 		}

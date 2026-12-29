@@ -100,6 +100,7 @@ func TestReconcile_LowConfidenceStillRaises(t *testing.T) {
 
 func TestReconcile_LowConfidenceKeepsTheOpenPullRequest(t *testing.T) {
 	fx := shrinkThenRunShort(t, nil)
+	assert.Contains(t, fx.git.Body(1), "CPU throttling was not detected")
 	before, _ := fx.git.File("sartor/apps/web", mmPath)
 	commits, body := fx.git.Commits(), fx.git.Body(1)
 	fx.backend.set(func(b *metricsBackend) {
@@ -117,7 +118,7 @@ func TestReconcile_LowConfidenceKeepsTheOpenPullRequest(t *testing.T) {
 	after, _ := fx.git.File("sartor/apps/web", mmPath)
 	assert.Equal(t, before, after, "neither lowered further nor taken back")
 	assert.Equal(t, commits, fx.git.Commits())
-	assert.Equal(t, body, fx.git.Body(1))
+	assert.Equal(t, writer.WithThrottlingWarning(body, nil), fx.git.Body(1), "only the warning goes, now that the throttling is known")
 }
 
 // TestPrepareWriteBack_LowConfidence: an explicit request writes what the

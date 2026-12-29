@@ -159,7 +159,7 @@ func snapshotQuery(sel podSelector) (string, error) {
 		tag(fmt.Sprintf(`max by (verticalpodautoscaler) (kube_verticalpodautoscaler_labels{%s, target_kind=%s, target_name=%s})`, scope, kind, name), sourceLabel, srcVPA),
 		tag(fmt.Sprintf(`max by (verticalpodautoscaler, update_mode) (kube_verticalpodautoscaler_spec_updatepolicy_updatemode{%s, target_kind=%s, target_name=%s} == 1)`,
 			scope, kind, name), sourceLabel, srcVPAMode),
-		tag(fmt.Sprintf(`max by (verticalpodautoscaler, container, %s) (label_replace({%s, __name__=~%q}, %q, "$1_$2", "__name__", %q) `+
+		tag(fmt.Sprintf(`max by (verticalpodautoscaler, container, %s) (label_replace({%s, __name__=~%q}, %q, "${1}allowed_$2", "__name__", %q) `+
 			`* on (namespace, verticalpodautoscaler) group_left() max by (namespace, verticalpodautoscaler) (kube_verticalpodautoscaler_labels{%s, target_kind=%s, target_name=%s}))`,
 			boundLabel, scope, vpaBoundMetrics, boundLabel, vpaBoundMetrics, scope, kind, name), sourceLabel, srcVPABound),
 		tag(replicas, sourceLabel, srcReplicas),

@@ -180,8 +180,8 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		OwnerJoinOnly: r.metricsOnly(),
 	})
 	if err != nil {
-		logger.Error(err, "Failed to create Prometheus client")
-		reason, message := metricsSourceFailure(err)
+		logger.Error(err, "Failed to create metrics client")
+		reason, message := metricsSourceFailure(atelier, err)
 		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, reason, message)
 	}
 
@@ -425,15 +425,19 @@ func (r *TailoringReconciler) getAtelier(ctx context.Context) (*autoscalingv1alp
 
 // metricsSourceFailure returns the reason and message of the Analyzed
 // condition for an error of factory.New.
-func metricsSourceFailure(err error) (reason, message string) {
-	if !factory.IsCredentialsError(err) {
-		return "PrometheusClientError", err.Error()
+func metricsSourceFailure(atelier *autoscalingv1alpha1.Atelier, err error) (reason, message string) {
+	prefix := "MetricsSource"
+	if atelier.Spec.MetricsSourceType() == autoscalingv1alpha1.MetricsSourcePrometheus {
+		prefix = "Prometheus"
 	}
-	reason = "PrometheusConfigError"
+	if !factory.IsCredentialsError(err) {
+		return prefix + "ClientError", err.Error()
+	}
+	reason = prefix + "ConfigError"
 	if IsSecretNamespaceError(err) {
 		reason = ReasonSecretNamespaceNotAllowed
 	}
-	return reason, fmt.Sprintf("failed to get Prometheus secret: %v", err)
+	return reason, fmt.Sprintf("failed to get %s secret: %v", factory.DisplayName(atelier), err)
 }
 
 // SafetyRails extracts safety rails from the Atelier.

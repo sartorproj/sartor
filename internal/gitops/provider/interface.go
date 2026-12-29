@@ -52,6 +52,8 @@ type PullRequest struct {
 	State string
 	// Title is the PR title.
 	Title string
+	// Body is the PR description.
+	Body string
 	// Labels are the labels on the PR.
 	Labels []string
 	// IsMerged indicates if the PR has been merged; true exactly when State is StateMerged.

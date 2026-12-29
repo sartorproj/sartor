@@ -234,6 +234,9 @@
                 "clamped": true,
                 "message": "The memory limit was raised from 840.4Mi to 910.6Mi, the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails); under limit-equals-request the request follows."
               }
+            ],
+            "warnings": [
+              "CPU throttling was not detected due to lack of signal: the metrics source has no usable throttling counters for this container. If its cpu limit throttles it, the measured cpu usage is too low and so is the recommendation."
             ]
           }
         ],
@@ -307,7 +310,7 @@
         "maxChangePercent": 1000
       },
       "confidence": 70,
-      "reason": "CPU usage of container app repeats daily (24h autocorrelation 1.00) and peaks at 4.0x its daily low, so a seasonal profile fits better than a flat percentile.",
+      "reason": "CPU usage of container app repeats daily (24h autocorrelation 1.00) and peaks at 4.0x its daily low, so a seasonal profile fits better than a flat percentile. CPU throttling was not detected due to lack of signal for container app.",
       "evidence": [
         {
           "key": "history",

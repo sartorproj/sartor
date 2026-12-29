@@ -255,6 +255,9 @@
                 "clamped": true,
                 "message": "The memory limit was raised from 360Mi to 512Mi, the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails); under limit-equals-request the request follows."
               }
+            ],
+            "warnings": [
+              "CPU throttling was not detected due to lack of signal: the metrics source has no usable throttling counters for this container. If its cpu limit throttles it, the measured cpu usage is too low and so is the recommendation."
             ]
           }
         ],
@@ -325,7 +328,7 @@
       "pattern": "unknown",
       "strategy": "percentile",
       "confidence": 0,
-      "reason": "The usage pattern is not known yet: CPU usage of container app: no history.",
+      "reason": "The usage pattern is not known yet: CPU usage of container app: no history. CPU throttling was not detected due to lack of signal for container app.",
       "evidence": [
         {
           "key": "oomKills",

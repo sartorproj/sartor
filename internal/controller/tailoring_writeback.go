@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -29,10 +30,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender"
+	"github.com/sartorproj/sartor/internal/recommender/pattern"
 )
 
 const (
@@ -177,6 +180,7 @@ func (r *TailoringReconciler) prepareWriteBack(
 	req.LiveFromPods = r.metricsOnly()
 	req.AlignedResources = alignedResources(tailoring)
 	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
+	req.Undetected = undetectedThrottling(tailoring, plan)
 	req.Body = buildPRBody(tailoring, plan)
 	return req, plan, nil
 }
@@ -299,8 +303,10 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) 
 	opts := prDescriptionOptions(tailoring, plan)
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		if rec := tailoring.Status.ProfileRecommendation; rec != nil && rec.Applied {
+			// The warning about the throttling has its own place.
+			why, _, _ := strings.Cut(rec.Reason, " "+pattern.ThrottlingNotDetected)
 			opts.Policy = append([]string{fmt.Sprintf("Sized with %s instead of FitProfile %s: %s",
-				appliedProfileText(rec), tailoring.Spec.FitProfileRef.Name, rec.Reason)}, opts.Policy...)
+				appliedProfileText(rec), tailoring.Spec.FitProfileRef.Name, why)}, opts.Policy...)
 		}
 		for _, c := range ex.Containers {
 			var notes []string
@@ -309,7 +315,11 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) 
 					notes = append(notes, fmt.Sprintf("%s guard (%s): %s", g.Guard, g.Resource, g.Message))
 				}
 			}
-			notes = append(notes, c.Warnings...)
+			for _, w := range c.Warnings {
+				if w != analysis.ThrottlingNotDetected {
+					notes = append(notes, w)
+				}
+			}
 			opts.Notes[c.Name] = notes
 		}
 	}
@@ -319,11 +329,37 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) 
 	return writer.GeneratePRDescriptionDetailed(plan.Updates, opts)
 }
 
+// undetectedThrottling returns the containers in the pull request that have a cpu
+// limit and whose throttling is unknown: those plan updates, and those an open
+// pull request changes already.
+func undetectedThrottling(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) []string {
+	s := &tailoring.Status
+	if s.LastAnalysis.Explanation == nil {
+		return nil
+	}
+	written := map[string]bool{}
+	for _, u := range plan.Updates {
+		written[u.ContainerName] = true
+	}
+	if change := findChange(s.Changes, s.PRNumber, s.PRUrl); change != nil && s.PRState == autoscalingv1alpha1.PRStateOpen {
+		for _, w := range change.Written {
+			written[w.Name] = true
+		}
+	}
+	var out []string
+	for _, c := range s.LastAnalysis.Explanation.Containers {
+		if written[c.Name] && slices.Contains(c.Warnings, analysis.ThrottlingNotDetected) {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
 // prDescriptionOptions describes the workload and its last analysis.
 func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan) writer.PRDescriptionOptions {
-	analysis := tailoring.Status.LastAnalysis
+	last := tailoring.Status.LastAnalysis
 	metrics := make(map[string]*writer.MetricsInfo)
-	for _, c := range analysis.Containers {
+	for _, c := range last.Containers {
 		metrics[c.Name] = &writer.MetricsInfo{
 			P95CPU:    quantityString(c.P95CPU),
 			P99CPU:    quantityString(c.P99CPU),
@@ -332,8 +368,8 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 		}
 	}
 	opts := writer.PRDescriptionOptions{
-		Confidence:       confidenceText(analysis.Confidence),
-		AnalysisWindow:   analysis.AnalysisWindow.Duration.String(),
+		Confidence:       confidenceText(last.Confidence),
+		AnalysisWindow:   last.AnalysisWindow.Duration.String(),
 		TargetName:       tailoring.Spec.Target.Name,
 		TargetKind:       tailoring.Spec.Target.Kind,
 		Namespace:        tailoring.TargetNamespace(),
@@ -342,8 +378,9 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 		Metrics:          metrics,
 		Notes:            map[string][]string{},
 		Skipped:          plan.Skipped,
+		Undetected:       undetectedThrottling(tailoring, plan),
 	}
-	if ex := analysis.Explanation; ex != nil {
+	if ex := last.Explanation; ex != nil {
 		opts.Policy = policyLines(ex.Policy)
 	}
 	return opts

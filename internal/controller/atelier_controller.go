@@ -41,7 +41,11 @@ import (
 )
 
 const (
-	// ConditionTypePrometheusConnected indicates Prometheus connectivity.
+	// ConditionTypeMetricsSourceConnected indicates connectivity of the
+	// metrics backend, whichever it is.
+	ConditionTypeMetricsSourceConnected = "MetricsSourceConnected"
+	// ConditionTypePrometheusConnected indicates Prometheus connectivity. Only
+	// set when Prometheus is the metrics backend.
 	ConditionTypePrometheusConnected = "PrometheusConnected"
 	// ConditionTypeGitProviderConnected indicates Git provider connectivity.
 	ConditionTypeGitProviderConnected = "GitProviderConnected"
@@ -109,21 +113,7 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		meta.RemoveStatusCondition(&atelier.Status.Conditions, ConditionTypeDurationsValid)
 	}
 
-	// Check Prometheus connectivity
-	promErr := r.checkPrometheusConnection(ctx, atelier)
-	prometheusConnected := promErr == nil
-	atelier.Status.PrometheusConnected = prometheusConnected
-	atelier.Status.LastPrometheusCheck = &metav1.Time{Time: time.Now()}
-
-	switch {
-	case prometheusConnected:
-		r.setCondition(atelier, ConditionTypePrometheusConnected, metav1.ConditionTrue, "Connected", "Prometheus connection successful")
-	case IsSecretNamespaceError(promErr):
-		r.setCondition(atelier, ConditionTypePrometheusConnected, metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, promErr.Error())
-	default:
-		r.setCondition(atelier, ConditionTypePrometheusConnected, metav1.ConditionFalse, "ConnectionFailed",
-			fmt.Sprintf("Failed to connect to Prometheus: %v", promErr))
-	}
+	metricsConnected := r.updateMetricsSourceStatus(atelier, r.checkMetricsSourceConnection(ctx, atelier))
 
 	// Check Git provider connectivity
 	if r.EnableGitWriteBack {
@@ -169,7 +159,8 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	logger.Info("Atelier reconciled",
-		"prometheusConnected", prometheusConnected,
+		"metricsSource", atelier.Status.MetricsSourceType,
+		"metricsSourceConnected", metricsConnected,
 		"gitConnected", atelier.Status.GitProviderConnected,
 		"argoCDConnected", atelier.Status.ArgoCDConnected,
 		"managedTailorings", atelier.Status.ManagedTailorings)
@@ -199,7 +190,7 @@ func unreadableDurations(atelier *autoscalingv1alpha1.Atelier) string {
 // validateSecretRefs checks that every secretRef in the Atelier can be read
 // under the controller-namespace restriction.
 func validateSecretRefs(atelier *autoscalingv1alpha1.Atelier, controllerNamespace string) error {
-	refs := []*corev1.SecretReference{atelier.Spec.Prometheus.SecretRef, &atelier.Spec.GitProvider.SecretRef}
+	refs := []*corev1.SecretReference{factory.SecretRef(atelier), &atelier.Spec.GitProvider.SecretRef}
 	if atelier.Spec.ArgoCD != nil {
 		refs = append(refs, atelier.Spec.ArgoCD.SecretRef)
 	}
@@ -215,19 +206,48 @@ func validateSecretRefs(atelier *autoscalingv1alpha1.Atelier, controllerNamespac
 	return errors.Join(errs...)
 }
 
-// checkPrometheusConnection tests the Prometheus connection. It returns nil
-// when the server answers queries.
-func (r *AtelierReconciler) checkPrometheusConnection(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) error {
+// updateMetricsSourceStatus records the result of the metrics backend's
+// connectivity check and reports whether it succeeded. PrometheusConnected
+// and its status fields are only kept while Prometheus is the backend.
+func (r *AtelierReconciler) updateMetricsSourceStatus(atelier *autoscalingv1alpha1.Atelier, err error) bool {
+	name := factory.DisplayName(atelier)
+	status, reason, message := metav1.ConditionTrue, "Connected", name+" connection successful"
+	switch {
+	case err == nil:
+	case IsSecretNamespaceError(err):
+		status, reason, message = metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error()
+	default:
+		status, reason, message = metav1.ConditionFalse, "ConnectionFailed", fmt.Sprintf("Failed to connect to %s: %v", name, err)
+	}
+
+	now := &metav1.Time{Time: time.Now()}
+	st := &atelier.Status
+	st.MetricsSourceType, st.MetricsSourceConnected, st.LastMetricsSourceCheck = atelier.Spec.MetricsSourceType(), err == nil, now
+	r.setCondition(atelier, ConditionTypeMetricsSourceConnected, status, reason, message)
+
+	if st.MetricsSourceType == autoscalingv1alpha1.MetricsSourcePrometheus {
+		st.PrometheusConnected, st.LastPrometheusCheck = err == nil, now
+		r.setCondition(atelier, ConditionTypePrometheusConnected, status, reason, message)
+	} else {
+		st.PrometheusConnected, st.LastPrometheusCheck = false, nil
+		meta.RemoveStatusCondition(&st.Conditions, ConditionTypePrometheusConnected)
+	}
+	return err == nil
+}
+
+// checkMetricsSourceConnection tests the connection to the metrics backend. It
+// returns nil when the backend answers queries.
+func (r *AtelierReconciler) checkMetricsSourceConnection(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) error {
 	logger := log.FromContext(ctx)
 
-	promClient, err := factory.New(ctx, r.Client, atelier, r.ControllerNamespace, factory.Options{})
+	source, err := factory.New(ctx, r.Client, atelier, r.ControllerNamespace, factory.Options{})
 	if err != nil {
-		logger.Error(err, "Failed to create Prometheus client")
+		logger.Error(err, "Failed to create metrics client")
 		return err
 	}
 
-	if err := promClient.CheckConnection(ctx); err != nil {
-		logger.Error(err, "Prometheus connection check failed")
+	if err := source.CheckConnection(ctx); err != nil {
+		logger.Error(err, "Metrics source connection check failed")
 		return err
 	}
 

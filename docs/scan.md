@@ -103,7 +103,7 @@ team-03/Deployment/example-283:
 
 - **Under-provisioned workloads** have too little. They are listed apart from the savings, with what their recommendation adds.
 - A workload that was **OOM-killed or throttled** in the window is protected: it never counts as a saving. Only what it needs more is counted, so the total is not overstated. Its recommendation can still make another container of the pod smaller.
-- **unknown** in the column "OOM / throttling" means that the metrics backend does not have those metrics. It does not mean that the workload is healthy.
+- **unknown** in the column "OOM / throttling" means that the metrics backend does not have those metrics. It does not mean that the workload is healthy. When the throttling of a container with a cpu limit is unknown, its recommendation may be too low, and the notes [say so](configuration.md#throttling-not-detected).
 - Savings are net: what requests shrink minus what they grow, times the replicas. A container without a request has nothing to compare with and counts as neither.
 - A lower request saves money only when it leads to fewer or smaller nodes. Take the amount as the value of the resources that become free.
 - Workloads without usage data and those scaled to zero are listed as skipped and are not part of the totals.

@@ -22,13 +22,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
 const (
 	// ThrottledPercent is the share of throttled cpu periods from which a
 	// container counts as short of cpu.
-	ThrottledPercent = 25
+	ThrottledPercent = metrics.ThrottledPercent
 	// ThrottleWarnPercent is the share from which throttling is only reported.
 	ThrottleWarnPercent = 5
 

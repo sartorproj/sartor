@@ -194,6 +194,8 @@ Every analysis classifies the usage of the workload and recommends settings in `
 
 A workload is judged by all its containers that are not excluded: it is seasonal or bursty when one of them is, and steady only when all are. Containers that are injected into the pods don't count. A weekly pattern needs an analysis window of at least 21 days.
 
+Whether a container was throttled is only known when the metrics source has cAdvisor's throttling counters. Without them a throttled workload can be classified as `steady`, because its cpu limit flattens the usage. The reason then ends with "CPU throttling was not detected due to lack of signal" and the names of the containers; see [Throttling not detected](configuration.md#throttling-not-detected).
+
 The recommendation is information only, unless the Tailoring sets `fitProfileMode: auto`; see [FitProfile recommendation](configuration.md#fitprofile-recommendation).
 
 ## Creating Custom Strategies

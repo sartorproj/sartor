@@ -19,6 +19,7 @@ package writeback
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,6 +123,36 @@ func TestApplyIsIdempotent(t *testing.T) {
 			base, _ := p.File("main", tt.file)
 			assert.Equal(t, tt.files[tt.file], base, "base branch is never written")
 		})
+	}
+}
+
+// TestApplyKeepsTheThrottlingWarningCurrent: the warning follows the signals
+// although the values, and with them the files, stay the same.
+func TestApplyKeepsTheThrottlingWarningCurrent(t *testing.T) {
+	ctx := context.Background()
+	p := fake.New("main", map[string]string{"values.yaml": helmValues})
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+	req.Updates = cpuUpdate("150m")
+	first, err := Apply(ctx, p, req)
+	require.NoError(t, err)
+	edited := "An edited description\n\n### Changes\n"
+	_, err = p.UpdatePullRequest(ctx, req.Repository, first.PR.Number, "An edited title", edited)
+	require.NoError(t, err)
+	commits := p.Commits()
+
+	for _, undetected := range [][]string{{"api"}, {"api"}, nil, nil, {"api"}} {
+		calls := len(p.Calls)
+		before := p.Body(1)
+		req.Undetected = undetected
+		got, err := Apply(ctx, p, req)
+		require.NoError(t, err)
+		assert.Equal(t, OutcomeUnchanged, got.Outcome)
+		assert.Empty(t, got.CommitSHA, "a commit would start the cooldown again")
+		assert.Equal(t, commits, p.Commits())
+		assert.Equal(t, "An edited title", got.PR.Title)
+		assert.Equal(t, writer.WithThrottlingWarning(edited, undetected), p.Body(1))
+		assert.Equal(t, len(undetected) > 0, strings.Contains(p.Body(1), "was not detected due to lack of signal** for container `api`"))
+		assert.Equal(t, before != p.Body(1), slices.Contains(p.Calls[calls:], "UpdatePullRequest 1"), "only written when it changes")
 	}
 }
 

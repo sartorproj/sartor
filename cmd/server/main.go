@@ -132,10 +132,12 @@ func main() {
 		setupLog.Error(err, "invalid --workload-source")
 		os.Exit(1)
 	}
+	controllerNamespace := controller.ResolveControllerNamespace()
+
 	var mcpWrites *api.MCPWriteOptions
 	if mcpWritesAllowed(enableMCP, mcpAllowWrites, mcpAuth, len(apiKeys), setupLog) {
 		mcpWrites = &api.MCPWriteOptions{
-			ControllerNamespace: controller.ResolveControllerNamespace(),
+			ControllerNamespace: controllerNamespace,
 			WorkloadSource:      workloadSource,
 		}
 		setupLog.Info("MCP writes enabled: apply_recommendations is registered",
@@ -152,6 +154,7 @@ func main() {
 		os.Exit(1)
 	}
 	apiHandler := api.NewHandler(k8sClient)
+	apiHandler.SetControllerNamespace(controllerNamespace)
 	discoveryCtx, stopDiscovery := context.WithCancel(context.Background())
 	defer stopDiscovery()
 	if discovery != nil {

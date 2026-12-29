@@ -281,6 +281,9 @@ type PRDescriptionOptions struct {
 	Notes map[string][]string
 	// Skipped holds, by container, why its recommendation is not written.
 	Skipped map[string]string
+	// Undetected holds the containers of the pull request that have a cpu limit
+	// and whose throttling is unknown.
+	Undetected []string
 }
 
 // MetricsInfo holds metrics information for a container.
@@ -321,10 +324,12 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 	}
 	fmt.Fprintf(&buf, "- **Containers modified:** %d\n\n", len(updates))
 
+	buf.WriteString(throttlingWarning(opts.Undetected))
+
 	writeSkipped(&buf, opts.Skipped)
 
 	// Changes section
-	buf.WriteString("### Changes\n\n")
+	buf.WriteString(changesHeading + "\n\n")
 
 	for _, update := range updates {
 		fmt.Fprintf(&buf, "#### Container: `%s`\n\n", update.ContainerName)

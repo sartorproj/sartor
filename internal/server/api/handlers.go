@@ -24,30 +24,37 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/opencost"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
+	"github.com/sartorproj/sartor/internal/redact"
 )
 
 // Handler provides HTTP handlers for the Sartor API.
 type Handler struct {
 	client     client.Client
 	calculator *recommender.Calculator
+	// controllerNamespace is the only namespace ClickHouse credentials are
+	// read from.
+	controllerNamespace string
 	// forecastSlots bounds the number of concurrent forecast fits.
 	forecastSlots   chan struct{}
 	forecastTimeout time.Duration
@@ -67,6 +74,12 @@ func NewHandler(c client.Client) *Handler {
 		fleet:           newFleetCache(),
 		openCostPrices:  newOpenCostPriceCache(),
 	}
+}
+
+// SetControllerNamespace sets the namespace Sartor runs in. Without it, a
+// ClickHouse metrics source with a secretRef is refused.
+func (h *Handler) SetControllerNamespace(namespace string) {
+	h.controllerNamespace = namespace
 }
 
 // Response is a generic API response.
@@ -131,9 +144,14 @@ type TailoringSummary struct {
 	ProfileFitSummary
 }
 
-// AtelierSummary is a summary of an Atelier resource.
+// AtelierSummary is a summary of an Atelier resource. The URLs are for showing,
+// not for connecting: see redact.URL.
 type AtelierSummary struct {
-	Name                 string `json:"name"`
+	Name string `json:"name"`
+	// MetricsSource is the metrics backend in use.
+	MetricsSource MetricsSourceSummary `json:"metricsSource"`
+	// PrometheusURL and PrometheusConnected describe spec.prometheus.
+	// PrometheusConnected is false when Prometheus is not the backend.
 	PrometheusURL        string `json:"prometheusUrl"`
 	PrometheusConnected  bool   `json:"prometheusConnected"`
 	GitProviderType      string `json:"gitProviderType"`
@@ -147,7 +165,76 @@ type AtelierSummary struct {
 	BatchMode            bool   `json:"batchMode"`
 }
 
-// ArgoCDAppSummary is a summary of an ArgoCD Application.
+// MetricsSourceSummary is a summary of the Atelier's metrics backend.
+type MetricsSourceSummary struct {
+	// Type is prometheus or clickhouse.
+	Type      string `json:"type"`
+	URL       string `json:"url"`
+	Connected bool   `json:"connected"`
+	// Message tells why the last connection check failed, without
+	// credentials. It is absent when connected and before the first check.
+	Message string `json:"message,omitempty"`
+	// Preset is the set of built-in queries of a clickhouse backend.
+	Preset string `json:"preset,omitempty"`
+}
+
+// metricsSourceSummary summarizes the metrics backend of an Atelier.
+func metricsSourceSummary(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSummary {
+	t := atelier.Spec.MetricsSourceType()
+	// Until its first check the status describes the previous backend.
+	checked := atelier.Status.MetricsSourceType == t
+	out := MetricsSourceSummary{Type: string(t), Connected: checked && atelier.Status.MetricsSourceConnected}
+	if t == autoscalingv1alpha1.MetricsSourceClickHouse {
+		if checked && !out.Connected {
+			out.Message = failureMessage(atelier, controller.ConditionTypeMetricsSourceConnected)
+		}
+		if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil {
+			out.URL, out.Preset = redact.URL(ch.URL), string(ch.Preset)
+		}
+		return out
+	}
+	out.URL, out.Connected = redact.URL(atelier.Spec.Prometheus.URL), atelier.Status.PrometheusConnected
+	if !out.Connected {
+		// Controllers that do not know metricsSource set it too.
+		out.Message = failureMessage(atelier, controller.ConditionTypePrometheusConnected)
+	}
+	return out
+}
+
+// failureMessage returns the message of a failed condition of the Atelier,
+// without credentials.
+func failureMessage(atelier *autoscalingv1alpha1.Atelier, conditionType string) string {
+	c := meta.FindStatusCondition(atelier.Status.Conditions, conditionType)
+	if c == nil || c.Status != metav1.ConditionFalse {
+		return ""
+	}
+	return withoutCredentials(c.Message)
+}
+
+var (
+	urlUserRE  = regexp.MustCompile(`(://)[^\s"/?#]*@`)
+	urlQueryRE = regexp.MustCompile(`(://[^\s"?#]*)[?#][^\s"]*`)
+	// ClickHouse starts these errors with the name of the user.
+	clickHouseUserRE = regexp.MustCompile(`(DB::Exception: ).*?: (Authentication failed|Not enough privileges)`)
+	invalidURLRE     = regexp.MustCompile(`invalid (Prometheus|ClickHouse) URL: `)
+)
+
+// withoutCredentials removes what may be a credential from an error of the
+// metrics backend: users, passwords and query strings of URLs, and the name of
+// the ClickHouse user.
+func withoutCredentials(message string) string {
+	// The parser's error may quote any part of the URL, such as a piece of a
+	// password. Only the messages about what a URL must be are ours.
+	if at := invalidURLRE.FindStringIndex(message); at != nil && !strings.HasPrefix(message[at[1]:], "must ") {
+		return strings.TrimSuffix(message[:at[1]], ": ")
+	}
+	message = urlUserRE.ReplaceAllString(message, "$1")
+	message = urlQueryRE.ReplaceAllString(message, "$1")
+	return clickHouseUserRE.ReplaceAllString(message, "$1$2")
+}
+
+// ArgoCDAppSummary is a summary of an ArgoCD Application. RepoURL is for
+// showing, not for connecting: see redact.RepoURL.
 type ArgoCDAppSummary struct {
 	Name           string `json:"name"`
 	Namespace      string `json:"namespace"`
@@ -389,7 +476,8 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 	atelier := atelierList.Items[0]
 	summary := AtelierSummary{
 		Name:                 atelier.Name,
-		PrometheusURL:        atelier.Spec.Prometheus.URL,
+		MetricsSource:        metricsSourceSummary(&atelier),
+		PrometheusURL:        redact.URL(atelier.Spec.Prometheus.URL),
 		PrometheusConnected:  atelier.Status.PrometheusConnected,
 		GitProviderType:      string(atelier.Spec.GitProvider.Type),
 		GitProviderConnected: atelier.Status.GitProviderConnected,
@@ -401,7 +489,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 		BatchMode:            atelier.Spec.BatchMode,
 	}
 	if atelier.Spec.OpenCost != nil {
-		summary.OpenCostURL = atelier.Spec.OpenCost.URL
+		summary.OpenCostURL = redact.URL(atelier.Spec.OpenCost.URL)
 	}
 
 	writeJSON(w, http.StatusOK, Response{
@@ -564,6 +652,19 @@ func (h *Handler) GetFitProfile(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func argoCDAppSummary(app *argocd.Application) ArgoCDAppSummary {
+	return ArgoCDAppSummary{
+		Name:           app.Name,
+		Namespace:      app.Namespace,
+		Project:        app.Project,
+		RepoURL:        redact.RepoURL(app.RepoURL),
+		Path:           app.Path,
+		TargetRevision: app.TargetRevision,
+		SyncStatus:     app.SyncStatus,
+		HealthStatus:   app.HealthStatus,
+	}
+}
+
 // ListArgoCDApps returns all ArgoCD applications.
 func (h *Handler) ListArgoCDApps(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -593,17 +694,8 @@ func (h *Handler) ListArgoCDApps(w http.ResponseWriter, r *http.Request) {
 	}
 
 	summaries := make([]ArgoCDAppSummary, 0, len(apps))
-	for _, app := range apps {
-		summaries = append(summaries, ArgoCDAppSummary{
-			Name:           app.Name,
-			Namespace:      app.Namespace,
-			Project:        app.Project,
-			RepoURL:        app.RepoURL,
-			Path:           app.Path,
-			TargetRevision: app.TargetRevision,
-			SyncStatus:     app.SyncStatus,
-			HealthStatus:   app.HealthStatus,
-		})
+	for i := range apps {
+		summaries = append(summaries, argoCDAppSummary(&apps[i]))
 	}
 
 	writeJSON(w, http.StatusOK, Response{
@@ -648,16 +740,7 @@ func (h *Handler) GetArgoCDApp(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Data: ArgoCDAppSummary{
-			Name:           app.Name,
-			Namespace:      app.Namespace,
-			Project:        app.Project,
-			RepoURL:        app.RepoURL,
-			Path:           app.Path,
-			TargetRevision: app.TargetRevision,
-			SyncStatus:     app.SyncStatus,
-			HealthStatus:   app.HealthStatus,
-		},
+		Data:    argoCDAppSummary(app),
 	})
 }
 
@@ -816,16 +899,7 @@ func (h *Handler) DetectArgoCDApp(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Data: ArgoCDAppSummary{
-			Name:           app.Name,
-			Namespace:      app.Namespace,
-			Project:        app.Project,
-			RepoURL:        app.RepoURL,
-			Path:           app.Path,
-			TargetRevision: app.TargetRevision,
-			SyncStatus:     app.SyncStatus,
-			HealthStatus:   app.HealthStatus,
-		},
+		Data:    argoCDAppSummary(app),
 	})
 }
 
@@ -879,12 +953,12 @@ func (h *Handler) argoCDConfig(ctx context.Context, atelier *autoscalingv1alpha1
 	return cfg, nil
 }
 
-// createPrometheusClient creates a Prometheus client from Atelier configuration.
+// createPrometheusClient creates a client of the Atelier's metrics backend.
 func (h *Handler) createPrometheusClient(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (metrics.Source, error) {
-	return factory.New(ctx, h.client, atelier, "", factory.Options{AllowAnySecretNamespace: true})
+	return factory.New(ctx, h.client, atelier, h.controllerNamespace, factory.Options{AllowAnySecretNamespace: true})
 }
 
-// GetMetrics returns Prometheus metrics for a specific tailoring.
+// GetMetrics returns usage metrics for a specific tailoring.
 func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -910,10 +984,9 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Create Prometheus client
 	promClient, err := h.createPrometheusClient(ctx, atelier)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to create Prometheus client: %v", err))
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to create %s client: %v", factory.DisplayName(atelier), err))
 		return
 	}
 
@@ -1052,11 +1125,11 @@ type UsageSeriesResponse struct {
 	Reason       string                    `json:"reason,omitempty"`
 }
 
-// GetPrometheusMetrics returns Prometheus time series metrics for a specific container.
+// GetPrometheusMetrics returns time series metrics for a specific container.
 // Query parameters: namespace, name (or legacy podNamePrefix), kind
 // (Deployment, StatefulSet or DaemonSet; default Deployment), containerName,
 // resourceType (cpu or memory), window and cluster (required when the Atelier
-// sets prometheus.clusterLabel).
+// sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute).
 //
 // Without aggregation or include, the response is the legacy array of the
 // busiest pod's usage. With aggregation (max, avg or sum; default max) or
@@ -1092,7 +1165,6 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Query Prometheus for time series data
 	points, err := promClient.GetTimeSeriesMetrics(ctx, q.namespace, q.workload, q.containerName, q.resourceType, q.window)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get time series metrics: %v", err))
@@ -1130,19 +1202,19 @@ func statusOf(err error) int {
 	return http.StatusInternalServerError
 }
 
-// prometheusClientFor returns a Prometheus client for the Atelier's
-// Prometheus after checking that cluster suits its clusterLabel.
+// prometheusClientFor returns a client of the Atelier's metrics backend after
+// checking that cluster suits its cluster label or attribute.
 func (h *Handler) prometheusClientFor(ctx context.Context, cluster string) (metrics.Source, error) {
 	atelier, err := h.getAtelier(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := metrics.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, cluster); err != nil {
+	if err := factory.ValidateCluster(atelier, cluster); err != nil {
 		return nil, &statusError{status: http.StatusBadRequest, message: err.Error()}
 	}
 	promClient, err := h.createPrometheusClient(ctx, atelier)
 	if err != nil {
-		return nil, internalError("Failed to create Prometheus client: %v", err)
+		return nil, internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err)
 	}
 	return promClient, nil
 }
@@ -1246,13 +1318,13 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 		fail(http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := metrics.ValidateCluster(atelier.Spec.Prometheus.ClusterLabel, q.workload.Cluster); err != nil {
+	if err := factory.ValidateCluster(atelier, q.workload.Cluster); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	promClient, err := h.createPrometheusClient(ctx, atelier)
 	if err != nil {
-		fail(http.StatusInternalServerError, fmt.Sprintf("Failed to create Prometheus client: %v", err))
+		fail(http.StatusInternalServerError, fmt.Sprintf("Failed to create %s client: %v", factory.DisplayName(atelier), err))
 		return
 	}
 

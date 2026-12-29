@@ -8,6 +8,7 @@
 
 # Re-include data embedded with go:embed
 !internal/pricing/prices.json
+!internal/metrics/clickhouse/queries/**/*.sql
 
 # Re-include Go module files
 !go.mod

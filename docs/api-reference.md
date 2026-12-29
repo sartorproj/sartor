@@ -19,7 +19,7 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 |------|-------------|
 | `GET /api/v1/tailorings`, `GET /api/v1/tailorings/{namespace}/{name}` | Tailorings (optional `namespace` filter on the list); see [Tailoring list](#tailoring-list) |
 | `GET /api/v1/tailorings/{namespace}/{name}/explanation` | [How each recommended value was calculated, and autoscaler advice](#recommendation-explanation) |
-| `GET /api/v1/atelier` | Atelier summary |
+| `GET /api/v1/atelier` | [Atelier summary](#atelier-summary) |
 | `GET /api/v1/dashboard/stats` | Dashboard statistics, including `underProvisioned`: the number of Tailorings whose `status.provisioning` is `underProvisioned` |
 | `GET /api/v1/recommendations/{namespace}/{tailoring}` | Last analysis of a Tailoring |
 | `GET /api/v1/analytics/savings` | [Request savings across all Tailorings](#savings), with optional cost figures |
@@ -33,8 +33,23 @@ The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other cli
 | `GET /api/v1/metrics/{namespace}/{tailoring}` | P95/P99 usage of a Tailoring's containers |
 | `GET /api/v1/prometheus/metrics` | [Usage time series of a container](#container-usage-time-series) |
 | `GET /api/v1/prometheus/forecast` | [Usage forecast of a container](#container-usage-forecast) |
-| `/api/v1/argocd/...` | ArgoCD applications, sync, refresh and detection (when enabled) |
+| `/api/v1/argocd/...` | ArgoCD applications, sync, refresh and detection (when enabled). `repoUrl` comes without credentials, like the [URLs of the backends](#atelier-summary) |
 | `/api/v1/opencost/...` | OpenCost allocations, summaries and analytics (when enabled) |
+
+## Atelier Summary
+
+`GET /api/v1/atelier` returns the connections and settings of the Atelier. `metricsSource` describes the metrics backend in use:
+
+| Field | Description |
+|-------|-------------|
+| `metricsSource.type` | `prometheus` or `clickhouse` |
+| `metricsSource.url` | Address of the backend |
+| `metricsSource.connected` | Whether the last connection check succeeded; `false` until the first check after the type changed |
+| `metricsSource.message` | Why the last connection check failed: the message of the `MetricsSourceConnected` condition without users, passwords and URL query strings. Absent when connected and until the first check |
+| `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel`, `prometheus-names` or `signoz` |
+| `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
+
+URLs, also `openCostUrl`, come without what may be a credential: the user and password are left out, and the values of query parameters are `REDACTED`, except `extra_label` and `extra_filters`. A URL that is not valid is empty.
 
 ## Tailoring List
 
@@ -108,7 +123,7 @@ status:
 
 | Field | Description |
 |-------|-------------|
-| `cpuThrottledPercent` | Share of the cpu periods in which the container was throttled, over all its pods. Absent means unknown. A container without a cpu limit cannot be throttled, so it has `0` together with `noCPULimit: true` |
+| `cpuThrottledPercent` | Share of the cpu periods in which the container was throttled, over all its pods. Absent means unknown, also when the counters cover too little of the window ([ClickHouse](configuration.md#clickhouse-throttling)); a container with a cpu limit then gets a [warning](configuration.md#throttling-not-detected). A container without a cpu limit cannot be throttled, so it has `0` together with `noCPULimit: true` |
 | `noCPULimit` | `true` when neither the container nor a LimitRange default sets a cpu limit |
 | `oomKills`, `lastOOMKill` | Restarts after an OOM kill, and when the last one was seen. Absent means unknown |
 | `restarts` | All container restarts |
@@ -490,7 +505,7 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 | `containers[]` | One entry per container, sorted by name. Containers of the workload without usage samples, or excluded by `spec.excludeContainers`, are listed without values and with a `reason`. |
 | `containers[].cpu`, `containers[].memory` | `request` and `limit` derivations, and the `reason` of the autoscaler adjustment from `status.scaling` (absent without autoscalers) |
 | `containers[].guards[]` | The guards the recommendation passed, in order: `guard` (`Autoscaler`, `PeakPodMemory`, `ObservedPeak`, `RuntimeMemoryCap`, `OOMHistory`, `CPUThrottling`, `LimitRange`, `NodeAllocatable`), `resource`, `clamped` (`true` when the guard changed a value) and a `message` |
-| `containers[].warnings[]` | What to act on, for example a runtime cap to lower together with the memory limit, a LimitRange that contradicts the policy, a cap larger than any node, or a setting that could not be read (a variable from a ConfigMap, a malformed value) |
+| `containers[].warnings[]` | What to act on, for example a runtime cap to lower together with the memory limit, a LimitRange that contradicts the policy, a cap larger than any node, a setting that could not be read (a variable from a ConfigMap, a malformed value), or cpu throttling that [was not detected due to lack of signal](configuration.md#throttling-not-detected) |
 | `containers[].runtimeMemoryCaps[]` | The runtime caps found in the container spec: `runtime` (`nodejs`, `jvm`, `go`), `setting` as written, `source` (`command`, `args` or `env NAME`), `cap` and `minimumLimit` (cap plus overhead) |
 | `policy` | The applied [recommendation policy](configuration.md#recommendationpolicy): `memoryLimit`, `memoryHeadroomPercent` (request-plus-headroom), `cpuLimit`, `cpuLimitRatio` (limit-ratio), `memoryRequestPercentile`, `runtimeMemoryCap` (`enabled`, `disabled`, or `unavailable` in metrics-only mode) and `source` (`default`, `Atelier`, `Tailoring` or `Atelier+Tailoring`) |
 | `limitRange` | The combined `Container` constraints of the namespace's LimitRanges (`names`, `min`, `max`, `default`, `maxLimitRequestRatio`); absent without LimitRanges |
@@ -921,7 +936,7 @@ Requests, limits and usage are read from the metrics backend for the whole windo
 |-----------|---------|-------------|
 | `scope` | `managed` | `managed`: the workloads with a Tailoring; `all`: every pod in the metrics backend |
 | `window` | `168h` | `168h` (1h steps), `336h` (2h steps) or `720h` (4h steps) |
-| `cluster` | | List: values of the cluster label; needs an Atelier with `prometheus.clusterLabel` |
+| `cluster` | | List: values of the cluster label or attribute; needs an Atelier with `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` |
 | `namespace` | | List: workload namespaces |
 
 List parameters accept several values, comma-separated or repeated. Unknown parameters are ignored.
@@ -996,7 +1011,7 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 | Field | Description |
 |-------|-------------|
 | `workloads` | Workloads with a Tailoring that match the filters: in scope `managed` the ones added up, in scope `all` for information |
-| `excluded` | Tailorings that match the filters but are left out of scope `managed`: not analyzed yet, so their containers are unknown, or with a target that cannot be queried, such as one without a cluster when the Atelier sets a `clusterLabel`. Absent when there are none. |
+| `excluded` | Tailorings that match the filters but are left out of scope `managed`: not analyzed yet, so their containers are unknown, or with a target that cannot be queried, such as one without a cluster when the Atelier sets a cluster label or attribute. Absent when there are none. |
 | `supported` | `false` when the metrics source cannot provide these series; `timestamps` is then empty, and `cpu` and `memory` are absent |
 | `partial` | `true` when some days were not read within 12 seconds. They are `null` for now and are read in the background, newest first: repeat the request to get them. |
 | `dataFrom` | First step with data (RFC 3339, UTC). Later than the start of the window when the backend has less history. Absent without any data and while `partial`. |
@@ -1016,11 +1031,11 @@ List parameters accept several values, comma-separated or repeated. Unknown para
 
 ### What Is Counted
 
-- Requests and limits come from kube-state-metrics: `kube_pod_container_resource_requests`, `kube_pod_container_resource_limits`, `kube_pod_container_info` and `kube_pod_status_phase`. Finished pods don't count, although kube-state-metrics still reports their requests. Usage comes from the cAdvisor metrics that the analysis uses.
+- Requests and limits come from kube-state-metrics: `kube_pod_container_resource_requests`, `kube_pod_container_resource_limits`, `kube_pod_container_info` and `kube_pod_status_phase`. Finished pods don't count, although kube-state-metrics still reports their requests. Usage comes from the cAdvisor metrics that the analysis uses. With ClickHouse, the preset decides which metrics are read, see [ClickHouse](configuration.md#clickhouse); the totals are calculated the same way.
 - Init containers and pod overhead are not counted. Old and new pods both count while they overlap in a rollout.
 - Several replicas of kube-state-metrics or Prometheus count once.
 - Scope `managed` uses the current Tailorings for the whole window, so adding a Tailoring does not look like a jump in requests. It counts the containers of each Tailoring's last analysis. A container that had no usage samples then is missing, and so are injected sidecars that the analysis does not cover.
-- Scope `managed` finds the pods of a workload by their name, as described under pod matching in the [README](../README.md), and not by owner. It can therefore count a pod that happens to be named like one of the workload, for example a pod `example-bcd-x2x2x` of a DaemonSet `example-bcd` for a Deployment `example`. It misses pods whose name Kubernetes shortened because it exceeded 63 characters.
+- Scope `managed` finds the pods of a workload by their name, as described under pod matching in the [README](../README.md), and not by owner, except with ClickHouse where the k8sattributes processor adds the owner. By name, it can therefore count a pod that happens to be named like one of the workload, for example a pod `example-bcd-x2x2x` of a DaemonSet `example-bcd` for a Deployment `example`. It misses pods whose name Kubernetes shortened because it exceeded 63 characters.
 
 ### Recommendations and Merges
 
@@ -1118,7 +1133,7 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 | `--auto-discover` | `false` | Turns the scans on |
 | `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
 | `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
-| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` for this cluster. Required when the Atelier sets that label. |
+| `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` for this cluster. Required when the Atelier sets it. |
 
 With an Atelier, a scan uses its metrics source, `recommendationPolicy`, `safetyRails`, `prSettings.minChangePercent` and [`pricing`](configuration.md#pricingconfig). Without one it looks for a Prometheus, VictoriaMetrics or Thanos Query among the services of the cluster, and the report has no cost: the server never guesses a cloud provider. FitProfiles and the settings of Tailorings are not used, so the figures of a workload can differ from those of its Tailoring.
 
@@ -1156,13 +1171,13 @@ Only those in `apps` are required. The report lists in `warnings` which of the o
 | `resourceType` | yes | | `cpu` or `memory` |
 | `kind` | no | `Deployment` | `Deployment`, `StatefulSet` or `DaemonSet` |
 | `window` | no | `1h` | Go duration (`30m`, `24h`, `168h`), more than 0 and at most `744h` (31 days) |
-| `cluster` | when the Atelier sets `prometheus.clusterLabel` | | Value of the cluster label; must be empty when no cluster label is set |
+| `cluster` | when the Atelier sets `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` | | Value of the cluster label or attribute; must be empty when none is set |
 | `aggregation` | no | `max` | How the pods are combined at each step: `max` (the busiest pod), `avg` (the sum over the pods with samples divided by their number at that step) or `sum` (all pods together) |
 | `include` | no | | `podCount` adds the number of pods with samples at each step |
 
 Namespace, workload and container names must be valid Kubernetes names. Invalid or missing parameters, including an unknown `aggregation` or `include` value, return `400` without querying Prometheus.
 
-Without `aggregation` and `include`, `data` is a list of `{"timestamp": <unix seconds>, "value": <number>}` of the busiest pod, with CPU as a 1m rate. CPU is in **cores**, memory in **MiB**.
+Without `aggregation` and `include`, `data` is a list of `{"timestamp": <unix seconds>, "value": <number>}` of the busiest pod, with CPU as a 1m rate (5m with a ClickHouse metrics source). CPU is in **cores**, memory in **MiB**.
 
 With `aggregation` or `include`, `data` is an object:
 

@@ -186,10 +186,17 @@ type OpenCostConfig struct {
 // AtelierSpec defines the desired state of Atelier.
 // Atelier is the global configuration for Sartor, defining how to connect
 // to Prometheus, Git providers, and setting safety rails for recommendations.
+// +kubebuilder:validation:XValidation:rule="has(self.prometheus) || (has(self.metricsSource) && self.metricsSource.type == 'clickhouse')",message="prometheus is required unless metricsSource.type is clickhouse"
 type AtelierSpec struct {
-	// Prometheus defines the Prometheus server connection settings.
-	// +kubebuilder:validation:Required
-	Prometheus PrometheusConfig `json:"prometheus"`
+	// Prometheus defines the Prometheus server connection settings. Required
+	// unless metricsSource.type is clickhouse.
+	// +optional
+	Prometheus PrometheusConfig `json:"prometheus,omitzero"`
+
+	// MetricsSource selects the backend usage metrics are read from. Without
+	// it, metrics are read from the Prometheus server in spec.prometheus.
+	// +optional
+	MetricsSource *MetricsSourceConfig `json:"metricsSource,omitempty"`
 
 	// GitProvider defines the Git provider connection settings.
 	// +kubebuilder:validation:Required
@@ -240,7 +247,22 @@ type AtelierStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// PrometheusConnected indicates whether the Prometheus connection is healthy.
+	// MetricsSourceType is the metrics backend in use.
+	// +optional
+	MetricsSourceType MetricsSourceType `json:"metricsSourceType,omitempty"`
+
+	// MetricsSourceConnected indicates whether the metrics backend answers
+	// queries.
+	// +optional
+	MetricsSourceConnected bool `json:"metricsSourceConnected,omitempty"`
+
+	// LastMetricsSourceCheck is the timestamp of the last metrics backend
+	// connectivity check.
+	// +optional
+	LastMetricsSourceCheck *metav1.Time `json:"lastMetricsSourceCheck,omitempty"`
+
+	// PrometheusConnected indicates whether the Prometheus connection is
+	// healthy. Only set when Prometheus is the metrics backend.
 	// +optional
 	PrometheusConnected bool `json:"prometheusConnected,omitempty"`
 
@@ -256,7 +278,8 @@ type AtelierStatus struct {
 	// +optional
 	OpenCostConnected bool `json:"openCostConnected,omitempty"`
 
-	// LastPrometheusCheck is the timestamp of the last Prometheus connectivity check.
+	// LastPrometheusCheck is the timestamp of the last Prometheus connectivity
+	// check. Only set when Prometheus is the metrics backend.
 	// +optional
 	LastPrometheusCheck *metav1.Time `json:"lastPrometheusCheck,omitempty"`
 
@@ -281,6 +304,7 @@ type AtelierStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="Prometheus",type="boolean",JSONPath=".status.prometheusConnected"
+// +kubebuilder:printcolumn:name="Metrics",type="boolean",JSONPath=".status.metricsSourceConnected"
 // +kubebuilder:printcolumn:name="Git",type="boolean",JSONPath=".status.gitProviderConnected"
 // +kubebuilder:printcolumn:name="Tailorings",type="integer",JSONPath=".status.managedTailorings"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"

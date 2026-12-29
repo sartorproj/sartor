@@ -306,6 +306,7 @@
               }
             ],
             "warnings": [
+              "CPU throttling was not detected due to lack of signal: the metrics source has no usable throttling counters for this container. If its cpu limit throttles it, the measured cpu usage is too low and so is the recommendation.",
               "--max-old-space-size=1024 (env NODE_OPTIONS) caps the Node.js old-space heap at 1Gi, which needs a memory limit of at least 1280Mi; the limit was raised from 512Mi to 1280Mi. To lower the memory limit, lower --max-old-space-size=1024 together with it."
             ]
           }
@@ -383,7 +384,7 @@
         "name": "balanced"
       },
       "confidence": 0,
-      "reason": "The usage pattern is not known yet: CPU usage of container app: no history.",
+      "reason": "The usage pattern is not known yet: CPU usage of container app: no history. CPU throttling was not detected due to lack of signal for container app.",
       "evidence": [
         {
           "key": "oomKills",

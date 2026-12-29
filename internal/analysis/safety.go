@@ -40,6 +40,11 @@ import (
 // writing when none is configured.
 const DefaultMinChangePercent = 20
 
+// ThrottlingNotDetected is the warning of a container with a cpu limit whose
+// throttling is unknown.
+const ThrottlingNotDetected = "CPU throttling was not detected due to lack of signal: the metrics source has no usable throttling counters for this container. " +
+	"If its cpu limit throttles it, the measured cpu usage is too low and so is the recommendation."
+
 // safetyState is what is known about containers that ran short of cpu or
 // memory.
 type safetyState struct {
@@ -49,7 +54,10 @@ type safetyState struct {
 	throttledBefore map[string]int32
 	// oomKilled and throttled are sorted.
 	oomKilled, throttled []string
-	defaultCPULimit      *resource.Quantity
+	// undetected holds the containers with a cpu limit whose throttling is
+	// unknown.
+	undetected      map[string]bool
+	defaultCPULimit *resource.Quantity
 }
 
 // readSafety reads the safety signals. Without signals they stay unknown.
@@ -68,7 +76,7 @@ func readSafety(ctx context.Context, src metricsapi.Source, in *Input, metrics [
 // settleSafety settles what the signals mean for the limits the workload has
 // now.
 func settleSafety(read map[string]metricsapi.SafetySignals, in *Input, metrics []metricsapi.ContainerMetrics) safetyState {
-	st := safetyState{signals: map[string]metricsapi.SafetySignals{}, throttledBefore: map[string]int32{}}
+	st := safetyState{signals: map[string]metricsapi.SafetySignals{}, throttledBefore: map[string]int32{}, undetected: map[string]bool{}}
 	if lrc, _ := policy.Combine(in.View.LimitRanges); lrc != nil && lrc.Default != nil {
 		st.defaultCPULimit = lrc.Default.CPU
 	}
@@ -96,6 +104,7 @@ func settleSafety(read map[string]metricsapi.SafetySignals, in *Input, metrics [
 				// The limit is newer than the series.
 				sig.ThrottledPercent, sig.NoCPULimit = nil, false
 			}
+			st.undetected[name] = throttledPercent(sig) == nil
 		}
 		st.signals[name] = sig
 		if (sig.OOMKills != nil && *sig.OOMKills > 0) || slices.Contains(in.View.OOMKilled, name) {

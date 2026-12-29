@@ -187,15 +187,9 @@ func TestReconcile_WritesOnlyAHigherLimit(t *testing.T) {
 func shrinkThenRunShort(t *testing.T, signals map[string]float64) *mmFixture {
 	t.Helper()
 	fx := newMetricsModeFixture(t, mmTailoring("web"))
-	snap := agreeing()
-	for agg, v := range map[string]float64{"max": 1, "min": 1, "count": 3} {
-		snap.extra = append(snap.extra, promSample{value: v, labels: map[string]string{
-			"sartor_source": "limits", "sartor_agg": agg, "container": "app", "resource": "cpu",
-		}})
-	}
 	fx.backend.set(func(b *metricsBackend) {
 		b.cpuUsage, b.memUsage = 0.1, 200*mi
-		b.snapshots[mmTailoringNS] = snap
+		b.snapshots[mmTailoringNS] = cpuLimit(agreeing())
 	})
 	_, tl := fx.reconcile(t, "web")
 	require.Len(t, fx.git.PullRequests(), 1)

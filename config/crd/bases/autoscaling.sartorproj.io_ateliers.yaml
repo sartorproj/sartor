@@ -18,6 +18,9 @@ spec:
     - jsonPath: .status.prometheusConnected
       name: Prometheus
       type: boolean
+    - jsonPath: .status.metricsSourceConnected
+      name: Metrics
+      type: boolean
     - jsonPath: .status.gitProviderConnected
       name: Git
       type: boolean
@@ -159,6 +162,131 @@ spec:
                 - secretRef
                 - type
                 type: object
+              metricsSource:
+                description: |-
+                  MetricsSource selects the backend usage metrics are read from. Without
+                  it, metrics are read from the Prometheus server in spec.prometheus.
+                properties:
+                  clickhouse:
+                    description: |-
+                      ClickHouse defines the ClickHouse connection and queries. Required when
+                      type is clickhouse.
+                    properties:
+                      clusterAttribute:
+                        description: |-
+                          ClusterAttribute is the resource or data point attribute that identifies
+                          a workload's cluster (for example "k8s.cluster.name"). When set, every
+                          query matches it against the Tailoring's spec.target.cluster.
+                        pattern: ^[a-zA-Z_][a-zA-Z0-9_./-]*$
+                        type: string
+                      database:
+                        description: |-
+                          Database holds the metrics tables. Defaults to "default", or to
+                          "signoz_metrics" with the preset signoz.
+                        pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+                        type: string
+                      insecureSkipVerify:
+                        description: InsecureSkipVerify skips TLS certificate verification.
+                        type: boolean
+                      maxExecutionTime:
+                        default: 30s
+                        description: MaxExecutionTime is the time limit of a query
+                          on the server.
+                        maxLength: 64
+                        type: string
+                        x-kubernetes-validations:
+                        - message: must be a duration in hours, minutes and seconds,
+                            such as 168h or 1h30m; days are not supported, so write
+                            168h instead of 7d
+                          rule: self.matches('^[+-]?(0|(([0-9]+[.]?[0-9]*|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
+                            && duration(self) <= duration('2562047h')
+                      preset:
+                        default: otel
+                        description: |-
+                          Preset selects the built-in queries: otel for the metrics of the
+                          OpenTelemetry collector's kubeletstats and k8s_cluster receivers,
+                          prometheus-names for cAdvisor and kube-state-metrics metrics scraped by
+                          its prometheus receiver, signoz for the metrics of otel in the tables of
+                          SigNoz.
+                        enum:
+                        - otel
+                        - prometheus-names
+                        - signoz
+                        type: string
+                      queries:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          Queries replaces built-in queries by name with SQL templates. See the
+                          configuration reference for the names, the columns each must return and
+                          the parameters it can use.
+                        type: object
+                      secretRef:
+                        description: |-
+                          SecretRef references a Secret with the keys 'username' and 'password'.
+                          It is only read from the namespace Sartor runs in. Use a ClickHouse user
+                          that can only read the metrics tables: whoever can edit this resource
+                          controls the SQL it runs.
+                        properties:
+                          name:
+                            description: name is unique within a namespace to reference
+                              a secret resource.
+                            type: string
+                          namespace:
+                            description: namespace defines the space within which
+                              the secret name must be unique.
+                            type: string
+                        type: object
+                        x-kubernetes-map-type: atomic
+                      tables:
+                        description: Tables overrides the names of the metrics tables.
+                        properties:
+                          gauge:
+                            description: Gauge is the gauge metrics table. Defaults
+                              to "otel_metrics_gauge".
+                            pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+                            type: string
+                          samples:
+                            description: |-
+                              Samples is SigNoz's table of samples. Defaults to
+                              "distributed_samples_v4".
+                            pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+                            type: string
+                          sum:
+                            description: Sum is the sum metrics table. Defaults to
+                              "otel_metrics_sum".
+                            pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+                            type: string
+                          timeSeries:
+                            description: |-
+                              TimeSeries is SigNoz's table of series and their attributes. Defaults to
+                              "distributed_time_series_v4".
+                            pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+                            type: string
+                        type: object
+                      url:
+                        description: |-
+                          URL is the address of ClickHouse's HTTP interface. It must not contain
+                          credentials; use secretRef.
+                        pattern: ^https?://
+                        type: string
+                    required:
+                    - url
+                    type: object
+                  type:
+                    description: |-
+                      Type is the backend: prometheus reads spec.prometheus, clickhouse reads
+                      the clickhouse settings below.
+                    enum:
+                    - prometheus
+                    - clickhouse
+                    type: string
+                required:
+                - type
+                type: object
+                x-kubernetes-validations:
+                - message: clickhouse is required when type is clickhouse
+                  rule: self.type != 'clickhouse' || has(self.clickhouse)
               opencost:
                 description: OpenCost defines OpenCost integration settings for cost
                   visibility.
@@ -259,7 +387,9 @@ spec:
                 - message: region needs provider
                   rule: '!has(self.region) || has(self.provider)'
               prometheus:
-                description: Prometheus defines the Prometheus server connection settings.
+                description: |-
+                  Prometheus defines the Prometheus server connection settings. Required
+                  unless metricsSource.type is clickhouse.
                 properties:
                   clusterLabel:
                     description: |-
@@ -413,8 +543,11 @@ spec:
                 type: object
             required:
             - gitProvider
-            - prometheus
             type: object
+            x-kubernetes-validations:
+            - message: prometheus is required unless metricsSource.type is clickhouse
+              rule: has(self.prometheus) || (has(self.metricsSource) && self.metricsSource.type
+                == 'clickhouse')
           status:
             description: Status defines the observed state of Atelier.
             properties:
@@ -497,14 +630,21 @@ spec:
                   provider connectivity check.
                 format: date-time
                 type: string
+              lastMetricsSourceCheck:
+                description: |-
+                  LastMetricsSourceCheck is the timestamp of the last metrics backend
+                  connectivity check.
+                format: date-time
+                type: string
               lastOpenCostCheck:
                 description: LastOpenCostCheck is the timestamp of the last OpenCost
                   connectivity check.
                 format: date-time
                 type: string
               lastPrometheusCheck:
-                description: LastPrometheusCheck is the timestamp of the last Prometheus
-                  connectivity check.
+                description: |-
+                  LastPrometheusCheck is the timestamp of the last Prometheus connectivity
+                  check. Only set when Prometheus is the metrics backend.
                 format: date-time
                 type: string
               managedTailorings:
@@ -512,13 +652,25 @@ spec:
                   using this Atelier.
                 format: int32
                 type: integer
+              metricsSourceConnected:
+                description: |-
+                  MetricsSourceConnected indicates whether the metrics backend answers
+                  queries.
+                type: boolean
+              metricsSourceType:
+                description: MetricsSourceType is the metrics backend in use.
+                enum:
+                - prometheus
+                - clickhouse
+                type: string
               openCostConnected:
                 description: OpenCostConnected indicates whether the OpenCost connection
                   is healthy.
                 type: boolean
               prometheusConnected:
-                description: PrometheusConnected indicates whether the Prometheus
-                  connection is healthy.
+                description: |-
+                  PrometheusConnected indicates whether the Prometheus connection is
+                  healthy. Only set when Prometheus is the metrics backend.
                 type: boolean
             type: object
         required:

@@ -152,6 +152,58 @@ func TestClient_URLAndAuthPreserved(t *testing.T) {
 	}
 }
 
+// TestClient_CredentialsInURL checks that credentials in the URL are used
+// unless others are set, that they stay with the configured host, and that
+// errors don't contain them.
+func TestClient_CredentialsInURL(t *testing.T) {
+	var auth []string
+	record := func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		writeVector(w, sample{value: "1"})
+	}
+	other := httptest.NewServer(http.HandlerFunc(record))
+	defer other.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/moved/") {
+			auth = append(auth, r.Header.Get("Authorization"))
+			http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+			return
+		}
+		record(w, r)
+	}))
+	defer server.Close()
+
+	const fromURL = "Basic dm06czNjcmV0"
+	for name, tc := range map[string]struct {
+		path string
+		cfg  Config
+		want []string
+	}{
+		"used":               {want: []string{fromURL}},
+		"username wins":      {cfg: Config{Username: "vm"}, want: []string{"Basic dm06"}},
+		"token wins":         {cfg: Config{Token: "tkn"}, want: []string{"Bearer tkn"}},
+		"not sent to others": {path: "/moved", want: []string{fromURL, ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			auth = nil
+			tc.cfg.URL = strings.Replace(server.URL, "://", "://vm:s3cret@", 1) + tc.path
+			client, err := NewClient(tc.cfg)
+			require.NoError(t, err)
+			require.NoError(t, client.CheckConnection(t.Context()))
+			assert.Equal(t, tc.want, auth)
+		})
+	}
+
+	_, err := NewClient(Config{URL: "http://vm:s3cret/@prometheus:9090"})
+	assert.EqualError(t, err, "invalid Prometheus URL: cannot be parsed")
+	client, err := NewClient(Config{URL: "http://vm:s3cret@127.0.0.1:1?token=s3cret"})
+	require.NoError(t, err)
+	err = client.CheckConnection(t.Context())
+	require.ErrorContains(t, err, "http://127.0.0.1:1/api/v1/query")
+	assert.NotContains(t, err.Error(), "vm")
+	assert.NotContains(t, err.Error(), "s3cret")
+}
+
 // TestClient_GetFallbackKeepsParams covers backends that reject POST.
 func TestClient_GetFallbackKeepsParams(t *testing.T) {
 	var gets []url.Values

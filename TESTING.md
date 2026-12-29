@@ -12,6 +12,9 @@ sartor/
 │   ├── metrics/prometheus/
 │   │   ├── client_test.go          # Unit tests for Prometheus client
 │   │   └── golden_test.go          # Every query the client sends
+│   ├── metrics/clickhouse/
+│   │   ├── client_test.go          # Unit tests for the HTTP client and query templates
+│   │   └── usage_test.go           # The SQL queries, on a real ClickHouse server
 │   ├── gitops/
 │   │   ├── writer/
 │   │   │   ├── raw_test.go         # Raw YAML writer tests
@@ -50,6 +53,19 @@ make test-unit
 ```bash
 make test-integration
 ```
+
+### ClickHouse Queries
+
+The tests in `internal/metrics/clickhouse` run the SQL on a real ClickHouse server, which they start themselves. Download the binary once (about 240 MB, to `bin/clickhouse`):
+
+```bash
+make clickhouse
+go test ./internal/metrics/clickhouse/...
+```
+
+They use `SARTOR_CLICKHOUSE_BIN` (for example, to test another version), `bin/clickhouse` or `clickhouse` from `PATH`, in this order. Without a binary they are skipped; CI sets `SARTOR_REQUIRE_CLICKHOUSE=1` to fail instead. The table definitions in `testdata` are copies of those of the OpenTelemetry collector and ClickStack; those of SigNoz are written for the tests.
+
+`TestFleetMatchesPromQL` also needs `promtool` in `PATH`: it evaluates the Prometheus client's queries on the same samples and compares the totals. `TestSnapshotMatchesPromQL` in `internal/metrics/prometheus` needs it too. `make promtool` downloads it to `bin/promtool` (about 110 MB). `SARTOR_REQUIRE_PROMTOOL=1` makes both fail without it.
 
 ### Specific Package
 

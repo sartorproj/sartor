@@ -10,7 +10,8 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `prometheus` | PrometheusConfig | Yes | Prometheus connection settings |
+| `prometheus` | PrometheusConfig | Unless `metricsSource.type` is `clickhouse` | Prometheus connection settings |
+| `metricsSource` | MetricsSourceConfig | No | Metrics backend; without it, usage is read from `prometheus`. See [ClickHouse](#clickhouse) |
 | `gitProvider` | GitProviderConfig | Yes | Git provider configuration |
 | `safetyRails` | SafetyRailsConfig | No | Resource limits and constraints |
 | `prSettings` | PRSettingsConfig | No | Pull request behavior settings |
@@ -23,9 +24,9 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 
 ### Durations
 
-`defaultAnalysisWindow`, `prSettings.cooldownPeriod` and a Tailoring's `analysisWindow` are written in hours, minutes and seconds, for example `168h`, `1h30m` or `90m`. Days and weeks are not supported: write `168h`, not `7d`. The API server rejects other values.
+`defaultAnalysisWindow`, `prSettings.cooldownPeriod` and a Tailoring's `analysisWindow`, as well as `maxExecutionTime` of the [ClickHouse](#clickhouse) settings, are written in hours, minutes and seconds, for example `168h`, `1h30m` or `90m`. Days and weeks are not supported: write `168h`, not `7d`. The API server rejects other values.
 
-Older CRDs accepted any text, so a value that can't be read may still be stored. It counts as unset, until you correct it:
+Older CRDs accepted any text in the first three, so a value that can't be read may still be stored. It counts as unset, until you correct it:
 
 - For `analysisWindow` the Atelier's `defaultAnalysisWindow` is used, and `168h` when that can't be read either. The `Analyzed` condition of the Tailoring stays `True`, with reason `InvalidAnalysisWindow` and a message that names the value and the window used.
 - For `cooldownPeriod`, `168h` is used. The Atelier gets the condition `DurationsValid` with status `False`, which names the fields. It is absent when all durations can be read.
@@ -43,6 +44,189 @@ prometheus:
   insecureSkipVerify: false
   clusterLabel: cluster  # Optional: label holding the cluster name when one backend stores several clusters
 ```
+
+### ClickHouse
+
+Usage can be read from ClickHouse instead of Prometheus, from the tables of the OpenTelemetry collector's [ClickHouse exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/clickhouseexporter). ClickStack (HyperDX) uses the same tables, and the preset `signoz` reads those of SigNoz.
+
+```yaml
+metricsSource:
+  type: clickhouse              # Or prometheus, the default
+  clickhouse:
+    url: "http://clickhouse:8123"   # HTTP interface, without credentials
+    database: default           # Optional, "default" by default ("signoz_metrics" with the preset signoz)
+    secretRef:                  # Optional: keys username and password
+      name: clickhouse-auth
+    insecureSkipVerify: false
+    preset: otel                # Or prometheus-names, signoz
+    clusterAttribute: k8s.cluster.name  # Optional: attribute holding the cluster name when the tables store several clusters
+    maxExecutionTime: 30s       # Limit of a query, at least 1s
+    tables:                     # Optional, the exporter's names by default
+      gauge: otel_metrics_gauge
+      sum: otel_metrics_sum
+      # With the preset signoz: samples (distributed_samples_v4) and timeSeries (distributed_time_series_v4)
+```
+
+**Credentials.** The Secret must be in the namespace Sartor runs in, for the controller and for the API server, whose `spec.prometheus` accepts any namespace it can read. An API server running outside a cluster needs the environment variable `POD_NAMESPACE`.
+
+Create a user that can only read the two tables. Sartor's queries cannot write (`readonly=2`), but whoever can edit the Atelier can change the SQL they run:
+
+```sql
+CREATE USER sartor IDENTIFIED BY '...' SETTINGS readonly = 2;
+GRANT SELECT ON default.otel_metrics_gauge TO sartor;
+GRANT SELECT ON default.otel_metrics_sum TO sartor;
+```
+
+For SigNoz, grant the Distributed tables and the tables behind them:
+
+```sql
+GRANT SELECT ON signoz_metrics.distributed_samples_v4 TO sartor;
+GRANT SELECT ON signoz_metrics.samples_v4 TO sartor;
+GRANT SELECT ON signoz_metrics.distributed_time_series_v4 TO sartor;
+GRANT SELECT ON signoz_metrics.time_series_v4 TO sartor;
+```
+
+A user or profile with `readonly = 1` does not work, because Sartor sets the limits of each query.
+
+**Presets** select the metrics the queries read:
+
+| Preset | Usage | Replicas | Workload's pods |
+|--------|-------|----------|-----------------|
+| `otel` | `container.cpu.time` (or else `container.cpu.usage`) and `container.memory.working_set` of the kubeletstats receiver | `k8s.deployment.desired`, `k8s.statefulset.desired_pods` and `k8s.daemonset.desired_scheduled_nodes` of the k8s_cluster receiver | By the resource attribute `k8s.deployment.name`, `k8s.statefulset.name` or `k8s.daemonset.name`, which the k8sattributes processor adds; pods without any of them by name |
+| `prometheus-names` | `container_cpu_usage_seconds_total` and `container_memory_working_set_bytes` of cAdvisor, scraped by the prometheus receiver | `kube_deployment_spec_replicas`, `kube_statefulset_replicas` and `kube_daemonset_status_desired_number_scheduled` of kube-state-metrics | By name |
+| `signoz` | As `otel` | As `otel` | As `otel` |
+
+The preset `signoz` needs metric names with dots (`container.cpu.time`, not `container_cpu_time`) and does not read metrics that SigNoz's metric reduction has aggregated.
+
+Matching by name misses pods whose generated name was cut to 63 characters and cannot tell a Deployment `api` from a DaemonSet `api-5d4f8c7b9`; add the k8sattributes processor to avoid both. Sums must have cumulative temporality, the collector's default. Containers are measured as with Prometheus: CPU as a 5 minute rate, and percentiles over the busiest pod every 5 minutes.
+
+**What each preset supports** besides usage. Something the metrics don't tell is reported as unknown, never as zero:
+
+| | `prometheus-names` | `otel`, `signoz` |
+|-|--------------------|------------------|
+| Usage and replica history of autoscaled workloads | Yes | Yes |
+| Restarts | `kube_pod_container_status_restarts_total` | `k8s.container.restarts` |
+| OOM kills | `kube_pod_container_status_last_terminated_reason` or `container_oom_events_total` | With the resource attribute `k8s.container.status.last_terminated_reason` of the k8s_cluster receiver, which is off by default |
+| CPU throttling | `container_cpu_cfs_throttled_periods_total` and `container_cpu_cfs_periods_total` | The same counters, when the collector also [scrapes cAdvisor](#clickhouse-throttling); without them it is unknown. Containers whose requests are reported without a CPU limit count as not throttled |
+| Usage over 30 days, for the [confidence](#confidence) | Yes | Yes |
+| Newest version of a Deployment | `kube_replicaset_created` and `kube_replicaset_owner`; without them as with `otel` | When the first pod with the version in its name was created, among the pods of the analysis window |
+| Oldest pod, short-lived pods | `kube_pod_created` | `k8s.pod.phase` with `k8s.pod.start_time`. Without the start time it is unknown how long pods lived, and `RecentRollout` and `ShortLivedPods` don't apply |
+| Largest node's memory | `kube_node_status_allocatable` | `k8s.node.allocatable_memory`, with `memory` in the k8s_cluster receiver's `allocatable_types_to_report`. Without it the `NodeAllocatable` guard is skipped |
+| `--workload-source=metrics` | As with Prometheus | Replicas, requests, limits and ResourceQuotas. LimitRanges and VerticalPodAutoscalers are not reported. The target utilization of a HorizontalPodAutoscaler isn't either, so the analysis of a workload one scales fails instead of recommending requests that would shift its scaling |
+
+To turn on the optional metrics of the k8s_cluster receiver:
+
+```yaml
+receivers:
+  k8s_cluster:
+    allocatable_types_to_report: [cpu, memory]
+    resource_attributes:
+      k8s.container.status.last_terminated_reason:
+        enabled: true
+      k8s.hpa.scaletargetref.kind:
+        enabled: true
+      k8s.hpa.scaletargetref.name:
+        enabled: true
+```
+
+The `scaletargetref` attributes matter with `--workload-source=metrics`: without them it is unknown which workload an autoscaler scales, and the analysis of every workload in its namespace fails. To analyze autoscaled workloads too, scrape kube-state-metrics and use `prometheus-names`, or replace the query `workloadState`.
+
+A restart is counted when a container's restart count rises within the window, or from zero when the pod was created in it. For the latter, `prometheus-names` needs `kube_pod_created` and the other presets `k8s.pod.start_time`, which the k8sattributes processor adds to the metrics of the k8s_cluster receiver when its `pod_association` includes `k8s.pod.uid`.
+
+<a id="clickhouse-throttling"></a>**CPU throttling with `otel` and `signoz`.** The kubeletstats and k8s_cluster receivers don't report throttling. Without it, a container that its CPU limit holds back looks as if it needed less CPU, so Sartor may lower its CPU and [warns about it](#throttling-not-detected). To close the gap, scrape the two counters of cAdvisor with the collector's prometheus receiver, in the same metrics pipeline:
+
+```yaml
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: cadvisor
+          scheme: https
+          metrics_path: /metrics/cadvisor
+          honor_labels: true
+          authorization:
+            credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+          tls_config:
+            ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          kubernetes_sd_configs:
+            - role: node
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: container_cpu_cfs_(throttled_)?periods_total
+              action: keep
+```
+
+The collector's service account needs `get`, `list` and `watch` on `nodes` and `get` on `nodes/metrics`.
+
+- The labels `namespace`, `pod` and `container` must arrive under these names, as attributes of the data point or of the resource. Without `honor_labels`, target labels of the same name move them to `exported_namespace` and so on, and the counters are not found.
+- The counters must stay cumulative, so don't send them through the cumulativetodelta processor. Their names may lack `_total`, which the receiver drops with `trim_metric_suffixes`.
+- With `clusterAttribute`, the attribute must be on these metrics too.
+- Both counters are compared per container cgroup, and a counter that restarts from zero is handled as in Prometheus.
+
+Whether the counters are usable is checked for every container. They must cover at least 90% of the time in which the container used memory under a CPU limit, over all its pods. Time counts as not covered when one of the two counters is missing, when they have stopped, and when they stand still although the container uses CPU. Below 90% the throttling is unknown, unless what was measured already shows at least 25% throttled periods, which is enough to act on. The same check applies to `prometheus-names`.
+
+**Fleet overview.** `GET /api/v1/analytics/fleet` reads the usage metrics above for every container, and the requests and limits from these metrics. It adds them up the way it does for Prometheus.
+
+| Preset | Requests and limits | Containers | Pending or running pods |
+|--------|---------------------|------------|-------------------------|
+| `otel`, `signoz` | `k8s.container.cpu_request`, `k8s.container.memory_request`, `k8s.container.cpu_limit` and `k8s.container.memory_limit` of the k8s_cluster receiver | `k8s.container.restarts` | `k8s.pod.phase` |
+| `prometheus-names` | `kube_pod_container_resource_requests` and `kube_pod_container_resource_limits` of kube-state-metrics | `kube_pod_container_info` | `kube_pod_status_phase` |
+
+**Custom queries.** `queries` replaces built-in queries by name, for example, to read other tables:
+
+```yaml
+metricsSource:
+  type: clickhouse
+  clickhouse:
+    url: "http://clickhouse:8123"
+    queries:
+      usageSamples: |
+        SELECT container, pod, cityHash64(container, pod) AS series, 'memory_bytes' AS metric, toUnixTimestamp(time) AS t, bytes AS v
+        FROM {{.Database}}.container_memory AS m
+        WHERE namespace = {namespace:String} AND deployment = {workload:String}
+          AND m.time > toDateTime({start:UInt32} - {lookback:UInt32}) AND m.time <= toDateTime({end:UInt32})
+```
+
+| Query | Columns it must return | Used for |
+|-------|------------------------|----------|
+| `usageSamples` | `container`, `pod`, `series`, `metric` (`cpu_seconds` for a counter, `cpu_cores` or `memory_bytes`), `t` (unix seconds), `v` (NaN where the series ended) | Samples all usage queries are calculated from; usually the only one to replace |
+| `podUsage` | `container`, `pod`, `ts` (unix seconds), `cpu` (cores), `mem` (bytes) | Usage of each pod at each step; included in the queries below |
+| `containerUsage` | `container`, `cpu_p95`, `cpu_p99` (cores), `mem_p95`, `mem_p99` (bytes), `oldest_sample` (first step with memory usage, unix seconds) | Recommendations and the usage over 30 days |
+| `peakPodMemory` | `container`, `value` (bytes) | Memory requests at another percentile |
+| `usageHistory` | `container`, `ts`, `cpu`, `mem` | Forecasting strategies |
+| `usageSeries` | `ts`, `value`, `pods` | Usage charts |
+| `replicas` | `value`; no row when unknown | Replica count |
+| `scalingSignals` | `container`, `cpu_p50`, `cpu_max`, `mem_p50`, `mem_max` (median and maximum of the busiest pod), `cpu_total_p50`, `mem_total_p50` (median of all pods together) | Autoscaled workloads |
+| `replicaHistory` | `min_replicas`, `median_replicas`, `max_replicas`; no row when unknown | Autoscaled workloads |
+| `throttlingSamples` | `pod`, `container`, `series` (the same for both counters of a cgroup), `metric` (`throttled_periods` and `periods` for counters, `cpu_limit`, `memory_bytes`, `cpu_seconds` for a counter or `cpu_cores`, or `request` for any reported request), `t`, `v` | Samples `throttling` is calculated from |
+| `throttling` | `container`, `throttled_percent`, `coverage` (share of the usage under a CPU limit that the throttling was measured in, 0 to 1; below 0.9 less than 25% throttling is unknown), `cpu_limit` (average, cores), `oldest_sample` (unix seconds), `requested` (1 when requests are reported) | CPU throttling |
+| `restartSamples` | `pod`, `uid`, `container`, `counter` (container ID of `oom_events`, otherwise empty), `metric` (`restarts`, `oom_killed` with 1 or 0 for the reason of the last termination, `memory_limit`, `memory_request`, `pod_created` or `oom_events`), `t`, `v` | Samples `restarts` is calculated from |
+| `restarts` | `container`, `restarts`, `oom_kills`, `oom_events` (counted by the kernel), `last_oom` (unix seconds), `oom_memory` (bytes), `terminations` (1 when the reason of a termination is known) | Restarts and OOM kills |
+| `podSamples` | `pod`, `series`, `metric` (`pod_created`, or `replicaset_created` for a ReplicaSet of the Deployment, with `pod` empty), `t`, `v` (creation time in unix seconds; 0 when unknown, NaN where the series ended) | Samples `podHistory` is calculated from |
+| `podHistory` | `last_rollout`, `oldest_pod` (unix seconds), `pods`, `short_lived_pods`; NULL when unknown | Rollouts and pod lifetimes for the confidence |
+| `workloadState` | `metric`, `labels` (a map), `value`: the latest values as series of kube-state-metrics, such as `kube_pod_container_resource_requests` | `--workload-source=metrics` |
+| `nodeMemory` | `value` (bytes); no row when unknown | `NodeAllocatable` guard |
+| `fleetUsageSamples` | `cluster` (empty without one), `namespace`, `pod`, `owner` (kind and name of the workload, or `('', '')` to match by name), `container`, `series`, `metric`, `t`, `v` as in `usageSamples` | Samples `fleetUsage` is calculated from |
+| `fleetRequestSamples` | The same columns; `metric` is `cpu_request`, `memory_request`, `cpu_limit`, `memory_limit`, `container` (any value, one series for every container) or `active` (1 for a pending or running pod, `container` empty) | Samples `fleetRequests` is calculated from |
+| `fleetUsage` | `ts`, `cluster`, `cpu` (cores), `mem` (bytes): averages over the step that ends at `ts` | Fleet overview |
+| `fleetRequests` | `ts`, `cluster`, `cpu_request`, `cpu_limit`, `mem_request`, `mem_limit`, `cpu_unlimited`, `mem_unlimited` (containers without a limit) | Fleet overview |
+
+A query can use these parameters, written as `{name:Type}` and bound by ClickHouse, never inserted into the text:
+
+| Parameters | Type | In |
+|------------|------|----|
+| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet` or `DaemonSet`), `podRegex` (matches the names of the workload's pods), `cluster` | `String` | All but the fleet queries; only `cluster` is set in `nodeMemory` |
+| `clusterAttribute` (empty when not set) | `String` | All queries |
+| `start`, `end` (unix seconds), `step`, `lookback` (seconds) | `UInt32` | All queries |
+| `quantile` (0 to 1) | `Float64` | `peakPodMemory` |
+| `shortLifetime` (seconds) | `UInt32` | `podHistory` |
+| `container`, `resource` (`cpu` or `memory`), `aggregation` (`max`, `avg` or `sum`) | `String` | `usageSeries` |
+| `clusters`, `namespaces` (empty for all) | `Array(String)` | Fleet queries |
+| `allWorkloads` | `Bool` | Fleet queries |
+
+The fleet queries also get a table `workloads` with the columns `cluster`, `namespace`, `kind`, `name` and `container` (empty for all containers). It lists the workloads to count, unless `allWorkloads` is true.
+
+`{{.Database}}`, `{{.GaugeTable}}`, `{{.SumTable}}`, `{{.SamplesTable}}` and `{{.TimeSeriesTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
 
 ### GitProviderConfig
 
@@ -177,6 +361,16 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 | OOM kills | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason` and `kube_pod_created` (kube-state-metrics), or `container_oom_events_total` (cAdvisor) where it counts more; the memory at the OOM kill from `kube_pod_container_resource_limits` and `kube_pod_container_resource_requests` |
 | No cpu limit (metrics-only mode) | `kube_pod_container_resource_requests` without a cpu limit series |
 
+With ClickHouse the metrics depend on the [preset](#clickhouse).
+
+<a id="throttling-not-detected"></a>**Throttling not detected.** When a container has a cpu limit and the metrics source has no usable throttling counters for it, Sartor still recommends, and may lower its cpu, but it warns that throttling was not detected due to lack of signal. If the limit throttles the container, its measured cpu usage is too low, and so is the recommendation. The warning is in:
+
+- the description of every pull request Sartor opens or updates that changes such a container, with the names of the containers. In an open pull request it appears or disappears with the signal the next time Sartor writes the recommendation, even when the values stay the same; during the cooldown, or while the change is below `minChangePercent`, the pull request is not touched,
+- `status.lastAnalysis.explanation.containers[].warnings`,
+- `status.profileRecommendation.reason`.
+
+It is the same for Prometheus and ClickHouse and with either `fitProfileMode`. There is no warning for a container without a cpu limit, which can't be throttled. To get rid of it, provide the metrics above; for the ClickHouse presets `otel` and `signoz`, see [CPU throttling](#clickhouse-throttling).
+
 An OOM kill in a pod that is deleted before the metrics backend scrapes the restart is not seen. See the [API reference](api-reference.md#oom-kills-and-throttling) for the status fields.
 
 <a id="confidence"></a>**Confidence.** Every recommendation gets a score from 0 to 100 that tells how far the usage it was calculated from represents the workload. It starts at 100 and loses points for:
@@ -195,7 +389,7 @@ The score is about the containers of the workload's spec; injected sidecars don'
 
 From 80 points on the confidence is high, from 50 medium, and below that low. **While it is low, the controller lowers no request or limit**, and doesn't write VPA bounds for a resource it keeps; raises are still written when they reach `minChangePercent`. The `LowConfidence` condition says why, the `Ready` condition (reason `WriteBackSkipped` when nothing was written) and the pull request name the values that stay. A pull request that was opened before keeps its values, but doesn't get lower ones. `apply_recommendations` of the [MCP server](../README.md#connecting-an-mcp-client) is an explicit request and writes the decreases anyway. That also helps when usage dropped for good, for example after an optimization: the 30 days before keep the confidence low until they are mostly past.
 
-Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
+Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. With ClickHouse one query reads both resources and calculates the percentiles, and which signals are known depends on the [preset](#clickhouse). See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
 
 **Runtime memory caps.** Only the containers of the pod template are read; init containers are ignored. Each container's caps only affect its own recommendation.
 
@@ -242,7 +436,7 @@ target:
   kind: Deployment  # Deployment, StatefulSet, DaemonSet
   name: my-app
   namespace: my-namespace  # Optional: defaults to the Tailoring's namespace; used in queries and write-back
-  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel
+  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute
 ```
 
 ### WriteBackConfig
@@ -297,7 +491,7 @@ spec:
 
 A change of these fields takes effect at the next scheduled analysis.
 
-This confidence is about the pattern. It is separate from the [confidence in the recommendation](#confidence), which tells whether the analysis window represents the workload. It is 15 points lower for each signal that is not known for a container: OOM kills and cpu throttling (see the [metrics they need](#recommendationpolicy)). When both are missing it stays below the default threshold of 80.
+This confidence is about the pattern. It is separate from the [confidence in the recommendation](#confidence), which tells whether the analysis window represents the workload. It is 15 points lower for each signal that is not known for a container: OOM kills and cpu throttling (see the [metrics they need](#recommendationpolicy)). When both are missing it stays below the default threshold of 80. Unknown throttling alone doesn't stop `auto`, so the reason then says that [throttling was not detected](#throttling-not-detected).
 
 **Cost.** The pattern needs the usage history of the analysis window, at most the last 28 days, at a 5m resolution: two more range queries per analysis (cpu and memory for all containers of the workload). They are shared with the `dsp` and `arima` strategies when those read the same range, and left out when OOM kills, throttling or an HPA already decide the pattern. When they fail, the pattern is `unknown` and the analysis continues.
 
@@ -305,7 +499,8 @@ This confidence is about the pattern. It is separate from the [confidence in the
 
 ### AtelierStatus
 
-- `prometheusConnected`: Connection status
+- `metricsSourceType`, `metricsSourceConnected`, `lastMetricsSourceCheck`: Metrics backend in use and its connection status; also the `MetricsSourceConnected` condition
+- `prometheusConnected`: Connection status (only when Prometheus is the metrics backend)
 - `gitProviderConnected`: Connection status
 - `argoCDConnected`: Connection status (if enabled)
 - `openCostConnected`: Connection status (if enabled)

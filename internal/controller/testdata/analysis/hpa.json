@@ -277,6 +277,9 @@
                 "clamped": true,
                 "message": "The memory limit was raised from 360Mi to 512Mi, the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, within the change rails); under limit-equals-request the request follows."
               }
+            ],
+            "warnings": [
+              "CPU throttling was not detected due to lack of signal: the metrics source has no usable throttling counters for this container. If its cpu limit throttles it, the measured cpu usage is too low and so is the recommendation."
             ]
           }
         ],
@@ -370,7 +373,7 @@
         "name": "balanced"
       },
       "confidence": 65,
-      "reason": "HorizontalPodAutoscaler api adds and removes pods to keep them at 60% CPU utilization, so a percentile profile is enough: requests are sized to that target.",
+      "reason": "HorizontalPodAutoscaler api adds and removes pods to keep them at 60% CPU utilization, so a percentile profile is enough: requests are sized to that target. CPU throttling was not detected due to lack of signal for container app.",
       "evidence": [
         {
           "key": "utilizationTarget",

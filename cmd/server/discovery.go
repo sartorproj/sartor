@@ -44,7 +44,8 @@ func (f *discoverFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.namespaces, "auto-discover-namespaces", "",
 		"Comma-separated namespaces to scan. Empty (default) scans all.")
 	fs.StringVar(&f.cluster, "auto-discover-cluster", "",
-		"Value of the Atelier's prometheus.clusterLabel for this cluster. Required when the Atelier sets that label.")
+		"Value of the Atelier's prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute for this cluster. "+
+			"Required when the Atelier sets it.")
 }
 
 // options returns nil when discovery is off.

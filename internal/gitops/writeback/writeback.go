@@ -83,6 +83,9 @@ type Request struct {
 	// AlignedResources are the resources whose requests were sized for an
 	// HPA Utilization target; ScaledObject triggers on them are not rescaled.
 	AlignedResources []string
+	// Undetected holds the containers of the pull request that have a cpu limit
+	// and whose throttling is unknown. The description names them.
+	Undetected []string
 	// VPABounds are the recommended VPA bounds by VPA name and container,
 	// applied by raw write-back.
 	VPABounds map[string]map[string]writer.VPABounds
@@ -243,8 +246,9 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		if existing == nil {
 			return nil, err
 		}
-		result.Outcome, result.PR = OutcomeUpdated, existing
-		return result, nil
+		result.Outcome = OutcomeUpdated
+		result.PR, err = updateWarning(ctx, p, req, existing)
+		return result, err
 	}
 	if err != nil {
 		return nil, err
@@ -268,7 +272,8 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	}
 	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short}
 	if len(r.changes) == 0 {
-		return result, nil
+		result.PR, err = updateWarning(ctx, p, req, open)
+		return result, err
 	}
 	sha, err := p.Commit(ctx, provider.CommitRequest{
 		Repository: req.Repository,
@@ -286,6 +291,16 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	}
 	result.Outcome, result.PR, result.CommitSHA = OutcomeUpdated, updated, sha
 	return result, nil
+}
+
+// updateWarning adds or removes the warning about unknown throttling in the
+// description of an open pull request, and leaves the rest as it is.
+func updateWarning(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*provider.PullRequest, error) {
+	body := writer.WithThrottlingWarning(open.Body, req.Undetected)
+	if body == open.Body {
+		return open, nil
+	}
+	return p.UpdatePullRequest(ctx, req.Repository, open.Number, open.Title, body)
 }
 
 // render writes updates into content and returns the file changes, omitting files whose content is unchanged.
