@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -103,6 +104,10 @@ func (p *Path) UnmarshalJSON(data []byte) error {
 
 // MarshalJSON returns the path as it was written.
 func (p Path) MarshalJSON() ([]byte, error) { return json.Marshal(p.raw) }
+
+func (p Path) named() bool {
+	return slices.ContainsFunc(p.steps, func(s step) bool { return s.name != "" })
+}
 
 // IsZero reports whether the path is not set.
 func (p Path) IsZero() bool { return p.raw == "" }

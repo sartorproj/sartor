@@ -83,6 +83,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 
 | Field | Description |
 |-------|-------------|
+| `status.lastAnalysis.containers[].role` | `Sidecar` for a native sidecar, `Init` for an init container that ends before the others start; absent for other containers. See [Native sidecars and init containers](configuration.md#native-sidecars-and-init-containers). |
 | `status.lastAnalysis.replicas` | Desired replica count of the target at analysis time, read from kube-state-metrics in the same metrics backend as the usage (`kube_deployment_spec_replicas`, `kube_statefulset_replicas`, or `kube_daemonset_status_desired_number_scheduled` for a DaemonSet), scoped by the Atelier's `prometheus.clusterLabel` and `spec.target.cluster`. Unset (not `0`) when the series is missing or the query fails; `0` means the workload is scaled to zero. With an HPA it is the replica count at that moment. |
 | `TargetFound` condition, `status.targetFound` | Whether the last analysis attempt found the target workload. `False` with reason `TargetNotFound` when it was deleted or renamed, when it could not be read, or, in metrics-only mode (`--workload-source=metrics`), when it has no Pending or Running pods or no kube-state-metrics series. A deleted or recreated target is noticed at the next scheduled analysis (`status.nextAnalysisTime`). While it is `False`, the workload is left out of the savings totals, the number of under-provisioned workloads and the fleet view. |
 | `status.observedTarget` | The workload that the last analysis and the rest of the status describe; see [Changing the target](#changing-the-target). |
@@ -537,6 +538,7 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 |-------|-------------|
 | `analyzedAt`, `analysisWindow` | When the last analysis ran and the window it used |
 | `strategy` | Strategy of the FitProfile that produced the recommendation (`percentile`, `dsp`, `arima`) |
+| `containers[].role` | `Sidecar` or `Init` for an init container ([Native sidecars and init containers](configuration.md#native-sidecars-and-init-containers)); absent for other containers |
 | `containers[]` | One entry per container, sorted by name. Containers of the workload without usage samples, or excluded by `spec.excludeContainers`, are listed without values and with a `reason`. |
 | `containers[].cpu`, `containers[].memory` | `request` and `limit` derivations, and the `reason` of the autoscaler adjustment from `status.scaling` (absent without autoscalers) |
 | `containers[].guards[]` | The guards the recommendation passed, in order: `guard` (`Autoscaler`, `PeakPodMemory`, `ObservedPeak`, `RuntimeMemoryCap`, `OOMHistory`, `CPUThrottling`, `LimitRange`, `NodeAllocatable`), `resource`, `clamped` (`true` when the guard changed a value) and a `message` |

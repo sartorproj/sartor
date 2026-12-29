@@ -334,7 +334,7 @@ func TestWriteBackGuards(t *testing.T) {
 }
 
 // fakeContainerPrometheus answers every instant query with one sample per container.
-func fakeContainerPrometheus() *httptest.Server {
+func fakeContainerPrometheus(others ...string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		value := "0.15"
@@ -342,8 +342,11 @@ func fakeContainerPrometheus() *httptest.Server {
 			value = "134217728"
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[`+
-			`{"metric":{"container":"api","pod":"api-7d9f8b6c5-abcde"},"value":[%d,"%s"]}]}}`, time.Now().Unix(), value)
+		samples := make([]string, 0, 1+len(others))
+		for _, c := range append([]string{"api"}, others...) {
+			samples = append(samples, fmt.Sprintf(`{"metric":{"container":"%s","pod":"api-7d9f8b6c5-abcde"},"value":[%d,"%s"]}`, c, time.Now().Unix(), value))
+		}
+		_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[%s]}}`, strings.Join(samples, ","))
 	}))
 }
 

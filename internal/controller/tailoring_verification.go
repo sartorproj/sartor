@@ -218,7 +218,7 @@ func notLive(written []autoscalingv1alpha1.ContainerResourcesRecord, view *analy
 	}
 	for i := range written {
 		w := &written[i]
-		live, ok := view.Current[w.Name]
+		live, ok := view.Resources(w.Name)
 		if !ok {
 			return fmt.Sprintf("the workload has no container %s", w.Name)
 		}

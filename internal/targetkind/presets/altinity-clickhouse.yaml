@@ -7,7 +7,8 @@ kinds:
   versions: [v1]
   components:
   # The operator creates a StatefulSet for each host. Their names don't tell
-  # which pod template they use, so only a single one can be sized.
+  # which pod template they use, so only a single one can be sized. It refuses
+  # a pod template with a container without an image, so none can be added.
   - name: "{item.name}"
     forEach: spec.templates.podTemplates
     single: true

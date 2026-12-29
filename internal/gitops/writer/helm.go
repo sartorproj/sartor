@@ -21,6 +21,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 // HelmWriter updates Helm values.yaml files.
@@ -33,6 +35,7 @@ func NewHelmWriter() *HelmWriter {
 
 // UpdateValues updates the resource requests/limits in a Helm values.yaml file.
 // valuePath specifies the path to the resources section (e.g., "resources" or "deployment.resources").
+// A path can go through a list by the name of an item: "nodeSets[name=data].resources".
 // The section holds one container's values, so more than one update is an error.
 func (w *HelmWriter) UpdateValues(content []byte, updates []ResourceUpdate, valuePath string) ([]byte, error) {
 	if len(updates) > 1 {
@@ -47,17 +50,19 @@ func (w *HelmWriter) UpdateValues(content []byte, updates []ResourceUpdate, valu
 		return nil, err
 	}
 
-	pathParts := strings.Split(valuePath, ".")
-
+	steps, err := valueSteps(valuePath)
+	if err != nil {
+		return nil, err
+	}
+	last := len(steps) - 1
 	parentNode := doc
-	for i := 0; i < len(pathParts)-1; i++ {
-		parentNode = findKey(parentNode, pathParts[i])
-		if parentNode == nil || parentNode.Kind != yaml.MappingNode {
-			return nil, fmt.Errorf("path not found: %s", strings.Join(pathParts[:i+1], "."))
+	for i, s := range steps[:last] {
+		if parentNode = stepInto(parentNode, s); parentNode == nil || parentNode.Kind != yaml.MappingNode && !steps[i+1].Item {
+			return nil, fmt.Errorf("path not found: %s", steps[:i+1])
 		}
 	}
 
-	resourcesKey := pathParts[len(pathParts)-1]
+	resourcesKey := steps[last].Field
 	if len(updates) == 0 {
 		return f.render()
 	}
@@ -71,6 +76,30 @@ func (w *HelmWriter) UpdateValues(content []byte, updates []ResourceUpdate, valu
 	}
 
 	return f.render()
+}
+
+// valueSteps splits a path in a values file. Keys are taken as they are, unless
+// the path goes through a list.
+func valueSteps(valuePath string) (targetkind.Place, error) {
+	if !strings.Contains(valuePath, "[") {
+		var out targetkind.Place
+		for part := range strings.SplitSeq(valuePath, ".") {
+			out = append(out, targetkind.PlaceStep{Field: part})
+		}
+		return out, nil
+	}
+	out, err := targetkind.ParsePlace(valuePath)
+	if err == nil && out[len(out)-1].Item {
+		err = fmt.Errorf("invalid path %q: it must end with the key of the resources", valuePath)
+	}
+	return out, err
+}
+
+func stepInto(n *yaml.Node, s targetkind.PlaceStep) *yaml.Node {
+	if s.Item {
+		return itemAt(n, s)
+	}
+	return findKey(n, s.Field)
 }
 
 // UpdateValuesMultiContainer updates resources for multiple containers in a Helm values.yaml.

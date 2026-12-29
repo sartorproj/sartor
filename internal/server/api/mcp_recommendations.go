@@ -511,7 +511,7 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 				}
 				for _, c := range a.Containers {
 					rec.Containers = append(rec.Containers, MCPContainerResources{
-						Name: c.Name, Current: c.Current, Recommended: c.Recommended,
+						Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
 						Guards: explained[c.Name].Guards, Warnings: explained[c.Name].Warnings,
 					})
 				}

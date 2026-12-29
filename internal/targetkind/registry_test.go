@@ -156,6 +156,7 @@ func TestConfig_Errors(t *testing.T) {
 		{"wildcard in a component", component("name: 'a*', podSpec: spec"), "* is only allowed in pods.name"},
 		{"wildcard in a container", component("name: a, containers: [{name: '*', resources: spec.resources}]"), "containers[0].name: * is only allowed in pods.name"},
 		{"container without field", component("name: a, containers: [{name: b}]"), "containers[0].resources: is required"},
+		{"add without a list", component("name: a, containers: [{name: b, resources: spec.b, addToList: true}]"), "containers[0].addToList: needs resources with a list"},
 		{"container twice", component("name: a, containers: [{name: b, resources: spec.b}, {name: b, resources: spec.c}]"), `containers[1].name: "b" is used twice`},
 		{"component twice", definition(valid + ", components: [{name: a, podSpec: spec.a}, {name: a, podSpec: spec.b}]"), `the name "a" is used twice`},
 		{"unknown creator", component("name: a, podSpec: spec, pods: {createdBy: PodSet, name: x}"), `pods.createdBy: "PodSet" must be`},
@@ -193,6 +194,21 @@ func TestConfig_AllErrors(t *testing.T) {
 	for _, want := range []string{"presets.a", "presets.b", "definitions[0].kinds[0]: kind", "definitions[0].kinds[0].components"} {
 		assert.Contains(t, err.Error(), want)
 	}
+}
+
+func TestNeedsComponent(t *testing.T) {
+	r := newRegistry(t, "")
+	var needs []string
+	for _, d := range r.Definitions() {
+		if d.NeedsComponent() {
+			needs = append(needs, d.Kind.Kind)
+		}
+	}
+	assert.ElementsMatch(t, []string{"Kafka", "RedisCluster", "RedisReplication", "RedisFailover", "Elasticsearch", "ClickHouseInstallation", "ClickHouseKeeperInstallation"}, needs)
+	assert.False(t, r.LookupKind("Rollout")[0].HasOperatorContainers())
+	assert.True(t, r.LookupKind("RabbitmqCluster")[0].HasOperatorContainers())
+	assert.True(t, Builtin("DaemonSet"))
+	assert.False(t, Builtin("Rollout"))
 }
 
 func TestMatchName(t *testing.T) {

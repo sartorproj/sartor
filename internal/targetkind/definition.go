@@ -144,6 +144,10 @@ type Container struct {
 	// InheritsFrom is a field the operator uses instead while Resources is
 	// not set at all.
 	InheritsFrom Path `json:"inheritsFrom,omitzero"`
+	// AddToList allows adding the container to the list Resources goes
+	// through when it is not in it, with nothing but its name and resources.
+	// The operator must fill in the rest, such as the image.
+	AddToList bool `json:"addToList,omitempty"`
 	// MemorySettings fix how much memory the container takes, whatever its
 	// usage was so far. Its memory limit is not lowered below them.
 	MemorySettings []MemorySetting `json:"memorySettings,omitempty"`
@@ -185,6 +189,12 @@ func (k *Kind) NeedsComponent() bool {
 // template from another workload.
 func (k *Kind) UsesTemplates() bool {
 	return slices.ContainsFunc(k.Components, func(c Component) bool { return !c.TemplateRef.IsZero() })
+}
+
+// HasOperatorContainers reports whether an operator runs containers of its own in
+// the pods, for which it can have default resources.
+func (k *Kind) HasOperatorContainers() bool {
+	return slices.ContainsFunc(k.Components, func(c Component) bool { return len(c.Containers) > 0 })
 }
 
 // validate returns every problem of the set, with the field it is in.
@@ -323,6 +333,9 @@ func (c *Component) validate() error {
 			if m.Field.IsZero() == (m.Variable == "") {
 				v.fail(field+"field", "either field or variable is required")
 			}
+		}
+		if ct.AddToList && !ct.Resources.named() {
+			v.fail(field+"addToList", "needs resources with a list, such as containers[name=app].resources")
 		}
 	}
 	return errors.Join(v.errs...)

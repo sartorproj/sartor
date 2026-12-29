@@ -219,6 +219,9 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			fmt.Sprintf("The pods of a %s run to completion. They have to be sized from the peak of each run, which is not supported yet", target.ID.Kind))
 	}
 	clearUnusableTarget(tailoring)
+	if tailoring.Spec.WriteBack.IncludeInitContainers {
+		view.IncludeSidecars()
+	}
 	currentResources := view.Current
 	ownerTargeted := r.checkOwner(ctx, tailoring, logger)
 	r.setWorkloadStatus(tailoring, view)
