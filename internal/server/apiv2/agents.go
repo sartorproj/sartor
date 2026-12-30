@@ -19,15 +19,21 @@ package apiv2
 import (
 	"time"
 
+	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 )
 
-func agentOf(c clusters.Cluster) *Agent {
+func agentOf(c clusters.Cluster, serverVersion string) *Agent {
 	a := &Agent{
 		State: AgentState(c.State(time.Now())), Version: optional(c.Version), KubernetesVersion: optional(c.KubernetesVersion),
 		Transport: optional(c.Transport), ConnectedAt: utcOf(c.ConnectedAt), LastSeenAt: utcOf(c.LastSeenAt),
-		SnapshotAt: utcOf(c.SnapshotAt), CertificateExpiresAt: utcOf(c.CertificateExpiresAt), Objects: c.Objects,
+		SnapshotAt: utcOf(c.SnapshotAt), TokenExpiresAt: utcOf(c.TokenExpiresAt), CertificateExpiresAt: utcOf(c.CertificateExpiresAt), Objects: c.Objects,
 		Problems: make([]AgentProblem, 0, len(c.Problems)), MissingCollectors: []AgentCollector{},
+	}
+	minimum, _ := agentlink.TooOld(serverVersion, c.Version)
+	a.MinimumVersion = optional(minimum)
+	if older, ok := agentlink.Older(c.Version, serverVersion); ok {
+		a.UpdateAvailable = &older
 	}
 	if len(c.Capabilities) > 0 {
 		a.Capabilities = &c.Capabilities
@@ -43,6 +49,9 @@ func agentOf(c clusters.Cluster) *Agent {
 			continue
 		}
 		missing := AgentCollector{Group: optional(k.Group), Kind: k.Kind, State: k.State, Message: optional(k.Message)}
+		if k.State == clusters.CollectorActive {
+			missing.State = "partial"
+		}
 		if k.Omitted > 0 {
 			missing.Omitted = &k.Omitted
 		}

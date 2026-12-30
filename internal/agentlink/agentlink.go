@@ -130,3 +130,14 @@ func TooOld(server, agent string) (minimum string, tooOld bool) {
 	a, err := version.ParseGeneric(agent)
 	return minimum, err == nil && version.MajorMinor(a.Major(), a.Minor()).LessThan(oldest)
 }
+
+// Older reports whether an agent is older than the server. ok is false when one
+// of the versions isn't a number.
+func Older(agent, server string) (older, ok bool) {
+	a, agentErr := version.ParseGeneric(agent)
+	s, serverErr := version.ParseGeneric(server)
+	if agentErr != nil || serverErr != nil {
+		return false, false
+	}
+	return a.LessThan(s), true
+}

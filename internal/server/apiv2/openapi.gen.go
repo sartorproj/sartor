@@ -23,16 +23,22 @@ import (
 
 // Defines values for AgentState.
 const (
-	AgentConnected    AgentState = "connected"
-	AgentDisconnected AgentState = "disconnected"
-	AgentTooOld       AgentState = "tooOld"
-	AgentUnreachable  AgentState = "unreachable"
-	AgentWaiting      AgentState = "waiting"
+	AgentCertificateExpired AgentState = "certificateExpired"
+	AgentCertificateRevoked AgentState = "certificateRevoked"
+	AgentConnected          AgentState = "connected"
+	AgentDisconnected       AgentState = "disconnected"
+	AgentTooOld             AgentState = "tooOld"
+	AgentUnreachable        AgentState = "unreachable"
+	AgentWaiting            AgentState = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the AgentState enum.
 func (e AgentState) Valid() bool {
 	switch e {
+	case AgentCertificateExpired:
+		return true
+	case AgentCertificateRevoked:
+		return true
 	case AgentConnected:
 		return true
 	case AgentDisconnected:
@@ -263,13 +269,18 @@ type Agent struct {
 	// Capabilities What the agent can do, such as `query.promql/v1`.
 	Capabilities *[]string `json:"capabilities,omitempty"`
 
-	// CertificateExpiresAt Absent when the agent has no valid certificate. It renews the certificate itself.
+	// CertificateExpiresAt In the past when the certificate has expired, and absent when the agent has none or it was revoked. The agent renews the certificate itself.
 	CertificateExpiresAt *time.Time `json:"certificateExpiresAt,omitempty"`
 
 	// ConnectedAt When the last connection began.
 	ConnectedAt       *time.Time `json:"connectedAt,omitempty"`
 	KubernetesVersion *string    `json:"kubernetesVersion,omitempty"`
-	LastSeenAt        *time.Time `json:"lastSeenAt,omitempty"`
+
+	// LastSeenAt When the server last heard from the agent. The data of the cluster is as old as this, except for what `missingCollectors` lists.
+	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
+
+	// MinimumVersion The oldest version of agents that this server accepts, such as `1.4`. Absent for development builds.
+	MinimumVersion *string `json:"minimumVersion,omitempty"`
 
 	// MissingCollectors The kinds that the agent can't read completely.
 	MissingCollectors []AgentCollector `json:"missingCollectors"`
@@ -280,15 +291,21 @@ type Agent struct {
 	// Problems What somebody should look at, the latest first.
 	Problems []AgentProblem `json:"problems"`
 
-	// SnapshotAt When the agent last sent everything there is in the cluster.
+	// SnapshotAt When the agent last sent everything there is in the cluster. Afterwards it only sends changes, so this is not the age of the data: that is `lastSeenAt`.
 	SnapshotAt *time.Time `json:"snapshotAt,omitempty"`
 
-	// State `waiting` until an agent has registered, `disconnected` for up to 15 minutes without a connection and `unreachable` afterwards. `tooOld` agents are refused until somebody updates them.
+	// State `waiting` until an agent has registered, `disconnected` for up to 15 minutes without a connection and `unreachable` afterwards. `tooOld` agents are refused until somebody updates them. With `certificateRevoked` or `certificateExpired` the agent needs a new bootstrap token.
 	State AgentState `json:"state"`
+
+	// TokenExpiresAt When the last bootstrap token expires that can still be used, or in the past when all of them have expired. Absent when there is no token that is neither used nor revoked.
+	TokenExpiresAt *time.Time `json:"tokenExpiresAt,omitempty"`
 
 	// Transport `grpc` for a direct connection, or `websocket`.
 	Transport *string `json:"transport,omitempty"`
-	Version   *string `json:"version,omitempty"`
+
+	// UpdateAvailable Whether the agent is older than the server. Absent when that can't be told.
+	UpdateAvailable *bool   `json:"updateAvailable,omitempty"`
+	Version         *string `json:"version,omitempty"`
 }
 
 // AgentCollector defines model for AgentCollector.
@@ -300,7 +317,7 @@ type AgentCollector struct {
 	// Omitted How many objects are too large to be sent.
 	Omitted *int64 `json:"omitted,omitempty"`
 
-	// State `forbidden` when the agent has no permission, `failed` when something else is wrong, and `active` when only some objects are missing because they are too large.
+	// State `forbidden` when the agent has no permission, `failed` when something else is wrong, and `partial` when only some objects are missing because they are too large.
 	State string `json:"state"`
 }
 
@@ -314,7 +331,7 @@ type AgentProblem struct {
 	Message string    `json:"message"`
 }
 
-// AgentState `waiting` until an agent has registered, `disconnected` for up to 15 minutes without a connection and `unreachable` afterwards. `tooOld` agents are refused until somebody updates them.
+// AgentState `waiting` until an agent has registered, `disconnected` for up to 15 minutes without a connection and `unreachable` afterwards. `tooOld` agents are refused until somebody updates them. With `certificateRevoked` or `certificateExpired` the agent needs a new bootstrap token.
 type AgentState string
 
 // Amounts defines model for Amounts.
@@ -396,7 +413,9 @@ type Cluster struct {
 
 // ClusterList defines model for ClusterList.
 type ClusterList struct {
-	Items []Cluster `json:"items"`
+	// AgentsUnavailable True while the database is not available. Then no cluster has `agent`, and those without a workload with a Tailoring are missing. `GET /clusters/{cluster}` answers with `database_unavailable` meanwhile.
+	AgentsUnavailable *bool     `json:"agentsUnavailable,omitempty"`
+	Items             []Cluster `json:"items"`
 }
 
 // Condition defines model for Condition.

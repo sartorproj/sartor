@@ -47,6 +47,25 @@ func TestTooOld(t *testing.T) {
 	}
 }
 
+func TestOlder(t *testing.T) {
+	for _, c := range []struct {
+		agent, server string
+		older, ok     bool
+	}{
+		{"1.4.0", "1.4.0", false, true},
+		{"v1.4.0", "1.4.1", true, true},
+		{"1.9.9", "1.10.0", true, true},
+		{"1.5.0", "1.4.9", false, true},
+		{"dev", "1.4.0", false, false},
+		{"1.4.0", "dev", false, false},
+		{"", "1.4.0", false, false},
+	} {
+		older, ok := Older(c.agent, c.server)
+		assert.Equal(t, c.older, older, c)
+		assert.Equal(t, c.ok, ok, c)
+	}
+}
+
 func TestDigest(t *testing.T) {
 	a, b := Key{Kind: "ab", Name: "c"}, Key{Kind: "a", Name: "bc"}
 	var x, y Digest

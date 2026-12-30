@@ -19,6 +19,7 @@ package apiv2
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -27,16 +28,18 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
-func (h *handler) clusters(ctx context.Context) ([]Cluster, error) {
+// clusters returns the clusters without their agents while the database is away.
+func (h *handler) clusters(ctx context.Context) (clusters []Cluster, agentsAway bool, err error) {
 	items, err := h.tailorings(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	byName := map[string]*Cluster{h.Cluster: {Name: h.Cluster, Own: true}}
 	for _, w := range h.workloadsOf(items) {
@@ -52,42 +55,50 @@ func (h *handler) clusters(ctx context.Context) ([]Cluster, error) {
 	}
 	if h.Agents != nil {
 		withAgent, err := h.Agents.List(ctx)
-		if err != nil {
-			return nil, err
+		agentsAway = errors.Is(err, database.ErrUnavailable)
+		if err != nil && !agentsAway {
+			return nil, false, err
 		}
 		for _, a := range withAgent {
 			if byName[a.Name] == nil {
 				byName[a.Name] = &Cluster{Name: a.Name}
 			}
-			byName[a.Name].Agent = agentOf(a)
+			byName[a.Name].Agent = agentOf(a, h.Version)
 		}
 	}
 	caller := auth.CallerOf(ctx)
-	clusters := make([]Cluster, 0, len(byName))
+	clusters = make([]Cluster, 0, len(byName))
 	for name, c := range byName {
 		if caller.May(auth.Read, auth.Object{Cluster: name}) {
 			clusters = append(clusters, *c)
 		}
 	}
 	slices.SortFunc(clusters, func(a, b Cluster) int { return strings.Compare(a.Name, b.Name) })
-	return clusters, nil
+	return clusters, agentsAway, nil
 }
 
 func (h *handler) ListClusters(ctx context.Context, _ ListClustersRequestObject) (ListClustersResponseObject, error) {
-	clusters, err := h.clusters(ctx)
+	clusters, agentsAway, err := h.clusters(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return ListClusters200JSONResponse{Items: clusters}, nil
+	list := ListClusters200JSONResponse{Items: clusters}
+	if agentsAway {
+		list.AgentsUnavailable = &agentsAway
+	}
+	return list, nil
 }
 
 func (h *handler) GetCluster(ctx context.Context, r GetClusterRequestObject) (GetClusterResponseObject, error) {
 	if err := (path{cluster: r.Cluster}).allowed(ctx); err != nil {
 		return nil, err
 	}
-	clusters, err := h.clusters(ctx)
+	clusters, agentsAway, err := h.clusters(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if agentsAway {
+		return nil, database.ErrUnavailable
 	}
 	i := slices.IndexFunc(clusters, func(c Cluster) bool { return c.Name == r.Cluster })
 	if i < 0 {
