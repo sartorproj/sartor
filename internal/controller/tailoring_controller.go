@@ -214,10 +214,6 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	tailoring.Status.PodSource = target.PodSource()
 	r.setCondition(tailoring, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", targetFoundMessage(target))
 	clearNotReady(tailoring, ReasonTargetNotFound)
-	if view == nil {
-		return r.handleUnusableTarget(ctx, tailoring, logger, ReasonRunsNotSupported,
-			fmt.Sprintf("The pods of a %s run to completion. They have to be sized from the peak of each run, which is not supported yet", target.ID.Kind))
-	}
 	clearUnusableTarget(tailoring)
 	if tailoring.Spec.WriteBack.IncludeInitContainers {
 		view.IncludeSidecars()
@@ -227,13 +223,16 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	r.setWorkloadStatus(tailoring, view)
 
 	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
+	if target.LastRuns() > 0 {
+		profile.sizeRuns(target.ID.Kind)
+	}
 	input, windowFallback := r.analysisInput(atelier, tailoring, target, view, profile)
 	result, err := analysis.Analyze(ctx, promClient, input)
 	var calcErr *analysis.CalculationError
 	switch {
 	case errors.Is(err, analysis.ErrNoMetrics):
 		logger.Info("No metrics found for target workload")
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "NoMetrics", "No metrics found for target workload")
+		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "NoMetrics", noMetricsMessage(target, err))
 	case errors.As(err, &calcErr):
 		logger.Error(err, "Failed to calculate recommendations")
 		r.setFitProfileCondition(tailoring, profile)
@@ -366,6 +365,7 @@ func (r *TailoringReconciler) analysisInput(
 		Window:              window,
 		ExcludeContainers:   tailoring.Spec.ExcludeContainers,
 		Containers:          target.SizedContainers(),
+		LastRuns:            target.LastRuns(),
 		WriteBackType:       tailoring.Spec.WriteBack.Type,
 		Strategy:            profile.strategy,
 		Parameters:          profile.params,
@@ -575,6 +575,23 @@ func (r *TailoringReconciler) resolveFitProfile(
 		res.enableNormalization = enableNorm
 	}
 	return res
+}
+
+// sizeRuns replaces the settings that don't fit pods that run to completion: a
+// forecast needs usage over time, and each run has only a peak.
+func (p *resolvedFitProfile) sizeRuns(kind string) {
+	if p.strategy == strategy.StrategyNamePercentile {
+		return
+	}
+	params := map[string]interface{}{}
+	if v, ok := p.params[analysis.ParamMaxChangePercent]; ok {
+		params[analysis.ParamMaxChangePercent] = v
+	}
+	text := fmt.Sprintf("the pods of a %s run to completion, so they are sized from the highest usage of the last runs and not with the %s strategy", kind, p.strategy)
+	if p.fallback != "" {
+		text = p.fallback + "; " + text
+	}
+	p.strategy, p.params, p.fallback = strategy.StrategyNamePercentile, params, text
 }
 
 // setFitProfileCondition records whether the FitProfile was used as configured.

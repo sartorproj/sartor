@@ -525,6 +525,13 @@ spec:
                         provider.
                       format: date-time
                       type: string
+                    podSecondsPerDay:
+                      description: |-
+                        PodSecondsPerDay is lastAnalysis.podSecondsPerDay at the same time as
+                        Replicas, for pods that run to completion.
+                      format: int64
+                      minimum: 0
+                      type: integer
                     prNumber:
                       description: PRNumber is the PR number, or the MR iid on GitLab.
                       type: integer
@@ -839,7 +846,9 @@ spec:
                             code:
                               description: |-
                                 Code identifies the reason: ShortHistory, RecentRollout, ShortLivedPods,
-                                QuietWindow, WindowsDisagree or MissingSignals. More may be added.
+                                QuietWindow, WindowsDisagree or MissingSignals, and for pods that run to
+                                completion FewRuns, RunsWithoutSamples, FailedRuns or EarlierRunsHigher.
+                                More may be added.
                               type: string
                             impact:
                               description: Impact is the number of points this took
@@ -2024,6 +2033,14 @@ spec:
                           recommendation.
                         type: string
                     type: object
+                  podSecondsPerDay:
+                    description: |-
+                      PodSecondsPerDay is how long all pods together ran per day, on average
+                      over the analysis window. It is set instead of Replicas for pods that run
+                      to completion, and 0 while the target is suspended. Unset when unknown.
+                    format: int64
+                    minimum: 0
+                    type: integer
                   replicas:
                     description: |-
                       Replicas is the target workload's desired replica count at analysis
@@ -2032,6 +2049,43 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
+                  runs:
+                    description: |-
+                      Runs says what the recommendation is based on when the pods run to
+                      completion. The p95 and p99 usage of the containers are the highest usage
+                      in these runs then.
+                    properties:
+                      complete:
+                        description: |-
+                          Complete is how many of them were measured from their start until they
+                          succeeded. Fewer than three give a low confidence.
+                        format: int32
+                        type: integer
+                      considered:
+                        description: Considered is the number of runs that were looked
+                          at.
+                        format: int32
+                        type: integer
+                      failed:
+                        description: Failed is how many failed.
+                        format: int32
+                        type: integer
+                      from:
+                        description: From is when the oldest of them started.
+                        format: date-time
+                        type: string
+                      unfinished:
+                        description: Unfinished is how many are still running.
+                        format: int32
+                        type: integer
+                      withoutSamples:
+                        description: WithoutSamples is how many have no usage at all.
+                        format: int32
+                        type: integer
+                    required:
+                    - complete
+                    - considered
+                    type: object
                   savingsEstimate:
                     description: SavingsEstimate is the estimated monthly cost savings
                       (if OpenCost is enabled).
@@ -2320,6 +2374,13 @@ spec:
                         container without a recommended request counts at its current one;
                         unset when a container has neither.
                       format: int64
+                      type: integer
+                    podSecondsPerDay:
+                      description: |-
+                        PodSecondsPerDay is lastAnalysis.podSecondsPerDay at the same time as
+                        Replicas, for pods that run to completion.
+                      format: int64
+                      minimum: 0
                       type: integer
                     replicas:
                       description: |-

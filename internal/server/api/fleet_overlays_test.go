@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
@@ -114,6 +115,10 @@ func TestChangeSize(t *testing.T) {
 	cores, gib := changeSize(&c)
 	assert.Nil(t, cores)
 	assert.Nil(t, gib)
+	c.PodSecondsPerDay = ptr.To[int64](43200) // Half a pod on average.
+	cores, gib = changeSize(&c)
+	assert.InDelta(t, -0.75, *cores, 1e-9)
+	assert.InDelta(t, -1, *gib, 1e-9)
 	c = mergedChange(1, time.Now())
 	c.Before, c.Written = nil, nil
 	cores, _ = changeSize(&c)
@@ -177,6 +182,8 @@ func TestRecommendationOn(t *testing.T) {
 	day := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	noReplicas := recommendationPoint(day.Add(6*time.Hour), 1, 100)
 	noReplicas.Replicas = nil
+	runs := recommendationPoint(day, 1, 1000)
+	runs.Replicas, runs.PodSecondsPerDay = nil, ptr.To[int64](43200)
 	workload := func(name string, history ...autoscalingv1alpha1.RecommendationPoint) managedWorkload {
 		return managedWorkload{WorkloadRef: metrics.WorkloadRef{Workload: metrics.Workload{Name: name}}, history: history}
 	}
@@ -193,12 +200,12 @@ func TestRecommendationOn(t *testing.T) {
 		workload("three-days-old", recommendationPoint(day.Add(-48*time.Hour-time.Minute), 1, 100)),
 		workload("next-day", recommendationPoint(day.Add(24*time.Hour), 1, 100)),
 		workload("incomplete", recommendationPoint(day.Add(-24*time.Hour), 1, 500), noReplicas),
-		workload("none"),
+		workload("none"), workload("runs", runs),
 	})
-	assert.Equal(t, []string{"same-day", "two-days-old", "incomplete"}, names(r.recorded))
+	assert.Equal(t, []string{"same-day", "two-days-old", "incomplete", "runs"}, names(r.recorded))
 	assert.Equal(t, []string{"three-days-old", "next-day", "none"}, names(r.others))
-	assert.InDelta(t, 2*1.5+0.25+0.5, r.cores, 1e-9)
-	assert.InDelta(t, 4*(1<<30), r.bytes, 1e-9)
+	assert.InDelta(t, 2*1.5+0.25+0.5+0.5, r.cores, 1e-9)
+	assert.InDelta(t, 4.5*(1<<30), r.bytes, 1e-9)
 }
 
 // Two workloads request 10 and 4 cores and GiB, and other pods 100 more.

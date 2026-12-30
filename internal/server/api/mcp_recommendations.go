@@ -85,6 +85,7 @@ const (
 	skipOtherTargetPR    = "otherTargetPullRequest"
 	skipOwnerTargeted    = "ownerTargeted"
 	skipOverridden       = "resourcesOverridden"
+	skipImmutable        = "targetImmutable"
 )
 
 // Results of one workload of apply_recommendations.
@@ -287,6 +288,8 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 			return skipOwnerTargeted, c.Message
 		case controller.ReasonResourcesOverridden:
 			return skipOverridden, c.Message
+		case controller.ReasonTargetImmutable:
+			return skipImmutable, c.Message
 		}
 	}
 	if controller.AnalysisTargetUnknown(t) {
@@ -370,9 +373,12 @@ func refsOf(t *autoscalingv1alpha1.Tailoring) (MCPTailoringRef, MCPTarget) {
 // MCPEstimatedSaving is the request change of one workload: (current -
 // recommended requests) x replicas, positive when requests go down.
 type MCPEstimatedSaving struct {
-	Replicas  *int32   `json:"replicas,omitempty"`
-	CPUCores  *float64 `json:"cpuCores,omitempty"`
-	MemoryGiB *float64 `json:"memoryGiB,omitempty"`
+	Replicas *int32 `json:"replicas,omitempty"`
+	// PodSecondsPerDay is set instead for pods that run to completion. The
+	// saving counts only the time they run.
+	PodSecondsPerDay *int64   `json:"podSecondsPerDay,omitempty"`
+	CPUCores         *float64 `json:"cpuCores,omitempty"`
+	MemoryGiB        *float64 `json:"memoryGiB,omitempty"`
 	// Unavailable is noAnalysis, targetNotFound, noReplicas or noCurrentRequest when no
 	// saving can be estimated.
 	Unavailable string `json:"unavailable,omitempty"`
@@ -381,7 +387,7 @@ type MCPEstimatedSaving struct {
 func estimateSaving(t *autoscalingv1alpha1.Tailoring) MCPEstimatedSaving {
 	ts, reason := evaluateSavings(t)
 	row := buildWorkloadRow(t, ts, reason, SavingsPricing{})
-	out := MCPEstimatedSaving{Replicas: row.Replicas, Unavailable: reason}
+	out := MCPEstimatedSaving{Replicas: row.Replicas, PodSecondsPerDay: row.PodSecondsPerDay, Unavailable: reason}
 	if row.CPU != nil {
 		out.CPUCores = &row.CPU.NetCores
 	}

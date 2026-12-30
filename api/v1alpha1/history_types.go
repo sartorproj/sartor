@@ -33,6 +33,12 @@ type RecommendationPoint struct {
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
 
+	// PodSecondsPerDay is lastAnalysis.podSecondsPerDay at the same time as
+	// Replicas, for pods that run to completion.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	PodSecondsPerDay *int64 `json:"podSecondsPerDay,omitempty"`
+
 	// CPURequestMilli is the CPU request per pod in millicores. A container
 	// without a recommended request counts at its current one; unset when a
 	// container has neither.

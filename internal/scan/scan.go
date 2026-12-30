@@ -27,6 +27,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -152,7 +153,11 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 	if t.skip != "" {
 		return skip(t.skip, t.note)
 	}
-	if t.replicas <= 0 {
+	runs := t.LastRuns()
+	switch {
+	case t.Suspended:
+		return skip(SkippedSuspended, "")
+	case runs == 0 && t.replicas <= 0:
 		return skip(SkippedScaledToZero, "")
 	}
 	if ctx.Err() != nil {
@@ -165,7 +170,9 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 	if err != nil {
 		return skip(SkippedFailed, err.Error())
 	}
-	view.Replicas = &t.replicas
+	if runs == 0 {
+		view.Replicas = &t.replicas
+	}
 	var comparison time.Duration
 	if s.opts.SkipComparison {
 		// Without a longer window there is nothing to compare.
@@ -179,6 +186,7 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		Namespace:        t.id.Namespace,
 		Workload:         t.Metrics,
 		Containers:       t.SizedContainers(),
+		LastRuns:         runs,
 		View:             *view,
 		Window:           s.opts.Window,
 		Strategy:         strategy.StrategyNamePercentile,
@@ -194,7 +202,11 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		// replaced by coarser values.
 		return skip(SkippedTimeout, "")
 	case errors.Is(err, analysis.ErrNoMetrics):
-		return skip(SkippedNoMetrics, "")
+		message := ""
+		if runs > 0 {
+			message = err.Error()
+		}
+		return skip(SkippedNoMetrics, message)
 	case err != nil:
 		return skip(SkippedFailed, err.Error())
 	}
@@ -203,6 +215,7 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 	// Init containers are reported, but a Tailoring doesn't change them by default.
 	counted := slices.DeleteFunc(slices.Clone(containers), func(c autoscalingv1alpha1.ContainerRecommendation) bool { return c.Role != "" })
 	protected := result.Provisioning.Reason == analysis.ReasonOOMKilled || result.Provisioning.Reason == analysis.ReasonCPUThrottled
+	pods := ptr.Deref(savings.Pods(result.Analysis.Replicas, result.Analysis.PodSecondsPerDay), 0)
 	w := &Workload{
 		Namespace:    t.id.Namespace,
 		Kind:         t.id.Kind,
@@ -214,12 +227,17 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		Provisioning: result.Provisioning.State,
 		Protected:    protected,
 		Signals:      result.Analysis.Signals,
-		Savings:      s.savings(counted, t.replicas, protected),
+		Savings:      s.savings(counted, pods, protected),
+
+		PodSecondsPerDay: result.Analysis.PodSecondsPerDay,
 	}
 	if result.Provisioning.Reason != analysis.ReasonSufficient {
 		w.Reason, w.Message = result.Provisioning.Reason, result.Provisioning.Message
 	}
 	w.Notes = append(notes(result, view), log.notes...)
+	if runs > 0 && w.PodSecondsPerDay == nil {
+		w.Notes = append(w.Notes, "The metrics don't tell how long the pods ran, so no saving is counted.")
+	}
 	if t.note != "" {
 		w.Notes = append(w.Notes, t.note)
 	}
@@ -237,7 +255,7 @@ func (s *scanner) analyze(ctx context.Context, t target) outcome {
 		}
 	}
 	if w.lowConfidence() {
-		out.counted = s.savings(counted, t.replicas, true)
+		out.counted = s.savings(counted, pods, true)
 	}
 	return out
 }
@@ -346,9 +364,9 @@ func (s Savings) size() float64 {
 	return s.CPUCores + s.MemoryGiB/8
 }
 
-// savings prices the request changes of the containers times replicas, or only
+// savings prices the request changes of the containers times pods, or only
 // those of the requests that grow.
-func (s *scanner) savings(containers []autoscalingv1alpha1.ContainerRecommendation, replicas int32, onlyIncreases bool) Savings {
+func (s *scanner) savings(containers []autoscalingv1alpha1.ContainerRecommendation, pods float64, onlyIncreases bool) Savings {
 	var out Savings
 	var reclaimable, increase float64
 	add := func(delta *float64, unit float64, total *float64, price *float64) {
@@ -367,13 +385,13 @@ func (s *scanner) savings(containers []autoscalingv1alpha1.ContainerRecommendati
 	}
 	for _, c := range containers {
 		cur, rec := requests(c.Current), requests(c.Recommended)
-		add(savings.RequestDelta(cur.CPU, rec.CPU, true, replicas), 1000, &out.CPUCores, s.prices.CPUPricePerCoreHour)
-		add(savings.RequestDelta(cur.Memory, rec.Memory, false, replicas), bytesPerGiB, &out.MemoryGiB, s.prices.MemPricePerGiBHour)
+		add(savings.RequestDelta(cur.CPU, rec.CPU, true, pods), 1000, &out.CPUCores, s.prices.CPUPricePerCoreHour)
+		add(savings.RequestDelta(cur.Memory, rec.Memory, false, pods), bytesPerGiB, &out.MemoryGiB, s.prices.MemPricePerGiBHour)
 		if v, ok := savings.RequestValue(cur.CPU, true); ok {
-			out.RequestedCPUCores += float64(v) / 1000 * float64(replicas)
+			out.RequestedCPUCores += float64(v) / 1000 * pods
 		}
 		if v, ok := savings.RequestValue(cur.Memory, false); ok {
-			out.RequestedMemoryGiB += float64(v) / bytesPerGiB * float64(replicas)
+			out.RequestedMemoryGiB += float64(v) / bytesPerGiB * pods
 		}
 	}
 	if s.prices.Priced() {

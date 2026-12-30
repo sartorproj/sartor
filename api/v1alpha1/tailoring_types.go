@@ -196,6 +196,19 @@ type AnalysisResult struct {
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
 
+	// PodSecondsPerDay is how long all pods together ran per day, on average
+	// over the analysis window. It is set instead of Replicas for pods that run
+	// to completion, and 0 while the target is suspended. Unset when unknown.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	PodSecondsPerDay *int64 `json:"podSecondsPerDay,omitempty"`
+
+	// Runs says what the recommendation is based on when the pods run to
+	// completion. The p95 and p99 usage of the containers are the highest usage
+	// in these runs then.
+	// +optional
+	Runs *RunSummary `json:"runs,omitempty"`
+
 	// SavingsEstimate is the estimated monthly cost savings (if OpenCost is enabled).
 	// +optional
 	SavingsEstimate string `json:"savingsEstimate,omitempty"`
@@ -215,6 +228,32 @@ type AnalysisResult struct {
 	// Unset for analyses made before it was introduced.
 	// +optional
 	Confidence *AnalysisConfidence `json:"confidence,omitempty"`
+}
+
+// RunSummary counts the last runs of a target whose pods run to completion.
+type RunSummary struct {
+	// Considered is the number of runs that were looked at.
+	Considered int32 `json:"considered"`
+
+	// Complete is how many of them were measured from their start until they
+	// succeeded. Fewer than three give a low confidence.
+	Complete int32 `json:"complete"`
+
+	// WithoutSamples is how many have no usage at all.
+	// +optional
+	WithoutSamples int32 `json:"withoutSamples,omitempty"`
+
+	// Failed is how many failed.
+	// +optional
+	Failed int32 `json:"failed,omitempty"`
+
+	// Unfinished is how many are still running.
+	// +optional
+	Unfinished int32 `json:"unfinished,omitempty"`
+
+	// From is when the oldest of them started.
+	// +optional
+	From *metav1.Time `json:"from,omitempty"`
 }
 
 // TailoringSpec defines the desired state of Tailoring.

@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender/runtimecap"
 )
 
@@ -89,9 +90,27 @@ type Kind struct {
 	// Runs is true when the pods run to completion. They are sized from the
 	// peak usage of the last runs.
 	Runs bool `json:"runs,omitempty"`
+	// LastRuns is how many of the last runs in the analysis window count, 10
+	// by default. More cover a rarer peak, fewer forget an old one sooner.
+	LastRuns int `json:"lastRuns,omitempty"`
 	// Components are the groups of pods that a resource creates, each with its
 	// own containers and replicas.
 	Components []Component `json:"components"`
+}
+
+// With fewer than minLastRuns runs, nothing is ever lowered.
+const minLastRuns, maxLastRuns = 3, 100
+
+// RunsToSize returns how many of the last runs count, 0 unless the pods run to
+// completion.
+func (k *Kind) RunsToSize() int {
+	switch {
+	case !k.Runs:
+		return 0
+	case k.LastRuns == 0:
+		return metricsapi.DefaultLastRuns
+	}
+	return k.LastRuns
 }
 
 // Component is a group of equal pods.
@@ -269,6 +288,13 @@ func (k *Kind) validateComponents(intermediates []Intermediate) error {
 	var errs []error
 	if len(k.Components) == 0 {
 		errs = append(errs, errors.New("components: at least one is required"))
+	}
+	switch {
+	case k.LastRuns == 0:
+	case !k.Runs:
+		errs = append(errs, errors.New("lastRuns: only allowed if runs is true"))
+	case k.LastRuns < minLastRuns || k.LastRuns > maxLastRuns:
+		errs = append(errs, fmt.Errorf("lastRuns: must be from %d to %d", minLastRuns, maxLastRuns))
 	}
 	names := map[string]bool{}
 	for i := range k.Components {

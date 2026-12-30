@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/pricing"
@@ -44,7 +45,8 @@ const (
 type SavingsCounts struct {
 	// Total is the number of Tailorings.
 	Total int `json:"total"`
-	// Included Tailorings have a last analysis, a replica count and at least
+	// Included Tailorings have a last analysis, a replica count (or the time
+	// their pods run, if they run to completion) and at least
 	// one container with both a current and a recommended request.
 	Included int `json:"included"`
 	// SkippedNoAnalysis Tailorings have no last analysis yet.
@@ -52,7 +54,8 @@ type SavingsCounts struct {
 	// SkippedTargetNotFound Tailorings have a workload that the last analysis
 	// did not find, for example because it was deleted.
 	SkippedTargetNotFound int `json:"skippedTargetNotFound"`
-	// SkippedNoReplicas Tailorings have an analysis without a replica count.
+	// SkippedNoReplicas Tailorings have an analysis without a replica count, or
+	// without the time their pods run.
 	SkippedNoReplicas int `json:"skippedNoReplicas"`
 	// SkippedNoCurrentRequest Tailorings have no container with both a
 	// current and a recommended CPU or memory request.
@@ -133,7 +136,10 @@ type ContainerGain struct {
 	WorkloadName      string `json:"workloadName"`
 	WorkloadNamespace string `json:"workloadNamespace"`
 	Container         string `json:"container"`
-	Replicas          int32  `json:"replicas"`
+	// Replicas is 0 for pods that run to completion. PodSecondsPerDay is set
+	// then, and its average number of pods is what the savings count.
+	Replicas         int32  `json:"replicas"`
+	PodSecondsPerDay *int64 `json:"podSecondsPerDay,omitempty"`
 	// CurrentRequests and RecommendedRequests are the per-pod requests.
 	CurrentRequests     *autoscalingv1alpha1.ResourceValues `json:"currentRequests,omitempty"`
 	RecommendedRequests *autoscalingv1alpha1.ResourceValues `json:"recommendedRequests,omitempty"`
@@ -157,7 +163,6 @@ type TopGainsReport struct {
 // x replicas, nil when either request is missing or invalid.
 type containerSaving struct {
 	tailoring *autoscalingv1alpha1.Tailoring
-	replicas  int32
 	rec       *autoscalingv1alpha1.ContainerRecommendation
 	cpuMilli  *float64
 	memBytes  *float64
@@ -195,10 +200,12 @@ func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string
 		return tailoringSavings{}, excludedNoAnalysis
 	case targetGone(t):
 		return tailoringSavings{}, excludedTargetNotFound
-	case analysis.Replicas == nil || *analysis.Replicas < 0:
+	}
+	count := savings.Pods(analysis.Replicas, analysis.PodSecondsPerDay)
+	if count == nil {
 		return tailoringSavings{}, excludedNoReplicas
 	}
-	replicas := *analysis.Replicas
+	pods := *count
 	ts := tailoringSavings{tailoring: t}
 	for j := range analysis.Containers {
 		c := &analysis.Containers[j]
@@ -207,10 +214,9 @@ func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string
 		}
 		s := containerSaving{
 			tailoring: t,
-			replicas:  replicas,
 			rec:       c,
-			cpuMilli:  savings.RequestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, replicas),
-			memBytes:  savings.RequestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, replicas),
+			cpuMilli:  savings.RequestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, pods),
+			memBytes:  savings.RequestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, pods),
 		}
 		if s.cpuMilli != nil || s.memBytes != nil {
 			ts.containers = append(ts.containers, s)
@@ -223,11 +229,11 @@ func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string
 		}
 		if v, ok := savings.RequestValue(cpuRequest(c.Current), true); ok {
 			ts.perPodRequestedMilli += float64(v)
-			ts.requestedMilli += float64(v) * float64(replicas)
+			ts.requestedMilli += float64(v) * pods
 		}
 		if v, ok := savings.RequestValue(memoryRequest(c.Current), false); ok {
 			ts.perPodRequestedBytes += float64(v)
-			ts.requestedBytes += float64(v) * float64(replicas)
+			ts.requestedBytes += float64(v) * pods
 		}
 	}
 	if len(ts.containers) == 0 {
@@ -468,7 +474,8 @@ func rankGains(gains []containerSaving, value func(containerSaving) float64, lim
 			WorkloadName:        t.Spec.Target.Name,
 			WorkloadNamespace:   t.TargetNamespace(),
 			Container:           c.rec.Name,
-			Replicas:            c.replicas,
+			Replicas:            ptr.Deref(t.Status.LastAnalysis.Replicas, 0),
+			PodSecondsPerDay:    t.Status.LastAnalysis.PodSecondsPerDay,
 			CurrentRequests:     c.rec.Current.Requests,
 			RecommendedRequests: c.rec.Recommended.Requests,
 		}

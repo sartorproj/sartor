@@ -184,7 +184,8 @@ func readRules() []rbacv1.PolicyRule {
 		rule("list", "", "nodes", "services", "resourcequotas", "limitranges"),
 		rule("list", "autoscaling", "horizontalpodautoscalers"),
 		rule("list", "autoscaling.k8s.io", "verticalpodautoscalers"),
-		rule("list", "keda.sh", "scaledobjects"),
+		rule("list", "batch", "cronjobs", "jobs"),
+		rule("list", "keda.sh", "scaledobjects", "scaledjobs"),
 		rule("get", "", "services/proxy"),
 	}
 }

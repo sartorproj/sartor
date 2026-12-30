@@ -36,11 +36,15 @@ const ThrottlingRegression = 10
 // in in.View. Containers nothing is known about are left out, which is all of
 // them when src can't provide signals. A failed query is an error.
 func ReadSignals(ctx context.Context, src metricsapi.Source, in Input) ([]autoscalingv1alpha1.ContainerSignals, error) {
-	r, ok := src.(metricsapi.SafetySignalReader)
-	if !ok {
+	var read map[string]metricsapi.SafetySignals
+	var err error
+	if runs, ok := src.(metricsapi.RunReader); ok && in.LastRuns > 0 {
+		read, err = runs.GetRunSignals(ctx, in.Namespace, in.Workload, in.Window)
+	} else if r, ok := src.(metricsapi.SafetySignalReader); ok {
+		read, err = r.GetSafetySignals(ctx, in.Namespace, in.Workload, in.Window)
+	} else {
 		return nil, nil
 	}
-	read, err := r.GetSafetySignals(ctx, in.Namespace, in.Workload, in.Window)
 	switch {
 	case errors.Is(err, metricsapi.ErrNotSupported):
 		return nil, nil

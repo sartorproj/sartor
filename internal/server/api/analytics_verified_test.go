@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 )
@@ -183,4 +184,16 @@ func TestGetVerifiedSavings(t *testing.T) {
 	raw, err := json.Marshal(buildVerifiedSavingsReport(nil, SavingsPricing{}))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"totals":{"cpuCores":0,"memoryGiB":0},"counts":{"awaitingRollout":0,"observing":0,"verified":0,"regressed":0,"inconclusive":0},"changes":[]}`, string(raw))
+}
+
+func TestVerifiedSavings_Runs(t *testing.T) {
+	tl := fleetTailoring("example-job", "app")
+	tl.Status.LastAnalysis = nil
+	c := verifiedChange(1, time.Now())
+	c.Replicas, c.PodSecondsPerDay = nil, ptr.To[int64](21600)
+	tl.Status.Changes = []autoscalingv1alpha1.ChangeRecord{c}
+	got := verifiedSavings(&tl)
+	require.Len(t, got, 1)
+	assert.InDelta(t, 1.5/4, *got[0].cores, 1e-9, "a quarter of the day")
+	assert.InDelta(t, 2.0/4, *got[0].gib, 1e-9)
 }

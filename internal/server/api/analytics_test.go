@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -733,4 +734,38 @@ func TestGetTopGains_Response(t *testing.T) {
 		"cpuSavingCores":      1.5,
 		"memorySavingGiB":     1.5,
 	}, resp.Data.ByCPU[0])
+}
+
+// The savings of pods that run to completion count the time they run.
+func TestSavings_Runs(t *testing.T) {
+	const quarterDay = 6 * 60 * 60
+	job := analyzed("apps", "report", "", nil, ctr("app", "2", "2Gi", "1", "1Gi"))
+	job.Status.LastAnalysis.PodSecondsPerDay = ptr.To[int64](quarterDay)
+	suspended := analyzed("apps", "old", "", nil, ctr("app", "2", "2Gi", "1", "1Gi"))
+	suspended.Status.LastAnalysis.PodSecondsPerDay = new(int64)
+	unknown := analyzed("apps", "unknown", "", nil, ctr("app", "2", "2Gi", "1", "1Gi"))
+
+	ts, reason := evaluateSavings(&job)
+	require.Empty(t, reason)
+	assert.InDelta(t, 250, *ts.containers[0].cpuMilli, 1e-9)
+	assert.InDelta(t, 1<<28, *ts.containers[0].memBytes, 1e-3)
+	assert.InDelta(t, 500, ts.requestedMilli, 1e-9)
+	row := buildWorkloadRow(&job, ts, reason, SavingsPricing{})
+	assert.Nil(t, row.Replicas)
+	assert.EqualValues(t, quarterDay, *row.PodSecondsPerDay)
+	assert.InDelta(t, 0.25, row.CPU.NetCores, 1e-9)
+	saving := estimateSaving(&job)
+	assert.EqualValues(t, quarterDay, *saving.PodSecondsPerDay)
+	assert.InDelta(t, 0.25, *saving.CPUCores, 1e-9)
+
+	ts, reason = evaluateSavings(&suspended)
+	assert.Empty(t, reason)
+	assert.Zero(t, *ts.containers[0].cpuMilli)
+	_, reason = evaluateSavings(&unknown)
+	assert.Equal(t, excludedNoReplicas, reason)
+
+	gains := buildTopGainsReport([]autoscalingv1alpha1.Tailoring{job, suspended}, 10).ByCPU
+	require.Len(t, gains, 1)
+	assert.EqualValues(t, quarterDay, *gains[0].PodSecondsPerDay)
+	assert.Zero(t, gains[0].Replicas)
 }

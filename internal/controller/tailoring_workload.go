@@ -86,7 +86,7 @@ func (r *TailoringReconciler) reader() workload.Reader {
 // from the configured source. Errors wrapping workload.ErrNotFound mean the
 // target is gone, workload.ErrInvalidTarget that spec.target must be changed,
 // and workload.ErrForbidden that a permission is missing; others are read
-// failures. Pods that run to completion are not analyzed: the view is nil.
+// failures.
 func (r *TailoringReconciler) readWorkload(
 	ctx context.Context,
 	t *autoscalingv1alpha1.Tailoring,
@@ -99,11 +99,9 @@ func (r *TailoringReconciler) readWorkload(
 		return nil, nil, err
 	}
 	var view *analysis.WorkloadView
-	switch {
-	case r.metricsOnly():
+	if r.metricsOnly() {
 		view, err = workload.ReadFromMetrics(ctx, promClient, t.TargetNamespace(), target.Metrics)
-	case target.Definition != nil && target.Definition.Runs:
-	default:
+	} else {
 		view, err = reader.ReadTarget(ctx, promClient, target, logger)
 	}
 	return target, view, err

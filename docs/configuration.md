@@ -205,6 +205,11 @@ metricsSource:
 | `restarts` | `container`, `restarts`, `oom_kills`, `oom_events` (counted by the kernel), `last_oom` (unix seconds), `oom_memory` (bytes), `terminations` (1 when the reason of a termination is known) | Restarts and OOM kills |
 | `podSamples` | `pod`, `series`, `metric` (`pod_created`, or `replicaset_created` for a ReplicaSet of the Deployment, with `pod` empty), `t`, `v` (creation time in unix seconds; 0 when unknown, NaN where the series ended) | Samples `podHistory` is calculated from |
 | `podHistory` | `last_rollout`, `oldest_pod` (unix seconds), `pods`, `short_lived_pods`; NULL when unknown | Rollouts and pod lifetimes for the confidence |
+| `runJobs` | `job`, `created` (unix seconds), `state` (`Succeeded`, `Failed`, `Unfinished`, or anything else when unknown); no row when the Jobs are not known | Runs of [jobs](target-kinds.md#jobs) |
+| `runPods` | `pod`, `owner_kind` (`Job`; empty when unknown), `owner` (name), `created` (unix seconds; 0 when unknown) | Which run the pods belong to |
+| `runUsage` | `pod`, `container`, `first_sample`, `last_sample` (unix seconds), `samples` (how many), `cpu` (highest rate between two samples, cores), `mem` (highest, bytes) | Usage of the runs, and how long they took |
+| `terminationSamples` | `pod`, `container`, `metric` (`oom_killed` with 1 or 0, `terminated` for another reason, `memory_limit` or `memory_request`), `t`, `v` | Samples `runOOMKills` is calculated from |
+| `runOOMKills` | `container`, `oom_kills`, `last_oom` (unix seconds), `oom_memory` (bytes), `known` (1 when the reasons are reported) | OOM kills of containers that are not started again |
 | `workloadState` | `metric`, `labels` (a map), `value`: the latest values as series of kube-state-metrics, such as `kube_pod_container_resource_requests` | `--workload-source=metrics` |
 | `nodeMemory` | `value` (bytes); no row when unknown | `NodeAllocatable` guard |
 | `fleetUsageSamples` | `cluster` (empty without one), `namespace`, `pod`, `owner` (kind and name of the workload, or `('', '')` to match by name), `container`, `series`, `metric`, `t`, `v` as in `usageSamples` | Samples `fleetUsage` is calculated from |
@@ -223,6 +228,7 @@ A query can use these parameters, written as `{name:Type}` and bound by ClickHou
 | `clusterAttribute` (empty when not set) | `String` | All queries |
 | `start`, `end` (unix seconds), `step`, `lookback` (seconds) | `UInt32` | All queries |
 | `quantile` (0 to 1) | `Float64` | `peakPodMemory` |
+| `jobRegex` (matches the names of the workload's Jobs) | `String` | `runJobs`, `runPods`, `runUsage`, `runOOMKills` |
 | `shortLifetime` (seconds) | `UInt32` | `podHistory` |
 | `container`, `resource` (`cpu` or `memory`), `aggregation` (`max`, `avg` or `sum`) | `String` | `usageSeries` |
 | `clusters`, `namespaces` (empty for all) | `Array(String)` | Fleet queries |
@@ -388,6 +394,16 @@ An OOM kill in a pod that is deleted before the metrics backend scrapes the rest
 | `QuietWindow` | P95 or P99 over the last 30 days is at least 25% above the one in the window, and the recommendation does not cover it | 15 to 55, half a point for each percent |
 | `WindowsDisagree` | P95 or P99 in the window is at least 50% above the one over the last 30 days | 10 to 25 |
 | `MissingSignals` | CPU throttling, OOM kills or the longer usage can't be read | 10 for each |
+
+For [jobs](target-kinds.md#jobs) the runs count instead, however long they were ago:
+
+| Reason | When | Points |
+|--------|------|--------|
+| `FewRuns` | Fewer than five runs were measured from their start until they succeeded | 60 with fewer than three, otherwise 30 |
+| `RunsWithoutSamples` | Some of the last runs have no usage | 5 to 60, in proportion |
+| `FailedRuns` | Some of the last runs failed | 5 to 40, in proportion |
+| `EarlierRunsHigher` | A run in the window before the last ones used at least 25% more than these, and the recommendation does not cover it | 55 |
+| `MissingSignals` | CPU throttling, OOM kills, or which runs failed or were not measured can't be read | 10 for each |
 
 The score is about the containers of the workload's spec; injected sidecars don't count. A container without a cpu limit can't be throttled, so nothing is missing for it. Differences below 20m of cpu or 32Mi of memory are ignored, and an analysis window above 20 days is not compared.
 
@@ -560,6 +576,7 @@ This confidence is about the pattern. It is separate from the [confidence in the
 - `nextAnalysisTime`: When the next analysis is scheduled
 - `lastAnalysis`: Latest analysis results
   - `lastAnalysis.replicas`: Desired replica count of the target at analysis time, from kube-state-metrics; unset when not reported (see the [API reference](api-reference.md#tailoring-status-fields))
+  - `lastAnalysis.podSecondsPerDay`, `lastAnalysis.runs`: For [jobs](target-kinds.md#jobs), how long their pods run per day and which runs were looked at
   - `lastAnalysis.explanation.policy`, `.limitRange`, `.containers[].guards`, `.containers[].warnings`, `.containers[].runtimeMemoryCaps`: The applied [recommendation policy](#recommendationpolicy), the LimitRange constraints, and per container the guards, warnings and runtime caps
   - `lastAnalysis.signals`: Per container the cpu throttling, OOM kills and restarts of the analysis window
   - `lastAnalysis.confidence`: How far the recommendation can be trusted, why, and the usage of the windows that were compared (see [Confidence](#confidence))

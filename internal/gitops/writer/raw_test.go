@@ -623,3 +623,19 @@ func TestGeneratePRDescriptionDetailed_CurrentLimits(t *testing.T) {
 
 	assert.Contains(t, limits(nil), "| Memory | N/A | 512Mi |  |\n", "unknown is not the same as not set")
 }
+
+func TestGeneratePRDescriptionDetailed_Runs(t *testing.T) {
+	updates := []ResourceUpdate{{ContainerName: "app", Requests: &ResourceValues{Memory: resourcePtr("1Gi")}}}
+	usage := MetricsInfo{P95CPU: "100m", P99CPU: "100m", P95Memory: "200Mi", P99Memory: "200Mi"}
+	describe := func() string {
+		return GeneratePRDescriptionDetailed(updates, PRDescriptionOptions{AnalysisWindow: "7d", Metrics: map[string]*MetricsInfo{"app": &usage}})
+	}
+	other := describe()
+	assert.Contains(t, other, "Observed usage during analysis window:\n\n| Metric | Value |\n|--------|-------|\n| P95 CPU | 100m |\n| P99 CPU | 100m |\n")
+	assert.Contains(t, other, "- Requests are based on P95 usage + buffer (varies by intent)")
+	usage.Runs = true
+	runs := describe()
+	assert.Contains(t, runs, "Observed usage in the last runs:\n\n| Metric | Value |\n|--------|-------|\n| Highest CPU | 100m |\n| Highest Memory | 200Mi |\n")
+	assert.NotContains(t, runs, "P95")
+	assert.NotContains(t, runs, "P99")
+}

@@ -37,6 +37,8 @@ const (
 	SkippedNoMetrics = "noMetrics"
 	// SkippedScaledToZero workloads have no replicas, so nothing to save.
 	SkippedScaledToZero = "scaledToZero"
+	// SkippedSuspended workloads start no new runs, so there is nothing to save.
+	SkippedSuspended = "suspended"
 	// SkippedTimeout workloads were not analyzed before the time ran out.
 	SkippedTimeout = "timeout"
 	// SkippedNoPermission workloads belong to a resource that can't be read, or
@@ -100,8 +102,9 @@ type LowConfidence struct {
 	Cost *savings.Cost `json:"cost,omitempty"`
 }
 
-// Savings is a request change multiplied by the replica count: positive when
-// requests shrink, negative when they grow.
+// Savings is a request change multiplied by the replica count, or by the average
+// number of running pods if they run to completion: positive when requests
+// shrink, negative when they grow.
 type Savings struct {
 	CPUCores  float64 `json:"cpuCores"`
 	MemoryGiB float64 `json:"memoryGiB"`
@@ -121,7 +124,12 @@ type Workload struct {
 	Group string `json:"group,omitempty"`
 	// Component is the part of the workload, for kinds that run several.
 	Component string `json:"component,omitempty"`
-	Replicas  int32  `json:"replicas"`
+	// Replicas is 0 for pods that run to completion.
+	Replicas int32 `json:"replicas"`
+	// PodSecondsPerDay is how long pods that run to completion ran per day, on
+	// average over the window. The savings count only this time. Absent for
+	// other pods, and when it is unknown.
+	PodSecondsPerDay *int64 `json:"podSecondsPerDay,omitempty"`
 	// Containers are the current and recommended resources of one pod.
 	Containers   []autoscalingv1alpha1.ContainerRecommendation `json:"containers"`
 	Provisioning autoscalingv1alpha1.ProvisioningState         `json:"provisioning"`

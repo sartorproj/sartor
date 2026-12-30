@@ -33,10 +33,25 @@ const (
 	maxRequestBytes = 1 << 50
 )
 
-// RequestDelta returns (current - recommended) x replicas in millicores
+// Pods returns how many pods request their resources: the replicas, or for pods
+// that run to completion how many run on average. Nil means unknown.
+func Pods(replicas *int32, podSecondsPerDay *int64) *float64 {
+	var v float64
+	switch {
+	case podSecondsPerDay != nil && *podSecondsPerDay >= 0:
+		v = float64(*podSecondsPerDay) / (24 * 60 * 60)
+	case replicas != nil && *replicas >= 0:
+		v = float64(*replicas)
+	default:
+		return nil
+	}
+	return &v
+}
+
+// RequestDelta returns (current - recommended) x pods in millicores
 // (milli) or bytes, or nil when either request is missing, negative or
 // implausibly large.
-func RequestDelta(current, recommended *resource.Quantity, milli bool, replicas int32) *float64 {
+func RequestDelta(current, recommended *resource.Quantity, milli bool, pods float64) *float64 {
 	cur, ok := RequestValue(current, milli)
 	if !ok {
 		return nil
@@ -45,7 +60,7 @@ func RequestDelta(current, recommended *resource.Quantity, milli bool, replicas 
 	if !ok {
 		return nil
 	}
-	d := float64(cur-rec) * float64(replicas)
+	d := float64(cur-rec) * pods
 	return &d
 }
 

@@ -165,6 +165,9 @@ func TestConfig_Errors(t *testing.T) {
 		{"bad creator name", component("name: a, podSpec: spec, pods: {createdBy: StatefulSet, name: 'A_b'}"), "can't be part of a Kubernetes name"},
 		{"jobs without runs", component("name: a, podSpec: spec, pods: {createdBy: Job}"), "runs must be true"},
 		{"runs without jobs", definition(valid + ", runs: true, components: [{name: a, podSpec: spec}]"), "runs must be true"},
+		{"last runs without runs", definition(valid + ", lastRuns: 5, components: [{name: a, podSpec: spec}]"), "kinds[0].lastRuns: only allowed if runs is true"},
+		{"too few last runs", definition(valid + ", runs: true, lastRuns: 2, components: [{name: a, podSpec: spec, pods: {createdBy: Job}}]"), "lastRuns: must be from 3 to 100"},
+		{"too many last runs", definition(valid + ", runs: true, lastRuns: 101, components: [{name: a, podSpec: spec, pods: {createdBy: Job}}]"), "lastRuns: must be from 3 to 100"},
 		{"unknown runtime", component("name: a, containers: [{name: b, resources: spec.b, memorySettings: [{runtime: ruby, field: spec.c}]}]"), `memorySettings[0].runtime: "ruby" must be jvm or postgresql`},
 		{"memory setting without a place", component("name: a, containers: [{name: b, resources: spec.b, memorySettings: [{runtime: jvm}]}]"), "memorySettings[0].field: either field or variable is required"},
 		{"memory setting with two places", component("name: a, containers: [{name: b, resources: spec.b, memorySettings: [{runtime: jvm, field: spec.c, variable: C}]}]"), "either field or variable is required"},
@@ -312,4 +315,13 @@ func TestIntermediate_PodSpecs(t *testing.T) {
 	}
 	_, ok = r.Intermediate("Other")
 	assert.False(t, ok)
+}
+
+func TestKind_RunsToSize(t *testing.T) {
+	for want, k := range map[int]Kind{0: {}, 10: {Runs: true}, 25: {Runs: true, LastRuns: 25}} {
+		assert.Equal(t, want, k.RunsToSize())
+	}
+	r := newRegistry(t, "definitions: [{name: mine, kinds: [{group: example.com, kind: App, resource: apps, versions: [v1], runs: true, lastRuns: 25, "+
+		"components: [{name: a, podSpec: spec, pods: {createdBy: Job}}]}]}]")
+	assert.Equal(t, 25, r.Lookup(schema.GroupKind{Group: "example.com", Kind: "App"}).RunsToSize())
 }

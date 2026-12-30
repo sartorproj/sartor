@@ -643,16 +643,21 @@ func TestMCP_ApplyRecommendations_SkipsIneligible(t *testing.T) {
 		recTailoring(recClusterA, "ignored", func(t *autoscalingv1alpha1.Tailoring) { t.Status.Ignored = true }),
 		recTailoring(recClusterA, "pending", func(t *autoscalingv1alpha1.Tailoring) { t.Status = autoscalingv1alpha1.TailoringStatus{} }),
 		recTailoring(recClusterA, "gone", func(t *autoscalingv1alpha1.Tailoring) { t.Status.TargetFound = false }),
+		recTailoring(recClusterA, "job", func(t *autoscalingv1alpha1.Tailoring) {
+			t.Status.Conditions = append(t.Status.Conditions, metav1.Condition{Type: controller.ConditionTypeReady, Status: metav1.ConditionTrue,
+				Reason: controller.ReasonTargetImmutable, Message: "It can't be changed."})
+		}),
 		invalid, same,
 	)
 	s := env.connect(t)
 
 	got := s.apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
-	assert.Equal(t, 7, got.Matched)
+	assert.Equal(t, 8, got.Matched)
 	assert.Equal(t, 1, got.Applied)
-	assert.Equal(t, 6, got.Skipped)
+	assert.Equal(t, 7, got.Skipped)
 	assert.Equal(t, map[string]int{
 		skipPaused: 1, skipIgnored: 1, skipNoRecommendation: 1, skipTargetNotFound: 1, skipInvalidWriteBack: 1, skipNoChange: 1,
+		skipImmutable: 1,
 	}, got.SkippedByReason)
 	for _, w := range got.Workloads {
 		if w.Target.Name == "web" {

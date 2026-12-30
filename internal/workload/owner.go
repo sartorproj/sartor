@@ -27,7 +27,8 @@ import (
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
-// Owner is the resource that a Deployment, StatefulSet or DaemonSet belongs to.
+// Owner is the resource that a Deployment, StatefulSet, DaemonSet or Job belongs
+// to.
 type Owner struct {
 	// ID is the resource to target instead.
 	ID autoscalingv1alpha1.TargetIdentity
@@ -44,11 +45,18 @@ type Owner struct {
 // FindOwner returns the resource that created the workload or takes its pod
 // template from it, or nil. Resources without a definition don't count.
 func (r Reader) FindOwner(ctx context.Context, id autoscalingv1alpha1.TargetIdentity) (*Owner, error) {
-	if r.TargetKinds == nil || !targetkind.Builtin(id.Kind) || r.TargetKinds.Lookup(schema.GroupKind{Group: id.Group, Kind: id.Kind}) != nil {
+	gk := schema.GroupKind{Group: id.Group, Kind: id.Kind}
+	switch {
+	case r.TargetKinds == nil:
 		return nil, nil
+	case gk == jobKind:
+	case !targetkind.Builtin(id.Kind) || r.TargetKinds.Lookup(gk) != nil:
+		return nil, nil
+	default:
+		gk.Group = "apps"
 	}
 	get := targetkind.FromReader(r.autoscalerReader())
-	obj, err := get(ctx, schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: id.Kind}, types.NamespacedName{Namespace: id.Namespace, Name: id.Name})
+	obj, err := get(ctx, gk.WithVersion("v1"), types.NamespacedName{Namespace: id.Namespace, Name: id.Name})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
@@ -61,6 +69,9 @@ func (r Reader) FindOwner(ctx context.Context, id autoscalingv1alpha1.TargetIden
 	}
 	if out := OwnerOf(owner, id.Cluster); out != nil {
 		return out, nil
+	}
+	if gk == jobKind {
+		return nil, nil
 	}
 	return r.templateUser(ctx, id)
 }

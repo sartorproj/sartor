@@ -35,9 +35,9 @@ import (
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 )
 
-// paramMaxChangePercent limits how far one analysis may move a value. It is
+// ParamMaxChangePercent limits how far one analysis may move a value. It is
 // the user's choice, not a property of the usage pattern.
-const paramMaxChangePercent = "maxChangePercent"
+const ParamMaxChangePercent = "maxChangePercent"
 
 // ProfileOptions turns on the recommendation of strategy settings.
 type ProfileOptions struct {
@@ -99,8 +99,8 @@ func recommendProfile(
 	}
 	profile := class.Pattern.Profile()
 	parameters := maps.Clone(profile.Parameters)
-	if v, ok := in.Parameters[paramMaxChangePercent]; ok {
-		parameters[paramMaxChangePercent] = v
+	if v, ok := in.Parameters[ParamMaxChangePercent]; ok {
+		parameters[ParamMaxChangePercent] = v
 	}
 	out.Strategy, out.Parameters = profile.Strategy, rawParameters(parameters)
 	out.MatchesActive = profile.Matches(in.Strategy, in.Parameters)

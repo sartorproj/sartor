@@ -50,3 +50,13 @@ func TestNewCost(t *testing.T) {
 	assert.InDelta(t, 2*730, c.ReclaimablePerMonth, 1e-6)
 	assert.InDelta(t, 0.5*730, c.IncreasePerMonth, 1e-6)
 }
+
+func TestPods(t *testing.T) {
+	replicas, negative, hour := int32(3), int64(-1), int64(3600)
+	assert.InDelta(t, 3, *Pods(&replicas, nil), 0)
+	assert.InDelta(t, 1.0/24, *Pods(nil, &hour), 1e-9, "one pod for an hour a day")
+	assert.InDelta(t, 1.0/24, *Pods(&replicas, &hour), 1e-9)
+	assert.InDelta(t, 0, *Pods(nil, new(int64)), 0, "suspended")
+	assert.Nil(t, Pods(nil, nil))
+	assert.Nil(t, Pods(nil, &negative))
+}

@@ -47,7 +47,7 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 			CreatedAt: metav1.NewTime(now),
 		})
 		if SameTarget(record.Target, s.ObservedTarget) {
-			record.Replicas = analyzedReplicas(s)
+			setPodCount(record, s.LastAnalysis)
 		}
 	}
 	record.State = provider.StateOpen
@@ -126,9 +126,7 @@ func recordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider
 	}
 	if pr.State == provider.StateMerged && record.State != provider.StateMerged {
 		if SameTarget(record.Target, s.ObservedTarget) {
-			if replicas := analyzedReplicas(s); replicas != nil {
-				record.Replicas = replicas
-			}
+			setPodCount(record, s.LastAnalysis)
 			if s.LastAnalysis != nil && mergedAt != nil && s.LastAnalysis.Timestamp.Before(mergedAt) {
 				setBaseline(record, s.LastAnalysis)
 			}
@@ -216,12 +214,13 @@ func mergeWritten(values *autoscalingv1alpha1.ResourceValues, update *writer.Res
 	return merged.DeepCopy()
 }
 
-func analyzedReplicas(s *autoscalingv1alpha1.TailoringStatus) *int32 {
-	if s.LastAnalysis == nil || s.LastAnalysis.Replicas == nil {
-		return nil
+// setPodCount records how many pods the last analysis found, if it knows.
+func setPodCount(record *autoscalingv1alpha1.ChangeRecord, last *autoscalingv1alpha1.AnalysisResult) {
+	if last == nil || last.Replicas == nil && last.PodSecondsPerDay == nil {
+		return
 	}
-	replicas := *s.LastAnalysis.Replicas
-	return &replicas
+	last = last.DeepCopy()
+	record.Replicas, record.PodSecondsPerDay = last.Replicas, last.PodSecondsPerDay
 }
 
 // mergeTime returns when pr was merged, in the whole seconds the API server

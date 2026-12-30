@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -89,12 +90,16 @@ type kindsEnv struct {
 	*prEnv
 	env      *envtest.Environment
 	registry *targetkind.Registry
+	// runs are the runs that the metrics have, by the name of the CronJob,
+	// ScaledJob or Job. Those without have defaultRuns.
+	runs   map[string][]fakeRun
+	runsMu sync.Mutex
 }
 
 func newKindsEnv(t *testing.T, containers string, value ...string) *kindsEnv {
 	t.Helper()
 	crds := upstreamCRDFiles(t)
-	k := &kindsEnv{}
+	k := &kindsEnv{runs: map[string][]fakeRun{}}
 	k.prEnv = newPREnv(t, func(env *envtest.Environment) {
 		env.CRDDirectoryPaths = append(env.CRDDirectoryPaths, crds...)
 		k.env = env
@@ -104,12 +109,19 @@ func newKindsEnv(t *testing.T, containers string, value ...string) *kindsEnv {
 	require.NoError(t, err)
 
 	// Every query has a sample of every container, in every state.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		var result []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		result, ofRuns := k.runMetrics(r, containers, append(value, "0.25")[0])
 		for name := range strings.SplitSeq(containers, ",") {
+			if ofRuns {
+				break
+			}
 			result = append(result, map[string]any{"metric": map[string]string{"container": name}, "value": []any{1234567890.0, append(value, "0.25")[0]}})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": result}})
+		kind := "vector"
+		if ofRuns && r.FormValue("step") != "" {
+			kind = "matrix"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": kind, "result": result}})
 	}))
 	t.Cleanup(server.Close)
 	atelier := &autoscalingv1alpha1.Atelier{}
@@ -223,7 +235,7 @@ func (k *kindsEnv) samples(t *testing.T) []*unstructured.Unstructured {
 // can set.
 const presetContainers = "app,agent,added,rabbitmq,shovel,postgres,pgbouncer,kafka,topic-operator,user-operator,cruise-control," +
 	"only-topics-extra-metrics,only-topics-kafka-exporter,example-connect,clickhouse,backup,clickhouse-keeper,example,redis-exporter,example-leader," +
-	"example-follower,example-replication,sentinel,example-sentinel,redis,elasticsearch,exporter"
+	"example-follower,example-replication,sentinel,example-sentinel,redis,elasticsearch,exporter,report,import,worker"
 
 // TestEnvtest_EveryPresetKind has a Tailoring for every component of a sample of
 // every kind, with the controller running and only the permissions it needs.
@@ -255,9 +267,7 @@ func TestEnvtest_EveryPresetKind(t *testing.T) {
 				target.Component = v.Name
 			}
 			key := k.tailoring(t, fmt.Sprintf("%s-%d-%d", strings.ToLower(obj.GetKind()), i, j), target)
-			if want[key] = ""; d.Runs {
-				want[key] = ReasonRunsNotSupported
-			}
+			want[key] = ""
 		}
 	}
 	assert.Len(t, kinds, len(k.registry.Definitions()))
@@ -637,6 +647,7 @@ func TestEnvtest_ComponentChangedWithOpenPullRequest(t *testing.T) {
 // must arrive in the containers of the component, and nowhere else.
 func TestEnvtest_PullRequestForEveryPresetKind(t *testing.T) {
 	k := newKindsEnv(t, presetContainers)
+	k.runs["example"] = repeated(5, fakeRun{cpu: "0.5", memory: "0.25"}) // Not what the ScaledJob requests.
 	files := map[string]string{}
 	samples := k.samples(t)
 	for i, obj := range samples {
@@ -657,7 +668,7 @@ func TestEnvtest_PullRequestForEveryPresetKind(t *testing.T) {
 	for i, obj := range samples {
 		d := k.registry.Lookup(obj.GroupVersionKind().GroupKind())
 		views, err := d.View(obj)
-		if err != nil || d.Runs {
+		if err != nil {
 			continue
 		}
 		for j, v := range views {
@@ -677,6 +688,10 @@ func TestEnvtest_PullRequestForEveryPresetKind(t *testing.T) {
 
 			t.Run(name+"-"+v.Name, func(t *testing.T) {
 				tl := k.reconcile(t, analyzer, key)
+				if d.Kind.Kind == "Job" {
+					assert.Equal(t, ReasonTargetImmutable, reason(tl, ConditionTypeReady))
+					return
+				}
 				first := v.Containers[0].Resources
 				if first.Requests == nil && (v.CreatedBy == "" || first.Limits != nil) {
 					// As for a Deployment without requests.
@@ -715,7 +730,7 @@ func TestEnvtest_PullRequestForEveryPresetKind(t *testing.T) {
 		}
 	}
 	for _, d := range k.registry.Definitions() {
-		assert.Equal(t, !d.Runs, written[d.GroupKind().String()], d.GroupKind())
+		assert.True(t, written[d.GroupKind().String()], d.GroupKind())
 	}
 }
 

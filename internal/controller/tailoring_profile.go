@@ -57,6 +57,10 @@ func profileOptions(t *autoscalingv1alpha1.Tailoring, profile resolvedFitProfile
 // condition when they were applied.
 func (r *TailoringReconciler) setProfileRecommendation(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 	rec *autoscalingv1alpha1.ProfileRecommendation, active resolvedFitProfile, logger logr.Logger) {
+	if rec == nil {
+		t.Status.ProfileRecommendation = nil
+		return
+	}
 	if rec.MatchesActive && !rec.Applied && active.fallback == "" {
 		ref := t.Spec.FitProfileRef
 		rec.FitProfileRef = &ref

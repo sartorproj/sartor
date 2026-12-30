@@ -45,15 +45,18 @@ const (
 	// ReasonTargetForbidden is set on the Ready and Analyzed conditions when the
 	// permission to read the target is missing.
 	ReasonTargetForbidden = "TargetForbidden"
-	// ReasonRunsNotSupported is set on the Ready and Analyzed conditions when
-	// the pods of the target run to completion.
-	ReasonRunsNotSupported = "RunsNotSupported"
+	// reasonRunsNotSupported was set by earlier versions on the Ready and Analyzed
+	// conditions when the pods of the target run to completion.
+	reasonRunsNotSupported = "RunsNotSupported"
 	// ReasonOwnerTargeted is set on the Ready condition when another Tailoring
 	// targets the resource that generated the target; nothing is written.
 	ReasonOwnerTargeted = "OwnerTargeted"
 	// ReasonResourcesOverridden is set on the Ready condition when the pods
 	// don't get the values of the target; nothing is written.
 	ReasonResourcesOverridden = "ResourcesOverridden"
+	// ReasonTargetImmutable is set on the Ready condition when Kubernetes
+	// refuses changes of the target; nothing is written.
+	ReasonTargetImmutable = "TargetImmutable"
 )
 
 // The permissions to read the kinds of the presets.
@@ -98,7 +101,7 @@ func (r *TailoringReconciler) handleTargetError(
 }
 
 func clearUnusableTarget(t *autoscalingv1alpha1.Tailoring) {
-	for _, reason := range []string{ReasonInvalidTarget, ReasonTargetForbidden, ReasonRunsNotSupported} {
+	for _, reason := range []string{ReasonInvalidTarget, ReasonTargetForbidden, reasonRunsNotSupported} {
 		clearNotReady(t, reason)
 	}
 }
@@ -115,6 +118,14 @@ func (r *TailoringReconciler) handleUnusableTarget(
 	}
 	r.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, reason, message)
 	return r.handleReconcileError(ctx, t, logger, ConditionTypeAnalyzed, reason, message)
+}
+
+// noMetricsMessage says why there is no usage. For runs the error has details.
+func noMetricsMessage(t *workload.Target, err error) string {
+	if t.LastRuns() == 0 {
+		return "No metrics found for target workload"
+	}
+	return strings.ToUpper(err.Error()[:1]) + err.Error()[1:]
 }
 
 func targetFoundMessage(t *workload.Target) string {
@@ -173,6 +184,9 @@ func withheld(target *workload.Target, ownerTargeted string) (reason, message st
 	case ownerTargeted != "":
 		return ReasonOwnerTargeted, fmt.Sprintf(
 			"Recommendations calculated, but nothing written to Git: the Tailoring %s targets the resource that %s belongs to", ownerTargeted, target.ID)
+	case target.Once:
+		return ReasonTargetImmutable, "Recommendations calculated, but nothing written to Git: Kubernetes doesn't allow changes to the resources of an existing Job, " +
+			"so applying them would fail. Set them in the manifest when the Job is created again"
 	case len(target.Overridden) > 0:
 		return ReasonResourcesOverridden, "Recommendations calculated, but nothing written to Git, because the pods don't get the resources of the " +
 			target.ID.Kind + ": something else sets them, or its operator has not applied them yet: " + strings.Join(target.Overridden, "; ")

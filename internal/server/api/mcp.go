@@ -272,8 +272,10 @@ type MCPTailoringItem struct {
 	Mode          string `json:"mode"`
 	WriteBackType string `json:"writeBackType,omitempty"`
 	// Replicas is the replica count seen by the last analysis.
-	Replicas   *int32                  `json:"replicas,omitempty"`
-	Containers []MCPContainerResources `json:"containers"`
+	Replicas *int32 `json:"replicas,omitempty"`
+	// PodSecondsPerDay is set instead for pods that run to completion.
+	PodSecondsPerDay *int64                  `json:"podSecondsPerDay,omitempty"`
+	Containers       []MCPContainerResources `json:"containers"`
 }
 
 // MCPTailoringList is the list_tailorings result.
@@ -309,7 +311,7 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 			item.Mode = "paused"
 		}
 		if a := t.Status.LastAnalysis; a != nil {
-			item.Replicas = a.Replicas
+			item.Replicas, item.PodSecondsPerDay = a.Replicas, a.PodSecondsPerDay
 			for _, c := range a.Containers {
 				item.Containers = append(item.Containers, MCPContainerResources{
 					Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,

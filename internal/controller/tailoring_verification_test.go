@@ -17,9 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,7 +29,10 @@ import (
 	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/metricstest"
 )
 
 // steadySignals report no OOM kills and 2% throttling.
@@ -285,4 +290,53 @@ func TestChangeRecords_Baseline(t *testing.T) {
 	s.Changes[0].Verification.Phase = autoscalingv1alpha1.VerificationVerified
 	recordPullRequestState(s, merged, "github")
 	assert.Equal(t, autoscalingv1alpha1.VerificationVerified, s.Changes[0].Verification.Phase, "a later check does not start again")
+}
+
+// A CronJob can have its next run long after the observation.
+func TestVerifyChanges_WaitsForARun(t *testing.T) {
+	rolledOut := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := rolledOut
+	r := &TailoringReconciler{now: func() time.Time { return now }}
+	usage := map[string]metrics.RunUsage{"app": {CPU: ptr.To(0.1), Memory: ptr.To(1e8)}}
+	history := &metrics.RunHistory{Runs: []metrics.Run{{Name: "before", Start: rolledOut.Add(-time.Hour), State: metrics.RunSucceeded, Containers: usage}}}
+	src := &metricstest.Source{
+		GetRunsFunc: func(context.Context, string, metrics.Workload, time.Duration, int) (*metrics.RunHistory, error) {
+			return history, nil
+		},
+		GetRunSignalsFunc: func(context.Context, string, metrics.Workload, time.Duration) (map[string]metrics.SafetySignals, error) {
+			return map[string]metrics.SafetySignals{"app": {OOMKills: ptr.To[int32](0), ThrottledPercent: ptr.To[float64](0)}}, nil
+		},
+	}
+	values := autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{CPU: q("1")}}
+	in := analysis.Input{
+		LastRuns: 10, Now: r.now, View: analysis.WorkloadView{Current: map[string]autoscalingv1alpha1.ResourceRequirements{"app": values}},
+	}
+	change := func() *autoscalingv1alpha1.ChangeRecord {
+		return &autoscalingv1alpha1.ChangeRecord{
+			Written:     []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: values}},
+			Baseline:    []autoscalingv1alpha1.ContainerSignals{{Name: "app", OOMKills: ptr.To[int32](0), CPUThrottledPercent: ptr.To[int32](0)}},
+			RolledOutAt: &metav1.Time{Time: rolledOut},
+			Verification: &autoscalingv1alpha1.ChangeVerification{
+				Phase: autoscalingv1alpha1.VerificationObserving, ObserveUntil: &metav1.Time{Time: rolledOut.Add(verificationPeriod)},
+			},
+		}
+	}
+	observe := func(c *autoscalingv1alpha1.ChangeRecord, after time.Duration) *autoscalingv1alpha1.ChangeVerification {
+		now = rolledOut.Add(after)
+		r.observe(t.Context(), src, c, in, logr.Discard())
+		return c.Verification
+	}
+
+	waiting, never := change(), change()
+	for _, c := range []*autoscalingv1alpha1.ChangeRecord{waiting, never} {
+		v := observe(c, verificationPeriod+time.Hour)
+		assert.Equal(t, autoscalingv1alpha1.VerificationObserving, v.Phase)
+		assert.Equal(t, "The values are live. Waiting until a run with them has ended.", v.Message)
+	}
+	v := observe(never, verificationPeriod+runTimeout)
+	assert.Equal(t, autoscalingv1alpha1.VerificationInconclusive, v.Phase)
+	assert.Contains(t, v.Message, "No run with the values could be measured since 2026-01-01 12:00 UTC")
+
+	history.Runs = append(history.Runs, metrics.Run{Name: "after", Start: rolledOut.Add(90 * time.Hour), State: metrics.RunSucceeded, Containers: usage})
+	assert.Equal(t, autoscalingv1alpha1.VerificationVerified, observe(waiting, 91*time.Hour).Phase)
 }
