@@ -123,6 +123,12 @@ type TailoringSummary struct {
 	PRState         string `json:"prState,omitempty"`
 	PRNumber        *int   `json:"prNumber,omitempty"`
 	PRUrl           string `json:"prUrl,omitempty"`
+	// GitProvider is the type of the Git provider that the pull request is on,
+	// such as github or gitlab; absent when it is not known.
+	GitProvider string `json:"gitProvider,omitempty"`
+	// GitOps is status.gitOps: which GitOps tools deploy the target. Absent when
+	// that was not checked.
+	GitOps *autoscalingv1alpha1.GitOpsStatus `json:"gitOps,omitempty"`
 	// NotReadyReason and NotReadyMessage tell why ReadyCondition is not True;
 	// absent when it is, and before the first analysis attempt.
 	NotReadyReason  string `json:"notReadyReason,omitempty"`
@@ -179,6 +185,7 @@ type AtelierSummary struct {
 	GitProviderConnected bool   `json:"gitProviderConnected"`
 	ArgoCDEnabled        bool   `json:"argoCDEnabled"`
 	ArgoCDConnected      bool   `json:"argoCDConnected"`
+	FluxEnabled          bool   `json:"fluxEnabled"`
 	OpenCostEnabled      bool   `json:"openCostEnabled"`
 	OpenCostConnected    bool   `json:"openCostConnected"`
 	OpenCostURL          string `json:"openCostUrl,omitempty"`
@@ -360,6 +367,8 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		Paused:      t.Spec.Paused,
 		TargetFound: t.Status.TargetFound,
 		VPADetected: t.Status.VPADetected,
+		GitOps:      t.Status.GitOps,
+		GitProvider: controller.PullRequestProvider(&t.Status),
 	}
 	if !targetGone(t) {
 		summary.Provisioning = string(t.Status.Provisioning)
@@ -541,6 +550,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 		GitProviderConnected: atelier.Status.GitProviderConnected,
 		ArgoCDEnabled:        atelier.Spec.ArgoCD != nil && atelier.Spec.ArgoCD.Enabled,
 		ArgoCDConnected:      atelier.Status.ArgoCDConnected,
+		FluxEnabled:          atelier.Spec.Flux != nil && atelier.Spec.Flux.Enabled,
 		OpenCostEnabled:      atelier.Spec.OpenCost != nil && atelier.Spec.OpenCost.Enabled,
 		OpenCostConnected:    atelier.Status.OpenCostConnected,
 		ManagedTailorings:    int(atelier.Status.ManagedTailorings),

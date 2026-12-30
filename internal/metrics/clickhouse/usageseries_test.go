@@ -68,7 +68,7 @@ func describePoint(s *metrics.UsageSeries, i int) string {
 	value := "missing"
 	switch p := s.Points[i]; {
 	case p.Value != nil:
-		value = strconv.FormatFloat(math.Round(*p.Value*100)/100, 'g', -1, 64)
+		value = strconv.FormatFloat(math.Round(*p.Value*100+1e-6)/100, 'g', -1, 64)
 	case p.Gap:
 		value = "gap"
 	}
@@ -151,33 +151,90 @@ func TestUsageSeries_Runs(t *testing.T) {
 	})
 }
 
-// Other kinds have no gaps, also where nothing was measured.
-func TestUsageSeries_NoGaps(t *testing.T) {
-	n := namings[0]
-	database := newDatabase(t, schemaOf(n.preset))
-	insert(t, database, without(n.usage("apps", "example-api", "example-api-5d4f8c7b9-bcdfg", "app", 0.5, 200*mib, 20*time.Hour), 10*time.Hour, 5*time.Hour))
-	s, err := newTestClient(t, Config{Database: database, Preset: n.preset}).GetUsageSeries(
-		t.Context(), "apps", exampleAPI, "app", metrics.ResourceTypeCPU, metrics.AggregationMax, 24*time.Hour, true)
-	require.NoError(t, err)
-	assert.Equal(t, "missing 0", describePoint(s, 0))
-	assert.Equal(t, "missing 0", describePoint(s, pointOf(s, 7*time.Hour)))
-	assert.Equal(t, "0.5 1", describePoint(s, pointOf(s, 2*time.Hour)))
-	assert.Equal(t, 5*time.Minute, s.RateWindow)
-	points, err := json.Marshal(s.Points)
-	require.NoError(t, err)
-	assert.NotContains(t, string(points), "gap")
+// upTime is a time in which one pod of a Deployment was running, before testNow.
+type upTime struct{ from, to time.Duration }
+
+// deployment returns the samples of a pod of example-api for each of the times,
+// at whole and half minutes. Every other pod ends with a stale marker.
+func (n naming) deployment(up ...upTime) []sample {
+	const replicaSetName, letters = "example-api-5d4f8c7b9", "bcdfghjklmnpqrstvwxz"
+	const interval = 30 * time.Second
+	var out []sample
+	for i, u := range up {
+		pod := fmt.Sprintf("%s-bbb%c%c", replicaSetName, letters[i/20], letters[i%20])
+		resource, attributes := n.container("apps", "example-api", pod, "app")
+		add := func(at time.Time, cpu, memory, owned float64) {
+			out = append(out, sample{n.cpu, resource, attributes, at, cpu, cumulative}, sample{n.mem, resource, attributes, at, memory, 0})
+			if n.preset == PresetPrometheusNames {
+				out = append(out, sample{"kube_pod_owner", attrs{"service.name": "scrape"}, attrs{
+					"namespace": "apps", "pod": pod, "owner_kind": "ReplicaSet", "owner_name": replicaSetName}, at, owned, 0})
+			}
+		}
+		at := testNow.Add(-u.from).Truncate(interval).Add(interval)
+		for start := at; !at.After(testNow.Add(-u.to)); at = at.Add(interval) {
+			add(at, 1000+0.5*at.Sub(start).Seconds(), 200*mib, 1)
+		}
+		if i%2 == 1 && !at.After(testNow) {
+			add(at, math.NaN(), math.NaN(), math.NaN())
+		}
+	}
+	return out
+}
+
+// Other kinds only have gaps where no pod has samples for long.
+func TestUsageSeries_LongGaps(t *testing.T) {
+	const h, m = time.Hour, time.Minute
+	const day = 24 * h
+	forEachPreset(t, func(t *testing.T, n naming, database string) {
+		insert(t, database, n.deployment(
+			upTime{6 * day, 5 * day}, // created
+			upTime{5*day - 4*m, 4 * day},
+			upTime{4*day - 14*m, 3 * day}, // missed scrapes
+			upTime{3*day - 12*h, 10 * h},  // scaled to zero
+			upTime{10*h - 14*m, 8 * h},
+			upTime{8*h - 25*m, 6 * h},
+			upTime{3 * h, 40 * m}, // deleted
+		))
+		c := newTestClient(t, Config{Database: database, Preset: n.preset})
+		for _, resource := range []string{metrics.ResourceTypeCPU, metrics.ResourceTypeMemory} {
+			// The gaps, as the hours between the points around them.
+			gaps := func(window time.Duration) []string {
+				s, err := c.GetUsageSeries(t.Context(), "apps", exampleAPI, "app", resource, metrics.AggregationSum, window, true)
+				require.NoError(t, err)
+				var out []string
+				last := -1
+				for i, p := range s.Points {
+					if p.Gap {
+						assert.Nil(t, p.Value)
+						assert.Zero(t, s.PodCount[i].Value)
+					}
+					if p.Value == nil {
+						continue
+					}
+					if last < 0 && i > 0 && s.Points[i-1].Gap || last >= 0 && slices.ContainsFunc(s.Points[last:i], func(p metrics.NullablePoint) bool { return p.Gap }) {
+						from := "start"
+						if last >= 0 {
+							from = strconv.Itoa(int(math.Round(testNow.Sub(time.Unix(s.Points[last].Timestamp, 0)).Hours())))
+						}
+						out = append(out, fmt.Sprintf("%s-%.0f", from, math.Round(testNow.Sub(time.Unix(p.Timestamp, 0)).Hours())))
+					}
+					last = i
+				}
+				if s.Points[len(s.Points)-1].Gap {
+					out = append(out, fmt.Sprintf("%.0f-end", testNow.Sub(time.Unix(s.Points[last].Timestamp, 0)).Hours()))
+				}
+				return out
+			}
+			assert.Equal(t, []string{"start-144", "72-60", "6-3"}, gaps(7*day), "%s: 25 and 40 minutes are less than a step", resource)
+			assert.Equal(t, []string{"8-7", "6-3", "1-end"}, gaps(day), resource)
+			assert.Equal(t, []string{"6-3", "1-end"}, gaps(6*h), resource)
+		}
+	})
 }
 
 // TestUsageSeries_RunsMatchPromQL runs the queries of the Prometheus client with
 // promtool on the same samples and compares the series.
 func TestUsageSeries_RunsMatchPromQL(t *testing.T) {
-	promtool, err := exec.LookPath("promtool")
-	if err != nil {
-		if os.Getenv("SARTOR_REQUIRE_PROMTOOL") != "" {
-			t.Fatal(err)
-		}
-		t.Skip("promtool is not in PATH")
-	}
 	const h, m = time.Hour, time.Minute
 	const day = 24 * h
 	n := namings[slices.IndexFunc(namings, func(n naming) bool { return n.preset == PresetPrometheusNames })]
@@ -217,25 +274,89 @@ func TestUsageSeries_RunsMatchPromQL(t *testing.T) {
 		"missing scrapes": {day, hole},
 	} {
 		t.Run(name, func(t *testing.T) {
-			database := newDatabase(t, schemaOf(n.preset))
-			insert(t, database, tt.samples)
-			c := newTestClient(t, Config{Database: database, Preset: n.preset})
-			prom := promRangeClient(t, promtool, tt.samples, tt.window)
-			for resource, agg := range map[string]string{metrics.ResourceTypeCPU: metrics.AggregationSum, metrics.ResourceTypeMemory: metrics.AggregationMax} {
-				describe := func(s metrics.Source) []string {
-					series, err := s.GetUsageSeries(t.Context(), "apps", report, "app", resource, agg, tt.window, true)
-					require.NoError(t, err)
-					require.GreaterOrEqual(t, len(series.Points), 200)
-					// The number of points depends on the time of day.
-					var out []string
-					for i := len(series.Points) - 200; i < len(series.Points); i++ {
-						out = append(out, describePoint(series, i))
-					}
-					return out
-				}
-				assert.Equal(t, describe(prom), describe(c), "%s %s", agg, resource)
-			}
+			compareWithPromQL(t, report, tt.window, tt.samples, func(at int64, prom, clickhouse string) {
+				assert.Equal(t, prom, clickhouse, "at %d", at)
+			})
 		})
+	}
+}
+
+// The pods of a Deployment have the same gaps, also with owners, stale markers and
+// samples missing for a while just below or above the threshold.
+func TestUsageSeries_LongGapsMatchPromQL(t *testing.T) {
+	const h, m = time.Hour, time.Minute
+	n := namings[slices.IndexFunc(namings, func(n naming) bool { return n.preset == PresetPrometheusNames })]
+	for window, holes := range map[time.Duration][]time.Duration{
+		h:          {m, 5 * m, 14 * m, 16 * m},
+		6 * h:      {5 * m, 14 * m, 16 * m, 40 * m},
+		24 * h:     {5 * m, 14 * m, 16 * m, 23 * m, 3 * h},
+		7 * 24 * h: {5 * m, 16 * m, 45 * m, 55 * m, 2 * h, 9 * h},
+	} {
+		for _, owners := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s owners=%t", window, owners), func(t *testing.T) {
+				r := rand.New(rand.NewPCG(uint64(window), 7))
+				up := make([]upTime, 0, 100)
+				for ago := window - window/20; ago > 0; {
+					to := ago - m - time.Duration(r.Int64N(int64(window/8)))
+					up = append(up, upTime{ago, max(to, 0)})
+					ago = to - holes[r.IntN(len(holes))]
+				}
+				samples := n.deployment(up...)
+				if owners {
+					for at := testNow.Add(-window - h).Truncate(m); !at.After(testNow); at = at.Add(m / 2) {
+						samples = append(samples, sample{"kube_replicaset_owner", attrs{"service.name": "scrape"}, attrs{
+							"namespace": "apps", "replicaset": "example-api-5d4f8c7b9", "owner_kind": "Deployment", "owner_name": "example-api"}, at, 1, 0})
+					}
+				}
+				lastSample := func(at int64) (last int64) {
+					for _, s := range samples {
+						if t := s.at.Unix(); s.metric == n.cpu && !math.IsNaN(s.value) && t <= at {
+							last = max(last, t)
+						}
+					}
+					return last
+				}
+				compareWithPromQL(t, exampleAPI, window, samples, func(at int64, prom, clickhouse string) {
+					if since := at - lastSample(at); owners && prom != clickhouse {
+						// The rate goes on for 5 minutes, but not without an owner.
+						assert.Contains(t, []string{"gap 0", "missing 0"}, prom)
+						assert.True(t, 0 < since && since < 300, "%s at %d", clickhouse, at)
+						return
+					}
+					assert.Equal(t, prom, clickhouse)
+				})
+			})
+		}
+	}
+}
+
+// compareWithPromQL calls same with the points of both clients.
+func compareWithPromQL(t *testing.T, w metrics.Workload, window time.Duration, samples []sample, same func(at int64, prom, clickhouse string)) {
+	t.Helper()
+	promtool, err := exec.LookPath("promtool")
+	if err != nil {
+		if os.Getenv("SARTOR_REQUIRE_PROMTOOL") != "" {
+			t.Fatal(err)
+		}
+		t.Skip("promtool is not in PATH")
+	}
+	database := newDatabase(t, schemaOf(PresetPrometheusNames))
+	insert(t, database, samples)
+	c := newTestClient(t, Config{Database: database, Preset: PresetPrometheusNames})
+	prom := promRangeClient(t, promtool, samples, window)
+	for resource, agg := range map[string]string{metrics.ResourceTypeCPU: metrics.AggregationSum, metrics.ResourceTypeMemory: metrics.AggregationMax} {
+		get := func(s metrics.Source) *metrics.UsageSeries {
+			series, err := s.GetUsageSeries(t.Context(), "apps", w, "app", resource, agg, window, true)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, len(series.Points), 200)
+			return series
+		}
+		fromProm, fromClickHouse := get(prom), get(c)
+		// The number of points depends on the time of day.
+		for i := 200; i > 0; i-- {
+			at := len(fromClickHouse.Points) - i
+			same(fromClickHouse.Points[at].Timestamp, describePoint(fromProm, len(fromProm.Points)-i), describePoint(fromClickHouse, at))
+		}
 	}
 }
 
@@ -253,6 +374,8 @@ func promRangeClient(t *testing.T, promtool string, samples []sample, window tim
 	base := time.Unix((testNow.Add(-window).Unix()/steps-6)*steps, 0)
 	series := promSeries(samples, base, 30*time.Second)
 	eval := func(query string, times []int64) []string {
+		// promtool leaves out the samples at the last time.
+		times = append(slices.Clone(times), times[len(times)-1]+60)
 		tests := make([]map[string]any, len(times))
 		for i, at := range times {
 			// The difference to a series that never exists is the result.
@@ -271,8 +394,9 @@ func promRangeClient(t *testing.T, promtool string, samples []sample, window tim
 				values[i] = m[2]
 			}
 		}
-		return values
+		return values[:len(values)-1]
 	}
+	var shift int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		result, resultType := []any{}, "vector"
 		add := func(field string, value any) {
@@ -290,7 +414,9 @@ func promRangeClient(t *testing.T, promtool string, samples []sample, window tim
 				return int64(v)
 			}
 			start, end, step := number("start"), number("end"), number("step")
-			shift := end - testNow.Unix()/step*step
+			if end-start >= int64(window/time.Second) { // or else only a part of the time
+				shift = end - testNow.Unix()/step*step
+			}
 			var times []int64
 			for at := start; at <= end; at += step {
 				times = append(times, at-shift)

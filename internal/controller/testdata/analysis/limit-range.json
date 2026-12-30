@@ -470,6 +470,15 @@
     },
     "targetFound": true,
     "nextAnalysisTime": "2026-01-02T09:04:05Z",
-    "observedGeneration": 1
+    "observedGeneration": 1,
+    "gitOps": {
+      "owners": [],
+      "warnings": [
+        {
+          "reason": "NoOwner",
+          "message": "Sartor found no GitOps tool for this workload. Check that something applies this file."
+        }
+      ]
+    }
   }
 }

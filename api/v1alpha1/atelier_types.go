@@ -167,6 +167,17 @@ type ArgoCDConfig struct {
 	HardRefresh bool `json:"hardRefresh,omitempty"`
 }
 
+// FluxConfig defines Flux integration settings.
+type FluxConfig struct {
+	// Enabled lets Sartor read the HelmRelease or Kustomization that deploys a
+	// workload, to tell whether it is suspended, failed or overrides the values
+	// Sartor writes. It needs the permission to get both. Which one deploys a
+	// workload is known without it.
+	// +optional
+	// +kubebuilder:default=false
+	Enabled bool `json:"enabled,omitempty"`
+}
+
 // OpenCostConfig defines OpenCost integration settings.
 type OpenCostConfig struct {
 	// Enabled enables OpenCost integration.
@@ -213,6 +224,10 @@ type AtelierSpec struct {
 	// ArgoCD defines ArgoCD integration settings.
 	// +optional
 	ArgoCD *ArgoCDConfig `json:"argocd,omitempty"`
+
+	// Flux defines Flux integration settings.
+	// +optional
+	Flux *FluxConfig `json:"flux,omitempty"`
 
 	// OpenCost defines OpenCost integration settings for cost visibility.
 	// +optional

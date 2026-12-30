@@ -28,3 +28,6 @@ resources:
 - tailoring_admin_role.yaml
 - tailoring_editor_role.yaml
 - tailoring_viewer_role.yaml
+# Uncomment this together with spec.flux.enabled in the Atelier, so that Sartor
+# can tell whether the HelmRelease or Kustomization of a workload is suspended.
+#- flux_reader_role.yaml

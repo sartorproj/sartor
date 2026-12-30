@@ -12,7 +12,7 @@ go test ./internal/targetkind/...
 
 An entry with `"fixed": true` keeps an older release that is tested besides the newest one, for operators whose clusters still serve an older API version. `-update` doesn't move it.
 
-To add an operator, add an entry with an empty `sha256` and run `make update-upstream-crds`. `preset` is the name of the preset.
+To add an operator, add an entry with an empty `sha256` and run `make update-upstream-crds`. `preset` is the name of the preset. The entries of Flux have no preset: their CRDs are for the tests of `spec.flux`.
 
 ## Licenses
 

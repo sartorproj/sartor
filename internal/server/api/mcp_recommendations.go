@@ -405,10 +405,12 @@ func estimateSaving(t *autoscalingv1alpha1.Tailoring) MCPEstimatedSaving {
 
 // MCPPullRequest is the write-back pull request recorded in a Tailoring's status.
 type MCPPullRequest struct {
-	Number int    `json:"number,omitempty"`
-	URL    string `json:"url,omitempty"`
-	State  string `json:"state,omitempty"`
-	Branch string `json:"branch,omitempty"`
+	// Provider is the type of the Git provider, such as github or gitlab.
+	Provider string `json:"provider,omitempty"`
+	Number   int    `json:"number,omitempty"`
+	URL      string `json:"url,omitempty"`
+	State    string `json:"state,omitempty"`
+	Branch   string `json:"branch,omitempty"`
 }
 
 // MCPRecommendation is one workload of the list_recommendations result.
@@ -469,7 +471,7 @@ func pullRequestOf(t *autoscalingv1alpha1.Tailoring) *MCPPullRequest {
 	if s.PRNumber == 0 && s.PRUrl == "" {
 		return nil
 	}
-	return &MCPPullRequest{Number: s.PRNumber, URL: s.PRUrl, State: string(s.PRState), Branch: s.BranchName}
+	return &MCPPullRequest{Provider: controller.PullRequestProvider(&s), Number: s.PRNumber, URL: s.PRUrl, State: string(s.PRState), Branch: s.BranchName}
 }
 
 func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[listRecommendationsInput, any] {
@@ -823,7 +825,7 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.TailoringReconcile
 		return
 	}
 	item.Result, item.Outcome, item.CommitSHA = applyApplied, string(result.Outcome), result.CommitSHA
-	item.PullRequest = &MCPPullRequest{Branch: w.request.Branch}
+	item.PullRequest = &MCPPullRequest{Provider: w.request.Provider, Branch: w.request.Branch}
 	var warnings []string
 	if result.PR != nil {
 		item.PullRequest.Number, item.PullRequest.URL = result.PR.Number, result.PR.URL

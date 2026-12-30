@@ -826,7 +826,13 @@ type TailoringStatus struct {
 	// +optional
 	PRMessage string `json:"prMessage,omitempty"`
 
-	// ArgoCDApp is the name of the ArgoCD Application managing this workload.
+	// GitOps tells which GitOps tools deploy the target, as of the last analysis.
+	// Unset when that was not checked, as in metrics-only mode.
+	// +optional
+	GitOps *GitOpsStatus `json:"gitOps,omitempty"`
+
+	// ArgoCDApp is the name of the ArgoCD Application managing this workload,
+	// if gitOps has one.
 	// +optional
 	ArgoCDApp string `json:"argoCDApp,omitempty"`
 

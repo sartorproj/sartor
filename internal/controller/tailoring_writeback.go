@@ -34,6 +34,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/gitops/owner"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
@@ -414,6 +415,7 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, 
 			opts.Notes[c.Name] = notes
 		}
 	}
+	opts.GitOps = owner.WriteBackWarnings(tailoring.Status.GitOps)
 	for name, n := range plan.Notes {
 		opts.Notes[name] = append(opts.Notes[name], n...)
 	}

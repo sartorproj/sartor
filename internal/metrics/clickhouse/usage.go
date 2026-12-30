@@ -339,7 +339,25 @@ func (c *Client) GetUsageSeries(
 	}
 	if w.RunsToCompletion() {
 		out.MarkGaps(resumed)
+		return out, nil
 	}
+	first, last, missing := out.Missing()
+	if !missing {
+		return out, nil
+	}
+	p.setGrid(grid{start: first.Unix(), end: last.Unix(), step: step})
+	p.setInt("lookback", int64(metrics.GapThreshold(step)/time.Second))
+	steps, err := run[struct {
+		TS number `json:"ts"`
+	}](ctx, c, querySampledSteps, p)
+	if err != nil {
+		return nil, err
+	}
+	sampled := map[int64]float64{}
+	for _, r := range steps {
+		sampled[int64(r.TS.value)] = 1
+	}
+	out.MarkLongGaps(sampled)
 	return out, nil
 }
 

@@ -128,6 +128,18 @@ spec:
                     of 7d
                   rule: self.matches('^[+-]?(0|(([0-9]+[.]?[0-9]*|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
                     && duration(self) <= duration('2562047h')
+              flux:
+                description: Flux defines Flux integration settings.
+                properties:
+                  enabled:
+                    default: false
+                    description: |-
+                      Enabled lets Sartor read the HelmRelease or Kustomization that deploys a
+                      workload, to tell whether it is suspended, failed or overrides the values
+                      Sartor writes. It needs the permission to get both. Which one deploys a
+                      workload is known without it.
+                    type: boolean
+                type: object
               gitProvider:
                 description: GitProvider defines the Git provider connection settings.
                 properties:

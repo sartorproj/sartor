@@ -375,8 +375,9 @@ spec:
             description: Status defines the observed state of Tailoring.
             properties:
               argoCDApp:
-                description: ArgoCDApp is the name of the ArgoCD Application managing
-                  this workload.
+                description: |-
+                  ArgoCDApp is the name of the ArgoCD Application managing this workload,
+                  if gitOps has one.
                 type: string
               argoCDSyncTime:
                 description: ArgoCDSyncTime is when the ArgoCD sync was triggered.
@@ -887,6 +888,78 @@ spec:
                   successful one; retries back off exponentially.
                 format: int32
                 type: integer
+              gitOps:
+                description: |-
+                  GitOps tells which GitOps tools deploy the target, as of the last analysis.
+                  Unset when that was not checked, as in metrics-only mode.
+                properties:
+                  note:
+                    description: |-
+                      Note says what could not be found out although spec.flux.enabled is set in
+                      the Atelier.
+                    type: string
+                  owners:
+                    description: |-
+                      Owners are the resources that apply the target. Empty when none was
+                      found; several when more than one tool claims it.
+                    items:
+                      description: GitOpsOwner is a resource of a GitOps tool.
+                      properties:
+                        kind:
+                          description: Kind is HelmRelease, Kustomization or Application.
+                          type: string
+                        name:
+                          description: Name is the name of the resource.
+                          type: string
+                        namespace:
+                          description: |-
+                            Namespace is the namespace of the resource. For an Application it is only
+                            known when that is not the one of Argo CD.
+                          type: string
+                        ready:
+                          description: |-
+                            Ready is the Ready condition of a resource of Flux. Unset when it was not
+                            read, or when Flux is still working on it.
+                          type: boolean
+                        suspended:
+                          description: |-
+                            Suspended is spec.suspend of a resource of Flux. Unset when it was not
+                            read, which needs spec.flux.enabled in the Atelier.
+                          type: boolean
+                        tool:
+                          description: Tool is flux or argocd.
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      - tool
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  warnings:
+                    description: Warnings are reasons why a change in Git may not
+                      reach the target.
+                    items:
+                      description: GitOpsWarning is a reason why a change in Git may
+                        not reach the target.
+                      properties:
+                        message:
+                          description: Message explains it.
+                          type: string
+                        reason:
+                          description: |-
+                            Reason is NoOwner, Generated, SeveralOwners, OtherOwner,
+                            ReconcileDisabled, Suspended, NotReady, Overridden or LivePatches.
+                          type: string
+                      required:
+                      - message
+                      - reason
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - owners
+                type: object
               ignored:
                 description: |-
                   Ignored indicates the last pull request was closed without merging and
