@@ -44,6 +44,8 @@ const (
 // unknownText stands for a value that is not known.
 const unknownText = "unknown"
 
+const noneText = "none"
+
 // tableRows is the number of workloads FormatTable shows.
 const tableRows = 20
 
@@ -107,7 +109,53 @@ func (r *Report) table() string {
 	if notes.Len() > 0 {
 		b.WriteString("\nNotes\n" + notes.String())
 	}
+	r.gpuTable(&b)
 	return b.String()
+}
+
+// gpuTable writes the GPU part for FormatTable.
+func (r *Report) gpuTable(b *strings.Builder) {
+	if r.GPU == nil {
+		return
+	}
+	b.WriteString("\nGPUs\n")
+	if summary := r.GPU.summary(); len(summary) > 0 {
+		b.WriteString("\n")
+		tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+		for _, line := range summary {
+			_, _ = fmt.Fprintf(tw, "%s\t%s\n", line[0], plain(line[1]))
+		}
+		_ = tw.Flush()
+	}
+	for _, s := range r.GPU.remarks(r.clusterName()) {
+		fmt.Fprintf(b, "\n%s\n", plain(s))
+	}
+	for _, t := range r.GPU.tables() {
+		fmt.Fprintf(b, "\n%s\n\n", t.title)
+		tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, strings.ToUpper(strings.Join(t.header, "\t")))
+		rows := t.rows[:min(len(t.rows), tableRows)]
+		for _, cells := range rows {
+			for i := range cells {
+				cells[i] = plain(cells[i])
+			}
+			_, _ = fmt.Fprintln(tw, strings.Join(cells, "\t"))
+		}
+		_ = tw.Flush()
+		if hidden := len(t.rows) - len(rows); hidden > 0 {
+			fmt.Fprintf(b, "\n%s not shown; use --output markdown or json for all.\n", count(hidden, t.noun))
+		}
+	}
+	notes := r.GPU.notes()
+	if len(notes) > 0 {
+		b.WriteString("\nNotes about GPUs\n")
+	}
+	for i, n := range notes {
+		if i == 0 || notes[i-1].id != n.id {
+			fmt.Fprintf(b, "\n%s:\n", plain(n.id))
+		}
+		fmt.Fprintf(b, "  - %s\n", plain(n.text))
+	}
 }
 
 func (r *Report) markdown() string {
@@ -150,7 +198,40 @@ func (r *Report) markdown() string {
 			fmt.Fprintf(&b, "| %s | %s |\n", escape(workloadID(s.Namespace, s.Kind, s.Name, s.Component)), escape(reason))
 		}
 	}
+	r.gpuMarkdown(&b)
 	return b.String()
+}
+
+// gpuMarkdown writes the GPU part for FormatMarkdown.
+func (r *Report) gpuMarkdown(b *strings.Builder) {
+	if r.GPU == nil {
+		return
+	}
+	b.WriteString("\n## GPUs\n")
+	if summary := r.GPU.summary(); len(summary) > 0 {
+		b.WriteString("\n| | |\n|---|---|\n")
+		for _, line := range summary {
+			fmt.Fprintf(b, "| %s | %s |\n", line[0], escape(line[1]))
+		}
+	}
+	for _, s := range r.GPU.remarks(r.clusterName()) {
+		fmt.Fprintf(b, "\n%s\n", escape(s))
+	}
+	for _, t := range r.GPU.tables() {
+		fmt.Fprintf(b, "\n### %s\n\n| %s |\n|%s\n", t.title, strings.Join(t.header, " | "), strings.Repeat("---|", len(t.header)))
+		for _, cells := range t.rows {
+			for i := range cells {
+				cells[i] = escape(cells[i])
+			}
+			fmt.Fprintf(b, "| %s |\n", strings.Join(cells, " | "))
+		}
+	}
+	for i, n := range r.GPU.notes() {
+		if i == 0 {
+			b.WriteString("\n### Notes about GPUs\n\n")
+		}
+		fmt.Fprintf(b, "- %s: %s\n", escape(n.id), escape(n.text))
+	}
 }
 
 // section is a table of workloads.
@@ -452,7 +533,7 @@ func podRequests(
 			}
 		}
 		if !set {
-			return "none"
+			return noneText
 		}
 		return format(total)
 	}
@@ -474,7 +555,11 @@ func change(requested, reclaimed float64, unit string) string {
 	return out
 }
 
-func (r *Report) money(v float64) string {
+func (r *Report) money(v float64) string { return moneyIn(v, r.Pricing.Currency) }
+
+func (r *Report) symbol(amount string) string { return symbolIn(amount, r.Pricing.Currency) }
+
+func moneyIn(v float64, currency string) string {
 	sign := ""
 	if v < 0 {
 		sign, v = "-", -v
@@ -483,18 +568,18 @@ func (r *Report) money(v float64) string {
 	if amount == "0" {
 		sign = ""
 	}
-	return sign + r.symbol(amount)
+	return sign + symbolIn(amount, currency)
 }
 
-// symbol adds the currency, if known.
-func (r *Report) symbol(amount string) string {
-	switch c := r.Pricing.Currency; c {
+// symbolIn adds the currency, if known.
+func symbolIn(amount, currency string) string {
+	switch currency {
 	case "":
 		return amount
 	case "USD":
 		return "$" + amount
 	default:
-		return amount + " " + c
+		return amount + " " + currency
 	}
 }
 

@@ -39,6 +39,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/sartorproj/sartor/internal/gpu"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/scan"
@@ -57,6 +58,9 @@ type scanOptions struct {
 	output          string
 	concurrency     int
 	timeout         time.Duration
+	noGPU           bool
+	clusterLabel    string
+	cluster         string
 	targetKinds     *targetkind.Registry
 	// prices are the prices of the pricing flags.
 	prices pricing.Prices
@@ -85,6 +89,11 @@ func parseScanFlags(args []string, stdout, stderr io.Writer) (*scanOptions, erro
 			". By default it is read from the nodes.")
 	fs.StringVar(&o.pricingRegion, "pricing-region", "",
 		"The provider's `region`. Needs --pricing-provider; defaults to its main region.")
+	fs.BoolVar(&o.noGPU, "no-gpu", false, "Leave out the GPUs.")
+	fs.StringVar(&o.clusterLabel, "cluster-label", "",
+		"The metrics `label` that holds the cluster, when the metrics are those of several clusters. Needs --cluster. "+
+			"GPUs are then reported for all of them.")
+	fs.StringVar(&o.cluster, "cluster", "", "The `value` of --cluster-label for the cluster of the kubeconfig.")
 	fs.StringVar(&o.output, "output", scan.FormatTable, "Output `format`: table, json or markdown.")
 	fs.StringVar(&o.output, "o", scan.FormatTable, "Short for --output `format`.")
 	fs.StringVar(&targetKindsConfig, targetkind.ConfigFlag, "", targetkind.ConfigFlagUsage)
@@ -140,6 +149,12 @@ func (o *scanOptions) complete(args []string, namespace, window string) error {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return errors.New("--metrics-url must be an http or https URL")
 		}
+	}
+	if (o.clusterLabel == "") != (o.cluster == "") {
+		return errors.New("--cluster-label and --cluster need each other")
+	}
+	if o.clusterLabel != "" && !model.LegacyValidation.IsValidLabelName(o.clusterLabel) {
+		return fmt.Errorf("--cluster-label %q is not a label name", o.clusterLabel)
 	}
 	if o.pricingProvider == "" {
 		if o.pricingRegion != "" {
@@ -211,9 +226,19 @@ func scanCluster(ctx context.Context, o *scanOptions, stderr io.Writer) (*scan.R
 	}
 	_, _ = fmt.Fprintf(stderr, "Reading usage from %s\n", name)
 
-	report, err := scan.Run(ctx, reader, src, <-prices, scan.Options{
+	price := <-prices
+	var gpus *scan.GPUOptions
+	if !o.noGPU {
+		gpus = &scan.GPUOptions{
+			ClusterLabel: o.clusterLabel, ReadNodes: true,
+			Prices: &gpu.Prices{Provider: price.Provider, Region: price.Region},
+		}
+	}
+	report, err := scan.Run(ctx, reader, src, price, scan.Options{
 		Cluster:        cluster,
 		MetricsSource:  name,
+		MetricsCluster: o.cluster,
+		GPU:            gpus,
 		Namespaces:     o.namespaces,
 		Window:         o.window,
 		Concurrency:    o.concurrency,
@@ -266,7 +291,7 @@ func (o *scanOptions) metricsSource(
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.MaxIdleConnsPerHost = o.concurrency
 		c, err := prometheus.NewClient(prometheus.Config{
-			URL: o.metricsURL, GETOnly: true, Transport: scan.ReadOnly(transport),
+			URL: o.metricsURL, GETOnly: true, Transport: scan.ReadOnly(transport), ClusterLabel: o.clusterLabel,
 		})
 		if err != nil {
 			return nil, "", err
@@ -295,7 +320,9 @@ func (o *scanOptions) metricsSource(
 		return nil, "", err
 	}
 	c, svc, err := scan.FindSource(ctx, reader, o.namespaces, func(s scan.Service) (*prometheus.Client, error) {
-		return prometheus.NewClient(prometheus.Config{URL: s.ProxyURL(apiServer), GETOnly: true, Transport: transport})
+		return prometheus.NewClient(prometheus.Config{
+			URL: s.ProxyURL(apiServer), GETOnly: true, Transport: transport, ClusterLabel: o.clusterLabel,
+		})
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("%w; set --metrics-url to use another one", err)

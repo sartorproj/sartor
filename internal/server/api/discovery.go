@@ -29,6 +29,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/gpu"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
@@ -61,6 +62,9 @@ type DiscoveryOptions struct {
 	// metricsSource.clickhouse.clusterAttribute for the cluster the server runs
 	// in.
 	Cluster string
+	// ReadNodes reads the machine types of the GPU nodes of the cluster from the
+	// Kubernetes API when the metrics don't have them.
+	ReadNodes bool
 }
 
 // discovery keeps the last report in memory.
@@ -128,6 +132,7 @@ func (h *Handler) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 		Namespaces:     opts.Namespaces,
 		Concurrency:    discoveryConcurrency,
 		TargetKinds:    h.targetKinds,
+		GPU:            &scan.GPUOptions{ReadNodes: opts.ReadNodes},
 	}
 	var src metrics.Source
 	var prices pricing.Prices
@@ -162,16 +167,19 @@ func (h *Handler) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 		scanOpts.Policy = atelier.Spec.RecommendationPolicy
 		scanOpts.SafetyRails = controller.SafetyRails(atelier)
 		scanOpts.MinChangePercent = controller.MinChangePercent(atelier)
-		prices = h.discoveryPrices(ctx, atelier)
+		openCost := h.discoveryOpenCost(ctx, atelier)
+		prices = discoveryPrices(atelier, openCost)
+		scanOpts.GPU.ClusterLabel = factory.ClusterLabel(atelier)
+		scanOpts.GPU.Prices, scanOpts.GPU.PriceNotes = discoveryGPUPrices(atelier.Spec.Pricing, openCost)
 	}
 	return scan.Run(ctx, h.client, src, prices, scanOpts)
 }
 
-// discoveryPrices returns the default prices of the Atelier. Unlike a request,
-// a scan waits until OpenCost has computed its prices.
-func (h *Handler) discoveryPrices(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) pricing.Prices {
-	var p pricing.Prices
-	p.FillFromConfig(atelier.Spec.Pricing, func() (pricing.UnitPrice, error) {
+// discoveryOpenCost returns the OpenCost prices of the Atelier and asks for them
+// once, when they are needed. Unlike a request, a scan waits until OpenCost has
+// computed them.
+func (h *Handler) discoveryOpenCost(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) func() (pricing.UnitPrice, error) {
+	return sync.OnceValues(func() (pricing.UnitPrice, error) {
 		c, err := h.createOpenCostClient(atelier)
 		if err != nil {
 			return pricing.UnitPrice{}, err
@@ -180,10 +188,42 @@ func (h *Handler) discoveryPrices(ctx context.Context, atelier *autoscalingv1alp
 		defer cancel()
 		return pricing.FromOpenCost(ctx, c, time.Now())
 	})
+}
+
+// discoveryPrices returns the default prices of the Atelier.
+func discoveryPrices(atelier *autoscalingv1alpha1.Atelier, openCost func() (pricing.UnitPrice, error)) pricing.Prices {
+	var p pricing.Prices
+	p.FillFromConfig(atelier.Spec.Pricing, openCost)
 	if !p.Priced() && p.Note == "" {
 		p.Note = "the Atelier sets no spec.pricing to get cost figures from"
 	}
 	return p
+}
+
+// discoveryGPUPrices returns what GPU nodes are priced with, and which of the
+// configured prices are not used as given. Without spec.pricing there are none.
+func discoveryGPUPrices(cfg *autoscalingv1alpha1.PricingConfig, openCost func() (pricing.UnitPrice, error)) (*gpu.Prices, []string) {
+	if cfg == nil {
+		return nil, nil
+	}
+	own, unused, unknown := gpu.OwnPrices(cfg)
+	p := &gpu.Prices{Own: own, Provider: cfg.Provider, Region: cfg.Region}
+	if price, err := pricing.Lookup(cfg.Provider, cfg.Region); err == nil {
+		p.Provider, p.Region = price.Provider, price.Region
+	}
+	// CPU and memory cost what they do where the node runs.
+	p.Unit = func(provider, region string) pricing.Prices {
+		here := *cfg
+		here.Provider, here.Region = provider, region
+		if region == "" {
+			// It would be priced like the default region of the provider.
+			here.Provider = ""
+		}
+		var unit pricing.Prices
+		unit.FillFromConfig(&here, openCost)
+		return unit
+	}
+	return p, append(unused, unknown...)
 }
 
 // GetDiscoveryReport returns the report of the last scan, in the format of

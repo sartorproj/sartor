@@ -76,6 +76,12 @@ func TestRun_Commands(t *testing.T) {
 		{name: "timeout", args: []string{"scan", "--timeout", "0s"}, wantCode: exitUsage, wantStderr: "--timeout"},
 		{name: "metrics URL", args: []string{"scan", "--metrics-url", "localhost:9090"},
 			wantCode: exitUsage, wantStderr: "--metrics-url"},
+		{name: "cluster label only", args: []string{"scan", "--cluster-label", "cluster"},
+			wantCode: exitUsage, wantStderr: "need each other"},
+		{name: "cluster only", args: []string{"scan", "--cluster", "east"},
+			wantCode: exitUsage, wantStderr: "need each other"},
+		{name: "cluster label", args: []string{"scan", "--cluster-label", "a-b", "--cluster", "east"},
+			wantCode: exitUsage, wantStderr: "not a label name"},
 		{name: "region only", args: []string{"scan", "--pricing-region", "us-east-1"},
 			wantCode: exitUsage, wantStderr: "needs --pricing-provider"},
 		{name: "unknown region", args: []string{"scan", "--pricing-provider", "aws", "--pricing-region", "x"},
@@ -102,6 +108,13 @@ func TestParseScanFlags(t *testing.T) {
 	assert.Equal(t, "us-east-1", o.prices.Region)
 	assert.True(t, o.prices.Priced())
 	assert.False(t, o.compare)
+	assert.False(t, o.noGPU)
+
+	args = []string{"--no-gpu", "--cluster-label=cluster", "--cluster=east"}
+	o, err = parseScanFlags(args, &bytes.Buffer{}, &bytes.Buffer{})
+	require.NoError(t, err)
+	assert.True(t, o.noGPU)
+	assert.Equal(t, []string{"cluster", "east"}, []string{o.clusterLabel, o.cluster})
 
 	o, err = parseScanFlags([]string{"--compare-30d"}, &bytes.Buffer{}, &bytes.Buffer{})
 	require.NoError(t, err)

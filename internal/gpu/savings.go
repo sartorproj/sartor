@@ -30,7 +30,7 @@ import (
 
 const (
 	// roomShare is the part of the free room of a node that other pods may
-	// take, because requests of init containers are not known.
+	// take, because the scheduler doesn't always pack pods that tightly.
 	roomShare = 0.9
 	// machineMemory is the part of the nominal memory a machine reports.
 	machineMemory = 0.95
@@ -279,7 +279,9 @@ func (a *assessment) apply(n *metrics.GPUNode) *nodeState {
 	here := map[metrics.GPUWorkloadRef]bool{}
 	for i := range n.Pods {
 		p := &n.Pods[i]
-		here[p.Workload] = true
+		if p.GPUs > 0 {
+			here[p.Workload] = true
+		}
 		stays := true
 		switch {
 		case p.GPUs > 0:
@@ -501,9 +503,9 @@ func (a *assessment) outcomes(hours []*Recommendation) Savings {
 	return out
 }
 
-// place returns the provider and region of a node. The region of spec.pricing
+// Place returns the provider and region of a node. The region of spec.pricing
 // is only used for a node of the same provider.
-func (p *Prices) place(n *metrics.GPUNode) (string, string) {
+func (p *Prices) Place(n *metrics.GPUNode) (string, string) {
 	provider, region := cmp.Or(n.Provider, p.Provider), n.Region
 	if region == "" && strings.EqualFold(provider, p.Provider) {
 		region = p.Region
@@ -521,7 +523,7 @@ func (p *Prices) node(n pricing.Node) (pricing.NodePrice, bool) {
 
 // price is that of the node now; nil when it is unknown.
 func (a *assessment) price(n *metrics.GPUNode) *pricing.NodePrice {
-	provider, region := a.prices.place(n)
+	provider, region := a.prices.Place(n)
 	price, ok := a.prices.node(pricing.Node{
 		Provider: provider, Region: region, InstanceType: n.InstanceType, Model: ModelKey(n.Model), GPUs: n.GPUs,
 		VCPU: n.Capacity.CPUCores, MemoryGiB: float64(n.Capacity.MemoryBytes) / bytesPerGiB,
@@ -593,7 +595,7 @@ func (a *assessment) replace(st *nodeState, r *NodeResult) {
 		MemoryBytes: max(n.Capacity.MemoryBytes-n.Allocatable.MemoryBytes, 0),
 	})
 	units := largestFirst(slices.Concat(st.staying, st.other))
-	provider, region := a.prices.place(n)
+	provider, region := a.prices.Place(n)
 	best := maxPriceShare * r.Price.PerHour
 	for _, m := range pricing.Machines(provider, region) {
 		price, ok := a.prices.node(pricing.Node{
