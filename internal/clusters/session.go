@@ -31,6 +31,9 @@ import (
 // or its cluster was removed.
 var ErrSuperseded = errors.New("another agent of the cluster has connected")
 
+// ErrRevoked means that the cluster has no valid certificate any more.
+var ErrRevoked = errors.New("the agent's certificate was revoked or has expired")
+
 // SessionState is what became of a session.
 type SessionState int
 
@@ -100,6 +103,17 @@ func (s *Store) inSession(ctx context.Context, session Session, fn func(pgx.Tx) 
 		}
 		if tag.RowsAffected() == 0 {
 			return ErrSuperseded
+		}
+		// This has to be another statement: the one before can have waited for Revoke
+		// and wouldn't see what that has changed in another table.
+		var valid bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM agent_certificates
+			WHERE cluster_id = $1 AND revoked_at IS NULL AND expires_at > now())`, session.cluster).Scan(&valid)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return ErrRevoked
 		}
 		return fn(tx)
 	})

@@ -87,12 +87,21 @@ func TestAgent_DamagedIdentity(t *testing.T) {
 	s.waitFor("web=1")
 	p.stop()
 
-	secret := c.secret()
-	secret.Data["tls.key"] = []byte("damaged")
-	require.NoError(t, c.client.Update(context.Background(), secret))
-	c.putToken(s.token("shop", false))
-	c.run(c.options(r, r.grpc), testTiming)
-	eventually(t, func() bool { return s.connected("shop") }, "registered again")
-	assert.Contains(t, c.logs.String(), "tls.key in the Secret sartor/identity")
-	assert.NotContains(t, string(c.secret().Data["tls.key"]), "damaged")
+	key, err := pki.NewKey()
+	require.NoError(t, err)
+	other, err := pki.EncodeKey(key)
+	require.NoError(t, err)
+	for damaged, want := range map[string]string{
+		"damaged": "tls.key in the Secret sartor/identity", string(other): "is not that of the certificate",
+	} {
+		secret, again := c.secret(), s.reconnected("shop")
+		secret.Data["tls.key"] = []byte(damaged)
+		require.NoError(t, c.client.Update(context.Background(), secret))
+		c.putToken(s.token("shop", false))
+		p = c.run(c.options(r, r.grpc), testTiming)
+		eventually(t, again, "registered again")
+		p.stop()
+		assert.Contains(t, c.logs.String(), want)
+		assert.NotEqual(t, damaged, string(c.secret().Data["tls.key"]))
+	}
 }

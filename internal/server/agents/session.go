@@ -46,6 +46,9 @@ const (
 	// flushTime is how long the last message of a session has to leave.
 	flushTime = 2 * time.Second
 	closeTime = 5 * time.Second
+	// maxOptional is how many messages can wait for the database that the agent
+	// repeats anyway.
+	maxOptional = 4
 )
 
 type stream = grpc.BidiStreamingServer[agentv1.ConnectRequest, agentv1.ConnectResponse]
@@ -66,8 +69,10 @@ type session struct {
 
 	out chan *agentv1.ConnectResponse
 	// toStore are messages in their order. There is room for as many as an agent
-	// can send without an Ack, and for a few that need none.
+	// can send without an Ack, and for those that need none.
 	toStore chan *agentv1.ConnectRequest
+	// optional is how many of toStore need no Ack.
+	optional atomic.Int32
 	// heard is when the last message came, in Unix nanoseconds.
 	heard atomic.Int64
 
@@ -175,7 +180,7 @@ func (h *Hub) open(ctx context.Context, start clusters.SessionStart, log logr.Lo
 	}
 	s := &session{
 		hub: h, stored: stored, capabilities: start.Capabilities, log: log, over: make(chan struct{}),
-		out: make(chan *agentv1.ConnectResponse, 16), toStore: make(chan *agentv1.ConnectRequest, agentlink.MaxUnacknowledged+8),
+		out: make(chan *agentv1.ConnectResponse, 16), toStore: make(chan *agentv1.ConnectRequest, agentlink.MaxUnacknowledged+maxOptional),
 		state: newStoredState(hashes),
 	}
 	s.ctx, s.cancel = context.WithCancel(ctx)
@@ -250,12 +255,14 @@ func (s *session) run(stream stream, incoming <-chan *agentv1.ConnectRequest) {
 	start := func(fn func()) {
 		wg.Go(func() { s.hub.guard(fn, func() { s.end(nil) }) })
 	}
-	start(func() { defer close(sent); s.sendAll(stream) })
+	go s.hub.guard(func() { defer close(sent); s.sendAll(stream) }, func() { s.end(nil) })
 	start(func() { s.receiveAll(incoming) })
 	start(s.storeAll)
 	start(s.watch)
 
 	<-s.over
+	// An agent that doesn't read keeps sendAll waiting until the stream ends, which
+	// is after this function has returned.
 	select {
 	case <-sent:
 	case <-time.After(flushTime):
@@ -337,10 +344,7 @@ func (s *session) receiveAll(incoming <-chan *agentv1.ConnectRequest) {
 			if s.send(s.ctx, &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_HeartbeatReply{HeartbeatReply: &agentv1.HeartbeatReply{}}}) != nil {
 				return
 			}
-			select {
-			case s.toStore <- m:
-			default: // There are others after this one.
-			}
+			s.storeOptional(m) // There are others after this one.
 		case *agentv1.ConnectRequest_QueryResult:
 			s.calls.part(v.QueryResult)
 		case *agentv1.ConnectRequest_CommandResult:
@@ -348,8 +352,10 @@ func (s *session) receiveAll(incoming <-chan *agentv1.ConnectRequest) {
 		case *agentv1.ConnectRequest_Hello:
 			s.end(invalid("Hello was sent twice"))
 			return
+		case *agentv1.ConnectRequest_CertificateRequest:
+			s.storeOptional(m) // The agent asks again when it gets no answer.
 		case *agentv1.ConnectRequest_Report, *agentv1.ConnectRequest_SnapshotBegin, *agentv1.ConnectRequest_Objects,
-			*agentv1.ConnectRequest_SnapshotEnd, *agentv1.ConnectRequest_CertificateRequest:
+			*agentv1.ConnectRequest_SnapshotEnd:
 			select {
 			case s.toStore <- m:
 			default:
@@ -357,6 +363,20 @@ func (s *session) receiveAll(incoming <-chan *agentv1.ConnectRequest) {
 				return
 			}
 		}
+	}
+}
+
+// storeOptional leaves a message out if several like it are waiting. While the
+// database is away, they would take the room of those that can't be left out.
+func (s *session) storeOptional(m *agentv1.ConnectRequest) {
+	if s.optional.Load() >= maxOptional {
+		return
+	}
+	s.optional.Add(1)
+	select {
+	case s.toStore <- m:
+	default:
+		s.optional.Add(-1)
 	}
 }
 
@@ -408,6 +428,10 @@ func (s *session) storeAll() {
 		case <-s.ctx.Done():
 			return
 		case m := <-s.toStore:
+			switch m.GetMessage().(type) {
+			case *agentv1.ConnectRequest_Heartbeat, *agentv1.ConnectRequest_CertificateRequest:
+				s.optional.Add(-1)
+			}
 			if last, done := s.store(m); done {
 				s.end(last)
 				return
@@ -587,6 +611,9 @@ func (s *session) applyEach(ctx context.Context, objects []clusters.Object, remo
 		case database.Refused(err):
 			// The error can quote the content.
 			s.log.Error(errors.New("the database can't keep its content"), "Object was left out", "object", clean(objects[i].String()))
+			if err := store.Apply(ctx, s.stored, nil, []agentlink.Key{objects[i].Key}, false); err != nil {
+				return err // What was there before is out of date.
+			}
 		case err != nil:
 			return err
 		}
@@ -606,6 +633,8 @@ func (s *session) write(fn func(context.Context) error) (last *agentv1.ConnectRe
 			return nil, true
 		case errors.Is(err, clusters.ErrSuperseded):
 			return superseded(), true
+		case errors.Is(err, clusters.ErrRevoked):
+			return revoked(), true
 		case !errors.Is(err, database.ErrUnavailable):
 			s.log.Error(err, "Could not store what an agent sent")
 			return refused(agentv1.RefusalReason_REFUSAL_REASON_UNAVAILABLE, "the server could not store what the agent sent"), true
@@ -637,6 +666,8 @@ func (s *session) renew(request []byte) (last *agentv1.ConnectResponse, done boo
 			s.log.Info("Agent got a new certificate", "certificateExpires", certificate.NotAfter)
 		case errors.Is(err, clusters.ErrSuperseded):
 			return superseded(), true
+		case errors.Is(err, clusters.ErrRevoked):
+			return revoked(), true
 		default:
 			answer.Error = s.hub.refusalOf(err, s.log, "Could not renew the certificate of an agent").GetMessage()
 		}

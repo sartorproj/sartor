@@ -299,7 +299,7 @@ type Agent struct {
 	ConnectedAt       *time.Time `json:"connectedAt,omitempty"`
 	KubernetesVersion *string    `json:"kubernetesVersion,omitempty"`
 
-	// LastSeenAt When the server last heard from the agent. The data of the cluster is as old as this, except for what `missingCollectors` lists.
+	// LastSeenAt When the server last heard from the agent. A connected agent sends changes within seconds or minutes, so after a new connection the data can be older than this for a short time.
 	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
 
 	// MinimumVersion The oldest version of agents that this server accepts, such as `1.4`. Absent for development builds.
@@ -314,7 +314,7 @@ type Agent struct {
 	// Problems What somebody should look at, the latest first.
 	Problems []AgentProblem `json:"problems"`
 
-	// SnapshotAt When the agent last sent everything there is in the cluster. Afterwards it only sends changes, so this is not the age of the data: that is `lastSeenAt`.
+	// SnapshotAt When the agent last sent everything there is in the cluster. Afterwards it only sends changes, so this is not the age of the data.
 	SnapshotAt *time.Time `json:"snapshotAt,omitempty"`
 
 	// State `waiting` until an agent has registered, `disconnected` for up to 15 minutes without a connection and `unreachable` afterwards. `tooOld` agents are refused until somebody updates them. With `certificateRevoked` or `certificateExpired` the agent needs a new bootstrap token.

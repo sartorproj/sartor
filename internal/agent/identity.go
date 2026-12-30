@@ -71,10 +71,14 @@ func (i *identity) tlsConfig() *tls.Config {
 	}, i.authorities)
 }
 
+func isFor(certificate *x509.Certificate, key crypto.Signer) bool {
+	public, ok := key.Public().(interface{ Equal(crypto.PublicKey) bool })
+	return ok && public.Equal(certificate.PublicKey)
+}
+
 // use replaces the certificate by one for nextKey.
 func (i *identity) use(certificate *x509.Certificate) error {
-	public, ok := i.nextKey.Public().(interface{ Equal(crypto.PublicKey) bool })
-	if !ok || !public.Equal(certificate.PublicKey) {
+	if !isFor(certificate, i.nextKey) {
 		return errors.New("the certificate that the server sent is for another key")
 	}
 	i.key, i.nextKey, i.certificate = i.nextKey, nil, certificate
@@ -124,8 +128,12 @@ func (s SecretStore) load(ctx context.Context) (*identity, error) {
 		}
 		return err
 	})
-	if i.certificate != nil && (i.key == nil || i.authorities == nil) {
+	switch {
+	case i.certificate == nil:
+	case i.key == nil || i.authorities == nil:
 		errs = append(errs, fmt.Errorf("the Secret %s is incomplete", s.Name))
+	case !isFor(i.certificate, i.key):
+		errs = append(errs, fmt.Errorf("the key in the Secret %s is not that of the certificate", s.Name))
 	}
 	return i, errors.Join(errs...)
 }

@@ -122,7 +122,7 @@ func changing(volatile []string, paths ...string) func(*unstructured.Unstructure
 
 // variables are the environment variables with memory settings that only an
 // operator reads, with their runtimes.
-type variables map[string]runtimecap.Runtime
+type variables map[string][]runtimecap.Runtime
 
 // workload reduces a Deployment, StatefulSet or DaemonSet.
 func (v variables) workload(obj *unstructured.Unstructured) reduced {
@@ -184,13 +184,19 @@ func (v variables) podMemory(spec map[string]any, path string, generated bool) [
 // memory returns the memory settings of a container, or nil if it has none.
 func (v variables) memory(c corev1.Container, path string, generated bool) *agentv1.ContainerMemory {
 	found := runtimecap.Detect(c)
-	out := &agentv1.ContainerMemory{Path: path, Effective: caps(found.Caps), Warnings: found.Warnings}
+	out := &agentv1.ContainerMemory{Path: path, Effective: caps(found.Caps), Warnings: found.WithoutValues}
 	if generated {
 		for _, e := range c.Env {
-			if r, ok := v[e.Name]; ok {
+			read := make([]*agentv1.MemoryCap, 0, len(v[e.Name]))
+			var warnings []string
+			for _, r := range v[e.Name] {
 				set := runtimecap.Parse(r, e.Value, "env "+e.Name)
-				out.Variables = append(out.Variables, caps(set.Caps)...)
-				out.Warnings = append(out.Warnings, set.Warnings...)
+				read = append(read, caps(set.Caps)...)
+				warnings = append(warnings, set.WithoutValues...)
+			}
+			out.Variables = append(out.Variables, read...)
+			if len(read) == 0 { // Otherwise they are from the wrong runtime.
+				out.Warnings = append(out.Warnings, warnings...)
 			}
 		}
 	}

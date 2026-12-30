@@ -68,6 +68,9 @@ type Result struct {
 	Caps []Cap
 	// Warnings are settings that could not be read or were ignored.
 	Warnings []string
+	// WithoutValues are the Warnings without what is written in the settings, which
+	// can come from any other variable.
+	WithoutValues []string
 }
 
 // Overhead is memory a runtime uses outside its cap.
@@ -156,7 +159,7 @@ func Detect(c corev1.Container) Result {
 	if val, ok := d.env[envGoMemLimit]; ok {
 		d.goMemLimit(val)
 	}
-	return Result{Caps: d.effective(), Warnings: d.warnings}
+	return Result{Caps: d.effective(), Warnings: d.warnings, WithoutValues: d.private}
 }
 
 // CanParse reports whether Parse knows how the runtime's setting is written.
@@ -182,14 +185,15 @@ func Parse(r Runtime, value, source string) Result {
 	case r == PostgreSQL && value != "":
 		m := postgresSize.FindStringSubmatch(value)
 		if m == nil {
-			d.warn("Ignored malformed shared_buffers %s in %s: the size must be a whole number with an optional B, kB, MB, GB or TB unit", value, source)
+			d.warn("Ignored malformed %s in %s: the size must be a whole number with an optional B, kB, MB, GB or TB unit",
+				written{"shared_buffers " + value}, source)
 			break
 		}
 		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil && n <= noCapAbove/postgresUnits[m[2]] {
 			d.add(PostgreSQL, "shared_buffers="+value, source, 0, n*postgresUnits[m[2]])
 		}
 	}
-	return Result{Caps: d.effective(), Warnings: d.warnings}
+	return Result{Caps: d.effective(), Warnings: d.warnings, WithoutValues: d.private}
 }
 
 // Relevant returns the part of a setting for Parse that Parse reads. The rest can
@@ -212,11 +216,34 @@ func Relevant(r Runtime, value string) string {
 type detector struct {
 	env      map[string]string
 	warnings []string
+	private  []string
 	findings []finding
 }
 
 func (d *detector) warn(format string, args ...interface{}) {
 	d.warnings = append(d.warnings, fmt.Sprintf(format, args...))
+	args = slices.Clone(args)
+	for i, a := range args {
+		if w, ok := a.(written); ok {
+			args[i] = w.name()
+		}
+	}
+	d.private = append(d.private, fmt.Sprintf(format, args...))
+}
+
+// written is a setting with its value.
+type written struct{ setting string }
+
+func (w written) String() string { return w.setting }
+
+func (w written) name() string {
+	if strings.HasPrefix(w.setting, "-Xmx") {
+		return "-Xmx"
+	}
+	if i := strings.IndexAny(w.setting, "= "); i > 0 {
+		return w.setting[:i]
+	}
+	return "a size"
 }
 
 func (d *detector) readEnv(c corev1.Container) {
@@ -364,16 +391,16 @@ func unresolved(value string) bool {
 
 func (d *detector) nodeHeap(setting, value, source string, rank int) {
 	if unresolved(value) {
-		d.warn("Ignored %s in %s: it uses a variable Sartor cannot resolve", setting, source)
+		d.warn("Ignored %s in %s: it uses a variable Sartor cannot resolve", written{setting}, source)
 		return
 	}
 	n, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || n < 0 {
-		d.warn("Ignored malformed %s in %s: the value must be a whole number of MiB", setting, source)
+		d.warn("Ignored malformed %s in %s: the value must be a whole number of MiB", written{setting}, source)
 		return
 	}
 	if n == 0 {
-		d.warn("Ignored %s in %s: 0 leaves the heap size to Node.js", setting, source)
+		d.warn("Ignored %s in %s: 0 leaves the heap size to Node.js", written{setting}, source)
 		return
 	}
 	if n > noCapAbove/mib {
@@ -386,12 +413,12 @@ var jvmSize = regexp.MustCompile(`^([0-9]+)([kKmMgGtT]?)$`)
 
 func (d *detector) jvmHeap(setting, value, source string, rank int) {
 	if unresolved(value) {
-		d.warn("Ignored %s in %s: it uses a variable Sartor cannot resolve", setting, source)
+		d.warn("Ignored %s in %s: it uses a variable Sartor cannot resolve", written{setting}, source)
 		return
 	}
 	m := jvmSize.FindStringSubmatch(value)
 	if m == nil {
-		d.warn("Ignored malformed %s in %s: the size must be a whole number with an optional k, m, g or t suffix", setting, source)
+		d.warn("Ignored malformed %s in %s: the size must be a whole number with an optional k, m, g or t suffix", written{setting}, source)
 		return
 	}
 	n, err := strconv.ParseInt(m[1], 10, 64)
@@ -400,7 +427,7 @@ func (d *detector) jvmHeap(setting, value, source string, rank int) {
 		return
 	}
 	if n == 0 {
-		d.warn("Ignored %s in %s: 0 leaves the heap size to the JVM", setting, source)
+		d.warn("Ignored %s in %s: 0 leaves the heap size to the JVM", written{setting}, source)
 		return
 	}
 	d.add(JVM, setting, source, rank, n<<shift)
@@ -411,7 +438,7 @@ var goSize = regexp.MustCompile(`^([0-9]+)(B|KiB|MiB|GiB|TiB)?$`)
 // goMemLimit parses GOMEMLIMIT like the Go runtime: a whole number of bytes
 // with an optional B, KiB, MiB, GiB or TiB suffix, or "off".
 func (d *detector) goMemLimit(value string) {
-	setting, source := envGoMemLimit+"="+value, "env "+envGoMemLimit
+	setting, source := written{envGoMemLimit + "=" + value}, "env "+envGoMemLimit
 	if value == "off" || value == "" {
 		return
 	}
@@ -434,7 +461,7 @@ func (d *detector) goMemLimit(value string) {
 		d.warn("Ignored %s: a zero limit keeps the Go garbage collector running continuously", setting)
 		return
 	}
-	d.add(Go, setting, source, 0, n<<shift)
+	d.add(Go, setting.setting, source, 0, n<<shift)
 }
 
 func (d *detector) add(r Runtime, setting, source string, rank int, b int64) {

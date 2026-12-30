@@ -274,9 +274,9 @@ func end() *agentv1.ConnectRequest {
 	return &agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_SnapshotEnd{SnapshotEnd: &agentv1.SnapshotEnd{}}}
 }
 
-func reportOf(kind string, state agentv1.CollectorState) *agentv1.ConnectRequest {
+func reportOf(state agentv1.CollectorState) *agentv1.ConnectRequest {
 	return &agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_Report{Report: &agentv1.Report{Collectors: []*agentv1.Collector{{
-		Capability: "collector.workloads/v1", Group: "apps", Kind: kind, State: state, Count: 1, Message: "line\nbreak",
+		Capability: "collector.workloads/v1", Group: "apps", Kind: "Deployment", State: state, Count: 1, Message: "line\nbreak",
 	}}}}}
 }
 
@@ -326,7 +326,7 @@ func TestHub_Snapshot(t *testing.T) {
 			assert.Equal(t, make([]byte, 32), w.GetDigest(), "it has nothing")
 
 			web, db := object("Deployment", "web", "1"), object("StatefulSet", "db", "1")
-			a.store(reportOf("Deployment", agentv1.CollectorState_COLLECTOR_STATE_ACTIVE))
+			a.store(reportOf(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE))
 			a.store(begin())
 			a.store(a.objects([]*agentv1.Object{web, db}))
 			a.store(end())
@@ -377,7 +377,7 @@ func TestHub_KeepsWhatCannotBeRead(t *testing.T) {
 	a.welcome()
 	for range 2 {
 		a.digest = agentlink.Digest{}
-		a.store(reportOf("Deployment", agentv1.CollectorState_COLLECTOR_STATE_FAILED))
+		a.store(reportOf(agentv1.CollectorState_COLLECTOR_STATE_FAILED))
 		a.store(begin())
 		a.store(a.objects([]*agentv1.Object{db}))
 		a.store(end())
@@ -388,7 +388,7 @@ func TestHub_KeepsWhatCannotBeRead(t *testing.T) {
 	a.store(a.objects([]*agentv1.Object{web}))
 	a.send(a.heartbeat())
 	require.NotNil(t, a.receive().GetHeartbeatReply())
-	a.store(reportOf("Deployment", agentv1.CollectorState_COLLECTOR_STATE_NOT_INSTALLED))
+	a.store(reportOf(agentv1.CollectorState_COLLECTOR_STATE_NOT_INSTALLED))
 	a.store(begin())
 	a.digest = agentlink.Digest{}
 	a.store(a.objects([]*agentv1.Object{db}))
@@ -410,6 +410,11 @@ func TestHub_LeavesOutWhatTheDatabaseCannotKeep(t *testing.T) {
 	a.store(a.objects([]*agentv1.Object{object("Deployment", "b", "1")}))
 	assert.Contains(t, f.logs.String(), "Deployment shop/bad")
 	assert.NotContains(t, f.logs.String(), "private")
+
+	bad = object("Deployment", "a", "2")
+	bad.Content = []byte(`{"v":"private\u0000"}`)
+	a.store(a.objects([]*agentv1.Object{bad}))
+	assert.Equal(t, []string{"Deployment/b=1", "Deployment/z=1"}, f.names(), "what was there is out of date")
 }
 
 func TestHub_RefusesInvalidMessages(t *testing.T) {
@@ -662,6 +667,49 @@ func TestHub_SupersededWhileWriting(t *testing.T) {
 	}
 }
 
+// The same when its certificate was revoked: it must not get another one.
+func TestHub_RevokedWhileWriting(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	slow := testTiming
+	slow.refresh = time.Hour
+	r := f.replica(slow)
+	_, request := newRequest(t)
+	for _, m := range []*agentv1.ConnectRequest{
+		reportOf(agentv1.CollectorState_COLLECTOR_STATE_ACTIVE),
+		{Message: &agentv1.ConnectRequest_CertificateRequest{CertificateRequest: &agentv1.CertificateRequest{CertificateRequest: request}}},
+	} {
+		a := f.connect(r, f.register(r, "shop"), false, helloOf("shop", "1.4.0"))
+		a.welcome()
+		require.NoError(t, f.store.Revoke(t.Context(), "shop", actor.Actor{Kind: actor.System}))
+		a.send(m)
+		a.ended(agentv1.RefusalReason_REFUSAL_REASON_CERTIFICATE_REVOKED)
+	}
+}
+
+// An agent that sends but doesn't read can't keep its connection.
+func TestHub_AgentThatDoesNotRead(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	quick := testTiming
+	quick.heartbeat = 200 * time.Millisecond
+	r := f.replica(quick)
+	const window = 1 << 16
+	c, err := grpc.NewClient("passthrough:///"+r.address, grpc.WithTransportCredentials(credentials.NewTLS(f.register(r, "shop"))),
+		grpc.WithInitialWindowSize(window), grpc.WithInitialConnWindowSize(window))
+	require.NoError(t, err)
+	defer func() { _ = c.Close() }()
+	stream, err := agentv1.NewAgentServiceClient(c).Connect(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, stream.Send(helloOf("shop", "1.4.0")))
+	go func() {
+		a := &agent{}
+		for stream.Send(a.heartbeat()) == nil {
+		}
+	}()
+	eventually(t, func() bool { return f.cluster("shop").ClosedAt != nil })
+	_, err = r.hub.session("shop", "")
+	require.ErrorIs(t, err, ErrNotConnected)
+}
+
 func TestHub_DatabaseOutage(t *testing.T) {
 	proxy := databasetest.NewProxy(t, databasetest.URL(t))
 	f := newFixture(t, proxy.URL)
@@ -673,9 +721,12 @@ func TestHub_DatabaseOutage(t *testing.T) {
 	proxy.Cut()
 	a.send(a.objects([]*agentv1.Object{object("Deployment", "web", "1")}))
 	// The connection is still good for everything else.
-	for range 3 {
+	for range 3 * agentlink.MaxUnacknowledged {
 		a.send(a.heartbeat())
 		require.NotNil(t, a.receive().GetHeartbeatReply())
+	}
+	for range agentlink.MaxUnacknowledged - 1 {
+		a.send(a.objects(nil))
 	}
 	f.connect(r, other, false, helloOf("bank", "1.4.0")).ended(agentv1.RefusalReason_REFUSAL_REASON_UNAVAILABLE)
 	_, request := newRequest(t)
@@ -684,7 +735,9 @@ func TestHub_DatabaseOutage(t *testing.T) {
 	})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 	proxy.Restore()
-	require.Equal(t, uint64(1), a.receive().GetAck().GetNumber())
+	for want := range uint64(agentlink.MaxUnacknowledged) {
+		require.Equal(t, want+1, a.receive().GetAck().GetNumber())
+	}
 	assert.Equal(t, []string{"Deployment/web=1"}, f.names())
 }
 
@@ -854,6 +907,10 @@ func TestHub_Queries(t *testing.T) {
 		_, _, err := post(t.Context(), client, path, nil)
 		require.ErrorContains(t, err, "only answers queries")
 	}
+	r2, err := http.NewRequest(http.MethodPost, MetricsURL+instantPath, strings.NewReader("query=%zz"))
+	require.NoError(t, err)
+	_, err = client.Do(r2)
+	require.ErrorContains(t, err, "not a form")
 	_, _, err = post(t.Context(), client, instantPath, url.Values{"query": {strings.Repeat("x", maxForm)}})
 	require.ErrorContains(t, err, "too long")
 }
@@ -886,9 +943,46 @@ func TestHub_SendStatus(t *testing.T) {
 	require.ErrorIs(t, r.hub.SendStatus(t.Context(), "shop", &agentv1.TailoringStatus{}), ErrNotConnected)
 }
 
+func TestCalls_AfterTheEnd(t *testing.T) {
+	s := &session{over: make(chan struct{}), out: make(chan *agentv1.ConnectResponse)}
+	s.calls.init()
+	full := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, acquire(ctx, s, full), context.Canceled)
+	require.ErrorIs(t, s.send(ctx, &agentv1.ConnectResponse{}), context.Canceled)
+	close(s.over)
+	s.calls.fail(ErrNotConnected)
+	require.ErrorIs(t, acquire(t.Context(), s, full), ErrNotConnected)
+	_, _, err := s.calls.addCommand()
+	require.ErrorIs(t, err, ErrNotConnected)
+	_, err = s.query(t.Context(), &agentv1.PromQLQuery{})
+	require.ErrorIs(t, err, ErrNotConnected)
+}
+
 func TestClean(t *testing.T) {
 	assert.Equal(t, "a b c", clean("a\nb\x00c"))
 	assert.Len(t, clean(strings.Repeat("x", 5000)), maxText)
 	assert.Equal(t, strings.Repeat("é", 500), clean(strings.Repeat("é", 501)))
 	assert.Len(t, clean("x"+strings.Repeat("é", 501)), 999)
+}
+
+type closed struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closed) Close() error {
+	c.closed = true
+	return nil
+}
+
+func TestTransport_ClosesTheBody(t *testing.T) {
+	for _, path := range []string{"/api/v1/labels", "/api/v1/query"} {
+		body := &closed{Reader: strings.NewReader("query=up")}
+		r := httptest.NewRequest(http.MethodPost, "http://agent"+path, body)
+		_, err := (&Hub{}).Transport("shop", false).RoundTrip(r)
+		require.Error(t, err)
+		assert.True(t, body.closed, path)
+	}
 }

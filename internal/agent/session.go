@@ -111,6 +111,7 @@ func (a *Agent) serve(
 	<-s.ctx.Done()
 	hangUp()
 	wg.Wait()
+	a.sync.confirm(s.acknowledged)
 	return context.Cause(s.ctx)
 }
 
@@ -314,7 +315,8 @@ func (s *session) keepCertificate() error {
 				if err := s.options.Identity.save(s.ctx, &next); errors.Is(err, errIdentityChanged) {
 					return err
 				} else if err != nil {
-					s.log.Error(err, "Could not store the certificate authorities")
+					s.log.Error(err, "Could not store the certificate authorities, trying again later")
+					time.AfterFunc(s.timing.renewAgain, func() { _ = offer(s.ctx, s.settings, settings) })
 					continue
 				}
 				*s.identity = next

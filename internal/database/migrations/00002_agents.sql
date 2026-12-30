@@ -1,5 +1,9 @@
 -- +goose Up
 
+-- The numbers of connections. None is used twice, so one that is still open after
+-- its cluster was removed and created again can't pass for a new one.
+CREATE SEQUENCE agent_sessions;
+
 -- The clusters that have, or will have, an agent, with its last connection.
 CREATE TABLE agents (
     cluster_id         bigint PRIMARY KEY REFERENCES clusters (id) ON DELETE CASCADE,
@@ -8,8 +12,10 @@ CREATE TABLE agents (
     -- The UID of the namespace kube-system, unknown until an agent registers.
     cluster_uid        text UNIQUE CHECK (cluster_uid <> ''),
     registered_at      timestamptz,
+    -- When somebody revoked it, until it is registered again.
+    revoked_at         timestamptz,
     -- session grows with every connection. Only the newest one may write.
-    session            bigint NOT NULL DEFAULT 0,
+    session            bigint NOT NULL DEFAULT nextval('agent_sessions'),
     server             text NOT NULL DEFAULT '',
     instance           text NOT NULL DEFAULT '',
     transport          text NOT NULL DEFAULT '',

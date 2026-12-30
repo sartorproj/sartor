@@ -20,6 +20,8 @@ import (
 	"context"
 	"flag"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,6 +40,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -214,7 +218,7 @@ func TestRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(token, []byte("sbt_a_b"), 0o600))
 	require.NoError(t, os.WriteFile(hash, []byte("sha256:"+strings.Repeat("ab", 32)), 0o600))
 	f := parse(t, "--server=grpcs://127.0.0.1:1", "--token-file="+token, "--server-ca-hash-file="+hash,
-		"--health-probe-bind-address=0")
+		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0")
 	o, err := f.options()
 	require.NoError(t, err)
 
@@ -257,4 +261,40 @@ func TestRun(t *testing.T) {
 	assert.True(t, apierrors.IsForbidden(err), err)
 	err = limited.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: "other"}, &corev1.Secret{})
 	assert.True(t, apierrors.IsForbidden(err), err)
+}
+
+func TestStart_Fails(t *testing.T) {
+	const system = `{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"kube-system","uid":"u1"}}`
+	answers := map[string]string{}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		answer, ok := answers[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer s.Close()
+	kubeconfig := filepath.Join(t.TempDir(), "config")
+	require.NoError(t, clientcmd.WriteToFile(clientcmdapi.Config{
+		Clusters:  map[string]*clientcmdapi.Cluster{"a": {Server: s.URL}},
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{"a": {}},
+		Contexts:  map[string]*clientcmdapi.Context{"a": {Cluster: "a", AuthInfo: "a"}}, CurrentContext: "a",
+	}, kubeconfig))
+	t.Setenv(clientcmd.RecommendedConfigPathEnvVar, kubeconfig)
+	t.Setenv(secretref.PodNamespaceEnv, namespace)
+	const server = "--server=grpcs://127.0.0.1:1"
+	require.ErrorContains(t, start(t.Context(), parse(t)), "--server: ")
+	require.ErrorContains(t, start(t.Context(), parse(t, server, "--health-probe-bind-address=nowhere:x")), "nowhere")
+	f := parse(t, server, "--health-probe-bind-address=0")
+	require.ErrorContains(t, start(t.Context(), f), "reading the namespace kube-system")
+	answers["/api"] = `{"kind":"APIVersions","versions":["v1"]}`
+	answers["/apis"] = `{"kind":"APIGroupList","apiVersion":"v1","groups":[]}`
+	answers["/api/v1"] = `{"kind":"APIResourceList","groupVersion":"v1",` +
+		`"resources":[{"name":"namespaces","kind":"Namespace"}]}`
+	answers["/api/v1/namespaces/kube-system"] = system
+	require.ErrorContains(t, start(t.Context(), f), "reading the version of Kubernetes")
+
+	t.Setenv(clientcmd.RecommendedConfigPathEnvVar, filepath.Join(t.TempDir(), "none"))
+	require.ErrorContains(t, start(t.Context(), f), "unable to get kubeconfig")
 }

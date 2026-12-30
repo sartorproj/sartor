@@ -96,6 +96,7 @@ type Proxy struct {
 	target string
 	mu     sync.Mutex
 	cut    bool
+	left   int // until Cut, or 0
 	conns  map[net.Conn]bool
 }
 
@@ -139,11 +140,33 @@ func (p *Proxy) Cut() {
 	clear(p.conns)
 }
 
+// CutAt closes all connections, like Cut, instead of passing on the nth message
+// from now. A commit that is passed on is always answered.
+func (p *Proxy) CutAt(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.left = n
+}
+
+// count reports whether a message can be passed on.
+func (p *Proxy) count() bool {
+	p.mu.Lock()
+	if p.left != 1 {
+		p.left = max(p.left-1, 0)
+		p.mu.Unlock()
+		return true
+	}
+	p.left = 0
+	p.mu.Unlock()
+	p.Cut()
+	return false
+}
+
 // Restore lets new connections through again.
 func (p *Proxy) Restore() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.cut = false
+	p.cut, p.left = false, 0
 }
 
 func (p *Proxy) serve(client net.Conn) {
@@ -162,11 +185,22 @@ func (p *Proxy) serve(client net.Conn) {
 	p.mu.Unlock()
 
 	done := make(chan struct{}, 2)
-	pipe := func(to, from net.Conn) {
-		_, _ = io.Copy(to, from)
+	go func() {
+		defer func() { done <- struct{}{} }()
+		buffer := make([]byte, 32<<10)
+		for {
+			n, err := client.Read(buffer)
+			if err != nil || !p.count() {
+				return
+			}
+			if _, err := server.Write(buffer[:n]); err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		_, _ = io.Copy(client, server)
 		done <- struct{}{}
-	}
-	go pipe(server, client)
-	go pipe(client, server)
+	}()
 	<-done
 }

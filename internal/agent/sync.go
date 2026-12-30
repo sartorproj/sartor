@@ -43,10 +43,20 @@ type syncState struct {
 	sent   map[agentlink.Key]sentObject
 	digest agentlink.Digest
 	// unread are the collectors that couldn't read their kind when all objects
-	// were sent. The server keeps what it had of these kinds.
+	// were sent, or not any more. The server keeps what it had of these kinds.
 	unread map[*collect.Collector]bool
-	// complete is true after a snapshot was sent to the end.
+	// complete is true when the server has confirmed the end of a snapshot. Until the
+	// connection is over, end is the number of the message with that end.
 	complete bool
+	end      uint64
+}
+
+// confirm is called at the end of a connection with the number of the last message
+// that the server has confirmed.
+func (s *syncState) confirm(number uint64) {
+	if s.end > 0 {
+		s.complete, s.end = number >= s.end, 0
+	}
 }
 
 type sentObject struct {
@@ -200,7 +210,7 @@ func (y *syncing) send(all bool) error {
 	if err := y.number(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_SnapshotEnd{SnapshotEnd: &agentv1.SnapshotEnd{}}}); err != nil {
 		return err
 	}
-	y.sync.complete = true
+	y.sync.end = y.sent.Load()
 	return nil
 }
 
@@ -208,7 +218,7 @@ func (y *syncing) report() (report *agentv1.Report, unread map[*collect.Collecto
 	report, unread = &agentv1.Report{}, map[*collect.Collector]bool{}
 	for _, c := range y.options.Collectors {
 		s := c.Status()
-		if s.State == agentv1.CollectorState_COLLECTOR_STATE_FAILED && !s.Complete {
+		if s.State == agentv1.CollectorState_COLLECTOR_STATE_FAILED {
 			unread[c] = true
 		}
 		report.Collectors = append(report.Collectors, &agentv1.Collector{

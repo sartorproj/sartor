@@ -73,7 +73,7 @@ func TestProxy_Queries(t *testing.T) {
 		got = append(got, strings.Join([]string{r.Method, r.URL.Path, r.URL.RawQuery, r.PostForm.Encode(), user, password}, " "))
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = io.WriteString(w, "answer")
-	}, map[string]string{"username": "u", "password": "p"})
+	}, map[string]string{"username": "u", "password": " p "})
 	parts := run(t.Context(), p, instant())
 	require.Len(t, parts, 1)
 	assert.Equal(t, uint64(7), parts[0].GetId())
@@ -86,8 +86,8 @@ func TestProxy_Queries(t *testing.T) {
 		agentv1.QueryKind_QUERY_KIND_RANGE, "1", "2", "3"
 	run(t.Context(), p, ranged)
 	assert.Equal(t, []string{
-		"POST /prom/api/v1/query extra_label=cluster%3Da query=up&time=12.5 u p",
-		"POST /prom/api/v1/query_range extra_label=cluster%3Da end=2&query=up&start=1&step=3 u p",
+		"POST /prom/api/v1/query extra_label=cluster%3Da query=up&time=12.5 u  p ",
+		"POST /prom/api/v1/query_range extra_label=cluster%3Da end=2&query=up&start=1&step=3 u  p ",
 	}, got)
 }
 
@@ -119,6 +119,14 @@ func TestProxy_GETWhenPOSTIsRefused(t *testing.T) {
 func TestProxy_Limits(t *testing.T) {
 	size := 0
 	stopped := make(chan struct{}, 1)
+	wait := func() {
+		t.Helper()
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the query was not cancelled")
+		}
+	}
 	p := newProxy(t, func(w http.ResponseWriter, r *http.Request) {
 		if size < 0 {
 			w.(http.Flusher).Flush()
@@ -147,15 +155,15 @@ func TestProxy_Limits(t *testing.T) {
 
 	size = -1
 	slow := instant()
-	slow.Timeout = durationpb.New(50 * time.Millisecond)
+	slow.Timeout = durationpb.New(500 * time.Millisecond)
 	parts = run(t.Context(), p, slow)
 	assert.Equal(t, agentv1.QueryError_QUERY_ERROR_TIMEOUT, parts[len(parts)-1].GetError())
-	<-stopped
+	wait()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 	assert.Empty(t, run(ctx, p, instant()), "nobody waits any more")
-	<-stopped
+	wait()
 }
 
 func TestProxy_Errors(t *testing.T) {

@@ -91,9 +91,6 @@ type Status struct {
 	Omitted int
 	// Settled is true after the first attempt to read the kind.
 	Settled bool
-	// Complete is true when the collector has everything that was there at some
-	// time.
-	Complete bool
 }
 
 // Item is an object as it is sent.
@@ -105,8 +102,10 @@ type Item struct {
 	// Stable changes when something else than the volatile parts of the object
 	// changes.
 	Stable [sha256.Size]byte
-	// size is that of Object. An item without Object is too large.
+	// Size is that of Object. An item without Object is too large.
 	Size int
+
+	skipped bool
 }
 
 // All returns the collectors for the kinds that Sartor knows.
@@ -176,20 +175,23 @@ func (c *Collector) set(state agentv1.CollectorState, version, message string, d
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.status.State, c.status.Version, c.status.Message, c.status.Settled = state, version, message, true
-	if state == agentv1.CollectorState_COLLECTOR_STATE_ACTIVE {
-		c.status.Complete = true
-	}
 	if drop {
 		clear(c.objects)
 		clear(c.omitted)
-		c.status.Complete = false
+	}
+}
+
+func (c *Collector) empty(obj *unstructured.Unstructured) *Item {
+	return &Item{
+		Key:        agentlink.Key{Group: c.Group, Kind: c.Kind, Namespace: obj.GetNamespace(), Name: obj.GetName()},
+		ObjectMeta: metav1.ObjectMeta{Namespace: obj.GetNamespace(), Name: obj.GetName()},
 	}
 }
 
 // item reduces an object. It returns an error for one that is not sent at all.
 func (c *Collector) item(obj *unstructured.Unstructured) (*Item, error) {
-	key := agentlink.Key{Group: c.Group, Kind: c.Kind, Namespace: obj.GetNamespace(), Name: obj.GetName()}
-	i := &Item{Key: key, ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
+	i := c.empty(obj)
+	key := i.Key
 	r := c.reduce(obj)
 	content, err := encode(withMetadata(obj, r.content))
 	if err != nil {
@@ -261,14 +263,16 @@ var _ cache.TransformingStore = store{}
 // list are reduced one by one.
 func (s store) Transformer() cache.TransformFunc { return s.transform }
 
-// transform returns nil for an object that is not sent.
+// transform returns an Item, also for an object that is skipped.
 func (s store) transform(obj any) (any, error) {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		return obj, nil // It was transformed already.
 	}
 	if s.skip(u) {
-		return &Item{ObjectMeta: metav1.ObjectMeta{Namespace: u.GetNamespace(), Name: u.GetName()}}, nil
+		i := s.empty(u)
+		i.skipped = true
+		return i, nil
 	}
 	return s.item(u)
 }
@@ -287,16 +291,15 @@ func (s store) Add(obj any) error {
 func (s store) Update(obj any) error { return s.Add(obj) }
 
 func (s store) put(i *Item) {
-	if i.Key.Name == "" {
-		return
-	}
 	delete(s.objects, i.Key)
 	delete(s.omitted, i.Key)
-	if i.Object == nil {
+	switch {
+	case i.skipped:
+	case i.Object == nil:
 		s.omitted[i.Key] = true
-		return
+	default:
+		s.objects[i.Key] = i
 	}
-	s.objects[i.Key] = i
 }
 
 func (s store) Delete(obj any) error {

@@ -247,6 +247,9 @@ func acquire(ctx context.Context, s *session, slots chan struct{}) error {
 }
 
 func queryOf(r *http.Request) (*agentv1.PromQLQuery, error) {
+	if r.Body != nil {
+		defer func() { _ = r.Body.Close() }()
+	}
 	kind := agentv1.QueryKind_QUERY_KIND_INSTANT
 	switch {
 	case strings.HasSuffix(r.URL.Path, rangePath):
@@ -256,7 +259,6 @@ func queryOf(r *http.Request) (*agentv1.PromQLQuery, error) {
 	}
 	form := r.URL.Query()
 	if r.Body != nil {
-		defer func() { _ = r.Body.Close() }()
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxForm+1))
 		if err != nil {
 			return nil, err

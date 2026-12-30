@@ -134,8 +134,8 @@ With `--prometheus-url`, the server can read everything that this address and it
 An authority is valid for 10 years, and the server warns in its log half a year before the end. Agents that are connected learn of a new one by themselves:
 
 1. Create the new authority. Add its certificate to the Secret of the old one as `ca.crt`, and restart the server. The agents now trust both.
-2. When all agents have been connected once, swap them: the new `tls.crt` and `tls.key`, and the old certificate as `ca.crt`. Restart the server. The agents get new certificates.
-3. When all agents have been connected once more, delete `ca.crt` and restart the server.
+2. Wait until every agent has stored the new one. Its log says `The server uses other certificate authorities`. Then swap them: the new `tls.crt` and `tls.key`, and the old certificate as `ca.crt`. Restart the server. The agents get new certificates.
+3. Wait until every agent has a new certificate. Its log says `Got a new certificate`, and `server clusters list` shows a later end for it. Then delete `ca.crt` and restart the server.
 
 If the key was stolen, skip to a new authority without `ca.crt`. Every agent then needs a new token and the new hash.
 

@@ -166,8 +166,8 @@ spec:
 	assert.Equal(t, withoutSecrets(want), withoutSecrets(got), data)
 	assert.Equal(t, "-Xmx2g", got[0].Containers[1].Memory[0].Value)
 
-	assert.Equal(t, map[string]runtimecap.Runtime{
-		"THING_OPTS": runtimecap.JVM, "KAFKA_HEAP_OPTS": runtimecap.JVM, "STRIMZI_JAVA_OPTS": runtimecap.JVM,
+	assert.Equal(t, map[string][]runtimecap.Runtime{
+		"THING_OPTS": {runtimecap.JVM}, "KAFKA_HEAP_OPTS": {runtimecap.JVM}, "STRIMZI_JAVA_OPTS": {runtimecap.JVM},
 	}, r.Variables())
 	kinds := make([]string, 0, 2)
 	for _, i := range r.Intermediates() {
@@ -189,6 +189,7 @@ func TestReduce_WrongTypes(t *testing.T) {
 		"container":       `{sets: [{name: a, suffix: a, enabled: true, template: {spec: {containers: [secret]}}}]}`,
 		"container name":  `{sets: [{name: a, suffix: a, enabled: true, template: {spec: {containers: [{image: secret}]}}}]}`,
 		"object":          `{sets: [{name: a, suffix: a, enabled: true, config: secret}]}`,
+		"true":            `{sets: [{name: a, suffix: a, enabled: true, config: true}]}`,
 		"resources":       `{defaults: secret, sets: [{name: a, suffix: a, enabled: true, config: {x: 1}}]}`,
 		"requests":        `{defaults: {requests: [secret]}, sets: [{name: a, suffix: a, enabled: true, config: {x: 1}}]}`,
 		"pod spec":        `{sets: [], template: secret}`,
@@ -233,4 +234,13 @@ spec:
 	assert.Len(t, specs, 2)
 	assert.Equal(t, map[string]any{"spec": map[string]any{"pods": ""}}, kind.Reduce(parse(t, "kind: PodGroup\nspec: {pods: x}")))
 	assert.Equal(t, map[string]any{"spec": map[string]any{"pods": []any{}}}, kind.Reduce(parse(t, "kind: PodGroup\nspec: {pods: []}")))
+}
+
+func TestVariables_TwoRuntimes(t *testing.T) {
+	c, err := ParseConfig([]byte(strings.Replace(reduceDefinition, "{runtime: jvm, variable: THING_OPTS}",
+		"{runtime: postgresql, variable: MEMORY}\n        - {runtime: jvm, variable: MEMORY}\n        - {runtime: jvm, variable: MEMORY}", 1)))
+	require.NoError(t, err)
+	r, err := New(c)
+	require.NoError(t, err)
+	assert.Equal(t, []runtimecap.Runtime{runtimecap.JVM, runtimecap.PostgreSQL}, r.Variables()["MEMORY"])
 }

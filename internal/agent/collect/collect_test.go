@@ -29,6 +29,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -39,7 +40,9 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/recommender/runtimecap"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -296,9 +299,53 @@ func TestJobsOfCronJobs(t *testing.T) {
 	job := parse(t, "apiVersion: batch/v1\nkind: Job\nmetadata: {name: a, namespace: b, ownerReferences: [{apiVersion: batch/v1, kind: CronJob, name: c, uid: d, controller: true}]}\nspec: {}")
 	require.NoError(t, store{c}.Add(job))
 	assert.Zero(t, c.Status().Count)
+	owned := job.DeepCopy()
 	job.SetOwnerReferences(nil)
 	require.NoError(t, store{c}.Add(job))
 	assert.Equal(t, 1, c.Status().Count)
+	require.NoError(t, store{c}.Update(owned))
+	assert.Zero(t, c.Status().Count, "a CronJob has adopted it")
+	require.NoError(t, store{c}.Replace([]any{owned}, "1"))
+	assert.Zero(t, c.Status().Omitted)
+}
+
+// What a warning quotes can come from any other variable.
+func TestWorkload_WarningsHaveNoValues(t *testing.T) {
+	i := collected(t, `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: a, namespace: b}
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        args: [--max-old-space-size=$(PASSWORD)]
+        env:
+        - {name: PASSWORD, value: hunter2}
+        - {name: JAVA_TOOL_OPTIONS, value: -Xmx$(PASSWORD)}
+        - {name: GOMEMLIMIT, value: $(PASSWORD)}
+`)
+	assert.NotContains(t, i.Object.String(), "hunter2")
+	require.Len(t, i.Object.GetMemory(), 1)
+	assert.Len(t, i.Object.GetMemory()[0].GetWarnings(), 3)
+	assert.Contains(t, i.Object.GetMemory()[0].GetWarnings()[1], "malformed -Xmx in env JAVA_TOOL_OPTIONS")
+}
+
+func TestVariableOfTwoRuntimes(t *testing.T) {
+	v := variables{"MEMORY": {runtimecap.JVM, runtimecap.PostgreSQL}}
+	read := func(value string) *agentv1.ContainerMemory {
+		return v.memory(corev1.Container{Env: []corev1.EnvVar{{Name: "MEMORY", Value: value}}}, "p", true)
+	}
+	got := read("1024").GetVariables()
+	require.Len(t, got, 2)
+	assert.Equal(t, int64(1024), got[0].GetBytes())
+	assert.Equal(t, int64(8<<20), got[1].GetBytes())
+	one := read("-Xmx1g")
+	assert.Len(t, one.GetVariables(), 1)
+	assert.Empty(t, one.GetWarnings(), "it isn't meant for the other")
+	assert.NotContains(t, read("hunter2").String(), "hunter2")
+	assert.NotEmpty(t, read("hunter2").GetWarnings())
 }
 
 type cluster struct {
@@ -352,11 +399,14 @@ func TestRunner(t *testing.T) {
 		return false, nil, nil
 	})
 	answer := func(err error) { fail.Store(&err) }
+	var down atomic.Bool
+	k.discovery.PrependReactor("get", "resource", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return down.Load(), nil, errors.New("away")
+	})
 	k.start(t, c)
 
 	eventually(t, func() bool { return c.Status().State == notInstalled })
 	assert.True(t, c.Status().Settled)
-	assert.False(t, c.Status().Complete)
 
 	answer(apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "", errors.New("no")))
 	k.serve("keda.sh/v1alpha1", "scaledobjects")
@@ -365,16 +415,19 @@ func TestRunner(t *testing.T) {
 
 	answer(errors.New("broken"))
 	eventually(t, func() bool { return c.Status().State == failed })
-	assert.False(t, c.Status().Complete)
 	assert.Contains(t, c.Status().Message, "broken")
 
+	down.Store(true)
+	eventually(t, func() bool {
+		return strings.Contains(c.Status().Message, "whether scaledobjects.keda.sh is installed: away")
+	})
+	down.Store(false)
 	fail.Store(nil)
 	eventually(t, func() bool { return c.Status().State == active })
 	s := c.Status()
 	assert.Equal(t, 1, s.Count)
 	assert.Equal(t, "v1alpha1", s.Version)
 	assert.Empty(t, s.Message)
-	assert.True(t, s.Complete)
 
 	resource := k.client.Resource(schema.GroupVersionResource{Group: "keda.sh", Version: "v1alpha1", Resource: "scaledobjects"}).Namespace("b")
 	second := parse(t, scaledObjectManifest)

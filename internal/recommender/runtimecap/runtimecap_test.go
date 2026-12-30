@@ -340,3 +340,21 @@ func TestRelevant(t *testing.T) {
 		}
 	}
 }
+
+func TestWithoutValues(t *testing.T) {
+	for _, r := range []Result{
+		Detect(corev1.Container{Args: []string{"--max-old-space-size", "hunter2", "-XX:MaxHeapSize=hunter2", "-Xmxhunter2", "-Xmx$(hunter2)"}}),
+		Detect(corev1.Container{Env: []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "hunter2"}}}),
+		Parse(PostgreSQL, "hunter2", "env X"),
+		Parse(JVM, "0", "env X"),
+	} {
+		require.NotEmpty(t, r.Warnings)
+		require.Len(t, r.WithoutValues, len(r.Warnings))
+		for i, w := range r.WithoutValues {
+			assert.NotContains(t, w, "hunter2")
+			assert.NotEqual(t, r.Warnings[i], w)
+		}
+	}
+	got := Detect(corev1.Container{Args: []string{"--max-old-space-size hunter2"}}).WithoutValues
+	assert.Equal(t, []string{"Ignored malformed --max-old-space-size in args: the value must be a whole number of MiB"}, got)
+}

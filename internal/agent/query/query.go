@@ -196,7 +196,11 @@ func (p *Proxy) readCredentials(c *prometheus.Config) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return errors.New("the credentials for the metrics can't be read")
 		}
-		*field = strings.TrimSpace(string(data))
+		if name == "password" {
+			*field = strings.TrimRight(string(data), "\r\n") // It can begin or end with a space.
+		} else {
+			*field = strings.TrimSpace(string(data))
+		}
 	}
 	if c.Username == "" && c.Token == "" {
 		return errors.New("there are no credentials for the metrics: neither a username nor a token")
