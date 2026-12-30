@@ -36,10 +36,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -54,6 +60,11 @@ func init() {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == keysCommand {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), os.Stdout, os.Stderr))
+	}
 	var addr string
 	var enableCORS bool
 	var corsAllowedOrigins string
@@ -73,6 +84,10 @@ func main() {
 		"The controller's --workload-source (kubernetes or metrics). apply_recommendations writes back with "+
 			"the same rules as the controller; only used with --mcp-allow-writes.")
 	flag.StringVar(&targetKindsConfig, targetkind.ConfigFlag, "", targetkind.ConfigFlagUsage)
+	var clusterName string
+	flag.StringVar(&clusterName, "cluster-name", "local",
+		"The name of the cluster the server runs in, for the API v2. A Tailoring whose spec.target.cluster has this name "+
+			"is about a workload in this cluster, as one without a cluster.")
 	discover.bind(flag.CommandLine)
 
 	opts := zap.Options{
@@ -121,11 +136,36 @@ func main() {
 		setupLog.Error(err, "invalid discovery flags")
 		os.Exit(1)
 	}
+	if clusterName == "" {
+		setupLog.Error(errors.New("it is empty"), "invalid --cluster-name")
+		os.Exit(1)
+	}
+	var db *database.DB
+	databaseDone := make(chan struct{})
+	if url := os.Getenv(database.URLVariable); url != "" {
+		if db, err = database.Open(url); err != nil {
+			setupLog.Error(err, "unable to use the database")
+			os.Exit(1)
+		}
+		defer db.Close()
+		go func() {
+			defer close(databaseDone)
+			if err := useDatabase(background, db, k8sClient, clusterName, setupLog); err != nil {
+				setupLog.Error(err, "unable to use the database")
+				os.Exit(1)
+			}
+		}()
+	} else {
+		close(databaseDone)
+	}
 	apiHandler := api.NewHandler(k8sClient)
 	apiHandler.SetControllerNamespace(controllerNamespace)
 	apiHandler.SetTargetKinds(targetKinds)
 	handler := &swapHandler{}
 	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP}
+	if db != nil {
+		options.databaseKeys, options.ready = apikey.NewStore(db), db.Ready
+	}
 	if access.mcpAllowWrites {
 		options.mcpWrites = &service.ApplyOptions{
 			ControllerNamespace: controllerNamespace, WorkloadSource: workloadSource, TargetKinds: targetKinds,
@@ -176,6 +216,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Another server can go on at once with a job that this one gives back.
+	select {
+	case <-databaseDone:
+	case <-ctx.Done():
+	}
+
 	setupLog.Info("server stopped")
 }
 
@@ -183,7 +229,11 @@ func main() {
 const mcpPath = "/mcp"
 
 type handlerOptions struct {
-	apiKeys     map[string]bool
+	apiKeys map[string]bool
+	// databaseKeys are the API keys in the database, or nil without one.
+	databaseKeys *apikey.Store
+	// ready tells whether the server can answer requests. Nil means always.
+	ready       func() bool
 	corsOrigins []string
 	enableMCP   bool
 	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
@@ -212,14 +262,14 @@ func logMCP(enableMCP, mcpAuth bool, apiKeys int, log logr.Logger) {
 // only with --mcp-allow-writes and an API key, so that an unauthenticated
 // endpoint can never write. Otherwise a requested write tool is refused with an
 // error log.
-func mcpWritesAllowed(enableMCP, allowWrites bool, apiKeys int, log logr.Logger) bool {
+func mcpWritesAllowed(enableMCP, allowWrites, hasKeys bool, log logr.Logger) bool {
 	switch {
 	case !allowWrites:
 		return false
 	case !enableMCP:
 		log.Info("--mcp-allow-writes has no effect with --enable-mcp=false")
 		return false
-	case apiKeys == 0:
+	case !hasKeys:
 		log.Error(errors.New("--mcp-allow-writes requires at least one API key"),
 			"apply_recommendations is not registered: no API keys are loaded, so "+mcpPath+" is not authenticated")
 		return false
@@ -228,8 +278,8 @@ func mcpWritesAllowed(enableMCP, allowWrites bool, apiKeys int, log logr.Logger)
 }
 
 // newHandler returns the server's routes, including mcpPath, wrapped in the CORS
-// and authentication middleware. apply_recommendations is only served when that
-// requires an API key, whatever opts.mcpWrites says.
+// and authentication middleware. apply_recommendations is only served to those
+// who sent an API key with the role for it, whatever opts.mcpWrites says.
 func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	mux := http.NewServeMux()
 
@@ -240,6 +290,10 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	})
 
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if opts.ready != nil && !opts.ready() {
+			http.Error(w, "waiting for the database", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, "ok")
 	})
@@ -248,11 +302,21 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	apiHandler.RegisterRoutes(mux)
 
 	if opts.enableMCP {
-		writes := opts.mcpWrites
-		if len(opts.apiKeys) == 0 {
-			writes = nil
-		}
-		mux.Handle(mcpPath, apiHandler.MCPHandler(version, writes))
+		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
-	return api.WrapHandler(mux, opts.apiKeys, opts.corsOrigins)
+	return api.WrapHandler(mux, auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys}, opts.corsOrigins)
+}
+
+// useDatabase waits until the database is ready, and then keeps the history in
+// it until ctx ends.
+func useDatabase(ctx context.Context, db *database.DB, c client.Client, clusterName string, log logr.Logger) error {
+	if err := db.Prepare(ctx, log); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	recorder := history.NewRecorder(store.Kubernetes{Client: c}, clusterName, log)
+	jobs.NewRunner(db, log).Run(ctx, recorder.Job())
+	return nil
 }

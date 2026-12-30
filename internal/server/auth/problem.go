@@ -1,0 +1,60 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package auth
+
+import (
+	"cmp"
+	"encoding/json"
+	"net/http"
+)
+
+// The codes of the errors of the API v2. Clients act on them, so they never
+// change.
+const (
+	CodeInvalidParameter    = "invalid_parameter"
+	CodeInvalidPageToken    = "invalid_page_token"
+	CodeAmbiguousWorkload   = "ambiguous_workload"
+	CodeKeyRequired         = "api_key_required"
+	CodeKeyInvalid          = "api_key_invalid"
+	CodeForbidden           = "forbidden"
+	CodeNotFound            = "not_found"
+	CodeMethodNotAllowed    = "method_not_allowed"
+	CodeInternal            = "internal_error"
+	CodeDatabaseUnavailable = "database_unavailable"
+	CodeTimeout             = "timeout"
+)
+
+// Problem is an error of the API v2, as described in RFC 9457.
+type Problem struct {
+	Title  string `json:"title"`
+	Status int    `json:"status"`
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+	// Choices are values to choose from, for example when a request could mean
+	// several workloads.
+	Choices []string `json:"choices,omitempty"`
+}
+
+func (p *Problem) Error() string { return p.Detail }
+
+// WriteProblem answers with p. Its title is that of the status.
+func WriteProblem(w http.ResponseWriter, p Problem) {
+	p.Title = cmp.Or(p.Title, http.StatusText(p.Status))
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(p.Status)
+	_ = json.NewEncoder(w).Encode(p)
+}

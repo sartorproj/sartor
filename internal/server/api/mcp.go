@@ -33,6 +33,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
@@ -73,10 +74,20 @@ has approved that exact plan.`
 // MCPHandler returns the handler of the MCP server, served with the stateless
 // Streamable HTTP transport so that any replica can answer any request.
 // version is reported to clients on initialize. The server is read-only
-// unless writes is set, which adds apply_recommendations.
+// unless writes is set, which adds apply_recommendations for callers that
+// auth.Middleware found to have the role operator.
 func (h *Handler) MCPHandler(version string, writes *service.ApplyOptions) http.Handler {
-	server := h.newMCPServer(version, writes)
-	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+	reader := h.newMCPServer(version, nil)
+	writer := reader
+	if writes != nil {
+		writer = h.newMCPServer(version, writes)
+	}
+	streamable := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		if c := auth.CallerOf(r.Context()); c.Authenticated && c.May(auth.Write, auth.Object{}) {
+			return writer
+		}
+		return reader
+	},
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	timeout := mcpWriteTimeout
 	if writes != nil {

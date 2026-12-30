@@ -91,10 +91,8 @@ func (d *DB) Close() { d.pool.Close() }
 func (d *DB) Prepare(ctx context.Context, log logr.Logger) error {
 	last := ""
 	for wait := time.Second; ; wait = min(2*wait, maxRetryWait) {
-		version, err := d.migrate(ctx)
+		err := d.PrepareOnce(ctx, log)
 		if err == nil {
-			log.Info("Database is ready", "schemaVersion", version)
-			d.ready.Store(true)
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -113,6 +111,17 @@ func (d *DB) Prepare(ctx context.Context, log logr.Logger) error {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// PrepareOnce is Prepare without trying again.
+func (d *DB) PrepareOnce(ctx context.Context, log logr.Logger) error {
+	version, err := d.migrate(ctx)
+	if err != nil {
+		return err
+	}
+	log.Info("Database is ready", "schemaVersion", version)
+	d.ready.Store(true)
+	return nil
 }
 
 // Ready tells whether Prepare is done.

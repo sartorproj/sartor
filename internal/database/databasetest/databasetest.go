@@ -78,9 +78,9 @@ func New(t testing.TB) *database.DB {
 }
 
 // Connect prepares the database with this URL and closes it after the test.
-func Connect(t testing.TB, url string) *database.DB {
+func Connect(t testing.TB, databaseURL string) *database.DB {
 	t.Helper()
-	db, err := database.Open(url)
+	db, err := database.Open(databaseURL)
 	require.NoError(t, err)
 	t.Cleanup(db.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -37,9 +37,9 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 )
 
-func count(t *testing.T, db *database.DB, sql string) (n int) {
+func count(t *testing.T, db *database.DB, query string) (n int) {
 	t.Helper()
-	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&n) }, sql))
+	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&n) }, query))
 	return n
 }
 
