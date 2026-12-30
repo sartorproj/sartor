@@ -228,6 +228,7 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: optional(w.Component),
 		Tailoring:           refOf(t),
 		FitProfile:          summary.FitProfile,
+		FitProfileNamespace: fitProfileOf(t).Namespace,
 		Paused:              summary.Paused,
 		Ready:               stateOf(summary.ReadyCondition, summary.NotReadyReason, summary.NotReadyMessage),
 		Analyzed:            stateOf(summary.AnalyzedCondition, summary.AnalyzedReason, summary.AnalyzedMessage),
@@ -301,7 +302,7 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 	status := found.tailoring.Status
 	out := GetWorkload200JSONResponse{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
-		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, Paused: w.Paused,
+		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, FitProfileNamespace: w.FitProfileNamespace, Paused: w.Paused,
 		TargetFound: w.TargetFound, Ready: w.Ready, Analyzed: w.Analyzed, LastAnalysis: w.LastAnalysis, NextAnalysis: w.NextAnalysis,
 		ConsecutiveFailures: w.ConsecutiveFailures, Provisioning: w.Provisioning, Containers: w.Containers,
 		Replicas: w.Replicas, PodSecondsPerDay: w.PodSecondsPerDay, Savings: w.Savings, Confidence: w.Confidence,

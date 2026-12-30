@@ -36,7 +36,7 @@ import (
 
 const (
 	defaultPageSize = 50
-	maxPageSize     = 200
+	maxPageSize     = 1000
 )
 
 // checkParameters refuses what the generated code lets pass: parameters the

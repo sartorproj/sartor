@@ -32,16 +32,19 @@ import (
 )
 
 // tailorings returns all Tailorings. The clusters in them have a name: that of
-// Sartor's own for those that name none.
+// Sartor's own for those that name none. The list can be changed, but not what
+// its items refer to, because requests share it.
 func (h *handler) tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
-	items, err := h.Service.Tailorings(ctx, "")
-	if err != nil {
-		return nil, fmt.Errorf("listing Tailorings: %w", err)
-	}
-	for i := range items {
-		h.nameCluster(&items[i])
-	}
-	return items, nil
+	return h.lists.get(ctx, h.listAge, func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+		items, err := h.Service.Tailorings(ctx, "")
+		if err != nil {
+			return nil, fmt.Errorf("listing Tailorings: %w", err)
+		}
+		for i := range items {
+			h.nameCluster(&items[i])
+		}
+		return items, nil
+	})
 }
 
 func (h *handler) nameCluster(t *autoscalingv1alpha1.Tailoring) {

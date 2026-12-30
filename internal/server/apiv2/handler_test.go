@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -179,6 +180,17 @@ func TestSpecification(t *testing.T) {
 	assert.Nil(t, settings.ArgoCD.Connected)
 	require.NotNil(t, settings.TargetKinds)
 
+	var asked url.Values
+	answered := c.answered
+	c = newTester(t, Options{}, openCost(t, openCostAllocations, &asked))
+	c.answered = answered
+	var costs Costs
+	c.get("/costs", &costs)
+	assert.NotEmpty(t, costs.Items)
+	var now CurrentCosts
+	c.get("/costs/current", &now)
+	assert.NotEmpty(t, now.Nodes)
+
 	for path, item := range c.spec.Paths.Map() {
 		assert.True(t, c.answered[item.Get.OperationID], "%s was never asked for", path)
 	}
@@ -227,7 +239,7 @@ func TestRefusedRequests(t *testing.T) {
 		"/workloads?sort=cpu&sort=memory":                                      "sort",
 		"/workloads?conflicts=maybe":                                           "conflicts",
 		"/workloads?pageSize=0":                                                "pageSize",
-		"/workloads?pageSize=201":                                              "pageSize",
+		"/workloads?pageSize=1001":                                              "pageSize",
 		"/workloads?pageSize=many":                                             "pageSize",
 		"/changes?pageSize=0":                                                  "pageSize",
 		"/changes?state=draft":                                                 `state: "draft"`,

@@ -23,6 +23,7 @@ All are `GET`, below `/api/v2`:
 | `/discovery/workloads`, `/discovery/skipped` | The workloads of the scans, and those that could not be analyzed |
 | `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
 | `/strategies`, `/strategies/{name}` | Strategies and their parameters |
+| `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |
 | `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials |
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
@@ -37,7 +38,9 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" \
 - **Clusters** always have a name. A Tailoring without `spec.target.cluster` is about a workload in the cluster the server runs in, which is called `local` or what `--cluster-name` says. Encode special characters in paths, such as `/` as `%2F`.
 - **Kinds** are written as in Kubernetes: `Deployment`. If several API groups have the kind, add the group: `Kafka.kafka.strimzi.io`. If several components of a workload have a Tailoring, choose one with `?component=`. When a request could mean several workloads, the answer is `400` with the code `ambiguous_workload` and the `choices`.
 - **Several Tailorings for one workload** count as one. The oldest is shown, and `otherTailorings` names the others.
-- **Lists** have at most `pageSize` items (default 50, at most 200). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
+- **Lists** have at most `pageSize` items (default 50, at most 1000). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
+- **Workloads can be up to 5 seconds old.** Requests in that time share what was read, because reading thousands of Tailorings takes most of the time of a request.
+- **Costs** come from OpenCost, for everything it knows. It has its own names for clusters, so keys for some clusters get `403`.
 - **Scans** need `--auto-discover` and cover only the cluster the server runs in. The `state` of the others is `off`. After a failed scan the last result stays, and `failedAt` is set.
 - **Keys for some clusters** can read `/strategies` and `/settings`, which are the same for all clusters. They don't see the GPUs in `/discovery`, because the metrics can cover other clusters, and `targetKinds` in `/settings` only if they are for the cluster the server runs in.
 - **Unknown parameters and values** are refused with `400`, so a typing error doesn't look like an answer.
@@ -57,7 +60,7 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 400 | `invalid_parameter`, `invalid_page_token`, `ambiguous_workload` |
 | 401 | `api_key_required`, `api_key_invalid` (unknown, expired or revoked) |
 | 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not |
-| 404 | `not_found`, `atelier_not_found` |
+| 404 | `not_found`, `atelier_not_found`, `opencost_not_found` |
 | 405 | `method_not_allowed` |
 | 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis |
 | 500 | `internal_error`, also when the metrics backend fails |

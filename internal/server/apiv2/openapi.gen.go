@@ -247,6 +247,24 @@ func (e Aggregation) Valid() bool {
 	}
 }
 
+// Defines values for CostGroup.
+const (
+	Controller CostGroup = "controller"
+	Namespace  CostGroup = "namespace"
+)
+
+// Valid indicates whether the value is a known member of the CostGroup enum.
+func (e CostGroup) Valid() bool {
+	switch e {
+	case Controller:
+		return true
+	case Namespace:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WorkloadSort.
 const (
 	WorkloadSortCPU      WorkloadSort = "cpu"
@@ -499,6 +517,18 @@ type ConfidenceSummary struct {
 	Score int32  `json:"score"`
 }
 
+// ContainerAllocation defines model for ContainerAllocation.
+type ContainerAllocation struct {
+	// Amount Cores or GiB.
+	Amount    float64 `json:"amount"`
+	Container string  `json:"container"`
+	Namespace string  `json:"namespace"`
+
+	// Percent Of everything that is allocated.
+	Percent float64 `json:"percent"`
+	Pod     string  `json:"pod"`
+}
+
 // ContainerGain defines model for ContainerGain.
 type ContainerGain = service.ContainerGain
 
@@ -513,6 +543,99 @@ type ContainerSignals = autoscalingv1alpha1.ContainerSignals
 
 // Cost Absent when there is no price.
 type Cost = service.CostSavings
+
+// CostAmounts The costs of the whole window, in the currency OpenCost is set to. An
+// efficiency is usage divided by requests, 1 for 100 %, and weighted by cost
+// where several are combined. It is absent when there is no cost to weight it by.
+type CostAmounts struct {
+	CPU float64 `json:"cpu"`
+
+	// CPUCores Average over the window.
+	CPUCores         float64  `json:"cpuCores"`
+	CPUEfficiency    *float64 `json:"cpuEfficiency,omitempty"`
+	Efficiency       *float64 `json:"efficiency,omitempty"`
+	External         float64  `json:"external"`
+	Gpu              float64  `json:"gpu"`
+	LoadBalancer     float64  `json:"loadBalancer"`
+	Memory           float64  `json:"memory"`
+	MemoryEfficiency *float64 `json:"memoryEfficiency,omitempty"`
+
+	// MemoryGiB Average over the window.
+	MemoryGiB float64 `json:"memoryGiB"`
+	Network   float64 `json:"network"`
+	Shared    float64 `json:"shared"`
+	Storage   float64 `json:"storage"`
+	Total     float64 `json:"total"`
+}
+
+// CostItem defines model for CostItem.
+type CostItem struct {
+	// Costs The costs of the whole window, in the currency OpenCost is set to. An
+	// efficiency is usage divided by requests, 1 for 100 %, and weighted by cost
+	// where several are combined. It is absent when there is no cost to weight it by.
+	Costs CostAmounts `json:"costs"`
+
+	// Kind The kind of the controller as OpenCost writes it, such as `deployment`.
+	Kind *string `json:"kind,omitempty"`
+
+	// Name The name of the namespace or controller, or `__unallocated__` for what belongs to none.
+	Name      string  `json:"name"`
+	Namespace *string `json:"namespace,omitempty"`
+
+	// OpenCostCluster The cluster as OpenCost calls it.
+	OpenCostCluster *string `json:"openCostCluster,omitempty"`
+}
+
+// Costs defines model for Costs.
+type Costs struct {
+	Items []CostItem `json:"items"`
+
+	// Totals The costs of the whole window, in the currency OpenCost is set to. An
+	// efficiency is usage divided by requests, 1 for 100 %, and weighted by cost
+	// where several are combined. It is absent when there is no cost to weight it by.
+	Totals CostAmounts `json:"totals"`
+	Window string      `json:"window"`
+}
+
+// CurrentCosts defines model for CurrentCosts.
+type CurrentCosts struct {
+	Allocatable ResourceAmounts `json:"allocatable"`
+	Allocated   ResourceAmounts `json:"allocated"`
+	Capacity    ResourceAmounts `json:"capacity"`
+	Containers  int             `json:"containers"`
+
+	// Hourly `cpu`, `memory` and `gpu` are of the nodes. `total` has everything.
+	Hourly HourlyCosts `json:"hourly"`
+
+	// Namespaces The most expensive first. What nobody uses of the nodes belongs to none.
+	Namespaces []NamespaceCost `json:"namespaces"`
+
+	// Nodes The most expensive first.
+	Nodes []NodeCost `json:"nodes"`
+
+	// PerMonth `hourly.total` for 730 hours.
+	PerMonth float64 `json:"perMonth"`
+	Pods     int     `json:"pods"`
+
+	// TopCPU The 10 containers with the most CPU.
+	TopCPU []ContainerAllocation `json:"topCPU"`
+
+	// TopMemory The 10 containers with the most memory.
+	TopMemory []ContainerAllocation `json:"topMemory"`
+}
+
+// HourlyCosts `cpu`, `memory` and `gpu` are of the nodes. `total` has everything.
+type HourlyCosts struct {
+	CPU          float64 `json:"cpu"`
+	Gpu          float64 `json:"gpu"`
+	LoadBalancer float64 `json:"loadBalancer"`
+
+	// Management What the provider charges for the cluster itself.
+	Management float64 `json:"management"`
+	Memory     float64 `json:"memory"`
+	Storage    float64 `json:"storage"`
+	Total      float64 `json:"total"`
+}
 
 // DatabaseState `none` when the server has no database, `unavailable` when it can't be reached or isn't ready yet.
 type DatabaseState string
@@ -673,6 +796,20 @@ type MissingFeature struct {
 // NamedResources defines model for NamedResources.
 type NamedResources = autoscalingv1alpha1.ContainerResourcesRecord
 
+// NamespaceCost defines model for NamespaceCost.
+type NamespaceCost struct {
+	Allocated ResourceAmounts `json:"allocated"`
+	Hourly    float64         `json:"hourly"`
+	Name      string          `json:"name"`
+}
+
+// NodeCost defines model for NodeCost.
+type NodeCost struct {
+	Capacity ResourceAmounts `json:"capacity"`
+	Hourly   float64         `json:"hourly"`
+	Name     string          `json:"name"`
+}
+
 // Pricing The prices of the Atelier. Absent when it sets none.
 type Pricing = service.SavingsPricing
 
@@ -723,6 +860,13 @@ type Recommendation struct {
 
 // Resource defines model for Resource.
 type Resource string
+
+// ResourceAmounts defines model for ResourceAmounts.
+type ResourceAmounts struct {
+	CPUCores  float64  `json:"cpuCores"`
+	Gpus      *float64 `json:"gpus,omitempty"`
+	MemoryGiB float64  `json:"memoryGiB"`
+}
 
 // ResourceValues Kubernetes quantities, such as `250m` or `512Mi`.
 type ResourceValues = autoscalingv1alpha1.ResourceValues
@@ -898,6 +1042,9 @@ type Workload struct {
 	// FitProfile The name of the FitProfile it is analyzed with.
 	FitProfile string `json:"fitProfile"`
 
+	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring.
+	FitProfileNamespace string `json:"fitProfileNamespace"`
+
 	// GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 	GitOps *GitOps `json:"gitOps,omitempty"`
 
@@ -980,6 +1127,9 @@ type WorkloadDetail struct {
 
 	// FitProfile The name of the FitProfile it is analyzed with.
 	FitProfile string `json:"fitProfile"`
+
+	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring.
+	FitProfileNamespace string `json:"fitProfileNamespace"`
 
 	// GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 	GitOps *GitOps `json:"gitOps,omitempty"`
@@ -1255,6 +1405,20 @@ type GetRecommendationParams struct {
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 }
 
+// GetCostsParams defines parameters for GetCosts.
+type GetCostsParams struct {
+	// Window A number of minutes, hours or days such as `90m`, `24h` or `7d`, or `today`,
+	// `yesterday`, `week`, `month`, `lastweek` or `lastmonth`.
+	Window  *string    `form:"window,omitempty" json:"window,omitempty"`
+	GroupBy *CostGroup `form:"groupBy,omitempty" json:"groupBy,omitempty"`
+
+	// Namespace Only the costs of this namespace. Can be repeated.
+	Namespace *[]string `form:"namespace,omitempty" json:"namespace,omitempty"`
+}
+
+// CostGroup defines parameters for GetCosts.
+type CostGroup string
+
 // GetDiscoveryParams defines parameters for GetDiscovery.
 type GetDiscoveryParams struct {
 	// Cluster Only workloads in this cluster. Can be repeated.
@@ -1399,6 +1563,12 @@ type ServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetRecommendationParams)
+	// GetCosts What the pods cost in a time window, from OpenCost
+	// (GET /costs)
+	GetCosts(w http.ResponseWriter, r *http.Request, params GetCostsParams)
+	// GetCurrentCosts What the nodes cost now, and what is allocated on them, from OpenCost
+	// (GET /costs/current)
+	GetCurrentCosts(w http.ResponseWriter, r *http.Request)
 	// GetDiscovery What is known about all workloads of each cluster, also those without a Tailoring
 	// (GET /discovery)
 	GetDiscovery(w http.ResponseWriter, r *http.Request, params GetDiscoveryParams)
@@ -2346,6 +2516,79 @@ func (siw *ServerInterfaceWrapper) GetRecommendation(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// GetCosts operation middleware
+func (siw *ServerInterfaceWrapper) GetCosts(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetCostsParams
+
+	// ------------- Optional query parameter "window" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "window", r.URL.Query(), &params.Window, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "window"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "window", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "groupBy" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "groupBy", r.URL.Query(), &params.GroupBy, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "groupBy"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "groupBy", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetCosts(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetCurrentCosts operation middleware
+func (siw *ServerInterfaceWrapper) GetCurrentCosts(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetCurrentCosts(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetDiscovery operation middleware
 func (siw *ServerInterfaceWrapper) GetDiscovery(w http.ResponseWriter, r *http.Request) {
 
@@ -3048,6 +3291,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/strategies", wrapper.ListStrategies)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/strategies/{name}", wrapper.GetStrategy)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings", wrapper.GetSettings)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/costs", wrapper.GetCosts)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/costs/current", wrapper.GetCurrentCosts)
 
 	return m
 }
@@ -3582,6 +3827,83 @@ func (response GetRecommendationdefaultApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type GetCostsRequestObject struct {
+	Params GetCostsParams
+}
+
+type GetCostsResponseObject interface {
+	VisitGetCostsResponse(w http.ResponseWriter) error
+}
+
+type GetCosts200JSONResponse Costs
+
+func (response GetCosts200JSONResponse) VisitGetCostsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCostsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetCostsdefaultApplicationProblemPlusJSONResponse) VisitGetCostsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCurrentCostsRequestObject struct {
+}
+
+type GetCurrentCostsResponseObject interface {
+	VisitGetCurrentCostsResponse(w http.ResponseWriter) error
+}
+
+type GetCurrentCosts200JSONResponse CurrentCosts
+
+func (response GetCurrentCosts200JSONResponse) VisitGetCurrentCostsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCurrentCostsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetCurrentCostsdefaultApplicationProblemPlusJSONResponse) VisitGetCurrentCostsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetDiscoveryRequestObject struct {
 	Params GetDiscoveryParams
 }
@@ -4015,6 +4337,12 @@ type StrictServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(ctx context.Context, request GetRecommendationRequestObject) (GetRecommendationResponseObject, error)
+	// GetCosts What the pods cost in a time window, from OpenCost
+	// (GET /costs)
+	GetCosts(ctx context.Context, request GetCostsRequestObject) (GetCostsResponseObject, error)
+	// GetCurrentCosts What the nodes cost now, and what is allocated on them, from OpenCost
+	// (GET /costs/current)
+	GetCurrentCosts(ctx context.Context, request GetCurrentCostsRequestObject) (GetCurrentCostsResponseObject, error)
 	// GetDiscovery What is known about all workloads of each cluster, also those without a Tailoring
 	// (GET /discovery)
 	GetDiscovery(ctx context.Context, request GetDiscoveryRequestObject) (GetDiscoveryResponseObject, error)
@@ -4440,6 +4768,56 @@ func (sh *strictHandler) GetRecommendation(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetRecommendationResponseObject); ok {
 		if err := validResponse.VisitGetRecommendationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetCosts operation middleware
+func (sh *strictHandler) GetCosts(w http.ResponseWriter, r *http.Request, params GetCostsParams) {
+	var request GetCostsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetCosts(ctx, request.(GetCostsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetCosts")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetCostsResponseObject); ok {
+		if err := validResponse.VisitGetCostsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetCurrentCosts operation middleware
+func (sh *strictHandler) GetCurrentCosts(w http.ResponseWriter, r *http.Request) {
+	var request GetCurrentCostsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetCurrentCosts(ctx, request.(GetCurrentCostsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetCurrentCosts")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetCurrentCostsResponseObject); ok {
+		if err := validResponse.VisitGetCurrentCostsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

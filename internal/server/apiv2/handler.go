@@ -56,6 +56,8 @@ type Options struct {
 
 type handler struct {
 	Options
+	lists   tailoringCache
+	listAge time.Duration
 	history *history.Reader
 }
 
@@ -64,10 +66,19 @@ var _ StrictServerInterface = (*handler)(nil)
 // New returns the handler of everything below auth.PathV2. It expects
 // auth.Middleware around it.
 func New(o Options) http.Handler {
-	h := &handler{Options: o}
+	h := newHandler(o)
+	return h.routes()
+}
+
+func newHandler(o Options) *handler {
+	h := &handler{Options: o, listAge: maxListAge}
 	if o.Database != nil {
 		h.history = history.NewReader(o.Database)
 	}
+	return h
+}
+
+func (h *handler) routes() http.Handler {
 	mux := http.NewServeMux()
 	HandlerWithOptions(NewStrictHandlerWithOptions(h, []StrictMiddlewareFunc{checkParameters}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: badRequest, ResponseErrorHandlerFunc: failed,

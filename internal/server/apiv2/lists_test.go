@@ -95,7 +95,7 @@ func TestWorkloadList(t *testing.T) {
 		c.get("/workloads?"+query, &list)
 		assert.Equal(t, want, names(list.Items), query)
 		assert.Equal(t, len(want), list.Total, query)
-		for _, size := range []string{"1", "2", "5", "200"} {
+		for _, size := range []string{"1", "2", "5", "1000"} {
 			paged := url.Values{"pageSize": {size}}
 			for name, v := range values {
 				paged[name] = v

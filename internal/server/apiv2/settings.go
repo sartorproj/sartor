@@ -97,11 +97,16 @@ func (h *handler) fitProfileUse(ctx context.Context) (map[types.NamespacedName]i
 	used := map[types.NamespacedName]int{}
 	for _, w := range h.workloadsOf(items) {
 		if caller.May(auth.Read, auth.Object{Cluster: w.Cluster}) {
-			ref := w.tailoring.Spec.FitProfileRef
-			used[types.NamespacedName{Namespace: cmp.Or(ref.Namespace, w.tailoring.Namespace), Name: ref.Name}]++
+			used[fitProfileOf(w.tailoring)]++
 		}
 	}
 	return used, nil
+}
+
+// fitProfileOf returns which Fit Profile a Tailoring uses.
+func fitProfileOf(t *autoscalingv1alpha1.Tailoring) types.NamespacedName {
+	ref := t.Spec.FitProfileRef
+	return types.NamespacedName{Namespace: cmp.Or(ref.Namespace, t.Namespace), Name: ref.Name}
 }
 
 func (h *handler) fitProfile(p *autoscalingv1alpha1.FitProfile, used map[types.NamespacedName]int) FitProfile {

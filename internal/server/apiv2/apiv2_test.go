@@ -104,6 +104,7 @@ type tester struct {
 	spec    *openapi3.T
 	service *service.Service
 	k8s     client.Client
+	handler *handler
 	// answered are the operations that succeeded.
 	answered map[string]bool
 }
@@ -118,7 +119,9 @@ func newTesterFor(t *testing.T, o Options, c client.Client) *tester {
 	if o.Database != nil {
 		keys.Database = apikey.NewStore(o.Database)
 	}
-	return &tester{T: t, Handler: auth.Middleware(keys, New(o)), spec: strictSpec(t), service: o.Service, k8s: c, answered: map[string]bool{}}
+	h := newHandler(o)
+	h.listAge = 0 // so that changes show at once
+	return &tester{T: t, Handler: auth.Middleware(keys, h.routes()), handler: h, spec: strictSpec(t), service: o.Service, k8s: c, answered: map[string]bool{}}
 }
 
 // strictSpec is the specification with nothing allowed that it doesn't mention.

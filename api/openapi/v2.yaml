@@ -37,6 +37,7 @@ tags:
   - name: analytics
   - name: discovery
   - name: settings
+  - name: costs
 
 paths:
   /server-info:
@@ -563,6 +564,58 @@ paths:
               schema: {$ref: "#/components/schemas/Settings"}
         default: {$ref: "#/components/responses/Problem"}
 
+  /costs:
+    get:
+      operationId: getCosts
+      tags: [costs]
+      summary: What the pods cost in a time window, from OpenCost
+      description: |
+        `404` with the code `opencost_not_found` without OpenCost. It names clusters
+        in its own way, so keys that are limited to clusters can't read its costs.
+      parameters:
+        - name: window
+          in: query
+          description: |
+            A number of minutes, hours or days such as `90m`, `24h` or `7d`, or `today`,
+            `yesterday`, `week`, `month`, `lastweek` or `lastmonth`.
+          schema: {type: string, default: 7d}
+        - name: groupBy
+          in: query
+          schema:
+            type: string
+            enum: [namespace, controller]
+            default: namespace
+            x-go-type-name: CostGroup
+        - name: namespace
+          in: query
+          description: Only the costs of this namespace. Can be repeated.
+          schema:
+            type: array
+            items: {type: string}
+      responses:
+        "200":
+          description: The costs, the highest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Costs"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /costs/current:
+    get:
+      operationId: getCurrentCosts
+      tags: [costs]
+      summary: What the nodes cost now, and what is allocated on them, from OpenCost
+      description: |
+        `404` with the code `opencost_not_found` without OpenCost. Keys that are
+        limited to clusters can't read it.
+      responses:
+        "200":
+          description: The current costs
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CurrentCosts"}
+        default: {$ref: "#/components/responses/Problem"}
+
 components:
   securitySchemes:
     bearer:
@@ -641,7 +694,7 @@ components:
     PageSize:
       name: pageSize
       in: query
-      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      schema: {type: integer, minimum: 1, maximum: 1000, default: 50}
     PageToken:
       name: pageToken
       in: query
@@ -671,7 +724,7 @@ components:
           description: |
             What went wrong: `invalid_parameter`, `invalid_page_token`,
             `ambiguous_workload`, `api_key_required`, `api_key_invalid`,
-            `forbidden`, `not_found`, `atelier_not_found`, `not_analyzed`,
+            `forbidden`, `not_found`, `atelier_not_found`, `opencost_not_found`, `not_analyzed`,
             `method_not_allowed`, `database_unavailable`, `timeout` or
             `internal_error`. There can be others.
         detail: {type: string}
@@ -901,7 +954,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/WorkloadIdentity"
         - type: object
-          required: [tailoring, fitProfile, paused, consecutiveFailures, containers, savings, autoscalers, autoscalerConflicts]
+          required: [tailoring, fitProfile, fitProfileNamespace, paused, consecutiveFailures, containers, savings, autoscalers, autoscalerConflicts]
           properties:
             tailoring:
               $ref: "#/components/schemas/TailoringRef"
@@ -912,6 +965,9 @@ components:
             fitProfile:
               type: string
               description: The name of the FitProfile it is analyzed with.
+            fitProfileNamespace:
+              type: string
+              description: The namespace of the FitProfile, which can be another one than that of the Tailoring.
             paused: {type: boolean}
             targetFound:
               type: boolean
@@ -1957,3 +2013,114 @@ components:
           type: boolean
           description: Whether the last check succeeded. Absent when it isn't enabled or never checked.
         url: {type: string, description: Without credentials.}
+
+    Costs:
+      type: object
+      required: [window, totals, items]
+      properties:
+        window: {type: string}
+        totals: {$ref: "#/components/schemas/CostAmounts"}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/CostItem"}
+    CostItem:
+      type: object
+      required: [name, costs]
+      properties:
+        name: {type: string, description: "The name of the namespace or controller, or `__unallocated__` for what belongs to none."}
+        openCostCluster: {type: string, description: The cluster as OpenCost calls it.}
+        namespace: {type: string}
+        kind: {type: string, description: "The kind of the controller as OpenCost writes it, such as `deployment`."}
+        costs: {$ref: "#/components/schemas/CostAmounts"}
+    CostAmounts:
+      type: object
+      description: |
+        The costs of the whole window, in the currency OpenCost is set to. An
+        efficiency is usage divided by requests, 1 for 100 %, and weighted by cost
+        where several are combined. It is absent when there is no cost to weight it by.
+      required: [total, cpu, memory, gpu, storage, network, loadBalancer, shared, external, cpuCores, memoryGiB]
+      properties:
+        total: {type: number, format: double}
+        cpu: {type: number, format: double}
+        memory: {type: number, format: double}
+        gpu: {type: number, format: double}
+        storage: {type: number, format: double}
+        network: {type: number, format: double}
+        loadBalancer: {type: number, format: double}
+        shared: {type: number, format: double}
+        external: {type: number, format: double}
+        cpuCores: {type: number, format: double, description: Average over the window.}
+        memoryGiB: {type: number, format: double, description: Average over the window.}
+        efficiency: {type: number, format: double}
+        cpuEfficiency: {type: number, format: double}
+        memoryEfficiency: {type: number, format: double}
+    CurrentCosts:
+      type: object
+      required: [hourly, perMonth, capacity, allocatable, allocated, pods, containers, nodes, namespaces, topCPU, topMemory]
+      properties:
+        hourly:
+          type: object
+          description: |
+            `cpu`, `memory` and `gpu` are of the nodes. `total` has everything.
+          required: [total, cpu, memory, gpu, storage, loadBalancer, management]
+          x-go-type-name: HourlyCosts
+          properties:
+            total: {type: number, format: double}
+            cpu: {type: number, format: double}
+            memory: {type: number, format: double}
+            gpu: {type: number, format: double}
+            storage: {type: number, format: double}
+            loadBalancer: {type: number, format: double}
+            management: {type: number, format: double, description: What the provider charges for the cluster itself.}
+        perMonth: {type: number, format: double, description: "`hourly.total` for 730 hours."}
+        capacity: {$ref: "#/components/schemas/ResourceAmounts"}
+        allocatable: {$ref: "#/components/schemas/ResourceAmounts"}
+        allocated: {$ref: "#/components/schemas/ResourceAmounts"}
+        pods: {type: integer}
+        containers: {type: integer}
+        nodes:
+          type: array
+          description: The most expensive first.
+          items: {$ref: "#/components/schemas/NodeCost"}
+        namespaces:
+          type: array
+          description: The most expensive first. What nobody uses of the nodes belongs to none.
+          items: {$ref: "#/components/schemas/NamespaceCost"}
+        topCPU:
+          type: array
+          description: The 10 containers with the most CPU.
+          items: {$ref: "#/components/schemas/ContainerAllocation"}
+        topMemory:
+          type: array
+          description: The 10 containers with the most memory.
+          items: {$ref: "#/components/schemas/ContainerAllocation"}
+    ResourceAmounts:
+      type: object
+      required: [cpuCores, memoryGiB]
+      properties:
+        cpuCores: {type: number, format: double}
+        memoryGiB: {type: number, format: double}
+        gpus: {type: number, format: double}
+    NodeCost:
+      type: object
+      required: [name, hourly, capacity]
+      properties:
+        name: {type: string}
+        hourly: {type: number, format: double}
+        capacity: {$ref: "#/components/schemas/ResourceAmounts"}
+    NamespaceCost:
+      type: object
+      required: [name, hourly, allocated]
+      properties:
+        name: {type: string}
+        hourly: {type: number, format: double}
+        allocated: {$ref: "#/components/schemas/ResourceAmounts"}
+    ContainerAllocation:
+      type: object
+      required: [namespace, pod, container, amount, percent]
+      properties:
+        namespace: {type: string}
+        pod: {type: string}
+        container: {type: string}
+        amount: {type: number, format: double, description: Cores or GiB.}
+        percent: {type: number, format: double, description: Of everything that is allocated.}
