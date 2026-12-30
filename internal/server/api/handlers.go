@@ -1082,37 +1082,48 @@ type containerQuery struct {
 	window        time.Duration
 }
 
-// queriedWorkload returns the workload name; podNamePrefix is the legacy name of
-// the parameter.
-func queriedWorkload(query url.Values) string {
-	if name := query.Get("name"); name != "" {
-		return name
-	}
-	return query.Get("podNamePrefix")
+// containerRequest names a container and a window as a client does. Kind and
+// Window can be empty.
+type containerRequest struct {
+	namespace, kind, name, component, cluster string
+	containerName, resourceType, window       string
 }
 
-// parseContainerQuery reads and validates the query parameters shared by the
-// Prometheus time series endpoints. window defaults to defaultWindow. found
-// replaces the workload that name and kind select, if given. Every error is a client
-// error.
-func parseContainerQuery(query url.Values, defaultWindow time.Duration, found *metrics.Workload) (containerQuery, error) {
-	workloadName := queriedWorkload(query)
-	kind := query.Get("kind")
+// containerRequestOf reads the query parameters shared by the Prometheus time
+// series endpoints. podNamePrefix is the legacy name of name.
+func containerRequestOf(query url.Values) containerRequest {
+	return containerRequest{
+		namespace:     query.Get("namespace"),
+		kind:          query.Get("kind"),
+		name:          cmp.Or(query.Get("name"), query.Get("podNamePrefix")),
+		component:     query.Get("component"),
+		cluster:       query.Get("cluster"),
+		containerName: query.Get("containerName"),
+		resourceType:  query.Get("resourceType"),
+		window:        query.Get("window"),
+	}
+}
+
+// newContainerQuery validates a request. The window defaults to defaultWindow.
+// found replaces the workload that name and kind select, if given. Every error
+// is a client error.
+func newContainerQuery(req containerRequest, defaultWindow time.Duration, found *metrics.Workload) (containerQuery, error) {
+	kind := req.kind
 	if kind == "" {
 		kind = metrics.KindDeployment
 	}
 	q := containerQuery{
-		namespace:     query.Get("namespace"),
-		workload:      metrics.Workload{Kind: kind, Name: workloadName, Cluster: query.Get("cluster")},
-		containerName: query.Get("containerName"),
-		resourceType:  query.Get("resourceType"),
+		namespace:     req.namespace,
+		workload:      metrics.Workload{Kind: kind, Name: req.name, Cluster: req.cluster},
+		containerName: req.containerName,
+		resourceType:  req.resourceType,
 		window:        defaultWindow,
 	}
 	if found != nil {
 		q.workload = *found
 	}
 
-	if q.namespace == "" || workloadName == "" || q.containerName == "" || q.resourceType == "" {
+	if q.namespace == "" || req.name == "" || q.containerName == "" || q.resourceType == "" {
 		return q, fmt.Errorf("missing required parameters: namespace, name (or podNamePrefix), containerName, resourceType")
 	}
 	if _, err := metrics.PodNameRegex(q.workload); err != nil {
@@ -1125,9 +1136,9 @@ func parseContainerQuery(query url.Values, defaultWindow time.Duration, found *m
 		return q, fmt.Errorf("resourceType must be cpu or memory")
 	}
 
-	if windowStr := query.Get("window"); windowStr != "" {
+	if req.window != "" {
 		var err error
-		q.window, err = time.ParseDuration(windowStr)
+		q.window, err = time.ParseDuration(req.window)
 		if err != nil {
 			return q, fmt.Errorf("invalid window duration: %v", err)
 		}
@@ -1192,7 +1203,7 @@ type UsageSeriesResponse struct {
 
 // GetPrometheusMetrics returns time series metrics for a specific container.
 // Query parameters: namespace, name (or legacy podNamePrefix), kind
-// (default Deployment), component (see Handler.containerQuery), containerName,
+// (default Deployment), component (see Service.containerQuery), containerName,
 // resourceType (cpu or memory), window and cluster (required when the Atelier
 // sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute).
 //
@@ -1203,7 +1214,7 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	q, err := h.service.containerQuery(ctx, r.URL.Query(), time.Hour)
+	q, err := h.service.containerQuery(ctx, containerRequestOf(r.URL.Query()), time.Hour)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1327,7 +1338,17 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	data, err := h.service.forecast(r.Context(), r.URL.Query())
+	q, err := h.service.containerQuery(r.Context(), containerRequestOf(r.URL.Query()), defaultForecastWindow)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg, horizon, confidence, err := parseForecastConfig(r.URL.Query())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	data, err := h.service.forecast(r.Context(), q, cfg, horizon, confidence)
 	if err != nil {
 		writeError(w, statusOf(err), err.Error())
 		return
@@ -1335,16 +1356,11 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: data})
 }
 
-// forecast answers GetPrometheusForecast.
-func (s *Service) forecast(ctx context.Context, query url.Values) (*ForecastResponse, error) {
-	q, err := s.containerQuery(ctx, query, defaultForecastWindow)
-	if err != nil {
-		return nil, &InvalidError{message: err.Error()}
-	}
-	cfg, horizon, confidence, err := parseForecastConfig(query)
-	if err != nil {
-		return nil, &InvalidError{message: err.Error()}
-	}
+// forecast forecasts the usage of a container. A history that cannot be
+// forecast is not an error: the answer says why.
+func (s *Service) forecast(
+	ctx context.Context, q containerQuery, cfg strategy.ForecastConfig, horizon time.Duration, confidence float64,
+) (*ForecastResponse, error) {
 	if q.window < horizon {
 		return nil, &InvalidError{message: fmt.Sprintf("window (%s) must not be shorter than horizon (%s)", q.window, horizon)}
 	}

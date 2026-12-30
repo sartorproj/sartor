@@ -434,7 +434,7 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpMetricsTimeout)
 	defer cancel()
-	q, err := h.service.containerQuery(ctx, query, time.Hour)
+	q, err := h.service.containerQuery(ctx, containerRequestOf(query), time.Hour)
 	if err != nil {
 		return nil, nil, err
 	}

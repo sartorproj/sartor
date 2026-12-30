@@ -82,7 +82,7 @@ func TestContainerQuery_OtherKinds(t *testing.T) {
 	} {
 		query, err := url.ParseQuery(tt.query + "&resourceType=cpu")
 		require.NoError(t, err)
-		q, err := h.service.containerQuery(t.Context(), query, time.Hour)
+		q, err := h.service.containerQuery(t.Context(), containerRequestOf(query), time.Hour)
 		if tt.err != "" {
 			assert.ErrorContains(t, err, tt.err, tt.query)
 			continue
