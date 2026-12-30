@@ -169,6 +169,13 @@ func classify(err error) error {
 	return fmt.Errorf("%w: %w", ErrUnavailable, err)
 }
 
+// Refused tells whether PostgreSQL answered that it can't do what it was asked,
+// so that trying again can't help.
+func Refused(err error) bool {
+	var answer *pgconn.PgError
+	return errors.As(err, &answer) && !unavailable(err)
+}
+
 func unavailable(err error) bool {
 	var answer *pgconn.PgError
 	if errors.As(err, &answer) {

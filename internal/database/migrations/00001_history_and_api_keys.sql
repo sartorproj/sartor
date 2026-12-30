@@ -41,7 +41,7 @@ CREATE INDEX recommendation_points_day ON recommendation_points (day);
 
 -- Pull requests, with everything that is known about them in record.
 CREATE TABLE changes (
-    id                  text PRIMARY KEY,
+    id                  text COLLATE "C" PRIMARY KEY,
     workload_id         bigint NOT NULL REFERENCES workloads (id) ON DELETE CASCADE,
     tailoring_namespace text NOT NULL,
     tailoring_name      text NOT NULL,
@@ -75,6 +75,7 @@ CREATE TABLE api_keys (
     role         text NOT NULL CHECK (role IN ('viewer', 'operator', 'admin')),
     clusters     text[] CHECK (cardinality(clusters) > 0),
     created_at   timestamptz NOT NULL DEFAULT now(),
+    created_by   jsonb NOT NULL,
     expires_at   timestamptz NOT NULL,
     revoked_at   timestamptz,
     last_used_at timestamptz
