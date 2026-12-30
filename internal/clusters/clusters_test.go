@@ -523,3 +523,56 @@ func TestStore_WithoutDatabase(t *testing.T) {
 	_, err = s.Refresh(t.Context(), []Session{{}})
 	require.ErrorIs(t, err, database.ErrUnavailable)
 }
+
+func TestCluster_State(t *testing.T) {
+	now := time.Now()
+	ago := func(d time.Duration) *time.Time {
+		at := now.Add(-d)
+		return &at
+	}
+	tooOld := func(d time.Duration) []Problem { return []Problem{{Code: ProblemAgentTooOld, LastAt: *ago(d)}} }
+	valid, expired := new(now.Add(time.Hour)), ago(time.Minute)
+	for name, test := range map[string]struct {
+		cluster Cluster
+		want    State
+	}{
+		"no agent yet":                 {Cluster{}, StateWaiting},
+		"registered just now":          {Cluster{CertificateExpiresAt: valid, RegisteredAt: ago(time.Second)}, StateDisconnected},
+		"registered, never seen":       {Cluster{CertificateExpiresAt: valid, RegisteredAt: ago(time.Hour)}, StateUnreachable},
+		"connected":                    {Cluster{CertificateExpiresAt: valid, RegisteredAt: ago(time.Hour), LastSeenAt: ago(20 * time.Second)}, StateConnected},
+		"silent":                       {Cluster{CertificateExpiresAt: valid, RegisteredAt: ago(time.Hour), LastSeenAt: ago(2 * time.Minute)}, StateDisconnected},
+		"closed":                       {Cluster{CertificateExpiresAt: valid, RegisteredAt: ago(time.Hour), LastSeenAt: ago(time.Second), ClosedAt: ago(0)}, StateDisconnected},
+		"away":                         {Cluster{CertificateExpiresAt: valid, RegisteredAt: ago(time.Hour), LastSeenAt: ago(16 * time.Minute), ClosedAt: ago(16 * time.Minute)}, StateUnreachable},
+		"too old":                      {Cluster{CertificateExpiresAt: valid, RegisteredAt: ago(time.Hour), LastSeenAt: ago(time.Hour), Problems: tooOld(time.Minute)}, StateTooOld},
+		"was too old before that":      {Cluster{CertificateExpiresAt: valid, RegisteredAt: ago(time.Hour), LastSeenAt: ago(5 * time.Minute), Problems: tooOld(10 * time.Minute)}, StateDisconnected},
+		"revoked":                      {Cluster{RegisteredAt: ago(time.Hour), LastSeenAt: ago(time.Second)}, StateCertificateRevoked},
+		"expired":                      {Cluster{CertificateExpiresAt: expired, RegisteredAt: ago(time.Hour), LastSeenAt: ago(time.Second), ClosedAt: ago(0)}, StateCertificateExpired},
+		"expired, but still connected": {Cluster{CertificateExpiresAt: expired, RegisteredAt: ago(time.Hour), LastSeenAt: ago(time.Second)}, StateConnected},
+	} {
+		assert.Equal(t, test.want, test.cluster.State(now), name)
+	}
+}
+
+func TestStore_TokenExpiresAt(t *testing.T) {
+	s := NewStore(databasetest.New(t))
+	require.NoError(t, s.Create(t.Context(), "shop", actor.Actor{Kind: actor.System}))
+	expires := func() *time.Time {
+		list, err := s.List(t.Context())
+		require.NoError(t, err)
+		return list[0].TokenExpiresAt
+	}
+	assert.Nil(t, expires())
+	create := func(lifetime time.Duration) time.Time {
+		_, at, err := s.CreateToken(t.Context(), "shop", actor.Actor{Kind: actor.System}, false, lifetime)
+		require.NoError(t, err)
+		return at
+	}
+	long := create(24 * time.Hour)
+	create(time.Hour)
+	assert.True(t, long.Equal(*expires()), "the older one can still be used")
+	_, err := s.db.Exec(t.Context(), "UPDATE agent_tokens SET expires_at = now() - interval '1 minute'")
+	require.NoError(t, err)
+	assert.True(t, expires().Before(time.Now()))
+	require.NoError(t, s.Revoke(t.Context(), "shop"))
+	assert.Nil(t, expires())
+}

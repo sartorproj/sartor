@@ -80,12 +80,12 @@ type Authority struct {
 	server *tls.Certificate
 }
 
-// CreateAuthority writes a new authority to an existing directory. It never
-// replaces one.
-func CreateAuthority(dir string) (*Authority, error) {
-	key, err := NewKey()
+// NewAuthority returns the certificate and the key of a new authority, as they
+// are in the files.
+func NewAuthority() (certificate, key []byte, err error) {
+	signer, err := NewKey()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now := time.Now()
 	template := &x509.Certificate{
@@ -93,11 +93,18 @@ func CreateAuthority(dir string) (*Authority, error) {
 		NotBefore: now.Add(-clockSkew), NotAfter: now.Add(authorityLifetime),
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	der, err := x509.CreateCertificate(rand.Reader, template, template, signer.Public(), signer)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	encodedKey, err := EncodeKey(key)
+	key, err = EncodeKey(signer)
+	return EncodeCertificates(der), key, err
+}
+
+// CreateAuthority writes a new authority to an existing directory. It never
+// replaces one.
+func CreateAuthority(dir string) (*Authority, error) {
+	certificate, key, err := NewAuthority()
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +113,7 @@ func CreateAuthority(dir string) (*Authority, error) {
 		name string
 		data []byte
 		mode fs.FileMode
-	}{{KeyFile, encodedKey, 0o600}, {CertificateFile, EncodeCertificates(der), 0o644}} {
+	}{{KeyFile, key, 0o600}, {CertificateFile, certificate, 0o644}} {
 		if err := createFile(filepath.Join(dir, f.name), f.data, f.mode); err != nil {
 			return nil, err
 		}
@@ -143,6 +150,29 @@ func loadAuthority(dir string) (*Authority, error) {
 	if err != nil {
 		return nil, err
 	}
+	morePEM, err := os.ReadFile(filepath.Join(dir, TrustedFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	return ParseAuthority(certPEM, keyPEM, morePEM)
+}
+
+// LoadPin reads the hash of the authority in dir. It doesn't need the key.
+func LoadPin(dir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, CertificateFile))
+	if err != nil {
+		return "", err
+	}
+	list, err := DecodeCertificates(data)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", filepath.Join(dir, CertificateFile), err)
+	}
+	return PinOf(list[0]), nil
+}
+
+// ParseAuthority reads an authority from the content of the files. morePEM can be
+// empty.
+func ParseAuthority(certPEM, keyPEM, morePEM []byte) (*Authority, error) {
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return nil, err
@@ -155,15 +185,12 @@ func loadAuthority(dir string) (*Authority, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", CertificateFile, err)
 	}
-	switch morePEM, err := os.ReadFile(filepath.Join(dir, TrustedFile)); {
-	case err == nil:
+	if len(morePEM) > 0 {
 		more, err := DecodeCertificates(morePEM)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", TrustedFile, err)
 		}
 		trusted = append(trusted, more...)
-	case !errors.Is(err, fs.ErrNotExist):
-		return nil, err
 	}
 	a := &Authority{certificate: trusted[0], key: key}
 	for _, c := range trusted {

@@ -68,9 +68,9 @@ func main() {
 		case keysCommand:
 			os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), os.Stdout, os.Stderr))
 		case clustersCommand:
-			os.Exit(runClusters(ctx, os.Args[2:], os.Getenv(database.URLVariable), os.Stdout, os.Stderr))
+			os.Exit(runClusters(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
 		case agentCACommand:
-			os.Exit(runAgentCA(os.Args[2:], os.Stdout, os.Stderr))
+			os.Exit(runAgentCA(ctx, os.Args[2:], newKubeClient, os.Stdout, os.Stderr))
 		}
 		stop()
 	}

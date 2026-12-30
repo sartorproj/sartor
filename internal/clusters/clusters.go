@@ -67,11 +67,14 @@ type Cluster struct {
 	// SnapshotAt is when the server last had everything there is in the cluster.
 	SnapshotAt *time.Time
 
-	// CertificateExpiresAt is nil when the agent has no certificate that is
-	// accepted.
+	// CertificateExpiresAt is nil when the agent has no certificate, or a revoked
+	// one.
 	CertificateExpiresAt *time.Time
-	Objects              int
-	Problems             []Problem
+	// TokenExpiresAt is that of the token that can be used the longest, and nil
+	// when all of them were used or revoked.
+	TokenExpiresAt *time.Time
+	Objects        int
+	Problems       []Problem
 }
 
 // Collector says how an agent reads one kind of object.
@@ -109,6 +112,9 @@ const (
 	StateUnreachable State = "unreachable"
 	// StateTooOld: the agent is refused until somebody updates it.
 	StateTooOld State = "tooOld"
+	// The agent is refused until it gets a new bootstrap token.
+	StateCertificateRevoked State = "certificateRevoked"
+	StateCertificateExpired State = "certificateExpired"
 )
 
 const (
@@ -124,12 +130,18 @@ func (c Cluster) State(now time.Time) State {
 	if c.RegisteredAt == nil {
 		return StateWaiting
 	}
+	if c.CertificateExpiresAt == nil {
+		return StateCertificateRevoked
+	}
 	last := *c.RegisteredAt
 	if c.LastSeenAt != nil {
 		last = *c.LastSeenAt
 		if c.ClosedAt == nil && now.Sub(last) < seenWithin {
 			return StateConnected
 		}
+	}
+	if !now.Before(*c.CertificateExpiresAt) {
+		return StateCertificateExpired
 	}
 	for _, p := range c.Problems {
 		if p.Code == ProblemAgentTooOld && !p.LastAt.Before(last) {
@@ -171,22 +183,34 @@ type Problem struct {
 
 const maxNameLength = 253
 
-// Create makes a cluster known, so that an agent can register it. A cluster that
-// only has history can be created too, and goes on with it.
-func (s *Store) Create(ctx context.Context, name string, by actor.Actor) error {
+func checkName(name string) error {
 	if name == "" || len(name) > maxNameLength || strings.TrimSpace(name) != name || strings.ContainsFunc(name, unicode.IsControl) {
 		return fmt.Errorf("a cluster needs a name of at most %d characters, without spaces around it", maxNameLength)
 	}
+	return nil
+}
+
+// Create makes a cluster known, so that an agent can register it. A cluster that
+// only has history can be created too, and goes on with it.
+func (s *Store) Create(ctx context.Context, name string, by actor.Actor) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "INSERT INTO clusters (name) VALUES ($1) ON CONFLICT DO NOTHING", name); err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, "INSERT INTO agents (cluster_id, created_by) SELECT id, $2 FROM clusters WHERE name = $1 ON CONFLICT DO NOTHING", name, by)
-		if err == nil && tag.RowsAffected() == 0 {
+		created, err := create(ctx, tx, name, by)
+		if err == nil && !created {
 			return ErrExists
 		}
 		return err
 	})
+}
+
+func create(ctx context.Context, tx pgx.Tx, name string, by actor.Actor) (created bool, err error) {
+	if _, err := tx.Exec(ctx, "INSERT INTO clusters (name) VALUES ($1) ON CONFLICT DO NOTHING", name); err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, "INSERT INTO agents (cluster_id, created_by) SELECT id, $2 FROM clusters WHERE name = $1 ON CONFLICT DO NOTHING", name, by)
+	return tag.RowsAffected() > 0, err
 }
 
 // problemsShown is how long a problem is shown after it was last seen. Agents
@@ -201,7 +225,7 @@ func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
 			collectors, problems []byte
 		)
 		err := rows.Scan(&c.Name, &c.UID, &c.RegisteredAt, &c.Transport, &c.Version, &c.KubernetesVersion, &c.Capabilities,
-			&collectors, &c.ConnectedAt, &c.LastSeenAt, &c.ClosedAt, &c.SnapshotAt, &c.CertificateExpiresAt, &c.Objects, &problems)
+			&collectors, &c.ConnectedAt, &c.LastSeenAt, &c.ClosedAt, &c.SnapshotAt, &c.CertificateExpiresAt, &c.TokenExpiresAt, &c.Objects, &problems)
 		if err != nil {
 			return err
 		}
@@ -211,6 +235,7 @@ func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
 	}, `SELECT c.name, COALESCE(a.cluster_uid, ''), a.registered_at, a.transport, a.version, a.kubernetes_version, a.capabilities,
 		a.collectors, a.connected_at, a.last_seen_at, a.closed_at, a.snapshot_at,
 		(SELECT max(expires_at) FROM agent_certificates WHERE cluster_id = a.cluster_id AND revoked_at IS NULL),
+		(SELECT max(expires_at) FROM agent_tokens WHERE cluster_id = a.cluster_id AND used_at IS NULL AND revoked_at IS NULL),
 		(SELECT count(*) FROM cluster_objects WHERE cluster_id = a.cluster_id),
 		(SELECT COALESCE(jsonb_agg(jsonb_build_object('code', code, 'message', message, 'count', count, 'firstAt', first_at, 'lastAt', last_at)
 			ORDER BY last_at DESC), '[]') FROM agent_problems WHERE cluster_id = a.cluster_id AND last_at > now() - `+problemsShown+`)

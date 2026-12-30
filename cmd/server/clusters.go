@@ -40,37 +40,50 @@ const (
 const (
 	commandCreate = "create"
 	commandRevoke = "revoke"
+	commandSetup  = "setup"
 )
 
 const clustersUsage = `Manage the clusters with an agent in the database of ` + database.URLVariable + `.
 
   server clusters create NAME
   server clusters token NAME [--expires-in 1h] [--replace]
+  server clusters setup NAME --ca-dir DIR --token-secret NAMESPACE/NAME [--expires-in 24h] [--timeout 5m]
   server clusters list
   server clusters revoke NAME
   server clusters remove NAME
 
 "token" prints a bootstrap token, with which an agent registers the cluster once.
 With --replace it may be another cluster than the one that has the name now.
+"setup" does the same for an agent that is installed together with the server. It
+waits for the database, creates the cluster if it is missing, and writes a token
+and the hash of the certificate authority to a Secret, as "token" and "ca-hash".
+It can be repeated: it changes nothing if the cluster is registered, if its
+certificate or tokens were revoked, or if the Secret has a token that can be used.
 "revoke" makes the certificate and the tokens of the agent useless.
 "remove" also forgets what the agent sent. The history of the cluster stays.
 `
 
-func runClusters(ctx context.Context, args []string, url string, out, errOut io.Writer) int {
-	return exitCode(manageClusters(ctx, args, url, out, errOut), errOut)
+func runClusters(ctx context.Context, args []string, url string, kube kubeClient, out, errOut io.Writer) int {
+	return exitCode(manageClusters(ctx, args, url, kube, out, errOut), errOut)
 }
 
-func manageClusters(ctx context.Context, args []string, url string, out, errOut io.Writer) error {
+func manageClusters(ctx context.Context, args []string, url string, kube kubeClient, out, errOut io.Writer) error {
 	fs := newCommand(clustersCommand, clustersUsage, errOut)
 	command, args := subcommand(args)
 	lifetime, replaces, named := time.Hour, false, 1
+	expiresIn := func(value string) (err error) {
+		lifetime, err = parseLifetime(value)
+		return err
+	}
+	var setup setupFlags
 	switch command {
+	case commandSetup:
+		lifetime = 24 * time.Hour // The agent may start much later.
+		fs.Func("expires-in", "", expiresIn)
+		setup.bind(fs)
 	case "token":
 		fs.BoolVar(&replaces, "replace", false, "")
-		fs.Func("expires-in", "", func(value string) (err error) {
-			lifetime, err = parseLifetime(value)
-			return err
-		})
+		fs.Func("expires-in", "", expiresIn)
 	case commandCreate, commandRevoke, "remove":
 	case "list":
 		named = 0
@@ -83,6 +96,9 @@ func manageClusters(ctx context.Context, args []string, url string, out, errOut 
 	}
 	// The command can't tell who runs it.
 	by := actor.Actor{Kind: actor.System, Name: "server clusters", Origin: "command"}
+	if command == commandSetup {
+		return setup.run(ctx, url, name, by, lifetime, kube, errOut)
+	}
 	return withDatabase(ctx, url, func(ctx context.Context, db *database.DB) error {
 		store := clusters.NewStore(db)
 		done := ""
@@ -150,20 +166,23 @@ func timeOrNone(t *time.Time) string {
 
 const agentCAUsage = `Manage the certificate authority for the connections of the agents.
 
-  server agent-ca create --dir DIR
-  server agent-ca hash --dir DIR
+  server agent-ca create --dir DIR | --secret NAMESPACE/NAME
+  server agent-ca hash --dir DIR | --secret NAMESPACE/NAME
 
-"create" writes a new one to an existing directory as ` + pki.CertificateFile + ` and ` + pki.KeyFile + `.
+"create" writes a new one to an existing directory or to a Secret,
+as ` + pki.CertificateFile + ` and ` + pki.KeyFile + `. It never replaces one. With --secret it can be repeated.
 Both print the hash that agents need for --server-ca-hash.
 `
 
-func runAgentCA(args []string, out, errOut io.Writer) int {
-	return exitCode(manageAgentCA(args, out, errOut), errOut)
+func runAgentCA(ctx context.Context, args []string, kube kubeClient, out, errOut io.Writer) int {
+	return exitCode(manageAgentCA(ctx, args, kube, out, errOut), errOut)
 }
 
-func manageAgentCA(args []string, out, errOut io.Writer) error {
+func manageAgentCA(ctx context.Context, args []string, kube kubeClient, out, errOut io.Writer) error {
 	fs := newCommand(agentCACommand, agentCAUsage, errOut)
 	dir := fs.String("dir", "", "")
+	var secret secretName
+	fs.Var(&secret, "secret", "")
 	command, args := subcommand(args)
 	open := pki.LoadAuthority
 	switch command {
@@ -176,10 +195,18 @@ func manageAgentCA(args []string, out, errOut io.Writer) error {
 	if _, err := parseCommand(fs, args, 0); err != nil {
 		return err
 	}
-	if *dir == "" {
-		return errors.New("--dir is missing")
+	var (
+		authority *pki.Authority
+		err       error
+	)
+	switch {
+	case (*dir == "") == (secret.Name == ""):
+		return errors.New("either --dir or --secret is needed")
+	case *dir != "":
+		authority, err = open(*dir)
+	default:
+		authority, err = authorityInSecret(ctx, kube, secret, command == commandCreate)
 	}
-	authority, err := open(*dir)
 	if err != nil {
 		return err
 	}

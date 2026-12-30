@@ -94,22 +94,37 @@ type Signer interface {
 func (s *Store) CreateToken(
 	ctx context.Context, cluster string, by actor.Actor, replaces bool, lifetime time.Duration,
 ) (secret string, expires time.Time, err error) {
-	if lifetime < time.Minute || lifetime > MaxTokenLifetime {
-		return "", time.Time{}, errors.New("a bootstrap token must expire after at least a minute and at most 7 days")
+	if err := checkLifetime(lifetime); err != nil {
+		return "", time.Time{}, err
 	}
-	secret, id := token.New(agentlink.TokenPrefix)
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
 		clusterID, err := lockCluster(ctx, tx, cluster)
 		if err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `INSERT INTO agent_tokens (id, secret_hash, cluster_id, replaces, created_by, expires_at)
-			VALUES ($1, $2, $3, $4, $5, now() + $6) RETURNING expires_at`, id, token.Hash(secret), clusterID, replaces, by, lifetime).Scan(&expires)
+		secret, expires, err = createToken(ctx, tx, clusterID, by, replaces, lifetime)
+		return err
 	})
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	return secret, expires, nil
+}
+
+func checkLifetime(lifetime time.Duration) error {
+	if lifetime < time.Minute || lifetime > MaxTokenLifetime {
+		return errors.New("a bootstrap token must expire after at least a minute and at most 7 days")
+	}
+	return nil
+}
+
+func createToken(
+	ctx context.Context, tx pgx.Tx, cluster int64, by actor.Actor, replaces bool, lifetime time.Duration,
+) (secret string, expires time.Time, err error) {
+	secret, id := token.New(agentlink.TokenPrefix)
+	err = tx.QueryRow(ctx, `INSERT INTO agent_tokens (id, secret_hash, cluster_id, replaces, created_by, expires_at)
+		VALUES ($1, $2, $3, $4, $5, now() + $6) RETURNING expires_at`, id, token.Hash(secret), cluster, replaces, by, lifetime).Scan(&expires)
+	return secret, expires, err
 }
 
 // Registration is what an agent sends to get its first certificate.
