@@ -1,0 +1,136 @@
+{
+ "report": {
+  "data": {
+   "cluster": "example-cluster-a",
+   "comparisonWindow": "720h",
+   "generatedAt": "\u003ctime\u003e",
+   "gpu": {
+    "clusters": [],
+    "efficiency": { "gpuHoursPerMonth": 0, "gpus": 0, "lowConfidenceGPUHoursPerMonth": 0 },
+    "nodes": [],
+    "savings": {
+     "amounts": [],
+     "nodesFreed": 0,
+     "nodesSmaller": 0
+    },
+    "warnings": [
+     {
+      "code": "unlabelledSeries",
+      "message": "Series without the cluster label cluster are ignored: ."
+     }
+    ],
+    "workloads": []
+   },
+   "metricsSource": "Atelier default",
+   "partial": false,
+   "pricing": {
+    "asOf": "2026-12-28",
+    "cpuPricePerCoreHour": 0.038955,
+    "currency": "USD",
+    "memPricePerGiBHour": 0.004373,
+    "provider": "aws",
+    "region": "eu-west-1",
+    "source": "static"
+   },
+   "schemaVersion": 1,
+   "skipped": [],
+   "totals": {
+    "analyzed": 1,
+    "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.09540199999999999, "netPerMonth": 69.64345999999999, "reclaimablePerHour": 0.09540199999999999, "reclaimablePerMonth": 69.64345999999999 },
+    "cpuCores": 2,
+    "lowConfidence": {
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0, "netPerMonth": 0, "reclaimablePerHour": 0, "reclaimablePerMonth": 0 },
+     "cpuCores": 0,
+     "memoryGiB": 0,
+     "workloads": 0
+    },
+    "memoryGiB": 4,
+    "protected": 0,
+    "requestedCpuCores": 4,
+    "requestedMemoryGiB": 8,
+    "signalsUnknown": 1,
+    "underProvisioned": 0,
+    "workloads": 1
+   },
+   "window": "168h",
+   "workloads": [
+    {
+     "confidence": {
+      "level": "high",
+      "reasons": [
+       {
+        "code": "MissingSignals",
+        "impact": 10,
+        "message": "The metrics backend does not tell: OOM kills."
+       }
+      ],
+      "score": 90
+     },
+     "containers": [
+      {
+       "current": {
+        "requests": {
+         "cpu": "2",
+         "memory": "4Gi"
+        }
+       },
+       "name": "app",
+       "p95CPU": "250m",
+       "p95Memory": "300Mi",
+       "p99CPU": "250m",
+       "p99Memory": "300Mi",
+       "recommended": {
+        "limits": {
+         "memory": "2Gi"
+        },
+        "requests": {
+         "cpu": "1",
+         "memory": "2Gi"
+        }
+       }
+      }
+     ],
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.09540199999999999, "netPerMonth": 69.64345999999999, "reclaimablePerHour": 0.09540199999999999, "reclaimablePerMonth": 69.64345999999999 },
+     "cpuCores": 2,
+     "kind": "Deployment",
+     "memoryGiB": 4,
+     "message": "No request or memory limit is too low for the measured usage, but the metrics don't tell whether app ran out of memory or was throttled.",
+     "name": "web",
+     "namespace": "example-namespace",
+     "notes": [],
+     "protected": false,
+     "provisioning": "overProvisioned",
+     "reason": "SignalsUnavailable",
+     "replicas": 2,
+     "requestedCpuCores": 4,
+     "requestedMemoryGiB": 8,
+     "signals": [
+      {
+       "cpuThrottledPercent": 0,
+       "name": "app",
+       "noCPULimit": true
+      }
+     ]
+    }
+   ]
+  },
+  "success": true
+ },
+ "upstream": [
+  "POST /api/v1/query query=count by (gpu_metric) (label_replace({__name__=~\"DCGM_FI_PROF_GR_ENGINE_ACTIVE|DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO|DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_GPU_UTIL_RATIO|DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_USED_BYTES|kube_node_status_capacity|kube_node_status_allocatable|kube_node_created|kube_node_info|kube_node_labels|kube_pod_info|kube_pod_status_phase|kube_pod_created|kube_pod_owner|kube_replicaset_owner|kube_job_owner|kube_pod_container_resource_requests|kube_pod_init_container_resource_requests|kube_pod_init_container_info\", cluster=\"\"}, \"gpu_metric\", \"$1\", \"__name__\", \"(.+)\")) time=0",
+  "POST /api/v1/query query=count(kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"}) time=0",
+  "POST /api/v1/query query=count(kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"}) time=0",
+  "POST /api/v1/query query=count(kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"}) time=0",
+  "POST /api/v1/query query=label_replace(100 * sum_over_time((sum by (container) ((rate(container_cpu_cfs_throttled_periods_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}[5m])) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]) / sum_over_time((sum by (container) ((rate(container_cpu_cfs_periods_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}[5m])) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]), \"sartor_signal\", \"throttled_percent\", \"\", \"\") or label_replace(min_over_time((max by (container) ((container_memory_working_set_bytes{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))) * 0 + time())[7d:5m]), \"sartor_signal\", \"oldest_sample\", \"\", \"\") time=0",
+  "POST /api/v1/query query=label_replace(min((max by (namespace, pod) (kube_pod_created{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\"})) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))), \"sartor_signal\", \"oldest_pod\", \"\", \"\") or label_replace(count(max_over_time(((time() - max by (namespace, pod) (kube_pod_created{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\"})) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"}))))[7d:5m])), \"sartor_signal\", \"pods\", \"\", \"\") or label_replace(count((max_over_time(((time() - max by (namespace, pod) (kube_pod_created{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\"})) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"}))))[7d:5m]) \u003c 3600) unless on (namespace, pod) ((max by (namespace, pod) (kube_pod_created{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\"})) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"}))))), \"sartor_signal\", \"short_lived_pods\", \"\", \"\") or label_replace(max(kube_replicaset_created{cluster=\"example-cluster-a\", namespace=\"example-namespace\"} * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})), \"sartor_signal\", \"last_rollout\", \"\", \"\") time=0",
+  "POST /api/v1/query query=label_replace(sum_over_time((sum by (container) ((clamp_min(max by (namespace, pod, container) (kube_pod_container_status_restarts_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) - (max by (namespace, pod, container) (kube_pod_container_status_restarts_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"} offset 5m) or (max by (namespace, pod, container) (kube_pod_container_status_restarts_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) * 0 and on (namespace, pod) (time() - max by (namespace, pod) (kube_pod_created{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\"}) \u003c 600))), 0)) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]), \"sartor_signal\", \"restarts\", \"\", \"\") or label_replace(count_over_time((max by (container) ((max by (namespace, pod, container) (kube_pod_container_status_last_terminated_reason{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"})) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]), \"sartor_signal\", \"termination_reasons\", \"\", \"\") or label_replace(sum_over_time((sum by (container) (((clamp_min(max by (namespace, pod, container) (kube_pod_container_status_restarts_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) - (max by (namespace, pod, container) (kube_pod_container_status_restarts_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"} offset 5m) or (max by (namespace, pod, container) (kube_pod_container_status_restarts_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) * 0 and on (namespace, pod) (time() - max by (namespace, pod) (kube_pod_created{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\"}) \u003c 600))), 0) \u003e 0) * on (namespace, pod, container) (max by (namespace, pod, container) (kube_pod_container_status_last_terminated_reason{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\", reason=\"OOMKilled\"}) \u003e 0)) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]), \"sartor_signal\", \"oom_kills\", \"\", \"\") or label_replace(sum_over_time((sum by (container) ((clamp_min(max by (namespace, pod, container) (container_oom_events_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) - (max by (namespace, pod, container) (container_oom_events_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"} offset 5m) or (max by (namespace, pod, container) (container_oom_events_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) * 0 and on (namespace, pod) (time() - max by (namespace, pod) (kube_pod_created{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\"}) \u003c 600))), 0)) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]), \"sartor_signal\", \"oom_events\", \"\", \"\") or label_replace(avg_over_time((max by (container) ((max by (namespace, pod, container) (kube_pod_container_resource_limits{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\", resource=\"cpu\"})) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]), \"sartor_signal\", \"cpu_limit\", \"\", \"\") or label_replace(count_over_time((max by (container) ((max by (namespace, pod, container) (kube_pod_container_resource_requests{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"})) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]), \"sartor_signal\", \"requests\", \"\", \"\") time=0",
+  "POST /api/v1/query query=max_over_time((max by (cluster) (max by (cluster) ({__name__=~\"DCGM_FI_PROF_GR_ENGINE_ACTIVE|DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO|DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_GPU_UTIL_RATIO|DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_USED_BYTES\"}) or max by (cluster) (kube_node_status_capacity{resource=~\"nvidia_com_(gpu|gpu_shared|mig_.+)\"} \u003e 0) or max by (cluster) ({__name__=~\"kube_pod_container_resource_requests|kube_pod_init_container_resource_requests\", resource=~\"nvidia_com_(gpu|gpu_shared|mig_.+)\"})))[604799s:3600s]) time=0",
+  "POST /api/v1/query query=quantile_over_time(0.95, (max by (container) ((container_memory_working_set_bytes{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]) time=0",
+  "POST /api/v1/query query=quantile_over_time(0.95, (max by (container) ((rate(container_cpu_usage_seconds_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}[5m])) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]) time=0",
+  "POST /api/v1/query query=quantile_over_time(0.99, (max by (container) ((container_memory_working_set_bytes{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]) time=0",
+  "POST /api/v1/query query=quantile_over_time(0.99, (max by (container) ((rate(container_cpu_usage_seconds_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}[5m])) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))))[7d:5m]) time=0",
+  "POST /api/v1/query query=vector(1) time=0",
+  "POST /api/v1/query_range end=0 query=max by (container) ((container_memory_working_set_bytes{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))) start=0 step=1500",
+  "POST /api/v1/query_range end=0 query=max by (container) ((rate(container_cpu_usage_seconds_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"web-.+\", container!=\"\", container!=\"POD\"}[5m])) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"web\"})))) start=0 step=1500"
+ ]
+}

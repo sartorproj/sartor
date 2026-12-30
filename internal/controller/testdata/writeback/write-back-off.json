@@ -1,0 +1,170 @@
+[
+  {
+    "git": [],
+    "log": [
+      "\"level\"=0 \"msg\"=\"Reconciling Tailoring\" \"name\"=\"web\" \"namespace\"=\"apps\"",
+      "\"msg\"=\"Failed to get usage history\" \"error\"=\"unexpected result type: model.Vector\""
+    ],
+    "queries": 11,
+    "requeue": "6h0m0s",
+    "status": {
+      "conditions": [
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Target workload found",
+          "reason": "TargetFound",
+          "status": "True",
+          "type": "TargetFound"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "No OOM kill reported for the target's pods",
+          "reason": "NoOOMKills",
+          "status": "False",
+          "type": "OOMKilled"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Using FitProfile apps/balanced with the percentile strategy",
+          "reason": "FitProfileResolved",
+          "status": "True",
+          "type": "FitProfileResolved"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Container app needs a cpu request of 375m, it has 250m. Container app needs a memory request of 780Mi, it has 512Mi.",
+          "reason": "RequestsTooLow",
+          "status": "True",
+          "type": "UnderProvisioned"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Confidence is high (80 of 100). The metrics backend does not tell: OOM kills, how the usage compares with earlier weeks.",
+          "reason": "SufficientConfidence",
+          "status": "False",
+          "type": "LowConfidence"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Resource analysis completed",
+          "reason": "AnalysisComplete",
+          "status": "True",
+          "type": "Analyzed"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Recommendations calculated",
+          "reason": "Ready",
+          "status": "True",
+          "type": "Ready"
+        }
+      ],
+      "lastAnalysis": {
+        "analysisWindow": "168h0m0s",
+        "confidence": {
+          "level": "high",
+          "reasons": [
+            {
+              "code": "MissingSignals",
+              "impact": 20,
+              "message": "The metrics backend does not tell: OOM kills, how the usage compares with earlier weeks."
+            }
+          ],
+          "score": 80,
+          "windows": [
+            {
+              "containers": [
+                {
+                  "name": "app",
+                  "p95CPU": "1",
+                  "p95Memory": "600Mi",
+                  "p99CPU": "1",
+                  "p99Memory": "600Mi"
+                }
+              ],
+              "window": "168h0m0s"
+            }
+          ]
+        },
+        "containers": [
+          {
+            "current": {
+              "limits": {
+                "memory": "1Gi"
+              },
+              "requests": {
+                "cpu": "250m",
+                "memory": "512Mi"
+              }
+            },
+            "name": "app",
+            "p95CPU": "1",
+            "p95Memory": "600Mi",
+            "p99CPU": "1",
+            "p99Memory": "600Mi",
+            "recommended": {
+              "limits": {
+                "memory": "780Mi"
+              },
+              "requests": {
+                "cpu": "375m",
+                "memory": "780Mi"
+              }
+            }
+          }
+        ],
+        "signals": [
+          {
+            "cpuThrottledPercent": 0,
+            "name": "app",
+            "noCPULimit": true
+          }
+        ],
+        "timestamp": "2026-01-02T03:04:05Z"
+      },
+      "nextAnalysisTime": "2026-01-02T09:04:05Z",
+      "observedGeneration": 1,
+      "observedTarget": {
+        "group": "apps",
+        "kind": "Deployment",
+        "name": "web",
+        "namespace": "apps"
+      },
+      "profileRecommendation": {
+        "applied": false,
+        "confidence": 0,
+        "evaluatedAt": "2026-01-02T03:04:05Z",
+        "evidence": [
+          {
+            "key": "oomKills",
+            "label": "OOM kills",
+            "value": "unknown"
+          }
+        ],
+        "fitProfileRef": {
+          "name": "balanced"
+        },
+        "matchesActive": true,
+        "parameters": {
+          "maxChangePercent": 50
+        },
+        "pattern": "unknown",
+        "reason": "The usage pattern is not known yet: CPU usage of container app: no history.",
+        "strategy": "percentile"
+      },
+      "provisioning": "underProvisioned",
+      "recommendationHistory": [
+        {
+          "cpuRequestMilli": 375,
+          "memoryRequestMiB": 780,
+          "time": "2026-01-02T03:04:05Z"
+        }
+      ],
+      "scaling": {
+        "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
+      },
+      "targetFound": true
+    },
+    "step": "analyze: write-back is off"
+  }
+]

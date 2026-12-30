@@ -1,0 +1,849 @@
+[
+ {
+  "body": {
+   "data": [
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "name": "api-example-cluster-a",
+     "namespace": "example-namespace",
+     "paused": false,
+     "readyCondition": "",
+     "signalsUnknown": true,
+     "targetFound": true,
+     "targetKind": "Deployment",
+     "targetName": "api",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "name": "deleted-example-cluster-c",
+     "namespace": "example-namespace",
+     "notReadyReason": "TargetNotFound",
+     "paused": false,
+     "readyCondition": "",
+     "signalsUnknown": true,
+     "targetFound": false,
+     "targetKind": "Deployment",
+     "targetName": "deleted",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 0,
+     "fitProfile": "example-profile",
+     "name": "pending-example-cluster-c",
+     "namespace": "example-namespace",
+     "paused": false,
+     "readyCondition": "",
+     "targetFound": false,
+     "targetKind": "Deployment",
+     "targetName": "pending",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 0,
+     "fitProfile": "example-profile",
+     "name": "renamed-example-cluster-b",
+     "namespace": "example-namespace",
+     "paused": false,
+     "readyCondition": "",
+     "targetFound": false,
+     "targetKind": "Deployment",
+     "targetName": "other",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [
+      "HPA"
+     ],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "name": "web",
+     "namespace": "example-namespace",
+     "paused": false,
+     "provisioning": "overProvisioned",
+     "readyCondition": "",
+     "signalsUnknown": true,
+     "targetFound": true,
+     "targetKind": "Deployment",
+     "targetName": "web",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "name": "worker-example-cluster-b",
+     "namespace": "example-namespace",
+     "paused": true,
+     "readyCondition": "",
+     "signalsUnknown": true,
+     "targetFound": true,
+     "targetKind": "Deployment",
+     "targetName": "worker",
+     "vpaDetected": false
+    }
+   ],
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/tailorings",
+  "status": 200
+ },
+ {
+  "body": {
+   "data": [
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "name": "api-example-cluster-a",
+     "namespace": "example-namespace",
+     "paused": false,
+     "readyCondition": "",
+     "signalsUnknown": true,
+     "targetFound": true,
+     "targetKind": "Deployment",
+     "targetName": "api",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "name": "deleted-example-cluster-c",
+     "namespace": "example-namespace",
+     "notReadyReason": "TargetNotFound",
+     "paused": false,
+     "readyCondition": "",
+     "signalsUnknown": true,
+     "targetFound": false,
+     "targetKind": "Deployment",
+     "targetName": "deleted",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 0,
+     "fitProfile": "example-profile",
+     "name": "pending-example-cluster-c",
+     "namespace": "example-namespace",
+     "paused": false,
+     "readyCondition": "",
+     "targetFound": false,
+     "targetKind": "Deployment",
+     "targetName": "pending",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 0,
+     "fitProfile": "example-profile",
+     "name": "renamed-example-cluster-b",
+     "namespace": "example-namespace",
+     "paused": false,
+     "readyCondition": "",
+     "targetFound": false,
+     "targetKind": "Deployment",
+     "targetName": "other",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [
+      "HPA"
+     ],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "name": "web",
+     "namespace": "example-namespace",
+     "paused": false,
+     "provisioning": "overProvisioned",
+     "readyCondition": "",
+     "signalsUnknown": true,
+     "targetFound": true,
+     "targetKind": "Deployment",
+     "targetName": "web",
+     "vpaDetected": false
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "name": "worker-example-cluster-b",
+     "namespace": "example-namespace",
+     "paused": true,
+     "readyCondition": "",
+     "signalsUnknown": true,
+     "targetFound": true,
+     "targetKind": "Deployment",
+     "targetName": "worker",
+     "vpaDetected": false
+    }
+   ],
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/tailorings?namespace=example-namespace",
+  "status": 200
+ },
+ {
+  "body": {
+   "data": [],
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/tailorings?namespace=none",
+  "status": 200
+ },
+ {
+  "body": {
+   "data": {
+    "metadata": {
+     "generation": 1,
+     "labels": {
+      "team": "example"
+     },
+     "name": "web",
+     "namespace": "example-namespace",
+     "resourceVersion": "999"
+    },
+    "spec": {
+     "fitProfileRef": {
+      "name": "example-profile"
+     },
+     "target": {
+      "kind": "Deployment",
+      "name": "web"
+     },
+     "writeBack": {
+      "path": "/web.yaml",
+      "repository": "example-org/example-manifests",
+      "type": "raw"
+     }
+    },
+    "status": {
+     "autoscalers": [
+      {
+       "kind": "HorizontalPodAutoscaler",
+       "name": "web",
+       "utilizationResources": [
+        "cpu"
+       ]
+      }
+     ],
+     "changes": [
+      {
+       "before": [
+        {
+         "name": "app",
+         "requests": {
+          "cpu": "2",
+          "memory": "3Gi"
+         }
+        }
+       ],
+       "createdAt": "\u003ctime\u003e",
+       "mergedAt": "\u003ctime\u003e",
+       "prNumber": 12,
+       "prUrl": "https://example.com/pull/12",
+       "provider": "github",
+       "replicas": 4,
+       "state": "merged",
+       "verification": {
+        "message": "Verified.",
+        "phase": "Verified"
+       },
+       "written": [
+        {
+         "name": "app",
+         "requests": {
+          "cpu": "500m",
+          "memory": "1Gi"
+         }
+        }
+       ]
+      },
+      {
+       "before": [
+        {
+         "name": "app",
+         "requests": {
+          "cpu": "2",
+          "memory": "3Gi"
+         }
+        }
+       ],
+       "createdAt": "2025-12-31T23:00:00Z",
+       "mergedAt": "2026-01-01T00:00:00Z",
+       "prNumber": 3,
+       "prUrl": "https://example.com/pull/3",
+       "provider": "github",
+       "replicas": 4,
+       "state": "merged",
+       "verification": {
+        "message": "Verified.",
+        "phase": "Verified"
+       },
+       "written": [
+        {
+         "name": "app",
+         "requests": {
+          "cpu": "500m",
+          "memory": "1Gi"
+         }
+        }
+       ]
+      }
+     ],
+     "lastAnalysis": {
+      "analysisWindow": "168h0m0s",
+      "containers": [
+       {
+        "current": {
+         "limits": {
+          "cpu": "1",
+          "memory": "1Gi"
+         },
+         "requests": {
+          "cpu": "500m",
+          "memory": "512Mi"
+         }
+        },
+        "name": "app",
+        "recommended": {
+         "limits": {
+          "cpu": "400m",
+          "memory": "512Mi"
+         },
+         "requests": {
+          "cpu": "200m",
+          "memory": "256Mi"
+         }
+        }
+       }
+      ],
+      "explanation": {
+       "autoscalingFit": {
+        "cpu": {
+         "change": false,
+         "currentController": {
+          "kind": ""
+         },
+         "evidence": {},
+         "reason": "",
+         "suggestedController": {
+          "kind": ""
+         }
+        },
+        "memory": {
+         "change": false,
+         "currentController": {
+          "kind": ""
+         },
+         "evidence": {},
+         "reason": "",
+         "suggestedController": {
+          "kind": ""
+         }
+        },
+        "rule": "noChange"
+       },
+       "containers": [
+        {
+         "cpu": {
+          "limit": {
+           "reason": "No cpu usage was measured."
+          },
+          "request": {
+           "steps": [
+            {
+             "basis": "total",
+             "key": "totalMedian",
+             "label": "Median CPU usage of all pods together",
+             "output": {
+              "unit": "millicores",
+              "value": "780"
+             }
+            }
+           ],
+           "value": "100m"
+          }
+         },
+         "guards": [
+          {
+           "clamped": true,
+           "guard": "RuntimeMemoryCap",
+           "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+           "resource": "memory"
+          }
+         ],
+         "memory": {
+          "limit": {},
+          "request": {}
+         },
+         "name": "app",
+         "warnings": [
+          "To lower the memory limit, lower --max-old-space-size=384 together with it."
+         ]
+        }
+       ],
+       "limitRange": {
+        "names": [
+         "example-limits"
+        ]
+       },
+       "policy": {
+        "cpuLimit": "no-limit",
+        "memoryLimit": "limit-equals-request",
+        "memoryRequestPercentile": 95,
+        "runtimeMemoryCap": "enabled",
+        "source": "default"
+       },
+       "strategy": "percentile"
+      },
+      "replicas": 2,
+      "timestamp": "2026-01-02T03:04:05Z"
+     },
+     "observedGeneration": 1,
+     "observedTarget": {
+      "group": "apps",
+      "kind": "Deployment",
+      "name": "web",
+      "namespace": "example-namespace"
+     },
+     "provisioning": "overProvisioned",
+     "targetFound": true
+    }
+   },
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/tailorings/example-namespace/web",
+  "status": 200
+ },
+ {
+  "body": {
+   "data": {
+    "analysisWindow": "168h0m0s",
+    "analyzedAt": "2026-01-02T03:04:05Z",
+    "autoscalingFit": {
+     "cpu": {
+      "change": false,
+      "currentController": {
+       "kind": ""
+      },
+      "evidence": {},
+      "reason": "",
+      "suggestedController": {
+       "kind": ""
+      }
+     },
+     "memory": {
+      "change": false,
+      "currentController": {
+       "kind": ""
+      },
+      "evidence": {},
+      "reason": "",
+      "suggestedController": {
+       "kind": ""
+      }
+     },
+     "rule": "noChange"
+    },
+    "containers": [
+     {
+      "cpu": {
+       "limit": {
+        "reason": "No cpu usage was measured."
+       },
+       "request": {
+        "steps": [
+         {
+          "basis": "total",
+          "key": "totalMedian",
+          "label": "Median CPU usage of all pods together",
+          "output": {
+           "unit": "millicores",
+           "value": "780"
+          }
+         }
+        ],
+        "value": "100m"
+       }
+      },
+      "guards": [
+       {
+        "clamped": true,
+        "guard": "RuntimeMemoryCap",
+        "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+        "resource": "memory"
+       }
+      ],
+      "memory": {
+       "limit": {},
+       "request": {}
+      },
+      "name": "app",
+      "warnings": [
+       "To lower the memory limit, lower --max-old-space-size=384 together with it."
+      ]
+     }
+    ],
+    "limitRange": {
+     "names": [
+      "example-limits"
+     ]
+    },
+    "name": "web",
+    "namespace": "example-namespace",
+    "policy": {
+     "cpuLimit": "no-limit",
+     "memoryLimit": "limit-equals-request",
+     "memoryRequestPercentile": 95,
+     "runtimeMemoryCap": "enabled",
+     "source": "default"
+    },
+    "strategy": "percentile"
+   },
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/tailorings/example-namespace/web/explanation",
+  "status": 200
+ },
+ {
+  "body": {
+   "data": {
+    "metadata": {
+     "generation": 2,
+     "labels": {
+      "team": "example"
+     },
+     "name": "renamed-example-cluster-b",
+     "namespace": "example-namespace",
+     "resourceVersion": "999"
+    },
+    "spec": {
+     "fitProfileRef": {
+      "name": "example-profile"
+     },
+     "target": {
+      "cluster": "example-cluster-b",
+      "kind": "Deployment",
+      "name": "other"
+     },
+     "writeBack": {
+      "path": "example-cluster-b/renamed.yaml",
+      "repository": "example-org/example-manifests",
+      "type": "raw"
+     }
+    },
+    "status": {
+     "observedTarget": {
+      "cluster": "example-cluster-b",
+      "group": "apps",
+      "kind": "Deployment",
+      "name": "renamed",
+      "namespace": "example-namespace"
+     }
+    }
+   },
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/tailorings/example-namespace/renamed-example-cluster-b",
+  "status": 200
+ },
+ {
+  "body": {
+   "data": {
+    "containers": [],
+    "name": "pending-example-cluster-c",
+    "namespace": "example-namespace",
+    "reason": "The Tailoring has not been analyzed yet."
+   },
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/tailorings/example-namespace/pending-example-cluster-c/explanation",
+  "status": 200
+ },
+ {
+  "body": {
+   "error": "tailorings.autoscaling.sartorproj.io \"missing\" not found",
+   "success": false
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/tailorings/example-namespace/missing",
+  "status": 404
+ },
+ {
+  "body": {
+   "error": "Invalid path. Expected /api/v1/tailorings/{namespace}/{name} or /api/v1/tailorings/{namespace}/{name}/explanation",
+   "success": false
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/tailorings/web",
+  "status": 400
+ },
+ {
+  "body": {
+   "error": "Method not allowed",
+   "success": false
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "POST /api/v1/tailorings/example-namespace/web/explanation",
+  "status": 405
+ },
+ {
+  "body": {
+   "data": {
+    "analysisWindow": "168h0m0s",
+    "containers": [
+     {
+      "current": {
+       "limits": {
+        "cpu": "1",
+        "memory": "1Gi"
+       },
+       "requests": {
+        "cpu": "500m",
+        "memory": "512Mi"
+       }
+      },
+      "name": "app",
+      "recommended": {
+       "limits": {
+        "cpu": "400m",
+        "memory": "512Mi"
+       },
+       "requests": {
+        "cpu": "200m",
+        "memory": "256Mi"
+       }
+      }
+     }
+    ],
+    "explanation": {
+     "autoscalingFit": {
+      "cpu": {
+       "change": false,
+       "currentController": {
+        "kind": ""
+       },
+       "evidence": {},
+       "reason": "",
+       "suggestedController": {
+        "kind": ""
+       }
+      },
+      "memory": {
+       "change": false,
+       "currentController": {
+        "kind": ""
+       },
+       "evidence": {},
+       "reason": "",
+       "suggestedController": {
+        "kind": ""
+       }
+      },
+      "rule": "noChange"
+     },
+     "containers": [
+      {
+       "cpu": {
+        "limit": {
+         "reason": "No cpu usage was measured."
+        },
+        "request": {
+         "steps": [
+          {
+           "basis": "total",
+           "key": "totalMedian",
+           "label": "Median CPU usage of all pods together",
+           "output": {
+            "unit": "millicores",
+            "value": "780"
+           }
+          }
+         ],
+         "value": "100m"
+        }
+       },
+       "guards": [
+        {
+         "clamped": true,
+         "guard": "RuntimeMemoryCap",
+         "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+         "resource": "memory"
+        }
+       ],
+       "memory": {
+        "limit": {},
+        "request": {}
+       },
+       "name": "app",
+       "warnings": [
+        "To lower the memory limit, lower --max-old-space-size=384 together with it."
+       ]
+      }
+     ],
+     "limitRange": {
+      "names": [
+       "example-limits"
+      ]
+     },
+     "policy": {
+      "cpuLimit": "no-limit",
+      "memoryLimit": "limit-equals-request",
+      "memoryRequestPercentile": 95,
+      "runtimeMemoryCap": "enabled",
+      "source": "default"
+     },
+     "strategy": "percentile"
+    },
+    "replicas": 2,
+    "timestamp": "2026-01-02T03:04:05Z"
+   },
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/recommendations/example-namespace/web",
+  "status": 200
+ },
+ {
+  "body": {
+   "message": "No analysis available yet",
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/recommendations/example-namespace/pending-example-cluster-c",
+  "status": 200
+ },
+ {
+  "body": {
+   "message": "No analysis available yet",
+   "success": true
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/recommendations/example-namespace/renamed-example-cluster-b",
+  "status": 200
+ },
+ {
+  "body": {
+   "error": "tailorings.autoscaling.sartorproj.io \"missing\" not found",
+   "success": false
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/recommendations/example-namespace/missing",
+  "status": 404
+ },
+ {
+  "body": {
+   "error": "Invalid path. Expected /api/v1/recommendations/{namespace}/{tailoring}",
+   "success": false
+  },
+  "header": {
+   "Content-Type": [
+    "application/json"
+   ]
+  },
+  "request": "GET /api/v1/recommendations/web",
+  "status": 400
+ }
+]

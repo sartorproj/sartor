@@ -1,0 +1,985 @@
+{
+ "answers": [
+  {
+   "error": "refusing to apply without a filter: set cluster, namespace, workload or labelSelector (a pattern of only * matches everything and does not count), or set namespace to exactly \"*\" to apply in every namespace",
+   "tool": "apply_recommendations"
+  },
+  {
+   "args": {
+    "namespace": "*"
+   },
+   "result": {
+    "applied": 0,
+    "dryRun": true,
+    "failed": 0,
+    "matched": 6,
+    "message": "Dry run: nothing was changed. To write these changes to Git, call again with the same filters, offset, dryRun=false and confirm=true.",
+    "offset": 0,
+    "planned": 2,
+    "skipped": 4,
+    "skippedByReason": { "noRecommendation": 1, "paused": 1, "targetChanged": 1, "targetNotFound": 1 },
+    "workloads": [
+     {
+      "changes": [
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "500m",
+        "resource": "cpu",
+        "to": "250m"
+       },
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "512Mi",
+        "resource": "memory",
+        "to": "256Mi"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1",
+        "resource": "cpu",
+        "to": "500m"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1Gi",
+        "resource": "memory",
+        "to": "512Mi"
+       }
+      ],
+      "cluster": "",
+      "result": "planned",
+      "tailoring": {
+       "name": "web",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "kind": "Deployment",
+       "name": "web",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "changes": [
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "500m",
+        "resource": "cpu",
+        "to": "250m"
+       },
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "512Mi",
+        "resource": "memory",
+        "to": "256Mi"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1",
+        "resource": "cpu",
+        "to": "500m"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1Gi",
+        "resource": "memory",
+        "to": "512Mi"
+       }
+      ],
+      "cluster": "example-cluster-a",
+      "result": "planned",
+      "tailoring": {
+       "name": "api-example-cluster-a",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-a",
+       "kind": "Deployment",
+       "name": "api",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-b",
+      "message": "the last analysis is of Deployment example-namespace/renamed in example-cluster-b, and the Tailoring now targets Deployment example-namespace/other in example-cluster-b: wait for the analysis of that workload",
+      "reason": "targetChanged",
+      "result": "skipped",
+      "tailoring": {
+       "name": "renamed-example-cluster-b",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-b",
+       "kind": "Deployment",
+       "name": "other",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-b",
+      "message": "spec.paused is true: recommendations are calculated but never written to Git",
+      "reason": "paused",
+      "result": "skipped",
+      "tailoring": {
+       "name": "worker-example-cluster-b",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-b",
+       "kind": "Deployment",
+       "name": "worker",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-c",
+      "message": "status.targetFound is false: the target workload was not found by the last reconciliation",
+      "reason": "targetNotFound",
+      "result": "skipped",
+      "tailoring": {
+       "name": "deleted-example-cluster-c",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-c",
+       "kind": "Deployment",
+       "name": "deleted",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-c",
+      "message": "no recommendation yet: the Tailoring has not been analyzed, or no container had usage samples",
+      "reason": "noRecommendation",
+      "result": "skipped",
+      "tailoring": {
+       "name": "pending-example-cluster-c",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-c",
+       "kind": "Deployment",
+       "name": "pending",
+       "namespace": "example-namespace"
+      }
+     }
+    ]
+   },
+   "tool": "apply_recommendations"
+  },
+  {
+   "args": {
+    "dryRun": false,
+    "namespace": "*"
+   },
+   "result": {
+    "applied": 0,
+    "dryRun": true,
+    "failed": 0,
+    "matched": 6,
+    "message": "confirm is not true: nothing was changed. To write these changes to Git, call again with the same filters, offset, dryRun=false and confirm=true.",
+    "offset": 0,
+    "planned": 2,
+    "skipped": 4,
+    "skippedByReason": { "noRecommendation": 1, "paused": 1, "targetChanged": 1, "targetNotFound": 1 },
+    "workloads": [
+     {
+      "changes": [
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "500m",
+        "resource": "cpu",
+        "to": "250m"
+       },
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "512Mi",
+        "resource": "memory",
+        "to": "256Mi"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1",
+        "resource": "cpu",
+        "to": "500m"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1Gi",
+        "resource": "memory",
+        "to": "512Mi"
+       }
+      ],
+      "cluster": "",
+      "result": "planned",
+      "tailoring": {
+       "name": "web",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "kind": "Deployment",
+       "name": "web",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "changes": [
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "500m",
+        "resource": "cpu",
+        "to": "250m"
+       },
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "512Mi",
+        "resource": "memory",
+        "to": "256Mi"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1",
+        "resource": "cpu",
+        "to": "500m"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1Gi",
+        "resource": "memory",
+        "to": "512Mi"
+       }
+      ],
+      "cluster": "example-cluster-a",
+      "result": "planned",
+      "tailoring": {
+       "name": "api-example-cluster-a",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-a",
+       "kind": "Deployment",
+       "name": "api",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-b",
+      "message": "the last analysis is of Deployment example-namespace/renamed in example-cluster-b, and the Tailoring now targets Deployment example-namespace/other in example-cluster-b: wait for the analysis of that workload",
+      "reason": "targetChanged",
+      "result": "skipped",
+      "tailoring": {
+       "name": "renamed-example-cluster-b",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-b",
+       "kind": "Deployment",
+       "name": "other",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-b",
+      "message": "spec.paused is true: recommendations are calculated but never written to Git",
+      "reason": "paused",
+      "result": "skipped",
+      "tailoring": {
+       "name": "worker-example-cluster-b",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-b",
+       "kind": "Deployment",
+       "name": "worker",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-c",
+      "message": "status.targetFound is false: the target workload was not found by the last reconciliation",
+      "reason": "targetNotFound",
+      "result": "skipped",
+      "tailoring": {
+       "name": "deleted-example-cluster-c",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-c",
+       "kind": "Deployment",
+       "name": "deleted",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-c",
+      "message": "no recommendation yet: the Tailoring has not been analyzed, or no container had usage samples",
+      "reason": "noRecommendation",
+      "result": "skipped",
+      "tailoring": {
+       "name": "pending-example-cluster-c",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-c",
+       "kind": "Deployment",
+       "name": "pending",
+       "namespace": "example-namespace"
+      }
+     }
+    ]
+   },
+   "tool": "apply_recommendations"
+  },
+  {
+   "args": {
+    "confirm": true,
+    "dryRun": false,
+    "namespace": "*",
+    "offset": 9
+   },
+   "result": {
+    "applied": 0,
+    "dryRun": false,
+    "failed": 0,
+    "matched": 6,
+    "message": "No matching workload has a recommendation to apply. Nothing was changed.",
+    "offset": 9,
+    "planned": 0,
+    "skipped": 0,
+    "skippedByReason": {},
+    "workloads": []
+   },
+   "tool": "apply_recommendations"
+  },
+  {
+   "args": {
+    "confirm": true,
+    "dryRun": false,
+    "workload": "web"
+   },
+   "result": {
+    "applied": 1,
+    "dryRun": false,
+    "failed": 0,
+    "matched": 1,
+    "message": "Applied 1, failed 0, skipped 0.",
+    "offset": 0,
+    "planned": 1,
+    "skipped": 0,
+    "skippedByReason": {},
+    "workloads": [
+     {
+      "changes": [
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "500m",
+        "resource": "cpu",
+        "to": "250m"
+       },
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "512Mi",
+        "resource": "memory",
+        "to": "256Mi"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1",
+        "resource": "cpu",
+        "to": "500m"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1Gi",
+        "resource": "memory",
+        "to": "512Mi"
+       }
+      ],
+      "cluster": "",
+      "commitSha": "sha-1",
+      "outcome": "Created",
+      "pullRequest": {
+       "branch": "sartor/example-namespace/web",
+       "number": 1,
+       "provider": "github",
+       "state": "open",
+       "url": "https://github.example/example-org/example-manifests/pull/1"
+      },
+      "result": "applied",
+      "tailoring": {
+       "name": "web",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "kind": "Deployment",
+       "name": "web",
+       "namespace": "example-namespace"
+      }
+     }
+    ]
+   },
+   "tool": "apply_recommendations"
+  },
+  {
+   "args": {
+    "confirm": true,
+    "dryRun": false,
+    "namespace": "*"
+   },
+   "result": {
+    "applied": 2,
+    "dryRun": false,
+    "failed": 0,
+    "matched": 6,
+    "message": "Applied 2, failed 0, skipped 4.",
+    "offset": 0,
+    "planned": 2,
+    "skipped": 4,
+    "skippedByReason": { "noRecommendation": 1, "paused": 1, "targetChanged": 1, "targetNotFound": 1 },
+    "workloads": [
+     {
+      "changes": [
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "500m",
+        "resource": "cpu",
+        "to": "250m"
+       },
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "512Mi",
+        "resource": "memory",
+        "to": "256Mi"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1",
+        "resource": "cpu",
+        "to": "500m"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1Gi",
+        "resource": "memory",
+        "to": "512Mi"
+       }
+      ],
+      "cluster": "",
+      "outcome": "Unchanged",
+      "pullRequest": {
+       "branch": "sartor/example-namespace/web",
+       "number": 1,
+       "provider": "github",
+       "state": "open",
+       "url": "https://github.example/example-org/example-manifests/pull/1"
+      },
+      "result": "applied",
+      "tailoring": {
+       "name": "web",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "kind": "Deployment",
+       "name": "web",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "changes": [
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "500m",
+        "resource": "cpu",
+        "to": "250m"
+       },
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "512Mi",
+        "resource": "memory",
+        "to": "256Mi"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1",
+        "resource": "cpu",
+        "to": "500m"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1Gi",
+        "resource": "memory",
+        "to": "512Mi"
+       }
+      ],
+      "cluster": "example-cluster-a",
+      "commitSha": "sha-2",
+      "outcome": "Created",
+      "pullRequest": {
+       "branch": "sartor/example-namespace/api-example-cluster-a",
+       "number": 2,
+       "provider": "github",
+       "state": "open",
+       "url": "https://github.example/example-org/example-manifests/pull/2"
+      },
+      "result": "applied",
+      "tailoring": {
+       "name": "api-example-cluster-a",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-a",
+       "kind": "Deployment",
+       "name": "api",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-b",
+      "message": "the last analysis is of Deployment example-namespace/renamed in example-cluster-b, and the Tailoring now targets Deployment example-namespace/other in example-cluster-b: wait for the analysis of that workload",
+      "reason": "targetChanged",
+      "result": "skipped",
+      "tailoring": {
+       "name": "renamed-example-cluster-b",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-b",
+       "kind": "Deployment",
+       "name": "other",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-b",
+      "message": "spec.paused is true: recommendations are calculated but never written to Git",
+      "reason": "paused",
+      "result": "skipped",
+      "tailoring": {
+       "name": "worker-example-cluster-b",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-b",
+       "kind": "Deployment",
+       "name": "worker",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-c",
+      "message": "status.targetFound is false: the target workload was not found by the last reconciliation",
+      "reason": "targetNotFound",
+      "result": "skipped",
+      "tailoring": {
+       "name": "deleted-example-cluster-c",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-c",
+       "kind": "Deployment",
+       "name": "deleted",
+       "namespace": "example-namespace"
+      }
+     },
+     {
+      "cluster": "example-cluster-c",
+      "message": "no recommendation yet: the Tailoring has not been analyzed, or no container had usage samples",
+      "reason": "noRecommendation",
+      "result": "skipped",
+      "tailoring": {
+       "name": "pending-example-cluster-c",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "cluster": "example-cluster-c",
+       "kind": "Deployment",
+       "name": "pending",
+       "namespace": "example-namespace"
+      }
+     }
+    ]
+   },
+   "tool": "apply_recommendations"
+  },
+  {
+   "args": {
+    "confirm": true,
+    "dryRun": false,
+    "workload": "none"
+   },
+   "result": {
+    "applied": 0,
+    "dryRun": false,
+    "failed": 0,
+    "matched": 0,
+    "message": "No matching workload has a recommendation to apply. Nothing was changed.",
+    "offset": 0,
+    "planned": 0,
+    "skipped": 0,
+    "skippedByReason": {},
+    "workloads": []
+   },
+   "tool": "apply_recommendations"
+  }
+ ],
+ "files": {
+  "sartor/example-namespace/api-example-cluster-a": [
+   "apiVersion: apps/v1",
+   "kind: Deployment",
+   "metadata:",
+   "  name: api",
+   "spec:",
+   "  template:",
+   "    spec:",
+   "      containers:",
+   "      - name: app",
+   "        resources:",
+   "          requests:",
+   "            cpu: 250m",
+   "            memory: 256Mi",
+   "          limits:",
+   "            cpu: \"500m\"",
+   "            memory: 512Mi",
+   ""
+  ],
+  "sartor/example-namespace/web": [
+   "apiVersion: apps/v1",
+   "kind: Deployment",
+   "metadata:",
+   "  name: web",
+   "spec:",
+   "  template:",
+   "    spec:",
+   "      containers:",
+   "      - name: app",
+   "        resources:",
+   "          requests:",
+   "            cpu: 250m",
+   "            memory: 256Mi",
+   "          limits:",
+   "            cpu: \"500m\"",
+   "            memory: 512Mi",
+   ""
+  ]
+ },
+ "git": [
+  "FindOpenPullRequest sartor/example-namespace/web",
+  "GetBranchSHA main",
+  "GetFileContent base:/web.yaml",
+  "Commit sartor/example-namespace/web",
+  "CreatePullRequest sartor/example-namespace/web",
+  "FindOpenPullRequest sartor/example-namespace/web",
+  "GetFileContent sha-1:/web.yaml",
+  "FindOpenPullRequest sartor/example-namespace/api-example-cluster-a",
+  "GetBranchSHA main",
+  "GetFileContent base:example-cluster-a/api.yaml",
+  "Commit sartor/example-namespace/api-example-cluster-a",
+  "CreatePullRequest sartor/example-namespace/api-example-cluster-a"
+ ],
+ "pullRequests": [
+  {
+   "Body": "## 🎯 Sartor Resource Recommendations\n\n### Summary\n\n- **Target:** `Deployment/web` in namespace `example-namespace`\n- **Analysis window:** 168h0m0s\n- **Containers modified:** 1\n\n### Changes\n\n#### Container: `app`\n\n**Requests:**\n\n| Resource | Current | Recommended | Change |\n|----------|---------|-------------|--------|\n| CPU | 500m | 250m | -50.0% |\n| Memory | 512Mi | 256Mi | -50.0% |\n\n**Limits:**\n\n| Resource | Current | Recommended | Change |\n|----------|---------|-------------|--------|\n| CPU | 1 | 500m | -50.0% |\n| Memory | 1Gi | 512Mi | -50.0% |\n\n**Guards and warnings:**\n\n- RuntimeMemoryCap guard (memory): The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).\n- To lower the memory limit, lower --max-old-space-size=384 together with it.\n\n\u003cdetails\u003e\n\u003csummary\u003e📊 Metrics Analysis\u003c/summary\u003e\n\nObserved usage during analysis window:\n\n| Metric | Value |\n|--------|-------|\n\n**Calculation method:**\n- Requests are based on the strategy (P95 usage + buffer by default)\n- Memory requests cover the P95 working set of the busiest pod\n- Memory limit policy: limit-equals-request\n- CPU limit policy: no-limit\n- Runtime memory cap guard: enabled\n- Policy source: default\n\n\u003c/details\u003e\n\n### Actions\n\n- **Approve \u0026 Merge:** The changes will be applied on next GitOps sync\n- **Close with `sartor-ignore` label:** Sartor will stop opening PRs for this workload, but keep analyzing it\n- **Close without label:** Sartor will create a new PR on next analysis\n\n---\n*Generated by [Sartor](https://sartorproj.io) - The Kubernetes Resource Tailor*\n\n\n### Autoscalers\n\n- **HorizontalPodAutoscaler `web`: scaling point shifts.** It targets cpu utilization, which is relative to requests; with the new requests the same percentage means a different absolute usage. Review its targets.\n",
+   "HeadSHA": "",
+   "IsMerged": false,
+   "Labels": null,
+   "MergeCommitSHA": "",
+   "MergedAt": null,
+   "Number": 1,
+   "State": "open",
+   "Title": "chore(sartor): right-size Deployment example-namespace/web",
+   "URL": "https://github.example/example-org/example-manifests/pull/1",
+   "Warning": ""
+  },
+  {
+   "Body": "## 🎯 Sartor Resource Recommendations\n\n### Summary\n\n- **Target:** `Deployment/api` in namespace `example-namespace`\n- **Analysis window:** 168h0m0s\n- **Containers modified:** 1\n\n### Changes\n\n#### Container: `app`\n\n**Requests:**\n\n| Resource | Current | Recommended | Change |\n|----------|---------|-------------|--------|\n| CPU | 500m | 250m | -50.0% |\n| Memory | 512Mi | 256Mi | -50.0% |\n\n**Limits:**\n\n| Resource | Current | Recommended | Change |\n|----------|---------|-------------|--------|\n| CPU | 1 | 500m | -50.0% |\n| Memory | 1Gi | 512Mi | -50.0% |\n\n**Guards and warnings:**\n\n- RuntimeMemoryCap guard (memory): The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).\n- To lower the memory limit, lower --max-old-space-size=384 together with it.\n\n\u003cdetails\u003e\n\u003csummary\u003e📊 Metrics Analysis\u003c/summary\u003e\n\nObserved usage during analysis window:\n\n| Metric | Value |\n|--------|-------|\n\n**Calculation method:**\n- Requests are based on the strategy (P95 usage + buffer by default)\n- Memory requests cover the P95 working set of the busiest pod\n- Memory limit policy: limit-equals-request\n- CPU limit policy: no-limit\n- Runtime memory cap guard: enabled\n- Policy source: default\n\n\u003c/details\u003e\n\n### Actions\n\n- **Approve \u0026 Merge:** The changes will be applied on next GitOps sync\n- **Close with `sartor-ignore` label:** Sartor will stop opening PRs for this workload, but keep analyzing it\n- **Close without label:** Sartor will create a new PR on next analysis\n\n---\n*Generated by [Sartor](https://sartorproj.io) - The Kubernetes Resource Tailor*\n",
+   "HeadSHA": "",
+   "IsMerged": false,
+   "Labels": null,
+   "MergeCommitSHA": "",
+   "MergedAt": null,
+   "Number": 2,
+   "State": "open",
+   "Title": "chore(sartor): right-size Deployment example-namespace/api",
+   "URL": "https://github.example/example-org/example-manifests/pull/2",
+   "Warning": ""
+  }
+ ],
+ "status": {
+  "api-example-cluster-a": {
+   "branchName": "sartor/example-namespace/api-example-cluster-a",
+   "changes": [
+    {
+     "before": [
+      {
+       "limits": {
+        "cpu": "1",
+        "memory": "1Gi"
+       },
+       "name": "app",
+       "requests": {
+        "cpu": "500m",
+        "memory": "512Mi"
+       }
+      }
+     ],
+     "createdAt": "\u003ctime\u003e",
+     "prNumber": 2,
+     "prUrl": "https://github.example/example-org/example-manifests/pull/2",
+     "provider": "github",
+     "replicas": 2,
+     "state": "open",
+     "target": {
+      "cluster": "example-cluster-a",
+      "group": "apps",
+      "kind": "Deployment",
+      "name": "api",
+      "namespace": "example-namespace"
+     },
+     "written": [
+      {
+       "limits": {
+        "cpu": "500m",
+        "memory": "512Mi"
+       },
+       "name": "app",
+       "requests": {
+        "cpu": "250m",
+        "memory": "256Mi"
+       }
+      }
+     ]
+    }
+   ],
+   "conditions": [
+    {
+     "lastTransitionTime": "\u003ctime\u003e",
+     "message": "Pull request #2: https://github.example/example-org/example-manifests/pull/2",
+     "reason": "Created",
+     "status": "True",
+     "type": "PRCreated"
+    }
+   ],
+   "lastPRUpdateTime": "\u003ctime\u003e",
+   "observedGeneration": 1,
+   "observedTarget": {
+    "cluster": "example-cluster-a",
+    "group": "apps",
+    "kind": "Deployment",
+    "name": "api",
+    "namespace": "example-namespace"
+   },
+   "prNumber": 2,
+   "prState": "open",
+   "prUrl": "https://github.example/example-org/example-manifests/pull/2",
+   "targetFound": true
+  },
+  "deleted-example-cluster-c": {
+   "conditions": [
+    {
+     "lastTransitionTime": "\u003ctime\u003e",
+     "message": "",
+     "reason": "TargetNotFound",
+     "status": "False",
+     "type": "TargetFound"
+    }
+   ],
+   "observedGeneration": 1,
+   "observedTarget": {
+    "cluster": "example-cluster-c",
+    "group": "apps",
+    "kind": "Deployment",
+    "name": "deleted",
+    "namespace": "example-namespace"
+   }
+  },
+  "pending-example-cluster-c": {},
+  "renamed-example-cluster-b": {
+   "observedGeneration": 1,
+   "observedTarget": {
+    "cluster": "example-cluster-b",
+    "group": "apps",
+    "kind": "Deployment",
+    "name": "renamed",
+    "namespace": "example-namespace"
+   },
+   "targetFound": true
+  },
+  "web": {
+   "autoscalers": [
+    {
+     "kind": "HorizontalPodAutoscaler",
+     "name": "web",
+     "utilizationResources": [
+      "cpu"
+     ]
+    }
+   ],
+   "branchName": "sartor/example-namespace/web",
+   "changes": [
+    {
+     "before": [
+      {
+       "limits": {
+        "cpu": "1",
+        "memory": "1Gi"
+       },
+       "name": "app",
+       "requests": {
+        "cpu": "500m",
+        "memory": "512Mi"
+       }
+      }
+     ],
+     "createdAt": "\u003ctime\u003e",
+     "prNumber": 1,
+     "prUrl": "https://github.example/example-org/example-manifests/pull/1",
+     "provider": "github",
+     "replicas": 2,
+     "state": "open",
+     "target": {
+      "group": "apps",
+      "kind": "Deployment",
+      "name": "web",
+      "namespace": "example-namespace"
+     },
+     "written": [
+      {
+       "limits": {
+        "cpu": "500m",
+        "memory": "512Mi"
+       },
+       "name": "app",
+       "requests": {
+        "cpu": "250m",
+        "memory": "256Mi"
+       }
+      }
+     ]
+    },
+    {
+     "before": [
+      {
+       "name": "app",
+       "requests": {
+        "cpu": "2",
+        "memory": "3Gi"
+       }
+      }
+     ],
+     "createdAt": "\u003ctime\u003e",
+     "mergedAt": "\u003ctime\u003e",
+     "prNumber": 12,
+     "prUrl": "https://example.com/pull/12",
+     "provider": "github",
+     "replicas": 4,
+     "state": "merged",
+     "verification": {
+      "message": "Verified.",
+      "phase": "Verified"
+     },
+     "written": [
+      {
+       "name": "app",
+       "requests": {
+        "cpu": "500m",
+        "memory": "1Gi"
+       }
+      }
+     ]
+    },
+    {
+     "before": [
+      {
+       "name": "app",
+       "requests": {
+        "cpu": "2",
+        "memory": "3Gi"
+       }
+      }
+     ],
+     "createdAt": "2025-12-31T23:00:00Z",
+     "mergedAt": "2026-01-01T00:00:00Z",
+     "prNumber": 3,
+     "prUrl": "https://example.com/pull/3",
+     "provider": "github",
+     "replicas": 4,
+     "state": "merged",
+     "verification": {
+      "message": "Verified.",
+      "phase": "Verified"
+     },
+     "written": [
+      {
+       "name": "app",
+       "requests": {
+        "cpu": "500m",
+        "memory": "1Gi"
+       }
+      }
+     ]
+    }
+   ],
+   "conditions": [
+    {
+     "lastTransitionTime": "\u003ctime\u003e",
+     "message": "Pull request #1: https://github.example/example-org/example-manifests/pull/1",
+     "reason": "Unchanged",
+     "status": "True",
+     "type": "PRCreated"
+    }
+   ],
+   "lastPRUpdateTime": "\u003ctime\u003e",
+   "observedGeneration": 1,
+   "observedTarget": {
+    "group": "apps",
+    "kind": "Deployment",
+    "name": "web",
+    "namespace": "example-namespace"
+   },
+   "prNumber": 1,
+   "prState": "open",
+   "prUrl": "https://github.example/example-org/example-manifests/pull/1",
+   "provisioning": "overProvisioned",
+   "targetFound": true
+  },
+  "worker-example-cluster-b": {
+   "observedGeneration": 1,
+   "observedTarget": {
+    "cluster": "example-cluster-b",
+    "group": "apps",
+    "kind": "Deployment",
+    "name": "worker",
+    "namespace": "example-namespace"
+   },
+   "targetFound": true
+  }
+ },
+ "writes": 3
+}

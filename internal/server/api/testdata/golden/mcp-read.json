@@ -1,0 +1,1548 @@
+[
+ {
+  "result": {
+   "count": 6,
+   "tailorings": [
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       }
+      }
+     ],
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "mode": "active",
+     "name": "api-example-cluster-a",
+     "namespace": "example-namespace",
+     "paused": false,
+     "readyCondition": "",
+     "replicas": 2,
+     "signalsUnknown": true,
+     "targetCluster": "example-cluster-a",
+     "targetFound": true,
+     "targetKind": "Deployment",
+     "targetName": "api",
+     "targetNamespace": "example-namespace",
+     "vpaDetected": false,
+     "writeBackType": "raw"
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       }
+      }
+     ],
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "mode": "active",
+     "name": "deleted-example-cluster-c",
+     "namespace": "example-namespace",
+     "notReadyReason": "TargetNotFound",
+     "paused": false,
+     "readyCondition": "",
+     "replicas": 2,
+     "signalsUnknown": true,
+     "targetCluster": "example-cluster-c",
+     "targetFound": false,
+     "targetKind": "Deployment",
+     "targetName": "deleted",
+     "targetNamespace": "example-namespace",
+     "vpaDetected": false,
+     "writeBackType": "raw"
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 0,
+     "containers": [],
+     "fitProfile": "example-profile",
+     "mode": "active",
+     "name": "pending-example-cluster-c",
+     "namespace": "example-namespace",
+     "paused": false,
+     "readyCondition": "",
+     "targetCluster": "example-cluster-c",
+     "targetFound": false,
+     "targetKind": "Deployment",
+     "targetName": "pending",
+     "targetNamespace": "example-namespace",
+     "vpaDetected": false,
+     "writeBackType": "raw"
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 0,
+     "containers": [],
+     "fitProfile": "example-profile",
+     "mode": "active",
+     "name": "renamed-example-cluster-b",
+     "namespace": "example-namespace",
+     "paused": false,
+     "readyCondition": "",
+     "targetCluster": "example-cluster-b",
+     "targetFound": false,
+     "targetKind": "Deployment",
+     "targetName": "other",
+     "targetNamespace": "example-namespace",
+     "vpaDetected": false,
+     "writeBackType": "raw"
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [
+      "HPA"
+     ],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       }
+      }
+     ],
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "mode": "active",
+     "name": "web",
+     "namespace": "example-namespace",
+     "paused": false,
+     "provisioning": "overProvisioned",
+     "readyCondition": "",
+     "replicas": 2,
+     "signalsUnknown": true,
+     "targetFound": true,
+     "targetKind": "Deployment",
+     "targetName": "web",
+     "targetNamespace": "example-namespace",
+     "vpaDetected": false,
+     "writeBackType": "raw"
+    },
+    {
+     "autoscalerConflicts": 0,
+     "autoscalerKinds": [],
+     "consecutiveFailures": 0,
+     "containerCount": 1,
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       }
+      }
+     ],
+     "fitProfile": "example-profile",
+     "lastAnalysis": "2026-01-02T03:04:05Z",
+     "mode": "paused",
+     "name": "worker-example-cluster-b",
+     "namespace": "example-namespace",
+     "paused": true,
+     "readyCondition": "",
+     "replicas": 2,
+     "signalsUnknown": true,
+     "targetCluster": "example-cluster-b",
+     "targetFound": true,
+     "targetKind": "Deployment",
+     "targetName": "worker",
+     "targetNamespace": "example-namespace",
+     "vpaDetected": false,
+     "writeBackType": "raw"
+    }
+   ]
+  },
+  "tool": "list_tailorings"
+ },
+ {
+  "args": {
+   "namespace": "none"
+  },
+  "result": {
+   "count": 0,
+   "tailorings": []
+  },
+  "tool": "list_tailorings"
+ },
+ {
+  "args": {
+   "name": "web",
+   "namespace": "example-namespace"
+  },
+  "result": {
+   "autoscalingFit": {
+    "cpu": {
+     "change": false,
+     "currentController": {
+      "kind": ""
+     },
+     "evidence": {},
+     "reason": "",
+     "suggestedController": {
+      "kind": ""
+     }
+    },
+    "memory": {
+     "change": false,
+     "currentController": {
+      "kind": ""
+     },
+     "evidence": {},
+     "reason": "",
+     "suggestedController": {
+      "kind": ""
+     }
+    },
+    "rule": "noChange"
+   },
+   "explanation": {
+    "analysisWindow": "168h0m0s",
+    "analyzedAt": "2026-01-02T03:04:05Z",
+    "autoscalingFit": {
+     "cpu": {
+      "change": false,
+      "currentController": {
+       "kind": ""
+      },
+      "evidence": {},
+      "reason": "",
+      "suggestedController": {
+       "kind": ""
+      }
+     },
+     "memory": {
+      "change": false,
+      "currentController": {
+       "kind": ""
+      },
+      "evidence": {},
+      "reason": "",
+      "suggestedController": {
+       "kind": ""
+      }
+     },
+     "rule": "noChange"
+    },
+    "containers": [
+     {
+      "cpu": {
+       "limit": {
+        "reason": "No cpu usage was measured."
+       },
+       "request": {
+        "steps": [
+         {
+          "basis": "total",
+          "key": "totalMedian",
+          "label": "Median CPU usage of all pods together",
+          "output": {
+           "unit": "millicores",
+           "value": "780"
+          }
+         }
+        ],
+        "value": "100m"
+       }
+      },
+      "guards": [
+       {
+        "clamped": true,
+        "guard": "RuntimeMemoryCap",
+        "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+        "resource": "memory"
+       }
+      ],
+      "memory": {
+       "limit": {},
+       "request": {}
+      },
+      "name": "app",
+      "warnings": [
+       "To lower the memory limit, lower --max-old-space-size=384 together with it."
+      ]
+     }
+    ],
+    "limitRange": {
+     "names": [
+      "example-limits"
+     ]
+    },
+    "name": "web",
+    "namespace": "example-namespace",
+    "policy": {
+     "cpuLimit": "no-limit",
+     "memoryLimit": "limit-equals-request",
+     "memoryRequestPercentile": 95,
+     "runtimeMemoryCap": "enabled",
+     "source": "default"
+    },
+    "strategy": "percentile"
+   },
+   "name": "web",
+   "namespace": "example-namespace",
+   "spec": {
+    "fitProfileRef": {
+     "name": "example-profile"
+    },
+    "target": {
+     "kind": "Deployment",
+     "name": "web"
+    },
+    "writeBack": {
+     "path": "/web.yaml",
+     "repository": "example-org/example-manifests",
+     "type": "raw"
+    }
+   },
+   "status": {
+    "autoscalers": [
+     {
+      "kind": "HorizontalPodAutoscaler",
+      "name": "web",
+      "utilizationResources": [
+       "cpu"
+      ]
+     }
+    ],
+    "changes": [
+     {
+      "before": [
+       {
+        "name": "app",
+        "requests": {
+         "cpu": "2",
+         "memory": "3Gi"
+        }
+       }
+      ],
+      "createdAt": "\u003ctime\u003e",
+      "mergedAt": "\u003ctime\u003e",
+      "prNumber": 12,
+      "prUrl": "https://example.com/pull/12",
+      "provider": "github",
+      "replicas": 4,
+      "state": "merged",
+      "verification": {
+       "message": "Verified.",
+       "phase": "Verified"
+      },
+      "written": [
+       {
+        "name": "app",
+        "requests": {
+         "cpu": "500m",
+         "memory": "1Gi"
+        }
+       }
+      ]
+     },
+     {
+      "before": [
+       {
+        "name": "app",
+        "requests": {
+         "cpu": "2",
+         "memory": "3Gi"
+        }
+       }
+      ],
+      "createdAt": "2025-12-31T23:00:00Z",
+      "mergedAt": "2026-01-01T00:00:00Z",
+      "prNumber": 3,
+      "prUrl": "https://example.com/pull/3",
+      "provider": "github",
+      "replicas": 4,
+      "state": "merged",
+      "verification": {
+       "message": "Verified.",
+       "phase": "Verified"
+      },
+      "written": [
+       {
+        "name": "app",
+        "requests": {
+         "cpu": "500m",
+         "memory": "1Gi"
+        }
+       }
+      ]
+     }
+    ],
+    "lastAnalysis": {
+     "analysisWindow": "168h0m0s",
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       }
+      }
+     ],
+     "replicas": 2,
+     "timestamp": "2026-01-02T03:04:05Z"
+    },
+    "observedGeneration": 1,
+    "observedTarget": {
+     "group": "apps",
+     "kind": "Deployment",
+     "name": "web",
+     "namespace": "example-namespace"
+    },
+    "provisioning": "overProvisioned",
+    "targetFound": true
+   }
+  },
+  "tool": "get_tailoring"
+ },
+ {
+  "args": {
+   "name": "renamed-example-cluster-b",
+   "namespace": "example-namespace"
+  },
+  "result": {
+   "explanation": {
+    "containers": [],
+    "name": "renamed-example-cluster-b",
+    "namespace": "example-namespace",
+    "reason": "The Tailoring has not been analyzed yet."
+   },
+   "name": "renamed-example-cluster-b",
+   "namespace": "example-namespace",
+   "spec": {
+    "fitProfileRef": {
+     "name": "example-profile"
+    },
+    "target": {
+     "cluster": "example-cluster-b",
+     "kind": "Deployment",
+     "name": "other"
+    },
+    "writeBack": {
+     "path": "example-cluster-b/renamed.yaml",
+     "repository": "example-org/example-manifests",
+     "type": "raw"
+    }
+   },
+   "status": {
+    "observedTarget": {
+     "cluster": "example-cluster-b",
+     "group": "apps",
+     "kind": "Deployment",
+     "name": "renamed",
+     "namespace": "example-namespace"
+    }
+   }
+  },
+  "tool": "get_tailoring"
+ },
+ {
+  "args": {
+   "name": "missing",
+   "namespace": "example-namespace"
+  },
+  "error": "no Tailoring example-namespace/missing found; use list_tailorings to see the existing Tailorings",
+  "tool": "get_tailoring"
+ },
+ {
+  "args": {
+   "name": "../x",
+   "namespace": "example-namespace"
+  },
+  "error": "invalid name \"../x\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')",
+  "tool": "get_tailoring"
+ },
+ {
+  "args": {
+   "cluster": "example-cluster-a",
+   "container": "app",
+   "namespace": "example-namespace",
+   "resource": "cpu",
+   "window": "30m",
+   "workload": "api"
+  },
+  "result": {
+   "aggregation": "max",
+   "cluster": "example-cluster-a",
+   "container": "app",
+   "kind": "Deployment",
+   "namespace": "example-namespace",
+   "podCount": null,
+   "points": [
+    { "timestamp": 0, "value": 0.5 },
+    { "timestamp": 0, "value": 0.2604166666666667 },
+    { "timestamp": 0, "value": 0.2708333333333333 },
+    { "timestamp": 0, "value": 0.28125 },
+    { "timestamp": 0, "value": 0.2916666666666667 },
+    { "timestamp": 0, "value": 0.3020833333333333 },
+    { "timestamp": 0, "value": 0.3125 },
+    { "timestamp": 0, "value": 0.3229166666666667 },
+    { "timestamp": 0, "value": 0.3333333333333333 },
+    { "timestamp": 0, "value": 0.34375 },
+    { "timestamp": 0, "value": 0.3541666666666667 },
+    { "timestamp": 0, "value": 0.3645833333333333 },
+    { "timestamp": 0, "value": 0.375 },
+    { "timestamp": 0, "value": 0.38541666666666663 },
+    { "timestamp": 0, "value": 0.39583333333333337 },
+    { "timestamp": 0, "value": 0.40625 },
+    { "timestamp": 0, "value": 0.41666666666666663 },
+    { "timestamp": 0, "value": 0.42708333333333337 },
+    { "timestamp": 0, "value": 0.4375 },
+    { "timestamp": 0, "value": 0.44791666666666663 },
+    { "timestamp": 0, "value": 0.45833333333333337 },
+    { "timestamp": 0, "value": 0.46875 },
+    { "timestamp": 0, "value": 0.47916666666666663 },
+    { "timestamp": 0, "value": 0.48958333333333337 },
+    { "timestamp": 0, "value": 0.5 },
+    { "timestamp": 0, "value": 0.2604166666666667 },
+    { "timestamp": 0, "value": 0.2708333333333333 },
+    { "timestamp": 0, "value": 0.28125 },
+    { "timestamp": 0, "value": 0.2916666666666667 },
+    { "timestamp": 0, "value": 0.3020833333333333 },
+    { "timestamp": 0, "value": 0.3125 },
+    { "timestamp": 0, "value": 0.3229166666666667 },
+    { "timestamp": 0, "value": 0.3333333333333333 },
+    { "timestamp": 0, "value": 0.34375 },
+    { "timestamp": 0, "value": 0.3541666666666667 },
+    { "timestamp": 0, "value": 0.3645833333333333 },
+    { "timestamp": 0, "value": 0.375 },
+    { "timestamp": 0, "value": 0.38541666666666663 },
+    { "timestamp": 0, "value": 0.39583333333333337 },
+    { "timestamp": 0, "value": 0.40625 },
+    { "timestamp": 0, "value": 0.41666666666666663 },
+    { "timestamp": 0, "value": 0.42708333333333337 },
+    { "timestamp": 0, "value": 0.4375 },
+    { "timestamp": 0, "value": 0.44791666666666663 },
+    { "timestamp": 0, "value": 0.45833333333333337 },
+    { "timestamp": 0, "value": 0.46875 },
+    { "timestamp": 0, "value": 0.47916666666666663 },
+    { "timestamp": 0, "value": 0.48958333333333337 },
+    { "timestamp": 0, "value": 0.5 },
+    { "timestamp": 0, "value": 0.2604166666666667 },
+    { "timestamp": 0, "value": 0.2708333333333333 },
+    { "timestamp": 0, "value": 0.28125 },
+    { "timestamp": 0, "value": 0.2916666666666667 },
+    { "timestamp": 0, "value": 0.3020833333333333 },
+    { "timestamp": 0, "value": 0.3125 },
+    { "timestamp": 0, "value": 0.3229166666666667 },
+    { "timestamp": 0, "value": 0.3333333333333333 },
+    { "timestamp": 0, "value": 0.34375 },
+    { "timestamp": 0, "value": 0.3541666666666667 },
+    { "timestamp": 0, "value": 0.3645833333333333 },
+    { "timestamp": 0, "value": 0.375 },
+    { "timestamp": 0, "value": 0.38541666666666663 },
+    { "timestamp": 0, "value": 0.39583333333333337 },
+    { "timestamp": 0, "value": 0.40625 },
+    { "timestamp": 0, "value": 0.41666666666666663 },
+    { "timestamp": 0, "value": 0.42708333333333337 },
+    { "timestamp": 0, "value": 0.4375 },
+    { "timestamp": 0, "value": 0.44791666666666663 },
+    { "timestamp": 0, "value": 0.45833333333333337 },
+    { "timestamp": 0, "value": 0.46875 },
+    { "timestamp": 0, "value": 0.47916666666666663 },
+    { "timestamp": 0, "value": 0.48958333333333337 },
+    { "timestamp": 0, "value": 0.5 },
+    { "timestamp": 0, "value": 0.2604166666666667 },
+    { "timestamp": 0, "value": 0.2708333333333333 },
+    { "timestamp": 0, "value": 0.28125 },
+    { "timestamp": 0, "value": 0.2916666666666667 },
+    { "timestamp": 0, "value": 0.3020833333333333 },
+    { "timestamp": 0, "value": 0.3125 },
+    { "timestamp": 0, "value": 0.3229166666666667 },
+    { "timestamp": 0, "value": 0.3333333333333333 },
+    { "timestamp": 0, "value": 0.34375 },
+    { "timestamp": 0, "value": 0.3541666666666667 },
+    { "timestamp": 0, "value": 0.3645833333333333 },
+    { "timestamp": 0, "value": 0.375 },
+    { "timestamp": 0, "value": 0.38541666666666663 },
+    { "timestamp": 0, "value": 0.39583333333333337 },
+    { "timestamp": 0, "value": 0.40625 },
+    { "timestamp": 0, "value": 0.41666666666666663 },
+    { "timestamp": 0, "value": 0.42708333333333337 },
+    { "timestamp": 0, "value": 0.4375 },
+    { "timestamp": 0, "value": 0.44791666666666663 },
+    { "timestamp": 0, "value": 0.45833333333333337 },
+    { "timestamp": 0, "value": 0.46875 },
+    { "timestamp": 0, "value": 0.47916666666666663 },
+    { "timestamp": 0, "value": 0.48958333333333337 },
+    { "timestamp": 0, "value": 0.5 },
+    { "timestamp": 0, "value": 0.2604166666666667 },
+    { "timestamp": 0, "value": 0.2708333333333333 },
+    { "timestamp": 0, "value": 0.28125 },
+    { "timestamp": 0, "value": 0.2916666666666667 },
+    { "timestamp": 0, "value": 0.3020833333333333 },
+    { "timestamp": 0, "value": 0.3125 },
+    { "timestamp": 0, "value": 0.3229166666666667 },
+    { "timestamp": 0, "value": 0.3333333333333333 },
+    { "timestamp": 0, "value": 0.34375 },
+    { "timestamp": 0, "value": 0.3541666666666667 },
+    { "timestamp": 0, "value": 0.3645833333333333 },
+    { "timestamp": 0, "value": 0.375 },
+    { "timestamp": 0, "value": 0.38541666666666663 },
+    { "timestamp": 0, "value": 0.39583333333333337 },
+    { "timestamp": 0, "value": 0.40625 },
+    { "timestamp": 0, "value": 0.41666666666666663 },
+    { "timestamp": 0, "value": 0.42708333333333337 },
+    { "timestamp": 0, "value": 0.4375 },
+    { "timestamp": 0, "value": 0.44791666666666663 },
+    { "timestamp": 0, "value": 0.45833333333333337 },
+    { "timestamp": 0, "value": 0.46875 },
+    { "timestamp": 0, "value": 0.47916666666666663 },
+    { "timestamp": 0, "value": 0.48958333333333337 },
+    { "timestamp": 0, "value": 0.5 }
+   ],
+   "rateWindow": "5m0s",
+   "resourceType": "cpu",
+   "stepSeconds": 15,
+   "unit": "cores",
+   "window": "30m0s",
+   "workload": "api"
+  },
+  "tool": "get_workload_metrics",
+  "upstream": [
+   "POST /api/v1/query query=count(kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"api\"}) time=0",
+   "POST /api/v1/query_range end=0 query=max(max by (namespace, pod) ((rate(container_cpu_usage_seconds_total{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"api-.+\", container=\"app\"}[5m])) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"api\"}))))) start=0 step=15"
+  ]
+ },
+ {
+  "args": {
+   "aggregation": "sum",
+   "cluster": "example-cluster-a",
+   "container": "app",
+   "namespace": "example-namespace",
+   "resource": "memory",
+   "window": "30m",
+   "workload": "api"
+  },
+  "result": {
+   "aggregation": "sum",
+   "cluster": "example-cluster-a",
+   "container": "app",
+   "kind": "Deployment",
+   "namespace": "example-namespace",
+   "podCount": null,
+   "points": [
+    { "timestamp": 0, "value": 600 },
+    { "timestamp": 0, "value": 312.5 },
+    { "timestamp": 0, "value": 325 },
+    { "timestamp": 0, "value": 337.5 },
+    { "timestamp": 0, "value": 350 },
+    { "timestamp": 0, "value": 362.5 },
+    { "timestamp": 0, "value": 375 },
+    { "timestamp": 0, "value": 387.5 },
+    { "timestamp": 0, "value": 400 },
+    { "timestamp": 0, "value": 412.5 },
+    { "timestamp": 0, "value": 425 },
+    { "timestamp": 0, "value": 437.5 },
+    { "timestamp": 0, "value": 450 },
+    { "timestamp": 0, "value": 462.49999999999994 },
+    { "timestamp": 0, "value": 475.00000000000006 },
+    { "timestamp": 0, "value": 487.5 },
+    { "timestamp": 0, "value": 499.99999999999994 },
+    { "timestamp": 0, "value": 512.5 },
+    { "timestamp": 0, "value": 525 },
+    { "timestamp": 0, "value": 537.5 },
+    { "timestamp": 0, "value": 550 },
+    { "timestamp": 0, "value": 562.5 },
+    { "timestamp": 0, "value": 575 },
+    { "timestamp": 0, "value": 587.5 },
+    { "timestamp": 0, "value": 600 },
+    { "timestamp": 0, "value": 312.5 },
+    { "timestamp": 0, "value": 325 },
+    { "timestamp": 0, "value": 337.5 },
+    { "timestamp": 0, "value": 350 },
+    { "timestamp": 0, "value": 362.5 },
+    { "timestamp": 0, "value": 375 },
+    { "timestamp": 0, "value": 387.5 },
+    { "timestamp": 0, "value": 400 },
+    { "timestamp": 0, "value": 412.5 },
+    { "timestamp": 0, "value": 425 },
+    { "timestamp": 0, "value": 437.5 },
+    { "timestamp": 0, "value": 450 },
+    { "timestamp": 0, "value": 462.49999999999994 },
+    { "timestamp": 0, "value": 475.00000000000006 },
+    { "timestamp": 0, "value": 487.5 },
+    { "timestamp": 0, "value": 499.99999999999994 },
+    { "timestamp": 0, "value": 512.5 },
+    { "timestamp": 0, "value": 525 },
+    { "timestamp": 0, "value": 537.5 },
+    { "timestamp": 0, "value": 550 },
+    { "timestamp": 0, "value": 562.5 },
+    { "timestamp": 0, "value": 575 },
+    { "timestamp": 0, "value": 587.5 },
+    { "timestamp": 0, "value": 600 },
+    { "timestamp": 0, "value": 312.5 },
+    { "timestamp": 0, "value": 325 },
+    { "timestamp": 0, "value": 337.5 },
+    { "timestamp": 0, "value": 350 },
+    { "timestamp": 0, "value": 362.5 },
+    { "timestamp": 0, "value": 375 },
+    { "timestamp": 0, "value": 387.5 },
+    { "timestamp": 0, "value": 400 },
+    { "timestamp": 0, "value": 412.5 },
+    { "timestamp": 0, "value": 425 },
+    { "timestamp": 0, "value": 437.5 },
+    { "timestamp": 0, "value": 450 },
+    { "timestamp": 0, "value": 462.49999999999994 },
+    { "timestamp": 0, "value": 475.00000000000006 },
+    { "timestamp": 0, "value": 487.5 },
+    { "timestamp": 0, "value": 499.99999999999994 },
+    { "timestamp": 0, "value": 512.5 },
+    { "timestamp": 0, "value": 525 },
+    { "timestamp": 0, "value": 537.5 },
+    { "timestamp": 0, "value": 550 },
+    { "timestamp": 0, "value": 562.5 },
+    { "timestamp": 0, "value": 575 },
+    { "timestamp": 0, "value": 587.5 },
+    { "timestamp": 0, "value": 600 },
+    { "timestamp": 0, "value": 312.5 },
+    { "timestamp": 0, "value": 325 },
+    { "timestamp": 0, "value": 337.5 },
+    { "timestamp": 0, "value": 350 },
+    { "timestamp": 0, "value": 362.5 },
+    { "timestamp": 0, "value": 375 },
+    { "timestamp": 0, "value": 387.5 },
+    { "timestamp": 0, "value": 400 },
+    { "timestamp": 0, "value": 412.5 },
+    { "timestamp": 0, "value": 425 },
+    { "timestamp": 0, "value": 437.5 },
+    { "timestamp": 0, "value": 450 },
+    { "timestamp": 0, "value": 462.49999999999994 },
+    { "timestamp": 0, "value": 475.00000000000006 },
+    { "timestamp": 0, "value": 487.5 },
+    { "timestamp": 0, "value": 499.99999999999994 },
+    { "timestamp": 0, "value": 512.5 },
+    { "timestamp": 0, "value": 525 },
+    { "timestamp": 0, "value": 537.5 },
+    { "timestamp": 0, "value": 550 },
+    { "timestamp": 0, "value": 562.5 },
+    { "timestamp": 0, "value": 575 },
+    { "timestamp": 0, "value": 587.5 },
+    { "timestamp": 0, "value": 600 },
+    { "timestamp": 0, "value": 312.5 },
+    { "timestamp": 0, "value": 325 },
+    { "timestamp": 0, "value": 337.5 },
+    { "timestamp": 0, "value": 350 },
+    { "timestamp": 0, "value": 362.5 },
+    { "timestamp": 0, "value": 375 },
+    { "timestamp": 0, "value": 387.5 },
+    { "timestamp": 0, "value": 400 },
+    { "timestamp": 0, "value": 412.5 },
+    { "timestamp": 0, "value": 425 },
+    { "timestamp": 0, "value": 437.5 },
+    { "timestamp": 0, "value": 450 },
+    { "timestamp": 0, "value": 462.49999999999994 },
+    { "timestamp": 0, "value": 475.00000000000006 },
+    { "timestamp": 0, "value": 487.5 },
+    { "timestamp": 0, "value": 499.99999999999994 },
+    { "timestamp": 0, "value": 512.5 },
+    { "timestamp": 0, "value": 525 },
+    { "timestamp": 0, "value": 537.5 },
+    { "timestamp": 0, "value": 550 },
+    { "timestamp": 0, "value": 562.5 },
+    { "timestamp": 0, "value": 575 },
+    { "timestamp": 0, "value": 587.5 },
+    { "timestamp": 0, "value": 600 }
+   ],
+   "resourceType": "memory",
+   "stepSeconds": 15,
+   "unit": "MiB",
+   "window": "30m0s",
+   "workload": "api"
+  },
+  "tool": "get_workload_metrics",
+  "upstream": [
+   "POST /api/v1/query query=count(kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"api\"}) time=0",
+   "POST /api/v1/query_range end=0 query=sum(max by (namespace, pod) ((container_memory_working_set_bytes{cluster=\"example-cluster-a\", namespace=\"example-namespace\", pod=~\"api-.+\", container=\"app\"}) * on (namespace, pod) group_left() (max by (namespace, pod) (label_replace(kube_pod_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"ReplicaSet\"}, \"replicaset\", \"$1\", \"owner_name\", \"(.+)\") * on (namespace, replicaset) group_left() max by (namespace, replicaset) (kube_replicaset_owner{cluster=\"example-cluster-a\", namespace=\"example-namespace\", owner_kind=\"Deployment\", owner_name=\"api\"}))))) start=0 step=15"
+  ]
+ },
+ {
+  "args": {
+   "aggregation": "none",
+   "cluster": "example-cluster-a",
+   "container": "app",
+   "namespace": "example-namespace",
+   "resource": "cpu",
+   "window": "30m",
+   "workload": "api"
+  },
+  "error": "validating \"arguments\": validating root: validating /properties/aggregation: enum: none does not equal any of: [max avg sum]",
+  "tool": "get_workload_metrics"
+ },
+ {
+  "args": {
+   "cluster": "example-cluster-a",
+   "container": "app",
+   "namespace": "example-namespace",
+   "resource": "cpu",
+   "window": "9000h",
+   "workload": "api"
+  },
+  "error": "window must be between 0 and 744h0m0s",
+  "tool": "get_workload_metrics"
+ },
+ {
+  "args": {
+   "cluster": "example-cluster-a",
+   "container": "app",
+   "kind": "Node",
+   "namespace": "example-namespace",
+   "resource": "cpu",
+   "window": "30m",
+   "workload": "api"
+  },
+  "error": "unsupported workload kind \"Node\": it has no target kind definition, or its preset is turned off",
+  "tool": "get_workload_metrics"
+ },
+ {
+  "args": {
+   "cluster": "",
+   "container": "app",
+   "namespace": "example-namespace",
+   "resource": "cpu",
+   "window": "30m",
+   "workload": "api"
+  },
+  "error": "a target cluster is required when the Atelier sets prometheus.clusterLabel (cluster)",
+  "tool": "get_workload_metrics"
+ },
+ {
+  "result": {
+   "byCluster": [
+    {
+     "cluster": "",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.0255595, "netPerMonth": 18.658435, "reclaimablePerHour": 0.0255595, "reclaimablePerMonth": 18.658435 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "tailorings": 1
+    },
+    {
+     "cluster": "example-cluster-a",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.0255595, "netPerMonth": 18.658435, "reclaimablePerHour": 0.0255595, "reclaimablePerMonth": 18.658435 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "tailorings": 1
+    },
+    {
+     "cluster": "example-cluster-b",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.0255595, "netPerMonth": 18.658435, "reclaimablePerHour": 0.0255595, "reclaimablePerMonth": 18.658435 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "tailorings": 1
+    }
+   ],
+   "byNamespace": [
+    {
+     "cluster": "",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.0255595, "netPerMonth": 18.658435, "reclaimablePerHour": 0.0255595, "reclaimablePerMonth": 18.658435 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "namespace": "example-namespace",
+     "tailorings": 1
+    },
+    {
+     "cluster": "example-cluster-a",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.0255595, "netPerMonth": 18.658435, "reclaimablePerHour": 0.0255595, "reclaimablePerMonth": 18.658435 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "namespace": "example-namespace",
+     "tailorings": 1
+    },
+    {
+     "cluster": "example-cluster-b",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.0255595, "netPerMonth": 18.658435, "reclaimablePerHour": 0.0255595, "reclaimablePerMonth": 18.658435 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "namespace": "example-namespace",
+     "tailorings": 1
+    }
+   ],
+   "pricing": {
+    "asOf": "2026-12-28",
+    "cpuPricePerCoreHour": 0.038955,
+    "currency": "USD",
+    "memPricePerGiBHour": 0.004373,
+    "provider": "aws",
+    "region": "eu-west-1",
+    "source": "static"
+   },
+   "tailorings": { "included": 3, "skippedNoAnalysis": 2, "skippedNoCurrentRequest": 0, "skippedNoReplicas": 0, "skippedTargetNotFound": 1, "total": 6 },
+   "totals": {
+    "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.0766785, "netPerMonth": 55.975305, "reclaimablePerHour": 0.0766785, "reclaimablePerMonth": 55.975305 },
+    "cpu": { "increaseCores": 0, "netCores": 1.8, "netPercent": 60, "reclaimableCores": 1.8, "totalRequestedCores": 3 },
+    "memory": { "increaseGiB": 0, "netGiB": 1.5, "netPercent": 50, "reclaimableGiB": 1.5, "totalRequestedGiB": 3 }
+   }
+  },
+  "tool": "get_savings_summary"
+ },
+ {
+  "args": { "cpuPricePerCoreHour": 0.03, "memPricePerGiBHour": 0.004 },
+  "result": {
+   "byCluster": [
+    {
+     "cluster": "",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.019999999999999997, "netPerMonth": 14.599999999999998, "reclaimablePerHour": 0.019999999999999997, "reclaimablePerMonth": 14.599999999999998 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "tailorings": 1
+    },
+    {
+     "cluster": "example-cluster-a",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.019999999999999997, "netPerMonth": 14.599999999999998, "reclaimablePerHour": 0.019999999999999997, "reclaimablePerMonth": 14.599999999999998 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "tailorings": 1
+    },
+    {
+     "cluster": "example-cluster-b",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.019999999999999997, "netPerMonth": 14.599999999999998, "reclaimablePerHour": 0.019999999999999997, "reclaimablePerMonth": 14.599999999999998 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "tailorings": 1
+    }
+   ],
+   "byNamespace": [
+    {
+     "cluster": "",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.019999999999999997, "netPerMonth": 14.599999999999998, "reclaimablePerHour": 0.019999999999999997, "reclaimablePerMonth": 14.599999999999998 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "namespace": "example-namespace",
+     "tailorings": 1
+    },
+    {
+     "cluster": "example-cluster-a",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.019999999999999997, "netPerMonth": 14.599999999999998, "reclaimablePerHour": 0.019999999999999997, "reclaimablePerMonth": 14.599999999999998 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "namespace": "example-namespace",
+     "tailorings": 1
+    },
+    {
+     "cluster": "example-cluster-b",
+     "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.019999999999999997, "netPerMonth": 14.599999999999998, "reclaimablePerHour": 0.019999999999999997, "reclaimablePerMonth": 14.599999999999998 },
+     "cpu": { "increaseCores": 0, "netCores": 0.6, "netPercent": 60, "reclaimableCores": 0.6, "totalRequestedCores": 1 },
+     "memory": { "increaseGiB": 0, "netGiB": 0.5, "netPercent": 50, "reclaimableGiB": 0.5, "totalRequestedGiB": 1 },
+     "namespace": "example-namespace",
+     "tailorings": 1
+    }
+   ],
+   "pricing": {
+    "cpuPricePerCoreHour": 0.03,
+    "memPricePerGiBHour": 0.004,
+    "source": "override"
+   },
+   "tailorings": { "included": 3, "skippedNoAnalysis": 2, "skippedNoCurrentRequest": 0, "skippedNoReplicas": 0, "skippedTargetNotFound": 1, "total": 6 },
+   "totals": {
+    "cost": { "increasePerHour": 0, "increasePerMonth": 0, "netPerHour": 0.06, "netPerMonth": 43.8, "reclaimablePerHour": 0.06, "reclaimablePerMonth": 43.8 },
+    "cpu": { "increaseCores": 0, "netCores": 1.8, "netPercent": 60, "reclaimableCores": 1.8, "totalRequestedCores": 3 },
+    "memory": { "increaseGiB": 0, "netGiB": 1.5, "netPercent": 50, "reclaimableGiB": 1.5, "totalRequestedGiB": 3 }
+   }
+  },
+  "tool": "get_savings_summary"
+ },
+ {
+  "args": { "cpuPricePerCoreHour": -1 },
+  "error": "invalid cpuPricePerCoreHour \"-1\": must be a non-negative number up to 1e+09",
+  "tool": "get_savings_summary"
+ },
+ {
+  "result": {
+   "applyEnabled": true,
+   "limit": 50,
+   "nextOffset": null,
+   "offset": 0,
+   "recommendations": [
+    {
+     "analyzedAt": "2026-01-02T03:04:05Z",
+     "applicable": true,
+     "cluster": "",
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "guards": [
+        {
+         "clamped": true,
+         "guard": "RuntimeMemoryCap",
+         "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+         "resource": "memory"
+        }
+       ],
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       },
+       "warnings": [
+        "To lower the memory limit, lower --max-old-space-size=384 together with it."
+       ]
+      }
+     ],
+     "estimatedSaving": { "cpuCores": 0.6, "memoryGiB": 0.5, "replicas": 2 },
+     "limitRange": {
+      "names": [
+       "example-limits"
+      ]
+     },
+     "policy": {
+      "cpuLimit": "no-limit",
+      "memoryLimit": "limit-equals-request",
+      "memoryRequestPercentile": 95,
+      "runtimeMemoryCap": "enabled",
+      "source": "default"
+     },
+     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "tailoring": {
+      "name": "web",
+      "namespace": "example-namespace"
+     },
+     "target": {
+      "kind": "Deployment",
+      "name": "web",
+      "namespace": "example-namespace"
+     }
+    },
+    {
+     "analyzedAt": "2026-01-02T03:04:05Z",
+     "applicable": true,
+     "cluster": "example-cluster-a",
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "guards": [
+        {
+         "clamped": true,
+         "guard": "RuntimeMemoryCap",
+         "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+         "resource": "memory"
+        }
+       ],
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       },
+       "warnings": [
+        "To lower the memory limit, lower --max-old-space-size=384 together with it."
+       ]
+      }
+     ],
+     "estimatedSaving": { "cpuCores": 0.6, "memoryGiB": 0.5, "replicas": 2 },
+     "limitRange": {
+      "names": [
+       "example-limits"
+      ]
+     },
+     "policy": {
+      "cpuLimit": "no-limit",
+      "memoryLimit": "limit-equals-request",
+      "memoryRequestPercentile": 95,
+      "runtimeMemoryCap": "enabled",
+      "source": "default"
+     },
+     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "tailoring": {
+      "name": "api-example-cluster-a",
+      "namespace": "example-namespace"
+     },
+     "target": {
+      "cluster": "example-cluster-a",
+      "kind": "Deployment",
+      "name": "api",
+      "namespace": "example-namespace"
+     }
+    },
+    {
+     "applicable": false,
+     "cluster": "example-cluster-b",
+     "containers": [],
+     "estimatedSaving": {
+      "unavailable": "noAnalysis"
+     },
+     "notApplicableMessage": "the last analysis is of Deployment example-namespace/renamed in example-cluster-b, and the Tailoring now targets Deployment example-namespace/other in example-cluster-b: wait for the analysis of that workload",
+     "notApplicableReason": "targetChanged",
+     "reason": "The Tailoring has not been analyzed yet.",
+     "tailoring": {
+      "name": "renamed-example-cluster-b",
+      "namespace": "example-namespace"
+     },
+     "target": {
+      "cluster": "example-cluster-b",
+      "kind": "Deployment",
+      "name": "other",
+      "namespace": "example-namespace"
+     }
+    },
+    {
+     "analyzedAt": "2026-01-02T03:04:05Z",
+     "applicable": false,
+     "cluster": "example-cluster-b",
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "guards": [
+        {
+         "clamped": true,
+         "guard": "RuntimeMemoryCap",
+         "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+         "resource": "memory"
+        }
+       ],
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       },
+       "warnings": [
+        "To lower the memory limit, lower --max-old-space-size=384 together with it."
+       ]
+      }
+     ],
+     "estimatedSaving": { "cpuCores": 0.6, "memoryGiB": 0.5, "replicas": 2 },
+     "limitRange": {
+      "names": [
+       "example-limits"
+      ]
+     },
+     "notApplicableMessage": "spec.paused is true: recommendations are calculated but never written to Git",
+     "notApplicableReason": "paused",
+     "policy": {
+      "cpuLimit": "no-limit",
+      "memoryLimit": "limit-equals-request",
+      "memoryRequestPercentile": 95,
+      "runtimeMemoryCap": "enabled",
+      "source": "default"
+     },
+     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "tailoring": {
+      "name": "worker-example-cluster-b",
+      "namespace": "example-namespace"
+     },
+     "target": {
+      "cluster": "example-cluster-b",
+      "kind": "Deployment",
+      "name": "worker",
+      "namespace": "example-namespace"
+     }
+    },
+    {
+     "analyzedAt": "2026-01-02T03:04:05Z",
+     "applicable": false,
+     "cluster": "example-cluster-c",
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "guards": [
+        {
+         "clamped": true,
+         "guard": "RuntimeMemoryCap",
+         "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+         "resource": "memory"
+        }
+       ],
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       },
+       "warnings": [
+        "To lower the memory limit, lower --max-old-space-size=384 together with it."
+       ]
+      }
+     ],
+     "estimatedSaving": {
+      "unavailable": "targetNotFound"
+     },
+     "limitRange": {
+      "names": [
+       "example-limits"
+      ]
+     },
+     "notApplicableMessage": "status.targetFound is false: the target workload was not found by the last reconciliation",
+     "notApplicableReason": "targetNotFound",
+     "policy": {
+      "cpuLimit": "no-limit",
+      "memoryLimit": "limit-equals-request",
+      "memoryRequestPercentile": 95,
+      "runtimeMemoryCap": "enabled",
+      "source": "default"
+     },
+     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "tailoring": {
+      "name": "deleted-example-cluster-c",
+      "namespace": "example-namespace"
+     },
+     "target": {
+      "cluster": "example-cluster-c",
+      "kind": "Deployment",
+      "name": "deleted",
+      "namespace": "example-namespace"
+     }
+    },
+    {
+     "applicable": false,
+     "cluster": "example-cluster-c",
+     "containers": [],
+     "estimatedSaving": {
+      "unavailable": "noAnalysis"
+     },
+     "notApplicableMessage": "no recommendation yet: the Tailoring has not been analyzed, or no container had usage samples",
+     "notApplicableReason": "noRecommendation",
+     "reason": "The Tailoring has not been analyzed yet.",
+     "tailoring": {
+      "name": "pending-example-cluster-c",
+      "namespace": "example-namespace"
+     },
+     "target": {
+      "cluster": "example-cluster-c",
+      "kind": "Deployment",
+      "name": "pending",
+      "namespace": "example-namespace"
+     }
+    }
+   ],
+   "total": 6
+  },
+  "tool": "list_recommendations"
+ },
+ {
+  "args": {
+   "cluster": "*-a"
+  },
+  "result": {
+   "applyEnabled": true,
+   "limit": 50,
+   "nextOffset": null,
+   "offset": 0,
+   "recommendations": [
+    {
+     "analyzedAt": "2026-01-02T03:04:05Z",
+     "applicable": true,
+     "cluster": "example-cluster-a",
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "guards": [
+        {
+         "clamped": true,
+         "guard": "RuntimeMemoryCap",
+         "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+         "resource": "memory"
+        }
+       ],
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       },
+       "warnings": [
+        "To lower the memory limit, lower --max-old-space-size=384 together with it."
+       ]
+      }
+     ],
+     "estimatedSaving": { "cpuCores": 0.6, "memoryGiB": 0.5, "replicas": 2 },
+     "limitRange": {
+      "names": [
+       "example-limits"
+      ]
+     },
+     "policy": {
+      "cpuLimit": "no-limit",
+      "memoryLimit": "limit-equals-request",
+      "memoryRequestPercentile": 95,
+      "runtimeMemoryCap": "enabled",
+      "source": "default"
+     },
+     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "tailoring": {
+      "name": "api-example-cluster-a",
+      "namespace": "example-namespace"
+     },
+     "target": {
+      "cluster": "example-cluster-a",
+      "kind": "Deployment",
+      "name": "api",
+      "namespace": "example-namespace"
+     }
+    }
+   ],
+   "total": 1
+  },
+  "tool": "list_recommendations"
+ },
+ {
+  "args": {
+   "labelSelector": "a b"
+  },
+  "error": "invalid labelSelector: unable to parse requirement: found 'b', expected: in, notin, =, ==, !=, gt, lt",
+  "tool": "list_recommendations"
+ },
+ {
+  "args": { "limit": 1 },
+  "result": {
+   "applyEnabled": true,
+   "limit": 1,
+   "nextOffset": 1,
+   "offset": 0,
+   "recommendations": [
+    {
+     "analyzedAt": "2026-01-02T03:04:05Z",
+     "applicable": true,
+     "cluster": "",
+     "containers": [
+      {
+       "current": {
+        "limits": {
+         "cpu": "1",
+         "memory": "1Gi"
+        },
+        "requests": {
+         "cpu": "500m",
+         "memory": "512Mi"
+        }
+       },
+       "guards": [
+        {
+         "clamped": true,
+         "guard": "RuntimeMemoryCap",
+         "message": "The memory limit was raised from 256Mi to 512Mi to fit --max-old-space-size=384 (env NODE_OPTIONS).",
+         "resource": "memory"
+        }
+       ],
+       "name": "app",
+       "recommended": {
+        "limits": {
+         "cpu": "400m",
+         "memory": "512Mi"
+        },
+        "requests": {
+         "cpu": "200m",
+         "memory": "256Mi"
+        }
+       },
+       "warnings": [
+        "To lower the memory limit, lower --max-old-space-size=384 together with it."
+       ]
+      }
+     ],
+     "estimatedSaving": { "cpuCores": 0.6, "memoryGiB": 0.5, "replicas": 2 },
+     "limitRange": {
+      "names": [
+       "example-limits"
+      ]
+     },
+     "policy": {
+      "cpuLimit": "no-limit",
+      "memoryLimit": "limit-equals-request",
+      "memoryRequestPercentile": 95,
+      "runtimeMemoryCap": "enabled",
+      "source": "default"
+     },
+     "reason": "percentile strategy over 168h0m0s; app cpu request from median cpu usage of all pods together",
+     "tailoring": {
+      "name": "web",
+      "namespace": "example-namespace"
+     },
+     "target": {
+      "kind": "Deployment",
+      "name": "web",
+      "namespace": "example-namespace"
+     }
+    }
+   ],
+   "total": 6
+  },
+  "tool": "list_recommendations"
+ },
+ {
+  "args": { "limit": -1 },
+  "error": "limit must be from 1 to 200",
+  "tool": "list_recommendations"
+ },
+ {
+  "args": {
+   "cluster": "["
+  },
+  "error": "invalid cluster pattern \"[\": syntax error in pattern",
+  "tool": "list_recommendations"
+ },
+ {
+  "error": "discovery is off; start the server with --auto-discover",
+  "tool": "get_gpu_report"
+ }
+]

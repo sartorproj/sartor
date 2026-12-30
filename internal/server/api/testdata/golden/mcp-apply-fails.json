@@ -1,0 +1,94 @@
+{
+ "answers": [
+  {
+   "args": {
+    "confirm": true,
+    "dryRun": false,
+    "workload": "web"
+   },
+   "result": {
+    "applied": 1,
+    "dryRun": false,
+    "failed": 0,
+    "matched": 1,
+    "message": "Applied 1, failed 0, skipped 0.",
+    "offset": 0,
+    "planned": 1,
+    "skipped": 0,
+    "skippedByReason": {},
+    "workloads": [
+     {
+      "changes": [
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "500m",
+        "resource": "cpu",
+        "to": "250m"
+       },
+       {
+        "container": "app",
+        "field": "requests",
+        "from": "512Mi",
+        "resource": "memory",
+        "to": "256Mi"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1",
+        "resource": "cpu",
+        "to": "500m"
+       },
+       {
+        "container": "app",
+        "field": "limits",
+        "from": "1Gi",
+        "resource": "memory",
+        "to": "512Mi"
+       }
+      ],
+      "cluster": "",
+      "commitSha": "sha-1",
+      "outcome": "Created",
+      "pullRequest": {
+       "branch": "sartor/example-namespace/web",
+       "number": 1,
+       "provider": "github",
+       "state": "open",
+       "url": "https://github.example/example-org/example-manifests/pull/1"
+      },
+      "result": "applied",
+      "tailoring": {
+       "name": "web",
+       "namespace": "example-namespace"
+      },
+      "target": {
+       "kind": "Deployment",
+       "name": "web",
+       "namespace": "example-namespace"
+      },
+      "warning": "written to Git, but the Tailoring status could not be updated: status update rejected"
+     }
+    ]
+   },
+   "tool": "apply_recommendations"
+  },
+  {
+   "args": {
+    "confirm": true,
+    "dryRun": false,
+    "workload": "web"
+   },
+   "error": "nothing was changed: bad credentials",
+   "tool": "apply_recommendations"
+  }
+ ],
+ "git": [
+  "FindOpenPullRequest sartor/example-namespace/web",
+  "GetBranchSHA main",
+  "GetFileContent base:/web.yaml",
+  "Commit sartor/example-namespace/web",
+  "CreatePullRequest sartor/example-namespace/web"
+ ]
+}
