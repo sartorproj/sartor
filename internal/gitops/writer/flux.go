@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -489,6 +490,25 @@ func checkTargetPaths(release *yaml.Node, paths []targetkind.Place) error {
 		}
 	}
 	return nil
+}
+
+// OverridingTargetPath returns the first of the target paths of valuesFrom in a
+// HelmRelease that sets something at or above one of the value paths, or below
+// it, and "" when none does.
+func OverridingTargetPath(values ValuePaths, targetPaths []string) string {
+	paths := slices.Collect(maps.Values(values.Containers))
+	if len(paths) == 0 {
+		paths = []string{values.Path}
+	}
+	for _, targetPath := range targetPaths {
+		for _, path := range paths {
+			steps, err := valueSteps(path)
+			if err == nil && targetPath != "" && overlaps(steps, targetPathSteps(targetPath)) {
+				return targetPath
+			}
+		}
+	}
+	return ""
 }
 
 // targetPathSteps splits a path in the syntax of helm's --set.

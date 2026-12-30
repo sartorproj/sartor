@@ -86,6 +86,7 @@ func ForgetTarget(s *autoscalingv1alpha1.TailoringStatus) {
 	s.ProfileRecommendation, s.RecommendationHistory = nil, nil
 	s.VPADetected, s.Autoscalers, s.Scaling = false, nil, nil
 	s.OOMKilledContainers, s.Provisioning = nil, ""
+	s.GitOps, s.ArgoCDApp = nil, ""
 	s.TargetFound, s.ConsecutiveFailures, s.NextAnalysisTime = false, 0, nil
 }
 

@@ -297,6 +297,24 @@ func TestConfigMapOverrides(t *testing.T) {
 	assert.Equal(t, []string{"HelmRelease api reads Secret `tuning` after this ConfigMap. Check that it doesn't set the same values, because those would win."}, res.Notes)
 }
 
+func TestOverridingTargetPath(t *testing.T) {
+	perContainer := ValuePaths{Path: "ignored", Containers: map[string]string{"app": "app.resources", "proxy": "sidecars[name=proxy].resources"}}
+	for _, tt := range []struct {
+		values  ValuePaths
+		targets []string
+		want    string
+	}{
+		{ValuePaths{Path: "resources"}, nil, ""},
+		{ValuePaths{Path: "resources"}, []string{"", "image.tag", "resourcesPreset"}, ""},
+		{ValuePaths{Path: "resources"}, []string{"image.tag", "resources.limits.memory"}, "resources.limits.memory"},
+		{ValuePaths{Path: "web.resources"}, []string{"web"}, "web"},
+		{perContainer, []string{"ignored", "sidecars[1].image"}, ""},
+		{perContainer, []string{"sidecars[0].resources.limits"}, "sidecars[0].resources.limits"},
+	} {
+		assert.Equal(t, tt.want, OverridingTargetPath(tt.values, tt.targets), "%v", tt.targets)
+	}
+}
+
 func TestTargetPathSteps(t *testing.T) {
 	for path, want := range map[string]string{
 		"a.b":        ".a.b",

@@ -258,6 +258,7 @@ func main() {
 		TargetKinds:         targetKinds,
 		ControllerNamespace: controllerNamespace,
 		EnableGitWriteBack:  enableGitWriteBack,
+		OOMPatching:         enableOOMPatching,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Tailoring")
 		os.Exit(1)

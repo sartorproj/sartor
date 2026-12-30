@@ -27,6 +27,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -70,7 +71,7 @@ func (r Reader) Read(
 	wl metricsapi.Workload,
 	logger logr.Logger,
 ) (*analysis.WorkloadView, error) {
-	pod, rollingOut, err := r.getPodSpec(ctx, ns, wl)
+	obj, pod, rollingOut, err := r.getPodSpec(ctx, ns, wl)
 	if err != nil {
 		if client.IgnoreNotFound(err) == nil {
 			return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
@@ -83,7 +84,7 @@ func (r Reader) Read(
 	}
 	view := &analysis.WorkloadView{
 		Current: containerResources(containers), Containers: containers, InitContainers: pod.InitContainers,
-		RollingOut: rollingOut, VPAPolicies: map[string][]scaling.VPAPolicy{},
+		Object: obj, RollingOut: rollingOut, VPAPolicies: map[string][]scaling.VPAPolicy{},
 	}
 	r.readNamespace(ctx, ns, view, logger)
 	view.Autoscalers = r.detectAutoscalers(ctx, ns, wl, logger, view.VPAPolicies)
@@ -107,33 +108,33 @@ func (r Reader) readNamespace(ctx context.Context, ns string, view *analysis.Wor
 	}
 }
 
-// getPodSpec returns the pod spec of the workload's pod template, and whether
-// pods of an earlier template are not replaced yet.
-func (r Reader) getPodSpec(ctx context.Context, ns string, target metricsapi.Workload) (*corev1.PodSpec, bool, error) {
+// getPodSpec returns the workload's metadata, the pod spec of its pod template,
+// and whether pods of an earlier template are not replaced yet.
+func (r Reader) getPodSpec(ctx context.Context, ns string, target metricsapi.Workload) (metav1.Object, *corev1.PodSpec, bool, error) {
 	key := types.NamespacedName{Name: target.Name, Namespace: ns}
 	switch target.Kind {
 	case "Deployment":
 		d := &appsv1.Deployment{}
 		if err := r.Get(ctx, key, d); err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
-		return &d.Spec.Template.Spec, deploymentRolling(d), nil
+		return d, &d.Spec.Template.Spec, deploymentRolling(d), nil
 
 	case "StatefulSet":
 		s := &appsv1.StatefulSet{}
 		if err := r.Get(ctx, key, s); err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
-		return &s.Spec.Template.Spec, statefulSetRolling(s), nil
+		return s, &s.Spec.Template.Spec, statefulSetRolling(s), nil
 
 	case "DaemonSet":
 		d := &appsv1.DaemonSet{}
 		if err := r.Get(ctx, key, d); err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
-		return &d.Spec.Template.Spec, daemonSetRolling(d), nil
+		return d, &d.Spec.Template.Spec, daemonSetRolling(d), nil
 	}
-	return nil, false, fmt.Errorf("unsupported target kind: %s", target.Kind)
+	return nil, nil, false, fmt.Errorf("unsupported target kind: %s", target.Kind)
 }
 
 func deploymentRolling(d *appsv1.Deployment) bool {

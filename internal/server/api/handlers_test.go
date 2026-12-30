@@ -1264,6 +1264,7 @@ func TestAtelierSummary(t *testing.T) {
 		GitProviderType:      "github",
 		GitProviderConnected: true,
 		ArgoCDEnabled:        true,
+		FluxEnabled:          true,
 		ArgoCDConnected:      true,
 		OpenCostEnabled:      true,
 		OpenCostConnected:    true,
@@ -1281,6 +1282,7 @@ func TestAtelierSummary(t *testing.T) {
 
 	assert.Equal(t, summary.PrometheusURL, decoded.PrometheusURL)
 	assert.True(t, decoded.ArgoCDEnabled)
+	assert.True(t, decoded.FluxEnabled)
 	assert.True(t, decoded.OpenCostEnabled)
 	assert.Equal(t, summary.OpenCostURL, decoded.OpenCostURL)
 }

@@ -93,6 +93,8 @@ type WorkloadView struct {
 	Current     map[string]autoscalingv1alpha1.ResourceRequirements
 	Quota       *recommender.ResourceQuota
 	Autoscalers []autoscalingv1alpha1.DetectedAutoscaler
+	// Object is the metadata of the target; nil in metrics-only mode.
+	Object metav1.Object
 	// Replicas is the desired replica count from kube-state-metrics, nil
 	// when it is not reported.
 	Replicas *int32

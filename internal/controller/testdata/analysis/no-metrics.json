@@ -25,6 +25,15 @@
       "name": "api"
     },
     "targetFound": true,
-    "nextAnalysisTime": "2026-01-02T03:09:05Z"
+    "nextAnalysisTime": "2026-01-02T03:09:05Z",
+    "gitOps": {
+      "owners": [],
+      "warnings": [
+        {
+          "reason": "NoOwner",
+          "message": "Sartor found no GitOps tool for this workload. Check that something applies this file."
+        }
+      ]
+    }
   }
 }
