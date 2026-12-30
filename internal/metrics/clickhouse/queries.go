@@ -81,6 +81,8 @@ const (
 	queryRunPods     = "runPods"
 	queryRunUsage    = "runUsage"
 	queryRunOOMKills = "runOOMKills"
+	// usageSeries for pods that end.
+	queryRunUsageSeries = "runUsageSeries"
 
 	// The GPUs of a cluster. They read the names of the DCGM exporter and
 	// kube-state-metrics with every preset.
@@ -115,6 +117,7 @@ const (
 	columnMem       = "mem"
 	columnValue     = "value"
 	columnLabels    = "labels"
+	columnPods      = "pods"
 
 	columnOldestSample = "oldest_sample"
 )
@@ -125,20 +128,21 @@ var resultColumns = map[string][]string{
 	queryContainerUsage: {columnContainer, "cpu_p95", "cpu_p99", "mem_p95", "mem_p99", columnOldestSample},
 	queryPeakPodMemory:  {columnContainer, columnValue},
 	queryUsageHistory:   {columnContainer, "ts", columnCPU, columnMem},
-	queryUsageSeries:    {"ts", columnValue, "pods"},
+	queryUsageSeries:    {"ts", columnValue, columnPods},
 	queryReplicas:       {columnValue},
 	queryScalingSignals: {columnContainer, "cpu_p50", "cpu_max", "cpu_total_p50", "mem_p50", "mem_max", "mem_total_p50"},
 	queryReplicaHistory: {"min_replicas", "median_replicas", "max_replicas"},
 	queryPodCounts:      {"min_replicas", "median_replicas", "max_replicas"},
 	queryThrottling:     {columnContainer, "throttled_percent", "coverage", "cpu_limit", columnOldestSample, "requested"},
 	queryRestarts:       {columnContainer, "restarts", "oom_kills", "oom_events", "last_oom", "oom_memory", "terminations"},
-	queryPodHistory:     {"last_rollout", "oldest_pod", "pods", "short_lived_pods"},
+	queryPodHistory:     {"last_rollout", "oldest_pod", columnPods, "short_lived_pods"},
 	queryWorkloadState:  {"metric", columnLabels, columnValue},
 	queryNodeMemory:     {columnValue},
 	queryFleetUsage:     {"ts", columnCluster, columnCPU, columnMem},
 	queryRunJobs:        {"job", "created", "state"},
 	queryRunPods:        {columnPod, "owner_kind", "owner", "created"},
 	queryRunUsage:       {columnPod, columnContainer, "first_sample", "last_sample", "samples", columnCPU, columnMem},
+	queryRunUsageSeries: {"ts", columnValue, columnPods, "resumed"},
 	queryRunOOMKills:    {columnContainer, "oom_kills", "last_oom", "oom_memory", "known"},
 	queryFleetRequests: {
 		"ts", columnCluster, "cpu_request", "mem_request", "cpu_limit", "mem_limit", "cpu_unlimited", "mem_unlimited",

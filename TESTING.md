@@ -19,7 +19,9 @@ sartor/
 │   │   ├── writer/
 │   │   │   ├── raw_test.go         # Raw YAML writer tests
 │   │   │   ├── helm_test.go        # Helm writer tests
-│   │   │   └── kustomize_test.go   # Kustomize writer tests
+│   │   │   ├── kustomize_test.go   # Kustomize writer tests
+│   │   │   ├── flux_test.go        # HelmRelease and values ConfigMap tests
+│   │   │   └── fluxpatches_test.go # Flux Kustomization patches tests
 │   │   └── argocd/
 │   │       └── client_test.go      # ArgoCD client tests
 │   ├── notification/
@@ -66,6 +68,28 @@ go test ./internal/metrics/clickhouse/...
 They use `SARTOR_CLICKHOUSE_BIN` (for example, to test another version), `bin/clickhouse` or `clickhouse` from `PATH`, in this order. Without a binary they are skipped; CI sets `SARTOR_REQUIRE_CLICKHOUSE=1` to fail instead. The table definitions in `testdata` are copies of those of the OpenTelemetry collector and ClickStack; those of SigNoz are written for the tests.
 
 `TestFleetMatchesPromQL` also needs `promtool` in `PATH`: it evaluates the Prometheus client's queries on the same samples and compares the totals. So does `TestGPUSnapshots`, which reads GPU metrics from both. `TestSnapshotMatchesPromQL` in `internal/metrics/prometheus` needs it too. `make promtool` downloads it to `bin/promtool` (about 110 MB). `SARTOR_REQUIRE_PROMTOOL=1` makes them fail without it.
+
+### Git Providers
+
+`internal/gitops/provider/providertest` holds the tests every Git provider has to pass. They run against fake servers of GitHub and GitLab, without network access.
+
+`TestLive` runs the same tests and some more against a project of a real GitLab. It is meant to be run by hand after a change to the GitLab provider, and CI doesn't run it. It needs both variables and is skipped without them:
+
+| Variable | Value |
+|----------|-------|
+| `GITLAB_TEST_TOKEN` | A token with the scope `api` and at least the role Developer in the project |
+| `GITLAB_TEST_PROJECT` | The path of a project without anything of value, such as `group/project` |
+| `GITLAB_TEST_BASE_URL` | Optional: the address of a self-managed GitLab |
+
+```bash
+go test ./internal/gitops/provider/gitlab/ -count=1 -run TestLive -v
+```
+
+The tests only call paths under that project and never change its default branch: they create a branch to merge into. All their branches and labels have names of the run (`sartor-e2e/<id>/`) and are removed at the end. The merge requests stay, merged or closed, because only owners can delete them.
+
+### Flux Patches
+
+The tests of `flux-kustomization` write-back in `internal/gitops/writer` also build the changed patches with `kustomize`, to show that the workload gets the values. `make kustomize` downloads it to `bin/kustomize`; `kustomize` from `PATH` works too. Without it this part is skipped, and `SARTOR_REQUIRE_KUSTOMIZE=1` makes the tests fail instead.
 
 ### Target Kind Presets
 

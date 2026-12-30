@@ -1,0 +1,7 @@
+# Packages that only tests import. Codecov leaves out *_test.go files by
+# itself, but can't know that these are test code too.
+ignore:
+  - internal/gitops/provider/fake
+  - internal/gitops/provider/gitlab/gitlabtest
+  - internal/gitops/provider/providertest
+  - internal/metrics/metricstest

@@ -19,11 +19,13 @@ package controller
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -46,13 +48,16 @@ func TestNewGitProviderDefaultFactory(t *testing.T) {
 		name    string
 		mutate  func(*autoscalingv1alpha1.GitProviderConfig)
 		secret  map[string]string
+		want    string
 		wantErr string
 	}{
-		{name: "github", secret: token},
+		{name: "github", secret: token, want: provider.TypeGitHub},
 		{name: "gitlab", secret: token, mutate: func(c *autoscalingv1alpha1.GitProviderConfig) { c.Type = autoscalingv1alpha1.GitProviderGitLab },
-			wantErr: `git provider "gitlab" is not supported yet (only github)`},
+			want: provider.TypeGitLab},
+		{name: "gitlab without a token", mutate: func(c *autoscalingv1alpha1.GitProviderConfig) { c.Type = autoscalingv1alpha1.GitProviderGitLab },
+			wantErr: "git provider secret " + wbControllerNS + "/github-token: "},
 		{name: "bitbucket", secret: token, mutate: func(c *autoscalingv1alpha1.GitProviderConfig) { c.Type = autoscalingv1alpha1.GitProviderBitbucket },
-			wantErr: `git provider "bitbucket" is not supported yet (only github)`},
+			wantErr: `git provider "bitbucket" is not supported yet (only github and gitlab)`},
 		{name: "no secretRef", secret: token, mutate: func(c *autoscalingv1alpha1.GitProviderConfig) { c.SecretRef.Name = "" },
 			wantErr: "gitProvider.secretRef.name is required"},
 		{name: "missing Secret", secret: token, mutate: func(c *autoscalingv1alpha1.GitProviderConfig) { c.SecretRef.Name = "other" },
@@ -76,7 +81,7 @@ func TestNewGitProviderDefaultFactory(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, provider.TypeGitHub, p.Name())
+			assert.Equal(t, tt.want, p.Name())
 		})
 	}
 }
@@ -96,14 +101,44 @@ func TestAtelierChecksTheConfiguredGitProvider(t *testing.T) {
 		},
 	}
 
-	assert.True(t, r.checkGitProviderConnection(context.Background(), atelier))
+	_, err := r.checkGitProviderConnection(context.Background(), atelier)
+	require.NoError(t, err)
 	assert.Equal(t, provider.Config{
 		Type: provider.TypeGitLab, BaseURL: "https://gitlab.example.com", Secret: map[string][]byte{"token": []byte("example-token")},
 	}, got)
 	assert.Equal(t, []string{"CheckConnection"}, git.Calls)
+}
 
-	r.NewGitProvider = nil
-	assert.False(t, r.checkGitProviderConnection(context.Background(), atelier), "gitlab is not supported yet")
+func TestGitProviderCondition(t *testing.T) {
+	at := func(d time.Duration) provider.Connection {
+		expiry := time.Now().Add(d)
+		return provider.Connection{TokenExpiresAt: &expiry}
+	}
+	soon := at(tokenExpiryNotice - time.Hour)
+	tests := []struct {
+		name            string
+		connection      provider.Connection
+		err             error
+		status          metav1.ConditionStatus
+		reason, message string
+	}{
+		{"connected", provider.Connection{}, nil, metav1.ConditionTrue, "Connected", "Git provider connection successful"},
+		{"expires later", at(tokenExpiryNotice + time.Hour), nil, metav1.ConditionTrue, "Connected", "Git provider connection successful"},
+		{"expires soon", soon, nil, metav1.ConditionTrue, ReasonTokenExpiresSoon, "Git provider connection successful, but the token expires on " +
+			soon.TokenExpiresAt.UTC().Format(time.DateOnly) + ": replace it in the Secret before then"},
+		{"failed", provider.Connection{}, assert.AnError, metav1.ConditionFalse, "ConnectionFailed",
+			"Failed to connect to Git provider: " + assert.AnError.Error()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			atelier := &autoscalingv1alpha1.Atelier{}
+			(&AtelierReconciler{}).updateGitProviderStatus(atelier, tt.connection, tt.err)
+			assert.Equal(t, tt.err == nil, atelier.Status.GitProviderConnected)
+			c := meta.FindStatusCondition(atelier.Status.Conditions, ConditionTypeGitProviderConnected)
+			require.NotNil(t, c)
+			assert.Equal(t, []string{string(tt.status), tt.reason, tt.message}, []string{string(c.Status), c.Reason, c.Message})
+		})
+	}
 }
 
 func TestWriteBackRepositoryFollowsTheProviderType(t *testing.T) {

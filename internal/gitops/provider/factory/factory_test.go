@@ -28,16 +28,18 @@ import (
 func TestNew(t *testing.T) {
 	token := map[string][]byte{"token": []byte("example-token")}
 
-	p, err := New(provider.Config{Type: provider.TypeGitHub, Secret: token})
-	require.NoError(t, err)
-	assert.Equal(t, provider.TypeGitHub, p.Name())
+	for _, typ := range []string{provider.TypeGitHub, provider.TypeGitLab} {
+		p, err := New(provider.Config{Type: typ, Secret: token})
+		require.NoError(t, err)
+		assert.Equal(t, typ, p.Name())
 
-	p, err = New(provider.Config{Type: provider.TypeGitHub})
-	var secretErr *provider.SecretError
-	require.ErrorAs(t, err, &secretErr)
-	assert.Nil(t, p)
+		p, err = New(provider.Config{Type: typ})
+		var secretErr *provider.SecretError
+		require.ErrorAs(t, err, &secretErr)
+		assert.Nil(t, p)
+	}
 
-	for _, typ := range []string{provider.TypeGitLab, "bitbucket", ""} {
+	for _, typ := range []string{"bitbucket", ""} {
 		p, err := New(provider.Config{Type: typ, Secret: token})
 		require.ErrorIs(t, err, provider.ErrNotSupported, typ)
 		assert.Nil(t, p)

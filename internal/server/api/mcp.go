@@ -126,7 +126,8 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 		Description: "Query the metrics source for the measured CPU (cores) or memory (MiB) usage of one container of a " +
 			"workload over a time window, aggregated across all pods of the workload at each of about 200 steps: " +
 			"max (busiest pod, the default), avg or sum. include [\"podCount\"] adds the number of pods with " +
-			"samples at each step. This is live usage, not a recommendation; use get_tailoring for recommendations.",
+			"samples at each step. For CronJobs, Jobs and other kinds with runs, points with gap: true have no value " +
+			"because no run was going on. This is live usage, not a recommendation; use get_tailoring for recommendations.",
 		InputSchema: mustInputSchema[workloadMetricsInput](func(s *jsonschema.Schema) {
 			s.Properties["resource"].Enum = []any{metrics.ResourceTypeCPU, metrics.ResourceTypeMemory}
 			s.Properties["aggregation"].Enum = []any{
@@ -172,7 +173,7 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 			Name:  toolApplyRecommendations,
 			Title: "Apply recommendations",
 			Description: "Write the recommendations of the workloads matching the filters to Git, through the same " +
-				"write-back as the controller: one pull request per Tailoring on its own branch, an open pull request " +
+				"write-back as the controller: one pull request (merge request on GitLab) per Tailoring on its own branch, an open one " +
 				"is updated instead of duplicated, and values are bounded by the safety rails and the FitProfile's " +
 				"maxChangePercent; the written values satisfy the namespace's LimitRange and keep each memory limit at " +
 				"or above its runtime memory cap floor (notes lists what that changed). " + filterHelp + " At least one filter that can exclude workloads is required, unless " +
