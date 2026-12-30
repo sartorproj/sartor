@@ -52,6 +52,9 @@ func checkParameters(next StrictHandlerFunc, _ string) StrictHandlerFunc {
 		if params := reflect.ValueOf(request).FieldByName("Params"); params.IsValid() {
 			for i := range params.NumField() {
 				name, _, _ := strings.Cut(params.Type().Field(i).Tag.Get("form"), ",")
+				if name == "" {
+					continue // It is a header.
+				}
 				known[name] = true
 				if value, ok := unknownValue(params.Field(i)); ok {
 					return nil, invalid(fmt.Sprintf("%s: %q is not one of its values", name, value))

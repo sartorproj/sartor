@@ -29,6 +29,7 @@ import (
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/token"
 )
@@ -63,9 +64,16 @@ type problem struct {
 	*Refusal
 
 	cluster int64
+	name    string
 	code    ProblemCode
 	message string
+	// event is recorded too, unless the same problem was there shortly before.
+	event *audit.Event
 }
+
+// problemPeriod is how long the same problem doesn't get another event. Agents
+// try again by themselves.
+const problemPeriod = time.Hour
 
 func (p *problem) Unwrap() error { return p.Refusal }
 
@@ -77,11 +85,27 @@ func (s *Store) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	if !errors.As(err, &p) {
 		return err
 	}
-	recorded := s.db.InTx(ctx, func(tx pgx.Tx) error { return addProblem(ctx, tx, p.cluster, p.code, p.message) })
+	recorded := s.db.InTx(ctx, func(tx pgx.Tx) error { return p.record(ctx, tx) })
 	if recorded != nil {
 		return errors.Join(p.Refusal, fmt.Errorf("recording the problem: %w", recorded))
 	}
 	return p.Refusal
+}
+
+func (p *problem) record(ctx context.Context, tx pgx.Tx) error {
+	known := false
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND code = $2 AND last_at > now() - $3::interval)
+		FROM agents a WHERE cluster_id = $1 FOR UPDATE`, p.cluster, p.code, problemPeriod).Scan(&known)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // The cluster was removed in the meantime.
+	}
+	if err != nil {
+		return err
+	}
+	if err := addProblem(ctx, tx, p.cluster, p.code, p.message); err != nil || known || p.event == nil {
+		return err
+	}
+	return audit.Record(ctx, tx, *p.event)
 }
 
 // Signer signs the certificate of an agent.
@@ -102,7 +126,7 @@ func (s *Store) CreateToken(
 		if err != nil {
 			return err
 		}
-		secret, expires, err = createToken(ctx, tx, clusterID, by, replaces, lifetime)
+		secret, expires, err = createToken(ctx, tx, clusterID, cluster, by, replaces, lifetime)
 		return err
 	})
 	if err != nil {
@@ -119,12 +143,16 @@ func checkLifetime(lifetime time.Duration) error {
 }
 
 func createToken(
-	ctx context.Context, tx pgx.Tx, cluster int64, by actor.Actor, replaces bool, lifetime time.Duration,
+	ctx context.Context, tx pgx.Tx, cluster int64, name string, by actor.Actor, replaces bool, lifetime time.Duration,
 ) (secret string, expires time.Time, err error) {
 	secret, id := token.New(agentlink.TokenPrefix)
 	err = tx.QueryRow(ctx, `INSERT INTO agent_tokens (id, secret_hash, cluster_id, replaces, created_by, expires_at)
 		VALUES ($1, $2, $3, $4, $5, now() + $6) RETURNING expires_at`, id, token.Hash(secret), cluster, replaces, by, lifetime).Scan(&expires)
-	return secret, expires, err
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return secret, expires, audit.Record(ctx, tx, event(audit.ClusterTokenCreate, name, by,
+		map[string]any{"tokenId": id, "replaces": replaces, "expiresAt": expires.UTC()}))
 }
 
 // Registration is what an agent sends to get its first certificate.
@@ -159,9 +187,18 @@ func (s *Store) Register(ctx context.Context, r Registration, signer Signer) (Re
 	var out Registered
 	err = s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		out, err = register(ctx, tx, id, r, request, signer)
+		if p := (*problem)(nil); errors.As(err, &p) {
+			p.event = new(registerEvent(p.name, id, r))
+			p.event.Result, p.event.Reason, p.event.Details["problem"] = audit.Failed, p.message, p.code
+		}
 		return err
 	})
 	return out, err
+}
+
+func registerEvent(cluster, tokenID string, r Registration) audit.Event {
+	by := actor.Actor{Kind: actor.Agent, Name: cluster, CredentialID: tokenID, Origin: actor.OriginAgent}
+	return event(audit.ClusterRegister, cluster, by, map[string]any{"clusterUid": r.ClusterUID, "address": r.Address})
 }
 
 func checkUID(uid string) error {
@@ -250,7 +287,12 @@ func register(
 	}
 	_, err = tx.Exec(ctx, `UPDATE agents SET cluster_uid = $2, registered_at = now(), session = session + 1,
 		closed_at = COALESCE(closed_at, now()), takeovers = 0 WHERE cluster_id = $1`, t.cluster, r.ClusterUID)
-	return Registered{Cluster: t.name, Certificate: certificate}, err
+	if err != nil {
+		return Registered{}, err
+	}
+	registered := registerEvent(t.name, id, r)
+	registered.Details["replaced"] = t.uid != "" && t.uid != r.ClusterUID
+	return Registered{Cluster: t.name, Certificate: certificate}, audit.Record(ctx, tx, registered)
 }
 
 // registerAgain answers an agent whose token was used already: by itself, if it
@@ -262,7 +304,7 @@ func registerAgain(t *tokenRow, r Registration, request *x509.CertificateRequest
 	}
 	return Registered{}, &problem{
 		Refusal: refuse(agentv1.RefusalReason_REFUSAL_REASON_TOKEN_USED, "the bootstrap token was already used: create a new one"),
-		cluster: t.cluster, code: ProblemTokenReused,
+		cluster: t.cluster, name: t.name, code: ProblemTokenReused,
 		message: fmt.Sprintf("A bootstrap token that was already used was sent again, from %s. If that wasn't an agent that was "+
 			"installed again, somebody else has the token. Then revoke the cluster's certificate and register it again.", r.Address),
 	}
@@ -278,7 +320,7 @@ func checkCluster(ctx context.Context, tx pgx.Tx, t *tokenRow, r Registration) e
 		return &problem{
 			Refusal: refuse(agentv1.RefusalReason_REFUSAL_REASON_CLUSTER_REGISTERED, "this cluster is already registered under another name: "+
 				"remove that one on the server first, or use its name"),
-			cluster: t.cluster, code: ProblemClusterRegistered,
+			cluster: t.cluster, name: t.name, code: ProblemClusterRegistered,
 			// It is also shown to those who may only see this cluster, so it doesn't
 			// have the other name.
 			message: "An agent wanted to register its cluster under this name, but it is already registered under another one.",
@@ -289,7 +331,7 @@ func checkCluster(ctx context.Context, tx pgx.Tx, t *tokenRow, r Registration) e
 		return &problem{
 			Refusal: refuse(agentv1.RefusalReason_REFUSAL_REASON_OTHER_CLUSTER, "the bootstrap token is for a cluster that is already registered, "+
 				"and this is another one: create a token with --replace if this one takes its place"),
-			cluster: t.cluster, code: ProblemOtherCluster,
+			cluster: t.cluster, name: t.name, code: ProblemOtherCluster,
 			message: fmt.Sprintf("Another cluster wanted to register under this name, from %s. "+
 				"If it takes the place of this one, create a token with --replace.", r.Address),
 		}
@@ -402,7 +444,7 @@ func open(ctx context.Context, tx pgx.Tx, start SessionStart) (Session, error) {
 		return Session{}, &problem{
 			Refusal: refuse(agentv1.RefusalReason_REFUSAL_REASON_OTHER_CLUSTER, "the agent's certificate is that of another cluster: "+
 				"register this one with a bootstrap token of its own"),
-			cluster: session.cluster, code: ProblemOtherCluster,
+			cluster: session.cluster, name: session.Cluster, code: ProblemOtherCluster,
 			message: fmt.Sprintf("The certificate of this cluster was used in another one, from %s. If the cluster was copied, "+
 				"register the copy under its own name. If not, revoke the certificate and register this cluster again.", start.Address),
 		}
@@ -412,7 +454,7 @@ func open(ctx context.Context, tx pgx.Tx, start SessionStart) (Session, error) {
 			"update the agent", start.Version, minimum)
 		refusal.MinimumVersion = minimum
 		return Session{}, &problem{
-			Refusal: refusal, cluster: session.cluster, code: ProblemAgentTooOld,
+			Refusal: refusal, cluster: session.cluster, name: session.Cluster, code: ProblemAgentTooOld,
 			message: fmt.Sprintf("The agent has version %s, and this server needs %s or newer. Update the agent.", start.Version, minimum),
 		}
 	}

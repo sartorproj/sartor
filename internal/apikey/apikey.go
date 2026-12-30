@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/token"
 )
@@ -142,9 +143,15 @@ func (s *Store) Create(ctx context.Context, k Key, lifetime time.Duration) (secr
 		k.Clusters = nil
 	}
 	secret, id := token.New(prefix)
-	err = s.db.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(created.fields()...) },
-		"INSERT INTO api_keys (id, name, secret_hash, role, clusters, created_by, expires_at) VALUES ($1, $2, $3, $4, $5, $6, now() + $7) RETURNING "+keyColumns,
-		id, k.Name, token.Hash(secret), k.Role, k.Clusters, k.CreatedBy, lifetime)
+	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx,
+			"INSERT INTO api_keys (id, name, secret_hash, role, clusters, created_by, expires_at) VALUES ($1, $2, $3, $4, $5, $6, now() + $7) RETURNING "+keyColumns,
+			id, k.Name, token.Hash(secret), k.Role, k.Clusters, k.CreatedBy, lifetime).Scan(created.fields()...)
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, created.event(audit.APIKeyCreate, k.CreatedBy))
+	})
 	if err != nil {
 		return "", Key{}, err
 	}
@@ -166,12 +173,34 @@ func (s *Store) List(ctx context.Context) (keys []Key, err error) {
 
 // Revoke makes the key with this id useless at once. Revoking it again changes
 // nothing. The error is ErrUnknown when there is no such key.
-func (s *Store) Revoke(ctx context.Context, id string) error {
-	changed, err := s.db.Exec(ctx, "UPDATE api_keys SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1", id)
-	if err == nil && changed == 0 {
-		return ErrUnknown
+func (s *Store) Revoke(ctx context.Context, id string, by actor.Actor) error {
+	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		var k Key
+		err := tx.QueryRow(ctx, "UPDATE api_keys SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL RETURNING "+keyColumns, id).
+			Scan(k.fields()...)
+		if err == nil {
+			return audit.Record(ctx, tx, k.event(audit.APIKeyRevoke, by))
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM api_keys WHERE id = $1)", id).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrUnknown
+		}
+		return nil
+	})
+}
+
+func (k *Key) event(action audit.Action, by actor.Actor) audit.Event {
+	details := map[string]any{"role": k.Role, "expiresAt": k.ExpiresAt.UTC()}
+	if k.Clusters != nil {
+		details["clusters"] = k.Clusters
 	}
-	return err
+	return audit.Event{Actor: by, Action: action, Object: audit.Object{Type: audit.TypeAPIKey, ID: k.ID, Name: k.Name}, Details: details}
 }
 
 // Any tells whether there is a key, also one that can't be used any more.

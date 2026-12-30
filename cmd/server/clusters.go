@@ -95,7 +95,7 @@ func manageClusters(ctx context.Context, args []string, url string, kube kubeCli
 		return err
 	}
 	// The command can't tell who runs it.
-	by := actor.Actor{Kind: actor.System, Name: "server clusters", Origin: "command"}
+	by := actor.Actor{Kind: actor.System, Name: "server clusters", Origin: actor.OriginCommand}
 	if command == commandSetup {
 		return setup.run(ctx, url, name, by, lifetime, kube, errOut)
 	}
@@ -108,9 +108,9 @@ func manageClusters(ctx context.Context, args []string, url string, kube kubeCli
 		case "token":
 			return createToken(ctx, store, name, by, replaces, lifetime, out, errOut)
 		case commandRevoke:
-			done, err = "Revoked the certificate and the tokens of the cluster "+name, store.Revoke(ctx, name)
+			done, err = "Revoked the certificate and the tokens of the cluster "+name, store.Revoke(ctx, name, by)
 		case "remove":
-			done, err = "Removed the cluster "+name, store.Remove(ctx, name)
+			done, err = "Removed the cluster "+name, store.Remove(ctx, name, by)
 		default:
 			return listClusters(ctx, store, out)
 		}

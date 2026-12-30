@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 )
 
@@ -183,6 +184,10 @@ type Problem struct {
 
 const maxNameLength = 253
 
+func event(action audit.Action, cluster string, by actor.Actor, details map[string]any) audit.Event {
+	return audit.Event{Actor: by, Action: action, Object: audit.Object{Type: audit.TypeCluster, Cluster: cluster, Name: cluster}, Details: details}
+}
+
 func checkName(name string) error {
 	if name == "" || len(name) > maxNameLength || strings.TrimSpace(name) != name || strings.ContainsFunc(name, unicode.IsControl) {
 		return fmt.Errorf("a cluster needs a name of at most %d characters, without spaces around it", maxNameLength)
@@ -210,7 +215,10 @@ func create(ctx context.Context, tx pgx.Tx, name string, by actor.Actor) (create
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, "INSERT INTO agents (cluster_id, created_by) SELECT id, $2 FROM clusters WHERE name = $1 ON CONFLICT DO NOTHING", name, by)
-	return tag.RowsAffected() > 0, err
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	return true, audit.Record(ctx, tx, event(audit.ClusterCreate, name, by, nil))
 }
 
 // problemsShown is how long a problem is shown after it was last seen. Agents
@@ -245,7 +253,7 @@ func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
 
 // Revoke makes the certificates and tokens of a cluster useless at once. What
 // the agent sent stays.
-func (s *Store) Revoke(ctx context.Context, name string) error {
+func (s *Store) Revoke(ctx context.Context, name string, by actor.Actor) error {
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
 		id, err := lockCluster(ctx, tx, name)
 		if err != nil {
@@ -254,18 +262,26 @@ func (s *Store) Revoke(ctx context.Context, name string) error {
 		if _, err := tx.Exec(ctx, "UPDATE agent_tokens SET revoked_at = now() WHERE cluster_id = $1 AND revoked_at IS NULL AND used_at IS NULL", id); err != nil {
 			return err
 		}
-		return revokeCertificates(ctx, tx, id, nil)
+		if err := revokeCertificates(ctx, tx, id, nil); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, event(audit.ClusterRevoke, name, by, nil))
 	})
 }
 
 // Remove forgets the agent of a cluster and everything it sent. The history of
 // the cluster stays.
-func (s *Store) Remove(ctx context.Context, name string) error {
-	n, err := s.db.Exec(ctx, "DELETE FROM agents USING clusters c WHERE c.id = cluster_id AND c.name = $1", name)
-	if err == nil && n == 0 {
-		return ErrUnknown
-	}
-	return err
+func (s *Store) Remove(ctx context.Context, name string, by actor.Actor) error {
+	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "DELETE FROM agents USING clusters c WHERE c.id = cluster_id AND c.name = $1", name)
+		if err == nil && tag.RowsAffected() == 0 {
+			return ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, event(audit.ClusterRemove, name, by, nil))
+	})
 }
 
 // lockCluster returns the id of a cluster and keeps others from changing its

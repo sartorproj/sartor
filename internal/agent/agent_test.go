@@ -442,7 +442,7 @@ func TestAgent_Revoked(t *testing.T) {
 	p := c.run(c.options(r, r.grpc), testTiming)
 	s.waitFor("web=1")
 	eventually(t, func() bool { return s.connected("shop") }, "a connection")
-	require.NoError(t, s.store.Revoke(t.Context(), "shop"))
+	require.NoError(t, s.store.Revoke(t.Context(), "shop", actor.Actor{Kind: actor.System}))
 	eventually(t, func() bool { return strings.Contains(c.logs.String(), "revoked") }, "it was told why")
 	eventually(t, func() bool { return strings.Contains(c.logs.String(), "there is no new bootstrap token") }, "it needs a token")
 	assert.False(t, s.connected("shop"))
@@ -813,7 +813,7 @@ func TestAgent_Status(t *testing.T) {
 	assert.Empty(t, tailoring("other").Status.Conditions)
 	s.start(ca, "1.4.0", r.grpc.Host)
 	eventually(t, func() bool { return tailoring("web").Status.Conditions[0].Status == metav1.ConditionTrue }, "connected again")
-	require.NoError(t, s.store.Revoke(t.Context(), "shop"))
+	require.NoError(t, s.store.Revoke(t.Context(), "shop", actor.Actor{Kind: actor.System}))
 	eventually(t, func() bool {
 		return strings.Contains(tailoring("web").Status.Conditions[0].Message, "refused the agent: the agent's certificate was revoked")
 	}, "refused")

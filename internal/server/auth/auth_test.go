@@ -92,7 +92,7 @@ func TestMiddleware_FirstDatabaseKeyTurnsAuthenticationOn(t *testing.T) {
 	status, _ = ask(t, h, http.MethodGet, v1Path, "Authorization", "Bearer "+token)
 	assert.Equal(t, http.StatusOK, status)
 
-	require.NoError(t, keys.Revoke(t.Context(), id))
+	require.NoError(t, keys.Revoke(t.Context(), id, actor.Actor{Kind: actor.System}))
 	status, _ = ask(t, h, http.MethodGet, v1Path)
 	assert.Equal(t, http.StatusUnauthorized, status, "without a usable key, nobody gets in")
 }
@@ -101,7 +101,7 @@ func TestMiddleware_KeysThatDoNotWork(t *testing.T) {
 	db := databasetest.New(t)
 	keys := apikey.NewStore(db)
 	revoked, id := newKey(t, keys, apikey.Admin)
-	require.NoError(t, keys.Revoke(t.Context(), id))
+	require.NoError(t, keys.Revoke(t.Context(), id, actor.Actor{Kind: actor.System}))
 	expired, id := newKey(t, keys, apikey.Admin)
 	_, err := db.Exec(t.Context(), "UPDATE api_keys SET expires_at = now() WHERE id = $1", id)
 	require.NoError(t, err)
@@ -243,6 +243,31 @@ func TestCaller_May(t *testing.T) {
 	assert.False(t, limited.May(Read, Object{}), "it isn't only about its clusters")
 	assert.False(t, Caller{Role: apikey.Admin, Clusters: []string{}}.May(Read, in("a")))
 	assert.False(t, Caller{}.May(Read, in("a")))
+	assert.False(t, Caller{Role: apikey.Admin}.May(Administer, in("a")), "it needs a key")
+	assert.True(t, Caller{Role: apikey.Admin, Authenticated: true}.May(Administer, Object{}))
+	assert.False(t, Caller{Role: apikey.Operator, Authenticated: true}.May(Administer, in("a")))
+}
+
+func TestMiddleware_Actor(t *testing.T) {
+	keys := apikey.NewStore(databasetest.New(t))
+	token, id := newKey(t, keys, apikey.Admin)
+	var got actor.Actor
+	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = actor.From(r.Context()) })
+	h := Middleware(Keys{Secret: map[string]bool{"secret": true}, Database: keys}, next)
+	send := func(h http.Handler, path, key string) actor.Actor {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("X-API-Key", key)
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		return got
+	}
+	found, err := keys.Check(t.Context(), token)
+	require.NoError(t, err)
+	want := actor.Actor{Kind: actor.APIKey, ID: id, Name: found.Name, CredentialID: id, Origin: actor.OriginAPI}
+	assert.Equal(t, want, send(h, v1Path, token))
+	want.Origin = actor.OriginMCP
+	assert.Equal(t, want, send(h, "/mcp", token))
+	assert.Equal(t, actor.Actor{Kind: actor.APIKey, Name: "API key of the Secret", Origin: actor.OriginAPI}, send(h, v1Path, "secret"))
+	assert.Equal(t, actor.Actor{Kind: actor.System, Name: "anonymous", Origin: actor.OriginAPI}, send(Middleware(Keys{}, next), v1Path, ""))
 }
 
 // Clients of the API v1 get exactly what they always got.

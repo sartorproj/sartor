@@ -45,6 +45,9 @@ const keysUsage = `Manage the API keys in the database of ` + database.URLVariab
   server keys revoke ID
 `
 
+// keysActor is who uses the command, which can't tell who runs it.
+var keysActor = actor.Actor{Kind: actor.System, Name: "server keys", Origin: actor.OriginCommand}
+
 // commandTimeout is for the commands that use the database.
 const commandTimeout = 30 * time.Second
 
@@ -73,11 +76,7 @@ func exitCode(err error, errOut io.Writer) int {
 func keys(ctx context.Context, args []string, url string, out, errOut io.Writer) error {
 	fs := newCommand(keysCommand, keysUsage, errOut)
 	command, args := subcommand(args)
-	key := apikey.Key{
-		Role: apikey.Viewer,
-		// The command can't tell who runs it.
-		CreatedBy: actor.Actor{Kind: actor.System, Name: "server keys", Origin: "command"},
-	}
+	key := apikey.Key{Role: apikey.Viewer, CreatedBy: keysActor}
 	lifetime := 90 * 24 * time.Hour
 	positional := 0
 	switch command {
@@ -112,7 +111,7 @@ func keys(ctx context.Context, args []string, url string, out, errOut io.Writer)
 		case commandCreate:
 			return createKey(ctx, store, key, lifetime, out, errOut)
 		case commandRevoke:
-			if err := store.Revoke(ctx, id); err != nil {
+			if err := store.Revoke(ctx, id, keysActor); err != nil {
 				return err
 			}
 			_, err := fmt.Fprintln(errOut, "Revoked", id)
@@ -155,7 +154,7 @@ func createKey(
 	}
 	if _, err := fmt.Fprintln(out, token); err != nil {
 		// Nobody has seen the key, so nobody would revoke it.
-		return errors.Join(err, store.Revoke(ctx, created.ID))
+		return errors.Join(err, store.Revoke(ctx, created.ID, keysActor))
 	}
 	_, _ = fmt.Fprintf(errOut, "Created key %s with the role %s, valid until %s. It is shown only this once.\n",
 		created.ID, created.Role, created.ExpiresAt.UTC().Format(time.RFC3339))
