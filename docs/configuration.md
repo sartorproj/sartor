@@ -291,6 +291,8 @@ argocd:
   hardRefresh: false
 ```
 
+`syncOnMerge`, `refreshOnPRCreate` and `hardRefresh` have no effect: Sartor never starts a sync or a refresh by itself. To apply a merged pull request at once instead of at the next poll, let the Git provider call Argo CD or Flux: see [Webhooks for Flux and Argo CD](gitops-webhooks.md).
+
 ### OpenCostConfig
 
 ```yaml
@@ -467,13 +469,27 @@ Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the res
 
 ```yaml
 writeBack:
-  type: raw  # raw, helm, kustomize
+  type: raw  # raw, helm, kustomize, flux-helmrelease, flux-kustomization
   repository: "org/repo"
   path: "apps/my-app/deployment.yaml"
   branch: "main"
 ```
 
 `repository` can be written as `org/repo`, as a URL (`https://github.com/org/repo`, with or without the scheme and `.git`) or as an SSH address (`git@github.com:org/repo.git`). Requests always go to the Atelier's Git provider with its credentials, so a repository on another host is rejected: with `gitProvider.baseURL` set, URLs must use that host. GitHub repositories are exactly `org/repo`.
+
+`type` depends on the file that `path` names:
+
+| `type` | File |
+|--------|------|
+| `raw` | The manifest of the workload |
+| `helm` | A Helm values file, also one that Argo CD uses with `valueFiles` |
+| `kustomize` | A patch file of a kustomize overlay |
+| [`flux-helmrelease`](#flux-helmrelease) | A Flux `HelmRelease` with `spec.values`, or a ConfigMap that it reads with `valuesFrom` |
+| [`flux-kustomization`](#flux-kustomization) | A Flux `Kustomization` with `spec.patches` |
+
+With Flux, the first three types also work for files that Flux only passes on, such as a manifest in the `path` of a Flux `Kustomization`, or a values file that a `configMapGenerator` or `valuesFiles` reads.
+
+A value that comes from a variable, such as `cpu: ${CPU}` with `spec.postBuild` of Flux, is not replaced with any `type`, because the file would no longer follow the variable. The `Ready` condition names the value. Variables in other places of the file don't matter.
 
 #### Helm write-back
 
@@ -492,11 +508,86 @@ If the path goes through a list, select the item by its name: `nodeSets[name=dat
 
 `helmValuePath` holds the values of one container, so Sartor writes only when exactly one container of the workload is not in `spec.excludeContainers`. Otherwise it does not contact Git and sets the `Ready` and `PRCreated` conditions to `False` with reason `WriteBackFailed` and a message that names the containers. Containers without usage samples count too, because the only recommendation could then belong to the wrong container. Init containers do not count, except native sidecars with `includeInitContainers`. With `--workload-source=metrics`, containers injected into the pods count as well. MCP `apply_recommendations` counts every container in the last analysis, which can include injected ones or ones that were removed or renamed during the analysis window. Raw and Kustomize write-back find each container by name and are not limited to one.
 
+##### Several containers
+
+Instead of `helmValuePath`, `containers` gives the path for each container. It works for `helm` and `flux-helmrelease`:
+
+```yaml
+writeBack:
+  type: helm
+  repository: "org/repo"
+  path: "apps/my-app/values.yaml"
+  containers:
+    - name: app
+      valuePath: "app.resources"
+    - name: proxy
+      valuePath: "proxy.resources"
+```
+
+- Every container that gets a new value needs a path. Without one, nothing is written and the condition names the container: add its path, or list it in `spec.excludeContainers`. Native sidecars with `includeInitContainers` need one too.
+- Two containers can't have the same path.
+- A missing `resources` section is added when the part above it exists: for `proxy.resources`, the file must have `proxy`. This guards against misspelled paths. The pull request asks you to check that the chart reads a path that is new.
+
 **Upgrading.** Earlier versions did not check this and could write one container's values into another container's `resources`. After an upgrade, Helm Tailorings of workloads with several containers open no pull requests until the other containers are excluded. Close pull requests that Sartor opened for them earlier instead of merging them, because a later commit to the same pull request does not remove a limit that belongs to another container. Compare values that were already merged with the container they are meant for.
+
+#### Flux HelmRelease
+
+`type: flux-helmrelease` changes the values in the file of a [HelmRelease](https://fluxcd.io/flux/components/helm/helmreleases/). `helmValuePath` or [`containers`](#several-containers) start below `spec.values`:
+
+```yaml
+writeBack:
+  type: flux-helmrelease
+  repository: "org/repo"
+  path: "apps/my-app/release.yaml"
+  helmValuePath: "app.resources"  # spec.values.app.resources
+  flux:
+    name: my-app       # only needed when the file has several HelmReleases
+    namespace: my-app  # only needed when several have this name
+```
+
+When the HelmRelease gets its values with `valuesFrom`, name the ConfigMap. `path` is then the file with that ConfigMap, and the paths start at the top of its values:
+
+```yaml
+writeBack:
+  type: flux-helmrelease
+  repository: "org/repo"
+  path: "apps/my-app/values-configmap.yaml"
+  helmValuePath: "app.resources"
+  flux:
+    valuesConfigMap:
+      name: my-app-values
+      key: values.yaml  # default
+```
+
+- Only the values change. Comments, formatting and the other documents of the file stay as they are, also inside the text of a ConfigMap.
+- A Secret is never changed, and neither is an immutable ConfigMap, a value in `binaryData`, or a value behind a YAML anchor, alias or merge key.
+- Nothing is written when the change would have no effect. Flux merges `valuesFrom` in order, then `spec.values`, then the entries with `targetPath`, and the last one wins. Sartor checks this for everything that is in the file. For sources outside of the file, the pull request says what to check.
+- `spec.postRenderers` that change `resources` are named in the pull request.
+- Flux upgrades a release soon after a change of its ConfigMap only when the ConfigMap has the label `reconcile.fluxcd.io/watch: Enabled`. Otherwise it does so at the next `spec.interval` of the HelmRelease.
+- The API versions `v2`, `v2beta2` and `v2beta1` are known.
+
+#### Flux Kustomization
+
+`type: flux-kustomization` changes `spec.patches` of a [Flux Kustomization](https://fluxcd.io/flux/components/kustomize/kustomizations/#patches). Use it when several clusters share a base and each has its own patches. It is not for a `kustomization.yaml` file, which has the API group `kustomize.config.k8s.io`.
+
+```yaml
+writeBack:
+  type: flux-kustomization
+  repository: "org/repo"
+  path: "clusters/production/apps.yaml"
+  flux:
+    name: apps  # only needed when the file has several Kustomizations
+```
+
+- The values are changed in the patch that is only for this workload, whether it is a strategic merge patch or a JSON patch (RFC 6902).
+- When there is none, or when a later patch for more workloads would win, Sartor adds a new patch at the end. Patches for several workloads are never changed.
+- The target of a new patch has the namespace `my-app|default` for a workload in `my-app`. kustomize takes `default` for a manifest that names no namespace, and a target that doesn't match has no effect and gives no error. With `spec.targetNamespace`, the target has no namespace.
+- With `apiVersion: kustomize.toolkit.fluxcd.io/v1beta2`, nothing is written when `spec.patchesJson6902` changes `resources`, because it is applied after `spec.patches`.
+- A JSON patch names a container by its index. When the workload has several containers, Sartor only changes such a patch if a `test` operation on the name shows which container it is for. Otherwise it adds a new patch, which names the container.
 
 #### Custom resources
 
-For a [target kind](target-kinds.md) with a definition, Raw and Kustomize write-back find the resource by its API group, kind and name, and change the values where the definition says they are. For a component, that is a part of the resource, so the Tailorings of several components can use the same file.
+For a [target kind](target-kinds.md) with a definition, Raw, Kustomize and `flux-kustomization` write-back find the resource by its API group, kind and name, and change the values where the definition says they are. For a component, that is a part of the resource, so the Tailorings of several components can use the same file.
 
 - When the file sets no resources for a container, Sartor also writes the values it runs with now. An operator's defaults for the other values would no longer apply otherwise.
 - New fields are added to the text of the file. Comments and formatting stay.

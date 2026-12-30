@@ -132,7 +132,7 @@ func UpdateHelmRelease(content []byte, release FluxRelease, updates []ResourceUp
 		if n, err := v.at(at); err != nil {
 			return nil, fmt.Errorf("container %s: %w", u.ContainerName, err)
 		} else if n == nil && !u.Empty() {
-			v.notes = append(v.notes, fmt.Sprintf("%s had no `%s`, so container `%s` used the defaults of the chart. Check that the chart reads this path.",
+			v.notes = append(v.notes, fmt.Sprintf("%s had no `%s`, so container `%s` got its values from the chart or from another source. Check that the chart reads this path.",
 				v.what, paths[i], u.ContainerName))
 		}
 		if err := v.write(at, u); err != nil {

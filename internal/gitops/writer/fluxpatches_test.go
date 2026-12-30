@@ -222,19 +222,19 @@ const (
 `
 )
 
-func addedPatch(name, target, list, values string) string {
+func addedPatch(target, values string) string {
 	return `  - patch: |
       apiVersion: apps/v1
       kind: Deployment
       metadata:
-        name: ` + name + `
+        name: api
       spec:
         template:
           spec:
-            ` + list + `:
+            containers:
               - name: ` + values + `    target:
       kind: Deployment
-      name: ` + name + target
+      name: api` + target
 }
 
 const (
@@ -249,7 +249,7 @@ const (
 func TestUpdateFluxKustomization(t *testing.T) {
 	apiTarget := ManifestTarget{Kind: "Deployment", Name: "api", Namespace: "apps"}
 	single := FluxKustomization{Name: "apps", OnlyContainer: "app"}
-	added := addedPatch("api", orDefault, "containers", appCPU)
+	added := addedPatch(orDefault, appCPU)
 	second := strings.TrimPrefix(broadPatch, "  patches:\n")
 	for name, tt := range map[string]struct {
 		file    string
@@ -288,11 +288,11 @@ func TestUpdateFluxKustomization(t *testing.T) {
 		},
 		"json patch without a value that is needed": {
 			file: jsonPatch, updates: []ResourceUpdate{{ContainerName: "app", Requests: &ResourceValues{Memory: qty("1Gi")}}},
-			added: addedPatch("api", orDefault, "containers", strings.Replace(appCPU, "cpu: 250m", "memory: 1Gi", 1)),
+			added: addedPatch(orDefault, strings.Replace(appCPU, "cpu: 250m", "memory: 1Gi", 1)),
 		},
 		"json patch, other container": {
 			file: jsonPatch, updates: cpuOf("agent", "20m"),
-			added: addedPatch("api", orDefault, "containers", strings.NewReplacer("app", "agent", "250m", "20m").Replace(appCPU)),
+			added: addedPatch(orDefault, strings.NewReplacer("app", "agent", "250m", "20m").Replace(appCPU)),
 		},
 		"json patch, container only known by index": {
 			file: strings.Replace(jsonPatch, "op: test", "op: add", 1), updates: cpuOf("app", "250m"), added: added,
@@ -358,11 +358,11 @@ func TestUpdateFluxKustomization(t *testing.T) {
 		},
 		"target namespace": {
 			file: "  targetNamespace: apps\n" + broadPatch, updates: cpuOf("app", "250m"),
-			added: addedPatch("api", "\n", "containers", appCPU),
+			added: addedPatch("\n", appCPU),
 		},
 		"namespace default": {
 			file: broadPatch, target: &ManifestTarget{Kind: "Deployment", Name: "api", Namespace: "default"}, updates: cpuOf("app", "250m"),
-			added: addedPatch("api", "\n      namespace: default\n", "containers", appCPU),
+			added: addedPatch("\n      namespace: default\n", appCPU),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
