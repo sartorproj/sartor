@@ -4,9 +4,11 @@ Without a database, Sartor keeps everything in the status of the Tailorings. Tha
 
 - **A longer history.** The status of a Tailoring has room for a limited number of recommendations and pull requests. The database keeps both for 400 days, also after the Tailoring was deleted.
 - **[API keys](#api-keys) with a role, an expiry date and, if wanted, only some clusters.**
+- **[Audit events](webhooks.md#audit-events):** who used Sartor to change something, and what happened to its pull requests.
+- **[Webhooks](webhooks.md)** that send these events to other systems.
 - **[Agents](agent.md)** that connect more clusters, if you turn them on.
 
-The [API v2](api-v2.md) shows the history. The API v1, MCP and the controller work as without a database.
+The [API v2](api-v2.md) shows all of this. The API v1, MCP and the controller work as without a database, with one exception: `apply_recommendations` writes nothing while the database is away, because nobody could tell later who did it.
 
 ## Setup
 
@@ -46,7 +48,10 @@ There is no flag for it, since the arguments of a process are visible to others.
 |---|---|
 | Keys from the Secret | Work |
 | Other keys, and requests without one if there is none in the Secret | `503`, since the server can't tell whether a key is valid or needed |
-| History, changes and single clusters in the API v2 | `503`. The other answers of the API v2 work, but only with a key from the Secret |
+| `apply_recommendations` over MCP | Writes nothing, and says so |
+| Syncs and refreshes of Argo CD applications | Work. The answer can take 2 seconds longer. The events wait in memory for the database, and are in the server's log |
+| Webhooks | What waits is sent when the database is back |
+| History, changes, single clusters, audit events and webhooks in the API v2 | `503`. The other answers of the API v2 work, but only with a key from the Secret |
 | [Agents](agent.md) | Stay connected, and send again what wasn't stored |
 | The controller, analyses and pull requests | Aren't affected |
 
@@ -54,7 +59,7 @@ There is no flag for it, since the arguments of a process are visible to others.
 
 **Updates.** Update as usual. A migration only adds to the tables what the previous version can ignore, so replicas of both versions work during a rollout. A server that is too old for the tables stops with an error.
 
-**Backup.** Back it up like any other database. After a restore, check the API keys: one that was revoked after the backup is valid again. Recommendations and pull requests that are still in the status of a Tailoring are copied again.
+**Backup.** Back it up like any other database, and keep [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) somewhere else. After a restore, check the API keys: one that was revoked after the backup is valid again. Recommendations and pull requests that are still in the status of a Tailoring are copied again.
 
 **Going back.** Remove `SARTOR_DATABASE_URL`. The keys in the database stop working then. If there are no keys in the Secret either, the API is open again.
 
@@ -66,7 +71,7 @@ Keys in the Secret ([Conventions](api-reference.md#conventions)) keep working ne
 |------|-----|
 | `viewer` | Read everything |
 | `operator` | Also start what changes something: `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
-| `admin` | At the moment the same as `operator` |
+| `admin` | Also read the [audit events](webhooks.md#audit-events) and manage [webhooks](webhooks.md) |
 
 The command `server keys` manages them. Run it where the database can be reached, for example in the pod of the server (the names depend on your installation):
 

@@ -116,6 +116,7 @@ sartor/
 ├── cmd/              # Entry points (controller, server, sartor CLI)
 ├── internal/         # Private packages
 │   ├── apikey/       # API keys in the database
+│   ├── audit/        # Who did what, in the database. Its documentation says how to add an event
 │   ├── controller/   # Kubernetes controllers: when to analyze, and the results in status
 │   ├── database/     # Connection to PostgreSQL and its tables
 │   ├── engine/       # Analysis of one workload and write-back of its recommendation
@@ -126,7 +127,8 @@ sartor/
 │   ├── recommender/  # Resource recommendation logic
 │   ├── server/       # REST APIs (api: v1, apiv2) and MCP: parse requests and word the answers
 │   ├── service/      # What the REST API and MCP have in common
-│   └── store/        # Reads and writes Tailorings and the settings they are analyzed with
+│   ├── store/        # Reads and writes Tailorings and the settings they are analyzed with
+│   └── webhook/      # Sends the audit events to other systems
 └── docs/             # Documentation
 ```
 

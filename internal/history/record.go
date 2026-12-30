@@ -157,18 +157,7 @@ func recordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tail
 		if err != nil {
 			return err
 		}
-		record, err := json.Marshal(change.Record)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO changes AS old (id, workload_id, tailoring_namespace, tailoring_name, state, created_at, record)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
-			ON CONFLICT (id) DO UPDATE SET workload_id = excluded.workload_id, state = excluded.state,
-				created_at = excluded.created_at, record = excluded.record
-			WHERE (old.workload_id, old.record) IS DISTINCT FROM (excluded.workload_id, excluded.record)`,
-			change.ID, id, change.Tailoring.Namespace, change.Tailoring.Name,
-			change.Record.State, change.Record.CreatedAt.Time, string(record)); err != nil {
+		if err := saveChange(ctx, tx, change, id); err != nil {
 			return err
 		}
 	}

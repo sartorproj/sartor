@@ -33,6 +33,7 @@ import (
 
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -40,6 +41,7 @@ import (
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/tunnel"
+	"github.com/sartorproj/sartor/internal/webhook"
 )
 
 func TestAgentFlags(t *testing.T) {
@@ -86,13 +88,14 @@ func TestAgentServer(t *testing.T) {
 
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	options := handlerOptions{clusterName: "home", agents: a.store, enableMCP: true}
-	options.useDatabase(db)
+	auditLog := audit.NewLog(db, "home", logr.Discard())
+	options.useDatabase(db, auditLog, webhook.NewStore(db, nil, webhook.Networks{}))
 	h := a.wrap(newHandler(api.NewHandler(c), options))
 	assert.Equal(t, http.StatusServiceUnavailable, do(h, http.MethodGet, tunnel.Path, nil, "").Code)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- useDatabase(ctx, db, c, "home", a, nil, logr.Discard()) }()
+	go func() { done <- useDatabase(ctx, db, auditLog, a, nil, logr.Discard()) }()
 	proxy.Restore()
 	require.Eventually(t, db.Ready, 10*time.Second, 10*time.Millisecond)
 

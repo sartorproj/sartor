@@ -91,7 +91,7 @@ func TestAgents(t *testing.T) {
 	c.get("/clusters/east", &one)
 	assert.Equal(t, AgentCertificateExpired, one.Agent.State)
 	assert.True(t, one.Agent.CertificateExpiresAt.Before(time.Now()))
-	require.NoError(t, store.Revoke(t.Context(), "east"))
+	require.NoError(t, store.Revoke(t.Context(), "east", actor.Actor{Kind: actor.System}))
 	one = Cluster{}
 	c.get("/clusters/east", &one)
 	assert.Equal(t, AgentCertificateRevoked, one.Agent.State)

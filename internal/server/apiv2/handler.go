@@ -23,23 +23,30 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/webhook"
 )
 
 // answerTimeout leaves room below the server's write timeout of 15s, so that a
 // timeout is still answered.
 const answerTimeout = 12 * time.Second
+
+// maxBody is the largest body of a request.
+const maxBody = 64 << 10
 
 // Options configure the API.
 type Options struct {
@@ -50,8 +57,11 @@ type Options struct {
 	// status of the Tailorings.
 	Database *database.DB
 	// Agents are the clusters with an agent, or nil if none can connect.
-	Agents  *clusters.Store
-	Version string
+	Agents *clusters.Store
+	// Audit and Webhooks are nil without a database.
+	Audit    *audit.Log
+	Webhooks *webhook.Store
+	Version  string
 }
 
 type handler struct {
@@ -91,17 +101,26 @@ func (h *handler) routes() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), answerTimeout)
 		defer cancel()
-		mux.ServeHTTP(w, r.WithContext(ctx))
+		r = r.WithContext(ctx)
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		mux.ServeHTTP(w, r)
 	})
 }
 
 func noRoute(mux *http.ServeMux, w http.ResponseWriter, r *http.Request) {
-	get := r.Clone(r.Context())
-	get.Method = http.MethodGet
-	if _, route := mux.Handler(get); route != "" {
-		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
+	var allowed []string
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete} {
+		other := r.Clone(r.Context())
+		other.Method = method
+		if _, route := mux.Handler(other); route != "" {
+			allowed = append(allowed, method)
+		}
+	}
+	if len(allowed) > 0 {
+		methods := strings.Join(allowed, ", ")
+		w.Header().Set("Allow", methods)
 		auth.WriteProblem(w, auth.Problem{
-			Status: http.StatusMethodNotAllowed, Code: auth.CodeMethodNotAllowed, Detail: "Only GET is allowed here",
+			Status: http.StatusMethodNotAllowed, Code: auth.CodeMethodNotAllowed, Detail: "The only methods here are " + methods,
 		})
 		return
 	}
@@ -109,6 +128,12 @@ func noRoute(mux *http.ServeMux, w http.ResponseWriter, r *http.Request) {
 }
 
 func badRequest(w http.ResponseWriter, _ *http.Request, err error) {
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		auth.WriteProblem(w, auth.Problem{Status: http.StatusRequestEntityTooLarge, Code: auth.CodeRequestTooLarge,
+			Detail: fmt.Sprintf("The request is larger than %d bytes", large.Limit)})
+		return
+	}
 	auth.WriteProblem(w, *cmp.Or(asProblem(err), invalid(err.Error())))
 }
 
@@ -177,7 +202,11 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 		info.Missing = append(info.Missing,
 			MissingFeature{Feature: "apiKeys", Reason: "API keys with a role and an expiry date need a PostgreSQL database"},
 			MissingFeature{Feature: "longHistory", Reason: "Without a PostgreSQL database there is only as much history as the status of a Tailoring has room for"},
+			MissingFeature{Feature: "auditEvents", Reason: "Keeping who did what needs a PostgreSQL database"},
+			MissingFeature{Feature: "webhooks", Reason: "Webhooks need a PostgreSQL database"},
 		)
+	} else if h.Webhooks == nil || !h.Webhooks.HasKey() {
+		info.Missing = append(info.Missing, MissingFeature{Feature: "webhooks", Reason: "Webhooks need a key to encrypt their secrets, in " + webhook.KeyVariable})
 	}
 	if h.Agents == nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "agents", Reason: "Agents in other clusters can't connect, because the server has no certificate authority for them"})

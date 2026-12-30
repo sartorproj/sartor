@@ -1,0 +1,292 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package audit
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/database"
+)
+
+const (
+	// afterTimeout is how long After can hold up an answer.
+	afterTimeout = 2 * time.Second
+	flushEvery   = 5 * time.Second
+	// maxWaiting is how many events are kept while the database is away.
+	maxWaiting = 1000
+)
+
+// Record saves e as part of tx, and hands it to the webhooks that want it.
+func Record(ctx context.Context, tx pgx.Tx, e Event) error {
+	return insert(ctx, tx, prepare(ctx, e), "w.enabled AND "+wanted)
+}
+
+// RecordTest saves e, and hands it only to the webhook with this id. It returns
+// the id of the delivery.
+func RecordTest(ctx context.Context, tx pgx.Tx, e Event, webhookID int64) (delivery int64, err error) {
+	e = prepare(ctx, e)
+	if err := insert(ctx, tx, e, "w.id = $11", webhookID); err != nil {
+		return 0, err
+	}
+	err = tx.QueryRow(ctx, "SELECT id FROM webhook_deliveries WHERE event_id = $1 AND webhook_id = $2", e.ID, webhookID).Scan(&delivery)
+	return delivery, err
+}
+
+// wanted is the condition for a webhook w to get the event e. What was only
+// started isn't sent, because the result follows.
+const wanted = `e.result <> 'started'
+	AND (w.clusters IS NULL OR e.cluster = ANY(w.clusters))
+	AND (w.actions IS NULL OR e.action = ANY(w.actions) OR split_part(e.action, '.', 1) || '.*' = ANY(w.actions))`
+
+func prepare(ctx context.Context, e Event) Event {
+	e.ID = cmp.Or(e.ID, newID("evt_"))
+	if e.Time.IsZero() {
+		e.Time = time.Now()
+	}
+	e.Time = e.Time.UTC().Truncate(time.Microsecond) // as precise as the database
+	if e.Actor == (actor.Actor{}) {
+		e.Actor = actor.From(ctx)
+	}
+	e.Result = cmp.Or(e.Result, Succeeded)
+	e.clean()
+	return e
+}
+
+// insert does nothing when the event exists already, so it can be repeated when
+// nobody knows whether it worked.
+func insert(ctx context.Context, tx pgx.Tx, e Event, receivers string, args ...any) error {
+	var details any // NULL without any
+	if e.Details != nil {
+		details = e.Details
+	}
+	_, err := tx.Exec(ctx, `WITH e AS (
+			INSERT INTO audit_events (id, occurred_at, actor, action, object, cluster, result, reason, operation_id, details)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			ON CONFLICT DO NOTHING RETURNING id, action, cluster, result
+		)
+		INSERT INTO webhook_deliveries (webhook_id, event_id) SELECT w.id, e.id FROM e JOIN webhooks w ON `+receivers+`
+		-- One that is being deleted is waited for, and then left out.
+		FOR KEY SHARE OF w`,
+		append([]any{
+			e.ID, e.Time, e.Actor, string(e.Action), e.Object, e.Object.Cluster, string(e.Result), e.Reason, e.OperationID, details,
+		}, args...)...)
+	return err
+}
+
+// Log is the audit log. A nil Log, for a server without a database, records
+// nothing.
+type Log struct {
+	db         *database.DB
+	ownCluster string
+	log        logr.Logger
+
+	mu      sync.Mutex
+	waiting []Event
+}
+
+// NewLog returns the audit log in db. ownCluster is the cluster Sartor runs in.
+func NewLog(db *database.DB, ownCluster string, log logr.Logger) *Log {
+	return &Log{db: db, ownCluster: ownCluster, log: log.WithName("audit")}
+}
+
+// Operation is a change outside of the database that was started.
+type Operation struct {
+	log   *Log
+	event Event
+}
+
+// Begin records that something starts. When it fails, the caller must not do it.
+func (l *Log) Begin(ctx context.Context, e Event) (*Operation, error) {
+	if l == nil {
+		return nil, nil
+	}
+	e.OperationID, e.Result = newID("op_"), Started
+	e = l.prepare(ctx, e)
+	if err := l.save(ctx, e); err != nil {
+		return nil, fmt.Errorf("it can't be recorded who does this: %w", err)
+	}
+	return &Operation{log: l, event: e}, nil
+}
+
+// End records how the operation ended. An empty reason means that it succeeded.
+// details are added to those of Begin.
+func (o *Operation) End(ctx context.Context, reason string, details map[string]any) {
+	if o == nil {
+		return
+	}
+	e := o.event
+	e.ID, e.Time, e.Result, e.Reason = "", time.Time{}, Succeeded, reason
+	if reason != "" {
+		e.Result = Failed
+	}
+	e.Details = map[string]any{}
+	for _, some := range []map[string]any{o.event.Details, details} {
+		for name, value := range some {
+			e.Details[name] = value
+		}
+	}
+	o.log.After(ctx, e)
+}
+
+// After records what has already happened. It never fails: while the database is
+// away, the event waits in memory, and is in the server's log in case the
+// server stops before the database is back.
+func (l *Log) After(ctx context.Context, e Event) {
+	if l == nil {
+		return
+	}
+	e = l.prepare(ctx, e)
+	// It has happened, even if the client is gone by now.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), afterTimeout)
+	defer cancel()
+	err := l.save(ctx, e)
+	if err == nil {
+		return
+	}
+	encoded, _ := json.Marshal(e)
+	if database.Refused(err) {
+		l.log.Error(err, "Could not save an audit event", "event", string(encoded))
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.waiting) >= maxWaiting {
+		l.log.Error(err, "Could not save an audit event, and too many are waiting already", "event", string(encoded))
+		return
+	}
+	l.waiting = append(l.waiting, e)
+	l.log.Info("An audit event waits for the database", "event", string(encoded), "error", err.Error())
+}
+
+func (l *Log) prepare(ctx context.Context, e Event) Event {
+	// Only what has a namespace is in a cluster.
+	if e.Object.Namespace != "" {
+		e.Object.Cluster = cmp.Or(e.Object.Cluster, l.ownCluster)
+	}
+	return prepare(ctx, e)
+}
+
+func (l *Log) save(ctx context.Context, e Event) error {
+	return l.db.InTx(ctx, func(tx pgx.Tx) error { return insert(ctx, tx, e, "w.enabled AND "+wanted) })
+}
+
+// Run saves the events that wait for the database, until ctx ends, and then
+// tries it once more.
+func (l *Log) Run(ctx context.Context) {
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(flushEvery):
+		}
+		l.flush(context.WithoutCancel(ctx))
+	}
+}
+
+func (l *Log) flush(ctx context.Context) {
+	for {
+		l.mu.Lock()
+		if len(l.waiting) == 0 {
+			l.mu.Unlock()
+			return
+		}
+		e := l.waiting[0]
+		l.mu.Unlock()
+		saving, cancel := context.WithTimeout(ctx, afterTimeout)
+		err := l.save(saving, e)
+		cancel()
+		if err != nil && !database.Refused(err) {
+			return
+		}
+		if err != nil {
+			l.log.Error(err, "Could not save an audit event", "id", e.ID)
+		}
+		// Only this function takes events away, and it never runs twice at once.
+		l.mu.Lock()
+		l.waiting = l.waiting[1:]
+		l.mu.Unlock()
+	}
+}
+
+// Query selects events.
+type Query struct {
+	// Clusters are the only ones the caller may see and wants to, or nil for all
+	// and for what isn't in a cluster.
+	Clusters []string
+	// Action is an action, a group such as "change.*", or "" for all.
+	Action string
+	// After is the last event of the page before.
+	After *Position
+	Limit int
+}
+
+// Position is a place in the list of events.
+type Position struct {
+	Time time.Time
+	ID   string
+}
+
+// EventColumns are those of audit_events e that EventFields takes.
+const EventColumns = "e.id, e.occurred_at, e.actor, e.action, e.object, e.result, e.reason, e.operation_id, e.details"
+
+// EventFields returns where to scan EventColumns to.
+func EventFields(e *Event) []any {
+	return []any{&e.ID, &e.Time, &e.Actor, &e.Action, &e.Object, &e.Result, &e.Reason, &e.OperationID, &e.Details}
+}
+
+// Events returns events, the newest first.
+func (l *Log) Events(ctx context.Context, q Query) (events []Event, err error) {
+	where, args := []string{"true"}, []any{}
+	add := func(condition string, values ...any) {
+		for _, value := range values {
+			args = append(args, value)
+			condition = strings.Replace(condition, "?", fmt.Sprintf("$%d", len(args)), 1)
+		}
+		where = append(where, condition)
+	}
+	if q.Clusters != nil {
+		add("e.cluster <> '' AND e.cluster = ANY(?)", q.Clusters)
+	}
+	if group, ok := strings.CutSuffix(q.Action, anyInGroup); ok {
+		add("split_part(e.action, '.', 1) = ?", group)
+	} else if q.Action != "" {
+		add("e.action = ?", q.Action)
+	}
+	if q.After != nil {
+		add("(e.occurred_at < ? OR e.occurred_at = ? AND e.id > ?)", q.After.Time, q.After.Time, q.After.ID)
+	}
+	err = l.db.Query(ctx, func(rows pgx.Rows) error {
+		var e Event
+		if err := rows.Scan(EventFields(&e)...); err != nil {
+			return err
+		}
+		e.Time = e.Time.UTC()
+		events = append(events, e)
+		return nil
+	}, "SELECT "+EventColumns+" FROM audit_events e WHERE "+strings.Join(where, " AND ")+
+		fmt.Sprintf(" ORDER BY e.occurred_at DESC, e.id LIMIT %d", q.Limit), args...)
+	return events, err
+}

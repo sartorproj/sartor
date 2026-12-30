@@ -18,12 +18,14 @@ package apiv2
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,12 +45,14 @@ import (
 	"github.com/sartorproj/sartor/api/openapi"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
+	"github.com/sartorproj/sartor/internal/webhook"
 )
 
 const (
@@ -118,10 +122,20 @@ func newTesterFor(t *testing.T, o Options, c client.Client) *tester {
 	keys := auth.Keys{}
 	if o.Database != nil {
 		keys.Database = apikey.NewStore(o.Database)
+		o.Audit = audit.NewLog(o.Database, home, logr.Discard())
+		if o.Webhooks == nil {
+			o.Webhooks = webhook.NewStore(o.Database, testSealer(t), webhook.Networks{})
+		}
 	}
 	h := newHandler(o)
 	h.listAge = 0 // so that changes show at once
 	return &tester{T: t, Handler: auth.Middleware(keys, h.routes()), handler: h, spec: strictSpec(t), service: o.Service, k8s: c, answered: map[string]bool{}}
+}
+
+func testSealer(t *testing.T) *webhook.Sealer {
+	sealer, err := webhook.NewSealer(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	require.NoError(t, err)
+	return sealer
 }
 
 // strictSpec is the specification with nothing allowed that it doesn't mention.
@@ -167,7 +181,12 @@ func strict(ref *openapi3.SchemaRef, seen map[*openapi3.Schema]bool) {
 
 func (t *tester) send(method, path string, header ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	r := httptest.NewRequest(method, auth.PathV2+path, nil)
+	return t.sendBody(method, path, "", header...)
+}
+
+func (t *tester) sendBody(method, path, body string, header ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(method, auth.PathV2+path, strings.NewReader(body))
 	for i := 0; i < len(header); i += 2 {
 		r.Header.Set(header[i], header[i+1])
 	}
@@ -177,7 +196,7 @@ func (t *tester) send(method, path string, header ...string) *httptest.ResponseR
 }
 
 // operation returns the operation at a path.
-func (t *tester) operation(path string) *openapi3.Operation {
+func (t *tester) operation(method, path string) *openapi3.Operation {
 	path, _, _ = strings.Cut(path, "?")
 	want := strings.Split(path, "/")
 	for template, item := range t.spec.Paths.Map() {
@@ -187,7 +206,7 @@ func (t *tester) operation(path string) *openapi3.Operation {
 			matches = strings.HasPrefix(parts[i], "{") || parts[i] == want[i]
 		}
 		if matches {
-			return item.Get
+			return item.GetOperation(method)
 		}
 	}
 	return nil
@@ -204,12 +223,17 @@ func (t *tester) check(schema *openapi3.SchemaRef, body []byte) {
 func (t *tester) get(path string, out any, header ...string) {
 	t.Helper()
 	reflect.ValueOf(out).Elem().SetZero()
-	rec := t.send(http.MethodGet, path, header...)
-	require.Equal(t, http.StatusOK, rec.Code, "%s: %s", path, rec.Body.String())
+	t.answer(http.MethodGet, path, t.send(http.MethodGet, path, header...), http.StatusOK, out)
+}
+
+// answer decodes an answer with a body into out.
+func (t *tester) answer(method, path string, rec *httptest.ResponseRecorder, status int, out any) {
+	t.Helper()
+	require.Equal(t, status, rec.Code, "%s: %s", path, rec.Body.String())
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
-	op := t.operation(path)
+	op := t.operation(method, path)
 	require.NotNil(t, op, path)
-	t.check(op.Responses.Value("200").Value.Content.Get("application/json").Schema, rec.Body.Bytes())
+	t.check(op.Responses.Value(strconv.Itoa(status)).Value.Content.Get("application/json").Schema, rec.Body.Bytes())
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), out))
 	t.answered[op.OperationID] = true
 }

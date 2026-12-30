@@ -36,9 +36,13 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/store"
+	"github.com/sartorproj/sartor/internal/webhook"
 )
 
 func keysOf(t *testing.T, databaseURL string, args ...string) (code int, out, errOut string) {
@@ -58,8 +62,8 @@ func TestKeys(t *testing.T) {
 	assert.NotContains(t, errOut, token)
 	assert.Contains(t, errOut, "from now on every request needs an API key")
 
-	store := apikey.NewStore(databasetest.Connect(t, databaseURL))
-	key, err := store.Check(t.Context(), token)
+	saved := apikey.NewStore(databasetest.Connect(t, databaseURL))
+	key, err := saved.Check(t.Context(), token)
 	require.NoError(t, err)
 	assert.Equal(t, apikey.Operator, key.Role)
 	assert.Equal(t, []string{"a", "b"}, key.Clusters)
@@ -72,7 +76,7 @@ func TestKeys(t *testing.T) {
 	second := strings.TrimSpace(out)
 	code, _, errOut = keysOf(t, databaseURL, "revoke", key.ID)
 	require.Zero(t, code, errOut)
-	_, err = store.Check(t.Context(), token)
+	_, err = saved.Check(t.Context(), token)
 	require.ErrorIs(t, err, apikey.ErrRevoked)
 
 	code, out, _ = keysOf(t, databaseURL, "list")
@@ -149,14 +153,20 @@ func TestUseDatabase(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tailoring).Build()
 
 	options := handlerOptions{clusterName: "home"}
-	options.useDatabase(db)
+	auditLog := audit.NewLog(db, "home", logr.Discard())
+	webhooks := webhook.NewStore(db, nil, webhook.Networks{})
+	options.useDatabase(db, auditLog, webhooks)
 	h := newHandler(api.NewHandler(c), options)
 	assert.Equal(t, http.StatusServiceUnavailable, do(h, http.MethodGet, "/readyz", nil, "").Code)
 	assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/healthz", nil, "").Code)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- useDatabase(ctx, db, c, "home", nil, nil, logr.Discard()) }()
+	go func() {
+		recorder := history.NewRecorder(store.Kubernetes{Client: c}, "home", logr.Discard())
+		sender := webhook.NewSender(webhooks, "test", logr.Discard())
+		done <- useDatabase(ctx, db, auditLog, nil, nil, logr.Discard(), recorder.Job(), sender.Job())
+	}()
 	proxy.Restore()
 	ready := func() bool { return do(h, http.MethodGet, "/readyz", nil, "").Code == http.StatusOK }
 	require.Eventually(t, ready, 10*time.Second, 10*time.Millisecond)

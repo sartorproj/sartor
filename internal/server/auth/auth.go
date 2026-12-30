@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 )
 
@@ -59,6 +60,8 @@ type Caller struct {
 	Clusters []string
 	// Authenticated is false when no request needs a key.
 	Authenticated bool
+	// Actor is the caller as the audit log names it.
+	Actor actor.Actor
 }
 
 type callerKey struct{}
@@ -79,13 +82,19 @@ type Action string
 const (
 	Read  Action = "read"
 	Write Action = "write"
+	// Administer is to see and change what is about Sartor itself, such as who
+	// did what and where it is sent. It always needs an API key.
+	Administer Action = "administer"
 )
 
 func (a Action) role() apikey.Role {
-	if a == Read {
+	switch a {
+	case Read:
 		return apikey.Viewer
+	case Write:
+		return apikey.Operator
 	}
-	return apikey.Operator
+	return apikey.Admin
 }
 
 // Object is what a caller does something with.
@@ -97,6 +106,9 @@ type Object struct {
 // May tells whether the caller may do this. Everything that depends on who
 // asks is decided here.
 func (c Caller) May(a Action, o Object) bool {
+	if a == Administer && !c.Authenticated {
+		return false
+	}
 	return c.Role.Includes(a.role()) && (c.Clusters == nil || slices.Contains(c.Clusters, o.Cluster))
 }
 
@@ -119,7 +131,8 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 		c, refused := keys.admit(r)
 		switch {
 		case refused == nil:
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
+			c.Actor.Origin = originOf(r)
+			next.ServeHTTP(w, r.WithContext(actor.Into(context.WithValue(r.Context(), callerKey{}, c), c.Actor)))
 		case isV2(r):
 			if refused.status == http.StatusUnauthorized {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="sartor"`)
@@ -133,6 +146,13 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 			writeV1Error(w, status, refused.message)
 		}
 	})
+}
+
+func originOf(r *http.Request) string {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		return actor.OriginAPI
+	}
+	return actor.OriginMCP
 }
 
 func isV2(r *http.Request) bool {
@@ -178,7 +198,7 @@ func actionOf(r *http.Request) Action {
 
 // identify finds out who sent the request.
 func (k Keys) identify(r *http.Request) (Caller, *refusal) {
-	anyone := Caller{Role: apikey.Admin}
+	anyone := Caller{Role: apikey.Admin, Actor: actor.Actor{Kind: actor.System, Name: "anonymous"}}
 	key := r.Header.Get("X-API-Key")
 	if key == "" {
 		key = bearerToken(r.Header.Get("Authorization"))
@@ -208,7 +228,7 @@ func (k Keys) identify(r *http.Request) (Caller, *refusal) {
 	case key == "":
 		return Caller{}, &refusal{http.StatusUnauthorized, CodeKeyRequired, "API key required"}
 	case k.Secret[key]:
-		return Caller{Role: apikey.Admin, Authenticated: true}, nil
+		return Caller{Role: apikey.Admin, Authenticated: true, Actor: actor.Actor{Kind: actor.APIKey, Name: "API key of the Secret"}}, nil
 	case k.Database == nil || !apikey.Issued(key):
 		return Caller{}, &refusal{http.StatusUnauthorized, CodeKeyInvalid, "Invalid API key"}
 	case inURL:
@@ -225,7 +245,10 @@ func (k Keys) identify(r *http.Request) (Caller, *refusal) {
 	case err != nil:
 		return Caller{}, databaseAway
 	}
-	return Caller{Role: found.Role, Clusters: found.Clusters, Authenticated: true}, nil
+	return Caller{
+		Role: found.Role, Clusters: found.Clusters, Authenticated: true,
+		Actor: actor.Actor{Kind: actor.APIKey, ID: found.ID, Name: found.Name, CredentialID: found.ID},
+	}, nil
 }
 
 var databaseAway = &refusal{http.StatusServiceUnavailable, CodeDatabaseUnavailable,

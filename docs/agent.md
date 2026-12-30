@@ -143,7 +143,7 @@ If the key was stolen, skip to a new authority without `ca.crt`. Every agent the
 
 ## When the agent does not connect
 
-The log of the agent says why (`kubectl logs -n sartor-agent deploy/sartor-agent`). If the server refused it, `server clusters list` and the API v2 say the same.
+The log of the agent says why (`kubectl logs -n sartor-agent deploy/sartor-agent`). If the server refused it, `server clusters list` and the API v2 say the same. The [audit events](webhooks.md#audit-events) have who created, revoked or removed a cluster, and which registrations were refused.
 
 | The log says | What to do |
 |---|---|

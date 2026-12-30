@@ -1,0 +1,307 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package apiv2
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/webhook"
+)
+
+// administered returns the only clusters that the caller may administer, or nil
+// for all.
+func (h *handler) administered(ctx context.Context) ([]string, error) {
+	caller := auth.CallerOf(ctx)
+	allowed := func(cluster string) bool { return caller.May(auth.Administer, auth.Object{Cluster: cluster}) }
+	switch {
+	case h.Audit == nil || h.Webhooks == nil:
+		return nil, &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeDatabaseRequired,
+			Detail: "Audit events and webhooks need a PostgreSQL database, and this server has none"}
+	case !caller.Authenticated:
+		return nil, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
+			Detail: `This always needs an API key with the role admin, and this server has no API keys yet. "server keys create" makes one`}
+	case caller.Clusters == nil && !allowed(""), caller.Clusters != nil && !slices.ContainsFunc(caller.Clusters, allowed):
+		return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role admin"}
+	}
+	return caller.Clusters, nil
+}
+
+func (h *handler) ListAuditEvents(ctx context.Context, r ListAuditEventsRequestObject) (ListAuditEventsResponseObject, error) {
+	if _, err := h.administered(ctx); err != nil {
+		return nil, err
+	}
+	p := r.Params
+	size, err := pageSize(p.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	token := p.PageToken
+	p.PageSize, p.PageToken = nil, nil
+	query := queryHash("audit-events", p)
+	last, err := decodePageToken[audit.Position](token, query)
+	if err != nil {
+		return nil, err
+	}
+	q := audit.Query{Action: value(p.Action, ""), After: last, Limit: size + 1}
+	if q.Action != "" && !audit.ValidPattern(q.Action) {
+		return nil, invalid("action: it is neither an action nor a group of them such as change.*")
+	}
+	if q.Clusters, err = clustersOf(ctx, p.Cluster); err != nil {
+		return nil, err
+	}
+	events, err := h.Audit.Events(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	list := ListAuditEvents200JSONResponse{Items: []AuditEvent{}}
+	if len(events) > size {
+		events = events[:size]
+		end := events[size-1]
+		if list.NextPageToken, err = encodePageToken(query, audit.Position{Time: end.Time, ID: end.ID}); err != nil {
+			return nil, err
+		}
+	}
+	list.Items = append(list.Items, events...)
+	return list, nil
+}
+
+func (h *handler) ListWebhooks(ctx context.Context, _ ListWebhooksRequestObject) (ListWebhooksResponseObject, error) {
+	scope, err := h.administered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	webhooks, err := h.Webhooks.List(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	list := ListWebhooks200JSONResponse{Items: []Webhook{}}
+	for _, w := range webhooks {
+		list.Items = append(list.Items, webhookOf(w))
+	}
+	return list, nil
+}
+
+func (h *handler) GetWebhook(ctx context.Context, r GetWebhookRequestObject) (GetWebhookResponseObject, error) {
+	scope, err := h.administered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w, err := h.Webhooks.Get(ctx, scope, r.Webhook)
+	if err != nil {
+		return nil, webhookProblem(err)
+	}
+	return GetWebhook200JSONResponse{Body: webhookOf(w), Headers: GetWebhook200ResponseHeaders{ETag: etag(w)}}, nil
+}
+
+// webhookSettings is WebhookSettings of the specification.
+type webhookSettings struct{ webhook.Settings }
+
+// UnmarshalJSON refuses what isn't in the specification: with a misspelled
+// "clusters", or null, everything would be sent.
+func (s *webhookSettings) UnmarshalJSON(data []byte) error {
+	var given map[string]*json.RawMessage
+	if err := json.Unmarshal(data, &given); err != nil {
+		return err
+	}
+	if given == nil {
+		return errors.New("null is not a webhook")
+	}
+	for name, value := range given {
+		if value == nil {
+			return fmt.Errorf("%q is null. Leave it out instead", name)
+		}
+	}
+	var in struct {
+		URL      *string   `json:"url"`
+		Secret   *string   `json:"secret"`
+		Actions  *[]string `json:"actions"`
+		Clusters *[]string `json:"clusters"`
+		Enabled  *bool     `json:"enabled"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&in); err != nil {
+		return err
+	}
+	for name, values := range map[string]*[]string{"actions": in.Actions, "clusters": in.Clusters} {
+		if values != nil && len(*values) == 0 {
+			return errors.New(name + " is empty. Leave it out for all")
+		}
+		for _, v := range value(values, nil) {
+			if !storable(v) {
+				return errors.New(name + " has characters that no name has")
+			}
+		}
+	}
+	s.Settings = webhook.Settings{
+		URL: in.URL, Secret: in.Secret, Actions: value(in.Actions, nil), Clusters: value(in.Clusters, nil), Enabled: value(in.Enabled, true),
+	}
+	return nil
+}
+
+func (h *handler) PutWebhook(ctx context.Context, r PutWebhookRequestObject) (PutWebhookResponseObject, error) {
+	scope, err := h.administered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var revision *int64
+	if match := r.Params.IfMatch; match != nil {
+		n, err := strconv.ParseInt(strings.Trim(*match, `"`), 10, 64)
+		if err != nil {
+			return nil, webhookProblem(webhook.ErrRevision)
+		}
+		revision = &n
+	}
+	w, created, err := h.Webhooks.Put(ctx, scope, r.Webhook, revision, r.Body.Settings)
+	if err != nil {
+		return nil, webhookProblem(err)
+	}
+	if created {
+		return PutWebhook201JSONResponse{Body: webhookOf(w), Headers: PutWebhook201ResponseHeaders{ETag: etag(w)}}, nil
+	}
+	return PutWebhook200JSONResponse{Body: webhookOf(w), Headers: PutWebhook200ResponseHeaders{ETag: etag(w)}}, nil
+}
+
+func (h *handler) DeleteWebhook(ctx context.Context, r DeleteWebhookRequestObject) (DeleteWebhookResponseObject, error) {
+	scope, err := h.administered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.Webhooks.Delete(ctx, scope, r.Webhook); err != nil {
+		return nil, webhookProblem(err)
+	}
+	return DeleteWebhook204Response{}, nil
+}
+
+func (h *handler) TestWebhook(ctx context.Context, r TestWebhookRequestObject) (TestWebhookResponseObject, error) {
+	scope, err := h.administered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d, err := h.Webhooks.Test(ctx, scope, r.Webhook)
+	if err != nil {
+		return nil, webhookProblem(err)
+	}
+	return TestWebhook202JSONResponse(deliveryOf(d)), nil
+}
+
+func (h *handler) ListWebhookDeliveries(
+	ctx context.Context, r ListWebhookDeliveriesRequestObject,
+) (ListWebhookDeliveriesResponseObject, error) {
+	scope, err := h.administered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := r.Params
+	size, err := pageSize(p.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	token := p.PageToken
+	p.PageSize, p.PageToken = nil, nil
+	query := queryHash("webhook-deliveries "+r.Webhook, p)
+	last, err := decodePageToken[int64](token, query)
+	if err != nil {
+		return nil, err
+	}
+	deliveries, err := h.Webhooks.Deliveries(ctx, scope, r.Webhook, string(value(p.State, "")), value(last, 0), size+1)
+	if err != nil {
+		return nil, webhookProblem(err)
+	}
+	list := ListWebhookDeliveries200JSONResponse{Items: []WebhookDelivery{}}
+	if len(deliveries) > size {
+		deliveries = deliveries[:size]
+		if list.NextPageToken, err = encodePageToken(query, deliveries[size-1].ID); err != nil {
+			return nil, err
+		}
+	}
+	for _, d := range deliveries {
+		list.Items = append(list.Items, deliveryOf(d))
+	}
+	return list, nil
+}
+
+// webhookProblem returns the answer to an error of the webhooks. All others are
+// answered as everywhere.
+func webhookProblem(err error) error {
+	var wrong *webhook.InvalidError
+	if errors.As(err, &wrong) {
+		return invalid(err.Error())
+	}
+	for _, known := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{webhook.ErrNotFound, http.StatusNotFound, auth.CodeNotFound},
+		{webhook.ErrNoKey, http.StatusNotImplemented, auth.CodeEncryptionRequired},
+		{webhook.ErrDisabled, http.StatusConflict, auth.CodeWebhookDisabled},
+		{webhook.ErrTooMany, http.StatusConflict, auth.CodeTooManyWebhooks},
+		{webhook.ErrRevision, http.StatusPreconditionFailed, auth.CodeRevisionMismatch},
+		{webhook.ErrOtherClusters, http.StatusForbidden, auth.CodeForbidden},
+	} {
+		if errors.Is(err, known.err) {
+			detail := known.err.Error()
+			return &auth.Problem{Status: known.status, Code: known.code, Detail: strings.ToUpper(detail[:1]) + detail[1:]}
+		}
+	}
+	return err
+}
+
+func etag(w webhook.Webhook) *string {
+	tag := `"` + strconv.FormatInt(w.Revision, 10) + `"`
+	return &tag
+}
+
+func webhookOf(w webhook.Webhook) Webhook {
+	out := Webhook{
+		Name: w.Name, Endpoint: w.Endpoint, Enabled: w.Enabled, Revision: w.Revision,
+		CreatedAt: w.CreatedAt.UTC(), UpdatedAt: w.UpdatedAt.UTC(), CreatedBy: w.CreatedBy,
+	}
+	if w.Actions != nil {
+		out.Actions = &w.Actions
+	}
+	if w.Clusters != nil {
+		out.Clusters = &w.Clusters
+	}
+	return out
+}
+
+func deliveryOf(d webhook.Delivery) WebhookDelivery {
+	in := func(t *time.Time) *time.Time {
+		if t == nil {
+			return nil
+		}
+		return utc(*t)
+	}
+	return WebhookDelivery{
+		ID: d.ID, EventID: d.EventID, Action: d.Action, State: WebhookDeliveryState(d.State), Attempts: d.Attempts,
+		CreatedAt: d.CreatedAt.UTC(), NextAttemptAt: in(d.NextAttemptAt), LastAttemptAt: in(d.LastAttemptAt),
+		LastStatus: d.LastStatus, LastError: optional(d.LastError), FinishedAt: in(d.FinishedAt),
+	}
+}

@@ -96,7 +96,7 @@ func (s *Store) Setup(
 		result = SetupHasToken
 		if !usable {
 			result = SetupNewToken
-			if value, _, err = createToken(ctx, tx, cluster, by, false, lifetime); err != nil {
+			if value, _, err = createToken(ctx, tx, cluster, name, by, false, lifetime); err != nil {
 				return err
 			}
 		}
