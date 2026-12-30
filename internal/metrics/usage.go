@@ -89,6 +89,9 @@ type NullablePoint struct {
 type UsageSeries struct {
 	Aggregation string
 	Step        time.Duration
+	// RateWindow is the window of the CPU rate. It is 0 for the rate between two
+	// samples.
+	RateWindow time.Duration
 	// Points is null at steps where no pod has samples. CPU is in cores,
 	// memory in MiB.
 	Points []NullablePoint

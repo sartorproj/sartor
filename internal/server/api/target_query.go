@@ -31,10 +31,11 @@ import (
 
 // containerQuery is parseContainerQuery, but also takes kinds with a target
 // kind definition. Which pods belong to those is only known from the status of a
-// Tailoring that targets the workload. component is needed when the container
-// name doesn't tell which component of the workload is meant.
+// Tailoring that targets the workload, so they are the pods it was analyzed with.
+// component is needed when the container name doesn't tell which component of the
+// workload is meant.
 func (h *Handler) containerQuery(ctx context.Context, query url.Values, defaultWindow time.Duration) (containerQuery, error) {
-	kind, name := query.Get("kind"), query.Get("name")
+	kind, name := query.Get("kind"), queriedWorkload(query)
 	if kind == "" || targetkind.Builtin(kind) || name == "" {
 		return parseContainerQuery(query, defaultWindow, nil)
 	}
@@ -42,28 +43,69 @@ func (h *Handler) containerQuery(ctx context.Context, query url.Values, defaultW
 	if err != nil {
 		return containerQuery{}, err
 	}
-	var found *metrics.Workload
+	// analyzed have the container in their last analysis, others don't. unknown
+	// says why the pods of a Tailoring are not known.
+	var analyzed, others []metrics.Workload
+	var unknown error
 	for i := range items {
 		t := &items[i]
 		target := t.TargetIdentity()
-		if t.Status.PodSource == nil || target.Kind != kind || target.Name != name || target.Namespace != query.Get("namespace") ||
-			target.Cluster != query.Get("cluster") {
+		if target.Kind != kind || target.Name != name || target.Namespace != query.Get("namespace") || target.Cluster != query.Get("cluster") {
 			continue
 		}
-		if component := query.Get("component"); component != "" && component != target.Component ||
-			component == "" && !hasContainer(t.Status.LastAnalysis, query.Get("containerName")) {
+		if component := query.Get("component"); component != "" && component != target.Component {
 			continue
 		}
-		w := workload.MetricsOf(t)
-		if found != nil && *found != w {
-			return containerQuery{}, fmt.Errorf("several components of %s %s have this container: set component", kind, name)
+		w, err := h.analyzedPods(t)
+		switch {
+		case err != nil:
+			unknown = err
+		case hasContainer(t.Status.LastAnalysis, query.Get("containerName")):
+			analyzed = append(analyzed, w)
+		default:
+			others = append(others, w)
 		}
-		found = &w
 	}
-	if found == nil {
-		return containerQuery{}, fmt.Errorf("unsupported workload kind %q: no analyzed Tailoring targets this container of %s, so its pods are not known", kind, name)
+	if len(analyzed) == 0 {
+		analyzed = others
 	}
-	return parseContainerQuery(query, defaultWindow, found)
+	switch {
+	case len(analyzed) > 0:
+		if slices.ContainsFunc(analyzed, func(w metrics.Workload) bool { return w != analyzed[0] }) {
+			return containerQuery{}, fmt.Errorf("several components of %s %s can have this container: set component", kind, name)
+		}
+		return parseContainerQuery(query, defaultWindow, &analyzed[0])
+	case unknown != nil:
+		return containerQuery{}, unknown
+	case h.targetKinds == nil || len(h.targetKinds.LookupKind(kind)) == 0:
+		return containerQuery{}, fmt.Errorf("unsupported workload kind %q: it has no target kind definition, or its preset is turned off", kind)
+	}
+	which := ""
+	if component := query.Get("component"); component != "" {
+		which += fmt.Sprintf(" with component %q", component)
+	}
+	if cluster := query.Get("cluster"); cluster != "" {
+		which += fmt.Sprintf(" in cluster %q", cluster)
+	}
+	return containerQuery{}, fmt.Errorf("the pods of %s %s are not known: no Tailoring targets it%s", kind, name, which)
+}
+
+// analyzedPods returns the workload whose pods the analysis of t reads.
+func (h *Handler) analyzedPods(t *autoscalingv1alpha1.Tailoring) (metrics.Workload, error) {
+	if h.targetKinds != nil {
+		if err := (workload.Reader{TargetKinds: h.targetKinds}).CheckKind(t.TargetIdentity()); err != nil {
+			return metrics.Workload{}, err
+		}
+	}
+	w := workload.MetricsOf(t)
+	if _, err := metrics.PodNameRegex(w); err != nil {
+		cause := "it was not analyzed yet"
+		if c := notReadyCause(t.Status.Conditions); c != nil {
+			cause = c.Message
+		}
+		return w, fmt.Errorf("the pods of %s %s are not known to Tailoring %s: %s", w.Kind, w.Name, t.Name, cause)
+	}
+	return w, nil
 }
 
 func hasContainer(a *autoscalingv1alpha1.AnalysisResult, name string) bool {
