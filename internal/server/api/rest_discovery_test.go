@@ -57,7 +57,7 @@ func TestGetDiscoveryReport(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	h.StartDiscovery(ctx, service.DiscoveryOptions{Interval: 20 * time.Millisecond})
+	h.StartDiscovery(ctx, service.DiscoveryOptions{Interval: 500 * time.Millisecond})
 	require.Eventually(t, func() bool {
 		status, _, msg = getDiscoveryReport(t, h)
 		return strings.Contains(msg, "metrics source of the Atelier")
@@ -67,9 +67,9 @@ func TestGetDiscoveryReport(t *testing.T) {
 	down.Store(false)
 	var report scan.Report
 	require.Eventually(t, func() bool {
+		// A scan may take as long as the interval, so a slow one has no workloads.
 		status, report, _ = getDiscoveryReport(t, h)
-		return status == http.StatusOK
+		return status == http.StatusOK && len(report.Workloads) == 1
 	}, 10*time.Second, 10*time.Millisecond)
 	assert.Equal(t, "Atelier default", report.MetricsSource)
-	assert.Len(t, report.Workloads, 1)
 }

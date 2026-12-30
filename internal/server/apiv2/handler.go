@@ -30,6 +30,7 @@ import (
 
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -48,7 +49,9 @@ type Options struct {
 	// Database has the history. Nil means that there is none besides the
 	// status of the Tailorings.
 	Database *database.DB
-	Version  string
+	// Agents are the clusters with an agent, or nil if none can connect.
+	Agents  *clusters.Store
+	Version string
 }
 
 type handler struct {
@@ -135,7 +138,7 @@ func problemOf(ctx context.Context, err error) *auth.Problem {
 
 var databaseAway = &auth.Problem{
 	Status: http.StatusServiceUnavailable, Code: auth.CodeDatabaseUnavailable,
-	Detail: "The history can't be read at the moment, because the database is not available",
+	Detail: "The database is not available at the moment",
 }
 
 func invalid(detail string) *auth.Problem {
@@ -164,6 +167,9 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 			MissingFeature{Feature: "apiKeys", Reason: "API keys with a role and an expiry date need a PostgreSQL database"},
 			MissingFeature{Feature: "longHistory", Reason: "Without a PostgreSQL database there is only as much history as the status of a Tailoring has room for"},
 		)
+	}
+	if h.Agents == nil {
+		info.Missing = append(info.Missing, MissingFeature{Feature: "agents", Reason: "Agents in other clusters can't connect, because the server has no certificate authority for them"})
 	}
 	return info, nil
 }

@@ -1,0 +1,134 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sartor-agent
+---
+# The agent reads these kinds. It can't read Secrets or ConfigMaps, and it changes
+# nothing but the status of Tailorings.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sartor-agent
+rules:
+# Its UID tells one cluster from another.
+- apiGroups: [""]
+  resources: [namespaces]
+  resourceNames: [kube-system]
+  verbs: [get]
+- apiGroups: [apps]
+  resources: [deployments, statefulsets, daemonsets]
+  verbs: [list, watch]
+- apiGroups: [""]
+  resources: [resourcequotas, limitranges]
+  verbs: [list, watch]
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [list, watch]
+- apiGroups: [autoscaling.k8s.io]
+  resources: [verticalpodautoscalers]
+  verbs: [list, watch]
+- apiGroups: [keda.sh]
+  resources: [scaledobjects, scaledjobs]
+  verbs: [list, watch]
+- apiGroups: [autoscaling.sartorproj.io]
+  resources: [tailorings, fitprofiles]
+  verbs: [get, list, watch]
+- apiGroups: [batch]
+  resources: [cronjobs, jobs]
+  verbs: [list, watch]
+- apiGroups: [argoproj.io]
+  resources: [rollouts]
+  verbs: [list, watch]
+- apiGroups: [clickhouse.altinity.com]
+  resources: [clickhouseinstallations]
+  verbs: [list, watch]
+- apiGroups: [clickhouse-keeper.altinity.com]
+  resources: [clickhousekeeperinstallations]
+  verbs: [list, watch]
+- apiGroups: [databases.spotahome.com]
+  resources: [redisfailovers]
+  verbs: [list, watch]
+- apiGroups: [elasticsearch.k8s.elastic.co]
+  resources: [elasticsearches]
+  verbs: [list, watch]
+- apiGroups: [kafka.strimzi.io]
+  resources: [kafkas, kafkaconnects, kafkanodepools]
+  verbs: [list, watch]
+- apiGroups: [core.strimzi.io]
+  resources: [strimzipodsets]
+  verbs: [list, watch]
+- apiGroups: [postgresql.cnpg.io]
+  resources: [clusters, poolers]
+  verbs: [list, watch]
+- apiGroups: [rabbitmq.com]
+  resources: [rabbitmqclusters]
+  verbs: [list, watch]
+- apiGroups: [redis.redis.opstreelabs.in]
+  resources: [redis, redisclusters, redisreplications, redissentinels]
+  verbs: [list, watch]
+- apiGroups: [helm.toolkit.fluxcd.io]
+  resources: [helmreleases]
+  verbs: [list, watch]
+- apiGroups: [kustomize.toolkit.fluxcd.io]
+  resources: [kustomizations]
+  verbs: [list, watch]
+- apiGroups: [autoscaling.sartorproj.io]
+  resources: [tailorings/status]
+  verbs: [patch]
+# These protect the endpoint for its metrics.
+- apiGroups: [authentication.k8s.io]
+  resources: [tokenreviews]
+  verbs: [create]
+- apiGroups: [authorization.k8s.io]
+  resources: [subjectaccessreviews]
+  verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sartor-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sartor-agent
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sartor-agent
+rules:
+# Its own certificate and key. A permission to create can't be limited to a name.
+- apiGroups: [""]
+  resources: [secrets]
+  resourceNames: [sartor-agent-identity]
+  verbs: [get, update]
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [create]
+# Only one agent of a cluster connects.
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [create]
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  resourceNames: [agent.sartorproj.io]
+  verbs: [get, update]
+- apiGroups: ["", events.k8s.io]
+  resources: [events]
+  verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sartor-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sartor-agent
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent

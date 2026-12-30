@@ -1,6 +1,6 @@
 name: Images
 
-# Builds the distroless controller and server images for linux/amd64 and linux/arm64.
+# Builds the distroless controller, server and agent images for linux/amd64 and linux/arm64.
 # Pull requests build (and smoke-test amd64) without pushing; pushes to main and v* tags push to GHCR.
 on:
   pull_request:
@@ -34,6 +34,9 @@ jobs:
         - name: sartor-server
           dockerfile: Dockerfile.server
           description: Sartor API server
+        - name: sartor-agent
+          dockerfile: Dockerfile.agent
+          description: Sartor agent, which connects a cluster to a server
     env:
       IMAGE: ghcr.io/sartorproj/${{ matrix.name }}
       PUSH: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}

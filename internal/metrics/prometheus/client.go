@@ -127,9 +127,28 @@ func (q *queryParamsRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 // request. Basic auth is used when Username is set, otherwise a bearer token
 // when Token is set.
 func NewClient(cfg Config) (*Client, error) {
+	endpoint, httpClient, err := HTTPClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	client, err := api.NewClient(api.Config{Address: endpoint.String(), Client: httpClient})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create Prometheus client: %w", err)
+	}
+
+	return &Client{
+		api:    promv1.NewAPI(client),
+		config: cfg,
+		now:    time.Now,
+	}, nil
+}
+
+// HTTPClient returns a client that adds the credentials and the query parameters
+// of the configuration to every request, and the URL without them.
+func HTTPClient(cfg Config) (*url.URL, *http.Client, error) {
 	endpoint, err := url.Parse(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Prometheus URL: %w", redact.Error(err))
+		return nil, nil, fmt.Errorf("invalid Prometheus URL: %w", redact.Error(err))
 	}
 	params := endpoint.Query()
 	endpoint.RawQuery = ""
@@ -162,21 +181,10 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.GETOnly {
 		rt = getOnlyRoundTripper{rt: rt}
 	}
-
-	httpClient := &http.Client{Transport: rt}
 	if cfg.Username != "" || cfg.Token != "" || redact.HasSecret(cfg.URL) {
-		httpClient = httptransport.NewClient(rt, 0)
+		return endpoint, httptransport.NewClient(rt, 0), nil
 	}
-	client, err := api.NewClient(api.Config{Address: endpoint.String(), Client: httpClient})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create Prometheus client: %w", err)
-	}
-
-	return &Client{
-		api:    promv1.NewAPI(client),
-		config: cfg,
-		now:    time.Now,
-	}, nil
+	return endpoint, &http.Client{Transport: rt}, nil
 }
 
 // CheckConnection verifies the server answers PromQL queries by evaluating

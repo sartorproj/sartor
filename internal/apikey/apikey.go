@@ -20,10 +20,6 @@ package apikey
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base32"
 	"errors"
 	"fmt"
 	"slices"
@@ -36,6 +32,7 @@ import (
 
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/token"
 )
 
 // Role is what a key can be used for.
@@ -110,43 +107,24 @@ type Store struct {
 func NewStore(db *database.DB) *Store { return &Store{db: db} }
 
 const (
-	prefix       = "sartor_"
-	idLength     = 12
-	secretLength = 52 // 256 bits in base32
-	usedPeriod   = time.Minute
-	keyColumns   = "id, name, role, clusters, created_at, created_by, expires_at, revoked_at, last_used_at"
+	prefix     = "sartor_"
+	usedPeriod = time.Minute
+	keyColumns = "id, name, role, clusters, created_at, created_by, expires_at, revoked_at, last_used_at"
 )
 
 func (k *Key) fields() []any {
 	return []any{&k.ID, &k.Name, &k.Role, &k.Clusters, &k.CreatedAt, &k.CreatedBy, &k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt}
 }
 
-// Issued tells whether token looks like a key made by Create.
-func Issued(token string) bool {
-	_, ok := idOf(token)
+// Issued tells whether text looks like a key made by Create.
+func Issued(text string) bool {
+	_, ok := token.ID(prefix, text)
 	return ok
 }
 
-func idOf(token string) (string, bool) {
-	rest, ok := strings.CutPrefix(token, prefix)
-	if !ok || len(rest) != idLength+1+secretLength || rest[idLength] != '_' {
-		return "", false
-	}
-	invalid := func(r rune) bool { return (r < 'a' || r > 'z') && (r < '2' || r > '7') }
-	return rest[:idLength], !strings.ContainsFunc(rest[:idLength]+rest[idLength+1:], invalid)
-}
-
-func newToken() (token, id string) {
-	secret := make([]byte, 32)
-	_, _ = rand.Read(secret) // never fails
-	id = strings.ToLower(rand.Text()[:idLength])
-	encoded := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secret)
-	return prefix + id + "_" + strings.ToLower(encoded), id
-}
-
 // Create makes a key with the name, role, clusters and creator of k that expires after
-// lifetime. The token is what a client sends. It can't be read again.
-func (s *Store) Create(ctx context.Context, k Key, lifetime time.Duration) (token string, created Key, err error) {
+// lifetime. The secret is what a client sends. It can't be read again.
+func (s *Store) Create(ctx context.Context, k Key, lifetime time.Duration) (secret string, created Key, err error) {
 	switch {
 	case strings.TrimSpace(k.Name) == "" || len(k.Name) > 100 || strings.ContainsFunc(k.Name, unicode.IsControl):
 		return "", Key{}, errors.New("a key needs a name of at most 100 characters")
@@ -163,15 +141,14 @@ func (s *Store) Create(ctx context.Context, k Key, lifetime time.Duration) (toke
 	if len(k.Clusters) == 0 {
 		k.Clusters = nil
 	}
-	token, id := newToken()
-	hash := sha256.Sum256([]byte(token))
+	secret, id := token.New(prefix)
 	err = s.db.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(created.fields()...) },
 		"INSERT INTO api_keys (id, name, secret_hash, role, clusters, created_by, expires_at) VALUES ($1, $2, $3, $4, $5, $6, now() + $7) RETURNING "+keyColumns,
-		id, k.Name, hash[:], k.Role, k.Clusters, k.CreatedBy, lifetime)
+		id, k.Name, token.Hash(secret), k.Role, k.Clusters, k.CreatedBy, lifetime)
 	if err != nil {
 		return "", Key{}, err
 	}
-	return token, created, nil
+	return secret, created, nil
 }
 
 // List returns all keys, also those that can't be used any more, oldest first.
@@ -209,9 +186,9 @@ func (s *Store) Any(ctx context.Context) (exists bool, err error) {
 	return exists, err
 }
 
-// Check returns the key that token is, or one of the errors above.
-func (s *Store) Check(ctx context.Context, token string) (Key, error) {
-	id, ok := idOf(token)
+// Check returns the key that secret is, or one of the errors above.
+func (s *Store) Check(ctx context.Context, secret string) (Key, error) {
+	id, ok := token.ID(prefix, secret)
 	if !ok {
 		return Key{}, ErrUnknown
 	}
@@ -228,9 +205,8 @@ func (s *Store) Check(ctx context.Context, token string) (Key, error) {
 		return Key{}, err
 	}
 	// Only who has the whole key learns whether it has expired.
-	got := sha256.Sum256([]byte(token))
 	switch {
-	case subtle.ConstantTimeCompare(got[:], hash) != 1:
+	case !token.Matches(secret, hash):
 		return Key{}, ErrUnknown
 	case key.RevokedAt != nil:
 		return Key{}, ErrRevoked

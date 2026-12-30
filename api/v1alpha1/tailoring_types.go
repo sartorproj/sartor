@@ -847,6 +847,11 @@ type TailoringStatus struct {
 	// LastPRUpdateTime is when the PR was last updated.
 	// +optional
 	LastPRUpdateTime *metav1.Time `json:"lastPRUpdateTime,omitempty"`
+
+	// Summary is the short form of the last result from a Sartor server, when
+	// the agent of the server runs in this cluster. The server has the rest.
+	// +optional
+	Summary *ResultSummary `json:"summary,omitempty"`
 }
 
 // +kubebuilder:object:root=true

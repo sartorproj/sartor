@@ -17,6 +17,7 @@ limitations under the License.
 package runtimecap
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -318,4 +319,42 @@ func TestParse(t *testing.T) {
 			t.Errorf("%s %q: %d bytes, want %d", tt.runtime, tt.value, bytes, tt.bytes)
 		}
 	}
+}
+
+func TestRelevant(t *testing.T) {
+	for _, tt := range []struct {
+		runtime     Runtime
+		value, want string
+	}{
+		{JVM, " 2g ", "2g"},
+		{JVM, "-Dpassword=x -Xms1g '-Xmx2g' -XX:MaxHeapSize=3g -Xmx$MAX", "-Xmx2g -XX:MaxHeapSize=3g -Xmx$MAX"},
+		{JVM, "password", ""},
+		{PostgreSQL, "1GB", "1GB"},
+		{PostgreSQL, "25 percent", "25 percent"},
+		{PostgreSQL, strings.Repeat("x", 65), ""},
+		{Go, "1GiB", ""},
+	} {
+		assert.Equal(t, tt.want, Relevant(tt.runtime, tt.value))
+		if len(tt.value) <= 64 {
+			assert.Equal(t, Parse(tt.runtime, tt.value, "x"), Parse(tt.runtime, Relevant(tt.runtime, tt.value), "x"))
+		}
+	}
+}
+
+func TestWithoutValues(t *testing.T) {
+	for _, r := range []Result{
+		Detect(corev1.Container{Args: []string{"--max-old-space-size", "hunter2", "-XX:MaxHeapSize=hunter2", "-Xmxhunter2", "-Xmx$(hunter2)"}}),
+		Detect(corev1.Container{Env: []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "hunter2"}}}),
+		Parse(PostgreSQL, "hunter2", "env X"),
+		Parse(JVM, "0", "env X"),
+	} {
+		require.NotEmpty(t, r.Warnings)
+		require.Len(t, r.WithoutValues, len(r.Warnings))
+		for i, w := range r.WithoutValues {
+			assert.NotContains(t, w, "hunter2")
+			assert.NotEqual(t, r.Warnings[i], w)
+		}
+	}
+	got := Detect(corev1.Container{Args: []string{"--max-old-space-size hunter2"}}).WithoutValues
+	assert.Equal(t, []string{"Ignored malformed --max-old-space-size in args: the value must be a whole number of MiB"}, got)
 }

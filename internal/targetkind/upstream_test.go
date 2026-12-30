@@ -238,7 +238,7 @@ func (s *schemaChecker) checkComponent(c Component) error {
 	want(c.Replicas, "integer")
 	want(c.TemplateRef, "object", "apiVersion", "kind", "name")
 	if spec := want(c.PodSpec, "object", "containers", "initContainers"); spec != nil {
-		for _, list := range []string{"containers", "initContainers"} {
+		for _, list := range podContainers {
 			if child(field[map[string]any](child(spec, list), "items"), "resources") == nil {
 				errs = append(errs, fmt.Errorf("%s.%s has no resources", c.PodSpec, list))
 			}

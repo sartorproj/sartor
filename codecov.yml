@@ -1,6 +1,7 @@
 # Generated code, and packages that only tests import. Codecov leaves out
 # *_test.go files by itself, but can't know that these are test code too.
 ignore:
+  - api/agent/v1/*.pb.go
   - internal/database/databasetest
   - internal/gitops/provider/fake
   - internal/gitops/provider/gitlab/gitlabtest

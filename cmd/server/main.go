@@ -37,6 +37,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/history"
@@ -61,10 +62,17 @@ func init() {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == keysCommand {
+	if len(os.Args) > 1 {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		defer stop()
-		os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), os.Stdout, os.Stderr))
+		switch os.Args[1] {
+		case keysCommand:
+			os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), os.Stdout, os.Stderr))
+		case clustersCommand:
+			os.Exit(runClusters(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
+		case agentCACommand:
+			os.Exit(runAgentCA(ctx, os.Args[2:], newKubeClient, os.Stdout, os.Stderr))
+		}
+		stop()
 	}
 	var addr string
 	var enableCORS bool
@@ -73,9 +81,11 @@ func main() {
 	var targetKindsConfig string
 	var discover discoverFlags
 	var access accessFlags
+	var agentSettings agentFlags
 
 	flag.StringVar(&addr, "addr", ":8080", "The address the server binds to.")
 	access.bind(flag.CommandLine)
+	agentSettings.bind(flag.CommandLine)
 	flag.BoolVar(&enableCORS, "enable-cors", false,
 		"Deprecated: CORS is enabled by setting --cors-allowed-origins.")
 	flag.StringVar(&corsAllowedOrigins, "cors-allowed-origins", "",
@@ -149,9 +159,16 @@ func main() {
 			os.Exit(1)
 		}
 		defer db.Close()
+	}
+	agentServer, err := agentSettings.start(db, ctrl.Log)
+	if err != nil {
+		setupLog.Error(err, "unable to accept agents")
+		os.Exit(1)
+	}
+	if db != nil {
 		go func() {
 			defer close(databaseDone)
-			if err := useDatabase(background, db, k8sClient, clusterName, setupLog); err != nil {
+			if err := useDatabase(background, db, k8sClient, clusterName, agentServer, setupLog); err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
 			}
@@ -166,6 +183,9 @@ func main() {
 	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName}
 	if db != nil {
 		options.useDatabase(db)
+	}
+	if agentServer != nil {
+		options.agents = agentServer.store
 	}
 	if access.mcpAllowWrites {
 		options.mcpWrites = &service.ApplyOptions{
@@ -183,10 +203,15 @@ func main() {
 		apiHandler.StartDiscovery(background, *discovery)
 	}
 
+	var root http.Handler = handler
+	if agentServer != nil {
+		root = agentServer.wrap(handler)
+	}
+
 	// Create server
 	server := &http.Server{
 		Addr:         addr,
-		Handler:      handler,
+		Handler:      root,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,
@@ -212,6 +237,11 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	if agentServer != nil {
+		stopping, cancel := context.WithTimeout(ctx, 10*time.Second)
+		agentServer.stop(stopping)
+		cancel()
+	}
 	if err := server.Shutdown(ctx); err != nil {
 		setupLog.Error(err, "server forced to shutdown")
 		os.Exit(1)
@@ -236,8 +266,11 @@ type handlerOptions struct {
 	// database is nil without one, as are databaseKeys, the API keys in it.
 	database     *database.DB
 	databaseKeys *apikey.Store
-	corsOrigins  []string
-	enableMCP    bool
+	// agents are the clusters with an agent, or nil if none can connect. What
+	// they sent is not for everybody, so an API key is always needed then.
+	agents      *clusters.Store
+	corsOrigins []string
+	enableMCP   bool
 	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
 	mcpWrites *service.ApplyOptions
 }
@@ -307,7 +340,8 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	// Register API routes
 	apiHandler.RegisterRoutes(mux)
 	v2 := apiv2.New(apiv2.Options{
-		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
+		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database,
+		Agents: opts.agents, Version: version,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)
@@ -315,17 +349,23 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if opts.enableMCP {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
-	return api.WrapHandler(mux, auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys}, opts.corsOrigins)
+	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil}
+	return api.WrapHandler(mux, keys, opts.corsOrigins)
 }
 
 // useDatabase waits until the database is ready, and then keeps the history in
-// it until ctx ends.
-func useDatabase(ctx context.Context, db *database.DB, c client.Client, clusterName string, log logr.Logger) error {
+// it until ctx ends. Agents can connect from then on.
+func useDatabase(
+	ctx context.Context, db *database.DB, c client.Client, clusterName string, agents *agentServer, log logr.Logger,
+) error {
 	if err := db.Prepare(ctx, log); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
+	}
+	if agents != nil {
+		agents.run(ctx)
 	}
 	recorder := history.NewRecorder(store.Kubernetes{Client: c}, clusterName, log)
 	jobs.NewRunner(db, log).Run(ctx, recorder.Job())

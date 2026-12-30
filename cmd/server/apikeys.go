@@ -227,6 +227,8 @@ func (s *swapHandler) use(
 ) {
 	inDatabase := opts.databaseKeys != nil
 	switch {
+	case len(keys) == 0 && opts.agents != nil:
+		log.Info("The Secret has no API keys. Requests need one from the database: \"server keys create\" makes one")
 	case len(keys) == 0 && inDatabase:
 		log.Info("The Secret has no API keys. Requests need one as soon as there is one in the database; until then the API is unauthenticated!")
 	case len(keys) == 0:

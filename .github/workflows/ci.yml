@@ -28,13 +28,26 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Generate manifests
-        run: make manifests generate generate-api
+        run: make manifests generate generate-api generate-proto
 
       - name: Check for changes
         run: |
           git diff --exit-code config/
           git diff --exit-code api/
           git diff --exit-code internal/server/apiv2/
+
+      # Agents and servers of different versions talk to each other.
+      - name: Check the protocol of the agent
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          make lint-proto
+          git fetch --depth=1 origin "$BASE"
+          if git cat-file -e "$BASE:buf.yaml" 2>/dev/null; then
+            make breaking-proto PROTO_AGAINST=".git#ref=$BASE"
+          else
+            echo "The base has no protocol to compare with."
+          fi
 
   lint:
     name: Lint
@@ -119,7 +132,7 @@ jobs:
         env:
           SARTOR_REQUIRE_POSTGRES: "1"
           SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5433/postgres?sslmode=disable
-        run: go test ./internal/apikey ./internal/database/... ./internal/history ./internal/jobs ./internal/server/... ./cmd/server
+        run: go test ./internal/agent ./internal/apikey ./internal/clusters ./internal/database/... ./internal/history ./internal/jobs ./internal/server/... ./cmd/server
 
       - name: Check coverage threshold
         run: |
@@ -169,6 +182,9 @@ jobs:
 
       - name: Build server
         run: go build -v -o bin/server ./cmd/server
+
+      - name: Build agent
+        run: go build -v -o bin/agent ./cmd/agent
 
       - name: Build CLI
         run: go build -v -o bin/sartor ./cmd/sartor
