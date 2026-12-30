@@ -37,7 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/store"
@@ -104,16 +104,16 @@ type MCPWriteOptions struct {
 	ControllerNamespace string
 	// WorkloadSource is the controller's --workload-source; it decides how
 	// containers missing from the Git file are handled.
-	WorkloadSource controller.WorkloadSource
+	WorkloadSource engine.WorkloadSource
 	// TargetKinds is Engine.TargetKinds.
 	TargetKinds *targetkind.Registry
 	// NewGitProvider creates the Git provider; defaults to
-	// controller.DefaultGitProviderFactory.
-	NewGitProvider controller.GitProviderFactory
+	// engine.DefaultGitProviderFactory.
+	NewGitProvider engine.GitProviderFactory
 }
 
-func (o *MCPWriteOptions) engine(c client.Client) *controller.Engine {
-	return &controller.Engine{
+func (o *MCPWriteOptions) engine(c client.Client) *engine.Engine {
+	return &engine.Engine{
 		Store:               store.Kubernetes{Client: c},
 		Cluster:             c,
 		ControllerNamespace: o.ControllerNamespace,
@@ -271,27 +271,27 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 	case t.Spec.Paused:
 		return skipPaused, "spec.paused is true: recommendations are calculated but never written to Git"
 	case t.Status.Ignored:
-		return skipIgnored, "status.ignored is true: the last " + controller.PullRequestWording(&t.Status).Name + " was closed with the sartor-ignore label"
+		return skipIgnored, "status.ignored is true: the last " + engine.PullRequestWording(&t.Status).Name + " was closed with the sartor-ignore label"
 	case !t.Status.TargetFound:
 		return skipTargetNotFound, "status.targetFound is false: the target workload was not found by the last reconciliation"
 	}
-	if c := meta.FindStatusCondition(t.Status.Conditions, controller.ConditionTypeReady); c != nil {
+	if c := meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypeReady); c != nil {
 		switch c.Reason {
-		case controller.ReasonPodsDisagree:
+		case engine.ReasonPodsDisagree:
 			return skipPodsDisagree, "the workload's pods report different requests or limits (for example during a rollout); " +
 				"the controller writes nothing until the next analysis"
-		case controller.ReasonOwnerTargeted:
+		case engine.ReasonOwnerTargeted:
 			return skipOwnerTargeted, c.Message
-		case controller.ReasonResourcesOverridden:
+		case engine.ReasonResourcesOverridden:
 			return skipOverridden, c.Message
-		case controller.ReasonTargetImmutable:
+		case engine.ReasonTargetImmutable:
 			return skipImmutable, c.Message
 		}
 	}
-	if controller.AnalysisTargetUnknown(t) {
+	if engine.AnalysisTargetUnknown(t) {
 		return skipTargetUnknown, "the spec was edited after the last analysis, which does not say which workload it is of; it can be applied after the next successful analysis"
 	}
-	if c := controller.OtherTargetPullRequest(t); c != nil {
+	if c := engine.OtherTargetPullRequest(t); c != nil {
 		return skipOtherTargetPR, fmt.Sprintf("%s for %s is still open; merge or close it, so that the values for %s get their own",
 			provider.WordingFor(c.Provider).Numbered(c.PRNumber), c.Target, t.TargetIdentity())
 	}
@@ -467,7 +467,7 @@ func pullRequestOf(t *autoscalingv1alpha1.Tailoring) *MCPPullRequest {
 	if s.PRNumber == 0 && s.PRUrl == "" {
 		return nil
 	}
-	return &MCPPullRequest{Provider: controller.PullRequestProvider(&s), Number: s.PRNumber, URL: s.PRUrl, State: string(s.PRState), Branch: s.BranchName}
+	return &MCPPullRequest{Provider: engine.PullRequestProvider(&s), Number: s.PRNumber, URL: s.PRUrl, State: string(s.PRState), Branch: s.BranchName}
 }
 
 func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[listRecommendationsInput, any] {
@@ -800,7 +800,7 @@ func moreWorkloadsMessage(nextOffset *int) string {
 
 // applyOne writes one planned workload back to Git and records the result
 // in the Tailoring status, like the controller does.
-func (h *Handler) applyOne(ctx context.Context, r *controller.Engine, p provider.Provider, w plannedWrite, item *MCPApplyItem) {
+func (h *Handler) applyOne(ctx context.Context, r *engine.Engine, p provider.Provider, w plannedWrite, item *MCPApplyItem) {
 	if err := ctx.Err(); err != nil {
 		item.Result, item.Message = applyFailed, fmt.Sprintf("not attempted: %v", err)
 		return
@@ -830,12 +830,12 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.Engine, p provider
 			warnings = append(warnings, "the "+provider.WordingFor(w.request.Provider).Name+" was opened, but Sartor "+result.PR.Warning)
 		}
 	}
-	if text := controller.ShortfallText(result, w.request.Provider); text != "" {
+	if text := engine.ShortfallText(result, w.request.Provider); text != "" {
 		warnings = append(warnings, strings.TrimPrefix(text, ". "))
 	}
 	err = h.store().UpdateStatus(ctx, key, func(current *autoscalingv1alpha1.Tailoring) {
 		r.RecordWriteBack(current, w.request, result)
-		controller.RecordPRMessage(current, w.request, result)
+		engine.RecordPRMessage(current, w.request, result)
 	})
 	if err != nil {
 		warnings = append(warnings, fmt.Sprintf("written to Git, but the Tailoring status could not be updated: %v", err))

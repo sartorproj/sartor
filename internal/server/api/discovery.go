@@ -28,7 +28,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gpu"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
@@ -165,8 +165,8 @@ func (h *Handler) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 		}
 		scanOpts.MetricsSource = "Atelier " + atelier.Name
 		scanOpts.Policy = atelier.Spec.RecommendationPolicy
-		scanOpts.SafetyRails = controller.SafetyRails(atelier)
-		scanOpts.MinChangePercent = controller.MinChangePercent(atelier)
+		scanOpts.SafetyRails = engine.SafetyRails(atelier)
+		scanOpts.MinChangePercent = engine.MinChangePercent(atelier)
 		openCost := h.discoveryOpenCost(ctx, atelier)
 		prices = discoveryPrices(atelier, openCost)
 		scanOpts.GPU.ClusterLabel = factory.ClusterLabel(atelier)

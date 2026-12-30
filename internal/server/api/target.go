@@ -22,7 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 )
 
 // targetGroup returns the API group of the target, or "" for apps, which every
@@ -40,7 +40,7 @@ func targetGroup(t *autoscalingv1alpha1.Tailoring) string {
 // Tailoring that is read to be shown or applied goes through it.
 func hideOtherTarget(t *autoscalingv1alpha1.Tailoring) {
 	if t.TargetChanged() {
-		controller.ForgetTarget(&t.Status)
+		engine.ForgetTarget(&t.Status)
 	}
 }
 
@@ -48,7 +48,7 @@ func hideOtherTarget(t *autoscalingv1alpha1.Tailoring) {
 // goes by the condition, because status.targetFound is also false before the
 // first analysis.
 func targetGone(t *autoscalingv1alpha1.Tailoring) bool {
-	return meta.IsStatusConditionFalse(t.Status.Conditions, controller.ConditionTypeTargetFound)
+	return meta.IsStatusConditionFalse(t.Status.Conditions, engine.ConditionTypeTargetFound)
 }
 
 // changeTarget returns the workload c changed. A record that does not name it

@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -49,11 +50,11 @@ type TailoringReconciler struct {
 	EnableGitWriteBack bool
 
 	// NewGitProvider creates the Git provider; defaults to DefaultGitProviderFactory.
-	NewGitProvider GitProviderFactory
+	NewGitProvider engine.GitProviderFactory
 
 	// WorkloadSource selects where workload state is read from
 	// (--workload-source). Defaults to WorkloadSourceKubernetes.
-	WorkloadSource WorkloadSource
+	WorkloadSource engine.WorkloadSource
 
 	// TargetKinds are the kinds a Tailoring can target besides Deployment,
 	// StatefulSet and DaemonSet (--target-kinds-config). Nil means none. They
@@ -81,8 +82,8 @@ func (r *TailoringReconciler) store() store.Store {
 }
 
 // engine returns the engine with the current settings.
-func (r *TailoringReconciler) engine() *Engine {
-	return &Engine{
+func (r *TailoringReconciler) engine() *engine.Engine {
+	return &engine.Engine{
 		Store:               r.store(),
 		Cluster:             r.Client,
 		AnalysisInterval:    r.AnalysisInterval,

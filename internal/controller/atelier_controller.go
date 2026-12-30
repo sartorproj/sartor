@@ -36,6 +36,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
@@ -87,7 +88,7 @@ type AtelierReconciler struct {
 	// the controller never contacts the Git provider.
 	EnableGitWriteBack bool
 	// NewGitProvider creates the Git provider; defaults to DefaultGitProviderFactory.
-	NewGitProvider GitProviderFactory
+	NewGitProvider engine.GitProviderFactory
 
 	// TargetKinds are the kinds whose state is reported in the status; nil
 	// reports none.
@@ -120,7 +121,7 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	if err := validateSecretRefs(atelier, r.ControllerNamespace); err != nil {
 		logger.Error(err, "Atelier references a Secret outside the controller namespace")
-		r.setCondition(atelier, ConditionTypeSecretRefsValid, metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error())
+		r.setCondition(atelier, ConditionTypeSecretRefsValid, metav1.ConditionFalse, engine.ReasonSecretNamespaceNotAllowed, err.Error())
 	} else {
 		r.setCondition(atelier, ConditionTypeSecretRefsValid, metav1.ConditionTrue, "Valid", "All secretRefs are in the controller namespace")
 	}
@@ -194,7 +195,7 @@ func unreadableDurations(atelier *autoscalingv1alpha1.Atelier) string {
 	}
 	check("spec.defaultAnalysisWindow", atelier.Spec.DefaultAnalysisWindow, analysis.DefaultWindow)
 	if atelier.Spec.PRSettings != nil {
-		check("spec.prSettings.cooldownPeriod", atelier.Spec.PRSettings.CooldownPeriod, DefaultCooldown)
+		check("spec.prSettings.cooldownPeriod", atelier.Spec.PRSettings.CooldownPeriod, engine.DefaultCooldown)
 	}
 	return strings.Join(invalid, " ")
 }
@@ -227,7 +228,7 @@ func (r *AtelierReconciler) updateMetricsSourceStatus(atelier *autoscalingv1alph
 	switch {
 	case err == nil:
 	case secretref.IsNamespaceError(err):
-		status, reason, message = metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error()
+		status, reason, message = metav1.ConditionFalse, engine.ReasonSecretNamespaceNotAllowed, err.Error()
 	default:
 		status, reason, message = metav1.ConditionFalse, "ConnectionFailed", fmt.Sprintf("Failed to connect to %s: %v", name, err)
 	}
@@ -276,7 +277,7 @@ func (r *AtelierReconciler) updateGitProviderStatus(atelier *autoscalingv1alpha1
 	status, reason, message := metav1.ConditionTrue, ReasonConnected, "Git provider connection successful"
 	switch expiry := connection.TokenExpiresAt; {
 	case secretref.IsNamespaceError(err):
-		status, reason, message = metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error()
+		status, reason, message = metav1.ConditionFalse, engine.ReasonSecretNamespaceNotAllowed, err.Error()
 	case err != nil:
 		status, reason = metav1.ConditionFalse, "ConnectionFailed"
 		message = shorten(redact.Text(fmt.Sprintf("Failed to connect to Git provider: %v", err)))
@@ -301,7 +302,7 @@ func shorten(message string) string {
 func (r *AtelierReconciler) checkGitProviderConnection(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Connection, error) {
 	logger := log.FromContext(ctx)
 
-	gitProvider, err := NewGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
+	gitProvider, err := engine.NewGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
 	if err != nil {
 		logger.Error(err, "Failed to create Git provider")
 		return provider.Connection{}, err

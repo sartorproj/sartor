@@ -39,7 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 )
@@ -214,7 +214,7 @@ func newRecEnv(t *testing.T, objs ...client.Object) *recEnv {
 func (e *recEnv) writeOptions() *MCPWriteOptions {
 	return &MCPWriteOptions{
 		ControllerNamespace: recCredentialsNS,
-		WorkloadSource:      controller.WorkloadSourceKubernetes,
+		WorkloadSource:      engine.WorkloadSourceKubernetes,
 		NewGitProvider: func(cfg provider.Config) (provider.Provider, error) {
 			e.providers.Add(1)
 			if string(cfg.Secret["token"]) != "example-token" {
@@ -348,7 +348,7 @@ func TestMCP_ListRecommendations_Content(t *testing.T) {
 		recTailoring(recClusterA, "gone", func(t *autoscalingv1alpha1.Tailoring) { t.Status.TargetFound = false }),
 		recTailoring(recClusterA, "rolling", func(t *autoscalingv1alpha1.Tailoring) {
 			t.Status.Conditions = []metav1.Condition{{
-				Type: controller.ConditionTypeReady, Status: metav1.ConditionFalse, Reason: controller.ReasonPodsDisagree,
+				Type: engine.ConditionTypeReady, Status: metav1.ConditionFalse, Reason: engine.ReasonPodsDisagree,
 				LastTransitionTime: metav1.Now(),
 			}}
 		}),
@@ -647,8 +647,8 @@ func TestMCP_ApplyRecommendations_SkipsIneligible(t *testing.T) {
 		recTailoring(recClusterA, "pending", func(t *autoscalingv1alpha1.Tailoring) { t.Status = autoscalingv1alpha1.TailoringStatus{} }),
 		recTailoring(recClusterA, "gone", func(t *autoscalingv1alpha1.Tailoring) { t.Status.TargetFound = false }),
 		recTailoring(recClusterA, "job", func(t *autoscalingv1alpha1.Tailoring) {
-			t.Status.Conditions = append(t.Status.Conditions, metav1.Condition{Type: controller.ConditionTypeReady, Status: metav1.ConditionTrue,
-				Reason: controller.ReasonTargetImmutable, Message: "It can't be changed."})
+			t.Status.Conditions = append(t.Status.Conditions, metav1.Condition{Type: engine.ConditionTypeReady, Status: metav1.ConditionTrue,
+				Reason: engine.ReasonTargetImmutable, Message: "It can't be changed."})
 		}),
 		invalid, same,
 	)
@@ -747,7 +747,7 @@ func TestMCP_ApplyRecommendations_HelmNeedsOneContainer(t *testing.T) {
 			func(t *autoscalingv1alpha1.Tailoring) { t.Status.LastAnalysis.Explanation = nil },
 		}, wantReason: skipNoRecommendation, wantMessage: "wait for the next analysis"},
 	}
-	for _, source := range []controller.WorkloadSource{controller.WorkloadSourceKubernetes, controller.WorkloadSourceMetrics} {
+	for _, source := range []engine.WorkloadSource{engine.WorkloadSourceKubernetes, engine.WorkloadSourceMetrics} {
 		for _, tt := range tests {
 			t.Run(string(source)+"/"+tt.name, func(t *testing.T) {
 				tl := recTailoring(recClusterA, "web", tt.mutate...)

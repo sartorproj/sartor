@@ -32,7 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -132,7 +132,7 @@ func TestGetPrometheusMetrics_OtherKinds(t *testing.T) {
 	}
 	notReady := func(tl *autoscalingv1alpha1.Tailoring) {
 		tl.Status.Conditions = []metav1.Condition{{
-			Type: controller.ConditionTypeReady, Status: metav1.ConditionFalse, Message: "Kafka apps/bus has no Deployment", LastTransitionTime: metav1.Now(),
+			Type: engine.ConditionTypeReady, Status: metav1.ConditionFalse, Message: "Kafka apps/bus has no Deployment", LastTransitionTime: metav1.Now(),
 		}}
 	}
 	const cluster = "east"
@@ -264,14 +264,14 @@ func TestMCP_OtherKinds(t *testing.T) {
 	withReason := func(reason, message string) func(*autoscalingv1alpha1.Tailoring) {
 		return func(tl *autoscalingv1alpha1.Tailoring) {
 			tl.Status.Conditions = []metav1.Condition{{
-				Type: controller.ConditionTypeReady, Status: metav1.ConditionFalse, Reason: reason, Message: message, LastTransitionTime: metav1.Now(),
+				Type: engine.ConditionTypeReady, Status: metav1.ConditionFalse, Reason: reason, Message: message, LastTransitionTime: metav1.Now(),
 			}}
 		}
 	}
 	objs := []client.Object{
 		recAtelier(), recSecret(),
-		recTailoring("east", "generated", withReason(controller.ReasonOwnerTargeted, "Tailoring apps/bus targets Kafka bus")),
-		recTailoring("east", "overridden", withReason(controller.ReasonResourcesOverridden, "the memory limit is 6Gi in the RabbitmqCluster")),
+		recTailoring("east", "generated", withReason(engine.ReasonOwnerTargeted, "Tailoring apps/bus targets Kafka bus")),
+		recTailoring("east", "overridden", withReason(engine.ReasonResourcesOverridden, "the memory limit is 6Gi in the RabbitmqCluster")),
 		recTailoring("east", "pool", func(tl *autoscalingv1alpha1.Tailoring) {
 			tl.Spec.Target.APIVersion, tl.Spec.Target.Kind, tl.Spec.Target.Component = "kafka.strimzi.io/v1", "Kafka", "cruise-control"
 			observed(tl)

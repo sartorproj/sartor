@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 )
 
 // recordingManager records the runnables (controllers) added to it.
@@ -91,12 +91,12 @@ func TestValidateWorkloadSource(t *testing.T) {
 	tests := []struct {
 		value   string
 		oom     bool
-		want    controller.WorkloadSource
+		want    engine.WorkloadSource
 		wantErr bool
 	}{
-		{value: "kubernetes", want: controller.WorkloadSourceKubernetes},
-		{value: "kubernetes", oom: true, want: controller.WorkloadSourceKubernetes},
-		{value: "metrics", want: controller.WorkloadSourceMetrics},
+		{value: "kubernetes", want: engine.WorkloadSourceKubernetes},
+		{value: "kubernetes", oom: true, want: engine.WorkloadSourceKubernetes},
+		{value: "metrics", want: engine.WorkloadSourceMetrics},
 		{value: "metrics", oom: true, wantErr: true},
 		{value: "api", wantErr: true},
 	}

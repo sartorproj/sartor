@@ -32,7 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
@@ -46,7 +46,7 @@ func observed(t *autoscalingv1alpha1.Tailoring) {
 func gone(t *autoscalingv1alpha1.Tailoring) {
 	t.Status.TargetFound = false
 	meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{
-		Type: controller.ConditionTypeTargetFound, Status: metav1.ConditionFalse, Reason: controller.ReasonTargetNotFound,
+		Type: engine.ConditionTypeTargetFound, Status: metav1.ConditionFalse, Reason: engine.ReasonTargetNotFound,
 	})
 }
 
@@ -169,7 +169,7 @@ func TestApply_OpenPullRequestOfAnotherTarget(t *testing.T) {
 
 	tl = stored()
 	meta.SetStatusCondition(&tl.Status.Conditions, metav1.Condition{
-		Type: controller.ConditionTypePRMerged, Status: metav1.ConditionFalse, Reason: controller.ReasonPullRequestOpen,
+		Type: engine.ConditionTypePRMerged, Status: metav1.ConditionFalse, Reason: engine.ReasonPullRequestOpen,
 	})
 	require.NoError(t, env.client.Status().Update(ctx, tl))
 	got = s.apply(write)
@@ -181,7 +181,7 @@ func TestApply_OpenPullRequestOfAnotherTarget(t *testing.T) {
 	// Closed, but the record was not updated because tracking was off.
 	env.git.SetPRState(number, provider.StateClosed, false)
 	tl = stored()
-	meta.RemoveStatusCondition(&tl.Status.Conditions, controller.ConditionTypePRMerged)
+	meta.RemoveStatusCondition(&tl.Status.Conditions, engine.ConditionTypePRMerged)
 	require.NoError(t, env.client.Status().Update(ctx, tl))
 	got = s.apply(write)
 	require.Equal(t, 1, got.Applied)

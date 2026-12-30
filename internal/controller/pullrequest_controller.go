@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/store"
 )
@@ -73,7 +74,7 @@ type PullRequestReconciler struct {
 	CheckInterval time.Duration
 
 	// NewGitProvider creates the Git provider; defaults to DefaultGitProviderFactory.
-	NewGitProvider GitProviderFactory
+	NewGitProvider engine.GitProviderFactory
 
 	// now returns the current time; overridable in tests.
 	now func() time.Time
@@ -97,7 +98,7 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !NeedsPullRequestCheck(tailoring) {
+	if !engine.NeedsPullRequestCheck(tailoring) {
 		return ctrl.Result{}, nil
 	}
 	if wait := r.rateLimitWait(); wait > 0 {
@@ -114,17 +115,17 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	before := tailoring.Status
 	if err := r.store().UpdatePullRequest(ctx, tailoring, func(s *autoscalingv1alpha1.TailoringStatus) {
-		ApplyPullRequest(s, pr)
-		RecordPullRequestState(s, pr, providerName)
+		engine.ApplyPullRequest(s, pr)
+		engine.RecordPullRequestState(s, pr, providerName)
 	}); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to record the pull request state: %w", err)
 	}
-	if ignored := IsIgnored(pr); string(before.PRState) != pr.State || before.Ignored != ignored {
+	if ignored := engine.IsIgnored(pr); string(before.PRState) != pr.State || before.Ignored != ignored {
 		log.FromContext(ctx).Info("Pull request state changed", "pr", pr.URL,
 			"from", before.PRState, "to", pr.State, "ignored", ignored)
 	}
 
-	if len(OpenEarlierChanges(&tailoring.Status)) > 0 {
+	if len(engine.OpenEarlierChanges(&tailoring.Status)) > 0 {
 		stillOpen, err := r.checkEarlierPullRequests(ctx, tailoring)
 		if err != nil {
 			return r.handleEarlierCheckError(ctx, err)
@@ -154,7 +155,7 @@ func (r *PullRequestReconciler) store() store.Store {
 // reports whether one of them is still open.
 func (r *PullRequestReconciler) checkEarlierPullRequests(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (bool, error) {
 	stillOpen := false
-	for _, change := range OpenEarlierChanges(&t.Status) {
+	for _, change := range engine.OpenEarlierChanges(&t.Status) {
 		pr, providerName, err := r.fetchPullRequest(ctx, t, change.PRNumber, change.PRUrl)
 		if errors.Is(err, provider.ErrNotFound) {
 			// Without an end, a deleted pull request or one in a former
@@ -166,7 +167,7 @@ func (r *PullRequestReconciler) checkEarlierPullRequests(ctx context.Context, t 
 		}
 		stillOpen = stillOpen || pr.State == provider.StateOpen
 		if err := r.store().UpdatePullRequest(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) {
-			RecordPullRequestState(s, pr, providerName)
+			engine.RecordPullRequestState(s, pr, providerName)
 		}); err != nil {
 			return false, fmt.Errorf("failed to record the state of the earlier pull request %s: %w", change.PRUrl, err)
 		}
@@ -221,7 +222,7 @@ func (r *PullRequestReconciler) fetchPullRequest(
 // gitAccess returns the Git provider and the Tailoring's repository, resolved
 // as the write-back resolves them.
 func (r *PullRequestReconciler) gitAccess(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (provider.Provider, string, error) {
-	atelier, err := GetAtelier(ctx, r.store())
+	atelier, err := engine.GetAtelier(ctx, r.store())
 	if err != nil {
 		return nil, "", err
 	}
@@ -230,16 +231,16 @@ func (r *PullRequestReconciler) gitAccess(ctx context.Context, t *autoscalingv1a
 	if err != nil {
 		return nil, "", err
 	}
-	gitProvider, err := NewGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
+	gitProvider, err := engine.NewGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
 	return gitProvider, repository, err
 }
 
 // handleCheckError records why the pull request could not be checked. The last
 // known state stays, and the next check waits longer than usual.
 func (r *PullRequestReconciler) handleCheckError(ctx context.Context, t *autoscalingv1alpha1.Tailoring, err error) (ctrl.Result, error) {
-	name := PullRequestName(&t.Status)
+	name := engine.PullRequestName(&t.Status)
 	record := func(reason, message string) error {
-		return r.store().UpdatePullRequest(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) { SetCheckFailure(s, reason, message) })
+		return r.store().UpdatePullRequest(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) { engine.SetCheckFailure(s, reason, message) })
 	}
 	recordAndWait := func(wait time.Duration, reason, message string) (ctrl.Result, error) {
 		if err := record(reason, message); err != nil {
@@ -253,19 +254,19 @@ func (r *PullRequestReconciler) handleCheckError(ctx context.Context, t *autosca
 	case errors.As(err, &limited):
 		until := r.pauseChecks(limited.ResetAt)
 		log.FromContext(ctx).Info("Git provider rate limit reached, pausing pull request checks", "until", until, "error", err.Error())
-		return recordAndWait(until.Sub(r.clock()), ReasonRateLimited, fmt.Sprintf(
+		return recordAndWait(until.Sub(r.clock()), engine.ReasonRateLimited, fmt.Sprintf(
 			"%s was not checked: the Git provider's rate limit is reached. Checks resume at %s; the last known state is kept",
 			name, until.UTC().Format(time.RFC3339)))
 
 	case errors.Is(err, provider.ErrNotFound):
 		log.FromContext(ctx).Info("Pull request not found", "pr", t.Status.PRUrl, "error", err.Error())
-		return recordAndWait(r.slowInterval(), ReasonPullRequestNotFound, fmt.Sprintf(
+		return recordAndWait(r.slowInterval(), engine.ReasonPullRequestNotFound, fmt.Sprintf(
 			"%s was not found: it was deleted, spec.writeBack.repository changed, or the Git credentials cannot read it. "+
 				"The last known state is kept (%v)", name, err))
 
 	default:
 		// Returning the error makes the queue back off; see SetupWithManager.
-		return ctrl.Result{}, errors.Join(err, record(ReasonPullRequestCheckFailed,
+		return ctrl.Result{}, errors.Join(err, record(engine.ReasonPullRequestCheckFailed,
 			fmt.Sprintf("%s could not be checked; the last known state is kept: %v", name, err)))
 	}
 }

@@ -40,6 +40,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
@@ -391,7 +392,7 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		TargetFound: t.Status.TargetFound,
 		VPADetected: t.Status.VPADetected,
 		GitOps:      t.Status.GitOps,
-		GitProvider: controller.PullRequestProvider(&t.Status),
+		GitProvider: engine.PullRequestProvider(&t.Status),
 	}
 	if !targetGone(t) {
 		summary.Provisioning = string(t.Status.Provisioning)
@@ -455,14 +456,14 @@ func notReadyCause(conditions []metav1.Condition) *metav1.Condition {
 		}
 		return nil
 	}
-	ready := failed(controller.ConditionTypeReady)
-	if ready == nil && meta.IsStatusConditionTrue(conditions, controller.ConditionTypeReady) {
+	ready := failed(engine.ConditionTypeReady)
+	if ready == nil && meta.IsStatusConditionTrue(conditions, engine.ConditionTypeReady) {
 		return nil
 	}
-	if ready != nil && ready.Reason == controller.ReasonAtelierNotFound {
+	if ready != nil && ready.Reason == engine.ReasonAtelierNotFound {
 		return ready
 	}
-	return cmp.Or(failed(controller.ConditionTypeTargetFound), failed(controller.ConditionTypeAnalyzed), ready)
+	return cmp.Or(failed(engine.ConditionTypeTargetFound), failed(engine.ConditionTypeAnalyzed), ready)
 }
 
 // GetTailoring returns a specific Tailoring.
