@@ -23,9 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -38,6 +35,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 const (
@@ -95,8 +93,8 @@ type PullRequestReconciler struct {
 
 // Reconcile checks the Tailoring's pull request once and schedules the next check.
 func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	tailoring := &autoscalingv1alpha1.Tailoring{}
-	if err := r.Get(ctx, req.NamespacedName, tailoring); err != nil {
+	tailoring, err := r.store().Tailoring(ctx, req.NamespacedName)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !needsPullRequestCheck(tailoring) {
@@ -115,7 +113,7 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	before := tailoring.Status
-	if err := r.patchStatus(ctx, tailoring, func(s *autoscalingv1alpha1.TailoringStatus) {
+	if err := r.store().UpdatePullRequest(ctx, tailoring, func(s *autoscalingv1alpha1.TailoringStatus) {
 		applyPullRequest(s, pr)
 		recordPullRequestState(s, pr, providerName)
 	}); err != nil {
@@ -146,6 +144,10 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 }
 
+func (r *PullRequestReconciler) store() store.Store {
+	return store.Kubernetes{Client: r.Client, Live: r.APIReader}
+}
+
 // checkEarlierPullRequests records the outcome of earlier pull requests that
 // was not seen before the current one was opened, for example when a pull
 // request is merged and the next one applied within one check interval. It
@@ -163,7 +165,7 @@ func (r *PullRequestReconciler) checkEarlierPullRequests(ctx context.Context, t 
 			return false, fmt.Errorf("failed to check the earlier pull request %s: %w", change.PRUrl, err)
 		}
 		stillOpen = stillOpen || pr.State == provider.StateOpen
-		if err := r.patchStatus(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) {
+		if err := r.store().UpdatePullRequest(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) {
 			recordPullRequestState(s, pr, providerName)
 		}); err != nil {
 			return false, fmt.Errorf("failed to record the state of the earlier pull request %s: %w", change.PRUrl, err)
@@ -219,7 +221,7 @@ func (r *PullRequestReconciler) fetchPullRequest(
 // gitAccess returns the Git provider and the Tailoring's repository, resolved
 // as the write-back resolves them.
 func (r *PullRequestReconciler) gitAccess(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (provider.Provider, string, error) {
-	atelier, err := (&Engine{Client: r.Client}).getAtelier(ctx)
+	atelier, err := getAtelier(ctx, r.store())
 	if err != nil {
 		return nil, "", err
 	}
@@ -237,7 +239,7 @@ func (r *PullRequestReconciler) gitAccess(ctx context.Context, t *autoscalingv1a
 func (r *PullRequestReconciler) handleCheckError(ctx context.Context, t *autoscalingv1alpha1.Tailoring, err error) (ctrl.Result, error) {
 	name := pullRequestName(&t.Status)
 	record := func(reason, message string) error {
-		return r.patchStatus(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) { setCheckFailure(s, reason, message) })
+		return r.store().UpdatePullRequest(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) { setCheckFailure(s, reason, message) })
 	}
 	recordAndWait := func(wait time.Duration, reason, message string) (ctrl.Result, error) {
 		if err := record(reason, message); err != nil {
@@ -266,48 +268,6 @@ func (r *PullRequestReconciler) handleCheckError(ctx context.Context, t *autosca
 		return ctrl.Result{}, errors.Join(err, record(ReasonPullRequestCheckFailed,
 			fmt.Sprintf("%s could not be checked; the last known state is kept: %v", name, err)))
 	}
-}
-
-// patchStatus applies mutate to the Tailoring's status and sends only what it
-// changed. The patch fails and is retried when the Tailoring changed since it
-// was read: conditions are replaced as a whole list, so a stale patch would
-// undo those of a concurrent analysis. Nothing is written when mutate changes
-// nothing or the Tailoring moved on to another pull request.
-func (r *PullRequestReconciler) patchStatus(
-	ctx context.Context,
-	checked *autoscalingv1alpha1.Tailoring,
-	mutate func(*autoscalingv1alpha1.TailoringStatus),
-) error {
-	want := checked.Status.DeepCopy()
-	mutate(want)
-	if equality.Semantic.DeepEqual(want, &checked.Status) {
-		return nil
-	}
-
-	var reader client.Reader = r.Client
-	if r.APIReader != nil {
-		reader = r.APIReader
-	}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current := &autoscalingv1alpha1.Tailoring{}
-		if err := reader.Get(ctx, client.ObjectKeyFromObject(checked), current); err != nil {
-			return client.IgnoreNotFound(err)
-		}
-		if current.UID != checked.UID || current.Status.PRNumber != checked.Status.PRNumber ||
-			current.Status.PRUrl != checked.Status.PRUrl {
-			return nil
-		}
-		base := current.DeepCopy()
-		mutate(&current.Status)
-		if equality.Semantic.DeepEqual(&current.Status, &base.Status) {
-			return nil
-		}
-		err := r.Status().Patch(ctx, current, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return err
-	})
 }
 
 // pauseChecks holds back all checks until resetAt, or for one check interval

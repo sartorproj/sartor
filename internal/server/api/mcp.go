@@ -29,8 +29,8 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
@@ -360,8 +360,8 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 	defer cancel()
-	t := &autoscalingv1alpha1.Tailoring{}
-	if err := h.client.Get(ctx, client.ObjectKey{Namespace: in.Namespace, Name: in.Name}, t); err != nil {
+	t, err := h.store().Tailoring(ctx, types.NamespacedName{Namespace: in.Namespace, Name: in.Name})
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil, fmt.Errorf("no Tailoring %s/%s found; use %s to see the existing Tailorings",
 				in.Namespace, in.Name, toolListTailorings)

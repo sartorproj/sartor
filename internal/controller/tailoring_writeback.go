@@ -268,7 +268,7 @@ func containerRoles(a *autoscalingv1alpha1.AnalysisResult) map[string]autoscalin
 // GitProvider creates the Git provider from the credentials Secret that the
 // Atelier references, read from the controller namespace only.
 func (e *Engine) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
-	return newGitProvider(ctx, e.Client, atelier, e.ControllerNamespace, e.NewGitProvider)
+	return newGitProvider(ctx, e.Cluster, atelier, e.ControllerNamespace, e.NewGitProvider)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring

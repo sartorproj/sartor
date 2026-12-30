@@ -18,14 +18,15 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/workload"
 )
@@ -33,7 +34,11 @@ import (
 // Engine analyzes Tailorings and writes the results back to Git. It does not
 // know what triggers an analysis.
 type Engine struct {
-	client.Client
+	// Store has the Tailorings and the settings they are analyzed with.
+	Store store.Store
+
+	// Cluster reads workloads and credential Secrets.
+	Cluster client.Reader
 
 	// AnalysisInterval is the minimum time between analyses of a Tailoring
 	// whose spec has not changed. Defaults to DefaultAnalysisInterval.
@@ -61,7 +66,7 @@ type Engine struct {
 	// OOMPatching is true when Sartor also raises memory limits in the cluster.
 	OOMPatching bool
 
-	// APIReader reads without the cache; defaults to the client.
+	// APIReader reads the cluster without a cache; defaults to Cluster.
 	APIReader client.Reader
 
 	// Now returns the current time; defaults to time.Now.
@@ -89,8 +94,8 @@ func (e *Engine) clock() time.Time {
 	return time.Now()
 }
 
-// checkStatusWritable returns an error when the API server refuses status
-// updates because of an unreadable analysisWindow in the spec, as Kubernetes
+// checkStatusWritable returns an error when the store refuses status updates
+// because of an unreadable analysisWindow in the spec, as Kubernetes
 // before 1.33 does. Without a saved status every retry would analyze again,
 // and open another pull request after the last one was closed.
 func (e *Engine) checkStatusWritable(ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring) error {
@@ -100,25 +105,16 @@ func (e *Engine) checkStatusWritable(ctx context.Context, tailoring *autoscaling
 	if _, err := tailoring.Spec.AnalysisWindow.Parse(); err == nil {
 		return nil
 	}
-	if err := e.Status().Update(ctx, tailoring.DeepCopy(), client.DryRunAll); apierrors.IsInvalid(err) {
-		return err
-	}
-	return nil
+	return e.Store.CheckStatus(ctx, tailoring)
 }
 
 // getAtelier retrieves the Atelier configuration.
-func (e *Engine) getAtelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, error) {
-	atelierList := &autoscalingv1alpha1.AtelierList{}
-	if err := e.List(ctx, atelierList); err != nil {
+func getAtelier(ctx context.Context, s store.Store) (*autoscalingv1alpha1.Atelier, error) {
+	atelier, err := s.Atelier(ctx)
+	if err != nil && !errors.Is(err, store.ErrNoAtelier) {
 		return nil, fmt.Errorf("failed to list Ateliers: %w", err)
 	}
-
-	if len(atelierList.Items) == 0 {
-		return nil, fmt.Errorf("no Atelier found")
-	}
-
-	// Use the first Atelier (single Atelier per cluster)
-	return &atelierList.Items[0], nil
+	return atelier, err
 }
 
 // analysisInput resolves the settings of the analysis of tailoring.

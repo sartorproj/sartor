@@ -75,7 +75,7 @@ func (e *Engine) metricsOnly() bool {
 // reader reads workloads from the Kubernetes API, or finds out which kinds are
 // supported without it.
 func (e *Engine) reader() workload.Reader {
-	reader := workload.Reader{Reader: e.Client, Autoscalers: e.APIReader}
+	reader := workload.Reader{Reader: e.Cluster, Autoscalers: e.APIReader}
 	if !e.metricsOnly() {
 		reader.TargetKinds = e.TargetKinds
 	}

@@ -47,6 +47,7 @@ import (
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 	"github.com/sartorproj/sartor/internal/redact"
+	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/workload"
 )
@@ -81,6 +82,8 @@ func NewHandler(c client.Client) *Handler {
 		openCostPrices:  newOpenCostPriceCache(),
 	}
 }
+
+func (h *Handler) store() store.Store { return store.Kubernetes{Client: h.client} }
 
 // SetControllerNamespace sets the namespace Sartor runs in. Without it, a
 // ClickHouse metrics source with a secretRef is refused.
@@ -363,18 +366,14 @@ func (h *Handler) ListTailorings(w http.ResponseWriter, r *http.Request) {
 // listTailorings lists the Tailorings in namespace, or in all namespaces when
 // namespace is empty.
 func (h *Handler) listTailorings(ctx context.Context, namespace string) ([]autoscalingv1alpha1.Tailoring, error) {
-	tailoringList := &autoscalingv1alpha1.TailoringList{}
-	listOpts := []client.ListOption{}
-	if namespace != "" {
-		listOpts = append(listOpts, client.InNamespace(namespace))
-	}
-	if err := h.client.List(ctx, tailoringList, listOpts...); err != nil {
+	tailorings, err := h.store().Tailorings(ctx, store.Filter{Namespace: namespace})
+	if err != nil {
 		return nil, err
 	}
-	for i := range tailoringList.Items {
-		hideOtherTarget(&tailoringList.Items[i])
+	for i := range tailorings {
+		hideOtherTarget(&tailorings[i])
 	}
-	return tailoringList.Items, nil
+	return tailorings, nil
 }
 
 // summarizeTailoring returns the TailoringSummary of t.
@@ -485,8 +484,8 @@ func (h *Handler) GetTailoring(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	tailoring := &autoscalingv1alpha1.Tailoring{}
-	if err := h.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, tailoring); err != nil {
+	tailoring, err := h.store().Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -553,21 +552,20 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	atelierList := &autoscalingv1alpha1.AtelierList{}
-	if err := h.client.List(ctx, atelierList); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	atelier, err := h.getAtelier(ctx)
+	if err != nil {
+		status := http.StatusInternalServerError
+		var notFound *notFoundError
+		if errors.As(err, &notFound) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 
-	if len(atelierList.Items) == 0 {
-		writeError(w, http.StatusNotFound, "No Atelier found")
-		return
-	}
-
-	atelier := atelierList.Items[0]
 	summary := AtelierSummary{
 		Name:                 atelier.Name,
-		MetricsSource:        metricsSourceSummary(&atelier),
+		MetricsSource:        metricsSourceSummary(atelier),
 		PrometheusURL:        redact.URL(atelier.Spec.Prometheus.URL),
 		PrometheusConnected:  atelier.Status.PrometheusConnected,
 		GitProviderType:      string(atelier.Spec.GitProvider.Type),
@@ -581,7 +579,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 		TargetKinds:          atelier.Status.TargetKinds,
 		BatchMode:            atelier.Spec.BatchMode,
 	}
-	summary.GitProviderReason, summary.GitProviderMessage = gitProviderNotice(&atelier)
+	summary.GitProviderReason, summary.GitProviderMessage = gitProviderNotice(atelier)
 	if atelier.Spec.OpenCost != nil {
 		summary.OpenCostURL = redact.URL(atelier.Spec.OpenCost.URL)
 	}
@@ -635,12 +633,12 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Count FitProfiles
-	fitProfileList := &autoscalingv1alpha1.FitProfileList{}
-	if err := h.client.List(ctx, fitProfileList); err != nil {
+	fitProfiles, err := h.store().FitProfiles(ctx, "")
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	stats.TotalFitProfiles = len(fitProfileList.Items)
+	stats.TotalFitProfiles = len(fitProfiles)
 
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
@@ -660,8 +658,8 @@ func (h *Handler) GetRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	tailoring := &autoscalingv1alpha1.Tailoring{}
-	if err := h.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, tailoring); err != nil {
+	tailoring, err := h.store().Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -700,21 +698,16 @@ func (h *Handler) ListFitProfiles(w http.ResponseWriter, r *http.Request) {
 
 	namespace := r.URL.Query().Get("namespace")
 
-	fitProfileList := &autoscalingv1alpha1.FitProfileList{}
-	listOpts := []client.ListOption{}
-	if namespace != "" {
-		listOpts = append(listOpts, client.InNamespace(namespace))
-	}
-
-	if err := h.client.List(ctx, fitProfileList, listOpts...); err != nil {
+	fitProfiles, err := h.store().FitProfiles(ctx, namespace)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Return full FitProfile objects for UI compatibility
-	profiles := make([]*autoscalingv1alpha1.FitProfile, 0, len(fitProfileList.Items))
-	for i := range fitProfileList.Items {
-		profiles = append(profiles, &fitProfileList.Items[i])
+	profiles := make([]*autoscalingv1alpha1.FitProfile, 0, len(fitProfiles))
+	for i := range fitProfiles {
+		profiles = append(profiles, &fitProfiles[i])
 	}
 
 	writeJSON(w, http.StatusOK, Response{
@@ -735,8 +728,8 @@ func (h *Handler) GetFitProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	fitProfile := &autoscalingv1alpha1.FitProfile{}
-	if err := h.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, fitProfile); err != nil {
+	fitProfile, err := h.store().FitProfile(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -1000,16 +993,11 @@ func (h *Handler) DetectArgoCDApp(w http.ResponseWriter, r *http.Request) {
 
 // getAtelier retrieves the Atelier resource.
 func (h *Handler) getAtelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, error) {
-	atelierList := &autoscalingv1alpha1.AtelierList{}
-	if err := h.client.List(ctx, atelierList); err != nil {
-		return nil, err
-	}
-
-	if len(atelierList.Items) == 0 {
+	atelier, err := h.store().Atelier(ctx)
+	if errors.Is(err, store.ErrNoAtelier) {
 		return nil, &notFoundError{message: "No Atelier found"}
 	}
-
-	return &atelierList.Items[0], nil
+	return atelier, err
 }
 
 // createArgoCDClient creates an ArgoCD client from Atelier configuration.
@@ -1066,8 +1054,8 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	namespace, name := parts[0], parts[1]
 
 	// Get Tailoring
-	tailoring := &autoscalingv1alpha1.Tailoring{}
-	if err := h.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, tailoring); err != nil {
+	tailoring, err := h.store().Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}

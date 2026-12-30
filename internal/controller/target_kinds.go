@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/workload"
 )
 
@@ -124,13 +125,13 @@ func (e *Engine) checkOwner(ctx context.Context, t *autoscalingv1alpha1.Tailorin
 	}
 
 	other := ""
-	list := &autoscalingv1alpha1.TailoringList{}
-	if err := e.List(ctx, list); err != nil {
+	tailorings, err := e.Store.Tailorings(ctx, store.Filter{})
+	if err != nil {
 		logger.Error(err, "Failed to list Tailorings")
 	}
-	for i := range list.Items {
-		if owner.Targets(list.Items[i].TargetIdentity()) {
-			other = list.Items[i].Namespace + "/" + list.Items[i].Name
+	for i := range tailorings {
+		if owner.Targets(tailorings[i].TargetIdentity()) {
+			other = tailorings[i].Namespace + "/" + tailorings[i].Name
 			break
 		}
 	}

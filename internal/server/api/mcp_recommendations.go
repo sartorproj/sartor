@@ -33,7 +33,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -41,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -114,7 +114,8 @@ type MCPWriteOptions struct {
 
 func (o *MCPWriteOptions) engine(c client.Client) *controller.Engine {
 	return &controller.Engine{
-		Client:              c,
+		Store:               store.Kubernetes{Client: c},
+		Cluster:             c,
 		ControllerNamespace: o.ControllerNamespace,
 		WorkloadSource:      o.WorkloadSource,
 		TargetKinds:         o.TargetKinds,
@@ -236,18 +237,14 @@ func (f recommendationFilter) matches(t *autoscalingv1alpha1.Tailoring) bool {
 // listMatchingTailorings returns the Tailorings that match f, sorted by
 // cluster, target namespace, target name and Tailoring namespace and name.
 func (h *Handler) listMatchingTailorings(ctx context.Context, f recommendationFilter) ([]autoscalingv1alpha1.Tailoring, error) {
-	list := &autoscalingv1alpha1.TailoringList{}
-	var opts []client.ListOption
-	if f.selector != nil {
-		opts = append(opts, client.MatchingLabelsSelector{Selector: f.selector})
-	}
-	if err := h.client.List(ctx, list, opts...); err != nil {
+	items, err := h.store().Tailorings(ctx, store.Filter{Labels: f.selector})
+	if err != nil {
 		return nil, fmt.Errorf("listing Tailorings: %w", err)
 	}
-	for i := range list.Items {
-		hideOtherTarget(&list.Items[i])
+	for i := range items {
+		hideOtherTarget(&items[i])
 	}
-	items := slices.DeleteFunc(list.Items, func(t autoscalingv1alpha1.Tailoring) bool { return !f.matches(&t) })
+	items = slices.DeleteFunc(items, func(t autoscalingv1alpha1.Tailoring) bool { return !f.matches(&t) })
 	slices.SortFunc(items, func(a, b autoscalingv1alpha1.Tailoring) int {
 		return cmp.Or(
 			strings.Compare(a.Spec.Target.Cluster, b.Spec.Target.Cluster),
@@ -809,8 +806,8 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.Engine, p provider
 		return
 	}
 	key := client.ObjectKeyFromObject(w.tailoring)
-	current := &autoscalingv1alpha1.Tailoring{}
-	if err := h.client.Get(ctx, key, current); err != nil {
+	current, err := h.store().Tailoring(ctx, key)
+	if err != nil {
 		item.Result, item.Message = applyFailed, fmt.Sprintf("nothing was written: reading the Tailoring: %v", err)
 		return
 	}
@@ -836,14 +833,9 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.Engine, p provider
 	if text := controller.ShortfallText(result, w.request.Provider); text != "" {
 		warnings = append(warnings, strings.TrimPrefix(text, ". "))
 	}
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current := &autoscalingv1alpha1.Tailoring{}
-		if err := h.client.Get(ctx, key, current); err != nil {
-			return err
-		}
+	err = h.store().UpdateStatus(ctx, key, func(current *autoscalingv1alpha1.Tailoring) {
 		r.RecordWriteBack(current, w.request, result)
 		controller.RecordPRMessage(current, w.request, result)
-		return h.client.Status().Update(ctx, current)
 	})
 	if err != nil {
 		warnings = append(warnings, fmt.Sprintf("written to Git, but the Tailoring status could not be updated: %v", err))

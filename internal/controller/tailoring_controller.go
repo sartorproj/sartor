@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -75,10 +76,15 @@ type TailoringReconciler struct {
 	startedAt time.Time
 }
 
+func (r *TailoringReconciler) store() store.Store {
+	return store.Kubernetes{Client: r.Client, Live: r.APIReader}
+}
+
 // engine returns the engine with the current settings.
 func (r *TailoringReconciler) engine() *Engine {
 	return &Engine{
-		Client:              r.Client,
+		Store:               r.store(),
+		Cluster:             r.Client,
 		AnalysisInterval:    r.AnalysisInterval,
 		ControllerNamespace: r.ControllerNamespace,
 		EnableGitWriteBack:  r.EnableGitWriteBack,
@@ -107,8 +113,8 @@ func (r *TailoringReconciler) engine() *Engine {
 
 // Reconcile implements the reconciliation loop for Tailoring resources.
 func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	tailoring := &autoscalingv1alpha1.Tailoring{}
-	if err := r.Get(ctx, req.NamespacedName, tailoring); err != nil {
+	tailoring, err := r.store().Tailoring(ctx, req.NamespacedName)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	wait, err := r.engine().Run(ctx, tailoring, log.FromContext(ctx))

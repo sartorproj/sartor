@@ -28,7 +28,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
@@ -92,15 +91,15 @@ func (e *Engine) matchingFitProfile(ctx context.Context, t *autoscalingv1alpha1.
 	}
 	registry := recommender.NewCalculator().GetRegistry()
 	for _, ns := range namespaces {
-		list := &autoscalingv1alpha1.FitProfileList{}
-		if err := e.List(ctx, list, client.InNamespace(ns)); err != nil {
+		profiles, err := e.Store.FitProfiles(ctx, ns)
+		if err != nil {
 			return nil, fmt.Errorf("failed to list FitProfiles in %s: %w", ns, err)
 		}
-		slices.SortFunc(list.Items, func(a, b autoscalingv1alpha1.FitProfile) int {
+		slices.SortFunc(profiles, func(a, b autoscalingv1alpha1.FitProfile) int {
 			return cmp.Or(cmp.Compare(b.Spec.Priority, a.Spec.Priority), cmp.Compare(a.Name, b.Name))
 		})
-		for i := range list.Items {
-			fp := &list.Items[i]
+		for i := range profiles {
+			fp := &profiles[i]
 			// Other safety rails would change more than the sizing.
 			if fp.Spec.SafetyRailsOverride != nil {
 				continue
@@ -162,8 +161,8 @@ func (e *Engine) resolveFitProfile(
 		params:   map[string]interface{}{},
 	}
 
-	fitProfile := &autoscalingv1alpha1.FitProfile{}
-	if err := e.Get(ctx, key, fitProfile); err != nil {
+	fitProfile, err := e.Store.FitProfile(ctx, key)
+	if err != nil {
 		logger.Error(err, "Failed to get FitProfile, falling back to the percentile strategy", "fitProfile", res.ref)
 		if apierrors.IsNotFound(err) {
 			res.fallback = fmt.Sprintf("FitProfile %s not found; using the percentile strategy with default parameters", res.ref)

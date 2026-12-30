@@ -21,7 +21,6 @@ import (
 	"context"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
@@ -49,7 +48,7 @@ func (e *Engine) setGitOpsStatus(
 		LivePatches: e.OOMPatching && target.Definition == nil && !t.Spec.Paused,
 	}
 	if atelier.Spec.Flux != nil && atelier.Spec.Flux.Enabled {
-		var reader client.Reader = e.Client
+		reader := e.Cluster
 		if e.APIReader != nil {
 			reader = e.APIReader
 		}

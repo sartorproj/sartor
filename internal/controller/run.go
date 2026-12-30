@@ -68,14 +68,14 @@ func (e *Engine) Run(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logg
 
 	d := e.decide(t, c, a)
 	if d.git != gitUntouched && e.EnableGitWriteBack {
-		if same, err := e.unchanged(ctx, read); err != nil || !same {
+		if same, err := e.Store.Unchanged(ctx, read); err != nil || !same {
 			logger.Info("The Tailoring was changed during the analysis, starting over", "name", t.Name, "namespace", t.Namespace)
 			return time.Second, err
 		}
 	}
 	e.carryOut(ctx, t, c, a, d, logger)
 
-	if err := e.saveAnalysis(ctx, t, read); err != nil {
+	if err := e.Store.SaveAnalysis(ctx, t, read); err != nil {
 		logger.Error(err, "Failed to update status")
 		return 0, err
 	}
@@ -93,7 +93,7 @@ type failure struct {
 func (e *Engine) recordFailure(ctx context.Context, t *autoscalingv1alpha1.Tailoring, f *failure, logger logr.Logger) time.Duration {
 	e.setCondition(t, f.condition, metav1.ConditionFalse, f.reason, f.message)
 	wait := e.scheduleRetry(t)
-	if err := e.Status().Update(ctx, t); err != nil {
+	if err := e.Store.SaveStatus(ctx, t); err != nil {
 		logger.Error(err, "Failed to update status")
 	}
 	return wait
@@ -113,14 +113,14 @@ type collected struct {
 // collect reads the configuration and the state of the target, and describes
 // the target in the status.
 func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger) (*collected, *failure) {
-	atelier, err := e.getAtelier(ctx)
+	atelier, err := getAtelier(ctx, e.Store)
 	if err != nil {
 		logger.Error(err, "Failed to get Atelier")
 		return nil, &failure{ConditionTypeReady, ReasonAtelierNotFound, err.Error()}
 	}
 	clearNotReady(t, ReasonAtelierNotFound)
 
-	source, err := factory.New(ctx, e.Client, atelier, e.ControllerNamespace, factory.Options{
+	source, err := factory.New(ctx, e.Cluster, atelier, e.ControllerNamespace, factory.Options{
 		// Without the Kubernetes API, ownership always comes from kube-state-metrics.
 		OwnerJoinOnly: e.metricsOnly(),
 	})

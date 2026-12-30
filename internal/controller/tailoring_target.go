@@ -21,11 +21,8 @@ import (
 	"slices"
 
 	"github.com/go-logr/logr"
-	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
@@ -64,7 +61,7 @@ func (e *Engine) recordTarget(ctx context.Context, t *autoscalingv1alpha1.Tailor
 	if t.Status.LastAnalysis == nil || !observeTarget(t) {
 		return
 	}
-	if err := e.Status().Update(ctx, t); err != nil {
+	if err := e.Store.SaveStatus(ctx, t); err != nil {
 		logger.Error(err, "Failed to record the target of the last analysis")
 	}
 }
@@ -117,45 +114,4 @@ func OtherTargetPullRequest(t *autoscalingv1alpha1.Tailoring) *autoscalingv1alph
 		return nil
 	}
 	return c
-}
-
-// unchanged reports whether the Tailoring is still the one that was read, so
-// that what was calculated for it can be written to Git and recorded. The
-// check does not use the cache, which can miss a pull request just recorded.
-func (e *Engine) unchanged(ctx context.Context, read *autoscalingv1alpha1.Tailoring) (bool, error) {
-	current, err := e.readLive(ctx, read)
-	if err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	return current.UID == read.UID && current.ResourceVersion == read.ResourceVersion, nil
-}
-
-func (e *Engine) readLive(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (*autoscalingv1alpha1.Tailoring, error) {
-	var reader client.Reader = e.Client
-	if e.APIReader != nil {
-		reader = e.APIReader
-	}
-	current := &autoscalingv1alpha1.Tailoring{}
-	return current, reader.Get(ctx, client.ObjectKeyFromObject(t), current)
-}
-
-// saveAnalysis writes the status after an analysis. When only the spec was
-// edited since read, the Tailoring as it was before the analysis, the status is
-// still written: it names the target and the generation it is about, and
-// without it a pull request opened just now would be forgotten.
-func (e *Engine) saveAnalysis(ctx context.Context, tailoring, read *autoscalingv1alpha1.Tailoring) error {
-	err := e.Status().Update(ctx, tailoring)
-	if !apierrors.IsConflict(err) {
-		return err
-	}
-	current, getErr := e.readLive(ctx, tailoring)
-	if getErr != nil || current.UID != read.UID || !equality.Semantic.DeepEqual(current.Status, read.Status) {
-		return err
-	}
-	current.Status = tailoring.Status
-	if err := e.Status().Update(ctx, current); err != nil {
-		return err
-	}
-	*tailoring = *current
-	return nil
 }
