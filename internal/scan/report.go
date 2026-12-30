@@ -71,6 +71,8 @@ type Report struct {
 	Warnings  []string   `json:"warnings,omitempty"`
 	Workloads []Workload `json:"workloads"`
 	Skipped   []Skipped  `json:"skipped"`
+	// GPU is absent when no workload has GPUs.
+	GPU *GPUReport `json:"gpu,omitempty"`
 }
 
 // Totals sums the analyzed workloads.

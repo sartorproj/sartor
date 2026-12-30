@@ -729,7 +729,7 @@ A region where a machine type has no list price is not in the table; use a nearb
 
 #### GPU machines
 
-For nodes with NVIDIA GPUs, Sartor ships the price of the whole machine instead, per machine type and region. They are the public on-demand Linux list prices in USD, read on 2026-12-30 from the [EC2 price list](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html), the [Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) and Google Cloud's [accelerator-optimized machine type pricing](https://cloud.google.com/products/compute/pricing/accelerator-optimized). They don't change the CPU and memory prices above, and no endpoint returns them yet.
+For nodes with NVIDIA GPUs, Sartor ships the price of the whole machine instead, per machine type and region. They are the public on-demand Linux list prices in USD, read on 2026-12-30 from the [EC2 price list](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html), the [Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) and Google Cloud's [accelerator-optimized machine type pricing](https://cloud.google.com/products/compute/pricing/accelerator-optimized). They don't change the CPU and memory prices above, and are used in the [GPU report](gpu.md).
 
 | Provider | Machine types |
 |----------|---------------|
@@ -1202,6 +1202,7 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 | `workloads[].confidence` | `score`, `level` and `reasons`, as in [Recommendation Confidence](#recommendation-confidence) |
 | `workloads[].notes`, `warnings` | What to know about the figures of the workload, and problems that affect the whole report |
 | `skipped[].reason` | `noMetrics`, `scaledToZero`, `timeout`, `failed`, `noPermission` (the resource that the workload belongs to could not be read) or `notSupported` (the resource does not fit its [target kind](target-kinds.md) definition); see `message` |
+| `gpu` | How the GPUs of all clusters in the metrics are used, see [GPUs](gpu.md#json). Absent without GPUs. Its amounts are not part of `totals`, and must not be added to them. |
 | `pricing` | The prices used; `note` says why there is none or why the configured source was replaced |
 
 ### Settings
@@ -1213,10 +1214,11 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 | `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
 | `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
 | `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` for this cluster. Required when the Atelier sets it. |
+| `--auto-discover-read-nodes` | `false` | Reads the [machine types](gpu.md#machine-types) of this cluster's GPU nodes from the Kubernetes API when the metrics don't have them |
 
 With an Atelier, a scan uses its metrics source, `recommendationPolicy`, `safetyRails`, `prSettings.minChangePercent` and [`pricing`](configuration.md#pricingconfig). Without one it looks for a Prometheus, VictoriaMetrics or Thanos Query among the services of the cluster, and the report has no cost: the server never guesses a cloud provider. FitProfiles and the settings of Tailorings are not used, so the figures of a workload can differ from those of its Tailoring.
 
-A scan sends about 13 queries per workload, two at a time, and ends after one hour or the interval, whichever is shorter. Reports are kept in memory: they are lost on a restart, and every replica of the server scans for itself.
+A scan sends about 13 queries per workload, two at a time, one to look for GPUs and about 11 more for each cluster that has some, and ends after one hour or the interval, whichever is shorter. Reports are kept in memory: they are lost on a restart, and every replica of the server scans for itself.
 
 Besides its other permissions, the server needs `list` in the scanned namespaces, or cluster-wide without `--auto-discover-namespaces`:
 
@@ -1225,10 +1227,12 @@ Besides its other permissions, the server needs `list` in the scanned namespaces
 | `apps` | `deployments`, `statefulsets`, `daemonsets` |
 | `autoscaling` | `horizontalpodautoscalers` |
 | `autoscaling.k8s.io`, `keda.sh` | `verticalpodautoscalers`, `scaledobjects` |
-| core | `resourcequotas`, `limitranges`; `services` only without an Atelier |
+| core | `resourcequotas`, `limitranges`; `services` only without an Atelier; `nodes`, always cluster-wide, only with `--auto-discover-read-nodes` |
 | Those of the [target kinds](target-kinds.md#permissions) | Their resources, such as `rollouts` |
 
 Only those in `apps` are required. The report lists in `warnings` which of the others could not be read.
+
+The MCP tool `get_gpu_report` returns `gpu` of the last report.
 
 ### Status Codes
 

@@ -242,7 +242,7 @@ func TestMCP_ListTools(t *testing.T) {
 		assert.True(t, tool.Annotations.ReadOnlyHint, tool.Name)
 	}
 	assert.ElementsMatch(t, []string{
-		toolListTailorings, toolGetTailoring, toolGetWorkloadMetrics, toolGetSavingsSummary, toolListRecommendations,
+		toolListTailorings, toolGetTailoring, toolGetWorkloadMetrics, toolGetSavingsSummary, toolListRecommendations, toolGetGPUReport,
 	}, names)
 }
 

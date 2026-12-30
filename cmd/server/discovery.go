@@ -33,6 +33,7 @@ type discoverFlags struct {
 	interval   time.Duration
 	namespaces string
 	cluster    string
+	readNodes  bool
 }
 
 func (f *discoverFlags) bind(fs *flag.FlagSet) {
@@ -46,6 +47,9 @@ func (f *discoverFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.cluster, "auto-discover-cluster", "",
 		"Value of the Atelier's prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute for this cluster. "+
 			"Required when the Atelier sets it.")
+	fs.BoolVar(&f.readNodes, "auto-discover-read-nodes", false,
+		"Read the machine types of this cluster's GPU nodes from the Kubernetes API when the metrics don't have them. "+
+			"Needs permission to list nodes.")
 }
 
 // options returns nil when discovery is off.
@@ -56,7 +60,7 @@ func (f *discoverFlags) options() (*api.DiscoveryOptions, error) {
 	if f.interval < api.MinDiscoveryInterval {
 		return nil, fmt.Errorf("--auto-discover-interval must be at least %s", api.MinDiscoveryInterval)
 	}
-	opts := &api.DiscoveryOptions{Interval: f.interval, Cluster: f.cluster}
+	opts := &api.DiscoveryOptions{Interval: f.interval, Cluster: f.cluster, ReadNodes: f.readNodes}
 	for ns := range strings.SplitSeq(f.namespaces, ",") {
 		if ns = strings.TrimSpace(ns); ns == "" {
 			continue

@@ -85,6 +85,12 @@ func TestUpdateOpenCostStatus(t *testing.T) {
 
 func TestUpdatePricingStatus(t *testing.T) {
 	r := &AtelierReconciler{}
+	gpus := func(modelAndPrice ...string) (out []autoscalingv1alpha1.GPUPrice) {
+		for i := 0; i < len(modelAndPrice); i += 2 {
+			out = append(out, autoscalingv1alpha1.GPUPrice{Model: modelAndPrice[i], PerHour: modelAndPrice[i+1]})
+		}
+		return out
+	}
 	openCost := &autoscalingv1alpha1.OpenCostConfig{Enabled: true, URL: "http://opencost.example:9003"}
 	tests := []struct {
 		name     string
@@ -104,6 +110,18 @@ func TestUpdatePricingStatus(t *testing.T) {
 		{name: "one price", pricing: &autoscalingv1alpha1.PricingConfig{MemoryPerGiBHour: "0.004"},
 			status:  metav1.ConditionFalse,
 			message: "CPU has no price: set provider or cpuPerCoreHour in spec.pricing of the Atelier"},
+		{name: "GPU prices", pricing: &autoscalingv1alpha1.PricingConfig{Provider: "aws", GPUs: gpus("l4", "0.4")},
+			status: metav1.ConditionTrue, message: "Savings are priced with source static (aws, us-east-1)"},
+		{name: "unknown GPU model", pricing: &autoscalingv1alpha1.PricingConfig{Provider: "aws", GPUs: gpus("a40", "0.9")},
+			status: metav1.ConditionTrue, message: "Savings are priced with source static (aws, us-east-1); " +
+				"spec.pricing.gpus: the model a40 is not known, so its price is only used for GPUs with that name"},
+		{name: "unusable GPU price", pricing: &autoscalingv1alpha1.PricingConfig{Provider: "aws", GPUs: gpus("l4", "0.0")},
+			status:  metav1.ConditionFalse,
+			message: `spec.pricing.gpus: "0.0" is not a price above zero for l4, so it is not used`},
+		{name: "unusable GPU and no CPU price", status: metav1.ConditionFalse,
+			pricing: &autoscalingv1alpha1.PricingConfig{MemoryPerGiBHour: "0.004", GPUs: gpus("l4", "0.4", "L4", "0.5")},
+			message: "CPU has no price: set provider or cpuPerCoreHour in spec.pricing of the Atelier; " +
+				"spec.pricing.gpus: l4 has more than one price, so none is used"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

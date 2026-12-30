@@ -175,7 +175,9 @@ type CPUMemory struct {
 	MemoryBytes int64   `json:"memoryBytes"`
 }
 
-// NodePod is a pod on a GPU node, with the sum of its containers' requests.
+// NodePod is a pod on a GPU node. Requests and GPUs are what it holds for its
+// whole life: the requests of its containers, or of its largest init container
+// if that is more, plus those of its native sidecars.
 type NodePod struct {
 	Name     string         `json:"name"`
 	Workload GPUWorkloadRef `json:"workload"`

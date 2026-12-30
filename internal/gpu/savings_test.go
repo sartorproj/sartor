@@ -385,6 +385,12 @@ func TestAssess_Blocked(t *testing.T) {
 		"another workload last week": {func(s *metrics.GPUSnapshot) {
 			s.Nodes[0].Holders = append(s.Nodes[0].Holders, ref("scaled-down"))
 		}, BlockedHolder},
+		"a workload that needs no GPU any more": {func(s *metrics.GPUSnapshot) {
+			p := otherPod("scaled-down", 1, 1)
+			p.Workload = ref("scaled-down")
+			s.Nodes[0].Pods = append(s.Nodes[0].Pods, p)
+			s.Nodes[0].Holders = append(s.Nodes[0].Holders, ref("scaled-down"))
+		}, BlockedHolder},
 		"a GPU pod that is not known": {func(s *metrics.GPUSnapshot) {
 			s.Nodes[0].Pods = append(s.Nodes[0].Pods, gpuPod("unknown", 1))
 		}, BlockedHolder},
