@@ -373,6 +373,8 @@ func TestAnswers(t *testing.T) {
 		{"error in GitLab", `{"message": "500 Internal Server Error"}`, http.StatusInternalServerError, "GitLab is not available (status 500): 500 Internal Server Error"},
 		{"login page", page, http.StatusOK, "is not the expected JSON"},
 		{"validation", `{"message": {"title": ["is too long"]}}`, http.StatusBadRequest, `GitLab answered with status 400: {"title": ["is too long"]}`},
+		{"write at a former path", `{"error": "405 Method Not Allowed"}`, http.StatusMethodNotAllowed,
+			"the GitLab project was renamed or moved; update spec.writeBack.repository"},
 		{"cut off", "", 0, "GitLab's answer was cut off"},
 	}
 	for _, tt := range tests {
@@ -481,6 +483,17 @@ func TestMissingProject(t *testing.T) {
 		require.ErrorIs(t, err, provider.ErrNotFound, name)
 		assert.ErrorContains(t, err, "GitLab project "+testProject+": not found: it does not exist, was renamed or moved, or the token has no access to it", name)
 	}
+}
+
+// A web server without GitLab's API answers everything with its own page.
+func TestNoAPI(t *testing.T) {
+	server := gitlabtest.New(t, "", testProject, providertest.Files())
+	server.Intercept = func(w http.ResponseWriter, _ *http.Request) bool {
+		return answer(w, http.StatusNotFound, "<html>no such page</html>")
+	}
+	_, err := connect(t, server).GetFileContent(t.Context(), testProject, providertest.Values, "main")
+	require.ErrorIs(t, err, provider.ErrNotFound)
+	assert.ErrorContains(t, err, "GitLab's API does not answer; check gitProvider.baseURL")
 }
 
 func TestRenamedProject(t *testing.T) {
