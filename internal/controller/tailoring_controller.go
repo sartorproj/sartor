@@ -18,13 +18,8 @@ package controller
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"strings"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -33,10 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/analysis"
-	"github.com/sartorproj/sartor/internal/gitops/writer"
-	"github.com/sartorproj/sartor/internal/metrics/factory"
-	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -116,172 +107,12 @@ func (r *TailoringReconciler) engine() *Engine {
 
 // Reconcile implements the reconciliation loop for Tailoring resources.
 func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-	e := r.engine()
-
-	// Fetch the Tailoring instance
 	tailoring := &autoscalingv1alpha1.Tailoring{}
 	if err := r.Get(ctx, req.NamespacedName, tailoring); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, err
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-
-	if dueIn := e.analysisDueIn(tailoring); dueIn > 0 {
-		logger.V(1).Info("Last analysis is fresh, skipping", "name", tailoring.Name, "namespace", tailoring.Namespace, "nextAnalysisIn", dueIn)
-		e.recordTarget(ctx, tailoring, logger)
-		return ctrl.Result{RequeueAfter: dueIn}, nil
-	}
-
-	logger.Info("Reconciling Tailoring", "name", tailoring.Name, "namespace", tailoring.Namespace)
-	read := tailoring.DeepCopy()
-	if before := tailoring.Status.ObservedTarget; observeTarget(tailoring) && before != nil {
-		logger.Info("The target changed, discarding the last analysis", "from", before.String(), "to", tailoring.Status.ObservedTarget.String())
-	}
-
-	if err := e.checkStatusWritable(ctx, tailoring); err != nil {
-		logger.Error(err, "Tailoring can't be analyzed until its spec is corrected", "name", tailoring.Name, "namespace", tailoring.Namespace)
-		return ctrl.Result{RequeueAfter: e.analysisInterval()}, nil
-	}
-
-	// Get the Atelier configuration
-	atelier, err := e.getAtelier(ctx)
-	if err != nil {
-		logger.Error(err, "Failed to get Atelier")
-		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeReady, ReasonAtelierNotFound, err.Error())
-	}
-	clearNotReady(tailoring, ReasonAtelierNotFound)
-
-	promClient, err := factory.New(ctx, e.Client, atelier, e.ControllerNamespace, factory.Options{
-		// Without the Kubernetes API, ownership always comes from kube-state-metrics.
-		OwnerJoinOnly: e.metricsOnly(),
-	})
-	if err != nil {
-		logger.Error(err, "Failed to create metrics client")
-		reason, message := metricsSourceFailure(atelier, err)
-		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, reason, message)
-	}
-
-	target, view, err := e.readWorkload(ctx, tailoring, promClient, logger)
-	if err != nil {
-		logger.Error(err, "Failed to read target workload")
-		return e.handleTargetError(ctx, tailoring, logger, err)
-	}
-	tailoring.Status.TargetFound = true
-	tailoring.Status.PodSource = target.PodSource()
-	e.setCondition(tailoring, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", targetFoundMessage(target))
-	clearNotReady(tailoring, ReasonTargetNotFound)
-	clearUnusableTarget(tailoring)
-	if tailoring.Spec.WriteBack.IncludeInitContainers {
-		view.IncludeSidecars()
-	}
-	currentResources := view.Current
-	ownerTargeted := e.checkOwner(ctx, tailoring, logger)
-	e.setWorkloadStatus(tailoring, view)
-	e.setGitOpsStatus(ctx, tailoring, atelier, target, view)
-
-	profile := e.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
-	if target.LastRuns() > 0 {
-		profile.sizeRuns(target.ID.Kind)
-	}
-	input, windowFallback := e.analysisInput(atelier, tailoring, target, view, profile)
-	result, err := analysis.Analyze(ctx, promClient, input)
-	var calcErr *analysis.CalculationError
-	switch {
-	case errors.Is(err, analysis.ErrNoMetrics):
-		logger.Info("No metrics found for target workload")
-		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "NoMetrics", noMetricsMessage(target, err))
-	case errors.As(err, &calcErr):
-		logger.Error(err, "Failed to calculate recommendations")
-		e.setFitProfileCondition(tailoring, profile)
-		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "CalculationError", err.Error())
-	case err != nil:
-		logger.Error(err, "Failed to get container metrics")
-		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
-	}
-	recommendations := result.Recommendations
-
-	e.setFitProfileCondition(tailoring, profile)
-	e.setProfileRecommendation(ctx, tailoring, result.Profile, profile, logger)
-	tailoring.Status.Scaling = result.Scaling
-	e.setRuntimeCapCondition(tailoring, result.Policy)
-	e.setProvisioning(tailoring, result.Provisioning)
-	e.setConfidence(tailoring, result.Analysis.Confidence)
-	e.setConflictCondition(tailoring)
-	e.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
-	identity := tailoring.TargetIdentity()
-	tailoring.Status.ObservedTarget = &identity
-	tailoring.Status.LastAnalysis = result.Analysis
-	tailoring.Status.RecommendationHistory = appendRecommendation(tailoring.Status.RecommendationHistory, result.Analysis, result.Analysis.Timestamp.Time)
-	tailoring.Status.ObservedGeneration = tailoring.Generation
-	tailoring.Status.ConsecutiveFailures = 0
-	e.verifyChanges(ctx, promClient, tailoring, input, logger)
-	tailoring.Status.NextAnalysisTime = &metav1.Time{Time: e.nextAnalysisAt(tailoring)}
-	switch {
-	case profile.fallback != "":
-		e.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, ReasonFitProfileFallback,
-			strings.TrimSpace("Resource analysis completed with a fallback: "+profile.fallback+" "+windowFallback))
-	case windowFallback != "":
-		e.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, ReasonInvalidAnalysisWindow,
-			"Resource analysis completed with a fallback: "+windowFallback)
-	default:
-		e.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, "AnalysisComplete", "Resource analysis completed")
-	}
-
-	// Check if Tailoring is paused (dry-run mode)
-	if tailoring.Spec.Paused {
-		logger.Info("Tailoring is paused, skipping Cut creation")
-		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Paused", "Tailoring is paused, recommendations calculated but no Cut created")
-		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
-	}
-
-	if reason, message := withheld(target, ownerTargeted); reason != "" {
-		logger.Info("Nothing is written to Git", "reason", reason, "message", message)
-		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reason, message)
-		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
-	}
-
-	if len(view.Disagreeing) > 0 {
-		logger.Info("Pods disagree on requests/limits, skipping write-back until the next analysis", "containers", view.Disagreeing)
-		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonPodsDisagree,
-			fmt.Sprintf("Pods of the target report different requests/limits for %s (e.g. during a rollout); write-back skipped until the next analysis",
-				strings.Join(view.Disagreeing, ", ")))
-		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
-	}
-
-	if e.EnableGitWriteBack {
-		if same, err := e.unchanged(ctx, read); err != nil || !same {
-			logger.Info("The Tailoring was changed during the analysis, starting over", "name", tailoring.Name, "namespace", tailoring.Namespace)
-			return ctrl.Result{RequeueAfter: time.Second}, err
-		}
-	}
-
-	// Check cooldown period
-	if !e.checkCooldownPeriod(tailoring, atelier) {
-		logger.Info("Cooldown period not elapsed, skipping PR creation")
-		e.withholdWriteBack(ctx, tailoring, atelier, currentResources, "CooldownActive", "Cooldown period has not elapsed", logger)
-		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
-	}
-
-	// Check if changes exceed threshold
-	minChangePercent := MinChangePercent(atelier)
-	if !result.NeedsHigherLimit && !recommender.ShouldCreateCut(recommendations, currentResources, minChangePercent) {
-		logger.Info("Changes do not exceed threshold, skipping PR creation")
-		e.withholdWriteBack(ctx, tailoring, atelier, currentResources, "BelowThreshold", "Resource changes below threshold", logger)
-		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
-	}
-
-	if notes := e.reconcileGitOps(ctx, tailoring, atelier, currentResources, logger); len(notes) > 0 {
-		keptBy := map[string]bool{}
-		for _, n := range notes {
-			if n.Kind == writer.KindScaledObject && n.KeepsScalingPoint {
-				keptBy[n.Name] = true
-			}
-		}
-		e.setScalingPointCondition(tailoring, recommendations, currentResources, keptBy)
-	}
-	return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
+	wait, err := r.engine().Run(ctx, tailoring, log.FromContext(ctx))
+	return ctrl.Result{RequeueAfter: wait}, err
 }
 
 // tailoringPredicates filters Tailoring events: only creation, deletion and

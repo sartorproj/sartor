@@ -21,10 +21,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -159,35 +156,4 @@ func (e *Engine) analysisInput(
 		Profile:             profileOptions(tailoring, profile),
 		Now:                 e.clock,
 	}, windowFallback
-}
-
-// updateStatusAndRequeue persists the status after an analysis and schedules
-// the next one. The status write itself does not trigger a reconcile because
-// the controller only reacts to generation (spec) changes.
-func (e *Engine) updateStatusAndRequeue(
-	ctx context.Context,
-	tailoring, read *autoscalingv1alpha1.Tailoring,
-	logger logr.Logger,
-) (ctrl.Result, error) {
-	if err := e.saveAnalysis(ctx, tailoring, read); err != nil {
-		logger.Error(err, "Failed to update status")
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{RequeueAfter: max(e.analysisDueIn(tailoring), time.Second)}, nil
-}
-
-// handleReconcileError records a failed analysis and retries with exponential
-// backoff (persisted in the status, so restarts and spec edits keep it).
-func (e *Engine) handleReconcileError(
-	ctx context.Context,
-	tailoring *autoscalingv1alpha1.Tailoring,
-	logger logr.Logger,
-	conditionType, reason, message string,
-) (ctrl.Result, error) {
-	e.setCondition(tailoring, conditionType, metav1.ConditionFalse, reason, message)
-	wait := e.scheduleRetry(tailoring)
-	if updateErr := e.Status().Update(ctx, tailoring); updateErr != nil {
-		logger.Error(updateErr, "Failed to update status")
-	}
-	return ctrl.Result{RequeueAfter: wait}, nil
 }

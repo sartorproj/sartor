@@ -25,7 +25,6 @@ import (
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/workload"
@@ -68,39 +67,30 @@ func unusableTargetReason(err error) string {
 	return ""
 }
 
-// handleTargetError records why the target could not be read.
-func (e *Engine) handleTargetError(
-	ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger, err error,
-) (ctrl.Result, error) {
+// targetFailure explains why the target could not be read, also in the Ready
+// condition. A target that can't be analyzed is not reported as missing, except
+// that nothing can be applied to one that spec.target doesn't name properly.
+func (e *Engine) targetFailure(t *autoscalingv1alpha1.Tailoring, err error) *failure {
 	if reason := unusableTargetReason(err); reason != "" {
-		return e.handleUnusableTarget(ctx, t, logger, reason, err.Error())
+		if reason == ReasonInvalidTarget {
+			t.Status.TargetFound = false
+			meta.RemoveStatusCondition(&t.Status.Conditions, ConditionTypeTargetFound)
+		}
+		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, reason, err.Error())
+		return &failure{ConditionTypeAnalyzed, reason, err.Error()}
 	}
 	if errors.Is(err, workload.ErrNotFound) || !e.metricsOnly() {
 		t.Status.TargetFound = false
 		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, ReasonTargetNotFound, err.Error())
-		return e.handleReconcileError(ctx, t, logger, ConditionTypeTargetFound, ReasonTargetNotFound, err.Error())
+		return &failure{ConditionTypeTargetFound, ReasonTargetNotFound, err.Error()}
 	}
-	return e.handleReconcileError(ctx, t, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
+	return &failure{ConditionTypeAnalyzed, "MetricsQueryError", err.Error()}
 }
 
 func clearUnusableTarget(t *autoscalingv1alpha1.Tailoring) {
 	for _, reason := range []string{ReasonInvalidTarget, ReasonTargetForbidden, reasonRunsNotSupported} {
 		clearNotReady(t, reason)
 	}
-}
-
-// handleUnusableTarget records why the target can't be analyzed. The target is
-// not reported as missing, except that nothing can be applied to one that
-// spec.target doesn't name properly.
-func (e *Engine) handleUnusableTarget(
-	ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger, reason, message string,
-) (ctrl.Result, error) {
-	if reason == ReasonInvalidTarget {
-		t.Status.TargetFound = false
-		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionTypeTargetFound)
-	}
-	e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, reason, message)
-	return e.handleReconcileError(ctx, t, logger, ConditionTypeAnalyzed, reason, message)
 }
 
 // noMetricsMessage says why there is no usage. For runs the error has details.
