@@ -37,9 +37,9 @@ import (
 const (
 	defaultTopGainsLimit = 20
 	maxTopGainsLimit     = 200
-
-	bytesPerGiB = 1 << 30
 )
+
+const bytesPerGiB = 1 << 30
 
 // SavingsCounts tells which Tailorings an analytics result covers.
 type SavingsCounts struct {

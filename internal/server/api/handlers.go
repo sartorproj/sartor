@@ -1309,6 +1309,9 @@ const (
 	defaultForecastWindow     = 7 * 24 * time.Hour
 	defaultForecastHorizon    = 24 * time.Hour
 	defaultForecastConfidence = 0.95
+)
+
+const (
 	// defaultForecastTimeout stays below the server's 15s WriteTimeout, so a
 	// timeout is still answered with a JSON error.
 	defaultForecastTimeout = 12 * time.Second
@@ -2308,7 +2311,3 @@ func (h *Handler) GetStrategy(w http.ResponseWriter, r *http.Request) {
 		Data:    result,
 	})
 }
-
-// Ensure context is used
-var _ = context.Background
-var _ = metav1.Now

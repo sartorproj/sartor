@@ -61,8 +61,9 @@ const (
 var (
 	workloadDirections = []string{directionOver, directionUnder, directionUnchanged, directionMixed}
 	autoscalerFilters  = []string{autoscalerHPA, autoscalerKEDA, autoscalerVPA, autoscalerNone}
-	kindPattern        = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,62}$`)
 )
+
+var kindPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,62}$`)
 
 // WorkloadCPU is the CPU request change of one workload in cores.
 type WorkloadCPU struct {

@@ -41,12 +41,12 @@ const (
 	fleetScopeManaged = "managed"
 	fleetScopeAll     = "all"
 
-	// fleetAnswerTimeout is when GetFleet answers with the parts that are
-	// ready. It leaves room below the API server's write timeout of 15s.
-	fleetAnswerTimeout = 12 * time.Second
-
 	fleetDay = 24 * time.Hour
 )
+
+// fleetAnswerTimeout is when GetFleet answers with the parts that are
+// ready. It leaves room below the API server's write timeout of 15s.
+const fleetAnswerTimeout = 12 * time.Second
 
 // fleetWindow is a supported window. Its step divides a day, so that the
 // window can be read in parts of a day.

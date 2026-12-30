@@ -54,21 +54,25 @@ const (
 const (
 	defaultRecommendationsLimit = 50
 	maxRecommendationsLimit     = 200
+	// allNamespaces is the namespace that lets apply_recommendations select
+	// every workload, so that applying everything is always explicit.
+	allNamespaces          = "*"
+	maxLabelSelectorLength = 1024
+	// mcpApplyTimeout bounds one apply_recommendations call. Workloads not
+	// written when it expires are reported as failed.
+	mcpApplyTimeout = 3 * time.Minute
+)
+
+const maxReasonLength = 400
+
+const (
 	// maxApplyWorkloads bounds the workloads one apply_recommendations call
 	// may change, so that the Git calls fit in mcpApplyTimeout; the call
 	// stops there and returns nextOffset.
 	maxApplyWorkloads = 20
-	// allNamespaces is the namespace that lets apply_recommendations select
-	// every workload, so that applying everything is always explicit.
-	allNamespaces = "*"
 	// maxListedSkips bounds the skipped workloads apply_recommendations
 	// lists; skippedByReason counts all of them.
-	maxListedSkips         = 50
-	maxLabelSelectorLength = 1024
-	maxReasonLength        = 400
-	// mcpApplyTimeout bounds one apply_recommendations call. Workloads not
-	// written when it expires are reported as failed.
-	mcpApplyTimeout = 3 * time.Minute
+	maxListedSkips = 50
 )
 
 // Why a workload's recommendation is not applied.
