@@ -218,15 +218,16 @@ metricsSource:
 | `fleetRequestSamples` | The same columns; `metric` is `cpu_request`, `memory_request`, `cpu_limit`, `memory_limit`, `container` (any value, one series for every container) or `active` (1 for a pending or running pod, `container` empty) | Samples `fleetRequests` is calculated from |
 | `fleetUsage` | `ts`, `cluster`, `cpu` (cores), `mem` (bytes): averages over the step that ends at `ts` | Fleet overview |
 | `fleetRequests` | `ts`, `cluster`, `cpu_request`, `cpu_limit`, `mem_request`, `mem_limit`, `cpu_unlimited`, `mem_unlimited` (containers without a limit) | Fleet overview |
+| `gpu*` | See [GPU metrics](#gpu-metrics) | How workloads use their GPUs |
 
 A query can use these parameters, written as `{name:Type}` and bound by ClickHouse, never inserted into the text:
 
 | Parameters | Type | In |
 |------------|------|----|
-| `workloads` | `Array(String)` | All but the fleet queries. The names of all objects that create the pods, when an operator generated several; `workload` is the first one |
-| `podsBy` (`ReplicaSet`, `Job` or `Itself` when pods of a [target kind](target-kinds.md) belong to something else than a Deployment, StatefulSet or DaemonSet; otherwise empty) | `String` | All but the fleet queries |
-| `replicaSets` (whether the workload creates ReplicaSets) | `Bool` | All but the fleet queries |
-| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet`, `DaemonSet`, or that of the object that creates the pods), `podRegex` (matches the names of the workload's pods), `cluster` | `String` | All but the fleet queries; only `cluster` is set in `nodeMemory` |
+| `workloads` | `Array(String)` | All but the fleet and GPU queries. The names of all objects that create the pods, when an operator generated several; `workload` is the first one |
+| `podsBy` (`ReplicaSet`, `Job` or `Itself` when pods of a [target kind](target-kinds.md) belong to something else than a Deployment, StatefulSet or DaemonSet; otherwise empty) | `String` | All but the fleet and GPU queries |
+| `replicaSets` (whether the workload creates ReplicaSets) | `Bool` | All but the fleet and GPU queries |
+| `namespace`, `workload`, `kind` (`Deployment`, `StatefulSet`, `DaemonSet`, or that of the object that creates the pods), `podRegex` (matches the names of the workload's pods), `cluster` | `String` | All but the fleet queries; only `cluster` is set in `nodeMemory` and the GPU queries |
 | `clusterAttribute` (empty when not set) | `String` | All queries |
 | `start`, `end` (unix seconds), `step`, `lookback` (seconds) | `UInt32` | All queries |
 | `quantile` (0 to 1) | `Float64` | `peakPodMemory` |
@@ -240,6 +241,92 @@ A query can use these parameters, written as `{name:Type}` and bound by ClickHou
 The fleet queries also get a table `workloads` with the columns `cluster`, `namespace`, `kind`, `name` and `container` (empty for all containers). It lists the workloads to count, unless `allWorkloads` is true.
 
 `{{.Database}}`, `{{.GaugeTable}}`, `{{.SumTable}}`, `{{.SamplesTable}}` and `{{.TimeSeriesTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
+
+### GPU metrics
+
+Sartor can read which workloads hold NVIDIA GPUs, how busy those are and which nodes they are on. No API or page shows this yet. It comes only from metrics, not from the Kubernetes API, and works the same with Prometheus, VictoriaMetrics and ClickHouse. Nothing has to be turned on. Without GPUs in the metrics, looking for them is one query.
+
+| Source | Metrics | Used for |
+|--------|---------|----------|
+| [DCGM exporter](https://github.com/NVIDIA/dcgm-exporter) | `DCGM_FI_PROF_GR_ENGINE_ACTIVE`, or else `DCGM_FI_DEV_GPU_UTIL`; `DCGM_FI_DEV_ENC_UTIL` and `DCGM_FI_DEV_DEC_UTIL` | How busy a GPU is |
+| | `DCGM_FI_DEV_FB_USED`, `DCGM_FI_DEV_FB_FREE` and `DCGM_FI_DEV_FB_RESERVED` | GPU memory |
+| kube-state-metrics | `kube_pod_container_resource_requests`, `kube_pod_init_container_resource_requests`, `kube_pod_init_container_info` | Which pods request GPUs, and what is free on nodes |
+| | `kube_pod_owner`, `kube_replicaset_owner`, `kube_job_owner`, `kube_pod_info` | The workload of a pod |
+| | `kube_pod_status_phase`, `kube_pod_created`, `kube_deployment_spec_replicas`, `kube_statefulset_replicas`, `kube_replicaset_spec_replicas`, `kube_daemonset_status_desired_number_scheduled` | Its pods and replicas |
+| | `kube_node_info`, `kube_node_created`, `kube_node_labels`, `kube_node_status_capacity`, `kube_node_status_allocatable`, `kube_node_status_condition`, `kube_node_spec_unschedulable`, `kube_node_spec_taint` | The nodes |
+| | `kube_namespace_created` of `kube-system` | Noticing that metrics of several clusters are mixed |
+
+Version 4.9.0 of the exporter renamed its metrics, for example to `DCGM_FI_DEV_GPU_UTIL_RATIO` and `DCGM_FI_DEV_FB_USED_BYTES`. Both names are read, also when the exporter was upgraded within the window. The exporter's default metrics are enough.
+
+**Labels of the exporter.** To name the pod that holds a GPU, the exporter needs its Kubernetes support, which its Helm chart and the GPU Operator turn on. The names `pod`, `namespace` and `container` are read, `exported_pod` and so on from a scrape without `honorLabels`, and `pod_name`, `pod_namespace` and `container_name` from the exporter's `--use-old-namespace`.
+
+**Node labels.** kube-state-metrics exports no node labels by default, so the instance type of a node is unknown. Allow these in the values of its Helm chart (below `kube-state-metrics:` for kube-prometheus-stack):
+
+```yaml
+metricLabelsAllowlist:
+  - nodes=[node.kubernetes.io/instance-type,topology.kubernetes.io/region,nvidia.com/gpu.*,nvidia.com/mig.strategy,eks.amazonaws.com/nodegroup,karpenter.sh/nodepool,cloud.google.com/gke-nodepool,kubernetes.azure.com/agentpool]
+```
+
+**Several clusters.** With `clusterLabel` or `clusterAttribute`, all of these metrics need it, those of the exporter and those of kube-state-metrics. Series without it are left out.
+
+**ClickHouse.** Every preset reads the metrics above under these names, from the collector's prometheus receiver:
+
+```yaml
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: dcgm-exporter
+          honor_labels: true
+          kubernetes_sd_configs:
+            - role: pod
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_container_port_name]
+              regex: dcgm-exporter;metrics
+              action: keep
+            - target_label: k8s_cluster_name   # Only with clusterAttribute: k8s_cluster_name
+              replacement: production
+        - job_name: kube-state-metrics
+          honor_labels: true
+          static_configs:
+            - targets: [kube-state-metrics.monitoring:8080]
+              labels:
+                k8s_cluster_name: production
+```
+
+The GPU Operator labels the exporter's pods `app: nvidia-dcgm-exporter` instead. The labels must be attributes of the data points, where the receiver puts them, except for the one of the cluster, which may be an attribute of the resource. The metric names must stay as they are, so don't turn on `trim_metric_suffixes`.
+
+**What isn't known:**
+
+- How busy a GPU is, is the share of the time in which something ran on it, not how much of it was used.
+- Without the exporter's `--kubernetes-virtual-gpus`, a GPU that several pods share is reported for only one of them.
+- MIG instances are only measured with `DCGM_FI_PROF_GR_ENGINE_ACTIVE`, which the exporter reports only when it may use the profiling metrics.
+- A pod counts with what it holds for its whole life: the requests of its containers, or of its largest init container if that is more, plus those of its native sidecars. kube-state-metrics tells sidecars from other init containers since version 2.11; before that, a sidecar's request only counts when it is larger than that of the containers.
+- The exporter's own export over OTLP uses other names and is not read.
+
+**Cost.** Prometheus limits the samples in a query with `--query.max-samples`, 50 million by default. A window of 14 days needs about 7 million for a cluster with 200 GPUs. ClickHouse needed up to 0.9 GB of memory for a query on the same cluster, scraped every minute.
+
+**Custom queries.** The ClickHouse queries can be replaced like the [others](#clickhouse). All return `labels` (a map) and `value`. Labels keep the names of kube-state-metrics, with the name of the metric in `gpu_metric`. Those of the exporter are `gpu_namespace`, `gpu_pod`, `gpu_container`, `gpu_uuid`, `GPU_I_ID`, `GPU_I_PROFILE`, `modelName`, `gpu_host`, `vgpu` and `gpu_named` (not empty when the pod's name can't be that of the exporter's own pod).
+
+| Query | Returns |
+|-------|---------|
+| `gpuSamples` | Not `labels` and `value`, but a row for each series of the exporter: `namespace`, `pod`, `container`, `uuid`, `instance`, `profile`, `model`, `host`, `vgpu`, `named`, `metric` and `values`, an array with the value at each step from `start` to `end`, NULL where there is none. The other queries on usage are calculated from it, so it is usually the only one to replace |
+| `gpuActivity` | Not `labels` and `value`, but a row for each pod and GPU: `namespace`, `pod`, `container`, `uuid`, `instance`, and arrays with a value for each step: `measured` (whether there is a sample), `activity` (0 to 1), `memory_used` and `memory_total` (bytes). Included in `gpuUsage` and `gpuPods` |
+| `gpuDevices` | The first and last step with a sample of each GPU and metric (`gpu_stat` is `first` or `last`; unix seconds) |
+| `gpuUsage` | For each pod and GPU, the number of steps with a sample (`gpu_stat` is `steps`) and of those at which it was busy (`busy`), the 99th percentile of the activity (`p99`), the highest use of its memory and its size (`memory` and `memoryTotal`; bytes) |
+| `gpuPods` | The most GPUs each pod used at a time (`gpu_stat` is `used`), and at how many steps several pods had the same GPU (`overlap`) |
+| `gpuRequests` | The highest GPU request of each container and init container by `namespace`, `pod`, `container`, `resource` and `node`; `gpu_metric` tells which of the two it is. Init containers have no `node` |
+| `gpuRunning` | At how many steps each pod with GPU requests ran (`gpu_stat` is `steps`), and the last one (`last`, unix seconds) |
+| `gpuInitContainers` | For the pods whose init containers request GPUs, `kube_pod_info` with the `node`, and `kube_pod_init_container_info` with the `container` and its `restart_policy` |
+| `gpuNodes` | Capacity, allocatable resources, creation time, IDs and labels of the nodes with GPUs. `gpu_at` is `now`, or `before` for `kube_node_info` at the first step. The creation time of `kube-system` is in the label `gpu_created` |
+| `gpuNodePods` | `kube_pod_info` of the pending and running pods on these nodes, the sum of their containers' requests by `node` and `resource`, and for each init container its requests and `restart_policy` |
+| `gpuRoom` | Free CPU and memory by `node` and `resource`, on nodes without GPUs that take any pod |
+| `gpuOwners` | The owners of pods, ReplicaSets and Jobs |
+| `gpuStates` | Phase and creation time of pods, and the desired replicas of workloads |
+| `gpuClusters` | The clusters with GPUs, in the label `cluster` |
+| `gpuUnlabelled` | The metrics with data points that lack the cluster attribute |
+
+Besides `cluster`, `clusterAttribute`, `start`, `end`, `step` and `lookback`, they can use `namespaces` (`Array(String)`, in `gpuRunning`, `gpuInitContainers`, `gpuOwners` and `gpuStates`), `nodeLabels` (`Array(String)`, the labels of `kube_node_labels` to read), `busyShare` and `idleMemoryShare` (`Float64`, the activity from which a GPU counts as busy, and the share of its memory up to which it counts as unused). `gpuClusters` and `gpuUnlabelled` have no `cluster`.
 
 ### GitProviderConfig
 
