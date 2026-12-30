@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/redact"
 )
 
 // Config holds the configuration for the GitHub provider.
@@ -98,13 +100,29 @@ func New(cfg Config) (*Provider, error) {
 func newGitHubClient(httpClient *http.Client, baseURL string, opts ...github.ClientOptionsFunc) (*github.Client, error) {
 	opts = append([]github.ClientOptionsFunc{github.WithHTTPClient(httpClient)}, opts...)
 	if baseURL != "" {
-		opts = append(opts, github.WithEnterpriseURLs(baseURL, baseURL))
+		base, err := cleanBaseURL(baseURL)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, github.WithEnterpriseURLs(base, base))
 	}
 	client, err := github.NewClient(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GitHub Enterprise client: %w", err)
 	}
 	return client, nil
+}
+
+// cleanBaseURL returns baseURL without a user, a password and a query. GitHub
+// never gets them, but the errors of go-github would repeat them. The error
+// does not quote baseURL for the same reason.
+func cleanBaseURL(baseURL string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	// An unescaped slash in a password ends the host early.
+	if err != nil || u.Hostname() == "" || strings.Contains(u.Path, "@") {
+		return "", errors.New("invalid gitProvider.baseURL: expected a URL such as https://github.example.com")
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String(), nil
 }
 
 // Name returns the provider name.
@@ -122,7 +140,11 @@ func (p *Provider) CheckConnection(ctx context.Context) (provider.Connection, er
 		_, _, err = p.client.Users.Get(ctx, "")
 	}
 	if err != nil {
-		return provider.Connection{}, fmt.Errorf("failed to connect to GitHub: %w", err)
+		text := err.Error()
+		if p.config.Token != "" {
+			text = strings.ReplaceAll(text, p.config.Token, "REDACTED")
+		}
+		return provider.Connection{}, errors.New("failed to connect to GitHub: " + redact.Text(text))
 	}
 	return provider.Connection{}, nil
 }

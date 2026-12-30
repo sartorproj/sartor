@@ -166,7 +166,8 @@ func (c *client) send(ctx context.Context, method, path string, in, out any) err
 		return fmt.Errorf("GitLab's answer is larger than %d MiB", maxResponseSize>>20)
 	}
 	if resp.StatusCode/100 != 2 {
-		return answerError(resp, data)
+		// GitLab does not repeat the token, but a proxy in front of it might.
+		return answerError(resp, bytes.ReplaceAll(data, []byte(c.token), []byte("REDACTED")))
 	}
 	if out == nil {
 		return nil

@@ -337,7 +337,7 @@ gitProvider:
 
 `type` selects the provider. The Secret is read from the controller's namespace only. For `github` it holds either a `token`, or the GitHub App keys `appId`, `installationId` and `privateKey`. For `gitlab` see below.
 
-When the connection fails, the reason is in the Atelier's `GitProviderConnected` condition.
+When the connection fails, the reason is in the Atelier's `GitProviderConnected` condition, and in `gitProviderReason` and `gitProviderMessage` of [`GET /api/v1/atelier`](api-reference.md#atelier-summary). Neither contains credentials.
 
 #### GitLab
 
