@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    metadata:
+      annotations:
+        example.com/token: ENC[AES256_GCM,data:XnzvsSe+dA==,iv:Irpp95sCgVZjcjPTzMHL4Dn6Nhu56Vd6+8fIU2GOHsE=,tag:h7PAmJbH6n/Dder00c5Frw==,type:str]
+    spec:
+      containers:
+        - name: api
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+sops:
+  age:
+    - enc: |
+        -----BEGIN AGE ENCRYPTED FILE-----
+        YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBvelF2MEdPNkFMbk1qK1VW
+        MlJTNXFaWUxlZ205V0o1K1FwWlROSW9GK25ZCmw2RU9Ea1JQQWIxOC83UGRCRU1U
+        M1JWTkxrZmp6UHRyUEM5d3VkYXd5NUUKLS0tIDY5UUlMb0gxVmROR2kxTW0wVEFT
+        aVVSN2VudU92VEFlZ3EwVytEdkEwSFEK1mFH0wkkMmB9pxPtMaMbyLnTlODdQJqX
+        0IASDWZ1RH51KLj4YOGg9IRlCxjJ5gOOYILxPbw1wlVvu4Q3vszy1A==
+        -----END AGE ENCRYPTED FILE-----
+      recipient: age1twn6ccvg89vnjcsz2xxkqe99u3lhfakkpaurrz80hqxsfle3e9ysapu84r
+  encrypted_regex: ^example.com/token$
+  lastmodified: "2026-12-30T13:11:33Z"
+  mac: ENC[AES256_GCM,data:kA5H/3gqKsL0BKl9exonytU5Jx3diMsbkVgwv1EIv2LuLCzpakF8eOvpoRakgBQbrOYWT+0NR8Bdp/u3x0048mhnm18hqPEAAB9Z02JVJ1lxupsptZOc/vWnqEgY7K02lRf7TW1AW3sL5VgRKojuxStpnWE0Li6A3jBBuxpej3g=,iv:YJ0rxZn88ZrFkNk1SK006rRfejqJDI/mmIJHcaA3Cho=,tag:lO4JPx3TmwW+sqKL4LkfVg==,type:str]
+  version: 3.13.3

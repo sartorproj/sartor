@@ -475,6 +475,12 @@ writeBack:
 
 `repository` can be written as `org/repo`, as a URL (`https://github.com/org/repo`, with or without the scheme and `.git`) or as an SSH address (`git@github.com:org/repo.git`). Requests always go to the Atelier's Git provider with its credentials, so a repository on another host is rejected: with `gitProvider.baseURL` set, URLs must use that host. GitHub repositories are exactly `org/repo`.
 
+#### Encrypted files
+
+Sartor never changes a file with values encrypted by [SOPS](https://getsops.io/), with any `type`. An encrypted value can't be replaced without the key, and SOPS also protects the readable values and all other documents of the file with a checksum. The `Ready` and `PRCreated` conditions are then `False` with reason `WriteBackFailed`. Keep `resources` in a file that isn't encrypted, for example a second values file. This also applies to files made with `--mac-only-encrypted`.
+
+**Upgrading.** Earlier versions changed such files, which `sops` then may not decrypt. Close pull requests that Sartor opened for them, and restore files from before a merged one.
+
 #### Helm write-back
 
 With `type: helm`, `path` is a values file and `helmValuePath` is the path of the `resources` section in it:

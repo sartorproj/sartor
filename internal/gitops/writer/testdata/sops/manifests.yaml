@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: example/api:1.0
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+sops:
+  age:
+    - enc: |
+        -----BEGIN AGE ENCRYPTED FILE-----
+        YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBoc2ljNG1OeHJ4UDh4WWxn
+        d2czWGlkNE14U1hVWEFrYWdaS0NSeXBzRGpNClBWY0NnK0ZiWjVsNDV5THVkVXIy
+        cXI4SGc2aG03b0Y3M2dPNXpuOHlrLzgKLS0tIFE0M1ROSWhkRkNTNndJZmtGNGIw
+        Y3c2STZNYlg1Z1p1bjJLMmFaMExZYnMKA9A4EFJBpchjBq76Y7A2rTeemAbAeUam
+        z/PQyrnYHw52BbffOfzthGWMQn0tIIqu2GfoujtCBSRqGz72Eo/o0w==
+        -----END AGE ENCRYPTED FILE-----
+      recipient: age1twn6ccvg89vnjcsz2xxkqe99u3lhfakkpaurrz80hqxsfle3e9ysapu84r
+  encrypted_regex: ^(data|stringData)$
+  lastmodified: "2026-12-30T13:11:33Z"
+  mac: ENC[AES256_GCM,data:vqpSBukzDMysofeOgVzo2BWT8oBF2drwQlGURInn4IICA9RIjM6PXy/Z3s6zWkDsNCnb0jz/NOka6dG0UPaUOV2IKXvlxqDlRfwb2jAUqgz2nwbclQIF21UFdgNUQse+VtoeNViORsx6kOSEVZjHAVJDWROZEgPRc0n43a+bJE8=,iv:5SJXb/aPupTDcgjLdrKyx8hzuPlcTjGwLs07qmZFFFA=,tag:8a9rlXc55FGZ3tWdbRwnhg==,type:str]
+  version: 3.13.3
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: api
+stringData:
+  password: ENC[AES256_GCM,data:dUrv2mkhrQ==,iv:Y9VMJ4F4ai9mbyHBh36onF18qTaJYpqwvJ2UWoZu5v0=,tag:Yw7mYOiUQEq4H2Vp8/DDvw==,type:str]
+sops:
+  age:
+    - enc: |
+        -----BEGIN AGE ENCRYPTED FILE-----
+        YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBoc2ljNG1OeHJ4UDh4WWxn
+        d2czWGlkNE14U1hVWEFrYWdaS0NSeXBzRGpNClBWY0NnK0ZiWjVsNDV5THVkVXIy
+        cXI4SGc2aG03b0Y3M2dPNXpuOHlrLzgKLS0tIFE0M1ROSWhkRkNTNndJZmtGNGIw
+        Y3c2STZNYlg1Z1p1bjJLMmFaMExZYnMKA9A4EFJBpchjBq76Y7A2rTeemAbAeUam
+        z/PQyrnYHw52BbffOfzthGWMQn0tIIqu2GfoujtCBSRqGz72Eo/o0w==
+        -----END AGE ENCRYPTED FILE-----
+      recipient: age1twn6ccvg89vnjcsz2xxkqe99u3lhfakkpaurrz80hqxsfle3e9ysapu84r
+  encrypted_regex: ^(data|stringData)$
+  lastmodified: "2026-12-30T13:11:33Z"
+  mac: ENC[AES256_GCM,data:vqpSBukzDMysofeOgVzo2BWT8oBF2drwQlGURInn4IICA9RIjM6PXy/Z3s6zWkDsNCnb0jz/NOka6dG0UPaUOV2IKXvlxqDlRfwb2jAUqgz2nwbclQIF21UFdgNUQse+VtoeNViORsx6kOSEVZjHAVJDWROZEgPRc0n43a+bJE8=,iv:5SJXb/aPupTDcgjLdrKyx8hzuPlcTjGwLs07qmZFFFA=,tag:8a9rlXc55FGZ3tWdbRwnhg==,type:str]
+  version: 3.13.3
+---
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+metadata:
+  name: search
+spec:
+  nodeSets:
+    - name: hot
+      count: 3
+sops:
+  age:
+    - enc: |
+        -----BEGIN AGE ENCRYPTED FILE-----
+        YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBoc2ljNG1OeHJ4UDh4WWxn
+        d2czWGlkNE14U1hVWEFrYWdaS0NSeXBzRGpNClBWY0NnK0ZiWjVsNDV5THVkVXIy
+        cXI4SGc2aG03b0Y3M2dPNXpuOHlrLzgKLS0tIFE0M1ROSWhkRkNTNndJZmtGNGIw
+        Y3c2STZNYlg1Z1p1bjJLMmFaMExZYnMKA9A4EFJBpchjBq76Y7A2rTeemAbAeUam
+        z/PQyrnYHw52BbffOfzthGWMQn0tIIqu2GfoujtCBSRqGz72Eo/o0w==
+        -----END AGE ENCRYPTED FILE-----
+      recipient: age1twn6ccvg89vnjcsz2xxkqe99u3lhfakkpaurrz80hqxsfle3e9ysapu84r
+  encrypted_regex: ^(data|stringData)$
+  lastmodified: "2026-12-30T13:11:33Z"
+  mac: ENC[AES256_GCM,data:vqpSBukzDMysofeOgVzo2BWT8oBF2drwQlGURInn4IICA9RIjM6PXy/Z3s6zWkDsNCnb0jz/NOka6dG0UPaUOV2IKXvlxqDlRfwb2jAUqgz2nwbclQIF21UFdgNUQse+VtoeNViORsx6kOSEVZjHAVJDWROZEgPRc0n43a+bJE8=,iv:5SJXb/aPupTDcgjLdrKyx8hzuPlcTjGwLs07qmZFFFA=,tag:8a9rlXc55FGZ3tWdbRwnhg==,type:str]
+  version: 3.13.3
