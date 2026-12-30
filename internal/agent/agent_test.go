@@ -591,6 +591,41 @@ func TestAgent_NewAuthority(t *testing.T) {
 	eventually(t, func() bool { return issuer() == lost.Pin() && s.connected("shop") }, "registered again")
 }
 
+// A process that was frozen goes on after another one has taken over.
+func TestAgent_IdentityOfAnotherProcess(t *testing.T) {
+	s := newServer(t)
+	authority, _ := newAuthority(t)
+	r := s.start(authority, "1.4.0", "127.0.0.1:0")
+	c := newCluster(t, "uid-1", deployment("web", 1))
+	o := c.options(r, r.grpc)
+	frozen := newAgent(o, testTiming)
+	require.ErrorIs(t, frozen.attempt(t.Context()), errNoToken)
+
+	c.putToken(s.token("shop", false))
+	p := c.run(o, testTiming)
+	s.waitFor("web=1")
+	p.stop()
+	now := c.secret().Data
+
+	require.ErrorIs(t, frozen.attempt(t.Context()), errIdentityChanged)
+	assert.Equal(t, now, c.secret().Data)
+	require.NoError(t, frozen.loadIdentity(t.Context()))
+	assert.True(t, frozen.identity.valid(time.Now()), "it continues with the one of the other")
+
+	// The same while it is connected and asks for a new certificate.
+	late := *frozen.identity
+	other := *frozen.identity
+	key, err := pki.NewKey()
+	require.NoError(t, err)
+	other.nextKey = key
+	require.NoError(t, o.Identity.save(t.Context(), &other))
+	now = c.secret().Data
+	session := &session{Agent: &Agent{options: o, identity: &late}, ctx: t.Context()}
+	require.ErrorIs(t, session.askForCertificate(), errIdentityChanged)
+	assert.Equal(t, now, c.secret().Data)
+	require.NoError(t, o.Identity.save(t.Context(), &other), "the other isn't disturbed")
+}
+
 func TestAgent_ServerRestart(t *testing.T) {
 	s := newServer(t)
 	ca, _ := newAuthority(t)

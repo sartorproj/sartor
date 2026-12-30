@@ -235,7 +235,12 @@ func spread(d time.Duration) time.Duration { return d*3/4 + randomPart(d/2) }
 
 // attempt connects, after registering the cluster if that is needed. It returns
 // when the connection is over.
-func (a *Agent) attempt(ctx context.Context) error {
+func (a *Agent) attempt(ctx context.Context) (err error) {
+	defer func() {
+		if errors.Is(err, errIdentityChanged) {
+			a.identity, a.revoked = nil, false
+		}
+	}()
 	if a.identity == nil {
 		if err := a.loadIdentity(ctx); err != nil {
 			return err
@@ -247,7 +252,7 @@ func (a *Agent) attempt(ctx context.Context) error {
 			return err
 		}
 	}
-	err := a.connect(ctx)
+	err = a.connect(ctx)
 	if untrusted(err) && a.newToken() != "" {
 		// The server has another authority now, and somebody made a token for it.
 		if registered := a.register(ctx); registered != nil {
@@ -295,10 +300,10 @@ func (a *Agent) loadIdentity(ctx context.Context) error {
 	switch {
 	case err != nil:
 		a.options.Log.Error(err, "The stored certificate can't be used, the cluster has to be registered again")
-		i = &identity{}
+		i = &identity{stored: i.stored}
 	case i.clusterUID != "" && i.clusterUID != a.options.ClusterUID:
 		a.options.Log.Info("The stored certificate is from another cluster, ignoring it")
-		i = &identity{}
+		i = &identity{stored: i.stored}
 	}
 	i.clusterUID = a.options.ClusterUID
 	a.identity = i

@@ -311,7 +311,9 @@ func (s *session) keepCertificate() error {
 			if !sameCertificates(trusted, s.identity.authorities) {
 				next := *s.identity
 				next.authorities = trusted
-				if err := s.options.Identity.save(s.ctx, &next); err != nil {
+				if err := s.options.Identity.save(s.ctx, &next); errors.Is(err, errIdentityChanged) {
+					return err
+				} else if err != nil {
 					s.log.Error(err, "Could not store the certificate authorities")
 					continue
 				}
@@ -320,7 +322,9 @@ func (s *session) keepCertificate() error {
 			}
 			check.Reset(0)
 		case answer := <-s.issued:
-			if err := s.replaceCertificate(answer); err != nil {
+			if err := s.replaceCertificate(answer); errors.Is(err, errIdentityChanged) {
+				return err
+			} else if err != nil {
 				s.log.Error(err, "Could not renew the certificate, trying again later", "expires", s.identity.certificate.NotAfter)
 				continue
 			}
@@ -336,7 +340,9 @@ func (s *session) keepCertificate() error {
 				continue
 			}
 			s.renewed = time.Now()
-			if err := s.askForCertificate(); err != nil {
+			if err := s.askForCertificate(); errors.Is(err, errIdentityChanged) {
+				return err
+			} else if err != nil {
 				s.log.Error(err, "Could not ask for a new certificate, trying again later")
 			}
 		}

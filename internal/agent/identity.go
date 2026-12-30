@@ -17,12 +17,14 @@ limitations under the License.
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -49,7 +51,14 @@ type identity struct {
 	nextKey crypto.Signer
 	// tokenID is the public part of the token that registered the agent.
 	tokenID string
+	// stored is the content of the Secret when it was last read or written.
+	stored map[string][]byte
 }
+
+// errIdentityChanged means that another agent of the cluster has registered or
+// renewed the certificate. That can happen when a process was frozen and doesn't
+// know yet that it isn't the leader any more.
+var errIdentityChanged = errors.New("another agent of this cluster has changed the stored certificate, reading it again")
 
 // valid reports whether there is a certificate that hasn't expired.
 func (i *identity) valid(now time.Time) bool {
@@ -96,7 +105,7 @@ func (s SecretStore) load(ctx context.Context) (*identity, error) {
 	} else if err != nil {
 		return nil, fmt.Errorf("reading the Secret %s: %w", s.Name, err)
 	}
-	i := &identity{clusterUID: string(secret.Data[secretClusterUID]), tokenID: string(secret.Data[secretTokenID])}
+	i := &identity{clusterUID: string(secret.Data[secretClusterUID]), tokenID: string(secret.Data[secretTokenID]), stored: secret.Data}
 	var errs []error
 	read := func(field string, fn func([]byte) error) {
 		if data := secret.Data[field]; len(data) > 0 {
@@ -121,6 +130,7 @@ func (s SecretStore) load(ctx context.Context) (*identity, error) {
 	return i, errors.Join(errs...)
 }
 
+// save fails with errIdentityChanged instead of replacing what it doesn't know.
 func (s SecretStore) save(ctx context.Context, i *identity) error {
 	data := map[string][]byte{secretClusterUID: []byte(i.clusterUID), secretTokenID: []byte(i.tokenID)}
 	for field, key := range map[string]crypto.Signer{secretKey: i.key, secretNextKey: i.nextKey} {
@@ -149,12 +159,18 @@ func (s SecretStore) save(ctx context.Context, i *identity) error {
 	case apierrors.IsNotFound(err):
 		secret = corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.Name.Namespace, Name: s.Name.Name}, Data: data}
 		err = s.Client.Create(ctx, &secret)
+	case err == nil && !maps.EqualFunc(secret.Data, i.stored, bytes.Equal):
+		return errIdentityChanged
 	case err == nil:
 		secret.Data = data
 		err = s.Client.Update(ctx, &secret)
 	}
+	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+		return errIdentityChanged
+	}
 	if err != nil {
 		return fmt.Errorf("writing the Secret %s: %w", s.Name, err)
 	}
+	i.stored = data
 	return nil
 }
