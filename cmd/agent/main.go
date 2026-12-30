@@ -65,12 +65,13 @@ func init() {
 
 // flags are the settings of the agent.
 type flags struct {
-	servers, caHash, tokenFile, serverCAFile string
-	identitySecret, targetKinds              string
-	prometheusURL, prometheusCredentials     string
-	prometheusInsecure, oomPatching          bool
-	metricsAddr, probeAddr                   string
-	metricsSecure                            bool
+	servers, caHash, caHashFile          string
+	tokenFile, serverCAFile              string
+	identitySecret, targetKinds          string
+	prometheusURL, prometheusCredentials string
+	prometheusInsecure, oomPatching      bool
+	metricsAddr, probeAddr               string
+	metricsSecure                        bool
 }
 
 func (f *flags) bind(fs *flag.FlagSet) {
@@ -79,6 +80,9 @@ func (f *flags) bind(fs *flag.FlagSet) {
 			"grpcs://host:port for a direct connection, wss://host for one through a proxy that ends TLS.")
 	fs.StringVar(&f.caHash, "server-ca-hash", "", "The hash of the server's certificate authority (sha256:...), "+
 		"as \"server agent-ca hash\" prints it. It is only used to register the cluster.")
+	fs.StringVar(&f.caHashFile, "server-ca-hash-file", "/var/run/secrets/sartor-agent/ca-hash",
+		"A file with that hash, which is read if --server-ca-hash is empty. It is only used to register the cluster "+
+			"and can be missing at the start, like the bootstrap token.")
 	fs.StringVar(&f.tokenFile, "token-file", "/var/run/secrets/sartor-agent/token",
 		"The file with the bootstrap token. It is only used to register the cluster and may be missing afterwards.")
 	fs.StringVar(&f.serverCAFile, "server-ca-file", "",
@@ -146,7 +150,7 @@ func (f *flags) options() (agent.Options, error) {
 			return o, fmt.Errorf("--prometheus-url: %w", err)
 		}
 	}
-	o.TokenFile, o.OOMPatching = f.tokenFile, f.oomPatching
+	o.TokenFile, o.PinFile, o.OOMPatching = f.tokenFile, f.caHashFile, f.oomPatching
 	o.Version, o.Log = version, ctrl.Log.WithName("agent")
 	return o, nil
 }

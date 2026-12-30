@@ -419,10 +419,18 @@ func TestAgent_WrongPin(t *testing.T) {
 	p := c.run(o, testTiming)
 	eventually(t, func() bool { return strings.Contains(c.logs.String(), "expected hash") }, "it doesn't trust the server")
 	p.stop()
-	o.Pin = ""
+	o.Pin, o.PinFile = "", filepath.Join(t.TempDir(), "ca-hash")
 	c.run(o, testTiming)
-	eventually(t, func() bool { return strings.Contains(c.logs.String(), "agent-ca hash") }, "it needs a hash")
+	says := func(text string) {
+		t.Helper()
+		eventually(t, func() bool { return strings.Contains(c.logs.String(), text) }, text)
+	}
+	says("server-ca-hash-file")
+	require.NoError(t, os.WriteFile(o.PinFile, []byte("sha256:1"), 0o600))
+	says("64 hexadecimal digits")
 	assert.Nil(t, s.cluster("shop").RegisteredAt)
+	require.NoError(t, os.WriteFile(o.PinFile, []byte(r.pin+"\n"), 0o600))
+	eventually(t, func() bool { return s.connected("shop") }, "the file is read again")
 }
 
 func TestAgent_Revoked(t *testing.T) {
@@ -537,7 +545,7 @@ func TestAgent_NewAuthority(t *testing.T) {
 	c := newCluster(t, "uid-1", deployment("web", 1))
 	token := s.token("shop", false)
 	c.putToken(token)
-	c.run(c.options(r, r.grpc), testTiming)
+	p := c.run(c.options(r, r.grpc), testTiming)
 	s.waitFor("web=1")
 	stored := func() []*x509.Certificate {
 		list, err := pki.DecodeCertificates(c.secret().Data["ca.crt"])
@@ -577,9 +585,9 @@ func TestAgent_NewAuthority(t *testing.T) {
 	r = s.start(lost, "1.4.0", address)
 	eventually(t, func() bool { return strings.Contains(c.logs.String(), "failed to verify certificate") }, "it doesn't trust the server")
 	assert.NotEqual(t, lost.Pin(), issuer())
-	o := c.options(r, r.grpc)
+	p.stop()
 	c.putToken(s.token("shop", false))
-	c.run(o, testTiming)
+	c.run(c.options(r, r.grpc), testTiming)
 	eventually(t, func() bool { return issuer() == lost.Pin() && s.connected("shop") }, "registered again")
 }
 

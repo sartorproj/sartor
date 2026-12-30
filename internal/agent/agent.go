@@ -21,6 +21,7 @@ limitations under the License.
 package agent
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/x509"
@@ -50,6 +51,9 @@ type Options struct {
 	// Pin is the hash of the server's certificate authority. It is only needed to
 	// register.
 	Pin string
+	// PinFile has the hash if Pin is empty. Like TokenFile, it is read when it is
+	// needed, and can appear later.
+	PinFile string
 	// TokenFile has the bootstrap token. It is read for every attempt, because the
 	// token can be replaced.
 	TokenFile string
@@ -151,6 +155,8 @@ func (r *refusal) Error() string {
 var (
 	errNoToken = errors.New("the cluster is not registered and there is no new bootstrap token: create one with " +
 		"\"server clusters token\" and put it in the Secret for the agent")
+	errNoPin = errors.New("the hash of the server's certificate authority is needed to register: " +
+		"set --server-ca-hash to what \"server agent-ca hash\" prints, or put it in the file of --server-ca-hash-file")
 	// errAgain ends a connection that worked, to connect again at once.
 	errAgain = errors.New("connecting again")
 )
@@ -205,7 +211,7 @@ func (a *Agent) pause(err error, wait time.Duration) (pause, next time.Duration)
 		return 0, a.timing.retry
 	case errors.As(err, &again):
 		return randomPart(min(again.spread, a.timing.retryMax)), a.timing.retry
-	case errors.Is(err, errNoToken):
+	case errors.Is(err, errNoToken), errors.Is(err, errNoPin):
 		return a.timing.token, a.timing.retry
 	case errors.As(err, &refused):
 		switch refused.GetReason() {
@@ -315,6 +321,21 @@ func (a *Agent) newToken() string {
 	return token
 }
 
+func (a *Agent) pin() (string, error) {
+	if a.options.Pin != "" {
+		return a.options.Pin, nil
+	}
+	data, err := os.ReadFile(a.options.PinFile)
+	if err != nil || len(bytes.TrimSpace(data)) == 0 {
+		return "", errNoPin
+	}
+	pin, err := pki.ParsePin(string(data))
+	if err != nil {
+		return "", fmt.Errorf("--server-ca-hash-file: %w", err)
+	}
+	return pin, nil
+}
+
 // register exchanges the bootstrap token for a certificate.
 func (a *Agent) register(ctx context.Context) error {
 	token := a.newToken()
@@ -323,9 +344,10 @@ func (a *Agent) register(ctx context.Context) error {
 		return fmt.Errorf("the certificate expired on %s: %w", a.identity.certificate.NotAfter.Format(time.DateOnly), errNoToken)
 	case token == "":
 		return errNoToken
-	case a.options.Pin == "":
-		return errors.New("the hash of the server's certificate authority is needed to register: " +
-			"get it with \"server agent-ca hash\"")
+	}
+	pin, err := a.pin()
+	if err != nil {
+		return err
 	}
 	// The same key gets the same certificate again if the answer was lost.
 	if a.identity.nextKey == nil {
@@ -343,7 +365,7 @@ func (a *Agent) register(ctx context.Context) error {
 		return err
 	}
 	var registered *agentv1.RegisterResponse
-	err = a.eachServer(ctx, pki.PinnedConfig(a.options.Pin), func(ctx context.Context, c agentv1.AgentServiceClient, _ *url.URL) error {
+	err = a.eachServer(ctx, pki.PinnedConfig(pin), func(ctx context.Context, c agentv1.AgentServiceClient, _ *url.URL) error {
 		ctx, cancel := context.WithTimeout(ctx, a.timing.dial+a.timing.start)
 		defer cancel()
 		registered, err = c.Register(ctx, &agentv1.RegisterRequest{Token: token, CertificateRequest: request, Agent: a.describe()})
