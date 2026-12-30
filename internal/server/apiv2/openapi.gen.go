@@ -366,7 +366,7 @@ type AgentCollector struct {
 
 // AgentProblem defines model for AgentProblem.
 type AgentProblem struct {
-	// Code `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents` or `agentTooOld`.
+	// Code `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when a controller in the cluster keeps the server from analyzing it, or `controllerUnknown` when the agent can't tell whether there is one.
 	Code    string    `json:"code"`
 	Count   int64     `json:"count"`
 	FirstAt time.Time `json:"firstAt"`

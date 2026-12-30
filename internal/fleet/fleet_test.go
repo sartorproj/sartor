@@ -576,3 +576,25 @@ func TestFleet_Run(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// TestFleet_Controller leaves a cluster alone while a controller there does the
+// same.
+func TestFleet_Controller(t *testing.T) {
+	f := newFixture(t)
+	east := f.cluster("east", usage(0.1), tailoring("api"), deployment("api"))
+	server := f.server(f.db)
+	f.sync(server)
+	assert.Equal(t, 1, f.count("jobs"))
+	east.Report(t, "sartor")
+	f.sync(server)
+	assert.Zero(t, f.count("jobs"))
+
+	east.Report(t, "")
+	east.Send(t, tailoring("api"), deployment("api"))
+	f.sync(server)
+	east.Report(t, "sartor") // Just before the job starts.
+	stop := f.analyze(server)
+	f.eventually(func() bool { return f.count("jobs WHERE run_at <= now() OR leased_until IS NOT NULL") == 0 }, "the job is left")
+	stop()
+	assert.Zero(t, f.count("tailoring_status"))
+}

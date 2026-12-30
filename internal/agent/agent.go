@@ -31,11 +31,13 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
@@ -73,7 +75,10 @@ type Options struct {
 	// Queries is nil when the server reaches the metrics itself.
 	Queries *query.Proxy
 	Status  StatusWriter
-	Log     logr.Logger
+	// Leases reads those of the controller, without a cache. Nil means that the
+	// agent doesn't look for a controller.
+	Leases client.Reader
+	Log    logr.Logger
 }
 
 // StatusWriter writes into the status of Tailorings.
@@ -109,12 +114,14 @@ type timing struct {
 	renewAgain time.Duration
 	// away is after how long without a connection the Tailorings say so.
 	away time.Duration
+	// controller is how often the agent looks for a controller.
+	controller time.Duration
 }
 
 var defaultTiming = timing{
 	dial: 10 * time.Second, start: 15 * time.Second, retry: time.Second, retryMax: 5 * time.Minute,
 	files: 5 * time.Second, refused: time.Minute, superseded: 5 * time.Minute, tooOld: 10 * time.Minute, sync: 10 * time.Second, volatile: 5 * time.Minute,
-	renew: time.Hour, renewAgain: 2 * time.Minute, away: 15 * time.Minute,
+	renew: time.Hour, renewAgain: 2 * time.Minute, away: 15 * time.Minute, controller: controllerCheck,
 }
 
 // Agent keeps a connection to the server.
@@ -124,6 +131,8 @@ type Agent struct {
 	identity *identity
 	sync     syncState
 	presence presence
+	// controller is what is known about a controller in the cluster.
+	controller controllerWatch
 
 	// renewed is when the agent last asked for a new certificate.
 	renewed time.Time
@@ -135,7 +144,7 @@ type Agent struct {
 func New(options Options) *Agent { return newAgent(options, defaultTiming) }
 
 func newAgent(options Options, t timing) *Agent {
-	return &Agent{options: options, timing: t, sync: newSyncState(), presence: presence{since: time.Now()}}
+	return &Agent{options: options, timing: t, sync: newSyncState(), presence: presence{since: time.Now()}, controller: controllerWatch{leases: options.Leases}}
 }
 
 // NeedLeaderElection makes sure that only one process of a cluster connects.
@@ -171,12 +180,10 @@ func (*reconnectError) Error() string { return "the server is stopping" }
 
 // Start connects and connects again until ctx is done.
 func (a *Agent) Start(ctx context.Context) error {
-	presenceDone := make(chan struct{})
-	go func() {
-		defer close(presenceDone)
-		a.presence.run(ctx, a.options, a.timing)
-	}()
-	defer func() { <-presenceDone }()
+	var background sync.WaitGroup
+	defer background.Wait()
+	background.Go(func() { a.presence.run(ctx, a.options, a.timing) })
+	background.Go(func() { a.controller.run(ctx, a.timing.controller) })
 
 	log := a.options.Log
 	wait, last := a.timing.retry, ""

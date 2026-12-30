@@ -504,7 +504,10 @@ func (s *session) report(r *agentv1.Report) (last *agentv1.ConnectResponse, done
 			State: state, Message: clean(c.GetMessage()), Count: c.GetCount(), Omitted: c.GetOmitted(),
 		})
 	}
-	return s.write(func(ctx context.Context) error { return s.hub.options.Store.SetCollectors(ctx, s.stored, collectors) })
+	report := clusters.Report{
+		Collectors: collectors, Controller: clean(r.GetController().GetNamespace()), ControllerUnknown: clean(r.GetController().GetUnknown()),
+	}
+	return s.write(func(ctx context.Context) error { return s.hub.options.Store.SetReport(ctx, s.stored, report) })
 }
 
 func (s *session) objects(m *agentv1.Objects) (last *agentv1.ConnectResponse, done bool) {

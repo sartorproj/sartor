@@ -875,7 +875,10 @@ components:
       properties:
         code:
           type: string
-          description: "`tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents` or `agentTooOld`."
+          description: >-
+            `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when
+            a controller in the cluster keeps the server from analyzing it, or `controllerUnknown` when the agent can't
+            tell whether there is one.
         message: {type: string}
         count: {type: integer, format: int64}
         firstAt: {type: string, format: date-time}

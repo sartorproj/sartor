@@ -127,6 +127,8 @@ With `--prometheus-url`, the server can read everything that this address and it
 
 **Several replicas** of the server work without further settings. Each agent is connected to one of them.
 
+**A controller in the same cluster.** The controller and the server would analyze the same Tailorings. So the agent looks for the controller's Lease in all namespaces, and while there is one, the server doesn't analyze the cluster and shows the problem `controllerRunning`. The analysis starts within about 3 minutes after the controller is gone. The agent can't see a controller that runs without `--leader-elect`: stop it yourself. If the agent may not read the Lease, the problem is `controllerUnknown`, and the server does analyze the cluster.
+
 **The database is away.** Connections stay open, and agents send again what wasn't stored. Agents that aren't connected have to wait.
 
 ### Replace the certificate authority

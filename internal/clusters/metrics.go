@@ -82,6 +82,8 @@ type Place struct {
 	// Complete is true when everything there is in the cluster was sent once, and
 	// Connected when the agent keeps it up to date now.
 	Complete, Connected bool
+	// Controller is true while a controller in the cluster analyzes its Tailorings.
+	Controller bool
 }
 
 // Places returns the clusters whose agents have registered.
@@ -89,14 +91,15 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 	err = s.db.Query(ctx, func(rows pgx.Rows) error {
 		var p Place
 		var capabilities []string
-		err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Source, &capabilities, &p.Complete, &p.Connected)
+		err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Source, &capabilities, &p.Complete, &p.Connected, &p.Controller)
 		p.CanQuery = slices.Contains(capabilities, agentlink.CapabilityPromQL)
 		p.Source = MetricsOf(p.Source, capabilities)
 		list = append(list, p)
 		return err
 	}, `SELECT c.id, c.name, COALESCE(NULLIF(a.metrics_label, ''), c.name), a.metrics_source, a.capabilities, a.snapshot_at IS NOT NULL,
-			a.closed_at IS NULL AND COALESCE(a.last_seen_at > now() - $1::interval, false)
-		FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL ORDER BY c.id`, seenWithin)
+			a.closed_at IS NULL AND COALESCE(a.last_seen_at > now() - $1::interval, false),
+			EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND p.code = $2)
+		FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL ORDER BY c.id`, seenWithin, ProblemControllerRunning)
 	return list, err
 }
 

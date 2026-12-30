@@ -170,6 +170,11 @@ const (
 	ProblemDuplicateAgents ProblemCode = "duplicateAgents"
 	// ProblemAgentTooOld: the agent is older than the server supports.
 	ProblemAgentTooOld ProblemCode = "agentTooOld"
+	// ProblemControllerRunning: a controller in the cluster analyzes the
+	// Tailorings, so the server doesn't.
+	ProblemControllerRunning ProblemCode = "controllerRunning"
+	// ProblemControllerUnknown: the agent can't tell whether there is one.
+	ProblemControllerUnknown ProblemCode = "controllerUnknown"
 )
 
 // Problem is something that went wrong with the agent of a cluster.
@@ -215,8 +220,10 @@ func create(ctx context.Context, tx pgx.Tx, name string, by actor.Actor) (create
 }
 
 // problemsShown is how long a problem is shown after it was last seen. Agents
-// that take the connection from each other are seen again within minutes.
-const problemsShown = `CASE code WHEN 'duplicateAgents' THEN interval '1 hour' ELSE interval '7 days' END`
+// that take the connection from each other are seen again within minutes. Those
+// about a controller are removed when they are over.
+const problemsShown = `CASE WHEN code = 'duplicateAgents' THEN interval '1 hour'
+	WHEN code IN ('controllerRunning', 'controllerUnknown') THEN interval '100 years' ELSE interval '7 days' END`
 
 // List returns the clusters that have, or will have, an agent, by name.
 func (s *Store) List(ctx context.Context) (list []Cluster, err error) {

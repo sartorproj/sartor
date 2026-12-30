@@ -120,8 +120,19 @@ func (s *Store) inSession(ctx context.Context, session Session, fn func(pgx.Tx) 
 	})
 }
 
-// SetCollectors keeps what an agent reads and what it can't.
-func (s *Store) SetCollectors(ctx context.Context, session Session, collectors []Collector) error {
+// Report is what an agent says about its cluster besides the objects.
+type Report struct {
+	// Collectors are what the agent reads and what it can't.
+	Collectors []Collector
+	// Controller is the namespace of a controller in the cluster, or empty.
+	Controller string
+	// ControllerUnknown is why the agent couldn't look for one, or empty.
+	ControllerUnknown string
+}
+
+// SetReport keeps a report.
+func (s *Store) SetReport(ctx context.Context, session Session, r Report) error {
+	collectors := r.Collectors
 	if collectors == nil {
 		collectors = []Collector{}
 	}
@@ -130,9 +141,32 @@ func (s *Store) SetCollectors(ctx context.Context, session Session, collectors [
 		return err
 	}
 	return s.inSession(ctx, session, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "UPDATE agents SET collectors = $2 WHERE cluster_id = $1", session.cluster, string(data))
-		return err
+		if _, err := tx.Exec(ctx, "UPDATE agents SET collectors = $2 WHERE cluster_id = $1", session.cluster, string(data)); err != nil {
+			return err
+		}
+		running, unknown := "", ""
+		if r.Controller != "" {
+			running = "A controller runs in the cluster, in the namespace " + r.Controller +
+				". The server doesn't analyze the cluster until it is gone."
+		}
+		if r.ControllerUnknown != "" {
+			unknown = "The agent can't tell whether a controller runs in the cluster, which would analyze the same Tailorings as the server: " +
+				r.ControllerUnknown
+		}
+		return errors.Join(setState(ctx, tx, session.cluster, ProblemControllerRunning, running),
+			setState(ctx, tx, session.cluster, ProblemControllerUnknown, unknown))
 	})
+}
+
+// setState records a problem that lasts, or that it is over when message is empty.
+func setState(ctx context.Context, tx pgx.Tx, cluster int64, code ProblemCode, message string) error {
+	if message == "" {
+		_, err := tx.Exec(ctx, "DELETE FROM agent_problems WHERE cluster_id = $1 AND code = $2", cluster, code)
+		return err
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO agent_problems (cluster_id, code, message) VALUES ($1, $2, $3)
+		ON CONFLICT (cluster_id, code) DO UPDATE SET message = excluded.message, last_at = now()`, cluster, code, message)
+	return err
 }
 
 // Object is an object of a cluster as its agent sent it.

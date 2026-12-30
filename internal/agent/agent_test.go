@@ -38,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -69,7 +70,7 @@ import (
 var testTiming = timing{
 	dial: 2 * time.Second, start: 2 * time.Second, retry: 20 * time.Millisecond, retryMax: 100 * time.Millisecond,
 	files: 50 * time.Millisecond, refused: 50 * time.Millisecond, superseded: time.Hour, tooOld: time.Hour, sync: 20 * time.Millisecond, volatile: time.Hour,
-	renew: time.Hour, renewAgain: 0, away: time.Hour,
+	renew: time.Hour, renewAgain: 0, away: time.Hour, controller: 20 * time.Millisecond,
 }
 
 var by = actor.Actor{Kind: actor.System, Name: "test"}
@@ -240,7 +241,8 @@ func newCluster(t *testing.T, uid string, objects ...*unstructured.Unstructured)
 	require.NoError(t, autoscalingv1alpha1.AddToScheme(scheme))
 	c := &cluster{
 		t: t, uid: uid, token: filepath.Join(t.TempDir(), "token"), logs: &logBuffer{},
-		client:  fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&autoscalingv1alpha1.Tailoring{}).Build(),
+		client: fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&autoscalingv1alpha1.Tailoring{}).
+			WithIndex(&coordinationv1.Lease{}, "metadata.name", func(o client.Object) []string { return []string{o.GetName()} }).Build(),
 		dynamic: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{deployments: "DeploymentList"}),
 	}
 	for _, o := range objects {
@@ -266,7 +268,7 @@ func (c *cluster) options(r *replica, servers ...*url.URL) Options {
 	require.NoError(c.t, err)
 	o := Options{
 		Servers: servers, Pin: r.pin, TokenFile: c.token, ClusterUID: c.uid, Instance: "one", Version: "1.4.0",
-		KubernetesVersion: "v1.37.4", Status: Tailorings{c.client}, Log: c.logs.logger(), OuterCAs: x509.NewCertPool(),
+		KubernetesVersion: "v1.37.4", Status: Tailorings{c.client}, Leases: c.client, Log: c.logs.logger(), OuterCAs: x509.NewCertPool(),
 		Identity: SecretStore{Client: c.client, Name: types.NamespacedName{Namespace: "sartor", Name: "identity"}},
 	}
 	o.OuterCAs.AddCert(r.http.Certificate())

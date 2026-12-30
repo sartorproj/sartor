@@ -124,8 +124,12 @@ func ignoreEnd(ctx context.Context, err error) error {
 	return err
 }
 
-// settled reports whether every collector has tried to read its kind.
+// settled reports whether every collector has tried to read its kind, and whether
+// the agent has looked for a controller.
 func (y *syncing) settled() bool {
+	if !y.controller.settled() {
+		return false
+	}
 	for _, c := range y.options.Collectors {
 		if !c.Status().Settled {
 			return false
@@ -215,7 +219,7 @@ func (y *syncing) send(all bool) error {
 }
 
 func (y *syncing) report() (report *agentv1.Report, unread map[*collect.Collector]bool) {
-	report, unread = &agentv1.Report{}, map[*collect.Collector]bool{}
+	report, unread = &agentv1.Report{Controller: y.controller.state()}, map[*collect.Collector]bool{}
 	for _, c := range y.options.Collectors {
 		s := c.Status()
 		if s.State == agentv1.CollectorState_COLLECTOR_STATE_FAILED {
@@ -233,6 +237,9 @@ func (y *syncing) report() (report *agentv1.Report, unread map[*collect.Collecto
 func (y *syncing) reportDue(r *agentv1.Report) bool {
 	if y.reported == nil || time.Since(y.at) >= reportEvery {
 		return !proto.Equal(r, y.reported)
+	}
+	if !proto.Equal(r.GetController(), y.reported.GetController()) {
+		return true
 	}
 	for i, c := range r.GetCollectors() {
 		old := y.reported.GetCollectors()[i]

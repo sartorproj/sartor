@@ -487,9 +487,9 @@ func TestStore_Objects(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[agentlink.Key][]byte{a.Key: a.Hash}, hashes, "each cluster has its own")
 
-	require.NoError(t, f.SetCollectors(t.Context(), s, []Collector{{Capability: "collector.deployments/v1", Group: "apps", Kind: "Deployment", State: CollectorActive, Count: 1}}))
+	require.NoError(t, f.SetReport(t.Context(), s, Report{Collectors: []Collector{{Capability: "collector.deployments/v1", Group: "apps", Kind: "Deployment", State: CollectorActive, Count: 1}}}))
 	assert.Equal(t, int64(1), f.cluster("shop").Collectors[0].Count)
-	require.NoError(t, f.SetCollectors(t.Context(), s, nil))
+	require.NoError(t, f.SetReport(t.Context(), s, Report{}))
 	assert.Empty(t, f.cluster("shop").Collectors)
 
 	broken := newObject("c", "1")
