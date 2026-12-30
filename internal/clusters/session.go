@@ -126,9 +126,28 @@ type Object struct {
 
 	Version string
 	Hash    []byte
-	// Content and Memory are JSON.
+	// Content is JSON.
 	Content []byte
-	Memory  []byte
+	Memory  []ContainerMemory
+}
+
+// ContainerMemory says what a container sets for the memory of its runtime.
+type ContainerMemory struct {
+	// Path is where the pod has the container.
+	Path string `json:"path"`
+	// Effective are the caps that count, and Variables those in environment
+	// variables that only an operator reads.
+	Effective []MemoryCap `json:"effective,omitempty"`
+	Variables []MemoryCap `json:"variables,omitempty"`
+	Warnings  []string    `json:"warnings,omitempty"`
+}
+
+// MemoryCap is a limit of a runtime.
+type MemoryCap struct {
+	Runtime string `json:"runtime"`
+	Setting string `json:"setting"`
+	Source  string `json:"source"`
+	Bytes   int64  `json:"bytes"`
 }
 
 // Hashes returns the hashes of the objects of a session's cluster.
@@ -160,7 +179,11 @@ func (s *Store) Apply(ctx context.Context, session Session, changed []Object, re
 			for i := range changed {
 				o := &changed[i]
 				keys.add(o.Key)
-				versions[i], hashes[i], contents[i], memories[i] = o.Version, o.Hash, string(o.Content), string(o.Memory)
+				memory, err := json.Marshal(append([]ContainerMemory{}, o.Memory...))
+				if err != nil {
+					return err
+				}
+				versions[i], hashes[i], contents[i], memories[i] = o.Version, o.Hash, string(o.Content), string(memory)
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO cluster_objects (cluster_id, api_group, kind, namespace, name, version, hash, content, memory)
 				SELECT $1, o.* FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::bytea[], $8::jsonb[], $9::jsonb[]) o

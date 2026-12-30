@@ -126,13 +126,13 @@ func (f *fixture) problems(cluster string) map[ProblemCode]int64 {
 	return out
 }
 
-func requireRefusal(t *testing.T, err error, want agentv1.RefusalReason) *Refusal {
+func requireRefusal(t *testing.T, err error, want agentv1.RefusalReason) (message, minimumVersion string) {
 	t.Helper()
 	var r *Refusal
 	require.ErrorAs(t, err, &r)
 	require.Equal(t, want, r.Reason, r.Message)
 	assert.NotContains(t, r.Message, tokenPrefix)
-	return r
+	return r.Message, r.MinimumVersion
 }
 
 func TestStore_Create(t *testing.T) {
@@ -208,8 +208,8 @@ func TestStore_Register(t *testing.T) {
 
 	// The cluster has a name already.
 	_, err = f.register(other, "uid-1")
-	refusal := requireRefusal(t, err, agentv1.RefusalReason_REFUSAL_REASON_CLUSTER_REGISTERED)
-	assert.NotContains(t, refusal.Message, "shop", "an agent learns nothing about other clusters")
+	message, _ := requireRefusal(t, err, agentv1.RefusalReason_REFUSAL_REASON_CLUSTER_REGISTERED)
+	assert.NotContains(t, message, "shop", "an agent learns nothing about other clusters")
 	assert.Contains(t, f.cluster("bank").Problems[0].Message, `"shop"`)
 	_, err = f.register(other, "uid-2")
 	require.NoError(t, err, "a refusal doesn't use up the token")
@@ -350,8 +350,8 @@ func TestStore_OldAgents(t *testing.T) {
 	for _, version := range []string{"1.4.0", "1.3.9", "1.2.0", "1.7.0", "2.0.0", "dev"} {
 		require.NoError(t, open(version), version)
 	}
-	r := requireRefusal(t, open("1.1.9"), agentv1.RefusalReason_REFUSAL_REASON_AGENT_TOO_OLD)
-	assert.Equal(t, "1.2", r.MinimumVersion)
+	_, minimum := requireRefusal(t, open("1.1.9"), agentv1.RefusalReason_REFUSAL_REASON_AGENT_TOO_OLD)
+	assert.Equal(t, "1.2", minimum)
 	assert.Contains(t, f.problems("shop"), ProblemAgentTooOld)
 	require.NoError(t, open("1.2.0"))
 	assert.Empty(t, f.problems("shop"), "it was updated")
@@ -455,7 +455,8 @@ func TestStore_DuplicateAgents(t *testing.T) {
 func newObject(name, content string) Object {
 	return Object{
 		Key:     agentlink.Key{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: name},
-		Version: "v1", Hash: fmt.Appendf(nil, "%032s", content), Content: fmt.Appendf(nil, `{"v":%q}`, content), Memory: []byte("[]"),
+		Version: "v1", Hash: fmt.Appendf(nil, "%032s", content), Content: fmt.Appendf(nil, `{"v":%q}`, content),
+		Memory: []ContainerMemory{{Path: "spec.template.spec.containers[name=app]", Warnings: []string{content}}},
 	}
 }
 
