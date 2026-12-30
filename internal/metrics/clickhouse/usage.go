@@ -305,7 +305,7 @@ func (c *Client) GetUsageSeries(
 			pods[int64(r.TS.value)] = r.Pods.value
 		}
 	}
-	out := &metrics.UsageSeries{Aggregation: agg, Step: step, Points: []metrics.NullablePoint{}}
+	out := &metrics.UsageSeries{Aggregation: agg, Step: step, RateWindow: lookback, Points: []metrics.NullablePoint{}}
 	if podCount {
 		out.PodCount = []metrics.TimeSeriesPoint{}
 	}

@@ -1233,8 +1233,8 @@ Only those in `apps` are required. The report lists in `warnings` which of the o
 | `name` | yes | | Workload name (`podNamePrefix` is accepted as a legacy alias) |
 | `containerName` | yes | | Container name |
 | `resourceType` | yes | | `cpu` or `memory` |
-| `kind` | no | `Deployment` | `Deployment`, `StatefulSet`, `DaemonSet`, or another [target kind](target-kinds.md) that an analyzed Tailoring targets |
-| `component` | no | | The component, for a kind that runs several. Only needed when more than one has a container of this name |
+| `kind` | no | `Deployment` | `Deployment`, `StatefulSet`, `DaemonSet`, or another [target kind](target-kinds.md) that a Tailoring targets, see [below](#other-target-kinds) |
+| `component` | no | | The component, for a kind that runs several. Only needed when more than one can have a container of this name |
 | `window` | no | `1h` | Go duration (`30m`, `24h`, `168h`), more than 0 and at most `744h` (31 days) |
 | `cluster` | when the Atelier sets `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` | | Value of the cluster label or attribute; must be empty when none is set |
 | `aggregation` | no | `max` | How the pods are combined at each step: `max` (the busiest pod), `avg` (the sum over the pods with samples divided by their number at that step) or `sum` (all pods together) |
@@ -1262,13 +1262,19 @@ With `aggregation` or `include`, `data` is an object:
 |-------|-------------|
 | `aggregation` | The aggregation used |
 | `unit` | `cores` or `MiB` |
-| `rateWindow` | CPU only: the rate window, the same 5 minutes as the analysis |
+| `rateWindow` | CPU only: the rate window, the same 5 minutes as the analysis. Not present when CPU is the rate between two samples, see [other target kinds](#other-target-kinds). |
 | `stepSeconds` | Step between points: the window divided by 200, in whole seconds, at least 15. Points are aligned to multiples of the step. |
 | `points` | One point per step. `value` is `null` at steps where no pod has samples, for example while the workload is scaled to zero, so `avg` is never a division by zero. |
 | `podCount` | Number of pods with samples at each step (`0` when none); `null` unless `include=podCount` |
 | `reason` | Present when no pod has samples in the window; `points` and `podCount` are then empty |
 
 Each pod's usage is reduced with `max` before the pods are combined, so duplicate cAdvisor series of one pod count once, and old and new pods that overlap during a rollout each count as a pod. The pod selector and cluster label matcher are the same as in the default query.
+
+### Other Target Kinds
+
+For a kind other than `Deployment`, `StatefulSet` and `DaemonSet`, the pods are those that the analysis of the Tailoring for the workload reads (`status.podSource`), so the chart and the recommendation are about the same pods. They stay known after the target was deleted. The request returns `400`, with the reason, when they are not known: no Tailoring targets the workload, the analysis has not found it yet, its preset is turned off, or the kind has no definition. A workload without samples is not an error; see `reason` above.
+
+The runs of a CronJob, Job, ScaledJob or another kind with `runs: true` can start and end between two points. With `aggregation` or `include` and Prometheus as the metrics source, each point of these kinds is therefore the highest value since the previous point, also of runs whose Job and pods are deleted. CPU is then the rate between two neighboring samples, as in the analysis, because a rate over 5 minutes is too low for a shorter run. `podCount` is the highest number of pods at the same time. With a ClickHouse metrics source, and without `aggregation` and `include`, a run between two points can be missing.
 
 ## Container Usage Forecast
 
