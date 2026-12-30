@@ -164,12 +164,44 @@ func podNamesRegex(w Workload, names []string) (string, error) {
 		if name == "" {
 			return "", fmt.Errorf("workload name is required")
 		}
+		if long := longJobPodRegex(w, name); long != "" && len(names) == 1 {
+			return long, nil
+		}
 		quoted[i] = regexp.QuoteMeta(name)
 	}
 	if len(quoted) == 1 {
 		return "^" + quoted[0] + suffix + "$", nil
 	}
 	return "^(" + strings.Join(quoted, "|") + ")" + suffix + "$", nil
+}
+
+// longJobPodRegex returns the regular expression of the pods of a workload whose
+// name is too long for the pods to have the whole name of their Job, or "".
+func longJobPodRegex(w Workload, name string) string {
+	job := ""
+	left := longestGeneratedPrefix - len(name) - 1
+	switch {
+	case w.Pods == PodsByJob && w.Kind == kindCronJob && left < len("29976339-"):
+		job = fmt.Sprintf("-[0-9]{%d}", max(left, 0))
+	case w.Pods == PodsByJob && w.Kind != kindCronJob && left >= 0 && left < 6:
+		job = fmt.Sprintf("-%s{%d}", k8sSuffixChars, min(left, 5))
+	case (w.Pods == PodsByJob && w.Kind != kindCronJob || w.Kind == kindJob) && left < 0:
+	default:
+		return ""
+	}
+	return "^" + regexp.QuoteMeta(name[:min(len(name), longestGeneratedPrefix)]) + job + k8sSuffixChars + "{5}$"
+}
+
+// JobNameRegex returns a regular expression of the names of the Jobs of w.
+func JobNameRegex(w Workload) string {
+	name := regexp.QuoteMeta(w.Name)
+	switch {
+	case w.Pods != PodsByJob:
+		return "^" + name + "$"
+	case w.Kind == kindCronJob:
+		return "^" + name + "-[0-9]{8,10}$"
+	}
+	return "^" + regexp.QuoteMeta((w.Name + "-")[:min(len(w.Name)+1, longestGeneratedPrefix)]) + k8sSuffixChars + "{5}$"
 }
 
 // ValidateQueryTarget checks that namespace, workload name and (optional)

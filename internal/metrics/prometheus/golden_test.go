@@ -58,6 +58,7 @@ func TestClient_GoldenQueries(t *testing.T) {
 		{"Rollout, owner join", Workload{Kind: "Rollout", Name: "example-api", Pods: metrics.PodsByReplicaSet}, Config{}, true},
 		{"CronJob, owner join", Workload{Kind: "CronJob", Name: "example-job", Pods: metrics.PodsByJob}, Config{}, true},
 		{"several StatefulSets, pod names", metrics.WorkloadOf(KindStatefulSet, "", "", "example-0", "example-1"), Config{}, false},
+		{"CronJob, pod names, cluster label", inCluster(Workload{Kind: "CronJob", Name: "example-job", Pods: metrics.PodsByJob}), Config{ClusterLabel: "cluster"}, false},
 	}
 
 	var got strings.Builder
@@ -77,6 +78,10 @@ func TestClient_GoldenQueries(t *testing.T) {
 				writeVector(w, sample{value: "1"})
 				return
 			}
+			if s.ownerFound && strings.Contains(query, "(kube_job_created{") {
+				writeVector(w, sample{labels: map[string]string{"job_name": "example-job-20576130"}, value: "1234567890"})
+				return
+			}
 			if strings.Contains(query, sigOOMKills) {
 				writeVector(w, sample{labels: map[string]string{"container": "app", signalLabel: sigOOMKills}, value: "1"})
 				return
@@ -88,10 +93,11 @@ func TestClient_GoldenQueries(t *testing.T) {
 		require.NoError(t, err)
 
 		ctx, w := context.Background(), s.workload
-		calls := []struct {
+		type call struct {
 			name string
 			call func() error
-		}{
+		}
+		calls := []call{
 			{"CheckConnection", func() error { return c.CheckConnection(ctx) }},
 			{"GetContainerMetrics", func() error { _, err := c.GetContainerMetrics(ctx, "apps", w, window); return err }},
 			{"GetPeakPodMemory", func() error { _, err := c.GetPeakPodMemory(ctx, "apps", w, window, 98); return err }},
@@ -125,6 +131,12 @@ func TestClient_GoldenQueries(t *testing.T) {
 			}},
 			{"GetReplicas", func() error { _, err := c.GetReplicas(ctx, "apps", w); return err }},
 			{"GetLargestNodeMemory", func() error { _, err := c.GetLargestNodeMemory(ctx, w.Cluster); return err }},
+		}
+		if w.Pods == metrics.PodsByJob {
+			c.now = func() time.Time { return time.Unix(1234567890, 0).Add(24 * time.Hour) }
+			calls = append(calls,
+				call{"GetRuns", func() error { _, err := c.GetRuns(ctx, "apps", w, window, 10); return err }},
+				call{"GetRunSignals", func() error { _, err := c.GetRunSignals(ctx, "apps", w, window); return err }})
 		}
 		for _, call := range calls {
 			fmt.Fprintf(&got, "# %s: %s\n", s.name, call.name)

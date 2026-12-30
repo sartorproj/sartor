@@ -37,6 +37,7 @@ const (
 	sigOldest       = "oldest_sample"
 	sigRestarts     = "restarts"
 	sigOOMKills     = "oom_kills"
+	sigOOMRestarts  = "oom_restarts"
 	sigOOMEvents    = "oom_events"
 	sigOOMLast      = "oom_last"
 	sigOOMMemory    = "oom_memory"
@@ -120,20 +121,8 @@ func (c *Client) GetSafetySignals(ctx context.Context, namespace string, workloa
 	at := time.Now()
 	values := map[string]map[string]float64{}
 	collect := func(what, query string) error {
-		vector, err := c.instantVector(ctx, query, at)
-		if err != nil {
+		if err := c.addSignals(ctx, query, at, values); err != nil {
 			return fmt.Errorf("failed to query %s: %w", what, err)
-		}
-		for _, s := range vector {
-			name, signal := string(s.Metric["container"]), string(s.Metric[signalLabel])
-			v, ok := signalValue(float64(s.Value))
-			if name == "" || signal == "" || !ok {
-				continue
-			}
-			if values[name] == nil {
-				values[name] = map[string]float64{}
-			}
-			values[name][signal] = v
 		}
 		return nil
 	}
@@ -156,6 +145,26 @@ func (c *Client) GetSafetySignals(ctx context.Context, namespace string, workloa
 		out[name] = safetySignals(v)
 	}
 	return out, nil
+}
+
+// addSignals adds the sub-results of query to values, by container and signal.
+func (c *Client) addSignals(ctx context.Context, query string, at time.Time, values map[string]map[string]float64) error {
+	vector, err := c.instantVector(ctx, query, at)
+	if err != nil {
+		return err
+	}
+	for _, s := range vector {
+		name, signal := string(s.Metric["container"]), string(s.Metric[signalLabel])
+		v, ok := signalValue(float64(s.Value))
+		if name == "" || signal == "" || !ok {
+			continue
+		}
+		if values[name] == nil {
+			values[name] = map[string]float64{}
+		}
+		values[name][signal] = v
+	}
+	return nil
 }
 
 // safetySignals converts the sub-results of one container.

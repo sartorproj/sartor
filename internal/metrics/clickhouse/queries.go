@@ -57,6 +57,8 @@ const (
 	queryRestartSamples    = "restartSamples"
 	// The creation times of one workload's pods.
 	queryPodSamples = "podSamples"
+	// Why containers of one workload that run to completion ended.
+	queryTerminationSamples = "terminationSamples"
 
 	queryContainerUsage = "containerUsage"
 	queryPeakPodMemory  = "peakPodMemory"
@@ -73,17 +75,26 @@ const (
 	queryNodeMemory     = "nodeMemory"
 	queryFleetUsage     = "fleetUsage"
 	queryFleetRequests  = "fleetRequests"
+
+	// The runs of a workload: its Jobs and pods with their usage.
+	queryRunJobs     = "runJobs"
+	queryRunPods     = "runPods"
+	queryRunUsage    = "runUsage"
+	queryRunOOMKills = "runOOMKills"
 )
 
 // includedQueries are only used inside other queries.
 var includedQueries = []string{
 	queryUsageSamples, queryPodUsage, queryFleetUsageSamples, queryFleetRequestSamples, queryThrottlingSamples, queryRestartSamples,
-	queryPodSamples,
+	queryPodSamples, queryTerminationSamples,
 }
 
 const (
 	columnCluster   = "cluster"
+	columnPod       = "pod"
 	columnContainer = "container"
+	columnCPU       = "cpu"
+	columnMem       = "mem"
 	columnValue     = "value"
 
 	columnOldestSample = "oldest_sample"
@@ -94,7 +105,7 @@ const (
 var resultColumns = map[string][]string{
 	queryContainerUsage: {columnContainer, "cpu_p95", "cpu_p99", "mem_p95", "mem_p99", columnOldestSample},
 	queryPeakPodMemory:  {columnContainer, columnValue},
-	queryUsageHistory:   {columnContainer, "ts", "cpu", "mem"},
+	queryUsageHistory:   {columnContainer, "ts", columnCPU, columnMem},
 	queryUsageSeries:    {"ts", columnValue, "pods"},
 	queryReplicas:       {columnValue},
 	queryScalingSignals: {columnContainer, "cpu_p50", "cpu_max", "cpu_total_p50", "mem_p50", "mem_max", "mem_total_p50"},
@@ -105,7 +116,11 @@ var resultColumns = map[string][]string{
 	queryPodHistory:     {"last_rollout", "oldest_pod", "pods", "short_lived_pods"},
 	queryWorkloadState:  {"metric", "labels", columnValue},
 	queryNodeMemory:     {columnValue},
-	queryFleetUsage:     {"ts", columnCluster, "cpu", "mem"},
+	queryFleetUsage:     {"ts", columnCluster, columnCPU, columnMem},
+	queryRunJobs:        {"job", "created", "state"},
+	queryRunPods:        {columnPod, "owner_kind", "owner", "created"},
+	queryRunUsage:       {columnPod, columnContainer, "first_sample", "last_sample", "samples", columnCPU, columnMem},
+	queryRunOOMKills:    {columnContainer, "oom_kills", "last_oom", "oom_memory", "known"},
 	queryFleetRequests: {
 		"ts", columnCluster, "cpu_request", "mem_request", "cpu_limit", "mem_limit", "cpu_unlimited", "mem_unlimited",
 	},
