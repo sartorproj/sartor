@@ -153,11 +153,18 @@ func (c *Cluster) Send(t testing.TB, objects ...client.Object) {
 	c.store(t, states, changed)
 }
 
+// Report says where a controller runs in the cluster; "" for nowhere. The agent
+// can read nothing until Send.
+func (c *Cluster) Report(t testing.TB, controller string) {
+	t.Helper()
+	require.NoError(t, clusters.NewStore(c.db).SetReport(t.Context(), c.session, clusters.Report{Controller: controller}))
+}
+
 func (c *Cluster) store(t testing.TB, states []clusters.Collector, objects []clusters.Object) {
 	t.Helper()
 	session := c.session
 	store := clusters.NewStore(c.db)
-	require.NoError(t, store.SetCollectors(t.Context(), session, states))
+	require.NoError(t, store.SetReport(t.Context(), session, clusters.Report{Collectors: states}))
 	hashes, err := store.Hashes(t.Context(), session)
 	require.NoError(t, err)
 	for _, o := range objects {

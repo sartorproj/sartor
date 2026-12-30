@@ -38,6 +38,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -51,6 +52,7 @@ import (
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
+	"github.com/sartorproj/sartor/internal/webhook"
 )
 
 var (
@@ -102,6 +104,8 @@ func main() {
 		"The name of the cluster the server runs in, for the API v2. A Tailoring whose spec.target.cluster has this name "+
 			"is about a workload in this cluster, as one without a cluster.")
 	discover.bind(flag.CommandLine)
+	var webhooks webhookFlags
+	webhooks.bind(flag.CommandLine)
 
 	opts := zap.Options{
 		Development: true,
@@ -153,7 +157,14 @@ func main() {
 		setupLog.Error(errors.New("it is empty"), "invalid --cluster-name")
 		os.Exit(1)
 	}
+	webhookNetworks, webhookSealer, err := webhooks.options(os.Getenv(webhook.KeyVariable))
+	if err != nil {
+		setupLog.Error(err, "invalid webhook settings")
+		os.Exit(1)
+	}
 	var db *database.DB
+	var auditLog *audit.Log
+	var webhookStore *webhook.Store
 	databaseDone := make(chan struct{})
 	if url := os.Getenv(database.URLVariable); url != "" {
 		if db, err = database.Open(url); err != nil {
@@ -161,6 +172,8 @@ func main() {
 			os.Exit(1)
 		}
 		defer db.Close()
+		auditLog = audit.NewLog(db, clusterName, setupLog)
+		webhookStore = webhook.NewStore(db, webhookSealer, webhookNetworks)
 	}
 	agentServer, err := agentSettings.start(db, ctrl.Log)
 	if err != nil {
@@ -172,9 +185,12 @@ func main() {
 		Cluster: clusterName, TargetKinds: targetKinds, Log: ctrl.Log.WithName("analysis"),
 	})
 	if db != nil {
+		recorder := history.NewRecorder(store.Kubernetes{Client: k8sClient}, clusterName, setupLog)
+		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
-			if err := useDatabase(background, db, k8sClient, clusterName, agentServer, analyses, setupLog); err != nil {
+			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, recorder.Job(), sender.Job())
+			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
 			}
@@ -185,17 +201,18 @@ func main() {
 	apiHandler := api.NewHandler(k8sClient)
 	apiHandler.SetControllerNamespace(controllerNamespace)
 	apiHandler.SetTargetKinds(targetKinds)
+	apiHandler.SetAudit(auditLog)
 	handler := &swapHandler{}
 	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName}
 	if db != nil {
-		options.useDatabase(db)
+		options.useDatabase(db, auditLog, webhookStore)
 	}
 	if agentServer != nil {
 		options.agents = agentServer.store
 	}
 	if access.mcpAllowWrites {
 		options.mcpWrites = &service.ApplyOptions{
-			ControllerNamespace: controllerNamespace, WorkloadSource: workloadSource, TargetKinds: targetKinds,
+			ControllerNamespace: controllerNamespace, WorkloadSource: workloadSource, TargetKinds: targetKinds, Audit: auditLog,
 		}
 	}
 	keySecret := apiKeySecret{reader: k8sClient, namespace: access.apiKeySecretNamespace, name: access.apiKeySecretName}
@@ -240,17 +257,26 @@ func main() {
 	setupLog.Info("shutting down server")
 	stopBackground()
 
+	if err := shutdown(server, agentServer, databaseDone); err != nil {
+		setupLog.Error(err, "server forced to shutdown")
+		os.Exit(1)
+	}
+
+	setupLog.Info("server stopped")
+}
+
+// shutdown ends the open requests, and waits for databaseDone. agents can be nil.
+func shutdown(server *http.Server, agents *agentServer, databaseDone <-chan struct{}) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if agentServer != nil {
+	if agents != nil {
 		stopping, cancel := context.WithTimeout(ctx, 10*time.Second)
-		agentServer.stop(stopping)
+		agents.stop(stopping)
 		cancel()
 	}
 	if err := server.Shutdown(ctx); err != nil {
-		setupLog.Error(err, "server forced to shutdown")
-		os.Exit(1)
+		return err
 	}
 
 	// Another server can go on at once with a job that this one gives back.
@@ -258,8 +284,7 @@ func main() {
 	case <-databaseDone:
 	case <-ctx.Done():
 	}
-
-	setupLog.Info("server stopped")
+	return nil
 }
 
 // mcpPath is the path of the MCP server.
@@ -272,6 +297,9 @@ type handlerOptions struct {
 	// database is nil without one, as are databaseKeys, the API keys in it.
 	database     *database.DB
 	databaseKeys *apikey.Store
+	// audit and webhooks are nil without a database too.
+	audit    *audit.Log
+	webhooks *webhook.Store
 	// agents are the clusters with an agent, or nil if none can connect. What
 	// they sent is not for everybody, so an API key is always needed then.
 	agents      *clusters.Store
@@ -281,8 +309,8 @@ type handlerOptions struct {
 	mcpWrites *service.ApplyOptions
 }
 
-func (o *handlerOptions) useDatabase(db *database.DB) {
-	o.database, o.databaseKeys = db, apikey.NewStore(db)
+func (o *handlerOptions) useDatabase(db *database.DB, log *audit.Log, webhooks *webhook.Store) {
+	o.database, o.databaseKeys, o.audit, o.webhooks = db, apikey.NewStore(db), log, webhooks
 }
 
 // logMCP says at startup who can use the MCP server. mcpAuth is the deprecated
@@ -346,8 +374,8 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	// Register API routes
 	apiHandler.RegisterRoutes(mux)
 	v2 := apiv2.New(apiv2.Options{
-		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database,
-		Agents: opts.agents, Version: version,
+		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
+		Agents: opts.agents, Audit: opts.audit, Webhooks: opts.webhooks,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)
@@ -359,11 +387,11 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	return api.WrapHandler(mux, keys, opts.corsOrigins)
 }
 
-// useDatabase waits until the database is ready, and then keeps the history in
-// it until ctx ends. Agents can connect from then on.
+// useDatabase waits until the database is ready, and then does the jobs until ctx
+// ends. None of them waits for another one. Agents can connect from then on.
 func useDatabase(
-	ctx context.Context, db *database.DB, c client.Client, clusterName string, agents *agentServer, analyses *fleet.Fleet,
-	log logr.Logger,
+	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet, log logr.Logger,
+	kinds ...jobs.Kind,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
 		if ctx.Err() != nil {
@@ -375,11 +403,13 @@ func useDatabase(
 		agents.run(ctx)
 	}
 	var running sync.WaitGroup
-	defer running.Wait()
 	if analyses != nil {
 		running.Go(func() { analyses.Run(ctx) })
 	}
-	recorder := history.NewRecorder(store.Kubernetes{Client: c}, clusterName, log)
-	jobs.NewRunner(db, log).Run(ctx, recorder.Job())
+	running.Go(func() { auditLog.Run(ctx) })
+	for _, kind := range kinds {
+		running.Go(func() { jobs.NewRunner(db, log).Run(ctx, kind) })
+	}
+	running.Wait()
 	return nil
 }

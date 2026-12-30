@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/engine"
 
 	"crypto/tls"
@@ -234,7 +235,7 @@ func main() {
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "fd3f361c.sartorproj.io",
+		LeaderElectionID:       agentlink.ControllerLease,
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
 		// when the Manager ends. This requires the binary to immediately end when the
 		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly

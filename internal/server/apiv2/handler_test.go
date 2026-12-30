@@ -20,8 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,7 +53,7 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 4)
+	assert.Len(t, info.Missing, 6)
 	assert.Equal(t, Caller{Role: "admin"}, info.Caller)
 
 	var clusters ClusterList
@@ -192,7 +194,10 @@ func TestSpecification(t *testing.T) {
 	assert.NotEmpty(t, now.Nodes)
 
 	for path, item := range c.spec.Paths.Map() {
-		assert.True(t, c.answered[item.Get.OperationID], "%s was never asked for", path)
+		// These need a database: see TestWebhooks.
+		if tag := slices.Collect(maps.Values(item.Operations()))[0].Tags[0]; tag != "audit" && tag != "webhooks" {
+			assert.True(t, c.answered[item.Get.OperationID], "%s was never asked for", path)
+		}
 	}
 }
 

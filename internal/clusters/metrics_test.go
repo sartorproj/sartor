@@ -19,10 +19,12 @@ package clusters
 import (
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 )
 
@@ -55,12 +57,17 @@ func TestStore_Places(t *testing.T) {
 		Complete: true, Connected: true}, places[0])
 	assert.Equal(t, Place{ID: places[1].ID, Name: "west", Label: "west", Source: MetricsCentral}, places[1])
 
-	require.NoError(t, s.SetMetrics(t.Context(), "east", new(MetricsCentral), new("prod")))
+	require.NoError(t, s.SetMetrics(t.Context(), "east", new(MetricsCentral), new("prod"), creator))
 	places, err = s.Places(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, "prod", places[0].Label)
 	assert.Equal(t, MetricsCentral, places[0].Source)
 	assert.Equal(t, "west", places[1].Label)
-	require.ErrorIs(t, s.SetMetrics(t.Context(), "none", nil, new("a")), ErrUnknown)
-	require.ErrorContains(t, s.SetMetrics(t.Context(), "east", new(MetricsSource("x")), nil), "must be")
+	require.ErrorIs(t, s.SetMetrics(t.Context(), "none", nil, new("a"), creator), ErrUnknown)
+	require.ErrorContains(t, s.SetMetrics(t.Context(), "east", new(MetricsSource("x")), nil, creator), "must be")
+
+	events, err := audit.NewLog(db, "", logr.Discard()).Events(t.Context(), audit.Query{Action: "cluster.update", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, map[string]any{"metricsSource": "central", "metricsLabel": "prod"}, events[0].Details)
 }

@@ -75,6 +75,12 @@ rules:
 - apiGroups: [autoscaling.sartorproj.io]
   resources: [tailorings/status]
   verbs: [patch]
+# A controller in the cluster holds this Lease, in any namespace. The server
+# doesn't analyze the cluster then.
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  resourceNames: [fd3f361c.sartorproj.io]
+  verbs: [list]
 # These protect the endpoint for its metrics.
 - apiGroups: [authentication.k8s.io]
   resources: [tokenreviews]

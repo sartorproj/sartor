@@ -173,6 +173,17 @@ message Reconnect {
 // Report says what the agent reads and what it can't.
 message Report {
   repeated Collector collectors = 1;
+  // controller is missing when no Sartor controller runs in the cluster.
+  Controller controller = 2;
+}
+
+// Controller says that a Sartor controller runs in the cluster. It would analyze
+// the same Tailorings, so the server doesn't.
+message Controller {
+  // namespace is where it runs. It is empty when only unknown is set.
+  string namespace = 1;
+  // unknown is for people, and says why the agent couldn't look for one.
+  string unknown = 2;
 }
 
 enum CollectorState {

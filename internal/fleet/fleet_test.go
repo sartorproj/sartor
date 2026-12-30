@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -361,7 +362,7 @@ func TestFleet_CentralMetrics(t *testing.T) {
 	f.atelier.Spec.Prometheus.ClusterLabel = "cluster"
 	f.exec("DELETE FROM tailoring_status")
 	f.exec("UPDATE jobs SET run_at = now()")
-	require.NoError(t, server.Clusters.SetMetrics(t.Context(), "east", nil, new("eu-east")))
+	require.NoError(t, server.Clusters.SetMetrics(t.Context(), "east", nil, new("eu-east"), actor.Actor{Kind: actor.System}))
 	f.analyze(f.server(f.db))
 	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(east, "api")))
 	assert.Contains(t, asked.Load(), `cluster="eu-east"`)
@@ -575,4 +576,26 @@ func TestFleet_Run(t *testing.T) {
 	f.eventually(func() bool { return len(f.agents.Results("east")) == 1 }, "the cluster got nothing")
 	cancel()
 	<-done
+}
+
+// TestFleet_Controller leaves a cluster alone while a controller there does the
+// same.
+func TestFleet_Controller(t *testing.T) {
+	f := newFixture(t)
+	east := f.cluster("east", usage(0.1), tailoring("api"), deployment("api"))
+	server := f.server(f.db)
+	f.sync(server)
+	assert.Equal(t, 1, f.count("jobs"))
+	east.Report(t, "sartor")
+	f.sync(server)
+	assert.Zero(t, f.count("jobs"))
+
+	east.Report(t, "")
+	east.Send(t, tailoring("api"), deployment("api"))
+	f.sync(server)
+	east.Report(t, "sartor") // Just before the job starts.
+	stop := f.analyze(server)
+	f.eventually(func() bool { return f.count("jobs WHERE run_at <= now() OR leased_until IS NOT NULL") == 0 }, "the job is left")
+	stop()
+	assert.Zero(t, f.count("tailoring_status"))
 }

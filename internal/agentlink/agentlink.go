@@ -37,6 +37,9 @@ const TokenPrefix = "sbt_"
 func TokenID(secret string) (string, bool) { return token.ID(TokenPrefix, secret) }
 
 // What agents can do. A server uses only what an agent has.
+// ControllerLease is the name of the Lease that the leader of the controllers holds.
+const ControllerLease = "fd3f361c.sartorproj.io"
+
 const (
 	CapabilitySnapshot    = "snapshot/v1"
 	CapabilityPromQL      = "query.promql/v1"

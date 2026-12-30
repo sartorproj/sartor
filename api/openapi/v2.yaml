@@ -4,7 +4,8 @@ info:
   version: v2
   description: |
     Reads what Sartor knows about the workloads of one or several clusters, and
-    changes how it sizes them.
+    changes how it sizes them. It also tells who did what. Webhooks send that to
+    other systems.
 
     **Compatibility.** Within v2, fields, endpoints, optional parameters and
     values of enumerations can be added. Ignore what you don't know. Nothing is
@@ -40,6 +41,8 @@ tags:
   - name: discovery
   - name: settings
   - name: costs
+  - name: audit
+  - name: webhooks
 
 paths:
   /server-info:
@@ -902,6 +905,154 @@ paths:
               schema: {$ref: "#/components/schemas/CurrentCosts"}
         default: {$ref: "#/components/responses/Problem"}
 
+  /audit-events:
+    get:
+      operationId: listAuditEvents
+      tags: [audit]
+      summary: Who did what
+      description: |
+        Needs a database and the role `admin`. API keys that are limited to some
+        clusters see only the events in these, and not those that aren't in a
+        single cluster, such as the ones about API keys.
+
+        What happens to pull requests is found by looking at them, so such an
+        event can appear some minutes after its `time`.
+      parameters:
+        - name: cluster
+          in: query
+          description: Only events in this cluster. Can be repeated.
+          schema:
+            type: array
+            items: {type: string}
+        - name: action
+          in: query
+          description: An action, or a group of them such as `change.*`.
+          schema: {type: string}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the events, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuditEventList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /webhooks:
+    get:
+      operationId: listWebhooks
+      tags: [webhooks]
+      summary: Where events are sent to
+      description: |
+        Webhooks need a database and the role `admin`. API keys that are limited to
+        some clusters see and change only the webhooks for no other clusters.
+      responses:
+        "200":
+          description: All webhooks, sorted by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WebhookList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /webhooks/{webhook}:
+    parameters:
+      - $ref: "#/components/parameters/WebhookPath"
+    get:
+      operationId: getWebhook
+      tags: [webhooks]
+      summary: One webhook
+      responses:
+        "200":
+          description: The webhook, without its URL and secret
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Webhook"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      operationId: putWebhook
+      tags: [webhooks]
+      summary: Create or change a webhook
+      description: |
+        What is left out gets its default, except `url` and `secret`: these stay as
+        they are, and only a new webhook needs them. Sending the same again changes
+        nothing.
+      parameters:
+        - name: If-Match
+          in: header
+          description: The `ETag` of the webhook to change. If it is another one by now, nothing is changed.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WebhookSettings"}
+      responses:
+        "200":
+          description: The webhook was changed, or was like this already
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Webhook"}
+        "201":
+          description: The webhook was created
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Webhook"}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      operationId: deleteWebhook
+      tags: [webhooks]
+      summary: Delete a webhook, and what still waits to be sent to it
+      responses:
+        "204":
+          description: The webhook is gone
+        default: {$ref: "#/components/responses/Problem"}
+
+  /webhooks/{webhook}/test:
+    parameters:
+      - $ref: "#/components/parameters/WebhookPath"
+    post:
+      operationId: testWebhook
+      tags: [webhooks]
+      summary: Send a test event
+      description: |
+        Sends an event with the action `webhook.test`, whatever actions the webhook
+        has. The deliveries tell how it went.
+      responses:
+        "202":
+          description: The event waits to be sent
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WebhookDelivery"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /webhooks/{webhook}/deliveries:
+    parameters:
+      - $ref: "#/components/parameters/WebhookPath"
+    get:
+      operationId: listWebhookDeliveries
+      tags: [webhooks]
+      summary: What was and will be sent to a webhook
+      description: Finished deliveries are removed after 14 days.
+      parameters:
+        - name: state
+          in: query
+          schema: {$ref: "#/components/schemas/WebhookDeliveryState"}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the deliveries, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WebhookDeliveryList"}
+        default: {$ref: "#/components/responses/Problem"}
+
 components:
   securitySchemes:
     bearer:
@@ -928,6 +1079,12 @@ components:
       in: path
       required: true
       description: The name of the policy, of at most 63 lower case letters, digits and dashes.
+      schema: {type: string}
+    WebhookPath:
+      name: webhook
+      in: path
+      required: true
+      description: The name of the webhook, of at most 63 lower case letters, digits and dashes.
       schema: {type: string}
     ClusterPath:
       name: cluster
@@ -1027,9 +1184,10 @@ components:
             `ambiguous_workload`, `api_key_required`, `api_key_invalid`,
             `forbidden`, `not_found`, `atelier_not_found`, `opencost_not_found`, `not_analyzed`,
             `method_not_allowed`, `database_unavailable`, `timeout`,
-            `internal_error`, `database_required`, `agents_required`,
-            `request_too_large`, `revision_mismatch`, `priority_taken`,
-            `too_many_policies`, `cluster_exists` or `cluster_revoked`. There can
+            `internal_error`, `database_required`, `encryption_key_required`,
+            `request_too_large`, `revision_mismatch`, `webhook_disabled`,
+            `too_many_webhooks`, `priority_taken`, `too_many_policies`,
+            `agents_required`, `cluster_exists` or `cluster_revoked`. There can
             be others.
         detail: {type: string}
         choices:
@@ -1064,7 +1222,7 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory`, `agents` or `discovery`."
+          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents` or `webhooks`."
         reason: {type: string}
     Caller:
       type: object
@@ -1179,7 +1337,10 @@ components:
       properties:
         code:
           type: string
-          description: "`tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents` or `agentTooOld`."
+          description: >-
+            `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when
+            a controller in the cluster keeps the server from analyzing it, or `controllerUnknown` when the agent can't
+            tell whether there is one.
         message: {type: string}
         count: {type: integer, format: int64}
         firstAt: {type: string, format: date-time}
@@ -1885,24 +2046,6 @@ components:
         phase: {$ref: "#/components/schemas/ChangePhase"}
         actor: {$ref: "#/components/schemas/AuditActor"}
         message: {type: string}
-    AuditActor:
-      type: object
-      description: Who did it, as they were called at that time.
-      required: [kind, name]
-      x-go-type: actor.Actor
-      x-go-type-import: {path: github.com/sartorproj/sartor/internal/actor}
-      properties:
-        kind:
-          type: string
-          description: "`apiKey` for who used an API key, `agent` for the agent of a cluster, or `system` for Sartor itself, the commands of the server and requests without a key. There can be others."
-        id: {type: string}
-        name: {type: string}
-        credentialId:
-          type: string
-          description: The id of the API key or bootstrap token. Keys in the Secret have none.
-        origin:
-          type: string
-          description: "`api`, `mcp`, `command`, `controller` or `agent`."
     NamedResources:
       type: object
       required: [name]
@@ -2049,7 +2192,7 @@ components:
       type: object
       additionalProperties: false
       required: [priority]
-      properties: &policy
+      properties:
         description: {type: string, maxLength: 1000}
         priority:
           type: integer
@@ -2074,7 +2217,26 @@ components:
       type: object
       required: [name, priority, enabled, scope, settings, guardrails, revision, createdAt, updatedAt, createdBy, updatedBy]
       properties:
-        <<: *policy
+        description: {type: string, maxLength: 1000}
+        priority:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000000
+          description: The highest one wins. Each policy has another one.
+        enabled:
+          type: boolean
+          default: true
+          description: A policy that isn't enabled does nothing.
+        scope: {$ref: "#/components/schemas/PolicyScope"}
+        mode: {$ref: "#/components/schemas/PolicyMode"}
+        preset:
+          type: string
+          description: |
+            A name from `/policy-presets`. It has the settings and guardrails that
+            the policy leaves out.
+        settings: {$ref: "#/components/schemas/SizingSettings"}
+        guardrails: {$ref: "#/components/schemas/Guardrails"}
         name: {type: string}
         revision:
           type: integer
@@ -2151,7 +2313,7 @@ components:
     OverrideInput:
       type: object
       additionalProperties: false
-      properties: &override
+      properties:
         reason:
           type: string
           maxLength: 1000
@@ -2166,7 +2328,16 @@ components:
       type: object
       required: [workload, paused, settings, revision, createdAt, updatedAt, createdBy, updatedBy]
       properties:
-        <<: *override
+        reason:
+          type: string
+          maxLength: 1000
+          description: Why the workload is different, for those who read it later.
+        paused:
+          type: boolean
+          default: false
+          description: True for no pull requests. False doesn't turn on what something else turned off.
+        settings: {$ref: "#/components/schemas/SizingSettings"}
+        writeBack: {$ref: "#/components/schemas/WriteBack"}
         workload: {$ref: "#/components/schemas/WorkloadIdentity"}
         revision:
           type: integer
@@ -2974,3 +3145,194 @@ components:
         container: {type: string}
         amount: {type: number, format: double, description: Cores or GiB.}
         percent: {type: number, format: double, description: Of everything that is allocated.}
+
+    AuditActor:
+      type: object
+      description: Who did it, as they were called at that time.
+      required: [kind, name]
+      x-go-type: actor.Actor
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/actor}
+      properties:
+        kind:
+          type: string
+          description: "`apiKey` for who used an API key, `agent` for the agent of a cluster, or `system` for Sartor itself, the commands of the server and requests without a key. There can be others."
+        id: {type: string}
+        name: {type: string}
+        credentialId:
+          type: string
+          description: The id of the API key or bootstrap token. Keys in the Secret have none.
+        origin:
+          type: string
+          description: "`api`, `mcp`, `command`, `controller` or `agent`."
+    AuditObject:
+      type: object
+      description: What it was done with, as it was called at that time.
+      required: [type]
+      x-go-type: audit.Object
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/audit}
+      properties:
+        type:
+          type: string
+          description: "`apiKey`, `argocdApplication`, `change`, `cluster`, `webhook` or `workload`. There can be others."
+        id: {type: string}
+        cluster:
+          type: string
+          description: Absent for what isn't in a single cluster.
+        namespace: {type: string}
+        group: {type: string}
+        kind: {type: string}
+        name: {type: string}
+        component: {type: string}
+    AuditEvent:
+      type: object
+      required: [id, time, actor, action, object, result]
+      x-go-type: audit.Event
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/audit}
+      properties:
+        id: {type: string}
+        time: {type: string, format: date-time}
+        actor: {$ref: "#/components/schemas/AuditActor"}
+        action:
+          type: string
+          description: |
+            What was done. What stands before the dot is its group.
+
+            - `api_key.create` and `api_key.revoke`
+            - `cluster.create`, `cluster.update`, `cluster.revoke`, `cluster.remove` and
+              `cluster_token.create`: what the command `server clusters` does.
+            - `cluster.register`: An agent registered its cluster, or was refused,
+              for example because its bootstrap token was used already.
+            - `argocd.sync` and `argocd.refresh`: Argo CD was asked to do this.
+            - `recommendation.apply`: A recommendation was written to Git with MCP.
+            - `webhook.create`, `webhook.update`, `webhook.delete` and `webhook.test`
+            - `change.opened`, `change.reopened`, `change.merged`, `change.closed`,
+              `change.verified`, `change.regressed` and `change.inconclusive`:
+              This happened to a pull or merge request that Sartor opened, or
+              was seen after it was merged.
+
+            There can be others.
+        object: {$ref: "#/components/schemas/AuditObject"}
+        result:
+          type: string
+          description: |
+            `succeeded`, `failed`, or `started` before something is changed outside
+            of the database. The result then follows with the same `operationId`.
+            If it doesn't, the server stopped in between, and nobody knows it.
+        reason:
+          type: string
+          description: Why it failed.
+        operationId: {type: string}
+        details:
+          type: object
+          description: More about it, depending on the action.
+          additionalProperties: true
+    AuditEventList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AuditEvent"}
+        nextPageToken:
+          type: string
+          description: Absent on the last page.
+    Webhook:
+      type: object
+      required: [name, endpoint, enabled, revision, createdAt, updatedAt, createdBy]
+      properties:
+        name: {type: string}
+        endpoint:
+          type: string
+          description: The URL up to the host. The rest can be secret, so it is never shown.
+          example: https://hooks.example.com
+        actions:
+          type: array
+          description: The only actions, or groups of them, that are sent. Absent when all are.
+          items: {type: string}
+        clusters:
+          type: array
+          description: The only clusters whose events are sent. Absent when all events are, also those that aren't in a cluster.
+          items: {type: string}
+        enabled: {type: boolean}
+        revision:
+          type: integer
+          format: int64
+          description: The number in the `ETag`.
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/AuditActor"}
+    WebhookList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Webhook"}
+    WebhookSettings:
+      type: object
+      additionalProperties: false
+      x-go-type: webhookSettings
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          writeOnly: true
+          description: |
+            Where to send events, with `https://`. Addresses that aren't on the
+            public internet are refused, unless the server allows them.
+        secret:
+          type: string
+          writeOnly: true
+          description: |
+            What the events are signed with: `whsec_` and 24 to 64 random bytes in
+            base64.
+        actions:
+          type: array
+          description: The only actions to send, or groups of them such as `change.*`. All by default.
+          items: {type: string}
+        clusters:
+          type: array
+          description: The only clusters whose events to send. By default all events are sent, also those that aren't in a cluster.
+          items: {type: string}
+        enabled:
+          type: boolean
+          default: true
+          description: Disabling a webhook also gives up on what still waits to be sent to it.
+    WebhookDeliveryState:
+      type: string
+      description: "`failed` means that Sartor has given up."
+      enum: [pending, delivered, failed]
+      x-enum-varnames: [DeliveryPending, DeliveryDelivered, DeliveryFailed]
+    WebhookDelivery:
+      type: object
+      required: [id, eventId, action, state, attempts, createdAt]
+      properties:
+        id: {type: integer, format: int64}
+        eventId:
+          type: string
+          description: The id of the event, which the receiver gets in the header `webhook-id`.
+        action: {type: string}
+        state: {$ref: "#/components/schemas/WebhookDeliveryState"}
+        attempts:
+          type: integer
+          description: How often it was tried.
+        createdAt: {type: string, format: date-time}
+        nextAttemptAt: {type: string, format: date-time}
+        lastAttemptAt: {type: string, format: date-time}
+        lastStatus:
+          type: integer
+          description: The HTTP status of the last answer, if there was one.
+        lastError:
+          type: string
+          description: What went wrong the last time. What the receiver answered is not kept.
+        finishedAt: {type: string, format: date-time}
+    WebhookDeliveryList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/WebhookDelivery"}
+        nextPageToken:
+          type: string
+          description: Absent on the last page.

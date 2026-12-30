@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,6 +35,7 @@ import (
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -151,9 +153,9 @@ func TestStore_Create(t *testing.T) {
 	c := f.cluster("shop")
 	assert.Equal(t, Cluster{Name: "shop", Capabilities: []string{}, Collectors: []Collector{}, Problems: []Problem{}, Metrics: Metrics{Source: MetricsAuto}}, c)
 
-	require.NoError(t, f.Remove(t.Context(), "history"))
-	require.ErrorIs(t, f.Remove(t.Context(), "history"), ErrUnknown)
-	require.ErrorIs(t, f.Revoke(t.Context(), "history"), ErrUnknown)
+	require.NoError(t, f.Remove(t.Context(), "history", creator))
+	require.ErrorIs(t, f.Remove(t.Context(), "history", creator), ErrUnknown)
+	require.ErrorIs(t, f.Revoke(t.Context(), "history", creator), ErrUnknown)
 	_, _, err := f.CreateToken(t.Context(), "history", creator, false, time.Hour)
 	require.ErrorIs(t, err, ErrUnknown)
 	var n int
@@ -240,6 +242,91 @@ func TestStore_Register(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestStore_Events(t *testing.T) {
+	f := newFixture(t, "shop", "bank")
+	log := audit.NewLog(f.db, "home", logr.Discard())
+	known := map[string]bool{}
+	// news returns the events since the last time, oldest first.
+	news := func() (events []audit.Event) {
+		t.Helper()
+		all, err := log.Events(t.Context(), audit.Query{Limit: 100})
+		require.NoError(t, err)
+		for _, e := range all {
+			if !known[e.ID] {
+				known[e.ID] = true
+				events = append([]audit.Event{e}, events...)
+			}
+		}
+		return events
+	}
+	created := news()
+	require.Len(t, created, 2)
+	assert.Equal(t, audit.ClusterCreate, created[0].Action)
+	assert.Equal(t, audit.Object{Type: audit.TypeCluster, Cluster: "shop", Name: "shop"}, created[0].Object)
+	assert.Equal(t, creator, created[0].Actor)
+	require.ErrorIs(t, f.Create(t.Context(), "shop", creator), ErrExists)
+	require.ErrorIs(t, f.Revoke(t.Context(), "none", creator), ErrUnknown)
+	require.ErrorIs(t, f.Remove(t.Context(), "none", creator), ErrUnknown)
+	assert.Empty(t, news(), "nothing was done")
+
+	secret := f.token("shop", false)
+	id, _ := agentlink.TokenID(secret)
+	events := news()
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.ClusterTokenCreate, events[0].Action)
+	assert.Equal(t, id, events[0].Details["tokenId"])
+
+	_, request := newRequest(t)
+	r := Registration{Token: secret, CertificateRequest: request, ClusterUID: "uid-1", Address: "192.0.2.1"}
+	_, err := f.Register(t.Context(), r, brokenSigner{})
+	require.Error(t, err)
+	assert.Empty(t, news())
+	for range 2 { // the second time because the answer got lost
+		_, err = f.Register(t.Context(), r, f.ca)
+		require.NoError(t, err)
+	}
+	events = news()
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.ClusterRegister, events[0].Action)
+	assert.Equal(t, audit.Succeeded, events[0].Result)
+	assert.Equal(t, actor.Actor{Kind: actor.Agent, Name: "shop", CredentialID: id, Origin: actor.OriginAgent}, events[0].Actor)
+
+	// The token is used again, by many at once. An agent tries it every minute.
+	var tries sync.WaitGroup
+	for range 5 {
+		tries.Go(func() {
+			_, err := f.register(secret, "uid-2")
+			assert.Error(t, err)
+		})
+	}
+	tries.Wait()
+	events = news()
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.ClusterRegister, events[0].Action)
+	assert.Equal(t, audit.Failed, events[0].Result)
+	assert.Equal(t, string(ProblemTokenReused), events[0].Details["problem"])
+	assert.Contains(t, events[0].Reason, "192.0.2.1")
+	assert.Equal(t, int64(5), f.problems("shop")[ProblemTokenReused])
+	f.exec("UPDATE agent_problems SET last_at = now() - interval '2 hours'")
+	_, err = f.register(secret, "uid-2")
+	require.Error(t, err)
+	assert.Len(t, news(), 1)
+	_, err = f.register(agentlink.TokenPrefix+id+"_"+strings.Repeat("a", 52), "uid-2")
+	require.Error(t, err)
+	assert.Empty(t, news(), "who doesn't have the token can't fill the audit log")
+
+	require.NoError(t, f.Revoke(t.Context(), "shop", creator))
+	require.NoError(t, f.Remove(t.Context(), "shop", creator))
+	events = news()
+	require.Len(t, events, 2, "they stay when the cluster is gone")
+	assert.Equal(t, audit.ClusterRevoke, events[0].Action)
+	assert.Equal(t, audit.ClusterRemove, events[1].Action)
+
+	var all string
+	require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&all) }, "SELECT string_agg(e::text, ' ') FROM audit_events e"))
+	assert.NotContains(t, all, secret[len(agentlink.TokenPrefix)+len(id)+1:])
+}
+
 func TestStore_RegisterRefuses(t *testing.T) {
 	f := newFixture(t, "shop")
 	secret, other := f.token("shop", false), f.token("shop", false)
@@ -263,7 +350,7 @@ func TestStore_RegisterRefuses(t *testing.T) {
 	f.exec("UPDATE agent_tokens SET expires_at = now()")
 	_, err = f.register(secret, "uid-1")
 	requireRefusal(t, err, agentv1.RefusalReason_REFUSAL_REASON_TOKEN_EXPIRED)
-	require.NoError(t, f.Revoke(t.Context(), "shop"))
+	require.NoError(t, f.Revoke(t.Context(), "shop", creator))
 	_, err = f.register(secret, "uid-1")
 	requireRefusal(t, err, agentv1.RefusalReason_REFUSAL_REASON_TOKEN_REVOKED)
 	assert.Empty(t, f.problems("shop"), "these are mistakes and no problems of the cluster")
@@ -406,8 +493,8 @@ func TestStore_Refresh(t *testing.T) {
 	_, gone := opened("gone")
 	_, expired := opened("expired")
 	f.exec("UPDATE agents SET last_seen_at = now() - interval '1 hour'")
-	require.NoError(t, f.Revoke(t.Context(), "bank"))
-	require.NoError(t, f.Remove(t.Context(), "gone"))
+	require.NoError(t, f.Revoke(t.Context(), "bank", creator))
+	require.NoError(t, f.Remove(t.Context(), "gone", creator))
 	f.exec("UPDATE agent_certificates SET expires_at = now() WHERE cluster_id = $1", expired.cluster)
 
 	states, err := f.Refresh(t.Context(), []Session{old, shop, bank, gone, expired})
@@ -487,9 +574,9 @@ func TestStore_Objects(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[agentlink.Key][]byte{a.Key: a.Hash}, hashes, "each cluster has its own")
 
-	require.NoError(t, f.SetCollectors(t.Context(), s, []Collector{{Capability: "collector.deployments/v1", Group: "apps", Kind: "Deployment", State: CollectorActive, Count: 1}}))
+	require.NoError(t, f.SetReport(t.Context(), s, Report{Collectors: []Collector{{Capability: "collector.deployments/v1", Group: "apps", Kind: "Deployment", State: CollectorActive, Count: 1}}}))
 	assert.Equal(t, int64(1), f.cluster("shop").Collectors[0].Count)
-	require.NoError(t, f.SetCollectors(t.Context(), s, nil))
+	require.NoError(t, f.SetReport(t.Context(), s, Report{}))
 	assert.Empty(t, f.cluster("shop").Collectors)
 
 	broken := newObject("c", "1")
@@ -578,7 +665,7 @@ func TestStore_TokenExpiresAt(t *testing.T) {
 	_, err := s.db.Exec(t.Context(), "UPDATE agent_tokens SET expires_at = now() - interval '1 minute'")
 	require.NoError(t, err)
 	assert.True(t, expires().Before(time.Now()))
-	require.NoError(t, s.Revoke(t.Context(), "shop"))
+	require.NoError(t, s.Revoke(t.Context(), "shop", creator))
 	assert.Nil(t, expires())
 }
 
@@ -610,7 +697,7 @@ func TestStore_SessionOfARemovedCluster(t *testing.T) {
 	f := newFixture(t, "shop")
 	old, err := f.open(f.registered("shop", "uid-1"), "uid-1", "a")
 	require.NoError(t, err)
-	require.NoError(t, f.Remove(t.Context(), "shop"))
+	require.NoError(t, f.Remove(t.Context(), "shop", creator))
 	require.NoError(t, f.Create(t.Context(), "shop", creator))
 	s, err := f.open(f.registered("shop", "uid-1"), "uid-1", "a")
 	require.NoError(t, err)
@@ -621,7 +708,7 @@ func TestStore_SessionOfARemovedCluster(t *testing.T) {
 
 func TestStore_SetupAfterRevoke(t *testing.T) {
 	f := newFixture(t, "shop")
-	require.NoError(t, f.Revoke(t.Context(), "shop"), "before it had a token")
+	require.NoError(t, f.Revoke(t.Context(), "shop", creator), "before it had a token")
 	result, err := f.Setup(t.Context(), "shop", creator, time.Hour, nil)
 	require.NoError(t, err)
 	assert.Equal(t, SetupRevoked, result)
@@ -709,6 +796,6 @@ func TestStore_DatabaseLostAtAnyPoint(t *testing.T) {
 		_, err := f.List(ctx)
 		return err
 	})
-	atAnyPoint("revoke", func() error { return f.Revoke(ctx, "bank") })
-	atAnyPoint("remove", func() error { return f.Remove(ctx, "bank") })
+	atAnyPoint("revoke", func() error { return f.Revoke(ctx, "bank", creator) })
+	atAnyPoint("remove", func() error { return f.Remove(ctx, "bank", creator) })
 }

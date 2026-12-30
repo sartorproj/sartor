@@ -24,7 +24,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/audit"
 )
 
 // MetricsSource says where the usage of the workloads in a cluster is read from.
@@ -82,6 +84,8 @@ type Place struct {
 	// Complete is true when everything there is in the cluster was sent once, and
 	// Connected when the agent keeps it up to date now.
 	Complete, Connected bool
+	// Controller is true while a controller in the cluster analyzes its Tailorings.
+	Controller bool
 }
 
 // Places returns the clusters whose agents have registered.
@@ -89,29 +93,39 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 	err = s.db.Query(ctx, func(rows pgx.Rows) error {
 		var p Place
 		var capabilities []string
-		err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Source, &capabilities, &p.Complete, &p.Connected)
+		err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Source, &capabilities, &p.Complete, &p.Connected, &p.Controller)
 		p.CanQuery = slices.Contains(capabilities, agentlink.CapabilityPromQL)
 		p.Source = MetricsOf(p.Source, capabilities)
 		list = append(list, p)
 		return err
 	}, `SELECT c.id, c.name, COALESCE(NULLIF(a.metrics_label, ''), c.name), a.metrics_source, a.capabilities, a.snapshot_at IS NOT NULL,
-			a.closed_at IS NULL AND COALESCE(a.last_seen_at > now() - $1::interval, false)
-		FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL ORDER BY c.id`, seenWithin)
+			a.closed_at IS NULL AND COALESCE(a.last_seen_at > now() - $1::interval, false),
+			EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND p.code = $2)
+		FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL ORDER BY c.id`, seenWithin, ProblemControllerRunning)
 	return list, err
 }
 
 // SetMetrics changes where the usage of a cluster is read from. A nil value stays
 // as it is.
-func (s *Store) SetMetrics(ctx context.Context, name string, source *MetricsSource, label *string) error {
+func (s *Store) SetMetrics(ctx context.Context, name string, source *MetricsSource, label *string, by actor.Actor) error {
 	if source != nil && !source.Valid() {
 		return errors.New("the metrics source must be auto, agent or central")
 	}
-	n, err := s.db.Exec(ctx, `UPDATE agents SET metrics_source = COALESCE($2, metrics_source), metrics_label = COALESCE($3, metrics_label)
-		FROM clusters c WHERE c.id = cluster_id AND c.name = $1`, name, source, label)
-	if err == nil && n == 0 {
-		return ErrUnknown
-	}
-	return err
+	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		var newSource, newLabel string
+		err := tx.QueryRow(ctx, `UPDATE agents SET metrics_source = COALESCE($2, metrics_source), metrics_label = COALESCE($3, metrics_label)
+			FROM clusters c WHERE c.id = cluster_id AND c.name = $1 RETURNING metrics_source, metrics_label`, name, source, label).
+			Scan(&newSource, &newLabel)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, event(audit.ClusterUpdate, name, by, map[string]any{
+			"metricsSource": newSource, "metricsLabel": newLabel,
+		}))
+	})
 }
 
 // SetMetricsCheck records whether the agent of a cluster reaches its metrics

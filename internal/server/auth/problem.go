@@ -39,6 +39,12 @@ const (
 	CodeInternal            = "internal_error"
 	CodeDatabaseUnavailable = "database_unavailable"
 	CodeTimeout             = "timeout"
+	CodeDatabaseRequired    = "database_required"
+	CodeEncryptionRequired  = "encryption_key_required"
+	CodeWebhookDisabled     = "webhook_disabled"
+	CodeTooManyWebhooks     = "too_many_webhooks"
+	CodeRevisionMismatch    = "revision_mismatch"
+	CodeRequestTooLarge     = "request_too_large"
 )
 
 // Problem is an error of the API v2, as described in RFC 9457.

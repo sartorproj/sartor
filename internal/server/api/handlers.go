@@ -25,6 +25,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
@@ -38,6 +39,7 @@ type Handler struct {
 	// client reads the credentials of Argo CD and the workloads it deploys.
 	client     client.Client
 	calculator *recommender.Calculator
+	audit      *audit.Log
 }
 
 // NewHandler creates a new API Handler that reads the cluster of c.
@@ -64,6 +66,10 @@ func (h *Handler) SetControllerNamespace(namespace string) {
 func (h *Handler) SetTargetKinds(kinds *targetkind.Registry) {
 	h.service.TargetKinds = kinds
 }
+
+// SetAudit sets where it is recorded what the handler changes. Without it that
+// isn't recorded.
+func (h *Handler) SetAudit(log *audit.Log) { h.audit = log }
 
 // StartDiscovery starts the scans of GetDiscoveryReport. Call it after
 // SetControllerNamespace and before the handler serves requests.

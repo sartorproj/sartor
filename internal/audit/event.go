@@ -1,0 +1,225 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package audit records who did what. An event is also what webhooks send.
+//
+// To record something new, add an Action to Actions and call one of these:
+//
+//   - Record, in the transaction that makes a change in the database, so that
+//     there is never one without the other.
+//   - Log.Begin before and Operation.End after a change somewhere else, such as
+//     in Git. Nothing is changed when the first can't be saved.
+//   - Log.After, for what must go on when the database is away.
+//
+// Webhooks and the API then have the event too.
+package audit
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/redact"
+)
+
+// Action is what was done. Clients act on it, so its name never changes. The part
+// before the dot is its group.
+type Action string
+
+// What people and programs do has a verb. What Sartor saw happen to a pull
+// request has a participle.
+const (
+	APIKeyCreate        Action = "api_key.create"
+	APIKeyRevoke        Action = "api_key.revoke"
+	ClusterCreate       Action = "cluster.create"
+	ClusterUpdate       Action = "cluster.update"
+	ClusterRevoke       Action = "cluster.revoke"
+	ClusterRemove       Action = "cluster.remove"
+	ClusterRegister     Action = "cluster.register"
+	ClusterTokenCreate  Action = "cluster_token.create"
+	ArgoCDSync          Action = "argocd.sync"
+	ArgoCDRefresh       Action = "argocd.refresh"
+	RecommendationApply Action = "recommendation.apply"
+	WebhookCreate       Action = "webhook.create"
+	WebhookUpdate       Action = "webhook.update"
+	WebhookDelete       Action = "webhook.delete"
+	// WebhookTest is only sent to the webhook that is tested.
+	WebhookTest Action = "webhook.test"
+
+	ChangeOpened       Action = "change.opened"
+	ChangeReopened     Action = "change.reopened"
+	ChangeMerged       Action = "change.merged"
+	ChangeClosed       Action = "change.closed"
+	ChangeVerified     Action = "change.verified"
+	ChangeRegressed    Action = "change.regressed"
+	ChangeInconclusive Action = "change.inconclusive"
+)
+
+// Actions has every action. The OpenAPI document describes them.
+var Actions = []Action{
+	APIKeyCreate, APIKeyRevoke,
+	ClusterCreate, ClusterUpdate, ClusterRevoke, ClusterRemove, ClusterRegister, ClusterTokenCreate,
+	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
+	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
+	ChangeOpened, ChangeReopened, ChangeMerged, ChangeClosed, ChangeVerified, ChangeRegressed, ChangeInconclusive,
+}
+
+// anyInGroup follows the name of a group in a pattern.
+const anyInGroup = ".*"
+
+// ValidPattern tells whether pattern is an action, or a group such as "change.*".
+func ValidPattern(pattern string) bool {
+	return slices.ContainsFunc(Actions, func(a Action) bool {
+		group, _, _ := strings.Cut(string(a), ".")
+		return pattern == string(a) || pattern == group+anyInGroup
+	})
+}
+
+// Result is how it went.
+type Result string
+
+const (
+	// Started is the result of an event before the change. The one after it has
+	// the same operation id. If there is none, nobody knows how it went.
+	Started   Result = "started"
+	Succeeded Result = "succeeded"
+	Failed    Result = "failed"
+)
+
+// The types of objects.
+const (
+	TypeAPIKey            = "apiKey"
+	TypeArgoCDApplication = "argocdApplication"
+	TypeChange            = "change"
+	TypeCluster           = "cluster"
+	TypeWebhook           = "webhook"
+	TypeWorkload          = "workload"
+)
+
+// Object is what something was done with, as it was called at that time. The
+// fields that don't apply are empty.
+type Object struct {
+	Type string `json:"type"`
+	ID   string `json:"id,omitempty"`
+	// Cluster is empty for what isn't in a single one. Callers that are limited
+	// to some clusters don't see such events.
+	Cluster   string `json:"cluster,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+	Group     string `json:"group,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Component string `json:"component,omitempty"`
+}
+
+// Event is something that was done.
+type Event struct {
+	// ID and Time are set when they are missing.
+	ID   string    `json:"id"`
+	Time time.Time `json:"time"`
+	// Actor is that of the context when it is missing.
+	Actor  actor.Actor `json:"actor"`
+	Action Action      `json:"action"`
+	Object Object      `json:"object"`
+	Result Result      `json:"result"`
+	// Reason is why it failed. Credentials are removed from it, as far as they
+	// can be recognized.
+	Reason string `json:"reason,omitempty"`
+	// OperationID is the same for the events before and after one change.
+	OperationID string `json:"operationId,omitempty"`
+	// Details are more about it, depending on the action. Never put a secret
+	// in here.
+	Details map[string]any `json:"details,omitempty"`
+}
+
+const (
+	maxName    = 512
+	maxText    = 2000
+	maxDetails = 64 << 10
+)
+
+func newID(prefix string) string { return prefix + strings.ToLower(rand.Text()) }
+
+// ownSecretRE matches API keys and webhook secrets of Sartor.
+var ownSecretRE = regexp.MustCompile(`\bsartor_[a-z2-7]{12}_[a-z2-7]+|\bwhsec_[\w+/=-]+`)
+
+func withoutSecrets(s string) string { return ownSecretRE.ReplaceAllString(redact.Text(s), "REDACTED") }
+
+// text returns s as PostgreSQL can store it, and not longer than limit.
+func text(s string, limit int) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit] + "…"
+}
+
+// clean makes sure that the event can be stored, whatever is in it. An event that
+// lacks something is better than none.
+func (e *Event) clean() {
+	for _, name := range []*string{
+		&e.Actor.ID, &e.Actor.Name, &e.Actor.CredentialID, &e.Object.ID, &e.Object.Cluster, &e.Object.Namespace,
+		&e.Object.Group, &e.Object.Kind, &e.Object.Name, &e.Object.Component,
+	} {
+		*name = text(*name, maxName)
+	}
+	e.Reason = text(withoutSecrets(e.Reason), maxText)
+	if len(e.Details) == 0 {
+		e.Details = nil
+		return
+	}
+	// Going through JSON turns every type into one of a few.
+	var plain map[string]any
+	encoded, err := json.Marshal(e.Details)
+	if err == nil {
+		decoder := json.NewDecoder(bytes.NewReader(encoded))
+		decoder.UseNumber()
+		err = decoder.Decode(&plain)
+	}
+	switch {
+	case err != nil:
+		plain = map[string]any{"omitted": "they can't be encoded"}
+	case len(encoded) > maxDetails:
+		plain = map[string]any{"omitted": "they are too large"}
+	}
+	e.Details, _ = cleanValue(plain).(map[string]any)
+}
+
+func cleanValue(v any) any {
+	switch v := v.(type) {
+	case string:
+		return text(withoutSecrets(v), maxText)
+	case []any:
+		for i := range v {
+			v[i] = cleanValue(v[i])
+		}
+	case map[string]any:
+		cleaned := make(map[string]any, len(v))
+		for name, value := range v {
+			cleaned[text(name, maxName)] = cleanValue(value)
+		}
+		return cleaned
+	}
+	return v
+}

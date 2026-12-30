@@ -153,10 +153,11 @@ func (f *Fleet) pool() jobs.Pool {
 
 func (f *Fleet) interval() time.Duration { return cmp.Or(f.Interval, engine.DefaultAnalysisInterval) }
 
-// syncJobs makes sure that there is one job for each Tailoring. It is for the
-// cluster whose agent it needs: that of the workload, or without an agent there,
-// that of the Tailoring. A job is due when its Tailoring was edited, and then
-// finds out whether that calls for an analysis.
+// syncJobs makes sure that there is one job for each Tailoring, except those that
+// a controller in their cluster analyzes. It is for the cluster whose agent it
+// needs: that of the workload, or without an agent there, that of the Tailoring.
+// A job is due when its Tailoring was edited, and then finds out whether that
+// calls for an analysis.
 func (f *Fleet) syncJobs(ctx context.Context) error {
 	_, err := f.DB.Exec(ctx, `WITH places AS (
 			SELECT c.id, c.name FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL
@@ -165,6 +166,7 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 				encode(o.hash, 'hex') AS version
 			FROM cluster_objects o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
 			WHERE o.kind = 'Tailoring' AND o.api_group = 'autoscaling.sartorproj.io'
+				AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)
 		), gone AS (
 			DELETE FROM jobs WHERE id IN (SELECT id FROM jobs j
 				WHERE j.kind = $1 AND NOT EXISTS (SELECT FROM wanted w WHERE w.key = j.key) FOR UPDATE SKIP LOCKED)
@@ -174,7 +176,8 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 		WHERE NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $1 AND j.key = w.key AND j.cluster_id = w.cluster_id AND j.version = w.version)
 		ORDER BY w.key
 		ON CONFLICT (kind, key) DO UPDATE SET cluster_id = excluded.cluster_id, version = excluded.version, run_at = now()
-			WHERE jobs.cluster_id IS DISTINCT FROM excluded.cluster_id OR jobs.version <> excluded.version`, analysisKind)
+			WHERE jobs.cluster_id IS DISTINCT FROM excluded.cluster_id OR jobs.version <> excluded.version`,
+		analysisKind, clusters.ProblemControllerRunning)
 	if err != nil {
 		return err
 	}
@@ -266,8 +269,8 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 		return nil
 	}
 	home := find(func(p clusters.Place) bool { return p.ID == cluster })
-	if home == nil {
-		return nil // It was removed.
+	if home == nil || home.Controller {
+		return nil // It was removed, or a controller has started there.
 	}
 	run := &analysis{fleet: f}
 	own, err := run.open(ctx, home.ID)

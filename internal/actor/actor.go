@@ -17,13 +17,16 @@ limitations under the License.
 // Package actor says who did something, for what is kept about it.
 package actor
 
+import "context"
+
 // Kind is what an actor is.
 type Kind string
 
-// APIKey is somebody with an API key, and System is Sartor itself or a person
+// APIKey is somebody with an API key, Agent is the agent of a cluster, and System is Sartor itself or a person
 // it can't tell the name of.
 const (
 	APIKey Kind = "apiKey"
+	Agent  Kind = "agent"
 	System Kind = "system"
 )
 
@@ -35,6 +38,31 @@ type Actor struct {
 	Name string `json:"name"`
 	// CredentialID is the id of the credential that was used.
 	CredentialID string `json:"credentialId,omitempty"`
-	// Origin is where the request came from, such as "command".
+	// Origin is where the request came from.
 	Origin string `json:"origin,omitempty"`
+}
+
+// Where requests come from.
+const (
+	OriginAPI        = "api"
+	OriginMCP        = "mcp"
+	OriginCommand    = "command"
+	OriginController = "controller"
+	OriginAgent      = "agent"
+)
+
+type contextKey struct{}
+
+// Into returns ctx with a as who does what is done with it.
+func Into(ctx context.Context, a Actor) context.Context {
+	return context.WithValue(ctx, contextKey{}, a)
+}
+
+// From returns who does what is done with ctx: Sartor itself, unless Into says
+// something else.
+func From(ctx context.Context) Actor {
+	if a, ok := ctx.Value(contextKey{}).(Actor); ok {
+		return a
+	}
+	return Actor{Kind: System, Name: "sartor"}
 }

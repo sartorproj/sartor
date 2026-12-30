@@ -199,7 +199,7 @@ var escapeRE = regexp.MustCompile(`(?i)%(?:25)*([0-9a-f]{2})|\\+u00([0-9a-f]{2})
 // unescape returns message without escapes, and where each of its bytes starts
 // in message, followed by the length of message.
 func unescape(message string) (string, []int) {
-	plain, offsets := make([]byte, 0, len(message)), make([]int, 0, len(message)+1)
+	plain, offsets := make([]byte, 0, len(message)), make([]int, 0, len(message))
 	next := 0
 	copyUntil := func(end int) {
 		for ; next < end; next++ {

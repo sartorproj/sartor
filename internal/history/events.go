@@ -1,0 +1,148 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package history
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+)
+
+// saveChange saves c, and records what happened to it since it was saved last.
+func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error {
+	encoded, err := json.Marshal(c.Record)
+	if err != nil {
+		return err
+	}
+	var before *autoscalingv1alpha1.ChangeRecord
+	// The first part still sees the row as it was.
+	err = tx.QueryRow(ctx, `
+		WITH before AS (SELECT record FROM changes WHERE id = $1), saved AS (
+			INSERT INTO changes AS old (id, workload_id, tailoring_namespace, tailoring_name, state, created_at, record)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+			ON CONFLICT (id) DO UPDATE SET workload_id = excluded.workload_id, state = excluded.state,
+				created_at = excluded.created_at, record = excluded.record
+			WHERE (old.workload_id, old.record) IS DISTINCT FROM (excluded.workload_id, excluded.record)
+			RETURNING id
+		)
+		SELECT before.record FROM saved LEFT JOIN before ON true`,
+		c.ID, workload, c.Tailoring.Namespace, c.Tailoring.Name, c.Record.State, c.Record.CreatedAt.Time, string(encoded)).Scan(&before)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // Nothing has changed.
+	}
+	if err != nil {
+		return err
+	}
+	if before == nil {
+		// Those from before there was an audit log are not news, and neither
+		// are those that are removed again for their age.
+		var news bool
+		err := tx.QueryRow(ctx, "SELECT $1 >= started_at AND $1 > now() - $2::interval FROM audit_log",
+			c.Record.CreatedAt.Time, Retention).Scan(&news)
+		if err != nil || !news {
+			return err
+		}
+	}
+	for _, e := range changeEvents(before, c) {
+		if err := audit.Record(ctx, tx, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// changeEvents returns what happened between before, which is nil for a new
+// change, and c.
+func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []audit.Event) {
+	r := c.Record
+	details := map[string]any{"number": r.PRNumber, "tailoring": map[string]string{"namespace": c.Tailoring.Namespace, "name": c.Tailoring.Name}}
+	for name, value := range map[string]string{"provider": r.Provider, "url": r.PRUrl, "mergeCommit": r.MergeCommitSHA} {
+		if value != "" {
+			details[name] = value
+		}
+	}
+	add := func(action audit.Action, at *metav1.Time, more map[string]any) {
+		e := audit.Event{
+			Actor: actor.Actor{Kind: actor.System, Name: "sartor", Origin: actor.OriginController}, Action: action,
+			Object: audit.Object{
+				Type: audit.TypeChange, ID: c.ID, Cluster: c.Workload.Cluster, Namespace: c.Workload.Namespace,
+				Group: c.Workload.Group, Kind: c.Workload.Kind, Name: c.Workload.Name, Component: c.Workload.Component,
+			},
+			Details: map[string]any{},
+		}
+		if at != nil && !at.IsZero() {
+			e.Time = at.Time
+			// The same event isn't recorded again after the change itself was
+			// removed, or lost with a backup.
+			e.ID = eventID(c.ID, string(action), at.UTC().Format(time.RFC3339))
+		}
+		for _, some := range []map[string]any{details, more} {
+			for name, value := range some {
+				e.Details[name] = value
+			}
+		}
+		events = append(events, e)
+	}
+
+	state, phase := string(provider.StateOpen), autoscalingv1alpha1.VerificationPhase("")
+	if before == nil {
+		add(audit.ChangeOpened, &r.CreatedAt, map[string]any{"before": r.Before, "written": r.Written})
+	} else {
+		state = before.State
+		if before.Verification != nil {
+			phase = before.Verification.Phase
+		}
+	}
+	if r.State != state {
+		switch r.State {
+		case provider.StateMerged:
+			add(audit.ChangeMerged, r.MergedAt, nil)
+		case provider.StateClosed:
+			add(audit.ChangeClosed, nil, nil)
+		case provider.StateOpen:
+			add(audit.ChangeReopened, nil, nil)
+		}
+	}
+	if v := r.Verification; v != nil && v.Phase != phase {
+		action := map[autoscalingv1alpha1.VerificationPhase]audit.Action{
+			autoscalingv1alpha1.VerificationVerified:     audit.ChangeVerified,
+			autoscalingv1alpha1.VerificationRegressed:    audit.ChangeRegressed,
+			autoscalingv1alpha1.VerificationInconclusive: audit.ChangeInconclusive,
+		}[v.Phase]
+		if action != "" {
+			add(action, v.CheckedAt, map[string]any{"message": v.Message})
+		}
+	}
+	return events
+}
+
+func eventID(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
+	return "evt_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:16]))
+}

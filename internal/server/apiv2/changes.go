@@ -149,8 +149,9 @@ func (h *handler) changes(ctx context.Context, q history.ChangeQuery) ([]history
 func changeOf(c history.Change) Change {
 	r := c.Record
 	return Change{
-		ID: c.ID, Workload: identityOf(c.Workload), Tailoring: service.TailoringRef{Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name},
-		Provider: optional(r.Provider), Number: r.PRNumber, URL: optional(r.PRUrl), State: ChangeState(r.State),
+		ID: c.ID, Workload: identityOf(c.Workload), Tailoring: &service.TailoringRef{Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name},
+		Phase:    ChangePhase(history.PhaseOf(&r)),
+		Provider: optional(r.Provider), Number: &r.PRNumber, URL: optional(r.PRUrl), State: new(ChangeState(r.State)),
 		CreatedAt: r.CreatedAt.UTC(), MergedAt: timeOf(r.MergedAt), MergeCommit: optional(r.MergeCommitSHA), RolledOutAt: timeOf(r.RolledOutAt),
 		Replicas: r.Replicas, PodSecondsPerDay: r.PodSecondsPerDay,
 		Before: append([]NamedResources{}, r.Before...), Written: append([]NamedResources{}, r.Written...),

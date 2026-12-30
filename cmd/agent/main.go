@@ -220,7 +220,7 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	o.Identity = agent.SecretStore{
 		Client: direct, Name: types.NamespacedName{Namespace: namespace, Name: f.identitySecret},
 	}
-	o.Status = agent.Tailorings{Client: direct}
+	o.Status, o.Leases = agent.Tailorings{Client: direct}, direct
 
 	runner := collect.NewRunner(dyn, disco, ctrl.Log.WithName("collect"))
 	err = mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {

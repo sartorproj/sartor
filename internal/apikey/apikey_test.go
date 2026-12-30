@@ -22,11 +22,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 )
@@ -81,18 +83,27 @@ func TestStore(t *testing.T) {
 		require.ErrorIs(t, err, ErrUnknown, bad)
 	}
 
-	require.NoError(t, s.Revoke(t.Context(), created.ID))
+	require.NoError(t, s.Revoke(t.Context(), created.ID, creator))
 	_, err = s.Check(t.Context(), token)
 	require.ErrorIs(t, err, ErrRevoked)
 	keys, err := s.List(t.Context())
 	require.NoError(t, err)
 	require.Len(t, keys, 2)
 	revokedAt := *keys[0].RevokedAt
-	require.NoError(t, s.Revoke(t.Context(), created.ID))
+	require.NoError(t, s.Revoke(t.Context(), created.ID, creator))
 	keys, err = s.List(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, revokedAt, *keys[0].RevokedAt, "the first revocation counts")
-	require.ErrorIs(t, s.Revoke(t.Context(), "nothing"), ErrUnknown)
+	require.ErrorIs(t, s.Revoke(t.Context(), "nothing", creator), ErrUnknown)
+	events, err := audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Limit: 10})
+	require.NoError(t, err)
+	actions := make([]audit.Action, 0, len(events))
+	for _, e := range events {
+		actions = append(actions, e.Action)
+		assert.Equal(t, creator, e.Actor)
+		assert.Equal(t, "ci", e.Object.Name)
+	}
+	assert.Equal(t, []audit.Action{audit.APIKeyRevoke, audit.APIKeyCreate, audit.APIKeyCreate}, actions, "revoking it again is no news")
 
 	_, err = db.Exec(t.Context(), "UPDATE api_keys SET expires_at = now()")
 	require.NoError(t, err)
@@ -168,7 +179,7 @@ func TestStore_DatabaseAway(t *testing.T) {
 	require.ErrorIs(t, err, database.ErrUnavailable)
 	_, err = NewStore(s.db).Any(t.Context())
 	require.ErrorIs(t, err, database.ErrUnavailable)
-	require.ErrorIs(t, s.Revoke(t.Context(), key.ID), database.ErrUnavailable)
+	require.ErrorIs(t, s.Revoke(t.Context(), key.ID, creator), database.ErrUnavailable)
 	for _, bad := range []string{"something else", token[:20] + "0" + token[21:]} {
 		assert.False(t, Issued(bad))
 		_, err = s.Check(t.Context(), bad)
