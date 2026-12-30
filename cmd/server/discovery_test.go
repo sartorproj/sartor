@@ -47,10 +47,10 @@ func TestDiscoverFlags(t *testing.T) {
 	assert.Equal(t, &api.DiscoveryOptions{Interval: 6 * time.Hour}, opts)
 
 	opts, err = parse("--auto-discover", "--auto-discover-interval=1h",
-		"--auto-discover-namespaces=apps, other,", "--auto-discover-cluster=east")
+		"--auto-discover-namespaces=apps, other,", "--auto-discover-cluster=east", "--auto-discover-read-nodes")
 	require.NoError(t, err)
 	assert.Equal(t, &api.DiscoveryOptions{
-		Interval: time.Hour, Namespaces: []string{"apps", "other"}, Cluster: "east",
+		Interval: time.Hour, Namespaces: []string{"apps", "other"}, Cluster: "east", ReadNodes: true,
 	}, opts)
 
 	_, err = parse("--auto-discover", "--auto-discover-interval=1m")

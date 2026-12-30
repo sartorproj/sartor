@@ -52,6 +52,7 @@ const (
 	toolGetTailoring       = "get_tailoring"
 	toolGetWorkloadMetrics = "get_workload_metrics"
 	toolGetSavingsSummary  = "get_savings_summary"
+	toolGetGPUReport       = "get_gpu_report"
 )
 
 const mcpInstructions = `Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.
@@ -59,7 +60,7 @@ A Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its las
 current and recommended requests/limits of each container and how they were calculated.
 Start with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),
 use get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured
-usage of a container, and get_savings_summary for the cluster-wide request changes.`
+usage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used.`
 
 const mcpReadOnlyInstructions = `
 All tools are read-only.`
@@ -167,6 +168,8 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 		InputSchema: mustInputSchema[listRecommendationsInput](nil),
 		Annotations: readOnlyAnnotations("List recommendations"),
 	}, h.mcpListRecommendations(writes != nil))
+
+	h.addGPUReportTool(server)
 
 	if writes != nil {
 		mcp.AddTool(server, &mcp.Tool{

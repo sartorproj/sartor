@@ -221,7 +221,8 @@ func TestDiscovery_ClusterLabel(t *testing.T) {
 	close(queries)
 	seen := 0
 	for q := range queries {
-		if strings.Contains(q, "container_") {
+		// The lookup of clusters with GPUs is for all of them.
+		if strings.Contains(q, "container_") && !strings.Contains(q, "DCGM_FI") {
 			seen++
 			assert.Contains(t, q, `cluster="east"`)
 		}
@@ -242,7 +243,7 @@ func TestDiscovery_WaitsForOpenCost(t *testing.T) {
 	atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{Source: "opencost"}
 	h := NewHandler(newFakeClient())
 	h.openCostPrices.wait = time.Millisecond
-	p := h.discoveryPrices(context.Background(), atelier)
+	p := discoveryPrices(atelier, h.discoveryOpenCost(context.Background(), atelier))
 	assert.True(t, p.Priced())
 	assert.Equal(t, "opencost", p.Source)
 	assert.Empty(t, p.Note)
