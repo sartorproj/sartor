@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -35,6 +36,19 @@ var azureSizes = map[string]machine{
 	"Standard_E4s_v6":  {VCPU: 4, MemoryGiB: 32},
 }
 
+// azureSize returns the size of a machine type of azureSizes or gpuMachines.
+func azureSize(name string) (machine, bool) {
+	if size, ok := azureSizes[name]; ok {
+		return size, true
+	}
+	for _, m := range gpuMachines {
+		if m.Provider == "azure" && m.Type == name {
+			return machine{VCPU: m.VCPU, MemoryGiB: m.MemoryGiB, GPUs: m.GPUs}, true
+		}
+	}
+	return machine{}, false
+}
+
 // azureItem is one price of the Azure Retail Prices API.
 type azureItem struct {
 	CurrencyCode       string    `json:"currencyCode"`
@@ -48,14 +62,23 @@ type azureItem struct {
 	EffectiveStartDate time.Time `json:"effectiveStartDate"`
 }
 
-// azureURL returns the query for the prices of the machine types, in one
-// region or, without one, in all regions.
-func azureURL(types []string, region string) string {
+// azureGPUs selects the sizes of the N families, which have GPUs. A filter with
+// the name of each size is too long for the API.
+const azureGPUs = "startswith(armSkuName, 'Standard_N')"
+
+// azureNames selects the machine types.
+func azureNames(types []string) string {
 	skus := make([]string, 0, len(types))
 	for _, t := range types {
 		skus = append(skus, "armSkuName eq '"+t+"'")
 	}
-	filter := "serviceName eq 'Virtual Machines' and priceType eq 'Consumption' and (" + strings.Join(skus, " or ") + ")"
+	return "(" + strings.Join(skus, " or ") + ")"
+}
+
+// azureURL returns the query for the prices of the selected machine types, in
+// one region or, without one, in all regions.
+func azureURL(selected, region string) string {
+	filter := "serviceName eq 'Virtual Machines' and priceType eq 'Consumption' and " + selected
 	if region != "" {
 		filter = "armRegionName eq '" + region + "' and " + filter
 	}
@@ -63,8 +86,17 @@ func azureURL(types []string, region string) string {
 }
 
 func fetchAzure(ctx context.Context, types []string) ([]regionPrices, error) {
+	return fetchAzurePrices(ctx, azureNames(types), types)
+}
+
+// fetchAzureGPUs reads the prices of the machine types with GPUs.
+func fetchAzureGPUs(ctx context.Context, types []string) ([]regionPrices, error) {
+	return fetchAzurePrices(ctx, azureGPUs, types)
+}
+
+func fetchAzurePrices(ctx context.Context, selected string, types []string) ([]regionPrices, error) {
 	var items []azureItem
-	for next := azureURL(types, ""); next != ""; {
+	for next := azureURL(selected, ""); next != ""; {
 		var page struct {
 			Items        []azureItem `json:"Items"`
 			NextPageLink string      `json:"NextPageLink"`
@@ -75,17 +107,17 @@ func fetchAzure(ctx context.Context, types []string) ([]regionPrices, error) {
 		items = append(items, page.Items...)
 		next = page.NextPageLink
 	}
-	return parseAzure(items, types, time.Now())
+	return parseAzure(items, selected, types, time.Now())
 }
 
 // parseAzure keeps the pay-as-you-go Linux price of each machine type and
 // region that is in effect at now.
-func parseAzure(items []azureItem, types []string, now time.Time) ([]regionPrices, error) {
+func parseAzure(items []azureItem, selected string, types []string, now time.Time) ([]regionPrices, error) {
 	type key struct{ region, sku string }
 	current := map[key]azureItem{}
 	regions := map[string]bool{}
 	for _, item := range items {
-		if !azureOnDemandLinux(item) || item.EffectiveStartDate.After(now) {
+		if !slices.Contains(types, item.ArmSkuName) || !azureOnDemandLinux(item) || item.EffectiveStartDate.After(now) {
 			continue
 		}
 		k := key{item.ArmRegionName, item.ArmSkuName}
@@ -100,13 +132,13 @@ func parseAzure(items []azureItem, types []string, now time.Time) ([]regionPrice
 	}
 	out := make([]regionPrices, 0, len(regions))
 	for region := range regions {
-		r := regionPrices{region: region, source: azureURL(types, region)}
+		r := regionPrices{region: region, source: azureURL(selected, region)}
 		for _, t := range types {
 			item, ok := current[key{region, t}]
 			if !ok {
 				continue
 			}
-			size, ok := azureSizes[t]
+			size, ok := azureSize(t)
 			if !ok {
 				return nil, fmt.Errorf("the size of %s is not known", t)
 			}

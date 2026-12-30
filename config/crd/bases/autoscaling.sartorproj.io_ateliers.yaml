@@ -350,6 +350,44 @@ spec:
                       number such as "0.03". It replaces the CPU price of the source.
                     pattern: ^[0-9]{1,9}(\.[0-9]{1,12})?$
                     type: string
+                  gpus:
+                    description: |-
+                      GPUs are your own prices of GPUs, by model. They replace the built-in
+                      machine prices for nodes with that model: such a node costs its GPUs
+                      times perHour, plus its CPU and memory at the prices above or those of
+                      the source.
+                    items:
+                      description: GPUPrice is the price of one GPU model.
+                      properties:
+                        model:
+                          description: |-
+                            Model is the GPU model, for example a100-80gb, l4 or h100-80gb. For a
+                            model Sartor doesn't know, use the name the DCGM exporter reports in
+                            lower case, with hyphens and without nvidia, for example a40.
+                          maxLength: 64
+                          minLength: 1
+                          pattern: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$
+                          type: string
+                        perHour:
+                          description: |-
+                            PerHour is the price of one GPU for one hour, without the CPU and memory
+                            of its machine, as a decimal number such as "1.80".
+                          maxLength: 22
+                          pattern: ^[0-9]{1,9}(\.[0-9]{1,12})?$
+                          type: string
+                      required:
+                      - model
+                      - perHour
+                      type: object
+                      x-kubernetes-validations:
+                      - message: perHour must be above zero; leave the model out to
+                          use the built-in price
+                        rule: double(self.perHour) > 0.0
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - model
+                    x-kubernetes-list-type: map
                   memoryPerGiBHour:
                     description: |-
                       MemoryPerGiBHour is the price of one GiB of memory for one hour, as a

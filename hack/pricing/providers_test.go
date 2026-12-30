@@ -94,17 +94,17 @@ func TestParseAzure(t *testing.T) {
 		item(func(i *azureItem) { i.RetailPrice, i.SkuName = 0.04, "D4s v6 Low Priority" }),
 		item(func(i *azureItem) { i.RetailPrice, i.ProductName = 0.4, "Virtual Machines Dsv6 Series Windows" }),
 		item(func(i *azureItem) { i.RetailPrice, i.Type = 900, "Reservation" }),
-	}, []string{sku}, now)
+	}, azureNames([]string{sku}), []string{sku}, now)
 	require.NoError(t, err)
 	assert.Equal(t, []regionPrices{{
-		region: "eastus", source: azureURL([]string{sku}, "eastus"),
+		region: "eastus", source: azureURL(azureNames([]string{sku}), "eastus"),
 		machines: []machine{{Type: sku, VCPU: 4, MemoryGiB: 16, PerHour: 0.2}},
 	}}, got)
 
-	_, err = parseAzure([]azureItem{item(nil), item(func(i *azureItem) { i.RetailPrice = 0.3 })}, []string{sku}, now)
+	_, err = parseAzure([]azureItem{item(nil), item(func(i *azureItem) { i.RetailPrice = 0.3 })}, "", []string{sku}, now)
 	require.ErrorContains(t, err, "several pay-as-you-go prices for "+sku+" in eastus")
 
-	_, err = parseAzure([]azureItem{item(func(i *azureItem) { i.ArmSkuName = "medium" })}, testTypes, now)
+	_, err = parseAzure([]azureItem{item(func(i *azureItem) { i.ArmSkuName = "medium" })}, "", testTypes, now)
 	require.ErrorContains(t, err, "the size of medium is not known")
 }
 
@@ -128,7 +128,7 @@ func TestParseGCP(t *testing.T) {
 		gcpTable("$146 / 1 month"),
 		gcpTable("$0.2 / 1 hour"),
 		strings.ReplaceAll(gcpTable("$0.3 / 1 hour"), "Default", "Spot"),
-	), testTypes)
+	), gcpPricePage, testTypes, parseGCPUnitTable)
 	require.NoError(t, err)
 	assert.Equal(t, []regionPrices{{
 		region: "us-central1", source: gcpPricePage,
@@ -148,7 +148,7 @@ func TestParseGCP_Errors(t *testing.T) {
 		"memory unit": {gcpPage(strings.Replace(table, "16 GiB", "16 GB", 1)), "is not in GiB"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := parseGCP(tt.page, testTypes)
+			_, err := parseGCP(tt.page, gcpPricePage, testTypes, parseGCPUnitTable)
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}

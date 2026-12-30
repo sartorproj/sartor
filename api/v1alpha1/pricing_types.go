@@ -65,4 +65,14 @@ type PricingConfig struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9]{1,9}(\.[0-9]{1,12})?$`
 	MemoryPerGiBHour string `json:"memoryPerGiBHour,omitempty"`
+
+	// GPUs are your own prices of GPUs, by model. They replace the built-in
+	// machine prices for nodes with that model: such a node costs its GPUs
+	// times perHour, plus its CPU and memory at the prices above or those of
+	// the source.
+	// +optional
+	// +listType=map
+	// +listMapKey=model
+	// +kubebuilder:validation:MaxItems=64
+	GPUs []GPUPrice `json:"gpus,omitempty"`
 }

@@ -8,6 +8,8 @@
 
 # Re-include data embedded with go:embed
 !internal/pricing/prices.json
+!internal/pricing/gpu_machines.json
+!internal/gpu/models.json
 !internal/metrics/clickhouse/queries/**/*.sql
 !internal/targetkind/presets/*.yaml
 

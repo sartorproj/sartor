@@ -173,7 +173,10 @@ func parseAWSMachine(record []string, columns map[string]int) (machine, error) {
 	if !ok {
 		return machine{}, fmt.Errorf("%s: memory %q is not in GiB", m.Type, record[columns["Memory"]])
 	}
-	var errs [3]error
+	var errs [4]error
+	if i, ok := columns["GPU"]; ok && record[i] != "" && record[i] != "NA" {
+		m.GPUs, errs[3] = strconv.ParseFloat(record[i], 64)
+	}
 	m.VCPU, errs[0] = strconv.ParseFloat(record[columns["vCPU"]], 64)
 	m.MemoryGiB, errs[1] = strconv.ParseFloat(memory, 64)
 	m.PerHour, errs[2] = strconv.ParseFloat(record[columns["PricePerUnit"]], 64)
