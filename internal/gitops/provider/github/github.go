@@ -29,6 +29,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/httptransport"
 	"github.com/sartorproj/sartor/internal/redact"
 )
 
@@ -79,7 +80,7 @@ func New(cfg Config) (*Provider, error) {
 	var ts oauth2.TokenSource
 	sent := &credentials{}
 	if cfg.IsApp() {
-		src, err := newAppTokenSource(cfg, http.DefaultClient)
+		src, err := newAppTokenSource(cfg, httptransport.NewClient(http.DefaultTransport, 0))
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +90,7 @@ func New(cfg Config) (*Provider, error) {
 		ts = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: cfg.Token})
 	}
 
-	client, err := newGitHubClient(oauth2.NewClient(ctx, ts), cfg.BaseURL)
+	client, err := newGitHubClient(httptransport.NewClient(oauth2.NewClient(ctx, ts).Transport, 0), cfg.BaseURL)
 	if err != nil {
 		return nil, err
 	}

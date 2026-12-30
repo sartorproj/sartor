@@ -22,7 +22,7 @@ kubectl port-forward -n monitoring svc/prometheus 9090 &
 sartor scan --metrics-url http://localhost:9090
 ```
 
-`--metrics-url` may hold credentials (`https://user:password@...`), a path prefix and query parameters. They are not printed. Bearer tokens are not supported.
+`--metrics-url` may hold credentials (`https://user:password@...`), a path prefix and query parameters. They are not printed. Bearer tokens are not supported. If the server redirects to another host name, subdomain or port, use its final address: with credentials, such a redirect is not followed.
 
 ### Several clusters
 

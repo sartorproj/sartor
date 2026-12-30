@@ -32,6 +32,9 @@ const placeholder = "REDACTED"
 // VictoriaMetrics.
 var publicParams = map[string]bool{"extra_label": true, "extra_filters": true, "extra_filters[]": true}
 
+// HasSecret reports whether URL would remove a part of raw.
+func HasSecret(raw string) bool { return URL(raw) != raw }
+
 var paramNameRE = regexp.MustCompile(`^[\w.\[\]-]+$`)
 
 // URL returns raw without the user, the password and the fragment, and with

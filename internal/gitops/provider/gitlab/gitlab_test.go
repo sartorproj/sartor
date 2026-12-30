@@ -38,6 +38,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider/gitlab/gitlabtest"
 	"github.com/sartorproj/sartor/internal/gitops/provider/providertest"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/httptransport/redirecttest"
 )
 
 const testProject = "acme/platform/git.ops"
@@ -598,6 +599,20 @@ func TestRedirects(t *testing.T) {
 	gitlab := connect(t, server)
 	gitlab.projects[testProject] = &project{ID: 40}
 	require.ErrorContains(t, gitlab.CreateBranch(t.Context(), testProject, "a", "main"), "redirects a POST request, which is not followed")
+}
+
+func TestRedirectsToAnotherServer(t *testing.T) {
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			redirecttest.Refused(t, func(t *testing.T, server *httptest.Server, address string) error {
+				t.Helper()
+				p, err := New(Config{Token: "example-token", BaseURL: address,
+					CA: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})})
+				require.NoError(t, err)
+				return call(t.Context(), p)
+			})
+		})
+	}
 }
 
 func recordOf(pr *provider.PullRequest) *autoscalingv1alpha1.ChangeRecord {

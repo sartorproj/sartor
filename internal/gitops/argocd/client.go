@@ -80,12 +80,9 @@ func NewClient(cfg Config, k8sClient client.Client) *Client {
 	}
 
 	return &Client{
-		config: cfg,
-		httpClient: &http.Client{
-			Transport: transports.Get(cfg.InsecureSkipVerify),
-			Timeout:   cfg.Timeout,
-		},
-		k8sClient: k8sClient,
+		config:     cfg,
+		httpClient: httptransport.NewClient(transports.Get(cfg.InsecureSkipVerify), cfg.Timeout),
+		k8sClient:  k8sClient,
 	}
 }
 

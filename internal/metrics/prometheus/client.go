@@ -54,7 +54,9 @@ type Config struct {
 	// series, skipping the probe and the pod-name fallback.
 	OwnerJoinOnly bool
 	// Transport sends the requests; nil uses a default one, configured with
-	// InsecureSkipVerify, which a given Transport ignores.
+	// InsecureSkipVerify, which a given Transport ignores. If it adds
+	// credentials, it must not leave redirects to its caller; see
+	// httptransport.NewClient.
 	Transport http.RoundTripper
 	// GETOnly sends every query as GET instead of trying POST first.
 	GETOnly bool
@@ -74,15 +76,10 @@ type Client struct {
 type basicAuthRoundTripper struct {
 	username string
 	password string
-	// host, when set, is the only one that gets the credentials.
-	host string
-	rt   http.RoundTripper
+	rt       http.RoundTripper
 }
 
 func (b *basicAuthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if b.host != "" && req.URL.Host != b.host {
-		return b.rt.RoundTrip(req)
-	}
 	req = req.Clone(req.Context())
 	req.SetBasicAuth(b.username, b.password)
 	return b.rt.RoundTrip(req)
@@ -157,7 +154,7 @@ func NewClient(cfg Config) (*Client, error) {
 		}
 	} else if user != nil {
 		password, _ := user.Password()
-		rt = &basicAuthRoundTripper{username: user.Username(), password: password, host: endpoint.Host, rt: rt}
+		rt = &basicAuthRoundTripper{username: user.Username(), password: password, rt: rt}
 	}
 	if len(params) > 0 {
 		rt = &queryParamsRoundTripper{params: params, rt: rt}
@@ -166,10 +163,11 @@ func NewClient(cfg Config) (*Client, error) {
 		rt = getOnlyRoundTripper{rt: rt}
 	}
 
-	client, err := api.NewClient(api.Config{
-		Address:      endpoint.String(),
-		RoundTripper: rt,
-	})
+	httpClient := &http.Client{Transport: rt}
+	if cfg.Username != "" || cfg.Token != "" || redact.HasSecret(cfg.URL) {
+		httpClient = httptransport.NewClient(rt, 0)
+	}
+	client, err := api.NewClient(api.Config{Address: endpoint.String(), Client: httpClient})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Prometheus client: %w", err)
 	}

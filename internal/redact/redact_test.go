@@ -55,6 +55,7 @@ func TestURL(t *testing.T) {
 		"http://user:12#a=secret@vm":           "",
 	} {
 		assert.Equal(t, want, URL(raw), raw)
+		assert.Equal(t, want != raw, HasSecret(raw), raw)
 	}
 }
 

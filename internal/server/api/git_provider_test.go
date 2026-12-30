@@ -150,7 +150,7 @@ func TestGitProviderCheckWithoutCredentials(t *testing.T) {
 	}{
 		"github refuses":     {gitHub, userInfo + answers(401) + "?token=" + secret, tokenOnly, "ConnectionFailed", "401 refused: Bearer REDACTED"},
 		"github unreachable": {gitHub, userInfo + closed, tokenOnly, "ConnectionFailed", `Get "http://127.0.0.1:1/api/v3/user": dial tcp`},
-		"github redirects":   {gitHub, "http://" + redirects, tokenOnly, "ConnectionFailed", `Get "http://127.0.0.1:1/login": dial tcp`},
+		"github redirects":   {gitHub, "http://" + redirects, tokenOnly, "ConnectionFailed", "redirects to http://127.0.0.1:1, which is not followed"},
 		"github port":        {gitHub, "http://user:" + secret + "/@" + closed, tokenOnly, "ConnectionFailed", "invalid gitProvider.baseURL: expected"},
 		"github slash":       {gitHub, "http://user:12/" + secret + "@" + closed, tokenOnly, "ConnectionFailed", "invalid gitProvider.baseURL: expected"},
 		"github escape":      {gitHub, "http://user:%zz" + secret + "@" + closed, tokenOnly, "ConnectionFailed", "invalid gitProvider.baseURL: expected"},

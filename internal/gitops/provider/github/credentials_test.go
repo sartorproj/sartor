@@ -211,7 +211,7 @@ func TestErrorsHaveNoCredentials(t *testing.T) {
 		"redirect": {func(w http.ResponseWriter, _ *http.Request, sent string) {
 			w.Header().Set("Location", "http://127.0.0.1:1/login?header="+url.QueryEscape(sent))
 			w.WriteHeader(http.StatusTemporaryRedirect)
-		}, "http://127.0.0.1:1/login"},
+		}, " redirects to http://127.0.0.1:1, which is not followed"},
 		"not HTTP": {func(w http.ResponseWriter, _ *http.Request, sent string) {
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err == nil {
