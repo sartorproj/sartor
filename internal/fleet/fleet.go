@@ -1,0 +1,423 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fleet
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/factory"
+	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/server/agents"
+	"github.com/sartorproj/sartor/internal/snapshot"
+	"github.com/sartorproj/sartor/internal/targetkind"
+	"github.com/sartorproj/sartor/internal/workload"
+)
+
+// Agents are the agents that are connected to this server.
+type Agents interface {
+	// Connected returns the clusters whose agents have a capability.
+	Connected(capability string) []string
+	Transport(cluster string, background bool) http.RoundTripper
+	SendStatus(ctx context.Context, cluster string, result *agentv1.TailoringStatus) error
+}
+
+// Options configure a Fleet.
+type Options struct {
+	DB       *database.DB
+	Clusters *clusters.Store
+	Agents   Agents
+	// Kubernetes reads the credentials of the metrics backend from Namespace, in
+	// the cluster the server runs in. Settings has the Atelier of that cluster.
+	Kubernetes client.Reader
+	Namespace  string
+	Settings   Settings
+	// Cluster is the name of that cluster.
+	Cluster string
+	// TargetKinds are the kinds a Tailoring can target besides those of Kubernetes.
+	TargetKinds *targetkind.Registry
+	// Interval is the time between two analyses of a Tailoring.
+	Interval time.Duration
+	Log      logr.Logger
+
+	// Now and Jitter are those of the engine.
+	Now    func() time.Time
+	Jitter func(*autoscalingv1alpha1.Tailoring) float64
+}
+
+// Fleet analyzes the Tailorings of the clusters with an agent. Every server has
+// one, and they share the work.
+type Fleet struct {
+	Options
+	started time.Time
+	// timeout and saving are analysisTimeout and savingTime, except in tests.
+	timeout, saving time.Duration
+}
+
+const (
+	analysisKind = "analyze"
+
+	// workers is how many analyses a server runs at once, and perCluster how many
+	// of them can be for one cluster.
+	workers    = 8
+	perCluster = 4
+
+	// analysisTimeout is how long one can take, and savingTime how much of that is
+	// left for its result.
+	analysisTimeout = 10 * time.Minute
+	savingTime      = time.Minute
+
+	syncEvery  = 5 * time.Second
+	sendEvery  = 2 * time.Second
+	checkEvery = time.Minute
+)
+
+// New returns a Fleet. Nothing happens before Run.
+func New(o Options) *Fleet {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &Fleet{Options: o, started: o.Now(), timeout: analysisTimeout, saving: savingTime}
+}
+
+// Run analyzes until ctx ends.
+func (f *Fleet) Run(ctx context.Context) {
+	var running sync.WaitGroup
+	defer running.Wait()
+	running.Go(func() { f.repeat(ctx, "find the Tailorings of the clusters", syncEvery, f.syncJobs) })
+	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
+	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
+	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
+}
+
+// repeat runs fn until ctx ends. Only the first failure in a row is logged.
+func (f *Fleet) repeat(ctx context.Context, what string, every time.Duration, fn func(context.Context) error) {
+	failing := false
+	for {
+		err := fn(ctx)
+		if err != nil && ctx.Err() == nil && !failing {
+			f.Log.Error(err, "Could not "+what+", trying again")
+		}
+		failing = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+func (f *Fleet) pool() jobs.Pool {
+	return jobs.Pool{
+		Kind:    jobs.Kind{Name: analysisKind, Every: f.interval(), Timeout: f.timeout, Run: f.runJob},
+		Workers: workers, PerCluster: perCluster, Clusters: f.ready,
+	}
+}
+
+func (f *Fleet) interval() time.Duration { return cmp.Or(f.Interval, engine.DefaultAnalysisInterval) }
+
+// syncJobs makes sure that there is one job for each Tailoring. It is for the
+// cluster whose agent it needs: that of the workload, or without an agent there,
+// that of the Tailoring. A job is due when its Tailoring was edited, and then
+// finds out whether that calls for an analysis.
+func (f *Fleet) syncJobs(ctx context.Context) error {
+	_, err := f.DB.Exec(ctx, `WITH places AS (
+			SELECT c.id, c.name FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL
+		), wanted AS (
+			SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
+				encode(o.hash, 'hex') AS version
+			FROM cluster_objects o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
+			WHERE o.kind = 'Tailoring' AND o.api_group = 'autoscaling.sartorproj.io'
+		), gone AS (
+			DELETE FROM jobs WHERE id IN (SELECT id FROM jobs j
+				WHERE j.kind = $1 AND NOT EXISTS (SELECT FROM wanted w WHERE w.key = j.key) FOR UPDATE SKIP LOCKED)
+		)
+		INSERT INTO jobs (kind, key, cluster_id, version)
+		SELECT $1, w.key, w.cluster_id, w.version FROM wanted w
+		WHERE NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $1 AND j.key = w.key AND j.cluster_id = w.cluster_id AND j.version = w.version)
+		ORDER BY w.key
+		ON CONFLICT (kind, key) DO UPDATE SET cluster_id = excluded.cluster_id, version = excluded.version, run_at = now()
+			WHERE jobs.cluster_id IS DISTINCT FROM excluded.cluster_id OR jobs.version <> excluded.version`, analysisKind)
+	if err != nil {
+		return err
+	}
+	// A Tailoring can be missing for a while, for example without a permission of
+	// the agent, and then needs its result again.
+	_, err = f.DB.Exec(ctx, `DELETE FROM tailoring_status s WHERE s.updated_at < now() - $1::interval AND NOT EXISTS (
+		SELECT FROM cluster_objects o WHERE o.cluster_id = s.cluster_id AND o.api_group = 'autoscaling.sartorproj.io' AND o.kind = 'Tailoring'
+			AND o.namespace = s.namespace AND o.name = s.name)`, max(keepResults, 2*f.interval()))
+	return err
+}
+
+// keepResults is how long the result for a missing Tailoring is kept.
+const keepResults = 30 * 24 * time.Hour
+
+// ready returns the clusters whose Tailorings this server can analyze now: what
+// is in them is known and up to date, and their metrics can be read from here.
+func (f *Fleet) ready(ctx context.Context) ([]int64, error) {
+	places, err := f.Clusters.Places(ctx)
+	if err != nil {
+		return nil, err
+	}
+	here := f.Agents.Connected(agentlink.CapabilityPromQL)
+	var ids []int64
+	for _, p := range places {
+		// An agent that can't answer queries would never be ready, so the analysis
+		// says that.
+		if p.Complete && p.Connected && (p.Source == clusters.MetricsCentral || !p.CanQuery || slices.Contains(here, p.Name)) {
+			ids = append(ids, p.ID)
+		}
+	}
+	return ids, nil
+}
+
+// interruption is what kept an analysis from reading something, although nothing is
+// wrong with the workload or its metrics: the agent or the database went away.
+type interruption struct{ cause atomic.Pointer[error] }
+
+func (i *interruption) note(ctx context.Context, err error) error {
+	// An error can also mean that there is no time left, which the status has to say.
+	if ctx.Err() != nil {
+		return err
+	}
+	if errors.Is(err, agents.ErrNotConnected) || errors.Is(err, database.ErrUnavailable) {
+		i.cause.CompareAndSwap(nil, &err)
+	}
+	return err
+}
+
+func (i *interruption) err() error {
+	if cause := i.cause.Load(); cause != nil {
+		return fmt.Errorf("the analysis was interrupted: %w", *cause)
+	}
+	return nil
+}
+
+// objects are those of a cluster.
+type objects struct {
+	*snapshot.Reader
+	interrupted *interruption
+}
+
+func (o objects) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return o.interrupted.note(ctx, o.Reader.Get(ctx, key, obj, opts...))
+}
+
+func (o objects) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return o.interrupted.note(ctx, o.Reader.List(ctx, list, opts...))
+}
+
+func (o objects) Memory(ctx context.Context, gk schema.GroupKind, key client.ObjectKey) (workload.Memory, error) {
+	m, err := o.Reader.Memory(ctx, gk, key)
+	return m, o.interrupted.note(ctx, err)
+}
+
+// runJob analyzes one Tailoring if that is due.
+func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
+	cluster, key, err := parseKey(lease.Key)
+	if err != nil {
+		return err
+	}
+	places, err := f.Clusters.Places(ctx)
+	if err != nil {
+		return err
+	}
+	find := func(is func(clusters.Place) bool) *clusters.Place {
+		if i := slices.IndexFunc(places, is); i >= 0 {
+			return &places[i]
+		}
+		return nil
+	}
+	home := find(func(p clusters.Place) bool { return p.ID == cluster })
+	if home == nil {
+		return nil // It was removed.
+	}
+	run := &analysis{fleet: f}
+	own, err := run.open(ctx, home.ID)
+	if err != nil {
+		return err
+	}
+	results := NewStore(f.DB, home.ID, own, f.Settings)
+	results.inTx = lease.InTx
+	results.saving = func(context.Context) (context.Context, error) {
+		// ctx has some time left when that for the analysis is over, and then the
+		// status says so.
+		return ctx, cmp.Or(run.interrupted.err(), ctx.Err())
+	}
+	t, err := results.Tailoring(ctx, key)
+	if err != nil {
+		return client.IgnoreNotFound(err)
+	}
+
+	run.place = *home
+	run.engine = &engine.Engine{
+		Store: results, Cluster: own, WorkloadSource: engine.WorkloadSourceKubernetes, TargetKinds: f.TargetKinds,
+		Metrics: run.source, MetricsCluster: func(string) string { return run.label },
+		AnalysisInterval: f.interval(), ControllerNamespace: f.Namespace, StartedAt: f.started, Now: f.Now, Jitter: f.Jitter,
+	}
+	if name := t.Spec.Target.Cluster; name != "" && name != home.Name {
+		if target := find(func(p clusters.Place) bool { return p.Name == name }); target != nil {
+			run.place = *target
+			if run.engine.Cluster, err = run.open(ctx, target.ID); err != nil {
+				return err
+			}
+		} else {
+			// Without an agent, only the metrics tell about the workload.
+			run.place = clusters.Place{Name: name, Label: name, Source: clusters.MetricsCentral}
+			run.engine.WorkloadSource = engine.WorkloadSourceMetrics
+		}
+	}
+
+	limited, cancel := context.WithTimeout(ctx, f.timeout-f.saving)
+	defer cancel()
+	next, err := run.engine.Run(limited, t, f.Log.WithValues("cluster", home.Name))
+	switch interrupted := cmp.Or(run.interrupted.err(), ctx.Err()); {
+	case interrupted != nil:
+		return interrupted
+	case apierrors.IsNotFound(err):
+		return nil // It was deleted in the meantime.
+	case err != nil:
+		return err
+	}
+	lease.RunAgainIn(next)
+	return nil
+}
+
+func parseKey(key string) (cluster int64, name types.NamespacedName, err error) {
+	parts := strings.Split(key, "/")
+	if len(parts) == 3 {
+		cluster, err = strconv.ParseInt(parts[0], 10, 64)
+	}
+	if len(parts) != 3 || err != nil {
+		return 0, name, fmt.Errorf("the job %q isn't for a Tailoring", key)
+	}
+	return cluster, types.NamespacedName{Namespace: parts[1], Name: parts[2]}, nil
+}
+
+// analysis is one run of an engine.
+type analysis struct {
+	fleet  *Fleet
+	engine *engine.Engine
+	place  clusters.Place
+	// label is the value of the cluster label in the metrics.
+	label       string
+	interrupted interruption
+}
+
+func (a *analysis) open(ctx context.Context, cluster int64) (objects, error) {
+	r, err := snapshot.Open(ctx, a.fleet.DB, cluster)
+	return objects{r, &a.interrupted}, err
+}
+
+func (a *analysis) source(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (src metrics.Source, err error) {
+	src, a.label, err = a.fleet.metricsOf(ctx, atelier, a.place, a.engine.WorkloadSource == engine.WorkloadSourceMetrics, &a.interrupted)
+	return src, err
+}
+
+// metricsOf returns where the usage of the workloads in a cluster comes from, and
+// the value of the cluster label there. There is no other source to fall back to,
+// because results from two of them can't be compared.
+func (f *Fleet) metricsOf(
+	ctx context.Context, atelier *autoscalingv1alpha1.Atelier, place clusters.Place, ownerJoinOnly bool, interrupted *interruption,
+) (src metrics.Source, label string, err error) {
+	if place.Source == clusters.MetricsAgent {
+		if !place.CanQuery {
+			return nil, "", fmt.Errorf("the metrics of the cluster %s come from its agent, which has no metrics backend: "+
+				"set --prometheus-url of the agent or use the central metrics", place.Name)
+		}
+		src, err := prometheus.NewClient(prometheus.Config{
+			URL: agents.MetricsURL, Transport: watched{f.Agents.Transport(place.Name, true), interrupted}, OwnerJoinOnly: ownerJoinOnly,
+		})
+		return src, "", err
+	}
+	if label = place.Label; factory.ClusterLabel(atelier) == "" {
+		if place.Name != f.Cluster {
+			return nil, "", fmt.Errorf("the central metrics can't be told apart by cluster, so those of the cluster %s can't be found: "+
+				"set the cluster label or attribute in the Atelier, or let the agent read them", place.Name)
+		}
+		label = ""
+	}
+	src, err = factory.New(ctx, f.Kubernetes, atelier, f.Namespace, factory.Options{OwnerJoinOnly: ownerJoinOnly})
+	return src, label, err
+}
+
+// watched notices when the agent goes away.
+type watched struct {
+	http.RoundTripper
+	interrupted *interruption
+}
+
+func (w watched) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer, err := w.RoundTripper.RoundTrip(r)
+	return answer, w.interrupted.note(r.Context(), err)
+}
+
+// checkMetrics asks the metrics backends that this server reaches through agents.
+func (f *Fleet) checkMetrics(ctx context.Context) error {
+	places, err := f.Clusters.Places(ctx)
+	if err != nil {
+		return err
+	}
+	here := f.Agents.Connected(agentlink.CapabilityPromQL)
+	var checks sync.WaitGroup
+	errs := make([]error, len(places))
+	for i, p := range places {
+		if p.Source != clusters.MetricsAgent || !slices.Contains(here, p.Name) {
+			continue
+		}
+		checks.Go(func() {
+			ctx, cancel := context.WithTimeout(ctx, checkEvery/2)
+			defer cancel()
+			src, err := prometheus.NewClient(prometheus.Config{URL: agents.MetricsURL, Transport: f.Agents.Transport(p.Name, false)})
+			if err == nil {
+				err = src.CheckConnection(ctx)
+			}
+			problem := ""
+			if err != nil {
+				problem = strings.ToValidUTF8(strings.ReplaceAll(err.Error(), "\x00", ""), "")
+			}
+			if !errors.Is(err, agents.ErrNotConnected) {
+				errs[i] = f.Clusters.SetMetricsCheck(context.WithoutCancel(ctx), p.Name, problem)
+			}
+		})
+	}
+	checks.Wait()
+	return errors.Join(errs...)
+}

@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,6 +41,7 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/secretref"
@@ -165,10 +167,14 @@ func main() {
 		setupLog.Error(err, "unable to accept agents")
 		os.Exit(1)
 	}
+	analyses := agentSettings.newFleet(agentServer, fleet.Options{
+		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Settings: store.Kubernetes{Client: k8sClient},
+		Cluster: clusterName, TargetKinds: targetKinds, Log: ctrl.Log.WithName("analysis"),
+	})
 	if db != nil {
 		go func() {
 			defer close(databaseDone)
-			if err := useDatabase(background, db, k8sClient, clusterName, agentServer, setupLog); err != nil {
+			if err := useDatabase(background, db, k8sClient, clusterName, agentServer, analyses, setupLog); err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
 			}
@@ -356,7 +362,8 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 // useDatabase waits until the database is ready, and then keeps the history in
 // it until ctx ends. Agents can connect from then on.
 func useDatabase(
-	ctx context.Context, db *database.DB, c client.Client, clusterName string, agents *agentServer, log logr.Logger,
+	ctx context.Context, db *database.DB, c client.Client, clusterName string, agents *agentServer, analyses *fleet.Fleet,
+	log logr.Logger,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
 		if ctx.Err() != nil {
@@ -366,6 +373,11 @@ func useDatabase(
 	}
 	if agents != nil {
 		agents.run(ctx)
+	}
+	var running sync.WaitGroup
+	defer running.Wait()
+	if analyses != nil {
+		running.Go(func() { analyses.Run(ctx) })
 	}
 	recorder := history.NewRecorder(store.Kubernetes{Client: c}, clusterName, log)
 	jobs.NewRunner(db, log).Run(ctx, recorder.Job())

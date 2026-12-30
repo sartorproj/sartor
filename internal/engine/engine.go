@@ -28,6 +28,8 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/workload"
@@ -71,6 +73,14 @@ type Engine struct {
 	// APIReader reads the cluster without a cache; defaults to Cluster.
 	APIReader client.Reader
 
+	// Metrics returns where the usage of the target comes from. Defaults to the
+	// source of the Atelier, with a Secret that Cluster reads.
+	Metrics func(context.Context, *autoscalingv1alpha1.Atelier) (metricsapi.Source, error)
+
+	// MetricsCluster returns the value of the cluster label in the metrics for
+	// that of spec.target.cluster. Defaults to the same one.
+	MetricsCluster func(string) string
+
 	// Now returns the current time; defaults to time.Now.
 	Now func() time.Time
 	// Jitter returns the spread offset of a Tailoring in [0, 1); defaults to
@@ -95,6 +105,17 @@ func (e *Engine) Clock() time.Time {
 		return e.Now()
 	}
 	return time.Now()
+}
+
+// metricsSource returns where the usage of the target comes from.
+func (e *Engine) metricsSource(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (metricsapi.Source, error) {
+	if e.Metrics != nil {
+		return e.Metrics(ctx, atelier)
+	}
+	return factory.New(ctx, e.Cluster, atelier, e.ControllerNamespace, factory.Options{
+		// Without the Kubernetes API, ownership always comes from kube-state-metrics.
+		OwnerJoinOnly: e.metricsOnly(),
+	})
 }
 
 // checkStatusWritable returns an error when the store refuses status updates

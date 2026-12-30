@@ -239,7 +239,7 @@ func TestRefusedRequests(t *testing.T) {
 		"/workloads?sort=cpu&sort=memory":                                      "sort",
 		"/workloads?conflicts=maybe":                                           "conflicts",
 		"/workloads?pageSize=0":                                                "pageSize",
-		"/workloads?pageSize=1001":                                              "pageSize",
+		"/workloads?pageSize=1001":                                             "pageSize",
 		"/workloads?pageSize=many":                                             "pageSize",
 		"/changes?pageSize=0":                                                  "pageSize",
 		"/changes?state=draft":                                                 `state: "draft"`,
