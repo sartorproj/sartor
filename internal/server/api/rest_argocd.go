@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/redact"
 )
@@ -187,6 +188,9 @@ func (h *Handler) SyncArgoCDApp(w http.ResponseWriter, r *http.Request) {
 		Prune:    syncReq.Prune,
 		DryRun:   syncReq.DryRun,
 	})
+	h.recordArgoCD(ctx, audit.ArgoCDSync, namespace, name, err, map[string]any{
+		"revision": syncReq.Revision, "prune": syncReq.Prune, "dryRun": syncReq.DryRun,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -237,6 +241,7 @@ func (h *Handler) RefreshArgoCDApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := argoCDClient.Refresh(ctx, name, namespace, hard)
+	h.recordArgoCD(ctx, audit.ArgoCDRefresh, namespace, name, err, map[string]any{"hard": hard})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -246,6 +251,16 @@ func (h *Handler) RefreshArgoCDApp(w http.ResponseWriter, r *http.Request) {
 		Success: result.Success,
 		Message: result.Message,
 	})
+}
+
+func (h *Handler) recordArgoCD(ctx context.Context, action audit.Action, namespace, name string, err error, details map[string]any) {
+	e := audit.Event{
+		Action: action, Object: audit.Object{Type: audit.TypeArgoCDApplication, Namespace: namespace, Name: name}, Details: details,
+	}
+	if err != nil {
+		e.Result, e.Reason = audit.Failed, err.Error()
+	}
+	h.audit.After(ctx, e)
 }
 
 // DetectArgoCDApp detects which ArgoCD application manages a workload.

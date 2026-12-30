@@ -111,7 +111,7 @@ func TestClusters_Setup(t *testing.T) {
 	setup("Wrote a new bootstrap token")
 
 	store := clusters.NewStore(db)
-	require.NoError(t, store.Revoke(t.Context(), "shop"))
+	require.NoError(t, store.Revoke(t.Context(), "shop", keysActor))
 	setup("were revoked")
 	exec("UPDATE agents SET registered_at = now()")
 	setup("was registered before")
@@ -138,6 +138,7 @@ func TestClusters_SetupTwice(t *testing.T) {
 	}
 	wg.Wait()
 	assert.Equal(t, 1, tokens(t, url))
+	assert.Equal(t, []string{"cluster.create", "cluster_token.create"}, events(t, url))
 }
 
 func tokens(t *testing.T, url string) (count int) {
@@ -146,6 +147,14 @@ func tokens(t *testing.T, url string) (count int) {
 		"SELECT count(*) FROM agent_tokens")
 	require.NoError(t, err)
 	return count
+}
+
+func events(t *testing.T, url string) (actions []string) {
+	t.Helper()
+	err := databasetest.Connect(t, url).Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&actions) },
+		"SELECT array_agg(action ORDER BY action) FROM audit_events")
+	require.NoError(t, err)
+	return actions
 }
 
 func TestClusters_SetupFails(t *testing.T) {
@@ -177,6 +186,7 @@ func TestClusters_SetupFails(t *testing.T) {
 	}, secret...)
 	assert.Contains(t, said, `writing the Secret sartor/token: secrets "token" is forbidden`)
 	assert.Zero(t, tokens(t, url), "nobody has it")
+	assert.Empty(t, events(t, url))
 
 	assert.Contains(t, setup(url, dir, interceptor.Funcs{}), "--token-secret is missing")
 	assert.Contains(t, setup(url, "", interceptor.Funcs{}, secret...), "--ca-dir is missing")
@@ -252,7 +262,7 @@ func TestClusters_SetupAfterRemove(t *testing.T) {
 		return result
 	}
 	assert.Equal(t, clusters.SetupNewToken, setup())
-	require.NoError(t, store.Remove(t.Context(), "shop"))
+	require.NoError(t, store.Remove(t.Context(), "shop", keysActor))
 	assert.Equal(t, clusters.SetupNewToken, setup())
 	assert.Equal(t, clusters.SetupHasToken, setup())
 }

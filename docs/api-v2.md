@@ -1,12 +1,12 @@
 # API v2
 
-The API v2 reads what Sartor knows about the workloads of one or several clusters. It works with and without a [database](database.md). The [API v1](api-reference.md) stays as it is.
+The API v2 reads what Sartor knows about the workloads of one or several clusters, and manages [webhooks](webhooks.md). It works with and without a [database](database.md). The [API v1](api-reference.md) stays as it is.
 
 The reference is the OpenAPI document, which every server also serves at `/api/v2/openapi.yaml`: [`api/openapi/v2.yaml`](../api/openapi/v2.yaml).
 
 ## Endpoints
 
-All are `GET`, below `/api/v2`:
+All are below `/api/v2`, and `GET` where nothing else is said:
 
 | Path | Returns |
 |------|---------|
@@ -19,6 +19,10 @@ All are `GET`, below `/api/v2`:
 | `…/metrics`, `…/forecast` | Usage of a container, measured and expected |
 | `/changes` | Pull requests of all workloads, the newest first |
 | `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The same analytics as in the API v1, for all or some clusters and namespaces |
+| `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
+| `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
+| `POST /webhooks/{webhook}/test` | Sends a test event |
+| `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
@@ -52,8 +56,11 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not |
 | 404 | `not_found`, `atelier_not_found` |
 | 405 | `method_not_allowed` |
-| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis |
+| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks` |
+| 412 | `revision_mismatch`: the webhook isn't the one of the `If-Match` header any more |
+| 413 | `request_too_large` |
 | 500 | `internal_error`, also when the metrics backend fails |
+| 501 | `database_required`, `encryption_key_required`: this server isn't set up for it |
 | 503 | `database_unavailable` |
 | 504 | `timeout` |
 
@@ -61,4 +68,4 @@ When the database is away, `/clusters` still answers, but without what the datab
 
 ## Without a database
 
-Everything works. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.
+Everything works, except for `/audit-events` and `/webhooks`, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.

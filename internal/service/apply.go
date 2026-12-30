@@ -17,6 +17,7 @@ limitations under the License.
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
@@ -84,6 +86,8 @@ type ApplyOptions struct {
 	// NewGitProvider creates the Git provider; defaults to
 	// engine.DefaultGitProviderFactory.
 	NewGitProvider engine.GitProviderFactory
+	// Audit records every workload that is written. Nil records nothing.
+	Audit *audit.Log
 }
 
 func (o *ApplyOptions) engine(s *Service) *engine.Engine {
@@ -360,7 +364,7 @@ func (s *Service) Apply(
 	}
 	for _, p := range planned {
 		item := &out.Workloads[p.item]
-		s.applyOne(ctx, r, gitProvider, p, item)
+		s.applyRecorded(ctx, writes.Audit, r, gitProvider, p, item)
 		logger.Info("Applied recommendation", "tailoring", p.Tailoring.Namespace+"/"+p.Tailoring.Name,
 			"cluster", p.Tailoring.Spec.Target.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)
 		if item.Result == ResultApplied {
@@ -370,6 +374,41 @@ func (s *Service) Apply(
 		}
 	}
 	return out, nil
+}
+
+// applyRecorded is applyOne with an event before and after it. Without the first
+// one nothing is written.
+func (s *Service) applyRecorded(
+	ctx context.Context, log *audit.Log, r *engine.Engine, p provider.Provider, w plannedWrite, item *ApplyItem,
+) {
+	target := item.Target
+	operation, err := log.Begin(ctx, audit.Event{
+		Action: audit.RecommendationApply,
+		Object: audit.Object{
+			Type: audit.TypeWorkload, Cluster: target.Cluster, Namespace: target.Namespace,
+			Group: target.Group, Kind: target.Kind, Name: target.Name, Component: target.Component,
+		},
+		Details: map[string]any{"tailoring": item.Tailoring, "changes": item.Changes},
+	})
+	if err != nil {
+		item.Result, item.Message = ResultFailed, "nothing was written: "+err.Error()
+		return
+	}
+	failure := "it stopped unexpectedly"
+	details := map[string]any{}
+	defer func() { operation.End(ctx, failure, details) }()
+	s.applyOne(ctx, r, p, w, item)
+	failure = ""
+	if item.Result != ResultApplied {
+		failure = cmp.Or(item.Message, "it failed")
+		return
+	}
+	for name, value := range map[string]string{"outcome": item.Outcome, "commit": item.CommitSHA, "warning": item.Warning} {
+		if value != "" {
+			details[name] = value
+		}
+	}
+	details["pullRequest"] = item.PullRequest
 }
 
 // applyOne writes one planned workload back to Git and records the result
