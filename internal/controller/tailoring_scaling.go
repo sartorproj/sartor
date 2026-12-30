@@ -32,21 +32,21 @@ import (
 const ConditionTypeAutoscalerConflict = "AutoscalerConflict"
 
 // setConflictCondition reports the autoscaler conflicts of the summary.
-func (r *TailoringReconciler) setConflictCondition(t *autoscalingv1alpha1.Tailoring) {
+func (e *Engine) setConflictCondition(t *autoscalingv1alpha1.Tailoring) {
 	s := t.Status.Scaling
 	if s == nil || len(s.Autoscalers) == 0 {
 		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionTypeAutoscalerConflict)
 		return
 	}
 	if len(s.Conflicts) == 0 {
-		r.setCondition(t, ConditionTypeAutoscalerConflict, metav1.ConditionFalse, "NoConflict", "No two autoscalers act on the same resource")
+		e.setCondition(t, ConditionTypeAutoscalerConflict, metav1.ConditionFalse, "NoConflict", "No two autoscalers act on the same resource")
 		return
 	}
 	msgs := make([]string, 0, len(s.Conflicts))
 	for _, c := range s.Conflicts {
 		msgs = append(msgs, c.Message)
 	}
-	r.setCondition(t, ConditionTypeAutoscalerConflict, metav1.ConditionTrue, "AutoscalersConflict", strings.Join(msgs, "; "))
+	e.setCondition(t, ConditionTypeAutoscalerConflict, metav1.ConditionTrue, "AutoscalersConflict", strings.Join(msgs, "; "))
 }
 
 // alignedResources returns the resources sized for an HPA Utilization target.

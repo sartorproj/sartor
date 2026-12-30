@@ -58,7 +58,7 @@ const (
 // Git is only contacted when --enable-git-writeback is set and the Tailoring
 // is neither paused nor ignored. It returns what was done to autoscalers in the
 // Git file.
-func (r *TailoringReconciler) reconcileGitOps(
+func (e *Engine) reconcileGitOps(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
@@ -66,28 +66,28 @@ func (r *TailoringReconciler) reconcileGitOps(
 	logger logr.Logger,
 ) []writer.AutoscalerNote {
 	if tailoring.Spec.Paused {
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Paused",
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Paused",
 			"Tailoring is paused, recommendations calculated but nothing written to Git")
 		return nil
 	}
 	if tailoring.Status.Ignored {
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, ReasonIgnored,
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, ReasonIgnored,
 			fmt.Sprintf("The last %s was closed with the %s label: recommendations calculated but nothing written to Git",
 				PullRequestWording(&tailoring.Status).Name, SartorIgnoreLabel))
 		return nil
 	}
-	if !r.EnableGitWriteBack || tailoring.Status.LastAnalysis == nil {
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated")
+	if !e.EnableGitWriteBack || tailoring.Status.LastAnalysis == nil {
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated")
 		return nil
 	}
 
 	fail := func(err error) {
 		logger.Error(err, "Git write-back failed")
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
-		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
+		e.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
 	}
 
-	req, plan, err := r.prepareWriteBack(ctx, tailoring, atelier, live, lowConfidenceHold(tailoring, atelier), logger)
+	req, plan, err := e.prepareWriteBack(ctx, tailoring, atelier, live, lowConfidenceHold(tailoring, atelier), logger)
 	if err != nil {
 		fail(err)
 		return nil
@@ -95,12 +95,12 @@ func (r *TailoringReconciler) reconcileGitOps(
 	if len(plan.Skipped) > 0 {
 		logger.Info("Not writing containers whose values must not be lowered", "skipped", plan.Skipped)
 		if len(plan.Updates) == 0 {
-			r.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped, skippedMessage(plan), logger)
+			e.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped, skippedMessage(plan), logger)
 			return nil
 		}
 	}
 
-	gitProvider, err := r.GitProvider(ctx, atelier)
+	gitProvider, err := e.GitProvider(ctx, atelier)
 	if err != nil {
 		fail(err)
 		return nil
@@ -108,7 +108,7 @@ func (r *TailoringReconciler) reconcileGitOps(
 
 	result, err := writeback.Apply(ctx, gitProvider, req)
 	if errors.Is(err, writeback.ErrOtherTarget) {
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonOtherTargetPullRequest,
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonOtherTargetPullRequest,
 			"Recommendations calculated, but nothing written to Git: "+err.Error())
 		return nil
 	}
@@ -117,7 +117,7 @@ func (r *TailoringReconciler) reconcileGitOps(
 		return nil
 	}
 
-	r.RecordWriteBack(tailoring, req, result)
+	e.RecordWriteBack(tailoring, req, result)
 	RecordPRMessage(tailoring, req, result)
 	if result.PR != nil {
 		logger.Info("Git write-back done", "outcome", result.Outcome, "pr", result.PR.URL)
@@ -127,7 +127,7 @@ func (r *TailoringReconciler) reconcileGitOps(
 		message = skippedMessage(plan)
 	}
 	message += ShortfallText(result, req.Provider)
-	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", message)
+	e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", message)
 	return result.Autoscalers
 }
 
@@ -139,17 +139,17 @@ func (r *TailoringReconciler) reconcileGitOps(
 // live requests and limits per container. live must have an entry for every
 // container of the workload, because a Helm write-back is refused when several
 // are not excluded. It reads the FitProfile but neither Secrets nor Git.
-func (r *TailoringReconciler) PrepareWriteBack(
+func (e *Engine) PrepareWriteBack(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	live map[string]autoscalingv1alpha1.ResourceRequirements,
 	logger logr.Logger,
 ) (writeback.Request, writeback.Plan, error) {
-	return r.prepareWriteBack(ctx, tailoring, atelier, live, nil, logger)
+	return e.prepareWriteBack(ctx, tailoring, atelier, live, nil, logger)
 }
 
-func (r *TailoringReconciler) prepareWriteBack(
+func (e *Engine) prepareWriteBack(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
@@ -169,7 +169,7 @@ func (r *TailoringReconciler) prepareWriteBack(
 		return writeback.Request{}, writeback.Plan{}, err
 	}
 
-	if req.Definition, err = r.targetDefinition(tailoring.TargetIdentity()); err != nil {
+	if req.Definition, err = e.targetDefinition(tailoring.TargetIdentity()); err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
 	}
 
@@ -194,7 +194,7 @@ func (r *TailoringReconciler) prepareWriteBack(
 	recommendations := slices.DeleteFunc(slices.Clone(tailoring.Status.LastAnalysis.Containers),
 		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return slices.Contains(excluded, c.Name) })
 
-	guard := r.writeBackGuard(ctx, tailoring, atelier, logger)
+	guard := e.writeBackGuard(ctx, tailoring, atelier, logger)
 	guard.Hold = hold
 	plan := writeback.BuildPlan(recommendations, live, guard)
 	req.NoShrink = guard.NoShrink
@@ -210,7 +210,7 @@ func (r *TailoringReconciler) prepareWriteBack(
 	req.Current = plan.Current
 	req.Live = live
 	req.Autoscalers = tailoring.Status.Autoscalers
-	req.LiveFromPods = r.metricsOnly()
+	req.LiveFromPods = e.metricsOnly()
 	req.AlignedResources = alignedResources(tailoring)
 	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Undetected = undetectedThrottling(tailoring, plan)
@@ -220,9 +220,9 @@ func (r *TailoringReconciler) prepareWriteBack(
 
 // targetDefinition returns how to change the target's resource, nil for a
 // Deployment, StatefulSet or DaemonSet without a definition.
-func (r *TailoringReconciler) targetDefinition(target autoscalingv1alpha1.TargetIdentity) (*targetkind.Definition, error) {
-	if r.TargetKinds != nil {
-		if d := r.TargetKinds.Lookup(schema.GroupKind{Group: target.Group, Kind: target.Kind}); d != nil {
+func (e *Engine) targetDefinition(target autoscalingv1alpha1.TargetIdentity) (*targetkind.Definition, error) {
+	if e.TargetKinds != nil {
+		if d := e.TargetKinds.Lookup(schema.GroupKind{Group: target.Group, Kind: target.Kind}); d != nil {
 			return d, nil
 		}
 	}
@@ -264,14 +264,14 @@ func containerRoles(a *autoscalingv1alpha1.AnalysisResult) map[string]autoscalin
 
 // GitProvider creates the Git provider from the credentials Secret that the
 // Atelier references, read from the controller namespace only.
-func (r *TailoringReconciler) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
-	return newGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
+func (e *Engine) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
+	return newGitProvider(ctx, e.Client, atelier, e.ControllerNamespace, e.NewGitProvider)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring
 // status: the branch, the pull request, its change record and the PRCreated
 // condition.
-func (r *TailoringReconciler) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
+func (e *Engine) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
 	tailoring.Status.BranchName = req.Branch
 	newPR := result.PR != nil &&
 		(result.PR.Number != tailoring.Status.PRNumber || result.PR.URL != tailoring.Status.PRUrl)
@@ -289,10 +289,10 @@ func (r *TailoringReconciler) RecordWriteBack(tailoring *autoscalingv1alpha1.Tai
 		tailoring.Status.PRNumber = result.PR.Number
 		tailoring.Status.PRUrl = result.PR.URL
 		tailoring.Status.PRState = autoscalingv1alpha1.PRStateOpen
-		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionTrue, string(result.Outcome),
+		e.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionTrue, string(result.Outcome),
 			fmt.Sprintf("%s: %s", provider.Sentence(provider.WordingFor(req.Provider).Numbered(result.PR.Number)), result.PR.URL))
 	}
-	recordWrittenChange(&tailoring.Status, req, result, r.clock())
+	recordWrittenChange(&tailoring.Status, req, result, e.clock())
 }
 
 // buildWriteBackRequest validates the Tailoring's writeBack spec without contacting Git.
@@ -349,16 +349,16 @@ func buildWriteBackRequest(
 }
 
 // writeBackGuard collects the limits applied to every value written to Git.
-func (r *TailoringReconciler) writeBackGuard(
+func (e *Engine) writeBackGuard(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
 	logger logr.Logger,
 ) writeback.Guard {
 	rails := SafetyRails(atelier)
-	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
+	profile := e.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
 	applySafetyRailsOverride(&rails, profile.safetyRails)
-	if d, err := r.targetDefinition(tailoring.TargetIdentity()); err == nil && d != nil {
+	if d, err := e.targetDefinition(tailoring.TargetIdentity()); err == nil && d != nil {
 		rails.RequireCPU()
 	}
 	params := profile.params

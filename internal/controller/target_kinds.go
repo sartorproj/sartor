@@ -86,18 +86,18 @@ func unusableTargetReason(err error) string {
 }
 
 // handleTargetError records why the target could not be read.
-func (r *TailoringReconciler) handleTargetError(
+func (e *Engine) handleTargetError(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger, err error,
 ) (ctrl.Result, error) {
 	if reason := unusableTargetReason(err); reason != "" {
-		return r.handleUnusableTarget(ctx, t, logger, reason, err.Error())
+		return e.handleUnusableTarget(ctx, t, logger, reason, err.Error())
 	}
-	if errors.Is(err, workload.ErrNotFound) || !r.metricsOnly() {
+	if errors.Is(err, workload.ErrNotFound) || !e.metricsOnly() {
 		t.Status.TargetFound = false
-		r.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, ReasonTargetNotFound, err.Error())
-		return r.handleReconcileError(ctx, t, logger, ConditionTypeTargetFound, ReasonTargetNotFound, err.Error())
+		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, ReasonTargetNotFound, err.Error())
+		return e.handleReconcileError(ctx, t, logger, ConditionTypeTargetFound, ReasonTargetNotFound, err.Error())
 	}
-	return r.handleReconcileError(ctx, t, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
+	return e.handleReconcileError(ctx, t, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
 }
 
 func clearUnusableTarget(t *autoscalingv1alpha1.Tailoring) {
@@ -109,15 +109,15 @@ func clearUnusableTarget(t *autoscalingv1alpha1.Tailoring) {
 // handleUnusableTarget records why the target can't be analyzed. The target is
 // not reported as missing, except that nothing can be applied to one that
 // spec.target doesn't name properly.
-func (r *TailoringReconciler) handleUnusableTarget(
+func (e *Engine) handleUnusableTarget(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger, reason, message string,
 ) (ctrl.Result, error) {
 	if reason == ReasonInvalidTarget {
 		t.Status.TargetFound = false
 		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionTypeTargetFound)
 	}
-	r.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, reason, message)
-	return r.handleReconcileError(ctx, t, logger, ConditionTypeAnalyzed, reason, message)
+	e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, reason, message)
+	return e.handleReconcileError(ctx, t, logger, ConditionTypeAnalyzed, reason, message)
 }
 
 // noMetricsMessage says why there is no usage. For runs the error has details.
@@ -138,9 +138,9 @@ func targetFoundMessage(t *workload.Target) string {
 
 // checkOwner sets the OwnedByResource condition. It returns the name of another
 // Tailoring that targets the owner, or "".
-func (r *TailoringReconciler) checkOwner(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger) string {
+func (e *Engine) checkOwner(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger) string {
 	id := t.TargetIdentity()
-	owner, err := r.reader().FindOwner(ctx, id)
+	owner, err := e.reader().FindOwner(ctx, id)
 	if err != nil {
 		// Without the owner, the Tailoring works as if there was none.
 		logger.Error(err, "Failed to find out what generated the target")
@@ -152,7 +152,7 @@ func (r *TailoringReconciler) checkOwner(ctx context.Context, t *autoscalingv1al
 
 	other := ""
 	list := &autoscalingv1alpha1.TailoringList{}
-	if err := r.List(ctx, list); err != nil {
+	if err := e.List(ctx, list); err != nil {
 		logger.Error(err, "Failed to list Tailorings")
 	}
 	for i := range list.Items {
@@ -174,7 +174,7 @@ func (r *TailoringReconciler) checkOwner(ctx context.Context, t *autoscalingv1al
 	if owner.Unreadable != nil {
 		message += fmt.Sprintf(" (it could not be read: %v)", owner.Unreadable)
 	}
-	r.setCondition(t, ConditionTypeOwnedByResource, metav1.ConditionTrue, reason, message)
+	e.setCondition(t, ConditionTypeOwnedByResource, metav1.ConditionTrue, reason, message)
 	return other
 }
 

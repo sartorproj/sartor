@@ -105,17 +105,16 @@ type MCPWriteOptions struct {
 	// WorkloadSource is the controller's --workload-source; it decides how
 	// containers missing from the Git file are handled.
 	WorkloadSource controller.WorkloadSource
-	// TargetKinds is TailoringReconciler.TargetKinds.
+	// TargetKinds is Engine.TargetKinds.
 	TargetKinds *targetkind.Registry
 	// NewGitProvider creates the Git provider; defaults to
 	// controller.DefaultGitProviderFactory.
 	NewGitProvider controller.GitProviderFactory
 }
 
-func (o *MCPWriteOptions) reconciler(c client.Client) *controller.TailoringReconciler {
-	return &controller.TailoringReconciler{
+func (o *MCPWriteOptions) engine(c client.Client) *controller.Engine {
+	return &controller.Engine{
 		Client:              c,
-		Scheme:              c.Scheme(),
 		ControllerNamespace: o.ControllerNamespace,
 		WorkloadSource:      o.WorkloadSource,
 		TargetKinds:         o.TargetKinds,
@@ -697,7 +696,7 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 			return nil, nil, fmt.Errorf("reading the Atelier: %w", err)
 		}
 
-		r := writes.reconciler(h.client)
+		r := writes.engine(h.client)
 		logger := log.FromContext(ctx).WithName("mcp").WithValues("tool", toolApplyRecommendations)
 		out := MCPApplyResult{
 			Matched: len(items), Offset: in.Offset, SkippedByReason: map[string]int{}, Workloads: []MCPApplyItem{},
@@ -804,7 +803,7 @@ func moreWorkloadsMessage(nextOffset *int) string {
 
 // applyOne writes one planned workload back to Git and records the result
 // in the Tailoring status, like the controller does.
-func (h *Handler) applyOne(ctx context.Context, r *controller.TailoringReconciler, p provider.Provider, w plannedWrite, item *MCPApplyItem) {
+func (h *Handler) applyOne(ctx context.Context, r *controller.Engine, p provider.Provider, w plannedWrite, item *MCPApplyItem) {
 	if err := ctx.Err(); err != nil {
 		item.Result, item.Message = applyFailed, fmt.Sprintf("not attempted: %v", err)
 		return

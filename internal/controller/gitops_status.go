@@ -32,7 +32,7 @@ import (
 
 // setGitOpsStatus records which GitOps tools deploy the target. Only with
 // spec.flux.enabled in the Atelier does it read anything for that.
-func (r *TailoringReconciler) setGitOpsStatus(
+func (e *Engine) setGitOpsStatus(
 	ctx context.Context,
 	t *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
@@ -46,12 +46,12 @@ func (r *TailoringReconciler) setGitOpsStatus(
 	options := owner.Options{
 		WriteBack: t.Spec.WriteBack,
 		// Only these kinds are patched, and never for a paused Tailoring.
-		LivePatches: r.OOMPatching && target.Definition == nil && !t.Spec.Paused,
+		LivePatches: e.OOMPatching && target.Definition == nil && !t.Spec.Paused,
 	}
 	if atelier.Spec.Flux != nil && atelier.Spec.Flux.Enabled {
-		var reader client.Reader = r.Client
-		if r.APIReader != nil {
-			reader = r.APIReader
+		var reader client.Reader = e.Client
+		if e.APIReader != nil {
+			reader = e.APIReader
 		}
 		options.Flux = targetkind.FromReader(reader)
 	}

@@ -42,7 +42,7 @@ func recommendationPolicy(atelier *autoscalingv1alpha1.Atelier, t *autoscalingv1
 
 // setRuntimeCapCondition reports whether a runtime cap raised a memory
 // limit; it is removed when no container has a runtime cap.
-func (r *TailoringReconciler) setRuntimeCapCondition(t *autoscalingv1alpha1.Tailoring, results map[string]*policy.Result) {
+func (e *Engine) setRuntimeCapCondition(t *autoscalingv1alpha1.Tailoring, results map[string]*policy.Result) {
 	var clamped, fits []string
 	names := make([]string, 0, len(results))
 	for n := range results {
@@ -63,10 +63,10 @@ func (r *TailoringReconciler) setRuntimeCapCondition(t *autoscalingv1alpha1.Tail
 	}
 	switch {
 	case len(clamped) > 0:
-		r.setCondition(t, ConditionTypeRuntimeMemoryCap, metav1.ConditionTrue, "LimitRaisedForRuntimeCap",
+		e.setCondition(t, ConditionTypeRuntimeMemoryCap, metav1.ConditionTrue, "LimitRaisedForRuntimeCap",
 			strings.Join(clamped, "; ")+" Lower the runtime cap together with the memory limit to shrink it.")
 	case len(fits) > 0:
-		r.setCondition(t, ConditionTypeRuntimeMemoryCap, metav1.ConditionFalse, "LimitFitsRuntimeCap",
+		e.setCondition(t, ConditionTypeRuntimeMemoryCap, metav1.ConditionFalse, "LimitFitsRuntimeCap",
 			"The recommended memory limit leaves room for the runtime cap of "+strings.Join(fits, ", "))
 	default:
 		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionTypeRuntimeMemoryCap)

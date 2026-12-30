@@ -55,7 +55,7 @@ func profileOptions(t *autoscalingv1alpha1.Tailoring, profile resolvedFitProfile
 // setProfileRecommendation records rec with an existing FitProfile that has
 // about its settings, and names the settings in the FitProfileResolved
 // condition when they were applied.
-func (r *TailoringReconciler) setProfileRecommendation(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
+func (e *Engine) setProfileRecommendation(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 	rec *autoscalingv1alpha1.ProfileRecommendation, active resolvedFitProfile, logger logr.Logger) {
 	if rec == nil {
 		t.Status.ProfileRecommendation = nil
@@ -65,14 +65,14 @@ func (r *TailoringReconciler) setProfileRecommendation(ctx context.Context, t *a
 		ref := t.Spec.FitProfileRef
 		rec.FitProfileRef = &ref
 	} else if p := pattern.Pattern(rec.Pattern); p != pattern.Unknown {
-		ref, err := r.matchingFitProfile(ctx, t, p.Profile())
+		ref, err := e.matchingFitProfile(ctx, t, p.Profile())
 		if err != nil {
 			logger.Error(err, "Failed to look for a FitProfile with the recommended settings")
 		}
 		rec.FitProfileRef = ref
 	}
 	if rec.Applied {
-		r.setCondition(t, ConditionTypeFitProfileResolved, metav1.ConditionTrue, ReasonRecommendedProfileApplied,
+		e.setCondition(t, ConditionTypeFitProfileResolved, metav1.ConditionTrue, ReasonRecommendedProfileApplied,
 			fmt.Sprintf("Using %s instead of FitProfile %s", appliedProfileText(rec), active.ref))
 	}
 	t.Status.ProfileRecommendation = rec
@@ -81,7 +81,7 @@ func (r *TailoringReconciler) setProfileRecommendation(ctx context.Context, t *a
 // matchingFitProfile returns the FitProfile that sizes workloads about like
 // want, from the namespace of the Tailoring or the one its FitProfile is in;
 // nil without one. Of several, the highest priority wins, then the name.
-func (r *TailoringReconciler) matchingFitProfile(ctx context.Context, t *autoscalingv1alpha1.Tailoring, want pattern.Profile) (*autoscalingv1alpha1.FitProfileRef, error) {
+func (e *Engine) matchingFitProfile(ctx context.Context, t *autoscalingv1alpha1.Tailoring, want pattern.Profile) (*autoscalingv1alpha1.FitProfileRef, error) {
 	namespaces := []string{t.Namespace}
 	if ns := t.Spec.FitProfileRef.Namespace; ns != "" && ns != t.Namespace {
 		namespaces = append(namespaces, ns)
@@ -89,7 +89,7 @@ func (r *TailoringReconciler) matchingFitProfile(ctx context.Context, t *autosca
 	registry := recommender.NewCalculator().GetRegistry()
 	for _, ns := range namespaces {
 		list := &autoscalingv1alpha1.FitProfileList{}
-		if err := r.List(ctx, list, client.InNamespace(ns)); err != nil {
+		if err := e.List(ctx, list, client.InNamespace(ns)); err != nil {
 			return nil, fmt.Errorf("failed to list FitProfiles in %s: %w", ns, err)
 		}
 		slices.SortFunc(list.Items, func(a, b autoscalingv1alpha1.FitProfile) int {

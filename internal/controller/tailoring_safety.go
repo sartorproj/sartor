@@ -47,7 +47,7 @@ const (
 )
 
 // setProvisioning records whether the workload has too much or too little.
-func (r *TailoringReconciler) setProvisioning(t *autoscalingv1alpha1.Tailoring, p analysis.Provisioning) {
+func (e *Engine) setProvisioning(t *autoscalingv1alpha1.Tailoring, p analysis.Provisioning) {
 	t.Status.Provisioning = p.State
 	status := metav1.ConditionUnknown
 	if p.Under != nil {
@@ -56,7 +56,7 @@ func (r *TailoringReconciler) setProvisioning(t *autoscalingv1alpha1.Tailoring, 
 			status = metav1.ConditionTrue
 		}
 	}
-	r.setCondition(t, ConditionTypeUnderProvisioned, status, p.Reason, p.Message)
+	e.setCondition(t, ConditionTypeUnderProvisioned, status, p.Reason, p.Message)
 }
 
 // noShrink returns the containers of the last analysis whose cpu or memory
@@ -98,7 +98,7 @@ func skippedMessage(plan writeback.Plan) string {
 // withholdWriteBack reports why the recommendation is not written now. The one
 // thing that does not wait is a value the open pull request lowers for a
 // container that ran short since: merging it would make things worse.
-func (r *TailoringReconciler) withholdWriteBack(
+func (e *Engine) withholdWriteBack(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
@@ -106,21 +106,21 @@ func (r *TailoringReconciler) withholdWriteBack(
 	reason, message string,
 	logger logr.Logger,
 ) {
-	result, err := r.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
+	result, err := e.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
 	if err != nil {
 		logger.Error(err, "Failed to correct the open pull request")
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reasonWriteBackFailed,
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reasonWriteBackFailed,
 			fmt.Sprintf("Check %s before merging it: it may lower values of a container that ran short, and it could not be corrected: %v",
 				PullRequestWording(&tailoring.Status).Numbered(tailoring.Status.PRNumber), err))
 		return
 	}
-	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reason, message+ShortfallText(result, string(atelier.Spec.GitProvider.Type)))
+	e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reason, message+ShortfallText(result, string(atelier.Spec.GitProvider.Type)))
 }
 
 // correctOpenPullRequest sets the values the open pull request lowers for
 // containers that ran short back to the live ones. It does not start the
 // cooldown again, which would delay the raise these containers need.
-func (r *TailoringReconciler) correctOpenPullRequest(
+func (e *Engine) correctOpenPullRequest(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
@@ -128,11 +128,11 @@ func (r *TailoringReconciler) correctOpenPullRequest(
 	logger logr.Logger,
 ) (*writeback.Result, error) {
 	s := &tailoring.Status
-	if !r.EnableGitWriteBack || s.Ignored || s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen ||
+	if !e.EnableGitWriteBack || s.Ignored || s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen ||
 		s.LastAnalysis == nil || s.LastAnalysis.Explanation == nil || len(noShrink(s.LastAnalysis.Explanation)) == 0 {
 		return nil, nil
 	}
-	req, _, err := r.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
+	req, _, err := e.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
 	if err != nil || !writeback.OpenLowers(req) {
 		return nil, err
 	}
@@ -141,7 +141,7 @@ func (r *TailoringReconciler) correctOpenPullRequest(
 	if component := req.Workload.Component; component != "" {
 		req.CommitMessage += " (" + component + ")"
 	}
-	gitProvider, err := r.GitProvider(ctx, atelier)
+	gitProvider, err := e.GitProvider(ctx, atelier)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +154,7 @@ func (r *TailoringReconciler) correctOpenPullRequest(
 	if result != nil && result.CommitSHA != "" {
 		logger.Info("Corrected the open pull request", "pr", result.PR.URL, "corrected", result.Shortfall.Corrected)
 		req.Updates = nil
-		recordWrittenChange(s, req, result, r.clock())
+		recordWrittenChange(s, req, result, e.clock())
 	}
 	return result, err
 }

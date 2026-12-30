@@ -134,19 +134,22 @@ type TailoringReconciler struct {
 	startedAt time.Time
 }
 
-// analysisInterval returns the configured analysis interval or the default.
-func (r *TailoringReconciler) analysisInterval() time.Duration {
-	if r.AnalysisInterval > 0 {
-		return r.AnalysisInterval
+// engine returns the engine with the current settings.
+func (r *TailoringReconciler) engine() *Engine {
+	return &Engine{
+		Client:              r.Client,
+		AnalysisInterval:    r.AnalysisInterval,
+		ControllerNamespace: r.ControllerNamespace,
+		EnableGitWriteBack:  r.EnableGitWriteBack,
+		NewGitProvider:      r.NewGitProvider,
+		WorkloadSource:      r.WorkloadSource,
+		TargetKinds:         r.TargetKinds,
+		OOMPatching:         r.OOMPatching,
+		APIReader:           r.APIReader,
+		Now:                 r.now,
+		Jitter:              r.jitter,
+		StartedAt:           r.startedAt,
 	}
-	return DefaultAnalysisInterval
-}
-
-func (r *TailoringReconciler) clock() time.Time {
-	if r.now != nil {
-		return r.now()
-	}
-	return time.Now()
 }
 
 // +kubebuilder:rbac:groups=autoscaling.sartorproj.io,resources=tailorings,verbs=get;list;watch;create;update;patch;delete
@@ -164,6 +167,7 @@ func (r *TailoringReconciler) clock() time.Time {
 // Reconcile implements the reconciliation loop for Tailoring resources.
 func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
+	e := r.engine()
 
 	// Fetch the Tailoring instance
 	tailoring := &autoscalingv1alpha1.Tailoring{}
@@ -174,9 +178,9 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
-	if dueIn := r.analysisDueIn(tailoring); dueIn > 0 {
+	if dueIn := e.analysisDueIn(tailoring); dueIn > 0 {
 		logger.V(1).Info("Last analysis is fresh, skipping", "name", tailoring.Name, "namespace", tailoring.Namespace, "nextAnalysisIn", dueIn)
-		r.recordTarget(ctx, tailoring, logger)
+		e.recordTarget(ctx, tailoring, logger)
 		return ctrl.Result{RequeueAfter: dueIn}, nil
 	}
 
@@ -186,162 +190,162 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		logger.Info("The target changed, discarding the last analysis", "from", before.String(), "to", tailoring.Status.ObservedTarget.String())
 	}
 
-	if err := r.checkStatusWritable(ctx, tailoring); err != nil {
+	if err := e.checkStatusWritable(ctx, tailoring); err != nil {
 		logger.Error(err, "Tailoring can't be analyzed until its spec is corrected", "name", tailoring.Name, "namespace", tailoring.Namespace)
-		return ctrl.Result{RequeueAfter: r.analysisInterval()}, nil
+		return ctrl.Result{RequeueAfter: e.analysisInterval()}, nil
 	}
 
 	// Get the Atelier configuration
-	atelier, err := r.getAtelier(ctx)
+	atelier, err := e.getAtelier(ctx)
 	if err != nil {
 		logger.Error(err, "Failed to get Atelier")
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeReady, ReasonAtelierNotFound, err.Error())
+		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeReady, ReasonAtelierNotFound, err.Error())
 	}
 	clearNotReady(tailoring, ReasonAtelierNotFound)
 
-	promClient, err := factory.New(ctx, r.Client, atelier, r.ControllerNamespace, factory.Options{
+	promClient, err := factory.New(ctx, e.Client, atelier, e.ControllerNamespace, factory.Options{
 		// Without the Kubernetes API, ownership always comes from kube-state-metrics.
-		OwnerJoinOnly: r.metricsOnly(),
+		OwnerJoinOnly: e.metricsOnly(),
 	})
 	if err != nil {
 		logger.Error(err, "Failed to create metrics client")
 		reason, message := metricsSourceFailure(atelier, err)
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, reason, message)
+		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, reason, message)
 	}
 
-	target, view, err := r.readWorkload(ctx, tailoring, promClient, logger)
+	target, view, err := e.readWorkload(ctx, tailoring, promClient, logger)
 	if err != nil {
 		logger.Error(err, "Failed to read target workload")
-		return r.handleTargetError(ctx, tailoring, logger, err)
+		return e.handleTargetError(ctx, tailoring, logger, err)
 	}
 	tailoring.Status.TargetFound = true
 	tailoring.Status.PodSource = target.PodSource()
-	r.setCondition(tailoring, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", targetFoundMessage(target))
+	e.setCondition(tailoring, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", targetFoundMessage(target))
 	clearNotReady(tailoring, ReasonTargetNotFound)
 	clearUnusableTarget(tailoring)
 	if tailoring.Spec.WriteBack.IncludeInitContainers {
 		view.IncludeSidecars()
 	}
 	currentResources := view.Current
-	ownerTargeted := r.checkOwner(ctx, tailoring, logger)
-	r.setWorkloadStatus(tailoring, view)
-	r.setGitOpsStatus(ctx, tailoring, atelier, target, view)
+	ownerTargeted := e.checkOwner(ctx, tailoring, logger)
+	e.setWorkloadStatus(tailoring, view)
+	e.setGitOpsStatus(ctx, tailoring, atelier, target, view)
 
-	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
+	profile := e.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
 	if target.LastRuns() > 0 {
 		profile.sizeRuns(target.ID.Kind)
 	}
-	input, windowFallback := r.analysisInput(atelier, tailoring, target, view, profile)
+	input, windowFallback := e.analysisInput(atelier, tailoring, target, view, profile)
 	result, err := analysis.Analyze(ctx, promClient, input)
 	var calcErr *analysis.CalculationError
 	switch {
 	case errors.Is(err, analysis.ErrNoMetrics):
 		logger.Info("No metrics found for target workload")
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "NoMetrics", noMetricsMessage(target, err))
+		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "NoMetrics", noMetricsMessage(target, err))
 	case errors.As(err, &calcErr):
 		logger.Error(err, "Failed to calculate recommendations")
-		r.setFitProfileCondition(tailoring, profile)
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "CalculationError", err.Error())
+		e.setFitProfileCondition(tailoring, profile)
+		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "CalculationError", err.Error())
 	case err != nil:
 		logger.Error(err, "Failed to get container metrics")
-		return r.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
+		return e.handleReconcileError(ctx, tailoring, logger, ConditionTypeAnalyzed, "MetricsQueryError", err.Error())
 	}
 	recommendations := result.Recommendations
 
-	r.setFitProfileCondition(tailoring, profile)
-	r.setProfileRecommendation(ctx, tailoring, result.Profile, profile, logger)
+	e.setFitProfileCondition(tailoring, profile)
+	e.setProfileRecommendation(ctx, tailoring, result.Profile, profile, logger)
 	tailoring.Status.Scaling = result.Scaling
-	r.setRuntimeCapCondition(tailoring, result.Policy)
-	r.setProvisioning(tailoring, result.Provisioning)
-	r.setConfidence(tailoring, result.Analysis.Confidence)
-	r.setConflictCondition(tailoring)
-	r.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
+	e.setRuntimeCapCondition(tailoring, result.Policy)
+	e.setProvisioning(tailoring, result.Provisioning)
+	e.setConfidence(tailoring, result.Analysis.Confidence)
+	e.setConflictCondition(tailoring)
+	e.setScalingPointCondition(tailoring, recommendations, currentResources, assumedKeptBy(tailoring))
 	identity := tailoring.TargetIdentity()
 	tailoring.Status.ObservedTarget = &identity
 	tailoring.Status.LastAnalysis = result.Analysis
 	tailoring.Status.RecommendationHistory = appendRecommendation(tailoring.Status.RecommendationHistory, result.Analysis, result.Analysis.Timestamp.Time)
 	tailoring.Status.ObservedGeneration = tailoring.Generation
 	tailoring.Status.ConsecutiveFailures = 0
-	r.verifyChanges(ctx, promClient, tailoring, input, logger)
-	tailoring.Status.NextAnalysisTime = &metav1.Time{Time: r.nextAnalysisAt(tailoring)}
+	e.verifyChanges(ctx, promClient, tailoring, input, logger)
+	tailoring.Status.NextAnalysisTime = &metav1.Time{Time: e.nextAnalysisAt(tailoring)}
 	switch {
 	case profile.fallback != "":
-		r.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, ReasonFitProfileFallback,
+		e.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, ReasonFitProfileFallback,
 			strings.TrimSpace("Resource analysis completed with a fallback: "+profile.fallback+" "+windowFallback))
 	case windowFallback != "":
-		r.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, ReasonInvalidAnalysisWindow,
+		e.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, ReasonInvalidAnalysisWindow,
 			"Resource analysis completed with a fallback: "+windowFallback)
 	default:
-		r.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, "AnalysisComplete", "Resource analysis completed")
+		e.setCondition(tailoring, ConditionTypeAnalyzed, metav1.ConditionTrue, "AnalysisComplete", "Resource analysis completed")
 	}
 
 	// Check if Tailoring is paused (dry-run mode)
 	if tailoring.Spec.Paused {
 		logger.Info("Tailoring is paused, skipping Cut creation")
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Paused", "Tailoring is paused, recommendations calculated but no Cut created")
-		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Paused", "Tailoring is paused, recommendations calculated but no Cut created")
+		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
 	}
 
 	if reason, message := withheld(target, ownerTargeted); reason != "" {
 		logger.Info("Nothing is written to Git", "reason", reason, "message", message)
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reason, message)
-		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reason, message)
+		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
 	}
 
 	if len(view.Disagreeing) > 0 {
 		logger.Info("Pods disagree on requests/limits, skipping write-back until the next analysis", "containers", view.Disagreeing)
-		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonPodsDisagree,
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonPodsDisagree,
 			fmt.Sprintf("Pods of the target report different requests/limits for %s (e.g. during a rollout); write-back skipped until the next analysis",
 				strings.Join(view.Disagreeing, ", ")))
-		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
+		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
 	}
 
-	if r.EnableGitWriteBack {
-		if same, err := r.unchanged(ctx, read); err != nil || !same {
+	if e.EnableGitWriteBack {
+		if same, err := e.unchanged(ctx, read); err != nil || !same {
 			logger.Info("The Tailoring was changed during the analysis, starting over", "name", tailoring.Name, "namespace", tailoring.Namespace)
 			return ctrl.Result{RequeueAfter: time.Second}, err
 		}
 	}
 
 	// Check cooldown period
-	if !r.checkCooldownPeriod(tailoring, atelier) {
+	if !e.checkCooldownPeriod(tailoring, atelier) {
 		logger.Info("Cooldown period not elapsed, skipping PR creation")
-		r.withholdWriteBack(ctx, tailoring, atelier, currentResources, "CooldownActive", "Cooldown period has not elapsed", logger)
-		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
+		e.withholdWriteBack(ctx, tailoring, atelier, currentResources, "CooldownActive", "Cooldown period has not elapsed", logger)
+		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
 	}
 
 	// Check if changes exceed threshold
 	minChangePercent := MinChangePercent(atelier)
 	if !result.NeedsHigherLimit && !recommender.ShouldCreateCut(recommendations, currentResources, minChangePercent) {
 		logger.Info("Changes do not exceed threshold, skipping PR creation")
-		r.withholdWriteBack(ctx, tailoring, atelier, currentResources, "BelowThreshold", "Resource changes below threshold", logger)
-		return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
+		e.withholdWriteBack(ctx, tailoring, atelier, currentResources, "BelowThreshold", "Resource changes below threshold", logger)
+		return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
 	}
 
-	if notes := r.reconcileGitOps(ctx, tailoring, atelier, currentResources, logger); len(notes) > 0 {
+	if notes := e.reconcileGitOps(ctx, tailoring, atelier, currentResources, logger); len(notes) > 0 {
 		keptBy := map[string]bool{}
 		for _, n := range notes {
 			if n.Kind == writer.KindScaledObject && n.KeepsScalingPoint {
 				keptBy[n.Name] = true
 			}
 		}
-		r.setScalingPointCondition(tailoring, recommendations, currentResources, keptBy)
+		e.setScalingPointCondition(tailoring, recommendations, currentResources, keptBy)
 	}
-	return r.updateStatusAndRequeue(ctx, tailoring, read, logger)
+	return e.updateStatusAndRequeue(ctx, tailoring, read, logger)
 }
 
 // checkStatusWritable returns an error when the API server refuses status
 // updates because of an unreadable analysisWindow in the spec, as Kubernetes
 // before 1.33 does. Without a saved status every retry would analyze again,
 // and open another pull request after the last one was closed.
-func (r *TailoringReconciler) checkStatusWritable(ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring) error {
+func (e *Engine) checkStatusWritable(ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring) error {
 	if tailoring.Spec.AnalysisWindow == nil {
 		return nil
 	}
 	if _, err := tailoring.Spec.AnalysisWindow.Parse(); err == nil {
 		return nil
 	}
-	if err := r.Status().Update(ctx, tailoring.DeepCopy(), client.DryRunAll); apierrors.IsInvalid(err) {
+	if err := e.Status().Update(ctx, tailoring.DeepCopy(), client.DryRunAll); apierrors.IsInvalid(err) {
 		return err
 	}
 	return nil
@@ -349,7 +353,7 @@ func (r *TailoringReconciler) checkStatusWritable(ctx context.Context, tailoring
 
 // analysisInput resolves the settings of the analysis of tailoring.
 // windowFallback says which analysis window could not be read, if any.
-func (r *TailoringReconciler) analysisInput(
+func (e *Engine) analysisInput(
 	atelier *autoscalingv1alpha1.Atelier,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	target *workload.Target,
@@ -380,36 +384,36 @@ func (r *TailoringReconciler) analysisInput(
 		SafetyRails:         safetyRails,
 		MinChangePercent:    MinChangePercent(atelier),
 		Profile:             profileOptions(tailoring, profile),
-		Now:                 r.clock,
+		Now:                 e.clock,
 	}, windowFallback
 }
 
 // updateStatusAndRequeue persists the status after an analysis and schedules
 // the next one. The status write itself does not trigger a reconcile because
 // the controller only reacts to generation (spec) changes.
-func (r *TailoringReconciler) updateStatusAndRequeue(
+func (e *Engine) updateStatusAndRequeue(
 	ctx context.Context,
 	tailoring, read *autoscalingv1alpha1.Tailoring,
 	logger logr.Logger,
 ) (ctrl.Result, error) {
-	if err := r.saveAnalysis(ctx, tailoring, read); err != nil {
+	if err := e.saveAnalysis(ctx, tailoring, read); err != nil {
 		logger.Error(err, "Failed to update status")
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: max(r.analysisDueIn(tailoring), time.Second)}, nil
+	return ctrl.Result{RequeueAfter: max(e.analysisDueIn(tailoring), time.Second)}, nil
 }
 
 // handleReconcileError records a failed analysis and retries with exponential
 // backoff (persisted in the status, so restarts and spec edits keep it).
-func (r *TailoringReconciler) handleReconcileError(
+func (e *Engine) handleReconcileError(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	logger logr.Logger,
 	conditionType, reason, message string,
 ) (ctrl.Result, error) {
-	r.setCondition(tailoring, conditionType, metav1.ConditionFalse, reason, message)
-	wait := r.scheduleRetry(tailoring)
-	if updateErr := r.Status().Update(ctx, tailoring); updateErr != nil {
+	e.setCondition(tailoring, conditionType, metav1.ConditionFalse, reason, message)
+	wait := e.scheduleRetry(tailoring)
+	if updateErr := e.Status().Update(ctx, tailoring); updateErr != nil {
 		logger.Error(updateErr, "Failed to update status")
 	}
 	return ctrl.Result{RequeueAfter: wait}, nil
@@ -438,7 +442,7 @@ func applySafetyRailsOverride(safetyRails *recommender.SafetyRails, override *au
 const defaultCooldown = 7 * 24 * time.Hour
 
 // checkCooldownPeriod checks if the cooldown period has elapsed since the last PR update.
-func (r *TailoringReconciler) checkCooldownPeriod(tailoring *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) bool {
+func (e *Engine) checkCooldownPeriod(tailoring *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) bool {
 	if tailoring.Status.LastPRUpdateTime == nil {
 		return true // No previous PR, cooldown doesn't apply
 	}
@@ -461,9 +465,9 @@ func MinChangePercent(atelier *autoscalingv1alpha1.Atelier) int32 {
 }
 
 // getAtelier retrieves the Atelier configuration.
-func (r *TailoringReconciler) getAtelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, error) {
+func (e *Engine) getAtelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, error) {
 	atelierList := &autoscalingv1alpha1.AtelierList{}
-	if err := r.List(ctx, atelierList); err != nil {
+	if err := e.List(ctx, atelierList); err != nil {
 		return nil, fmt.Errorf("failed to list Ateliers: %w", err)
 	}
 
@@ -524,7 +528,7 @@ type resolvedFitProfile struct {
 // configuration. A missing FitProfile falls back to the percentile strategy
 // with default parameters, invalid parameters to default parameters, and an
 // unknown strategy to the percentile strategy; fallback records why.
-func (r *TailoringReconciler) resolveFitProfile(
+func (e *Engine) resolveFitProfile(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	registry *strategy.StrategyRegistry,
@@ -541,7 +545,7 @@ func (r *TailoringReconciler) resolveFitProfile(
 	}
 
 	fitProfile := &autoscalingv1alpha1.FitProfile{}
-	if err := r.Get(ctx, key, fitProfile); err != nil {
+	if err := e.Get(ctx, key, fitProfile); err != nil {
 		logger.Error(err, "Failed to get FitProfile, falling back to the percentile strategy", "fitProfile", res.ref)
 		if apierrors.IsNotFound(err) {
 			res.fallback = fmt.Sprintf("FitProfile %s not found; using the percentile strategy with default parameters", res.ref)
@@ -600,17 +604,17 @@ func (p *resolvedFitProfile) sizeRuns(kind string) {
 }
 
 // setFitProfileCondition records whether the FitProfile was used as configured.
-func (r *TailoringReconciler) setFitProfileCondition(tailoring *autoscalingv1alpha1.Tailoring, profile resolvedFitProfile) {
+func (e *Engine) setFitProfileCondition(tailoring *autoscalingv1alpha1.Tailoring, profile resolvedFitProfile) {
 	if profile.fallback != "" {
-		r.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionFalse, ReasonFitProfileFallback, profile.fallback)
+		e.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionFalse, ReasonFitProfileFallback, profile.fallback)
 		return
 	}
-	r.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionTrue, "FitProfileResolved",
+	e.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionTrue, "FitProfileResolved",
 		fmt.Sprintf("Using FitProfile %s with the %s strategy", profile.ref, profile.strategy))
 }
 
 // setCondition sets a condition on the Tailoring status.
-func (r *TailoringReconciler) setCondition(tailoring *autoscalingv1alpha1.Tailoring, conditionType string, status metav1.ConditionStatus, reason, message string) {
+func (e *Engine) setCondition(tailoring *autoscalingv1alpha1.Tailoring, conditionType string, status metav1.ConditionStatus, reason, message string) {
 	condition := metav1.Condition{
 		Type:               conditionType,
 		Status:             status,
@@ -642,7 +646,7 @@ func tailoringPredicates() predicate.Predicate {
 // SetupWithManager sets up the controller with the Manager.
 func (r *TailoringReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.startedAt.IsZero() {
-		r.startedAt = r.clock()
+		r.startedAt = r.engine().clock()
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&autoscalingv1alpha1.Tailoring{}, builder.WithPredicates(tailoringPredicates())).

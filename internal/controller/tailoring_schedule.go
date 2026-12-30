@@ -31,9 +31,9 @@ const maxStartupSpread = 10 * time.Minute
 
 // spreadOffset returns the Tailoring's stable offset in [0, 1), used to spread
 // analyses of many Tailorings over time instead of querying all at once.
-func (r *TailoringReconciler) spreadOffset(t *autoscalingv1alpha1.Tailoring) float64 {
-	if r.jitter != nil {
-		return r.jitter(t)
+func (e *Engine) spreadOffset(t *autoscalingv1alpha1.Tailoring) float64 {
+	if e.Jitter != nil {
+		return e.Jitter(t)
 	}
 	key := string(t.UID)
 	if key == "" {
@@ -50,14 +50,14 @@ func scale(d time.Duration, f float64) time.Duration {
 
 // startupSpread is the window for first analyses: a tenth of the interval, at
 // most maxStartupSpread.
-func (r *TailoringReconciler) startupSpread() time.Duration {
-	return min(r.analysisInterval()/10, maxStartupSpread)
+func (e *Engine) startupSpread() time.Duration {
+	return min(e.analysisInterval()/10, maxStartupSpread)
 }
 
 // failureBackoff is the wait after the n-th consecutive failure:
 // DefaultRequeueInterval doubled per failure, capped at the analysis interval.
-func (r *TailoringReconciler) failureBackoff(failures int32) time.Duration {
-	interval := r.analysisInterval()
+func (e *Engine) failureBackoff(failures int32) time.Duration {
+	interval := e.analysisInterval()
 	if failures < 1 {
 		failures = 1
 	}
@@ -71,50 +71,50 @@ func (r *TailoringReconciler) failureBackoff(failures int32) time.Duration {
 // Spec changes do not make it due earlier: they are picked up by the next
 // scheduled analysis, so edits never cause extra queries. Only a change of the
 // target does, once, because nothing in the status applies to the new one.
-func (r *TailoringReconciler) nextAnalysisAt(t *autoscalingv1alpha1.Tailoring) time.Time {
+func (e *Engine) nextAnalysisAt(t *autoscalingv1alpha1.Tailoring) time.Time {
 	// The status is about another workload, and so is its schedule.
 	if t.TargetChanged() {
-		return r.clock()
+		return e.clock()
 	}
-	o := r.spreadOffset(t)
+	o := e.spreadOffset(t)
 	var due time.Time
 	switch last := t.Status.LastAnalysis; {
 	case t.Status.ConsecutiveFailures > 0 && t.Status.NextAnalysisTime != nil:
 		due = t.Status.NextAnalysisTime.Time
 	case last != nil && !last.Timestamp.IsZero():
-		due = last.Timestamp.Add(r.analysisInterval() + scale(r.analysisInterval()/10, o))
+		due = last.Timestamp.Add(e.analysisInterval() + scale(e.analysisInterval()/10, o))
 	default:
-		due = t.CreationTimestamp.Add(scale(r.startupSpread(), o))
+		due = t.CreationTimestamp.Add(scale(e.startupSpread(), o))
 	}
 	// Analyses that fell due while the controller was down are spread after
 	// its start instead of all running at once.
-	if !r.startedAt.IsZero() && due.Before(r.startedAt) {
-		due = r.startedAt.Add(scale(r.startupSpread(), o))
+	if !e.StartedAt.IsZero() && due.Before(e.StartedAt) {
+		due = e.StartedAt.Add(scale(e.startupSpread(), o))
 	}
 	return due
 }
 
 // analysisDueIn returns how long until the Tailoring needs a new analysis;
 // zero means now.
-func (r *TailoringReconciler) analysisDueIn(t *autoscalingv1alpha1.Tailoring) time.Duration {
-	remaining := r.nextAnalysisAt(t).Sub(r.clock())
+func (e *Engine) analysisDueIn(t *autoscalingv1alpha1.Tailoring) time.Duration {
+	remaining := e.nextAnalysisAt(t).Sub(e.clock())
 	if remaining <= 0 {
 		return 0
 	}
-	if limit := r.analysisInterval() + r.analysisInterval()/10; remaining > limit {
+	if limit := e.analysisInterval() + e.analysisInterval()/10; remaining > limit {
 		// Timestamp in the future (clock skew): wait at most one interval.
-		return r.analysisInterval()
+		return e.analysisInterval()
 	}
 	return remaining
 }
 
 // scheduleRetry records a failed analysis and returns the backoff until the
 // next attempt.
-func (r *TailoringReconciler) scheduleRetry(t *autoscalingv1alpha1.Tailoring) time.Duration {
+func (e *Engine) scheduleRetry(t *autoscalingv1alpha1.Tailoring) time.Duration {
 	t.Status.ConsecutiveFailures++
-	backoff := r.failureBackoff(t.Status.ConsecutiveFailures)
-	wait := backoff + scale(backoff/10, r.spreadOffset(t))
-	next := r.clock().Add(wait)
+	backoff := e.failureBackoff(t.Status.ConsecutiveFailures)
+	wait := backoff + scale(backoff/10, e.spreadOffset(t))
+	next := e.clock().Add(wait)
 	t.Status.NextAnalysisTime = &metav1.Time{Time: next}
 	return wait
 }

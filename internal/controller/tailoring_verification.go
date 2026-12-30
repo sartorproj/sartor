@@ -57,7 +57,7 @@ const (
 
 // verifyChanges follows the merged pull requests until it is known whether the
 // workload still had enough cpu and memory with the written values.
-func (r *TailoringReconciler) verifyChanges(
+func (e *Engine) verifyChanges(
 	ctx context.Context, src metricsapi.Source, t *autoscalingv1alpha1.Tailoring, in analysis.Input, logger logr.Logger,
 ) {
 	target := t.TargetIdentity()
@@ -75,31 +75,31 @@ func (r *TailoringReconciler) verifyChanges(
 		}
 		before := c.Verification.Phase
 		if !SameTarget(c.Target, &target) {
-			r.leaveUnverified(c)
+			e.leaveUnverified(c)
 			continue
 		}
 		switch before {
 		case autoscalingv1alpha1.VerificationAwaitingRollout:
-			r.awaitRollout(c, t.Status.Changes[:i], &in.View)
+			e.awaitRollout(c, t.Status.Changes[:i], &in.View)
 		case autoscalingv1alpha1.VerificationObserving:
-			r.observe(ctx, src, c, in, logger)
+			e.observe(ctx, src, c, in, logger)
 		default:
 			continue
 		}
-		c.Verification.CheckedAt = &metav1.Time{Time: r.clock()}
+		c.Verification.CheckedAt = &metav1.Time{Time: e.clock()}
 		if after := c.Verification.Phase; after != before {
 			logger.Info("Verification of a merged pull request", "pr", c.PRUrl, "phase", after, "message", c.Verification.Message)
 		}
 	}
 	if newest != nil {
-		r.setSavingsVerified(t, newest)
+		e.setSavingsVerified(t, newest)
 	}
 }
 
 // awaitRollout starts the observation once the written values are live. newer
 // are the changes after c.
-func (r *TailoringReconciler) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, newer []autoscalingv1alpha1.ChangeRecord, view *analysis.WorkloadView) {
-	v, now := c.Verification, r.clock()
+func (e *Engine) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, newer []autoscalingv1alpha1.ChangeRecord, view *analysis.WorkloadView) {
+	v, now := c.Verification, e.clock()
 	inconclusive := func(format string, args ...any) {
 		v.Phase, v.Message = autoscalingv1alpha1.VerificationInconclusive, fmt.Sprintf(format, args...)
 	}
@@ -135,10 +135,10 @@ func (r *TailoringReconciler) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, 
 // observe looks for signs that the written values are too low. An OOM kill
 // counts right away, throttling only over the whole observation because pods
 // are busier while they start.
-func (r *TailoringReconciler) observe(
+func (e *Engine) observe(
 	ctx context.Context, src metricsapi.Source, c *autoscalingv1alpha1.ChangeRecord, in analysis.Input, logger logr.Logger,
 ) {
-	v, now := c.Verification, r.clock()
+	v, now := c.Verification, e.clock()
 	conclude := func(phase autoscalingv1alpha1.VerificationPhase, message string) { v.Phase, v.Message = phase, message }
 	if c.RolledOutAt == nil || v.ObserveUntil == nil {
 		conclude(autoscalingv1alpha1.VerificationInconclusive, "It is not known when the values became live.")
@@ -199,8 +199,8 @@ func (r *TailoringReconciler) observe(
 // leaveUnverified handles a change of a workload that the Tailoring no longer
 // targets, so that is not looked at. The check goes on when the target is
 // changed back in time.
-func (r *TailoringReconciler) leaveUnverified(c *autoscalingv1alpha1.ChangeRecord) {
-	v, now := c.Verification, r.clock()
+func (e *Engine) leaveUnverified(c *autoscalingv1alpha1.ChangeRecord) {
+	v, now := c.Verification, e.clock()
 	switch v.Phase {
 	case autoscalingv1alpha1.VerificationAwaitingRollout, autoscalingv1alpha1.VerificationObserving:
 	default:
@@ -277,7 +277,7 @@ func replacement(c *autoscalingv1alpha1.ChangeRecord, newer []autoscalingv1alpha
 }
 
 // setSavingsVerified reports the verification of c, the last merged change.
-func (r *TailoringReconciler) setSavingsVerified(t *autoscalingv1alpha1.Tailoring, c *autoscalingv1alpha1.ChangeRecord) {
+func (e *Engine) setSavingsVerified(t *autoscalingv1alpha1.Tailoring, c *autoscalingv1alpha1.ChangeRecord) {
 	status := metav1.ConditionUnknown
 	switch c.Verification.Phase {
 	case autoscalingv1alpha1.VerificationVerified:
@@ -285,7 +285,7 @@ func (r *TailoringReconciler) setSavingsVerified(t *autoscalingv1alpha1.Tailorin
 	case autoscalingv1alpha1.VerificationRegressed:
 		status = metav1.ConditionFalse
 	}
-	r.setCondition(t, ConditionTypeSavingsVerified, status, string(c.Verification.Phase),
+	e.setCondition(t, ConditionTypeSavingsVerified, status, string(c.Verification.Phase),
 		fmt.Sprintf("%s: %s", numberedPullRequest(c), c.Verification.Message))
 }
 

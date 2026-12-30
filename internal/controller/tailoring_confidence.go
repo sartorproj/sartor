@@ -40,7 +40,7 @@ const (
 )
 
 // setConfidence records whether the confidence is too low to lower anything.
-func (r *TailoringReconciler) setConfidence(t *autoscalingv1alpha1.Tailoring, c *autoscalingv1alpha1.AnalysisConfidence) {
+func (e *Engine) setConfidence(t *autoscalingv1alpha1.Tailoring, c *autoscalingv1alpha1.AnalysisConfidence) {
 	if c == nil {
 		return
 	}
@@ -50,7 +50,7 @@ func (r *TailoringReconciler) setConfidence(t *autoscalingv1alpha1.Tailoring, c 
 		text = append(text, fmt.Sprintf("Requests and limits are not lowered automatically until the score is at least %d.", analysis.MediumConfidence))
 	}
 	text[0] = "Confidence is " + text[0] + "."
-	r.setCondition(t, ConditionTypeLowConfidence, status, reason, strings.Join(text, " "))
+	e.setCondition(t, ConditionTypeLowConfidence, status, reason, strings.Join(text, " "))
 }
 
 // confidenceText returns the level with the score, followed by the reasons.

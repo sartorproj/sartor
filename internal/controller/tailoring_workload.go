@@ -68,16 +68,16 @@ const (
 	ReasonPodsDisagree = "PodsDisagree"
 )
 
-func (r *TailoringReconciler) metricsOnly() bool {
-	return r.WorkloadSource == WorkloadSourceMetrics
+func (e *Engine) metricsOnly() bool {
+	return e.WorkloadSource == WorkloadSourceMetrics
 }
 
 // reader reads workloads from the Kubernetes API, or finds out which kinds are
 // supported without it.
-func (r *TailoringReconciler) reader() workload.Reader {
-	reader := workload.Reader{Reader: r.Client, Autoscalers: r.APIReader}
-	if !r.metricsOnly() {
-		reader.TargetKinds = r.TargetKinds
+func (e *Engine) reader() workload.Reader {
+	reader := workload.Reader{Reader: e.Client, Autoscalers: e.APIReader}
+	if !e.metricsOnly() {
+		reader.TargetKinds = e.TargetKinds
 	}
 	return reader
 }
@@ -87,19 +87,19 @@ func (r *TailoringReconciler) reader() workload.Reader {
 // target is gone, workload.ErrInvalidTarget that spec.target must be changed,
 // and workload.ErrForbidden that a permission is missing; others are read
 // failures.
-func (r *TailoringReconciler) readWorkload(
+func (e *Engine) readWorkload(
 	ctx context.Context,
 	t *autoscalingv1alpha1.Tailoring,
 	promClient metricsapi.Source,
 	logger logr.Logger,
 ) (*workload.Target, *analysis.WorkloadView, error) {
-	reader := r.reader()
+	reader := e.reader()
 	target, err := reader.Resolve(ctx, t.TargetIdentity())
 	if err != nil {
 		return nil, nil, err
 	}
 	var view *analysis.WorkloadView
-	if r.metricsOnly() {
+	if e.metricsOnly() {
 		view, err = workload.ReadFromMetrics(ctx, promClient, t.TargetNamespace(), target.Metrics)
 	} else {
 		view, err = reader.ReadTarget(ctx, promClient, target, logger)
@@ -108,7 +108,7 @@ func (r *TailoringReconciler) readWorkload(
 }
 
 // setWorkloadStatus records the detected autoscalers and OOM kills.
-func (r *TailoringReconciler) setWorkloadStatus(t *autoscalingv1alpha1.Tailoring, view *analysis.WorkloadView) {
+func (e *Engine) setWorkloadStatus(t *autoscalingv1alpha1.Tailoring, view *analysis.WorkloadView) {
 	t.Status.Autoscalers = view.Autoscalers
 	t.Status.VPADetected = false
 	for _, a := range view.Autoscalers {
@@ -116,16 +116,16 @@ func (r *TailoringReconciler) setWorkloadStatus(t *autoscalingv1alpha1.Tailoring
 			t.Status.VPADetected = true
 		}
 	}
-	if !r.metricsOnly() {
+	if !e.metricsOnly() {
 		return
 	}
 	t.Status.OOMKilledContainers = view.OOMKilled
 	if len(view.OOMKilled) > 0 {
-		r.setCondition(t, ConditionTypeOOMKilled, metav1.ConditionTrue, "LastTerminationOOMKilled",
+		e.setCondition(t, ConditionTypeOOMKilled, metav1.ConditionTrue, "LastTerminationOOMKilled",
 			fmt.Sprintf("Last termination of %s was an OOM kill; memory is not lowered below the current values",
 				strings.Join(view.OOMKilled, ", ")))
 	} else {
-		r.setCondition(t, ConditionTypeOOMKilled, metav1.ConditionFalse, "NoOOMKills", "No OOM kill reported for the target's pods")
+		e.setCondition(t, ConditionTypeOOMKilled, metav1.ConditionFalse, "NoOOMKills", "No OOM kill reported for the target's pods")
 	}
 }
 
@@ -147,7 +147,7 @@ func assumedKeptBy(t *autoscalingv1alpha1.Tailoring) map[string]bool {
 // setScalingPointCondition flags HPAs whose Utilization targets are relative
 // to requests the recommendation changes. keptBy names ScaledObjects whose
 // triggers were rescaled in Git, so their HPAs keep the scaling point.
-func (r *TailoringReconciler) setScalingPointCondition(
+func (e *Engine) setScalingPointCondition(
 	t *autoscalingv1alpha1.Tailoring,
 	recs []strategy.Recommendation,
 	current map[string]autoscalingv1alpha1.ResourceRequirements,
@@ -178,11 +178,11 @@ func (r *TailoringReconciler) setScalingPointCondition(
 	shifted := writeback.ShiftedHPAs(t.Status.Autoscalers, changed, keptBy)
 	if len(shifted) == 0 {
 		if len(aligned) > 0 {
-			r.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionFalse, "SizedForUtilizationTarget",
+			e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionFalse, "SizedForUtilizationTarget",
 				"The "+strings.Join(aligned, "/")+" requests are sized so the HPA Utilization target matches the typical per-pod usage at the typical replica count")
 			return
 		}
-		r.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionFalse, "ScalingPointKept",
+		e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionFalse, "ScalingPointKept",
 			"No HPA Utilization target depends on a changed request")
 		return
 	}
@@ -191,6 +191,6 @@ func (r *TailoringReconciler) setScalingPointCondition(
 		names = append(names, fmt.Sprintf("%s (%s)", name, strings.Join(res, "/")))
 	}
 	sort.Strings(names)
-	r.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionTrue, "UtilizationRelativeToRequests",
+	e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionTrue, "UtilizationRelativeToRequests",
 		"HPA "+strings.Join(names, ", ")+": Utilization targets are relative to requests; the recommended requests shift the scaling point")
 }

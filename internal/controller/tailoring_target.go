@@ -60,11 +60,11 @@ func observeTarget(t *autoscalingv1alpha1.Tailoring) bool {
 
 // recordTarget saves the target of an analysis made before targets were
 // recorded, so that a later change of it is noticed.
-func (r *TailoringReconciler) recordTarget(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger) {
+func (e *Engine) recordTarget(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger) {
 	if t.Status.LastAnalysis == nil || !observeTarget(t) {
 		return
 	}
-	if err := r.Status().Update(ctx, t); err != nil {
+	if err := e.Status().Update(ctx, t); err != nil {
 		logger.Error(err, "Failed to record the target of the last analysis")
 	}
 }
@@ -122,18 +122,18 @@ func OtherTargetPullRequest(t *autoscalingv1alpha1.Tailoring) *autoscalingv1alph
 // unchanged reports whether the Tailoring is still the one that was read, so
 // that what was calculated for it can be written to Git and recorded. The
 // check does not use the cache, which can miss a pull request just recorded.
-func (r *TailoringReconciler) unchanged(ctx context.Context, read *autoscalingv1alpha1.Tailoring) (bool, error) {
-	current, err := r.readLive(ctx, read)
+func (e *Engine) unchanged(ctx context.Context, read *autoscalingv1alpha1.Tailoring) (bool, error) {
+	current, err := e.readLive(ctx, read)
 	if err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
 	return current.UID == read.UID && current.ResourceVersion == read.ResourceVersion, nil
 }
 
-func (r *TailoringReconciler) readLive(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (*autoscalingv1alpha1.Tailoring, error) {
-	var reader client.Reader = r.Client
-	if r.APIReader != nil {
-		reader = r.APIReader
+func (e *Engine) readLive(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (*autoscalingv1alpha1.Tailoring, error) {
+	var reader client.Reader = e.Client
+	if e.APIReader != nil {
+		reader = e.APIReader
 	}
 	current := &autoscalingv1alpha1.Tailoring{}
 	return current, reader.Get(ctx, client.ObjectKeyFromObject(t), current)
@@ -143,17 +143,17 @@ func (r *TailoringReconciler) readLive(ctx context.Context, t *autoscalingv1alph
 // edited since read, the Tailoring as it was before the analysis, the status is
 // still written: it names the target and the generation it is about, and
 // without it a pull request opened just now would be forgotten.
-func (r *TailoringReconciler) saveAnalysis(ctx context.Context, tailoring, read *autoscalingv1alpha1.Tailoring) error {
-	err := r.Status().Update(ctx, tailoring)
+func (e *Engine) saveAnalysis(ctx context.Context, tailoring, read *autoscalingv1alpha1.Tailoring) error {
+	err := e.Status().Update(ctx, tailoring)
 	if !apierrors.IsConflict(err) {
 		return err
 	}
-	current, getErr := r.readLive(ctx, tailoring)
+	current, getErr := e.readLive(ctx, tailoring)
 	if getErr != nil || current.UID != read.UID || !equality.Semantic.DeepEqual(current.Status, read.Status) {
 		return err
 	}
 	current.Status = tailoring.Status
-	if err := r.Status().Update(ctx, current); err != nil {
+	if err := e.Status().Update(ctx, current); err != nil {
 		return err
 	}
 	*tailoring = *current

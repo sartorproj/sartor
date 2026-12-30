@@ -244,7 +244,7 @@ func (r *PullRequestReconciler) fetchPullRequest(
 // gitAccess returns the Git provider and the Tailoring's repository, resolved
 // as the write-back resolves them.
 func (r *PullRequestReconciler) gitAccess(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (provider.Provider, string, error) {
-	atelier, err := (&TailoringReconciler{Client: r.Client}).getAtelier(ctx)
+	atelier, err := (&Engine{Client: r.Client}).getAtelier(ctx)
 	if err != nil {
 		return nil, "", err
 	}
