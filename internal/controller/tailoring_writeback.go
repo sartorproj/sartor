@@ -428,6 +428,7 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 			P99CPU:    quantityString(c.P99CPU),
 			P95Memory: quantityString(c.P95Memory),
 			P99Memory: quantityString(c.P99Memory),
+			Runs:      last.Runs != nil,
 		}
 	}
 	opts := writer.PRDescriptionOptions{
@@ -446,13 +447,13 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 		Undetected:       undetectedThrottling(tailoring, plan),
 	}
 	if ex := last.Explanation; ex != nil {
-		opts.Policy = policyLines(ex.Policy)
+		opts.Policy = policyLines(ex.Policy, last.Runs != nil)
 	}
 	return opts
 }
 
 // policyLines describes the applied recommendation policy for the PR body.
-func policyLines(p *autoscalingv1alpha1.AppliedPolicy) []string {
+func policyLines(p *autoscalingv1alpha1.AppliedPolicy, runs bool) []string {
 	if p == nil {
 		return nil
 	}
@@ -464,8 +465,12 @@ func policyLines(p *autoscalingv1alpha1.AppliedPolicy) []string {
 	if p.CPULimit == autoscalingv1alpha1.CPULimitRatio {
 		cpuLimit = fmt.Sprintf("%s (%s x request)", cpuLimit, p.CPULimitRatio)
 	}
+	peak := fmt.Sprintf("P%d working set of the busiest pod", p.MemoryRequestPercentile)
+	if runs {
+		peak = "highest working set of a pod in the last runs"
+	}
 	return []string{
-		fmt.Sprintf("Memory requests cover the P%d working set of the busiest pod", p.MemoryRequestPercentile),
+		"Memory requests cover the " + peak,
 		"Memory limit policy: " + memLimit,
 		"CPU limit policy: " + cpuLimit,
 		"Runtime memory cap guard: " + p.RuntimeMemoryCap,

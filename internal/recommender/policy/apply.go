@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender/runtimecap"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
@@ -36,6 +37,8 @@ type ContainerInput struct {
 	// PeakPodMemory is the configured percentile of the busiest pod's
 	// memory working set; nil when unknown.
 	PeakPodMemory *resource.Quantity
+	// Runs is set when the usage is the highest of that many runs.
+	Runs int
 	// VPABaseline is true when the memory request was lowered to a VPA
 	// baseline: the VPA covers the peaks, so no peak floor applies to the
 	// request and the limit stays above it.
@@ -189,18 +192,18 @@ func (c *container) memory() {
 		if c.rec.Limits.Memory.Cmp(*observedPeak) < 0 {
 			before := copyQ(c.rec.Limits.Memory)
 			c.setMemory(strategy.MemoryLimit, observedPeak, "observedPeakFloor",
-				"Raised to the strategy's memory limit (P99 working set of the busiest pod plus the limits buffer, "+
+				"Raised to the strategy's memory limit ("+c.peakName(99)+" plus the limits buffer, "+
 					"within the change rails), so usage peaks stay below the limit", "observedPeak", observedPeak)
 			c.followLimit()
 			c.guard(autoscalingv1alpha1.GuardObservedPeak, ResourceMemory, true,
 				"The memory limit was raised from %s to %s, the strategy's memory limit "+
-					"(P99 working set of the busiest pod plus the limits buffer, within the change rails)%s.",
-				quantityText(before), quantityText(observedPeak), c.lerSuffix())
+					"(%s plus the limits buffer, within the change rails)%s.",
+				quantityText(before), quantityText(observedPeak), c.peakName(99), c.lerSuffix())
 		} else {
 			c.guard(autoscalingv1alpha1.GuardObservedPeak, ResourceMemory, false,
 				"The memory limit %s covers the strategy's memory limit "+
-					"(P99 working set of the busiest pod plus the limits buffer, within the change rails: %s).",
-				quantityText(c.rec.Limits.Memory), quantityText(observedPeak))
+					"(%s plus the limits buffer, within the change rails: %s).",
+				quantityText(c.rec.Limits.Memory), c.peakName(99), quantityText(observedPeak))
 		}
 	}
 	c.memoryLimitRail()
@@ -217,19 +220,35 @@ func (c *container) lerSuffix() string {
 	return ""
 }
 
+// peakName names the usage of the busiest pod.
+func (c *container) peakName(percentile int32) string {
+	if c.ci.Runs > 0 {
+		return "highest working set of a pod in " + metrics.RunsText(c.ci.Runs)
+	}
+	return fmt.Sprintf("P%d working set of the busiest pod", percentile)
+}
+
+// UsageName names the cpu usage that a request is calculated from.
+func UsageName(runs int) string {
+	if runs > 0 {
+		return "highest usage"
+	}
+	return "P95"
+}
+
 // peakPodFloor keeps the memory request at least at the configured
 // percentile of the busiest pod: memory cannot be throttled, so sizing
 // from an average over pods leaves the busiest pod short.
 func (c *container) peakPodFloor() {
 	peak, req := c.ci.PeakPodMemory, c.rec.Requests.Memory
-	pct := c.in.Config.MemoryRequestPercentile
+	name := c.peakName(c.in.Config.MemoryRequestPercentile)
 	if peak == nil {
 		return
 	}
 	if c.ci.VPABaseline {
 		c.guard(autoscalingv1alpha1.GuardPeakPodMemory, ResourceMemory, false,
-			"The memory request is the VPA baseline (%s); the VPA raises it towards the P%d working set of the busiest pod (%s) when usage grows.",
-			quantityText(req), pct, quantityText(peak))
+			"The memory request is the VPA baseline (%s); the VPA raises it towards the %s (%s) when usage grows.",
+			quantityText(req), name, quantityText(peak))
 		return
 	}
 	floor := peak
@@ -238,14 +257,14 @@ func (c *container) peakPodFloor() {
 	}
 	if req.Cmp(*floor) >= 0 {
 		c.guard(autoscalingv1alpha1.GuardPeakPodMemory, ResourceMemory, false,
-			"The memory request %s covers the P%d working set of the busiest pod (%s).", quantityText(req), pct, quantityText(peak))
+			"The memory request %s covers the %s (%s).", quantityText(req), name, quantityText(peak))
 		return
 	}
 	c.setMemory(strategy.MemoryRequest, floor, "peakPodFloor",
-		fmt.Sprintf("Raised to the P%d working set of the busiest pod: memory cannot be throttled, so the busiest pod must fit, not the average pod", pct),
+		fmt.Sprintf("Raised to the %s: memory cannot be throttled, so the busiest pod must fit, not the average pod", name),
 		"peakPod", peak)
 	c.guard(autoscalingv1alpha1.GuardPeakPodMemory, ResourceMemory, true,
-		"The memory request was raised from %s to %s, the P%d working set of the busiest pod.", quantityText(req), quantityText(floor), pct)
+		"The memory request was raised from %s to %s, the %s.", quantityText(req), quantityText(floor), name)
 }
 
 // memoryLimitRail keeps a limit derived from the policy within the

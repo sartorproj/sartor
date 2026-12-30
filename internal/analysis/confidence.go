@@ -109,16 +109,21 @@ func readConfidence(ctx context.Context, src metricsapi.Source, in *Input, metri
 }
 
 func (ci *confidenceInput) score() *autoscalingv1alpha1.AnalysisConfidence {
-	var reasons []autoscalingv1alpha1.ConfidenceReason
-	for _, r := range []*autoscalingv1alpha1.ConfidenceReason{
+	return scored([]*autoscalingv1alpha1.ConfidenceReason{
 		ci.history(), ci.rollout(), ci.shortLivedPods(), ci.quietWindow(), ci.windowsDisagree(), ci.missingSignals(),
-	} {
+	}, ci.windows())
+}
+
+// scored takes the impact of all reasons off the score. Some can be nil.
+func scored(all []*autoscalingv1alpha1.ConfidenceReason, windows []autoscalingv1alpha1.WindowUsage) *autoscalingv1alpha1.AnalysisConfidence {
+	var reasons []autoscalingv1alpha1.ConfidenceReason
+	for _, r := range all {
 		if r != nil && r.Impact > 0 {
 			reasons = append(reasons, *r)
 		}
 	}
 	sort.SliceStable(reasons, func(i, j int) bool { return reasons[i].Impact > reasons[j].Impact })
-	out := &autoscalingv1alpha1.AnalysisConfidence{Score: 100, Reasons: reasons, Windows: ci.windows()}
+	out := &autoscalingv1alpha1.AnalysisConfidence{Score: 100, Reasons: reasons, Windows: windows}
 	for _, r := range reasons {
 		out.Score -= r.Impact
 	}
@@ -324,16 +329,22 @@ func (ci *confidenceInput) missingSignals() *autoscalingv1alpha1.ConfidenceReaso
 		usage = usage || (ci.longer > 0 && !ok)
 	}
 	_, from := ci.dataFrom()
-	var missing []string
-	for _, m := range []struct {
-		missing bool
-		text    string
-	}{
+	return missingSignalsReason([]missingSignal{
 		{throttling, "cpu throttling"},
 		{ooms, "OOM kills"},
 		{usage, "how the usage compares with earlier weeks"},
 		{from == nil && !usage, "how far back the usage goes"},
-	} {
+	})
+}
+
+type missingSignal struct {
+	missing bool
+	text    string
+}
+
+func missingSignalsReason(signals []missingSignal) *autoscalingv1alpha1.ConfidenceReason {
+	var missing []string
+	for _, m := range signals {
 		if m.missing {
 			missing = append(missing, m.text)
 		}

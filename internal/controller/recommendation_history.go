@@ -81,6 +81,10 @@ func recommendationPoint(analysis *autoscalingv1alpha1.AnalysisResult, now time.
 		replicas := *analysis.Replicas
 		point.Replicas = &replicas
 	}
+	if analysis.PodSecondsPerDay != nil {
+		seconds := *analysis.PodSecondsPerDay
+		point.PodSecondsPerDay = &seconds
+	}
 	if len(analysis.Containers) == 0 {
 		return point
 	}

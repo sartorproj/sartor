@@ -61,6 +61,9 @@ type Input struct {
 	ExcludeContainers []string
 	// Containers limits the analysis to these containers; nil means all.
 	Containers []string
+	// LastRuns is set for pods that run to completion. They are sized from the
+	// highest usage in that many of the last runs in Window.
+	LastRuns int
 	// WriteBackType decides whether recommended VPA bounds can be written.
 	WriteBackType autoscalingv1alpha1.WriteBackType
 
@@ -96,6 +99,9 @@ type WorkloadView struct {
 	// Disagreeing and OOMKilled are only known in metrics-only mode.
 	Disagreeing []string
 	OOMKilled   []string
+	// NoNewRuns is true for pods that run to completion when no other run is
+	// expected, so there is nothing a change could save.
+	NoNewRuns bool
 	// RollingOut is true while pods of an earlier version are not replaced
 	// yet. In metrics-only mode it is not known, but Disagreeing is.
 	RollingOut bool
@@ -149,7 +155,15 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 		in.MinChangePercent = DefaultMinChangePercent
 	}
 
-	metrics, err := src.GetContainerMetrics(ctx, in.Namespace, in.Workload, in.Window)
+	var metrics []metricsapi.ContainerMetrics
+	var runs *runState
+	var err error
+	if in.LastRuns > 0 {
+		in.sizeFromRuns()
+		runs, metrics, err = readRuns(ctx, src, &in)
+	} else {
+		metrics, err = src.GetContainerMetrics(ctx, in.Namespace, in.Workload, in.Window)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -158,12 +172,22 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 		metrics = slices.DeleteFunc(metrics, func(m metricsapi.ContainerMetrics) bool { return !slices.Contains(in.Containers, m.ContainerName) })
 	}
 	if len(metrics) == 0 {
+		if runs != nil {
+			return nil, runs.noRunMetrics(&in)
+		}
 		return nil, ErrNoMetrics
 	}
 
-	peakNotes := setPeakPodMemory(ctx, src, &in, metrics, logger)
-
-	safety := readSafety(ctx, src, &in, metrics, logger)
+	var peakNotes map[string][]string
+	var safety safetyState
+	var scalingSignals scalingSignalsReader
+	if runs != nil {
+		safety = readRunSafety(ctx, src, &in, metrics, logger)
+	} else {
+		peakNotes = setPeakPodMemory(ctx, src, &in, metrics, logger)
+		safety = readSafety(ctx, src, &in, metrics, logger)
+		scalingSignals = src
+	}
 	history := &historyReader{src: src, in: &in}
 	profile := recommendProfile(ctx, &in, metrics, &safety, history, logger)
 
@@ -191,7 +215,7 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	}
 
 	applySafetyFloors(recommendations, in.View.Current, safety.oomKilled, safety.throttled)
-	summary, scalingIn := applyScaling(ctx, src, &in, metrics, recommendations, &safety, logger)
+	summary, scalingIn := applyScaling(ctx, scalingSignals, &in, metrics, recommendations, &safety, logger)
 	outcome := applyRecommendationPolicy(ctx, src, &in, metrics, recommendations, summary, &safety, peakNotes, logger)
 	fit := finishScaling(recommendations, scalingIn, summary)
 
@@ -204,7 +228,12 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	addPolicyExplanation(result.Explanation, outcome, summary, recommendations)
 	reportInitContainers(&result, in.View.InitContainers, in.ExcludeContainers)
 	result.Signals = safety.containerSignals()
-	result.Confidence = readConfidence(ctx, src, &in, metrics, recommendations, &safety, logger)
+	if runs != nil {
+		result.Runs, result.PodSecondsPerDay = &runs.summary, runs.averagePodSeconds(in.View.NoNewRuns)
+		result.Confidence = runs.confidence(&in, recommendations, metrics, &safety)
+	} else {
+		result.Confidence = readConfidence(ctx, src, &in, metrics, recommendations, &safety, logger)
+	}
 	return &Result{
 		Analysis: &result, Scaling: summary, Recommendations: recommendations, Policy: outcome.results,
 		Signals:          safety.signals,
@@ -212,6 +241,15 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 		NeedsHigherLimit: safety.needsHigherLimit(recommendations, in.View.Current, in.MinChangePercent),
 		Profile:          profile,
 	}, nil
+}
+
+// sizeFromRuns turns off what needs usage over time. The peaks of the runs only
+// fit the strategy that adds a buffer to them.
+func (in *Input) sizeFromRuns() {
+	if in.Strategy != "" && in.Strategy != strategy.StrategyNamePercentile {
+		in.Strategy, in.Parameters = strategy.StrategyNamePercentile, nil
+	}
+	in.Profile = nil
 }
 
 // filterExcludedContainers removes excluded containers from the metrics.

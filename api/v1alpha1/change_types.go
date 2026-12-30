@@ -71,6 +71,12 @@ type ChangeRecord struct {
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
 
+	// PodSecondsPerDay is lastAnalysis.podSecondsPerDay at the same time as
+	// Replicas, for pods that run to completion.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	PodSecondsPerDay *int64 `json:"podSecondsPerDay,omitempty"`
+
 	// Before holds the live requests and limits of the written containers
 	// from before Sartor's first commit. It is empty when the PR or MR was
 	// opened before records were kept.

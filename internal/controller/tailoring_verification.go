@@ -50,6 +50,9 @@ const (
 	// minObservation is the shortest period the signals are read for: they are
 	// sampled every five minutes.
 	minObservation = 10 * time.Minute
+	// runTimeout is how long after the observation the first run with the
+	// written values may end.
+	runTimeout = 7 * 24 * time.Hour
 )
 
 // verifyChanges follows the merged pull requests until it is known whether the
@@ -147,6 +150,10 @@ func (r *TailoringReconciler) observe(
 	}
 	over := !now.Before(v.ObserveUntil.Time)
 	signals, err := analysis.ReadSignals(ctx, src, in)
+	runs := 0
+	if err == nil && over && in.LastRuns > 0 {
+		runs, err = analysis.MeasuredRuns(ctx, src, in)
+	}
 	if err != nil {
 		logger.Error(err, "Failed to read the signals after a merged pull request", "pr", c.PRUrl)
 		if now.Sub(v.ObserveUntil.Time) >= signalsTimeout {
@@ -176,6 +183,12 @@ func (r *TailoringReconciler) observe(
 		conclude(autoscalingv1alpha1.VerificationInconclusive, fmt.Sprintf("The values were changed again before the observation was over: %s.", drift))
 	case !over:
 		v.Message = observingText(v)
+	case in.LastRuns > 0 && runs == 0:
+		if now.Sub(v.ObserveUntil.Time) < runTimeout {
+			v.Message = "The values are live. Waiting until a run with them has ended."
+			return
+		}
+		conclude(autoscalingv1alpha1.VerificationInconclusive, fmt.Sprintf("No run with the values could be measured since %s.", c.RolledOutAt.UTC().Format("2006-01-02 15:04 UTC")))
 	case in.View.RollingOut || len(in.View.Disagreeing) > 0:
 		conclude(autoscalingv1alpha1.VerificationInconclusive, "Pods with the values from before the change are still running.")
 	default:

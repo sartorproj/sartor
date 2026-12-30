@@ -84,23 +84,31 @@ func (c *Client) GetScalingSignals(ctx context.Context, namespace string, w metr
 // throttling is measured on the grid of the percentiles, but restarts are
 // counted sample by sample.
 func (c *Client) GetSafetySignals(ctx context.Context, namespace string, w metrics.Workload, window time.Duration) (map[string]metrics.SafetySignals, error) {
+	out, _, err := c.safetySignals(ctx, namespace, w, window)
+	return out, err
+}
+
+// safetySignals also returns the rows with the OOM kills.
+func (c *Client) safetySignals(
+	ctx context.Context, namespace string, w metrics.Workload, window time.Duration,
+) (map[string]metrics.SafetySignals, []restartsRow, error) {
 	if window <= 0 {
-		return nil, errWindow
+		return nil, nil, errWindow
 	}
 	p, err := c.target(namespace, w, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	p.setGrid(analysisGrid(c.now(), window))
 	throttling, err := run[throttlingRow](ctx, c, queryThrottling, p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Every sample counts when the lookback is as long as the step.
 	p.setGrid(newGrid(c.now(), window, lookback))
 	restarts, err := run[restartsRow](ctx, c, queryRestarts, p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	out := map[string]metrics.SafetySignals{}
@@ -118,7 +126,7 @@ func (c *Client) GetSafetySignals(ctx context.Context, namespace string, w metri
 			out[r.Container] = s
 		}
 	}
-	return out, nil
+	return out, restarts, nil
 }
 
 type throttlingRow struct {

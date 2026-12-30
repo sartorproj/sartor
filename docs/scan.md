@@ -6,7 +6,7 @@
 sartor scan
 ```
 
-It analyzes every Deployment, StatefulSet and DaemonSet, and the resources of common operators ([target kinds](target-kinds.md)), the way the controller does, with the `Balanced` intent, the percentile strategy and the default policy.
+It analyzes every Deployment, StatefulSet and DaemonSet, every CronJob, Job and KEDA ScaledJob, and the resources of common operators ([target kinds](target-kinds.md)), the way the controller does, with the `Balanced` intent, the percentile strategy and the default policy.
 
 ## Install
 
@@ -108,7 +108,8 @@ team-03/Deployment/example-283:
 - Savings are net: what requests shrink minus what they grow, times the replicas. A container without a request has nothing to compare with and counts as neither.
 - A lower request saves money only when it leads to fewer or smaller nodes. Take the amount as the value of the resources that become free.
 - A workload that an operator generated is listed as the [resource](target-kinds.md) it was generated from, such as `RabbitmqCluster/queue`, with the component for kinds that run several. When the notes say that something else manages a workload, it has no definition, and a change to the workload can be reverted.
-- Workloads without usage data and those scaled to zero are listed as skipped and are not part of the totals.
+- The savings of a [CronJob or ScaledJob](target-kinds.md#jobs) count only the time its pods run: the column `REPLICAS` has the average number of running pods, and `podSecondsPerDay` in JSON the time. A Job of its own is analyzed, but saves nothing. The Jobs that something else created are left out.
+- Workloads without usage data, those scaled to zero and suspended ones are listed as skipped and are not part of the totals.
 
 `table` shows the 20 largest workloads of each section. `markdown` and `json` show all of them. In JSON, `partial` is `true` when workloads are missing because of the timeout or an error.
 
@@ -135,6 +136,9 @@ rules:
 - apiGroups: ["apps"]
   resources: ["deployments", "statefulsets", "daemonsets"]
   verbs: ["list"]
+- apiGroups: ["batch"]
+  resources: ["cronjobs", "jobs"]
+  verbs: ["list"]
 - apiGroups: [""]
   resources: ["nodes", "services", "resourcequotas", "limitranges"]
   verbs: ["list"]
@@ -145,7 +149,7 @@ rules:
   resources: ["verticalpodautoscalers"]
   verbs: ["list"]
 - apiGroups: ["keda.sh"]
-  resources: ["scaledobjects"]
+  resources: ["scaledobjects", "scaledjobs"]
   verbs: ["list"]
 - apiGroups: [""]
   resources: ["services/proxy"]

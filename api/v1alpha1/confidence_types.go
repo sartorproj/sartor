@@ -73,12 +73,24 @@ const (
 	ConfidenceWindowsDisagree = "WindowsDisagree"
 	// ConfidenceMissingSignals means that something could not be read.
 	ConfidenceMissingSignals = "MissingSignals"
+
+	// ConfidenceFewRuns means that too few runs were measured completely.
+	ConfidenceFewRuns = "FewRuns"
+	// ConfidenceRunsWithoutSamples means that some runs were too short to be
+	// measured.
+	ConfidenceRunsWithoutSamples = "RunsWithoutSamples"
+	// ConfidenceFailedRuns means that some runs failed.
+	ConfidenceFailedRuns = "FailedRuns"
+	// ConfidenceEarlierRuns means that a run before the last ones used more.
+	ConfidenceEarlierRuns = "EarlierRunsHigher"
 )
 
 // ConfidenceReason is one thing that lowered the confidence.
 type ConfidenceReason struct {
 	// Code identifies the reason: ShortHistory, RecentRollout, ShortLivedPods,
-	// QuietWindow, WindowsDisagree or MissingSignals. More may be added.
+	// QuietWindow, WindowsDisagree or MissingSignals, and for pods that run to
+	// completion FewRuns, RunsWithoutSamples, FailedRuns or EarlierRunsHigher.
+	// More may be added.
 	Code string `json:"code"`
 
 	// Message names the evidence.

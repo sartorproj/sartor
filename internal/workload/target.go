@@ -80,6 +80,11 @@ type Target struct {
 	// Replicas is nil when it isn't known, and for pods that run to completion.
 	Replicas   *int32
 	RollingOut bool
+	// Suspended is true when the resource starts no new runs for now.
+	Suspended bool
+	// Once is true for a Job of its own, which has only one run. Kubernetes
+	// refuses to change its pod template.
+	Once bool
 
 	// scaled are the objects an autoscaler of the target can refer to.
 	scaled []metricsapi.Workload
@@ -123,6 +128,8 @@ func (r Reader) Resolve(ctx context.Context, id autoscalingv1alpha1.TargetIdenti
 	case err == nil:
 	case targetkind.Forbidden(err):
 		return nil, fmt.Errorf("%w to get and list %s.%s: %v", ErrForbidden, d.Resource, d.Group, err)
+	case apierrors.IsNotFound(err) && d.GroupKind() == jobKind:
+		return nil, fmt.Errorf("%w: %v. Kubernetes deletes a Job with ttlSecondsAfterFinished some time after it ended", ErrNotFound, err)
 	case apierrors.IsNotFound(err) || targetkind.Unreadable(err):
 		return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
 	default:
@@ -495,8 +502,34 @@ func sameResources(a, b corev1.ResourceRequirements) bool {
 	return same(a.Requests, b.Requests) && same(a.Limits, b.Limits)
 }
 
+// jobKind is the only kind that can't be changed but has pods to size.
+var jobKind = schema.GroupKind{Group: "batch", Kind: "Job"}
+
+// setRuns finds out whether there will be other runs.
+func (t *Target) setRuns(obj *unstructured.Unstructured) {
+	suspend, _, _ := unstructured.NestedBool(obj.Object, "spec", "suspend")
+	annotations := obj.GetAnnotations()
+	t.Suspended = suspend || t.Definition.Group == ScaledObjectListKind.Group && strings.EqualFold(annotations["autoscaling.keda.sh/paused"], "true")
+	t.Once = t.Definition.GroupKind() == jobKind && !createdAgain(annotations)
+}
+
+// createdAgain reports whether the annotations of a Job tell the tool that
+// deploys it to delete it and create it again, instead of changing it.
+func createdAgain(annotations map[string]string) bool {
+	if annotations["helm.sh/hook"] != "" || annotations["argocd.argoproj.io/hook"] != "" ||
+		strings.EqualFold(annotations["kustomize.toolkit.fluxcd.io/force"], "enabled") {
+		return true
+	}
+	options := map[string]bool{}
+	for _, o := range strings.Split(annotations["argocd.argoproj.io/sync-options"], ",") {
+		options[strings.TrimSpace(o)] = true
+	}
+	return options["Force=true"] && options["Replace=true"]
+}
+
 func (t *Target) setReplicas(obj *unstructured.Unstructured, v *targetkind.ComponentView, generated []generatedWorkload) {
 	if t.Definition.Runs {
+		t.setRuns(obj)
 		return
 	}
 	switch {
@@ -528,6 +561,7 @@ func (r Reader) ReadTarget(ctx context.Context, src metricsapi.Source, t *Target
 	view := &analysis.WorkloadView{
 		Current: containerResources(t.Containers), Containers: t.Containers, InitContainers: t.InitContainers,
 		MemorySettings: t.MemorySettings, Replicas: t.Replicas, RollingOut: t.RollingOut, Disagreeing: t.Disagreeing,
+		NoNewRuns:   t.Suspended || t.Once,
 		VPAPolicies: map[string][]scaling.VPAPolicy{},
 	}
 	r.readNamespace(ctx, t.ID.Namespace, view, logger)
@@ -536,6 +570,15 @@ func (r Reader) ReadTarget(ctx context.Context, src metricsapi.Source, t *Target
 	}
 	sortAutoscalers(view.Autoscalers)
 	return view, nil
+}
+
+// LastRuns returns how many runs an analysis looks at, 0 unless the pods run to
+// completion.
+func (t *Target) LastRuns() int {
+	if t.Definition == nil {
+		return 0
+	}
+	return t.Definition.RunsToSize()
 }
 
 // SizedContainers returns the names of the containers an analysis of the target

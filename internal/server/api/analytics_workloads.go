@@ -114,6 +114,9 @@ type WorkloadSavings struct {
 	ExcludedReason *string `json:"excludedReason"`
 	// Replicas is status.lastAnalysis.replicas; null when unknown.
 	Replicas *int32 `json:"replicas"`
+	// PodSecondsPerDay is status.lastAnalysis.podSecondsPerDay, for pods that
+	// run to completion. The totals count the average number of pods.
+	PodSecondsPerDay *int64 `json:"podSecondsPerDay,omitempty"`
 	// Direction, CPU and Memory are null when the Tailoring is excluded.
 	Direction *string         `json:"direction"`
 	CPU       *WorkloadCPU    `json:"cpu"`
@@ -208,6 +211,10 @@ func buildWorkloadRow(t *autoscalingv1alpha1.Tailoring, ts tailoringSavings, rea
 	if a := t.Status.LastAnalysis; a != nil && a.Replicas != nil && *a.Replicas >= 0 && reason != excludedTargetNotFound {
 		replicas := *a.Replicas
 		row.Replicas = &replicas
+	}
+	if a := t.Status.LastAnalysis; a != nil && a.PodSecondsPerDay != nil && reason != excludedTargetNotFound {
+		seconds := *a.PodSecondsPerDay
+		row.PodSecondsPerDay = &seconds
 	}
 	if reason != "" {
 		row.ExcludedReason = &reason

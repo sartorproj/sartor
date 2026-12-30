@@ -72,7 +72,7 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 |-------|-------------|
 | `targetGroup`, `targetComponent` | API group of the target unless it is `apps`, and its component, for [target kinds](target-kinds.md); otherwise absent |
 | `readyCondition` | Status of the `Ready` condition (`True`, `False`, or empty) |
-| `notReadyReason`, `notReadyMessage` | Why `readyCondition` is not `True`: the reason and message of the condition that explains it. Absent when it is `True` and before the first analysis attempt. When several conditions are `False`, the first of these is used, because an analysis stops there and the later ones are left from an earlier analysis: no Atelier (`AtelierNotFound`), missing target (`TargetNotFound`), a target that can't be used (`InvalidTarget`, `TargetForbidden`, `RunsNotSupported`), failed analysis (the reasons of `analyzedReason`), and what stopped the write-back (`PodsDisagree`, `WriteBackFailed`, `PullRequestForOtherTarget`, `OwnerTargeted`, `ResourcesOverridden`) |
+| `notReadyReason`, `notReadyMessage` | Why `readyCondition` is not `True`: the reason and message of the condition that explains it. Absent when it is `True` and before the first analysis attempt. When several conditions are `False`, the first of these is used, because an analysis stops there and the later ones are left from an earlier analysis: no Atelier (`AtelierNotFound`), missing target (`TargetNotFound`), a target that can't be used (`InvalidTarget`, `TargetForbidden`), failed analysis (the reasons of `analyzedReason`), and what stopped the write-back (`PodsDisagree`, `WriteBackFailed`, `PullRequestForOtherTarget`, `OwnerTargeted`, `TargetImmutable`, `ResourcesOverridden`) |
 | `analyzedCondition` | Status of the `Analyzed` condition; absent before the first analysis attempt |
 | `analyzedReason` | Reason of the `Analyzed` condition, for example `AnalysisComplete`, `FitProfileFallback`, `InvalidAnalysisWindow`, `MetricsQueryError` or `NoMetrics` |
 | `analyzedMessage` | Message of the `Analyzed` condition |
@@ -99,6 +99,8 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 |-------|-------------|
 | `status.lastAnalysis.containers[].role` | `Sidecar` for a native sidecar, `Init` for an init container that ends before the others start; absent for other containers. See [Native sidecars and init containers](configuration.md#native-sidecars-and-init-containers). |
 | `status.lastAnalysis.replicas` | Desired replica count of the target at analysis time, read from kube-state-metrics in the same metrics backend as the usage (`kube_deployment_spec_replicas`, `kube_statefulset_replicas`, or `kube_daemonset_status_desired_number_scheduled` for a DaemonSet), scoped by the Atelier's `prometheus.clusterLabel` and `spec.target.cluster`. Unset (not `0`) when the series is missing or the query fails; `0` means the workload is scaled to zero. With an HPA it is the replica count at that moment. |
+| `status.lastAnalysis.podSecondsPerDay` | Instead of `replicas` for [jobs](target-kinds.md#savings): how long all pods together ran per day, on average over the analysis window. `0` when no other run is expected; unset when unknown. The analytics endpoints use `podSecondsPerDay / 86400`, the average number of running pods, wherever they multiply by the replicas. |
+| `status.lastAnalysis.runs` | For [jobs](target-kinds.md#which-runs-count), the runs the recommendation is based on: `considered`, of which `complete`, `withoutSamples`, `failed` and `unfinished`, and the start of the oldest one (`from`). |
 | `TargetFound` condition, `status.targetFound` | Whether the last analysis attempt found the target workload. `False` with reason `TargetNotFound` when it was deleted or renamed, when it could not be read, or, in metrics-only mode (`--workload-source=metrics`), when it has no Pending or Running pods or no kube-state-metrics series. A deleted or recreated target is noticed at the next scheduled analysis (`status.nextAnalysisTime`). While it is `False`, the workload is left out of the savings totals, the number of under-provisioned workloads and the fleet view. |
 | `status.podSource` | What creates the pods of a [target kind](target-kinds.md) with a definition: `kind`, `names`, and `through` (`ReplicaSet`, `Job` or `Itself`) when it is no Deployment, StatefulSet or DaemonSet. Unset otherwise. |
 | `OwnedByResource` condition | `True` when a resource with a target kind definition [generated the target](target-kinds.md#generated-workloads), or takes its pod template from it; the message names it. Absent otherwise. |
@@ -192,7 +194,7 @@ status:
 |-------|-------------|
 | `score` | 100 minus the `impact` of every reason, at least `0` |
 | `level` | `high` from 80, `medium` from 50, `low` below |
-| `reasons[]` | What lowered the score, the largest `impact` first: a `code` (`ShortHistory`, `RecentRollout`, `ShortLivedPods`, `QuietWindow`, `WindowsDisagree` or `MissingSignals`; later versions can add more), a `message` with the evidence and the `impact` in points. Absent when nothing did |
+| `reasons[]` | What lowered the score, the largest `impact` first: a `code` (`ShortHistory`, `RecentRollout`, `ShortLivedPods`, `QuietWindow`, `WindowsDisagree` or `MissingSignals`, and for [jobs](target-kinds.md#jobs) `FewRuns`, `RunsWithoutSamples`, `FailedRuns` or `EarlierRunsHigher`; later versions can add more), a `message` with the evidence and the `impact` in points. Absent when nothing did |
 | `windows[]` | First the analysis window, then the longer window it was compared with; the second is absent when there was no comparison |
 | `windows[].window`, `.dataFrom` | The length of the window, and its first usage sample (of the container whose usage starts last). A `dataFrom` much later than the start of the window means that the metrics backend does not go back that far. Absent when unknown |
 | `windows[].containers[]` | `p95CPU`, `p99CPU`, `p95Memory` and `p99Memory` of the busiest pod, as in `status.lastAnalysis.containers`; an absent value is unknown |
@@ -250,6 +252,7 @@ status:
 |-------|-------------|
 | `time` | When the day's last analysis ran |
 | `replicas` | Same as `status.lastAnalysis.replicas` at that analysis; unset when not reported |
+| `podSecondsPerDay` | Same as `status.lastAnalysis.podSecondsPerDay` at that analysis; only for jobs |
 | `cpuRequestMilli` | CPU request of one pod in millicores if the recommendation were applied |
 | `memoryRequestMiB` | Memory request of one pod in MiB, rounded up, if the recommendation were applied |
 
@@ -331,7 +334,7 @@ status:
 | `state` | `open`, `merged` or `closed` (closed without merging) |
 | `createdAt` | When Sartor first wrote to it |
 | `mergedAt`, `mergeCommitSHA` | The merge time and commit reported by the Git provider |
-| `replicas` | `status.lastAnalysis.replicas` when the merge was seen; until then, when the PR or MR was opened |
+| `replicas`, `podSecondsPerDay` | `status.lastAnalysis.replicas`, or for jobs `podSecondsPerDay`, when the merge was seen; until then, when the PR or MR was opened |
 | `before` | Live requests and limits of the written containers, from before Sartor's first commit |
 | `written` | The last values Sartor wrote to Git. A value that is absent was not written |
 | `rolledOutAt` | When an analysis first saw the written values live, so up to one analysis interval after the rollout |
@@ -359,6 +362,7 @@ Once a pull or merge request is merged, every analysis checks whether the worklo
 - An OOM kill counts right away. Throttling is only judged at the end of the observation, because pods use more cpu while they start.
 - The result is final: nothing that happens later changes it. `after` holds the signals since the rollout that it is based on.
 - It is `Inconclusive` when the values are not live 7 days after the merge, a newer merged pull request replaced them before they were, they changed again or old pods were still running during the observation, OOM kills or throttling are not known before or after the change, or the metrics backend failed for a day after the observation.
+- For [jobs](target-kinds.md#jobs) a run with the new values also has to end. When none has by 7 days after `observeUntil`, it is `Inconclusive`.
 - Sartor reports a regression but does not revert the change. The next recommendation takes the OOM kills and the throttling into account.
 - A merge is only seen with `--track-pull-requests`. Pull requests merged before the upgrade are checked as well, but end as `Inconclusive` because there is no baseline.
 
@@ -579,6 +583,7 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 | Key | Basis | Recorded by |
 |-----|-------|-------------|
 | `p95`, `p99` | `busiestPod` | Percentile strategy (requests from P95, limits from P99), and the ARIMA and DSP strategies when they fall back to percentiles. The DSP strategy adds the reason to the label. It also uses them when they are above its prediction |
+| `runPeak` | `busiestPod` | [Jobs](target-kinds.md#jobs): the highest usage of a pod in the last runs |
 | `forecastUpperBound` | `busiestPod` | ARIMA strategy: the highest upper bound of the forecast's prediction interval |
 | `dspPrediction`, `dspPredictionMax` | `busiestPod` | DSP strategy: the P95 (requests) and the maximum (limits) of the next cycle predicted from the usage history |
 | `requestsBuffer`, `limitsBuffer` | `busiestPod` | The FitProfile buffer; for a value predicted by the DSP strategy, its `marginFraction` |
@@ -822,8 +827,9 @@ Rows with a `null` sort value (excluded rows for numeric fields, `netPercent: nu
 | `cluster`, `workloadKind`, `workloadName`, `workloadNamespace` | The target workload; the kind is passed through as written in the Tailoring |
 | `workloadGroup`, `workloadComponent` | The API group unless it is `apps`, and the component, for [target kinds](target-kinds.md); otherwise absent |
 | `included` | Whether the row counts in the savings totals |
-| `excludedReason` | `null` when included; otherwise the first that applies: `noAnalysis` (no last analysis yet), `targetNotFound` (the last analysis did not find the workload), `noReplicas` (no replica count), `noCurrentRequest` (no container with both a current and a recommended CPU or memory request) |
+| `excludedReason` | `null` when included; otherwise the first that applies: `noAnalysis` (no last analysis yet), `targetNotFound` (the last analysis did not find the workload), `noReplicas` (no replica count, or for jobs no `podSecondsPerDay`), `noCurrentRequest` (no container with both a current and a recommended CPU or memory request) |
 | `replicas` | `status.lastAnalysis.replicas`, also for excluded rows; `null` when unknown or when the workload was not found |
+| `podSecondsPerDay` | `status.lastAnalysis.podSecondsPerDay`; only for [jobs](target-kinds.md#savings), whose `replicas` are `null` |
 | `direction` | From the sign of the per-pod net CPU and memory change: `over` (requests go down; one resource may be unchanged), `under` (requests go up), `mixed` (one goes down, the other up), `unchanged` (no net change). It does not depend on the replica count, so a workload scaled to zero still has one. `null` for excluded rows. |
 | `cpu.currentPerPodCores`, `memory.currentPerPodGiB` | Sum of the current requests of one pod (containers with a valid current request) |
 | `cpu.recommendedPerPodCores`, `memory.recommendedPerPodGiB` | The same with the recommendation applied; a container without both requests keeps its current request, so `current - recommended` is the net change |
@@ -898,7 +904,7 @@ curl -H "X-API-Key: $API_KEY" \
 | `namespace`, `tailoring` | The Tailoring (use with `GET /api/v1/tailorings/{namespace}/{name}`) |
 | `workloadKind`, `workloadName`, `workloadNamespace`, `cluster` | The target workload; `workloadGroup` and `workloadComponent` as in [Workload Savings](#workload-savings) |
 | `currentRequests`, `recommendedRequests` | Per-pod requests as Kubernetes quantities; a resource without a request is absent |
-| `replicas` | `status.lastAnalysis.replicas` |
+| `replicas`, `podSecondsPerDay` | `status.lastAnalysis.replicas`, or for jobs `0` and `podSecondsPerDay` |
 | `cpuSavingCores`, `memorySavingGiB` | `(current - recommended) x replicas`: positive when reclaimable, negative when an increase is needed, absent when either request is missing |
 | `tailorings` | As for the savings endpoint |
 

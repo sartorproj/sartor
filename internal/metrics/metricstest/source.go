@@ -43,6 +43,8 @@ type Source struct {
 	GetSafetySignalsFunc     func(ctx context.Context, namespace string, w metrics.Workload, window time.Duration) (map[string]metrics.SafetySignals, error)
 	GetWindowSignalsFunc     func(ctx context.Context, namespace string, w metrics.Workload, window, longer time.Duration) (*metrics.WindowSignals, error)
 	GetLargestNodeMemoryFunc func(ctx context.Context, cluster string) (*resource.Quantity, error)
+	GetRunsFunc              func(ctx context.Context, namespace string, w metrics.Workload, window time.Duration, last int) (*metrics.RunHistory, error)
+	GetRunSignalsFunc        func(ctx context.Context, namespace string, w metrics.Workload, window time.Duration) (map[string]metrics.SafetySignals, error)
 
 	mu    sync.Mutex
 	calls []Call
@@ -53,6 +55,7 @@ var (
 	_ metrics.FleetReader        = (*FleetSource)(nil)
 	_ metrics.SafetySignalReader = (*Source)(nil)
 	_ metrics.WindowSignalReader = (*Source)(nil)
+	_ metrics.RunReader          = (*Source)(nil)
 )
 
 // FleetSource is a Source that is also a metrics.FleetReader.
@@ -200,4 +203,22 @@ func (s *Source) GetWindowSignals(ctx context.Context, namespace string, w metri
 		return nil, metrics.ErrNotSupported
 	}
 	return s.GetWindowSignalsFunc(ctx, namespace, w, window, longer)
+}
+
+// GetRuns implements metrics.RunReader.
+func (s *Source) GetRuns(ctx context.Context, namespace string, w metrics.Workload, window time.Duration, last int) (*metrics.RunHistory, error) {
+	s.record("GetRuns", namespace, w)
+	if s.GetRunsFunc == nil {
+		return nil, metrics.ErrNotSupported
+	}
+	return s.GetRunsFunc(ctx, namespace, w, window, last)
+}
+
+// GetRunSignals implements metrics.RunReader.
+func (s *Source) GetRunSignals(ctx context.Context, namespace string, w metrics.Workload, window time.Duration) (map[string]metrics.SafetySignals, error) {
+	s.record("GetRunSignals", namespace, w)
+	if s.GetRunSignalsFunc == nil {
+		return nil, metrics.ErrNotSupported
+	}
+	return s.GetRunSignalsFunc(ctx, namespace, w, window)
 }

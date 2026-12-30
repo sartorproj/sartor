@@ -86,18 +86,7 @@ func kindsReader(t *testing.T, forbidden ...string) (client.Client, *targetkind.
 	}
 	b := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper)
 	for _, manifest := range kindObjects {
-		u := &unstructured.Unstructured{}
-		data, err := yaml.YAMLToJSON([]byte(manifest))
-		require.NoError(t, err)
-		require.NoError(t, u.UnmarshalJSON(data))
-		typed, err := scheme.New(u.GroupVersionKind())
-		require.NoError(t, err)
-		if _, custom := typed.(*unstructured.Unstructured); custom {
-			b.WithObjects(u)
-			continue
-		}
-		require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, typed))
-		b.WithObjects(typed.(client.Object))
+		b.WithObjects(parseObject(t, scheme, manifest))
 	}
 	return b.WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
@@ -114,6 +103,21 @@ func kindsReader(t *testing.T, forbidden ...string) (client.Client, *targetkind.
 			return c.List(ctx, l, opts...)
 		},
 	}).Build(), registry
+}
+
+func parseObject(t *testing.T, scheme *runtime.Scheme, manifest string) client.Object {
+	t.Helper()
+	u := &unstructured.Unstructured{}
+	data, err := yaml.YAMLToJSON([]byte(manifest))
+	require.NoError(t, err)
+	require.NoError(t, u.UnmarshalJSON(data))
+	typed, err := scheme.New(u.GroupVersionKind())
+	require.NoError(t, err)
+	if _, custom := typed.(*unstructured.Unstructured); custom {
+		return u
+	}
+	require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, typed))
+	return typed.(client.Object)
 }
 
 // kindsSource has usage for the containers of all pods, and records what is

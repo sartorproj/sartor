@@ -25,6 +25,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -139,6 +140,10 @@ func (s *snapshot) resources(ctx context.Context, cluster string, unreadable map
 		if generated, _ := s.owner(ctx, obj, id, unreadable); generated {
 			return
 		}
+		// Whatever creates Jobs has their pod template too.
+		if gvk := obj.GroupVersionKind(); gvk.Group == "batch" && gvk.Kind == "Job" && metav1.GetControllerOf(obj) != nil {
+			return
+		}
 		components, err := s.reader().Components(ctx, d, obj, cluster)
 		if err != nil {
 			out = append(out, unread(id, err))
@@ -146,7 +151,15 @@ func (s *snapshot) resources(ctx context.Context, cluster string, unreadable map
 		}
 		for _, c := range components {
 			replicas := ptr.Deref(c.Replicas, 0)
-			out = append(out, target{Target: c, id: c.ID, replicas: replicas, weight: weight(c.Containers, replicas)})
+			t := target{Target: c, id: c.ID, replicas: replicas, weight: weight(c.Containers, replicas)}
+			switch {
+			case c.Once:
+				t.note = "The savings of this Job are not counted, because no other run of it is expected."
+			case c.LastRuns() > 0:
+				// How many pods run is only known from the metrics.
+				t.weight = weight(c.Containers, 1)
+			}
+			out = append(out, t)
 		}
 		if !d.UsesTemplates() {
 			return

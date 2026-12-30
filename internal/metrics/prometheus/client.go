@@ -64,6 +64,8 @@ type Config struct {
 type Client struct {
 	api    promv1.API
 	config Config
+	// now is the end of the window of the runs.
+	now func() time.Time
 }
 
 // basicAuthRoundTripper implements http.RoundTripper with basic auth.
@@ -178,6 +180,7 @@ func NewClient(cfg Config) (*Client, error) {
 	return &Client{
 		api:    promv1.NewAPI(client),
 		config: cfg,
+		now:    time.Now,
 	}, nil
 }
 

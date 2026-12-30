@@ -205,7 +205,8 @@ func fleetChanges(items []autoscalingv1alpha1.Tailoring, q fleetQuery, start tim
 // changeSize returns by how much c changed the total requests in cores and
 // GiB, or nil when its values or the replicas are unknown.
 func changeSize(c *autoscalingv1alpha1.ChangeRecord) (cores, gib *float64) {
-	if c.Replicas == nil || len(c.Written) == 0 {
+	pods := savings.Pods(c.Replicas, c.PodSecondsPerDay)
+	if pods == nil || len(c.Written) == 0 {
 		return nil, nil
 	}
 	var milli, bytes int64
@@ -214,8 +215,7 @@ func changeSize(c *autoscalingv1alpha1.ChangeRecord) (cores, gib *float64) {
 		milli += requestChange(before, w.ResourceRequirements, cpuRequest, true)
 		bytes += requestChange(before, w.ResourceRequirements, memoryRequest, false)
 	}
-	replicas := float64(*c.Replicas)
-	cpu, memory := float64(milli)*replicas/1000, float64(bytes)*replicas/bytesPerGiB
+	cpu, memory := float64(milli)**pods/1000, float64(bytes)**pods/bytesPerGiB
 	return &cpu, &memory
 }
 
@@ -269,7 +269,7 @@ func recommendationOn(day time.Time, workloads []managedWorkload) dayRecommendat
 			age := day.Sub(p.Time.UTC().Truncate(fleetDay))
 			// Without one of the values it is not known what is recommended.
 			if age < 0 || age > maxRecommendationAge*fleetDay ||
-				p.Replicas == nil || p.CPURequestMilli == nil || p.MemoryRequestMiB == nil {
+				savings.Pods(p.Replicas, p.PodSecondsPerDay) == nil || p.CPURequestMilli == nil || p.MemoryRequestMiB == nil {
 				continue
 			}
 			if latest == nil || p.Time.After(latest.Time.Time) {
@@ -281,9 +281,9 @@ func recommendationOn(day time.Time, workloads []managedWorkload) dayRecommendat
 			continue
 		}
 		r.recorded = append(r.recorded, w.WorkloadRef)
-		replicas := float64(*latest.Replicas)
-		r.cores += float64(*latest.CPURequestMilli) / 1000 * replicas
-		r.bytes += float64(*latest.MemoryRequestMiB) * bytesPerMiB * replicas
+		pods := *savings.Pods(latest.Replicas, latest.PodSecondsPerDay)
+		r.cores += float64(*latest.CPURequestMilli) / 1000 * pods
+		r.bytes += float64(*latest.MemoryRequestMiB) * bytesPerMiB * pods
 	}
 	return r
 }

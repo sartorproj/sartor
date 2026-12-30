@@ -31,6 +31,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/savings"
 )
 
 // Output formats of Write.
@@ -39,6 +40,9 @@ const (
 	FormatJSON     = "json"
 	FormatMarkdown = "markdown"
 )
+
+// unknownText stands for a value that is not known.
+const unknownText = "unknown"
 
 // tableRows is the number of workloads FormatTable shows.
 const tableRows = 20
@@ -226,7 +230,7 @@ func (w *Workload) signals() string {
 	}
 	switch {
 	case w.signalsUnknown():
-		out = append(out, "unknown")
+		out = append(out, unknownText)
 	case len(out) == 0:
 		out = append(out, "none")
 	}
@@ -235,7 +239,7 @@ func (w *Workload) signals() string {
 
 func (w *Workload) confidence() string {
 	if w.Confidence == nil {
-		return "unknown"
+		return unknownText
 	}
 	return string(w.Confidence.Level)
 }
@@ -262,6 +266,7 @@ func workloadID(namespace, kind, name, component string) string {
 var skipReasons = map[string]string{
 	SkippedNoMetrics:    "no usage metrics",
 	SkippedScaledToZero: "scaled to zero",
+	SkippedSuspended:    "suspended",
 	SkippedTimeout:      "not reached in time",
 	SkippedNoPermission: "can't be read",
 	SkippedNotSupported: "not supported",
@@ -299,7 +304,7 @@ func (r *Report) summary() [][2]string {
 	for _, s := range r.Skipped {
 		reasons[s.Reason]++
 	}
-	for _, reason := range []string{SkippedNoMetrics, SkippedScaledToZero, SkippedTimeout, SkippedNoPermission, SkippedNotSupported, SkippedFailed} {
+	for _, reason := range []string{SkippedNoMetrics, SkippedScaledToZero, SkippedSuspended, SkippedTimeout, SkippedNoPermission, SkippedNotSupported, SkippedFailed} {
 		if n := reasons[reason]; n > 0 {
 			analyzed += fmt.Sprintf(", %d %s", n, skipReasons[reason])
 		}
@@ -392,7 +397,7 @@ func (r *Report) row(s section, w *Workload) []string {
 	memory := func(v autoscalingv1alpha1.ResourceValues) *resource.Quantity { return v.Memory }
 	out := []string{
 		w.id(),
-		strconv.Itoa(int(w.Replicas)),
+		w.pods(),
 		podRequests(w.Containers, cpu, func(v float64) string { return strconv.FormatFloat(math.Ceil(v*1000), 'f', 0, 64) + "m" }),
 		podRequests(w.Containers, memory, func(v float64) string { return strconv.FormatFloat(math.Ceil(v/(1<<20)), 'f', 0, 64) + "Mi" }),
 		statuses[w.Provisioning],
@@ -409,12 +414,28 @@ func (r *Report) row(s section, w *Workload) []string {
 	return out
 }
 
+// pods is the replica count, or the average number of running pods if they run
+// to completion.
+func (w *Workload) pods() string {
+	switch {
+	case w.PodSecondsPerDay == nil && w.Replicas == 0:
+		return unknownText
+	case w.PodSecondsPerDay == nil:
+		return strconv.Itoa(int(w.Replicas))
+	}
+	average := *savings.Pods(nil, w.PodSecondsPerDay)
+	if average > 0 && average < 0.01 {
+		return "<0.01 on average"
+	}
+	return number(average) + " on average"
+}
+
 // statuses describes the values of Workload.Provisioning.
 var statuses = map[autoscalingv1alpha1.ProvisioningState]string{
 	autoscalingv1alpha1.ProvisioningOK:      "ok",
 	autoscalingv1alpha1.ProvisioningOver:    "over-provisioned",
 	autoscalingv1alpha1.ProvisioningUnder:   "under-provisioned",
-	autoscalingv1alpha1.ProvisioningUnknown: "unknown",
+	autoscalingv1alpha1.ProvisioningUnknown: unknownText,
 }
 
 // podRequests is the current and the recommended request of a pod, as in

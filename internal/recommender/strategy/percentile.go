@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 )
 
@@ -148,8 +149,13 @@ type usageSource struct {
 
 // percentileSources returns the P95 (requests) and P99 (limits) usage of m.
 // The memory request uses the configured percentile of the busiest pod when
-// m.PeakPodMemory is set.
+// m.PeakPodMemory is set. For runs, all are the highest usage.
 func percentileSources(m prometheus.ContainerMetrics) [numValues]usageSource {
+	if m.Runs > 0 {
+		cpu := usageSource{q: m.P99CPU, key: "runPeak", label: "Highest CPU usage of a pod in " + metricsapi.RunsText(m.Runs)}
+		memory := usageSource{q: m.P99Memory, key: "runPeak", label: "Highest memory working set of a pod in " + metricsapi.RunsText(m.Runs)}
+		return [numValues]usageSource{CPURequest: cpu, CPULimit: cpu, MemoryRequest: memory, MemoryLimit: memory}
+	}
 	memReq := usageSource{q: m.P95Memory, key: "p95", label: "P95 memory working set of the busiest pod over the analysis window"}
 	if m.PeakPodMemory != nil && m.MemoryRequestPercentile > 0 && m.MemoryRequestPercentile != 95 {
 		memReq = usageSource{q: m.PeakPodMemory, key: fmt.Sprintf("p%d", m.MemoryRequestPercentile),

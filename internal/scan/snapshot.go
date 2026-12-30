@@ -107,7 +107,7 @@ func takeSnapshot(ctx context.Context, reader client.Reader, namespaces []string
 
 // availableKinds returns lists of the resources with a definition that can be
 // read, and of the kinds between them and their pods. It records why the
-// others can't. Resources whose pods run to completion are not scanned.
+// others can't.
 func (s *snapshot) availableKinds(ctx context.Context, reader client.Reader, namespaces []string) []client.ObjectList {
 	withMapper, ok := reader.(interface{ RESTMapper() meta.RESTMapper })
 	if s.kinds == nil || !ok {
@@ -117,10 +117,6 @@ func (s *snapshot) availableKinds(ctx context.Context, reader client.Reader, nam
 	var lists []client.ObjectList
 	for _, a := range s.kinds.Check(ctx, reader, withMapper.RESTMapper(), namespaces...) {
 		gk := a.GroupKind()
-		if a.Runs {
-			s.absent[gk] = &meta.NoKindMatchError{GroupKind: gk, SearchedVersions: a.Versions}
-			continue
-		}
 		// Without an intermediate kind, only the owner of a pod is unknown.
 		if a.NeedsAttention() && s.kinds.Lookup(gk) != nil {
 			s.warnings = append(s.warnings, fmt.Sprintf("%ss are not part of the report: %s", a.Kind.Kind, a.Message))

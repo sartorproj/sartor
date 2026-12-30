@@ -136,7 +136,7 @@ func applyRecommendationPolicy(
 	}
 	anyCap := false
 	for _, m := range metrics {
-		ci := policy.ContainerInput{PeakPodMemory: m.PeakPodMemory, VPABaseline: vpaBaseline[m.ContainerName]}
+		ci := policy.ContainerInput{PeakPodMemory: m.PeakPodMemory, Runs: m.Runs, VPABaseline: vpaBaseline[m.ContainerName]}
 		ci.Warnings = append(ci.Warnings, cfg.Warnings...)
 		ci.Warnings = append(ci.Warnings, lrWarnings...)
 		ci.Warnings = append(ci.Warnings, notes[m.ContainerName]...)
@@ -146,7 +146,7 @@ func applyRecommendationPolicy(
 		}
 		if p, ok := safety.throttledBefore[m.ContainerName]; ok {
 			ci.Warnings = append(ci.Warnings, fmt.Sprintf("The container was throttled in %d%% of its cpu periods in the analysis window. It has no cpu limit anymore, "+
-				"but the throttling kept its measured cpu usage low, so the P95 is a lower bound of what it needs.", p))
+				"but the throttling kept its measured cpu usage low, so the %s is a lower bound of what it needs.", p, policy.UsageName(m.Runs)))
 		}
 		if spec, ok := specs[m.ContainerName]; ok && cfg.RuntimeCap {
 			d, set := runtimecap.Detect(spec), view.MemorySettings[m.ContainerName]

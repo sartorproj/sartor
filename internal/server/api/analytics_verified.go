@@ -115,11 +115,11 @@ func verifiedSavings(t *autoscalingv1alpha1.Tailoring) []changeSaving {
 	bytes := verifiedRequests(t, memoryRequest, false)
 	for i := range t.Status.Changes {
 		c := &t.Status.Changes[i]
-		if !isVerified(c) || c.Replicas == nil || len(c.Written) == 0 {
+		pods := savings.Pods(c.Replicas, c.PodSecondsPerDay)
+		if !isVerified(c) || pods == nil || len(c.Written) == 0 {
 			continue
 		}
-		replicas := float64(*c.Replicas)
-		cores, gib := float64(milli[i])*replicas/1000, float64(bytes[i])*replicas/bytesPerGiB
+		cores, gib := float64(milli[i])**pods/1000, float64(bytes[i])**pods/bytesPerGiB
 		out[i] = changeSaving{&cores, &gib}
 	}
 	return out

@@ -121,8 +121,8 @@ func (c *container) cpuThrottling() {
 	if s == nil || s.ThrottledPercent < ThrottleWarnPercent || c.rec.Requests.CPU == nil {
 		return
 	}
-	c.warn("The container was throttled in %d%% of its cpu periods: its measured cpu usage is capped by the cpu limit, so the P95 is a lower bound of what it needs.",
-		s.ThrottledPercent)
+	c.warn("The container was throttled in %d%% of its cpu periods: its measured cpu usage is capped by the cpu limit, so the %s is a lower bound of what it needs.",
+		s.ThrottledPercent, UsageName(c.ci.Runs))
 	if s.ThrottledPercent < ThrottledPercent {
 		return
 	}

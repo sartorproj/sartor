@@ -324,6 +324,8 @@ type MetricsInfo struct {
 	P99CPU    string
 	P95Memory string
 	P99Memory string
+	// Runs is true when all values are the highest usage of the last runs.
+	Runs bool
 }
 
 const targetPrefix = "- **Target:** "
@@ -514,30 +516,32 @@ func writeMetricsAnalysis(buf *bytes.Buffer, metrics *MetricsInfo, policy []stri
 		return
 	}
 
+	rows := [][2]string{
+		{"P95 CPU", metrics.P95CPU}, {"P99 CPU", metrics.P99CPU},
+		{"P95 Memory", metrics.P95Memory}, {"P99 Memory", metrics.P99Memory},
+	}
+	observed, requests, limits := "during analysis window", "P95 usage + buffer", "P99 usage + buffer"
+	if metrics.Runs {
+		rows = [][2]string{{"Highest CPU", metrics.P99CPU}, {"Highest Memory", metrics.P99Memory}}
+		observed, requests, limits = "in the last runs", "highest usage + buffer", "highest usage + buffer"
+	}
 	buf.WriteString("<details>\n<summary>📊 Metrics Analysis</summary>\n\n")
-	buf.WriteString("Observed usage during analysis window:\n\n")
+	fmt.Fprintf(buf, "Observed usage %s:\n\n", observed)
 	buf.WriteString("| Metric | Value |\n")
 	buf.WriteString("|--------|-------|\n")
-	if metrics.P95CPU != "" {
-		fmt.Fprintf(buf, "| P95 CPU | %s |\n", metrics.P95CPU)
-	}
-	if metrics.P99CPU != "" {
-		fmt.Fprintf(buf, "| P99 CPU | %s |\n", metrics.P99CPU)
-	}
-	if metrics.P95Memory != "" {
-		fmt.Fprintf(buf, "| P95 Memory | %s |\n", metrics.P95Memory)
-	}
-	if metrics.P99Memory != "" {
-		fmt.Fprintf(buf, "| P99 Memory | %s |\n", metrics.P99Memory)
+	for _, r := range rows {
+		if r[1] != "" {
+			fmt.Fprintf(buf, "| %s | %s |\n", r[0], r[1])
+		}
 	}
 	buf.WriteString("\n")
 
 	buf.WriteString("**Calculation method:**\n")
 	if len(policy) == 0 {
-		buf.WriteString("- Requests are based on P95 usage + buffer (varies by intent)\n")
-		buf.WriteString("- Limits are based on P99 usage + buffer (varies by intent)\n\n")
+		fmt.Fprintf(buf, "- Requests are based on %s (varies by intent)\n", requests)
+		fmt.Fprintf(buf, "- Limits are based on %s (varies by intent)\n\n", limits)
 	} else {
-		buf.WriteString("- Requests are based on the strategy (P95 usage + buffer by default)\n")
+		fmt.Fprintf(buf, "- Requests are based on the strategy (%s by default)\n", requests)
 		for _, l := range policy {
 			fmt.Fprintf(buf, "- %s\n", l)
 		}

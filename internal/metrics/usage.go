@@ -40,6 +40,8 @@ type ContainerMetrics struct {
 	PeakPodMemory *resource.Quantity
 	// MemoryRequestPercentile is the percentile of PeakPodMemory.
 	MemoryRequestPercentile int32
+	// Runs is set when all values are the highest of that many runs.
+	Runs int `json:"-"`
 	// CPUHistory is the CPU usage over time in cores. It is only filled for
 	// strategies that forecast from history (see GetContainerHistory).
 	CPUHistory []TimeSeriesPoint `json:"-"`
