@@ -244,8 +244,8 @@ docker-buildx-server: ## Build and push docker image for the API server for cros
 docker-buildx-agent: ## Build and push docker image for the agent for cross-platform support
 	- $(CONTAINER_TOOL) buildx create --name sartorproj-builder
 	$(CONTAINER_TOOL) buildx use sartorproj-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(DOCKER_BUILD_ARGS) --tag ${AGENT_IMG} -f Dockerfile.agent .
-	- $(CONTAINER_TOOL) buildx rm sartorproj-builder
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(DOCKER_BUILD_ARGS) --tag ${AGENT_IMG} -f Dockerfile.agent . || status=$$?; \
+		$(CONTAINER_TOOL) buildx rm sartorproj-builder; exit $${status:-0}
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
