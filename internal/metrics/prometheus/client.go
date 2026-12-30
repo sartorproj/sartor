@@ -18,7 +18,6 @@ package prometheus
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"math"
 	"net/http"
@@ -33,6 +32,7 @@ import (
 	"github.com/prometheus/common/model"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sartorproj/sartor/internal/httptransport"
 	"github.com/sartorproj/sartor/internal/redact"
 )
 
@@ -60,27 +60,7 @@ type Config struct {
 	GETOnly bool
 }
 
-// The default transports are shared, because every request to the API server and
-// every analysis creates a Client, and each transport keeps its own connections.
-// They hold no credentials: a Client adds its own to every request.
-var (
-	verifyingTransport = newTransport(false)
-	insecureTransport  = newTransport(true)
-)
-
-func newTransport(insecureSkipVerify bool) *http.Transport {
-	return &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: insecureSkipVerify,
-		},
-		// The default of 2 would close most connections after parallel queries.
-		MaxIdleConnsPerHost: 10,
-		// Shorter than the idle timeouts of usual servers and proxies, so that
-		// they don't close a connection that is about to be used.
-		IdleConnTimeout: 30 * time.Second,
-	}
-}
+var transports = httptransport.New(http.ProxyFromEnvironment)
 
 // Client provides methods to query Prometheus for container metrics.
 type Client struct {
@@ -162,10 +142,7 @@ func NewClient(cfg Config) (*Client, error) {
 
 	rt := cfg.Transport
 	if rt == nil {
-		rt = verifyingTransport
-		if cfg.InsecureSkipVerify {
-			rt = insecureTransport
-		}
+		rt = transports.Get(cfg.InsecureSkipVerify)
 	}
 	if cfg.Username != "" {
 		rt = &basicAuthRoundTripper{
