@@ -50,6 +50,7 @@ func (h *Handler) containerQuery(ctx context.Context, query url.Values, defaultW
 	for i := range items {
 		t := &items[i]
 		target := t.TargetIdentity()
+		inAnalysis := hasContainer(t.Status.LastAnalysis, query.Get("containerName"))
 		if target.Kind != kind || target.Name != name || target.Namespace != query.Get("namespace") || target.Cluster != query.Get("cluster") {
 			continue
 		}
@@ -59,8 +60,10 @@ func (h *Handler) containerQuery(ctx context.Context, query url.Values, defaultW
 		w, err := h.analyzedPods(t)
 		switch {
 		case err != nil:
-			unknown = err
-		case hasContainer(t.Status.LastAnalysis, query.Get("containerName")):
+			if unknown == nil || inAnalysis {
+				unknown = err
+			}
+		case inAnalysis:
 			analyzed = append(analyzed, w)
 		default:
 			others = append(others, w)

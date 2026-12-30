@@ -150,6 +150,11 @@ func TestGetPrometheusMetrics_OtherKinds(t *testing.T) {
 		tailoring("kafka.strimzi.io/v1", "Kafka", "bus", cluster, nil, notReady),
 		tailoring("example.com/v1", "App", "mine", cluster, through("StatefulSet", "", "mine-a", "mine-b"), nil),
 		tailoring("rabbitmq.com/v1beta1", "RabbitmqCluster", "mq", cluster, through("StatefulSet", "", "mq-server"), nil),
+		// A second Tailoring of the workload that was never analyzed doesn't give the reason.
+		tailoring("wrong.example.com/v1", "RabbitmqCluster", "mq", cluster, nil, func(tl *autoscalingv1alpha1.Tailoring) {
+			tl.Name = "zz-mq"
+			tl.Status = autoscalingv1alpha1.TailoringStatus{}
+		}),
 		tailoring("example.com/v1", "Gone", "old", cluster, through("Deployment", "", "old"), nil),
 		tailoring("other.example.com/v1", "Rollout", "foreign", cluster, through("Deployment", "", "foreign"), nil),
 	}
