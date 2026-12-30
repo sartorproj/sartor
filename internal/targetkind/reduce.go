@@ -18,6 +18,7 @@ package targetkind
 
 import (
 	"maps"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -209,7 +210,7 @@ func neutral(v any) any {
 	case string:
 		return ""
 	case bool:
-		return false
+		return v // Otherwise it could turn off what a component depends on.
 	case nil:
 		return nil
 	}
@@ -342,19 +343,23 @@ func reduceContainer(v any) any {
 }
 
 // Variables returns the runtimes of the environment variables that definitions
-// name for the memory of a container.
-func (r *Registry) Variables() map[string]runtimecap.Runtime {
-	out := map[string]runtimecap.Runtime{}
+// name for the memory of a container. Two definitions can use the same name.
+func (r *Registry) Variables() map[string][]runtimecap.Runtime {
+	out := map[string][]runtimecap.Runtime{}
 	for _, d := range r.definitions {
 		for _, c := range d.Components {
 			for _, ct := range c.Containers {
 				for _, m := range ct.MemorySettings {
-					if m.Variable != "" {
-						out[m.Variable] = runtimecap.Runtime(m.Runtime)
+					runtime := runtimecap.Runtime(m.Runtime)
+					if m.Variable != "" && !slices.Contains(out[m.Variable], runtime) {
+						out[m.Variable] = append(out[m.Variable], runtime)
 					}
 				}
 			}
 		}
+	}
+	for _, list := range out {
+		slices.Sort(list)
 	}
 	return out
 }
