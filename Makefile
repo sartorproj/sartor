@@ -66,7 +66,7 @@ vet: ## Run go vet against code.
 
 .PHONY: test
 test: manifests generate fmt vet ## Run unit tests.
-	go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
+	go test -v -race -coverpkg=./... -coverprofile=coverage.out -covermode=atomic ./...
 
 .PHONY: test-unit
 test-unit: ## Run unit tests only (no envtest).
