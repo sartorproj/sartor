@@ -1,6 +1,7 @@
 # Image URL to use all building/pushing image targets
 IMG ?= controller:latest
 SERVER_IMG ?= server:latest
+AGENT_IMG ?= agent:latest
 
 # Version information baked into the binaries via -ldflags.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -59,6 +60,20 @@ generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and
 .PHONY: generate-api
 generate-api: oapi-codegen ## Generate the code of the API v2 from api/openapi/v2.yaml.
 	cd api/openapi && "$(OAPI_CODEGEN)" -config config.yaml v2.yaml
+
+.PHONY: generate-proto
+generate-proto: buf protoc-gen-go protoc-gen-go-grpc ## Generate the code of the agent's protocol from api/agent/v1/agent.proto.
+	PATH="$(LOCALBIN):$$PATH" "$(BUF)" generate
+
+.PHONY: lint-proto
+lint-proto: buf ## Lint the agent's protocol.
+	"$(BUF)" lint
+
+# What to compare the protocol with.
+PROTO_AGAINST ?= .git#branch=main
+.PHONY: breaking-proto
+breaking-proto: buf ## Check that the agent's protocol still works with older versions.
+	"$(BUF)" breaking --against "$(PROTO_AGAINST)"
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
@@ -149,7 +164,7 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 ##@ Build
 
 .PHONY: build
-build: build-controller build-server build-cli ## Build all binaries.
+build: build-controller build-server build-agent build-cli ## Build all binaries.
 
 .PHONY: build-controller
 build-controller: manifests generate fmt vet ## Build controller binary.
@@ -158,6 +173,10 @@ build-controller: manifests generate fmt vet ## Build controller binary.
 .PHONY: build-server
 build-server: fmt vet ## Build server binary.
 	go build -o bin/server ./cmd/server
+
+.PHONY: build-agent
+build-agent: fmt vet ## Build agent binary.
+	go build -o bin/agent ./cmd/agent
 
 .PHONY: build-cli
 build-cli: fmt vet ## Build the sartor command line.
@@ -185,6 +204,10 @@ docker-build: ## Build docker image with the manager.
 docker-build-server: ## Build docker image with the API server.
 	$(CONTAINER_TOOL) build $(DOCKER_BUILD_ARGS) -t ${SERVER_IMG} -f Dockerfile.server .
 
+.PHONY: docker-build-agent
+docker-build-agent: ## Build docker image with the agent.
+	$(CONTAINER_TOOL) build $(DOCKER_BUILD_ARGS) -t ${AGENT_IMG} -f Dockerfile.agent .
+
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
 	$(CONTAINER_TOOL) push ${IMG}
@@ -192,6 +215,10 @@ docker-push: ## Push docker image with the manager.
 .PHONY: docker-push-server
 docker-push-server: ## Push docker image with the API server.
 	$(CONTAINER_TOOL) push ${SERVER_IMG}
+
+.PHONY: docker-push-agent
+docker-push-agent: ## Push docker image with the agent.
+	$(CONTAINER_TOOL) push ${AGENT_IMG}
 
 # PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
 # architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:
@@ -211,6 +238,13 @@ docker-buildx-server: ## Build and push docker image for the API server for cros
 	- $(CONTAINER_TOOL) buildx create --name sartorproj-builder
 	$(CONTAINER_TOOL) buildx use sartorproj-builder
 	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(DOCKER_BUILD_ARGS) --tag ${SERVER_IMG} -f Dockerfile.server .
+	- $(CONTAINER_TOOL) buildx rm sartorproj-builder
+
+.PHONY: docker-buildx-agent
+docker-buildx-agent: ## Build and push docker image for the agent for cross-platform support
+	- $(CONTAINER_TOOL) buildx create --name sartorproj-builder
+	$(CONTAINER_TOOL) buildx use sartorproj-builder
+	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(DOCKER_BUILD_ARGS) --tag ${AGENT_IMG} -f Dockerfile.agent .
 	- $(CONTAINER_TOOL) buildx rm sartorproj-builder
 
 .PHONY: build-installer
@@ -259,11 +293,17 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 OAPI_CODEGEN ?= $(LOCALBIN)/oapi-codegen
+BUF ?= $(LOCALBIN)/buf
+PROTOC_GEN_GO ?= $(LOCALBIN)/protoc-gen-go
+PROTOC_GEN_GO_GRPC ?= $(LOCALBIN)/protoc-gen-go-grpc
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.3
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 OAPI_CODEGEN_VERSION ?= v2.9.0
+BUF_VERSION ?= v1.76.0
+PROTOC_GEN_GO_VERSION ?= $(call gomodver,google.golang.org/protobuf)
+PROTOC_GEN_GO_GRPC_VERSION ?= v1.6.2
 
 #ENVTEST_VERSION is the version of controller-runtime release branch to fetch the envtest setup script (i.e. release-0.20)
 ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; \
@@ -290,6 +330,21 @@ $(CONTROLLER_GEN): $(LOCALBIN)
 oapi-codegen: $(OAPI_CODEGEN) ## Download oapi-codegen locally if necessary.
 $(OAPI_CODEGEN): $(LOCALBIN)
 	$(call go-install-tool,$(OAPI_CODEGEN),github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen,$(OAPI_CODEGEN_VERSION))
+
+.PHONY: buf
+buf: $(BUF) ## Download buf locally if necessary.
+$(BUF): $(LOCALBIN)
+	$(call go-install-tool,$(BUF),github.com/bufbuild/buf/cmd/buf,$(BUF_VERSION))
+
+.PHONY: protoc-gen-go
+protoc-gen-go: $(PROTOC_GEN_GO) ## Download protoc-gen-go locally if necessary.
+$(PROTOC_GEN_GO): $(LOCALBIN)
+	$(call go-install-tool,$(PROTOC_GEN_GO),google.golang.org/protobuf/cmd/protoc-gen-go,$(PROTOC_GEN_GO_VERSION))
+
+.PHONY: protoc-gen-go-grpc
+protoc-gen-go-grpc: $(PROTOC_GEN_GO_GRPC) ## Download protoc-gen-go-grpc locally if necessary.
+$(PROTOC_GEN_GO_GRPC): $(LOCALBIN)
+	$(call go-install-tool,$(PROTOC_GEN_GO_GRPC),google.golang.org/grpc/cmd/protoc-gen-go-grpc,$(PROTOC_GEN_GO_GRPC_VERSION))
 
 .PHONY: setup-envtest
 setup-envtest: envtest ## Download the binaries required for ENVTEST in the local bin directory.

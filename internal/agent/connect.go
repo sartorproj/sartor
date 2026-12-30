@@ -53,9 +53,12 @@ func ParseServers(list string) ([]*url.URL, error) {
 		}
 		u, err := url.Parse(raw)
 		if err != nil {
-			return nil, fmt.Errorf("the address %q can't be read", raw)
+			return nil, errors.New("one of the addresses can't be read")
 		}
-		if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		if u.User != nil {
+			return nil, errors.New("the addresses must not have a user or password")
+		}
+		if u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
 			return nil, fmt.Errorf("the address %q must look like grpcs://host:port or wss://host", raw)
 		}
 		switch u.Scheme {

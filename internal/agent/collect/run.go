@@ -151,7 +151,11 @@ func resourceName(c *Collector) string { return strings.TrimSuffix(c.Resource+".
 // stop records why a kind isn't read. Its objects stay while that is unknown.
 func (r *Runner) stop(c *Collector, state agentv1.CollectorState, version, message string) agentv1.CollectorState {
 	if before := c.Status(); before.State != state || before.Message != message {
-		r.Log.Info("Kind is not read", "kind", resourceName(c), "state", state.String(), "reason", message)
+		log := r.Log
+		if state == notInstalled && message == "" {
+			log = log.V(1) // Most clusters have only a few of the operators.
+		}
+		log.Info("Kind is not read", "kind", resourceName(c), "state", state.String(), "reason", message)
 	}
 	c.set(state, version, message, state != failed)
 	return state

@@ -6,6 +6,7 @@ Without a database, Sartor keeps everything in the status of the Tailorings. Tha
 - **[API keys](#api-keys) with a role, an expiry date and, if wanted, only some clusters.**
 - **[Audit events](webhooks.md#audit-events):** who used Sartor to change something, and what happened to its pull requests.
 - **[Webhooks](webhooks.md)** that send these events to other systems.
+- **[Agents](agent.md)** that connect more clusters, if you turn them on.
 
 The [API v2](api-v2.md) shows all of this. The API v1, MCP and the controller work as without a database, with one exception: `apply_recommendations` writes nothing while the database is away, because nobody could tell later who did it.
 
@@ -47,10 +48,11 @@ There is no flag for it, since the arguments of a process are visible to others.
 |---|---|
 | Keys from the Secret | Work |
 | Other keys, and requests without one if there is none in the Secret | `503`, since the server can't tell whether a key is valid or needed |
-| History, changes, audit events and webhooks in the API v2 | `503` |
 | `apply_recommendations` over MCP | Writes nothing, and says so |
 | Syncs and refreshes of Argo CD applications | Work. The answer can take 2 seconds longer. The events wait in memory for the database, and are in the server's log |
 | Webhooks | What waits is sent when the database is back |
+| History, changes, single clusters, audit events and webhooks in the API v2 | `503`. The other answers of the API v2 work, but only with a key from the Secret |
+| [Agents](agent.md) | Stay connected, and send again what wasn't stored |
 | The controller, analyses and pull requests | Aren't affected |
 
 **Updates.** Update as usual. A migration only adds to the tables what the previous version can ignore, so replicas of both versions work during a rollout. A server that is too old for the tables stops with an error.
@@ -86,7 +88,7 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdef
 | `--expires-in` | `90d` | Days (`30d`) or a duration (`12h`), at most 366 days |
 | `--cluster` | all | A cluster the key can be used for. Can be repeated |
 
-- **The first key turns authentication on.** From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
+- **The first key turns authentication on,** and so do [agents](agent.md). From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
 - **A revoked or expired key** is refused at once by all replicas.
 - **A key for some clusters** only works with the API v2, which leaves out all other clusters. The API v1 and MCP answer `403`.
 - **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.

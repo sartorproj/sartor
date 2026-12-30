@@ -43,6 +43,23 @@ builds:
   - -X main.commit={{.Commit}}
   - -X main.date={{.Date}}
 
+- id: agent
+  main: ./cmd/agent
+  binary: sartor-agent
+  env:
+  - CGO_ENABLED=0
+  goos:
+  - linux
+  - darwin
+  goarch:
+  - amd64
+  - arm64
+  ldflags:
+  - -s -w
+  - -X main.version={{.Version}}
+  - -X main.commit={{.Commit}}
+  - -X main.date={{.Date}}
+
 - id: cli
   main: ./cmd/sartor
   binary: sartor
@@ -66,6 +83,7 @@ archives:
   ids:
   - controller
   - server
+  - agent
   format: tar.gz
   name_template: >-
     {{ .ProjectName }}_

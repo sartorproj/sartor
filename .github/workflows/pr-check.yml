@@ -42,6 +42,7 @@ jobs:
         scopes: |
           controller
           server
+          agent
           api
           gitops
           recommender
