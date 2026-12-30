@@ -168,6 +168,13 @@ func (r Reader) Components(ctx context.Context, d *targetkind.Definition, obj *u
 	return out, nil
 }
 
+// CheckKind returns an error that wraps ErrInvalidTarget when the kind of a target
+// is not supported or its preset is turned off.
+func (r Reader) CheckKind(id autoscalingv1alpha1.TargetIdentity) error {
+	_, err := r.definition(id)
+	return err
+}
+
 // definition returns nil for a Deployment, StatefulSet or DaemonSet.
 func (r Reader) definition(id autoscalingv1alpha1.TargetIdentity) (*targetkind.Definition, error) {
 	gk := schema.GroupKind{Group: id.Group, Kind: id.Kind}

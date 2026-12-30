@@ -324,6 +324,80 @@ func TestRuns_CronJob(t *testing.T) {
 	assert.InDelta(t, 2, *app.CPULimit, 0)
 }
 
+// The chart has the runs that the analysis counts, wherever they are between two
+// of its points.
+func TestUsageSeries_Runs(t *testing.T) {
+	s := newSimulation(t)
+	cronJobRuns(s)
+	c := s.client(Config{})
+	w := Workload{Kind: "CronJob", Name: "report", Pods: metrics.PodsByJob}
+	// at returns the point that covers what happened at a time.
+	at := func(series *UsageSeries, when time.Duration) (float64, float64) {
+		i := slices.IndexFunc(series.Points, func(p NullablePoint) bool { return p.Timestamp >= int64(when.Seconds()) })
+		if series.Points[i].Value == nil {
+			return -1, series.PodCount[i].Value
+		}
+		return *series.Points[i].Value, series.PodCount[i].Value
+	}
+	get := func(resource, agg string) *UsageSeries {
+		series, err := c.GetUsageSeries(t.Context(), "apps", w, "app", resource, agg, 24*h, true)
+		require.NoError(t, err)
+		require.Equal(t, 432*time.Second, series.Step)
+		require.Len(t, series.Points, 201)
+		return series
+	}
+
+	runs, err := c.GetRuns(t.Context(), "apps", w, 24*h, 10)
+	require.NoError(t, err)
+	highest := func(series *UsageSeries) float64 {
+		out := 0.0
+		for _, p := range series.Points {
+			if p.Value != nil {
+				out = max(out, *p.Value)
+			}
+		}
+		return out
+	}
+	cpu := get(ResourceTypeCPU, AggregationMax)
+	assert.InDelta(t, *runs.Highest["app"].CPU, highest(cpu), 0.001)
+	assert.InDelta(t, *runs.Highest["app"].Memory/(1<<20), highest(get(ResourceTypeMemory, AggregationMax)), 1e-9)
+
+	for _, tt := range []struct {
+		name             string
+		when             time.Duration
+		value, pods, sum float64
+	}{
+		{name: "the Job was deleted soon", when: 10*h + 30*time.Second, value: 0.5, pods: 1, sum: 0.5},
+		{name: "between two runs", when: 17 * h, value: -1, sum: -1},
+		{name: "two retries, one after the other", when: 13*h + 2*m, value: 0.3, pods: 1, sum: 0.3},
+		{name: "runs that overlap", when: 15*h + 8*m, value: 0.6, pods: 4, sum: 1.3},
+	} {
+		value, pods := at(cpu, tt.when)
+		assert.InDelta(t, tt.value, value, 0.001, tt.name)
+		assert.InDelta(t, tt.pods, pods, 0, tt.name)
+		value, _ = at(get(ResourceTypeCPU, AggregationSum), tt.when)
+		assert.InDelta(t, tt.sum, value, 0.001, tt.name)
+	}
+}
+
+// Without kube-state-metrics, the pods are matched by name like in the analysis.
+func TestUsageSeries_RunsPodNames(t *testing.T) {
+	s := newSimulation(t)
+	s.usage(simulatedPod{name: "worker-bcdfg-hjklm", start: 20*h + 3*m, end: 20*h + 5*m, cores: 0.5, mib: 1 << 20})
+	s.usage(simulatedPod{name: "worker-large-bcdfg-hjklm", start: 20*h + 3*m, end: 20*h + 5*m, cores: 5, mib: 9 << 20})
+	c := s.client(Config{})
+	series, err := c.GetUsageSeries(t.Context(), "apps", Workload{Kind: "ScaledJob", Name: "worker", Pods: metrics.PodsByJob}, "app",
+		ResourceTypeMemory, AggregationSum, 24*h, true)
+	require.NoError(t, err)
+	var points []float64
+	for _, p := range series.Points {
+		if p.Value != nil {
+			points = append(points, *p.Value)
+		}
+	}
+	assert.Equal(t, []float64{1}, points)
+}
+
 // Every run is over before the next whole minute.
 func TestRuns_PodSecondsOfShortRuns(t *testing.T) {
 	s := newSimulation(t)

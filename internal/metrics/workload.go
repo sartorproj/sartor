@@ -91,6 +91,9 @@ func (w Workload) OwnsReplicaSets() bool {
 	return w.Kind == KindDeployment && w.Pods == "" || w.Pods == PodsByReplicaSet
 }
 
+// RunsToCompletion reports whether the workload's pods are those of Jobs.
+func (w Workload) RunsToCompletion() bool { return w.Pods == PodsByJob || w.Kind == kindJob }
+
 // ReportsReplicas reports whether the usual metrics have the desired replica
 // count of the workload.
 func (w Workload) ReportsReplicas() bool { return w.Pods == "" && w.Others == "" }
