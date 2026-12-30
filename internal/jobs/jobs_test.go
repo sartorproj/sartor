@@ -166,18 +166,28 @@ func TestRunner_GoesOnAfterAnOutage(t *testing.T) {
 	runner.poll = 5 * time.Millisecond
 	var runs atomic.Int32
 	cut := make(chan struct{})
-	go runner.Run(t.Context(), Kind{Name: "test", Every: time.Millisecond, Timeout: time.Second,
+	running, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	kind := Kind{Name: "test", Every: time.Millisecond, Timeout: time.Second,
 		Run: func(ctx context.Context, lease *Lease) error {
 			if runs.Add(1) == 2 {
 				proxy.Cut()
 				close(cut)
 			}
 			err := lease.InTx(ctx, func(pgx.Tx) error { return nil })
-			if err != nil && !errors.Is(err, ErrLeaseLost) {
+			if err != nil && !errors.Is(err, ErrLeaseLost) && running.Err() == nil {
 				assert.ErrorIs(t, err, database.ErrUnavailable)
 			}
 			return err
-		}})
+		}}
+	go func() {
+		defer close(stopped)
+		runner.Run(running, kind)
+	}()
+	defer func() {
+		stop()
+		<-stopped
+	}()
 	<-cut
 	time.Sleep(200 * time.Millisecond)
 	before := runs.Load()
