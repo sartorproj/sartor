@@ -1,0 +1,11 @@
+version: v2
+modules:
+- path: api/agent
+lint:
+  use: [STANDARD]
+  except:
+  # The Go packages of the API are in api/<name>/<version>.
+  - PACKAGE_DIRECTORY_MATCH
+breaking:
+  # Agents and servers of different versions talk to each other.
+  use: [WIRE_JSON]

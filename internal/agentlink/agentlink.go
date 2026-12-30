@@ -1,0 +1,125 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package agentlink has what both ends of the connection between the server and
+// an agent must agree on, besides the messages themselves.
+package agentlink
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"time"
+
+	"k8s.io/apimachinery/pkg/util/version"
+
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+)
+
+// What agents can do. A server uses only what an agent has.
+const (
+	CapabilitySnapshot    = "snapshot/v1"
+	CapabilityPromQL      = "query.promql/v1"
+	CapabilityStatus      = "tailoring-status/v1"
+	CapabilityCertificate = "certificate-renewal/v1"
+	CapabilityOOMPatching = "oom-patching/v1"
+)
+
+const (
+	// MaxMessage is the largest message that is accepted.
+	MaxMessage = 1 << 20
+	// MaxObject is the largest object that is sent, which leaves room for the
+	// rest of the message.
+	MaxObject = MaxMessage - 64<<10
+	// MaxUnacknowledged is how many messages an agent sends without an Ack. The
+	// server keeps no more in memory.
+	MaxUnacknowledged = 8
+
+	// HeartbeatInterval is short enough for proxies that close connections after
+	// a minute without data.
+	HeartbeatInterval = 20 * time.Second
+	// SilentIntervals is after how many heartbeat intervals without any message
+	// the other side is gone.
+	SilentIntervals = 3
+
+	// MaxQueries is how many queries an agent runs at once.
+	MaxQueries = 4
+	// MaxQueryTime is how long a query can take.
+	MaxQueryTime = 60 * time.Second
+	// MaxQueryResult is the largest answer to a query.
+	MaxQueryResult = 16 << 20
+	// QueryChunk is the largest part of an answer in one message.
+	QueryChunk = 256 << 10
+)
+
+// Key identifies an object of a cluster.
+type Key struct {
+	Group, Kind, Namespace, Name string
+}
+
+// KeyOf returns the key in a message.
+func KeyOf(k *agentv1.ObjectKey) Key {
+	return Key{Group: k.GetGroup(), Kind: k.GetKind(), Namespace: k.GetNamespace(), Name: k.GetName()}
+}
+
+// Proto returns the key for a message.
+func (k Key) Proto() *agentv1.ObjectKey {
+	return &agentv1.ObjectKey{Group: k.Group, Kind: k.Kind, Namespace: k.Namespace, Name: k.Name}
+}
+
+func (k Key) String() string {
+	return fmt.Sprintf("%s %s/%s", k.Kind, k.Namespace, k.Name)
+}
+
+// Digest is a hash of a set of objects. The zero value is that of no objects.
+type Digest [sha256.Size]byte
+
+// Toggle adds an object with this hash to the set, or removes it.
+func (d *Digest) Toggle(k Key, hash []byte) {
+	h := sha256.New()
+	for _, part := range [][]byte{[]byte(k.Group), []byte(k.Kind), []byte(k.Namespace), []byte(k.Name), hash} {
+		_ = binary.Write(h, binary.BigEndian, uint64(len(part)))
+		_, _ = h.Write(part)
+	}
+	for i, b := range h.Sum(nil) {
+		d[i] ^= b
+	}
+}
+
+// supportedBehind is how many minor versions an agent can be behind.
+const supportedBehind = 2
+
+// TooOld tells whether the server is too new for an agent, and which version the
+// agent needs at least. Versions that aren't numbers, like those of development
+// builds, are never too old.
+func TooOld(server, agent string) (minimum string, tooOld bool) {
+	s, err := version.ParseGeneric(server)
+	if err != nil {
+		return "", false
+	}
+	// The minor versions of the last major version aren't known here, so shortly
+	// after a new one all of them are accepted.
+	oldest := version.MajorMinor(s.Major(), 0)
+	switch {
+	case s.Minor() >= supportedBehind:
+		oldest = version.MajorMinor(s.Major(), s.Minor()-supportedBehind)
+	case s.Major() > 0:
+		oldest = version.MajorMinor(s.Major()-1, 0)
+	}
+	minimum = fmt.Sprintf("%d.%d", oldest.Major(), oldest.Minor())
+	a, err := version.ParseGeneric(agent)
+	return minimum, err == nil && version.MajorMinor(a.Major(), a.Minor()).LessThan(oldest)
+}

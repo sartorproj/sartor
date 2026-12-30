@@ -1,0 +1,363 @@
+syntax = "proto3";
+
+// The protocol between the Sartor server and the agent in each cluster.
+//
+// The agent connects to the server and keeps one stream open. It sends what is
+// in its cluster and answers queries for metrics. The server and the agent can
+// have different versions, so this file only ever gets additions, and each side
+// ignores messages it doesn't know.
+//
+// There is no message that makes an agent change a workload.
+package sartor.agent.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/sartorproj/sartor/api/agent/v1;agentv1";
+
+service AgentService {
+  // Register exchanges a bootstrap token for a certificate. It is the only
+  // method that can be called without one.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  // Connect is open for as long as the agent runs. The first message of the
+  // agent is Hello, and that of the server Welcome or Refused.
+  rpc Connect(stream ConnectRequest) returns (stream ConnectResponse);
+}
+
+message RegisterRequest {
+  // token is the bootstrap token. It can be used once.
+  string token = 1;
+  // certificate_request is a PKCS #10 request in DER. Only its key counts.
+  bytes certificate_request = 2;
+  Agent agent = 3;
+}
+
+message RegisterResponse {
+  // certificate is an X.509 certificate in DER.
+  bytes certificate = 1;
+  // certificate_authorities are those the agent trusts from now on, in DER.
+  repeated bytes certificate_authorities = 2;
+  // cluster is the name the cluster has on the server.
+  string cluster = 3;
+}
+
+// Agent says who calls.
+message Agent {
+  string version = 1;
+  // cluster_uid is the UID of the namespace kube-system, which tells clusters
+  // apart.
+  string cluster_uid = 2;
+  // instance is different for every process.
+  string instance = 3;
+  string kubernetes_version = 4;
+  // capabilities are what the agent can do, such as query.promql/v1.
+  repeated string capabilities = 5;
+}
+
+message ConnectRequest {
+  // number is set for messages that the server acknowledges. It grows by one.
+  uint64 number = 1;
+  oneof message {
+    Hello hello = 2;
+    Heartbeat heartbeat = 3;
+    Report report = 4;
+    SnapshotBegin snapshot_begin = 5;
+    Objects objects = 6;
+    SnapshotEnd snapshot_end = 7;
+    CertificateRequest certificate_request = 8;
+    QueryResult query_result = 9;
+    CommandResult command_result = 10;
+  }
+}
+
+message ConnectResponse {
+  oneof message {
+    Welcome welcome = 1;
+    Refused refused = 2;
+    Ack ack = 3;
+    HeartbeatReply heartbeat_reply = 4;
+    ResyncRequest resync_request = 5;
+    Settings settings = 6;
+    CertificateIssued certificate_issued = 7;
+    Query query = 8;
+    CancelQuery cancel_query = 9;
+    TailoringStatus tailoring_status = 10;
+    Reconnect reconnect = 11;
+  }
+}
+
+message Hello {
+  Agent agent = 1;
+}
+
+message Welcome {
+  string cluster = 1;
+  string server_version = 2;
+  // capabilities are what the server can do.
+  repeated string capabilities = 3;
+  // digest is that of the objects the server has. An agent with the same one
+  // sends no snapshot.
+  bytes digest = 4;
+  // heartbeat_interval is how often the agent sends a Heartbeat. A side that
+  // hears nothing for three times as long closes the stream.
+  google.protobuf.Duration heartbeat_interval = 5;
+}
+
+enum RefusalReason {
+  REFUSAL_REASON_UNSPECIFIED = 0;
+  // The agent is older than the server supports.
+  REFUSAL_REASON_AGENT_TOO_OLD = 1;
+  REFUSAL_REASON_TOKEN_INVALID = 2;
+  REFUSAL_REASON_TOKEN_EXPIRED = 3;
+  REFUSAL_REASON_TOKEN_USED = 4;
+  REFUSAL_REASON_TOKEN_REVOKED = 5;
+  // The certificate was revoked, or the server doesn't know it.
+  REFUSAL_REASON_CERTIFICATE_REVOKED = 6;
+  // The token or certificate belongs to another cluster.
+  REFUSAL_REASON_OTHER_CLUSTER = 7;
+  // The cluster is already registered under another name.
+  REFUSAL_REASON_CLUSTER_REGISTERED = 8;
+  // Another agent of the same cluster connected later.
+  REFUSAL_REASON_SUPERSEDED = 9;
+  // The server can't answer at the moment.
+  REFUSAL_REASON_UNAVAILABLE = 10;
+  // The agent sent something that breaks the protocol.
+  REFUSAL_REASON_INVALID_MESSAGE = 11;
+}
+
+// Refused is the last message before the server closes the stream. For Register
+// it is a detail of the error.
+message Refused {
+  RefusalReason reason = 1;
+  // message is for people.
+  string message = 2;
+  // minimum_version is the oldest agent that the server accepts, for
+  // AGENT_TOO_OLD.
+  string minimum_version = 3;
+  // help_url says how to go on.
+  string help_url = 4;
+}
+
+// Ack says that everything up to number is stored.
+message Ack {
+  uint64 number = 1;
+}
+
+message Heartbeat {
+  // digest is that of the objects the agent has sent. A server that has others
+  // asks for all of them.
+  bytes digest = 1;
+}
+
+message HeartbeatReply {}
+
+// ResyncRequest asks for a snapshot.
+message ResyncRequest {
+  // reason is for people.
+  string reason = 1;
+}
+
+message Settings {
+  // certificate_authorities are those the agent trusts from now on, in DER. The
+  // first one signs new certificates.
+  repeated bytes certificate_authorities = 1;
+}
+
+// Reconnect asks the agent to close the stream and connect again.
+message Reconnect {
+  // spread is the longest time to wait. The agent waits for a random part of
+  // it, so that not all agents come at once.
+  google.protobuf.Duration spread = 1;
+}
+
+// Report says what the agent reads and what it can't.
+message Report {
+  repeated Collector collectors = 1;
+}
+
+enum CollectorState {
+  COLLECTOR_STATE_UNSPECIFIED = 0;
+  COLLECTOR_STATE_ACTIVE = 1;
+  // The cluster doesn't have the kind.
+  COLLECTOR_STATE_NOT_INSTALLED = 2;
+  // The agent isn't allowed to read the kind.
+  COLLECTOR_STATE_FORBIDDEN = 3;
+  COLLECTOR_STATE_FAILED = 4;
+}
+
+// Collector reads one kind of object.
+message Collector {
+  // capability is what the objects are for and how they are reduced, such as
+  // collector.hpa/v1.
+  string capability = 1;
+  string group = 2;
+  string kind = 3;
+  // version is the version of the API that is read.
+  string version = 4;
+  CollectorState state = 5;
+  // message is for people, and empty while everything is as it should be.
+  string message = 6;
+  // count is how many objects there are, and omitted how many of them are too
+  // large to be sent.
+  int64 count = 7;
+  int64 omitted = 8;
+}
+
+message ObjectKey {
+  string group = 1;
+  string kind = 2;
+  string namespace = 3;
+  string name = 4;
+}
+
+// Object is an object of the Kubernetes API without what the server doesn't
+// need. It never has environment variables, commands or arguments.
+message Object {
+  ObjectKey key = 1;
+  // version is the version of the API that content has.
+  string version = 2;
+  // content is JSON.
+  bytes content = 3;
+  // memory says what the environment variables, commands and arguments of the
+  // containers set for the memory of their runtime.
+  repeated ContainerMemory memory = 4;
+  // hash changes when anything else in the object does. A digest is made of the
+  // hashes.
+  bytes hash = 5;
+}
+
+message ContainerMemory {
+  // path is where the pod has the container, such as
+  // spec.template.spec.containers[name=app].
+  string path = 1;
+  // effective are the caps that count, one for each runtime.
+  repeated MemoryCap effective = 2;
+  // variables are the caps in environment variables that only an operator reads.
+  repeated MemoryCap variables = 3;
+  // warnings are for people, about settings that can't be read.
+  repeated string warnings = 4;
+}
+
+message MemoryCap {
+  // runtime is nodejs, jvm, go or postgresql.
+  string runtime = 1;
+  // setting is the option or variable as it is written.
+  string setting = 2;
+  // source is where it is: command, args or "env NAME".
+  string source = 3;
+  int64 bytes = 4;
+}
+
+// Objects are new or changed ones, and those that are gone.
+message Objects {
+  repeated Object changed = 1;
+  repeated ObjectKey removed = 2;
+}
+
+// SnapshotBegin says that all objects follow.
+message SnapshotBegin {}
+
+// SnapshotEnd says that everything was sent since SnapshotBegin. What wasn't is
+// gone.
+message SnapshotEnd {}
+
+// CertificateRequest asks for a certificate that replaces the one in use.
+message CertificateRequest {
+  // certificate_request is a PKCS #10 request in DER. Only its key counts.
+  bytes certificate_request = 1;
+}
+
+message CertificateIssued {
+  // certificate is an X.509 certificate in DER. It is empty when there is an
+  // error.
+  bytes certificate = 1;
+  string error = 2;
+}
+
+// Query asks for metrics. The agent knows where they are, the server doesn't.
+message Query {
+  uint64 id = 1;
+  oneof query {
+    PromQLQuery promql = 2;
+  }
+  // timeout is how long the server waits.
+  google.protobuf.Duration timeout = 3;
+}
+
+enum QueryKind {
+  QUERY_KIND_UNSPECIFIED = 0;
+  QUERY_KIND_INSTANT = 1;
+  QUERY_KIND_RANGE = 2;
+}
+
+message PromQLQuery {
+  QueryKind kind = 1;
+  string query = 2;
+  // time is for an instant query, the others are for a range. They are written
+  // as in the HTTP API of Prometheus.
+  string time = 3;
+  string start = 4;
+  string end = 5;
+  string step = 6;
+}
+
+message CancelQuery {
+  uint64 id = 1;
+}
+
+enum QueryError {
+  QUERY_ERROR_UNSPECIFIED = 0;
+  // The agent doesn't know this kind of query.
+  QUERY_ERROR_UNSUPPORTED = 1;
+  QUERY_ERROR_TOO_LARGE = 2;
+  QUERY_ERROR_TIMEOUT = 3;
+  // The metrics can't be reached.
+  QUERY_ERROR_UNREACHABLE = 4;
+  // The agent already runs as many queries as it accepts.
+  QUERY_ERROR_TOO_MANY = 5;
+}
+
+// QueryResult is a part of the answer to a Query. The parts come in order.
+message QueryResult {
+  uint64 id = 1;
+  // status is the HTTP status. Only the first part has it.
+  int32 status = 2;
+  bytes data = 3;
+  // last is set in the last part.
+  bool last = 4;
+  // error is set instead of data when there is no answer.
+  QueryError error = 5;
+  string message = 6;
+}
+
+// TailoringStatus is the short form of a result, which the agent writes into the
+// status of a Tailoring.
+message TailoringStatus {
+  uint64 id = 1;
+  string namespace = 2;
+  string name = 3;
+  // uid is that of the Tailoring the result is for.
+  string uid = 4;
+  int64 observed_generation = 5;
+  google.protobuf.Timestamp analyzed_at = 6;
+  // confidence is how far the values can be trusted, from 0 to 100.
+  int32 confidence = 7;
+  repeated ContainerSummary containers = 8;
+}
+
+// ContainerSummary has the recommended values of a container as Kubernetes
+// quantities. An empty one is not recommended.
+message ContainerSummary {
+  string name = 1;
+  string cpu_request = 2;
+  string cpu_limit = 3;
+  string memory_request = 4;
+  string memory_limit = 5;
+}
+
+// CommandResult answers a message that has an id and isn't a Query.
+message CommandResult {
+  uint64 id = 1;
+  // error is empty when it worked.
+  string error = 2;
+}
