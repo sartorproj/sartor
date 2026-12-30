@@ -195,6 +195,7 @@ metricsSource:
 | `peakPodMemory` | `container`, `value` (bytes) | Memory requests at another percentile |
 | `usageHistory` | `container`, `ts`, `cpu`, `mem` | Forecasting strategies |
 | `usageSeries` | `ts`, `value`, `pods` | Usage charts |
+| `runUsageSeries` | `ts`, `value`, `pods`, `resumed` (how many of the pods with samples in the step also have some in an earlier step, `NULL` without samples) | Usage charts of CronJobs, Jobs and other kinds whose pods end |
 | `replicas` | `value`; no row when unknown | Replica count |
 | `scalingSignals` | `container`, `cpu_p50`, `cpu_max`, `mem_p50`, `mem_max` (median and maximum of the busiest pod), `cpu_total_p50`, `mem_total_p50` (median of all pods together) | Autoscaled workloads |
 | `replicaHistory` | `min_replicas`, `median_replicas`, `max_replicas`; no row when unknown | Autoscaled workloads |
@@ -230,7 +231,8 @@ A query can use these parameters, written as `{name:Type}` and bound by ClickHou
 | `quantile` (0 to 1) | `Float64` | `peakPodMemory` |
 | `jobRegex` (matches the names of the workload's Jobs) | `String` | `runJobs`, `runPods`, `runUsage`, `runOOMKills` |
 | `shortLifetime` (seconds) | `UInt32` | `podHistory` |
-| `container`, `resource` (`cpu` or `memory`), `aggregation` (`max`, `avg` or `sum`) | `String` | `usageSeries` |
+| `container`, `resource` (`cpu` or `memory`), `aggregation` (`max`, `avg` or `sum`) | `String` | `usageSeries`, `runUsageSeries` |
+| `every` (how often the pods are aggregated), `recent` (how old a sample may be then), in seconds | `UInt32` | `runUsageSeries` |
 | `clusters`, `namespaces` (empty for all) | `Array(String)` | Fleet queries |
 | `allWorkloads` | `Bool` | Fleet queries |
 
