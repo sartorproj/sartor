@@ -119,7 +119,7 @@ jobs:
         env:
           SARTOR_REQUIRE_POSTGRES: "1"
           SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5433/postgres?sslmode=disable
-        run: go test ./internal/apikey ./internal/database/... ./internal/history ./internal/jobs ./internal/server/... ./cmd/server
+        run: go test ./internal/agent ./internal/apikey ./internal/clusters ./internal/database/... ./internal/history ./internal/jobs ./internal/server/... ./cmd/server
 
       - name: Check coverage threshold
         run: |
@@ -169,6 +169,9 @@ jobs:
 
       - name: Build server
         run: go build -v -o bin/server ./cmd/server
+
+      - name: Build agent
+        run: go build -v -o bin/agent ./cmd/agent
 
       - name: Build CLI
         run: go build -v -o bin/sartor ./cmd/sartor
