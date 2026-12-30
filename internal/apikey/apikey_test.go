@@ -33,6 +33,9 @@ import (
 
 var creator = actor.Actor{Kind: actor.APIKey, ID: "x", Name: "admin", CredentialID: "x", Origin: "api"}
 
+// The parts of a key.
+const idLength, secretLength = 12, 52
+
 func TestRole(t *testing.T) {
 	assert.True(t, Admin.Includes(Viewer))
 	assert.True(t, Operator.Includes(Operator))
