@@ -102,8 +102,10 @@ func stepInto(n *yaml.Node, s targetkind.PlaceStep) *yaml.Node {
 	return findKey(n, s.Field)
 }
 
-// UpdateValuesMultiContainer updates resources for multiple containers in a Helm values.yaml.
-// containerPathMap maps container names to their value paths (e.g., {"app": "app.resources", "sidecar": "sidecar.resources"}).
+// UpdateValuesMultiContainer updates the resources of several containers in a
+// Helm values.yaml. containerPathMap maps container names to their value paths,
+// which can go through a list like the one of UpdateValues. An update without a
+// path is an error, and so is a path whose parent is not in the file.
 func (w *HelmWriter) UpdateValuesMultiContainer(content []byte, updates []ResourceUpdate, containerPathMap map[string]string) ([]byte, error) {
 	f, err := parseYAMLFile(content)
 	if err != nil {
@@ -113,36 +115,25 @@ func (w *HelmWriter) UpdateValuesMultiContainer(content []byte, updates []Resour
 	if err != nil {
 		return nil, err
 	}
-
-	for _, update := range updates {
-		valuePath, ok := containerPathMap[update.ContainerName]
-		if !ok {
-			// Skip containers without a path mapping
-			continue
-		}
-
-		if err := w.updateAtPath(f, doc, valuePath, update); err != nil {
-			return nil, fmt.Errorf("failed to update container %s: %w", update.ContainerName, err)
-		}
-	}
-
-	return f.render()
-}
-
-// updateAtPath updates resources at a specific path.
-func (w *HelmWriter) updateAtPath(f *yamlFile, doc *yaml.Node, valuePath string, update ResourceUpdate) error {
-	pathParts := strings.Split(valuePath, ".")
-
-	currentNode := doc
-	for i, part := range pathParts {
-		next, err := f.ensureMapping(currentNode, part)
+	editor := placeEditor{file: f, root: doc, shared: sharedNodes(doc), mayAdd: noNewItems}
+	values := ValuePaths{Containers: containerPathMap}
+	for _, u := range updates {
+		steps, err := values.steps(u.ContainerName)
 		if err != nil {
-			return fmt.Errorf("expected mapping node at path %s", strings.Join(pathParts[:i+1], "."))
+			return nil, err
 		}
-		currentNode = next
+		for i := range steps[:len(steps)-1] {
+			if n, err := editor.at(steps[:i+1]); err != nil {
+				return nil, fmt.Errorf("container %s: %w", u.ContainerName, err)
+			} else if n == nil {
+				return nil, fmt.Errorf("container %s: path not found: %s", u.ContainerName, steps[:i+1])
+			}
+		}
+		if err := editor.write(steps, u); err != nil {
+			return nil, fmt.Errorf("container %s: %w", u.ContainerName, err)
+		}
 	}
-
-	return updateResources(f, currentNode, update)
+	return f.render()
 }
 
 // DetectHelmStructure analyzes a values.yaml to detect the resources structure.

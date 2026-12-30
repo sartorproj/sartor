@@ -299,9 +299,15 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 		return skipOtherTargetPR, fmt.Sprintf("pull request #%d for %s is still open; merge or close it, so that the values for %s get their own",
 			c.PRNumber, c.Target, t.TargetIdentity())
 	}
-	if t.Spec.WriteBack.Type == autoscalingv1alpha1.WriteBackTypeHelm && a.Explanation == nil {
-		return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
-			"whose values spec.writeBack.helmValuePath holds; wait for the next analysis"
+	if a.Explanation == nil {
+		switch wb := t.Spec.WriteBack; {
+		case wb.HelmValuePath != "" && (wb.Type == autoscalingv1alpha1.WriteBackTypeHelm || wb.Type == autoscalingv1alpha1.WriteBackTypeFluxHelmRelease):
+			return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
+				"whose values spec.writeBack.helmValuePath holds; wait for the next analysis"
+		case wb.Type == autoscalingv1alpha1.WriteBackTypeFluxKustomization:
+			return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
+				"which ones the patches change; wait for the next analysis"
+		}
 	}
 	return "", ""
 }

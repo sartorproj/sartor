@@ -235,7 +235,7 @@ func updateContainerInPatch(f *yamlFile, containers *yaml.Node, update ResourceU
 			continue
 		}
 
-		nameNode := findKey(container, "name")
+		nameNode := findKey(container, nameKey)
 		if nameNode != nil && nameNode.Value == update.ContainerName {
 			containerNode = container
 			break
@@ -249,7 +249,7 @@ func updateContainerInPatch(f *yamlFile, containers *yaml.Node, update ResourceU
 			Kind: yaml.MappingNode,
 			Tag:  tagMap,
 			Content: []*yaml.Node{
-				{Kind: yaml.ScalarNode, Tag: tagStr, Value: "name"},
+				{Kind: yaml.ScalarNode, Tag: tagStr, Value: nameKey},
 				{Kind: yaml.ScalarNode, Tag: tagStr, Value: update.ContainerName},
 			},
 		}
@@ -397,7 +397,7 @@ func (w *KustomizeWriter) UpdateKustomization(content []byte, entry Kustomizatio
 				Content: []*yaml.Node{
 					{Kind: yaml.ScalarNode, Value: "kind"},
 					{Kind: yaml.ScalarNode, Value: entry.Target.Kind},
-					{Kind: yaml.ScalarNode, Value: "name"},
+					{Kind: yaml.ScalarNode, Value: nameKey},
 					{Kind: yaml.ScalarNode, Value: entry.Target.Name},
 				},
 			},

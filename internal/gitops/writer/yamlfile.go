@@ -48,6 +48,12 @@ type yamlFile struct {
 	docs       []*yaml.Node
 	edits      []scalarEdit
 	structural bool
+	// embedded are the changes inside of text values that are YAML themselves,
+	// and reformat means that one of them can't be made in the text.
+	embedded []replacement
+	reformat bool
+	// refused is why the file must not be written.
+	refused error
 }
 
 type scalarEdit struct {
@@ -107,6 +113,9 @@ func (f *yamlFile) ensureMapping(parent *yaml.Node, key string) (*yaml.Node, err
 		*node = yaml.Node{Kind: yaml.MappingNode, Tag: tagMap, LineComment: node.LineComment}
 		return node, nil
 	}
+	if node.Kind == yaml.ScalarNode && hasVariable(node.Value) {
+		return nil, variableError(key, node.Value)
+	}
 	if node.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("expected mapping at key %q", key)
 	}
@@ -159,10 +168,25 @@ func (f *yamlFile) setScalar(mapping *yaml.Node, key, value string) {
 	if sameQuantity(node.Value, value) {
 		return
 	}
+	if hasVariable(node.Value) {
+		if f.refused == nil {
+			f.refused = variableError(key, node.Value)
+		}
+		return
+	}
 	f.edits = append(f.edits, scalarEdit{node: node, oldValue: node.Value, oldStyle: node.Style, newValue: value})
 	node.Value = value
 	// Let the value resolve its own tag: "500m" must not keep an "!!int" tag from "1".
 	node.Tag = ""
+}
+
+// hasVariable reports whether a value is filled in later from a variable, as
+// Flux does for spec.postBuild.
+func hasVariable(value string) bool { return strings.Contains(value, "${") }
+
+func variableError(key, value string) error {
+	return fmt.Errorf("the value of %s is %q: it comes from a variable, and replacing it would disconnect the file from it. "+
+		"Change the variable, or write the value out in the file", key, value)
 }
 
 // sameQuantity reports whether two strings denote the same value, so "1" and
@@ -178,7 +202,10 @@ func sameQuantity(a, b string) bool {
 
 // render returns the updated file content.
 func (f *yamlFile) render() ([]byte, error) {
-	if !f.structural && len(f.edits) == 0 {
+	if f.refused != nil {
+		return nil, f.refused
+	}
+	if !f.structural && len(f.edits) == 0 && len(f.embedded) == 0 && !f.reformat {
 		return f.src, nil
 	}
 	if out, ok := f.patchInPlace(); ok {
@@ -214,11 +241,36 @@ type replacement struct {
 // not parse back to the edited tree, in which case the caller falls back to
 // re-encoding.
 func (f *yamlFile) patchInPlace() ([]byte, bool) {
-	in := newInserter(f)
-	if !in.run() {
+	reps, ok := f.replacements()
+	if !ok {
 		return nil, false
 	}
-	reps := in.out
+	// They are applied from the end. At the same place, the entries of the inner
+	// mapping, which were found first, must come before those of the outer one.
+	slices.Reverse(reps)
+	sort.SliceStable(reps, func(i, j int) bool { return reps[i].start > reps[j].start })
+	out := append([]byte(nil), f.src...)
+	for i, r := range reps {
+		if i > 0 && r.end > reps[i-1].start {
+			return nil, false
+		}
+		out = append(out[:r.start], append([]byte(r.text), out[r.end:]...)...)
+	}
+
+	if !f.equivalent(out) {
+		return nil, false
+	}
+	return out, true
+}
+
+// replacements returns the changes of the text, or false when one of them can't
+// be located.
+func (f *yamlFile) replacements() ([]replacement, bool) {
+	in := newInserter(f)
+	if f.reformat || !in.run() {
+		return nil, false
+	}
+	reps := append(in.out, f.embedded...)
 	for _, e := range f.edits {
 		// A value in a mapping that is new as a whole is inserted with it.
 		if e.node.Line == 0 {
@@ -253,22 +305,7 @@ func (f *yamlFile) patchInPlace() ([]byte, bool) {
 		reps = append(reps, replacement{start: start, end: end, text: replacementText})
 	}
 
-	// They are applied from the end. At the same place, the entries of the inner
-	// mapping, which were found first, must come before those of the outer one.
-	slices.Reverse(reps)
-	sort.SliceStable(reps, func(i, j int) bool { return reps[i].start > reps[j].start })
-	out := append([]byte(nil), f.src...)
-	for i, r := range reps {
-		if i > 0 && r.end > reps[i-1].start {
-			return nil, false
-		}
-		out = append(out[:r.start], append([]byte(r.text), out[r.end:]...)...)
-	}
-
-	if !f.equivalent(out) {
-		return nil, false
-	}
-	return out, true
+	return reps, true
 }
 
 func isPlainScalarTerminator(b byte) bool {

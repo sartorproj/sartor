@@ -331,6 +331,9 @@ func (in *inserter) block(n *yaml.Node, indent int) []string {
 	pad := strings.Repeat(" ", indent)
 	entry := func(prefix string, value *yaml.Node) {
 		switch {
+		case value.Kind == yaml.ScalarNode && value.Style&yaml.LiteralStyle != 0:
+			out = append(out, pad+prefix+" |")
+			out = append(out, in.literal(value.Value, indent+in.step)...)
 		case value.Kind == yaml.ScalarNode:
 			out = append(out, pad+prefix+" "+in.scalar(value, false))
 		case value.Kind != yaml.MappingNode && value.Kind != yaml.SequenceNode:
@@ -356,6 +359,22 @@ func (in *inserter) block(n *yaml.Node, indent int) []string {
 		entry(in.scalar(n.Content[i], false)+":", n.Content[i+1])
 	}
 	return out
+}
+
+// literal returns the lines of a text that ends with a newline and doesn't start
+// with a space.
+func (in *inserter) literal(text string, indent int) []string {
+	body, ok := strings.CutSuffix(text, "\n")
+	if !ok || body == "" || strings.HasSuffix(body, "\n") || strings.ContainsAny(body[:1], " \t\n") {
+		in.failed = true
+	}
+	lines := strings.Split(body, "\n")
+	for i, l := range lines {
+		if l != "" {
+			lines[i] = strings.Repeat(" ", indent) + l
+		}
+	}
+	return lines
 }
 
 // flow returns a new node on one line.
