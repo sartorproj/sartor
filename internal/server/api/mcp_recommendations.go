@@ -28,6 +28,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/go-logr/logr"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -112,10 +113,10 @@ type MCPWriteOptions struct {
 	NewGitProvider engine.GitProviderFactory
 }
 
-func (o *MCPWriteOptions) engine(c client.Client) *engine.Engine {
+func (o *MCPWriteOptions) engine(s *Service) *engine.Engine {
 	return &engine.Engine{
-		Store:               store.Kubernetes{Client: c},
-		Cluster:             c,
+		Store:               s.Store,
+		Cluster:             s.Cluster,
 		ControllerNamespace: o.ControllerNamespace,
 		WorkloadSource:      o.WorkloadSource,
 		TargetKinds:         o.TargetKinds,
@@ -485,53 +486,64 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 		}
 		ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 		defer cancel()
-		items, err := h.service.listMatchingTailorings(ctx, f)
+		out, err := h.service.recommendations(ctx, f, in.Offset, limit)
 		if err != nil {
 			return nil, nil, err
 		}
-		start := min(in.Offset, len(items))
-		end := min(start+limit, len(items))
-		out := MCPRecommendationList{
-			Total: len(items), Offset: in.Offset, Limit: limit, ApplyEnabled: applyEnabled,
-			Recommendations: make([]MCPRecommendation, 0, end-start),
-		}
-		if end < len(items) {
-			out.NextOffset = &end
-		}
-		for i := start; i < end; i++ {
-			t := &items[i]
-			ref, target := refsOf(t)
-			rec := MCPRecommendation{
-				Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target,
-				Containers:      []MCPContainerResources{},
-				EstimatedSaving: estimateSaving(t),
-				Reason:          recommendationReason(t),
-				Confidence:      confidenceOf(t),
-				PullRequest:     pullRequestOf(t),
-			}
-			if a := t.Status.LastAnalysis; a != nil {
-				ts := a.Timestamp
-				rec.AnalyzedAt = &ts
-				explained := map[string]autoscalingv1alpha1.ContainerExplanation{}
-				if ex := a.Explanation; ex != nil {
-					rec.Policy, rec.LimitRange = ex.Policy, ex.LimitRange
-					for _, c := range ex.Containers {
-						explained[c.Name] = c
-					}
-				}
-				for _, c := range a.Containers {
-					rec.Containers = append(rec.Containers, MCPContainerResources{
-						Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
-						Guards: explained[c.Name].Guards, Warnings: explained[c.Name].Warnings,
-					})
-				}
-			}
-			rec.NotApplicableReason, rec.NotApplicableMessage = applyBlocker(t)
-			rec.Applicable = rec.NotApplicableReason == ""
-			out.Recommendations = append(out.Recommendations, rec)
-		}
+		out.ApplyEnabled = applyEnabled
 		return nil, out, nil
 	}
+}
+
+// recommendations returns up to limit of the recommendations that match f,
+// after the first offset ones.
+func (s *Service) recommendations(ctx context.Context, f recommendationFilter, offset, limit int) (MCPRecommendationList, error) {
+	items, err := s.listMatchingTailorings(ctx, f)
+	if err != nil {
+		return MCPRecommendationList{}, err
+	}
+	start := min(offset, len(items))
+	end := min(start+limit, len(items))
+	out := MCPRecommendationList{
+		Total: len(items), Offset: offset, Limit: limit,
+		Recommendations: make([]MCPRecommendation, 0, end-start),
+	}
+	if end < len(items) {
+		out.NextOffset = &end
+	}
+	for i := start; i < end; i++ {
+		t := &items[i]
+		ref, target := refsOf(t)
+		rec := MCPRecommendation{
+			Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target,
+			Containers:      []MCPContainerResources{},
+			EstimatedSaving: estimateSaving(t),
+			Reason:          recommendationReason(t),
+			Confidence:      confidenceOf(t),
+			PullRequest:     pullRequestOf(t),
+		}
+		if a := t.Status.LastAnalysis; a != nil {
+			ts := a.Timestamp
+			rec.AnalyzedAt = &ts
+			explained := map[string]autoscalingv1alpha1.ContainerExplanation{}
+			if ex := a.Explanation; ex != nil {
+				rec.Policy, rec.LimitRange = ex.Policy, ex.LimitRange
+				for _, c := range ex.Containers {
+					explained[c.Name] = c
+				}
+			}
+			for _, c := range a.Containers {
+				rec.Containers = append(rec.Containers, MCPContainerResources{
+					Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
+					Guards: explained[c.Name].Guards, Warnings: explained[c.Name].Warnings,
+				})
+			}
+		}
+		rec.NotApplicableReason, rec.NotApplicableMessage = applyBlocker(t)
+		rec.Applicable = rec.NotApplicableReason == ""
+		out.Recommendations = append(out.Recommendations, rec)
+	}
+	return out, nil
 }
 
 // MCPResourceChange is one value apply_recommendations writes.
@@ -680,81 +692,15 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 
 		ctx, cancel := context.WithTimeout(ctx, mcpApplyTimeout)
 		defer cancel()
-		items, err := h.service.listMatchingTailorings(ctx, f)
+		logger := log.FromContext(ctx).WithName("mcp").WithValues("tool", toolApplyRecommendations)
+		out, err := h.service.apply(ctx, writes, f, in.Offset, write, logger)
 		if err != nil {
 			return nil, nil, err
 		}
-		atelier, err := h.service.getAtelier(ctx)
-		if err != nil {
-			var nf *NotFoundError
-			if errors.As(err, &nf) {
-				return nil, nil, errors.New("no Atelier found: the write-back settings are read from the Atelier")
-			}
-			return nil, nil, fmt.Errorf("reading the Atelier: %w", err)
-		}
-
-		r := writes.engine(h.client)
-		logger := log.FromContext(ctx).WithName("mcp").WithValues("tool", toolApplyRecommendations)
-		out := MCPApplyResult{
-			Matched: len(items), Offset: in.Offset, SkippedByReason: map[string]int{}, Workloads: []MCPApplyItem{},
-		}
-		var planned []plannedWrite
-		skip := func(item MCPApplyItem, reason, message string) {
-			out.Skipped++
-			out.SkippedByReason[reason]++
-			if out.Skipped > maxListedSkips {
-				out.UnlistedSkipped++
-				return
-			}
-			item.Result, item.Reason, item.Message = applySkipped, reason, message
-			out.Workloads = append(out.Workloads, item)
-		}
-		for i := min(in.Offset, len(items)); i < len(items); i++ {
-			if len(planned) == maxApplyWorkloads {
-				out.NextOffset = &i
-				break
-			}
-			t := &items[i]
-			ref, target := refsOf(t)
-			item := MCPApplyItem{Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target}
-			if code, msg := applyBlocker(t); code != "" {
-				skip(item, code, msg)
-				continue
-			}
-			live := liveFromAnalysis(t)
-			req, plan, err := r.PrepareWriteBack(ctx, t, atelier, live, logger)
-			if err != nil {
-				skip(item, skipInvalidWriteBack, err.Error())
-				continue
-			}
-			item.Changes, item.Confidence = planChanges(plan, live), confidenceOf(t)
-			if len(plan.Notes) > 0 {
-				item.Notes = plan.Notes
-			}
-			for name, why := range plan.Skipped {
-				if item.Notes == nil {
-					item.Notes = map[string][]string{}
-				}
-				item.Notes[name] = []string{"not written: " + why}
-			}
-			if len(plan.Updates) == 0 && len(plan.Skipped) > 0 {
-				skip(item, skipRanShort, "the containers ran short of cpu or memory, and a safety rail or LimitRange would lower their values (see notes)")
-				continue
-			}
-			if len(item.Changes) == 0 {
-				skip(item, skipNoChange, "after the safety rails and maxChangePercent, the values equal the current ones")
-				continue
-			}
-			item.Result = applyPlanned
-			planned = append(planned, plannedWrite{tailoring: t, request: req, item: len(out.Workloads)})
-			out.Workloads = append(out.Workloads, item)
-		}
-		out.Planned = len(planned)
 
 		if !write {
-			out.DryRun = true
 			switch {
-			case len(planned) == 0:
+			case out.Planned == 0:
 				out.Message = "Dry run: no matching workload has a recommendation to apply. Nothing was changed."
 			case dryRun:
 				out.Message = "Dry run: nothing was changed. To write these changes to Git, call again with the same filters, offset, dryRun=false and confirm=true."
@@ -764,25 +710,9 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 			out.Message += moreWorkloadsMessage(out.NextOffset)
 			return nil, out, nil
 		}
-		if len(planned) == 0 {
+		if out.Planned == 0 {
 			out.Message = "No matching workload has a recommendation to apply. Nothing was changed." + moreWorkloadsMessage(out.NextOffset)
 			return nil, out, nil
-		}
-
-		gitProvider, err := r.GitProvider(ctx, atelier)
-		if err != nil {
-			return nil, nil, fmt.Errorf("nothing was changed: %w", err)
-		}
-		for _, p := range planned {
-			item := &out.Workloads[p.item]
-			h.service.applyOne(ctx, r, gitProvider, p, item)
-			logger.Info("Applied recommendation", "tailoring", p.tailoring.Namespace+"/"+p.tailoring.Name,
-				paramCluster, p.tailoring.Spec.Target.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)
-			if item.Result == applyApplied {
-				out.Applied++
-			} else {
-				out.Failed++
-			}
 		}
 		out.Message = fmt.Sprintf("Applied %d, failed %d, skipped %d.", out.Applied, out.Failed, out.Skipped) +
 			moreWorkloadsMessage(out.NextOffset)
@@ -796,6 +726,104 @@ func moreWorkloadsMessage(nextOffset *int) string {
 	}
 	return fmt.Sprintf(" One call changes at most %d workloads and more matching workloads were not examined: "+
 		"call again with offset=%d.", maxApplyWorkloads, *nextOffset)
+}
+
+// apply plans the write-back of the recommendations that match f, after the
+// first offset ones, and with write also writes them to Git. It stops after
+// maxApplyWorkloads workloads that change.
+func (s *Service) apply(
+	ctx context.Context, writes *MCPWriteOptions, f recommendationFilter, offset int, write bool, logger logr.Logger,
+) (MCPApplyResult, error) {
+	items, err := s.listMatchingTailorings(ctx, f)
+	if err != nil {
+		return MCPApplyResult{}, err
+	}
+	atelier, err := s.getAtelier(ctx)
+	if err != nil {
+		var nf *NotFoundError
+		if errors.As(err, &nf) {
+			return MCPApplyResult{}, errors.New("no Atelier found: the write-back settings are read from the Atelier")
+		}
+		return MCPApplyResult{}, fmt.Errorf("reading the Atelier: %w", err)
+	}
+
+	r := writes.engine(s)
+	out := MCPApplyResult{
+		Matched: len(items), Offset: offset, SkippedByReason: map[string]int{}, Workloads: []MCPApplyItem{},
+	}
+	var planned []plannedWrite
+	skip := func(item MCPApplyItem, reason, message string) {
+		out.Skipped++
+		out.SkippedByReason[reason]++
+		if out.Skipped > maxListedSkips {
+			out.UnlistedSkipped++
+			return
+		}
+		item.Result, item.Reason, item.Message = applySkipped, reason, message
+		out.Workloads = append(out.Workloads, item)
+	}
+	for i := min(offset, len(items)); i < len(items); i++ {
+		if len(planned) == maxApplyWorkloads {
+			out.NextOffset = &i
+			break
+		}
+		t := &items[i]
+		ref, target := refsOf(t)
+		item := MCPApplyItem{Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target}
+		if code, msg := applyBlocker(t); code != "" {
+			skip(item, code, msg)
+			continue
+		}
+		live := liveFromAnalysis(t)
+		req, plan, err := r.PrepareWriteBack(ctx, t, atelier, live, logger)
+		if err != nil {
+			skip(item, skipInvalidWriteBack, err.Error())
+			continue
+		}
+		item.Changes, item.Confidence = planChanges(plan, live), confidenceOf(t)
+		if len(plan.Notes) > 0 {
+			item.Notes = plan.Notes
+		}
+		for name, why := range plan.Skipped {
+			if item.Notes == nil {
+				item.Notes = map[string][]string{}
+			}
+			item.Notes[name] = []string{"not written: " + why}
+		}
+		if len(plan.Updates) == 0 && len(plan.Skipped) > 0 {
+			skip(item, skipRanShort, "the containers ran short of cpu or memory, and a safety rail or LimitRange would lower their values (see notes)")
+			continue
+		}
+		if len(item.Changes) == 0 {
+			skip(item, skipNoChange, "after the safety rails and maxChangePercent, the values equal the current ones")
+			continue
+		}
+		item.Result = applyPlanned
+		planned = append(planned, plannedWrite{tailoring: t, request: req, item: len(out.Workloads)})
+		out.Workloads = append(out.Workloads, item)
+	}
+	out.Planned = len(planned)
+	out.DryRun = !write
+	if !write || len(planned) == 0 {
+		return out, nil
+	}
+
+	gitProvider, err := r.GitProvider(ctx, atelier)
+	if err != nil {
+		return MCPApplyResult{}, fmt.Errorf("nothing was changed: %w", err)
+	}
+	for _, p := range planned {
+		item := &out.Workloads[p.item]
+		s.applyOne(ctx, r, gitProvider, p, item)
+		logger.Info("Applied recommendation", "tailoring", p.tailoring.Namespace+"/"+p.tailoring.Name,
+			"cluster", p.tailoring.Spec.Target.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)
+		if item.Result == applyApplied {
+			out.Applied++
+		} else {
+			out.Failed++
+		}
+	}
+	return out, nil
 }
 
 // applyOne writes one planned workload back to Git and records the result
