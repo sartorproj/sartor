@@ -24,6 +24,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,6 +45,9 @@ const (
 	// queryTimeout also ends queries whose connection is dead without being
 	// closed. The server's answers must be complete after 15 seconds.
 	queryTimeout = 10 * time.Second
+	// repairPeriod is the shortest time between attempts to create missing tables.
+	repairPeriod  = 10 * time.Second
+	repairTimeout = 5 * time.Minute
 )
 
 // ownAddress is the part of a network error that is different every time.
@@ -58,6 +62,14 @@ var ErrUnavailable = errors.New("the database is not available")
 type DB struct {
 	pool  *pgxpool.Pool
 	ready atomic.Bool
+	log   atomic.Pointer[logr.Logger]
+	// background ends with the DB, and repairs holds what runs until then.
+	background context.Context
+	stop       context.CancelFunc
+	mu         sync.Mutex
+	repairs    sync.WaitGroup
+	repairing  bool
+	repairedAt time.Time
 }
 
 // Open checks the URL, but doesn't connect yet.
@@ -80,11 +92,19 @@ func Open(url string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating the connection pool: %w", err)
 	}
-	return &DB{pool: pool}, nil
+	d := &DB{pool: pool}
+	d.background, d.stop = context.WithCancel(context.Background())
+	return d, nil
 }
 
 // Close waits for running queries and closes the connections.
-func (d *DB) Close() { d.pool.Close() }
+func (d *DB) Close() {
+	d.mu.Lock()
+	d.stop()
+	d.mu.Unlock()
+	d.repairs.Wait()
+	d.pool.Close()
+}
 
 // Prepare connects and applies the missing migrations, and tries again until
 // that worked or ctx ends. It gives up when the database needs a newer server.
@@ -120,8 +140,35 @@ func (d *DB) PrepareOnce(ctx context.Context, log logr.Logger) error {
 		return err
 	}
 	log.Info("Database is ready", "schemaVersion", version)
+	d.log.Store(&log)
 	d.ready.Store(true)
 	return nil
+}
+
+// repair applies the missing migrations in the background when err says that the
+// schema isn't there: the database was replaced by an empty or an older one.
+func (d *DB) repair(err error) {
+	if !schemaMissing(err) {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.repairing || d.background.Err() != nil || time.Since(d.repairedAt) < repairPeriod {
+		return
+	}
+	d.repairing = true
+	d.repairs.Go(func() {
+		log := *d.log.Load()
+		log.Info("The database has no tables of Sartor or is older, updating it", "reason", err.Error())
+		ctx, cancel := context.WithTimeout(d.background, repairTimeout)
+		defer cancel()
+		if err := d.PrepareOnce(ctx, log); err != nil && d.background.Err() == nil {
+			log.Error(err, "Could not update the database, trying again with the next request")
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.repairing, d.repairedAt = false, time.Now()
+	})
 }
 
 // Ready tells whether Prepare is done.
@@ -135,7 +182,7 @@ func (d *DB) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	return classify(pgx.BeginFunc(ctx, d.pool, fn))
+	return d.classify(pgx.BeginFunc(ctx, d.pool, fn))
 }
 
 // Ping asks the database whether it is there.
@@ -152,15 +199,15 @@ func (d *DB) Query(ctx context.Context, scan func(pgx.Rows) error, sql string, a
 	defer cancel()
 	rows, err := d.pool.Query(ctx, sql, args...)
 	if err != nil {
-		return classify(err)
+		return d.classify(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		if err := scan(rows); err != nil {
-			return classify(err)
+			return d.classify(err)
 		}
 	}
-	return classify(rows.Err())
+	return d.classify(rows.Err())
 }
 
 // Exec runs one statement and returns how many rows it changed.
@@ -171,12 +218,13 @@ func (d *DB) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	tag, err := d.pool.Exec(ctx, sql, args...)
-	return tag.RowsAffected(), classify(err)
+	return tag.RowsAffected(), d.classify(err)
 }
 
 // classify adds ErrUnavailable to the errors of a database that is away,
-// starting, stopping or full. A request that was cancelled is none of these.
-func classify(err error) error {
+// starting, stopping, full or without tables. A request that was cancelled is none of these.
+func (d *DB) classify(err error) error {
+	d.repair(err)
 	if err == nil || errors.Is(err, ErrUnavailable) || !unavailable(err) {
 		return err
 	}
@@ -190,11 +238,25 @@ func Refused(err error) bool {
 	return errors.As(err, &answer) && !unavailable(err)
 }
 
+// The answers of PostgreSQL when a migration is missing.
+const (
+	undefinedTable  = "42P01"
+	undefinedColumn = "42703"
+)
+
+func schemaMissing(err error) bool {
+	var answer *pgconn.PgError
+	return errors.As(err, &answer) && (answer.Code == undefinedTable || answer.Code == undefinedColumn)
+}
+
 func unavailable(err error) bool {
 	var answer *pgconn.PgError
 	if errors.As(err, &answer) {
 		switch answer.Code[:min(2, len(answer.Code))] {
 		case "08", "53", "57": // connection, resources, operator intervention
+			return true
+		}
+		if answer.Code == undefinedTable {
 			return true
 		}
 	}

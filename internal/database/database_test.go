@@ -157,6 +157,31 @@ func TestPrepare_StopsWithTheServer(t *testing.T) {
 	assert.NotContains(t, logged[0], "secret")
 }
 
+func TestReplacedDatabase(t *testing.T) {
+	const add = "INSERT INTO clusters (name) VALUES ('east')"
+	db := databasetest.New(t)
+	_, err := db.Exec(t.Context(), "DROP SCHEMA public CASCADE")
+	require.NoError(t, err)
+	_, err = db.Exec(t.Context(), "CREATE SCHEMA public")
+	require.NoError(t, err)
+
+	var requests errgroup.Group
+	for range 5 {
+		requests.Go(func() error {
+			_, err := db.Exec(t.Context(), add)
+			return err
+		})
+	}
+	require.ErrorIs(t, requests.Wait(), database.ErrUnavailable)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		_, err := db.Exec(t.Context(), add+" ON CONFLICT DO NOTHING")
+		assert.NoError(c, err)
+	}, 20*time.Second, 20*time.Millisecond)
+	assert.Equal(t, migrations(t), count(t, db, appliedMigrations))
+	assert.Equal(t, 1, count(t, db, "SELECT count(*) FROM clusters"))
+	assert.True(t, db.Ready())
+}
+
 func TestErrors(t *testing.T) {
 	url := databasetest.URL(t)
 	db := databasetest.Connect(t, url)

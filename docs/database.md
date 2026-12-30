@@ -41,7 +41,6 @@ There is no flag for it, since the arguments of a process are visible to others.
 **Saving.** One replica at a time copies the Tailorings to the database, every 5 minutes. What is in the status is always shown, also when it wasn't copied yet. Entries older than 400 days are deleted once a day.
 
 **When the database is away** after the start, the server stays ready, and connects again by itself:
-
 | | Meanwhile |
 |---|---|
 | Keys from the Secret | Work |
@@ -49,6 +48,8 @@ There is no flag for it, since the arguments of a process are visible to others.
 | History, changes and single clusters in the API v2 | `503`. The other answers of the API v2 work, but only with a key from the Secret |
 | [Agents](agent.md) | Stay connected, and send again what wasn't stored |
 | The controller, analyses and pull requests | Aren't affected |
+
+**When the database is replaced** by an empty one or by an older backup, the server creates the missing tables with the next request. API keys, clusters and history of the old one are gone.
 
 **Updates.** Update as usual. A migration only adds to the tables what the previous version can ignore, so replicas of both versions work during a rollout. A server that is too old for the tables stops with an error.
 
