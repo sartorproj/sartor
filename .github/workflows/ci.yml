@@ -76,9 +76,9 @@ jobs:
           go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
           setup-envtest use 1.37.x --bin-dir "$PWD/bin"
 
-      - name: Setup ClickHouse and promtool
+      - name: Setup ClickHouse, promtool and kustomize
         run: |
-          make clickhouse promtool
+          make clickhouse promtool kustomize
           echo "$PWD/bin" >> "$GITHUB_PATH"
 
       - name: Download the CRDs of the operators with a preset
@@ -89,6 +89,7 @@ jobs:
           SARTOR_REQUIRE_UPSTREAM_CRDS: "1"
           SARTOR_REQUIRE_CLICKHOUSE: "1"
           SARTOR_REQUIRE_PROMTOOL: "1"
+          SARTOR_REQUIRE_KUSTOMIZE: "1"
         run: |
           export KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.x --bin-dir "$PWD/bin" -p path)"
           go test -v -coverprofile=coverage.out -covermode=atomic ./...

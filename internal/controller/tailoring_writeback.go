@@ -174,6 +174,7 @@ func (r *TailoringReconciler) prepareWriteBack(
 
 	excluded := tailoring.Spec.ExcludeContainers
 	roles := containerRoles(tailoring.Status.LastAnalysis)
+	req.OnlyContainer = onlyContainer(live, roles)
 	// The status also has the init containers that are only reported.
 	live = maps.Clone(live)
 	maps.DeleteFunc(live, func(name string, _ autoscalingv1alpha1.ResourceRequirements) bool {
@@ -228,6 +229,22 @@ func (r *TailoringReconciler) targetDefinition(target autoscalingv1alpha1.Target
 		return nil, nil
 	}
 	return nil, fmt.Errorf("there is no definition for kind %s of API group %q, so it is not known where its resources are set", target.Kind, target.Group)
+}
+
+// onlyContainer returns the container of a workload that has just one, not
+// counting init containers, or "".
+func onlyContainer(live map[string]autoscalingv1alpha1.ResourceRequirements, roles map[string]autoscalingv1alpha1.ContainerRole) string {
+	only := ""
+	for name := range live {
+		switch {
+		case roles[name] != "":
+		case only != "":
+			return ""
+		default:
+			only = name
+		}
+	}
+	return only
 }
 
 // containerRoles returns the roles of the init containers of an analysis.
@@ -314,11 +331,18 @@ func buildWriteBackRequest(
 		Path:          wb.Path,
 		Type:          wb.Type,
 		HelmValuePath: wb.HelmValuePath,
+		Flux:          wb.Flux,
 		Target:        writeback.Target{Kind: target.Kind, Name: target.Name, Namespace: ns},
 		Workload:      tailoring.TargetIdentity(),
 		Title:         title,
 		CommitMessage: title,
 		Labels:        labels,
+	}
+	for _, c := range wb.Containers {
+		if req.ContainerPaths == nil {
+			req.ContainerPaths = map[string]string{}
+		}
+		req.ContainerPaths[c.Name] = c.ValuePath
 	}
 	return req, req.Validate()
 }

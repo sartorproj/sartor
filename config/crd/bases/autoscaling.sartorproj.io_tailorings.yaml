@@ -253,11 +253,75 @@ spec:
                     description: Branch is the target branch for PRs. Defaults to
                       Atelier's prSettings.baseBranch.
                     type: string
+                  containers:
+                    description: |-
+                      Containers has the value path of each container, for a chart whose pods
+                      run several. Only used when Type is "helm" or "flux-helmrelease", instead
+                      of HelmValuePath.
+                    items:
+                      description: ContainerValuePath says where Helm values have
+                        the resources of a container.
+                      properties:
+                        name:
+                          description: Name is the name of the container.
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                        valuePath:
+                          description: ValuePath is the path of its resources, written
+                            like helmValuePath.
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      - valuePath
+                      type: object
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  flux:
+                    description: |-
+                      Flux selects what to change in a file with resources of Flux.
+                      Only used when Type is "flux-helmrelease" or "flux-kustomization".
+                    properties:
+                      name:
+                        description: |-
+                          Name is the name of the HelmRelease or Kustomization. It is needed when
+                          the file has several.
+                        type: string
+                      namespace:
+                        description: |-
+                          Namespace is the namespace of the HelmRelease or Kustomization. It is
+                          needed when the file has several with the same name.
+                        type: string
+                      valuesConfigMap:
+                        description: |-
+                          ValuesConfigMap is the ConfigMap in the file that has the values, if the
+                          HelmRelease gets them with valuesFrom. Without it, spec.values of the
+                          HelmRelease is changed.
+                        properties:
+                          key:
+                            default: values.yaml
+                            description: Key is the key with the values.
+                            type: string
+                          name:
+                            description: Name is the name of the ConfigMap.
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    type: object
                   helmValuePath:
                     description: |-
                       HelmValuePath is the path within values.yaml to the resource settings.
-                      Only used when Type is "helm". Example: "resources" or "deployment.resources".
+                      Only used when Type is "helm" or "flux-helmrelease", where it starts below
+                      spec.values. Example: "resources" or "deployment.resources".
                       [name=x] selects an item of a list: "nodeSets[name=data].resources".
+                      It has the values of one container; use Containers for several.
                     type: string
                   includeInitContainers:
                     description: |-
@@ -274,18 +338,34 @@ spec:
                     description: Repository is the Git repository URL (e.g., "github.com/org/repo").
                     type: string
                   type:
-                    description: Type is the write-back strategy type (raw, helm,
-                      kustomize).
+                    description: |-
+                      Type is the write-back strategy type (raw, helm, kustomize,
+                      flux-helmrelease, flux-kustomization).
                     enum:
                     - raw
                     - helm
                     - kustomize
+                    - flux-helmrelease
+                    - flux-kustomization
                     type: string
                 required:
                 - path
                 - repository
                 - type
                 type: object
+                x-kubernetes-validations:
+                - message: flux is only for the types flux-helmrelease and flux-kustomization
+                  rule: '!has(self.flux) || self.type in [''flux-helmrelease'', ''flux-kustomization'']'
+                - message: flux.valuesConfigMap is only for the type flux-helmrelease
+                  rule: '!has(self.flux) || !has(self.flux.valuesConfigMap) || self.type
+                    == ''flux-helmrelease'''
+                - message: containers is only for the types helm and flux-helmrelease
+                  rule: '!has(self.containers) || self.type in [''helm'', ''flux-helmrelease'']'
+                - message: set either helmValuePath or containers, not both
+                  rule: '!has(self.containers) || !has(self.helmValuePath)'
+                - message: flux-helmrelease needs helmValuePath or containers
+                  rule: self.type != 'flux-helmrelease' || has(self.containers) ||
+                    has(self.helmValuePath)
             required:
             - fitProfileRef
             - target

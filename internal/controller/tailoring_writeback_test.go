@@ -412,6 +412,79 @@ func wbContainers(tl *autoscalingv1alpha1.Tailoring, recommended map[string]stri
 	return live
 }
 
+// TestFluxWriteBack: the settings of spec.writeBack reach the file.
+func TestFluxWriteBack(t *testing.T) {
+	const release = `apiVersion: v1
+kind: ConfigMap
+metadata: {name: api-values, namespace: payments}
+data:
+  sizes.yaml: |
+    resources: {requests: {cpu: 500m}}
+    agent: {resources: {requests: {cpu: 100m}}}
+`
+	const kustomization = `apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: apps}
+spec:
+  patches:
+  - target: {kind: Deployment, name: api}
+    patch: |
+      - {op: add, path: /spec/template/spec/containers/0/resources, value: {requests: {cpu: 500m}}}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: other}
+`
+	t.Run("several containers in a ConfigMap", func(t *testing.T) {
+		atelier := wbAtelier("http://unused", wbControllerNS)
+		f := newWBFixture(t, true, atelier)
+		f.git.SetFile("main", wbValuesPath, release)
+		tl := wbTailoring("150m")
+		wb := &tl.Spec.WriteBack
+		wb.Type, wb.HelmValuePath = autoscalingv1alpha1.WriteBackTypeFluxHelmRelease, ""
+		wb.Containers = []autoscalingv1alpha1.ContainerValuePath{{Name: "api", ValuePath: "resources"}, {Name: "agent", ValuePath: "agent.resources"}}
+		wb.Flux = &autoscalingv1alpha1.FluxWriteBack{Namespace: "payments", ValuesConfigMap: &autoscalingv1alpha1.FluxValuesConfigMap{Name: "api-values", Key: "sizes.yaml"}}
+		live := wbContainers(tl, map[string]string{"agent": "60m", "api": "150m"})
+
+		f.reconciler.reconcileGitOps(context.Background(), tl, atelier, live, logr.Discard())
+		require.Equal(t, "Ready", reason(tl, ConditionTypeReady), "%v", tl.Status.Conditions)
+		content, _ := f.git.File("sartor/payments/api", wbValuesPath)
+		assert.Equal(t, strings.NewReplacer("500m", "150m", "100m", "60m").Replace(release), content)
+	})
+
+	// The index in a JSON patch is only certain when the workload has one
+	// container, and an excluded container counts.
+	for name, tt := range map[string]struct {
+		unmeasured []string
+		inPlace    bool
+	}{
+		"one container":      {nil, true},
+		"excluded container": {[]string{"agent"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			atelier := wbAtelier("http://unused", wbControllerNS)
+			f := newWBFixture(t, true, atelier)
+			f.git.SetFile("main", wbValuesPath, kustomization)
+			tl := wbTailoring("150m")
+			tl.Spec.ExcludeContainers = tt.unmeasured
+			wb := &tl.Spec.WriteBack
+			wb.Type, wb.HelmValuePath, wb.Flux = autoscalingv1alpha1.WriteBackTypeFluxKustomization, "", &autoscalingv1alpha1.FluxWriteBack{Name: "apps"}
+			live := wbContainers(tl, map[string]string{"api": "150m"}, tt.unmeasured...)
+
+			f.reconciler.reconcileGitOps(context.Background(), tl, atelier, live, logr.Discard())
+			require.Equal(t, "Ready", reason(tl, ConditionTypeReady), "%v", tl.Status.Conditions)
+			content, _ := f.git.File("sartor/payments/api", wbValuesPath)
+			if tt.inPlace {
+				assert.Equal(t, strings.Replace(kustomization, "500m", "150m", 1), content)
+				return
+			}
+			assert.Contains(t, content, "{cpu: 500m}")
+			assert.Contains(t, content, "cpu: 150m\n    target:\n      kind: Deployment\n      name: api\n      namespace: payments|default\n---\n")
+			assert.Contains(t, f.git.PullRequests()[0].Body, "`payments|default`")
+		})
+	}
+}
+
 // TestHelmWriteBackNeedsOneContainer: helmValuePath holds the values of one
 // container, so Helm write-back is refused before Git is contacted unless
 // exactly one container of the workload is left after excludeContainers.

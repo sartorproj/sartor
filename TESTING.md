@@ -19,7 +19,9 @@ sartor/
 │   │   ├── writer/
 │   │   │   ├── raw_test.go         # Raw YAML writer tests
 │   │   │   ├── helm_test.go        # Helm writer tests
-│   │   │   └── kustomize_test.go   # Kustomize writer tests
+│   │   │   ├── kustomize_test.go   # Kustomize writer tests
+│   │   │   ├── flux_test.go        # HelmRelease and values ConfigMap tests
+│   │   │   └── fluxpatches_test.go # Flux Kustomization patches tests
 │   │   └── argocd/
 │   │       └── client_test.go      # ArgoCD client tests
 │   ├── notification/
@@ -84,6 +86,10 @@ go test ./internal/gitops/provider/gitlab/ -count=1 -run TestLive -v
 ```
 
 The tests only call paths under that project and never change its default branch: they create a branch to merge into. All their branches and labels have names of the run (`sartor-e2e/<id>/`) and are removed at the end. The merge requests stay, merged or closed, because only owners can delete them.
+
+### Flux Patches
+
+The tests of `flux-kustomization` write-back in `internal/gitops/writer` also build the changed patches with `kustomize`, to show that the workload gets the values. `make kustomize` downloads it to `bin/kustomize`; `kustomize` from `PATH` works too. Without it this part is skipped, and `SARTOR_REQUIRE_KUSTOMIZE=1` makes the tests fail instead.
 
 ### Target Kind Presets
 

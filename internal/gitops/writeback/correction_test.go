@@ -73,10 +73,13 @@ func resources(cpu, memory, memLimit string) autoscalingv1alpha1.ResourceRequire
 
 // openShrinking opens a pull request that halves container api and returns
 // the request of a later analysis that found it OOM-killed.
-func openShrinking(t *testing.T, typ autoscalingv1alpha1.WriteBackType, content string) (*fake.Provider, Request) {
+func openShrinking(t *testing.T, typ autoscalingv1alpha1.WriteBackType, content string, mutate ...func(*Request)) (*fake.Provider, Request) {
 	t.Helper()
 	p := fake.New("main", map[string]string{correctionPath: content})
 	req := baseRequest(typ, correctionPath, "api.resources")
+	for _, m := range mutate {
+		m(&req)
+	}
 	req.Updates = []writer.ResourceUpdate{{
 		ContainerName: "api",
 		Requests:      &writer.ResourceValues{CPU: q("250m"), Memory: q("512Mi")},

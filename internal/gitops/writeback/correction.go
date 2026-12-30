@@ -59,7 +59,7 @@ func OpenLowers(req Request) bool {
 	for name, keep := range req.NoShrink {
 		for i := range req.Change.Written {
 			w := &req.Change.Written[i]
-			if w.Name != name && req.Type != autoscalingv1alpha1.WriteBackTypeHelm {
+			if w.Name != name && !req.SharedValues() {
 				continue
 			}
 			written := writer.ResourceUpdate{Requests: values(w.Requests), Limits: values(w.Limits)}
@@ -160,20 +160,11 @@ func readOpen(ctx context.Context, p provider.Provider, req Request, open *provi
 // the protected containers that req does not update anyway.
 func inspect(content []byte, req Request, open *provider.PullRequest) (*Shortfall, error) {
 	out := &Shortfall{}
-	helm := req.Type == autoscalingv1alpha1.WriteBackTypeHelm
-	if len(req.NoShrink) == 0 || (helm && len(req.Updates) > 0) {
+	shared := req.SharedValues()
+	if len(req.NoShrink) == 0 || (shared && len(req.Updates) > 0) {
 		return out, nil
 	}
-	var (
-		inFile map[string]writer.ResourceUpdate
-		shared writer.ResourceUpdate
-		err    error
-	)
-	if helm {
-		shared, err = writer.ReadHelmValues(content, req.HelmValuePath)
-	} else {
-		inFile, err = writer.ReadContainers(content, req.manifestTarget())
-	}
+	inFile, err := req.inFile(content)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", req.Path, err)
 	}
@@ -182,9 +173,9 @@ func inspect(content []byte, req Request, open *provider.PullRequest) (*Shortfal
 		if slices.ContainsFunc(req.Updates, func(u writer.ResourceUpdate) bool { return u.ContainerName == name }) {
 			continue
 		}
-		file := shared
-		if !helm {
-			file = inFile[name]
+		file, err := inFile(name)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", req.Path, err)
 		}
 		update := writer.ResourceUpdate{ContainerName: name, Requests: &writer.ResourceValues{}, Limits: &writer.ResourceValues{}}
 		corrected := false
@@ -207,7 +198,7 @@ func inspect(content []byte, req Request, open *provider.PullRequest) (*Shortfal
 	}
 	slices.Sort(out.Corrected)
 	slices.Sort(out.Kept)
-	if helm {
+	if shared {
 		out.Corrections = highest(out.Corrections)
 	}
 	return out, nil
@@ -269,7 +260,7 @@ func (r Request) wrote(open *provider.PullRequest, container string, v lowValue)
 		return false
 	}
 	return slices.ContainsFunc(c.Written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool {
-		if w.Name != container && r.Type != autoscalingv1alpha1.WriteBackTypeHelm {
+		if w.Name != container && !r.SharedValues() {
 			return false
 		}
 		written := w.Requests

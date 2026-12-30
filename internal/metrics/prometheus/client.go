@@ -553,10 +553,10 @@ func (c *Client) GetUsageSeries(
 		return nil, err
 	}
 	r := usageSeriesRange(c.now(), window)
-	var usageQ, countQ string
+	var usageQ, countQ, resumedQ string
 	var err error
 	if workload.RunsToCompletion() {
-		usageQ, countQ, err = c.runSeriesQueries(ctx, namespace, workload, containerName, resourceType, agg, window, r.Step)
+		usageQ, countQ, resumedQ, err = c.runSeriesQueries(ctx, namespace, workload, containerName, resourceType, agg, window, r.Step)
 	} else {
 		var sel podSelector
 		if sel, err = c.newSelector(ctx, namespace, workload); err != nil {
@@ -606,6 +606,13 @@ func (c *Client) GetUsageSeries(
 		if podCount {
 			out.PodCount = append(out.PodCount, TimeSeriesPoint{Timestamp: ts, Value: counts[ts]})
 		}
+	}
+	if resumedQ != "" && len(usage) < len(out.Points) {
+		resumed, err := c.rangeValues(ctx, resumedQ, r)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query when the runs were interrupted: %w", err)
+		}
+		out.MarkGaps(resumed)
 	}
 	return out, nil
 }

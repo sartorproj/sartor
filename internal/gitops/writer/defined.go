@@ -58,6 +58,15 @@ func UpdateDefined(content []byte, target ManifestTarget, updates []ResourceUpda
 	if err != nil {
 		return nil, err
 	}
+	res, err := updateDefined(f, target, updates, opts)
+	if err != nil {
+		return nil, err
+	}
+	res.Content, err = f.render()
+	return res, err
+}
+
+func updateDefined(f *yamlFile, target ManifestTarget, updates []ResourceUpdate, opts DefinedOptions) (*RawResult, error) {
 	r, err := findDefined(f, target, opts.Patch)
 	if err != nil {
 		return nil, err
@@ -75,7 +84,8 @@ func UpdateDefined(content []byte, target ManifestTarget, updates []ResourceUpda
 			}
 			return nil, r.missingContainer(u.ContainerName, opts.Patch)
 		}
-		w := &definedWrite{file: f, container: c, patch: opts.Patch, live: opts.Live[u.ContainerName]}
+		w := &definedWrite{container: c, patch: opts.Patch, live: opts.Live[u.ContainerName]}
+		w.placeEditor = placeEditor{file: f, root: r.doc, shared: r.shared, mayAdd: w.mayAdd}
 		if err := w.apply(u); err != nil {
 			return nil, fmt.Errorf("container %s: %w", u.ContainerName, err)
 		}
@@ -95,8 +105,7 @@ func UpdateDefined(content []byte, target ManifestTarget, updates []ResourceUpda
 			return nil, err
 		}
 	}
-	res.Content, err = f.render()
-	return res, err
+	return res, nil
 }
 
 // definedResource is a resource with a definition in a file.
@@ -387,7 +396,7 @@ func (u ResourceUpdate) Empty() bool { return sameValues(u, ResourceUpdate{}) }
 
 // definedWrite changes one container.
 type definedWrite struct {
-	file      *yamlFile
+	placeEditor
 	container *definedContainer
 	patch     bool
 	live      ResourceUpdate
@@ -487,16 +496,7 @@ func (w *definedWrite) set(section, key string, q *resource.Quantity) error {
 			place = fields.OverriddenBy
 		}
 	}
-	parent := slices.Concat(place, targetkind.Place{{Field: section}})
-	node, err := w.ensure(parent)
-	if err != nil {
-		return err
-	}
-	if _, err := w.at(slices.Concat(parent, targetkind.Place{{Field: key}})); err != nil {
-		return err
-	}
-	w.file.setScalar(node, key, q.String())
-	return nil
+	return w.setLeaf(slices.Concat(place, targetkind.Place{{Field: section}}), key, q)
 }
 
 // copyInherited makes the inherited resources, if any, the container's own,
@@ -535,74 +535,6 @@ func (w *definedWrite) insideList(p targetkind.Place) bool {
 		}
 	}
 	return false
-}
-
-// at returns the node at a place, or nil when it is not there or null.
-func (w *definedWrite) at(p targetkind.Place) (*yaml.Node, error) {
-	if len(p) == 0 {
-		return nil, nil
-	}
-	cur := w.container.doc
-	for i, s := range p {
-		var next *yaml.Node
-		if s.Item {
-			next = itemAt(cur, s)
-		} else {
-			next = findKey(cur, s.Field)
-			if next == nil && inMergeKey(cur, s.Field, 0) {
-				return nil, fmt.Errorf("%s comes from a YAML merge key (<<), so a change would affect other places too. Write it out in the file", p[:i+1])
-			}
-		}
-		if next == nil || next.Kind == yaml.ScalarNode && next.Tag == tagNull {
-			return nil, nil
-		}
-		if next.Kind == yaml.AliasNode {
-			return nil, fmt.Errorf("%s is the YAML alias *%s, so a change would affect other places too. Write it out in the file", p[:i+1], next.Value)
-		}
-		if w.container.shared[next] {
-			return nil, fmt.Errorf("%s is used in other places of the file as *%s, so a change would affect them too. Write it out in the file", p[:i+1], next.Anchor)
-		}
-		cur = next
-	}
-	return cur, nil
-}
-
-// ensure returns the mapping at a place and creates what is missing.
-func (w *definedWrite) ensure(p targetkind.Place) (*yaml.Node, error) {
-	cur := w.container.doc
-	for i, s := range p {
-		// This also refuses what can't be changed.
-		next, err := w.at(p[:i+1])
-		if err != nil {
-			return nil, err
-		}
-		if next != nil {
-			cur = next
-			continue
-		}
-		switch {
-		case !s.Item && i+1 < len(p) && p[i+1].Item:
-			if err := w.mayAdd(p, i+1); err != nil {
-				return nil, err
-			}
-			cur, err = w.file.ensureSequence(cur, s.Field)
-		case !s.Item:
-			cur, err = w.file.ensureMapping(cur, s.Field)
-		default:
-			if err := w.mayAdd(p, i); err != nil {
-				return nil, err
-			}
-			item := &yaml.Node{Kind: yaml.MappingNode, Tag: tagMap}
-			w.file.markStructural(cur)
-			w.file.setScalar(item, "name", s.Name)
-			cur.Content = append(cur.Content, item)
-			cur = item
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p[:i+1], err)
-		}
-	}
-	return cur, nil
 }
 
 // mayAdd reports whether the item at p[i], which is missing, can be added.
