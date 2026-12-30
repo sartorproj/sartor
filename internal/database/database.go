@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"sync/atomic"
 	"time"
 
@@ -44,6 +45,9 @@ const (
 	// closed. The server's answers must be complete after 15 seconds.
 	queryTimeout = 10 * time.Second
 )
+
+// ownAddress is the part of a network error that is different every time.
+var ownAddress = regexp.MustCompile(`\S+->`)
 
 // ErrUnavailable is the error of everything that needs the database while it
 // can't be used.
@@ -99,7 +103,7 @@ func (d *DB) Prepare(ctx context.Context, log logr.Logger) error {
 		if errors.Is(err, ErrServerTooOld) {
 			return err
 		}
-		if text := err.Error(); text != last {
+		if text := ownAddress.ReplaceAllString(err.Error(), ""); text != last {
 			last = text
 			log.Error(err, "Database is not ready, trying again")
 		}
