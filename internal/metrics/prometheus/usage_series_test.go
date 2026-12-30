@@ -32,6 +32,8 @@ import (
 	"github.com/VictoriaMetrics/metricsql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sartorproj/sartor/internal/metrics"
 )
 
 var exampleWorkload = Workload{Kind: KindDeployment, Name: "example-api"}
@@ -199,13 +201,16 @@ func TestGetUsageSeries_ScaleToZero(t *testing.T) {
 	// 20 steps, then scales up with replica counts changing every step.
 	running := func(i int) bool { return i < 50 || i >= 70 }
 	pods := func(i int) int { return 1 + i%4 }
+	longAgo := 20
 	s := &rangeServer{values: map[string]func(int) (string, bool){
 		"avg(": func(i int) (string, bool) {
 			return "0.25", running(i)
 		},
-		"count(": func(i int) (string, bool) {
+		"count(max": func(i int) (string, bool) {
 			return strconv.Itoa(pods(i)), running(i)
 		},
+		// From the first step without a value on. The threshold is 50 steps.
+		"count(last_over_time(": func(i int) (string, bool) { return "1", i < longAgo },
 	}}
 	c := s.start(t)
 
@@ -228,9 +233,32 @@ func TestGetUsageSeries_ScaleToZero(t *testing.T) {
 		} else {
 			assert.Nil(t, p.Value, "no pods means no average, not zero (step %d)", i)
 			assert.Zero(t, series.PodCount[i].Value, "step %d", i)
+			assert.False(t, p.Gap, "not long enough")
 		}
 	}
-	assert.Len(t, s.queries, 3, "owner probe, usage and pod count")
+	assert.Len(t, s.queries, 4, "owner probe, usage, pod count and samples")
+
+	longAgo = 19
+	series, err = c.GetUsageSeries(context.Background(), "apps", exampleWorkload, "app", ResourceTypeCPU, AggregationAvg, time.Hour, true)
+	require.NoError(t, err)
+	for i, p := range series.Points {
+		assert.Equal(t, !running(i), p.Gap, "step %d", i)
+	}
+}
+
+func TestSampledQuery(t *testing.T) {
+	sel, err := newPodSelector("apps", exampleWorkload, "")
+	require.NoError(t, err)
+	assert.Contains(t, sel.sampledQuery("app", ResourceTypeCPU, 18*time.Second), `container="app"}[15m])`)
+	sel.ownerJoin = true
+	for _, w := range []Workload{exampleWorkload, {Kind: "Runner", Name: "example", Pods: metrics.PodsByJob}, {Kind: "Database", Name: "example"}} {
+		sel.workload = w
+		q := sel.sampledQuery("app", ResourceTypeMemory, 3024*time.Second)
+		_, err = metricsql.Parse(q)
+		require.NoError(t, err, q)
+		assert.Contains(t, q, `last_over_time(container_memory_working_set_bytes{`)
+		assert.Equal(t, strings.Count(q, "{"), strings.Count(q, "}[3024s])"), "the owners are as old as the samples: %s", q)
+	}
 }
 
 func TestGetUsageSeries_NoPodCountUnlessRequested(t *testing.T) {

@@ -17,6 +17,7 @@ limitations under the License.
 package metrics
 
 import (
+	"math"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -81,8 +82,9 @@ const UsageRateWindow = 5 * time.Minute
 type NullablePoint struct {
 	Timestamp int64    `json:"timestamp"`
 	Value     *float64 `json:"value"`
-	// Gap is set between the runs of a job. Without it, a job has no value
-	// because samples are missing during a run. Only jobs have gaps.
+	// Gap is set between the runs of a job, and for other kinds where no pod has
+	// samples for longer than GapThreshold. Without it, samples are missing during
+	// a run or for a shorter time.
 	Gap bool `json:"gap,omitempty"`
 }
 
@@ -123,6 +125,47 @@ func (s *UsageSeries) MarkGaps(resumed map[int64]float64) {
 		if len(s.PodCount) > 0 {
 			s.PodCount[i].Value = max(s.PodCount[i].Value, running)
 		}
+	}
+}
+
+// GapThreshold is how long no pod of a workload that is not a job has to be
+// without samples for a gap. Missed scrapes, and a container that waits up to 5
+// minutes to be restarted, take less. A gap that is shorter than a step would look
+// longer than it is.
+func GapThreshold(step time.Duration) time.Duration {
+	return max(15*time.Minute, step)
+}
+
+// Missing returns the first and the last step without a value.
+func (s *UsageSeries) Missing() (first, last time.Time, ok bool) {
+	for _, p := range s.Points {
+		if p.Value != nil {
+			continue
+		}
+		if !ok {
+			first, ok = time.Unix(p.Timestamp, 0), true
+		}
+		last = time.Unix(p.Timestamp, 0)
+	}
+	return first, last, ok
+}
+
+// MarkLongGaps sets Gap of the points without a value where no pod has samples
+// for longer than GapThreshold. sampled has the steps with samples in the
+// GapThreshold before them.
+func (s *UsageSeries) MarkLongGaps(sampled map[int64]float64) {
+	threshold := int64(GapThreshold(s.Step) / time.Second)
+	// There are no samples after this time until the last step that is not sampled.
+	since := int64(math.MaxInt64)
+	for i := len(s.Points) - 1; i >= 0; i-- {
+		p := &s.Points[i]
+		if p.Value != nil {
+			continue
+		}
+		if _, ok := sampled[p.Timestamp]; !ok {
+			since = p.Timestamp - threshold
+		}
+		p.Gap = p.Timestamp > since
 	}
 }
 

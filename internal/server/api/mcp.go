@@ -126,8 +126,9 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 		Description: "Query the metrics source for the measured CPU (cores) or memory (MiB) usage of one container of a " +
 			"workload over a time window, aggregated across all pods of the workload at each of about 200 steps: " +
 			"max (busiest pod, the default), avg or sum. include [\"podCount\"] adds the number of pods with " +
-			"samples at each step. For CronJobs, Jobs and other kinds with runs, points with gap: true have no value " +
-			"because no run was going on. This is live usage, not a recommendation; use get_tailoring for recommendations.",
+			"samples at each step. Points with gap: true have no value because no pod had samples for more than 15 " +
+			"minutes (or one step, when that is longer), or, for CronJobs, Jobs and other kinds with runs, because no " +
+			"run was going on. This is live usage, not a recommendation; use get_tailoring for recommendations.",
 		InputSchema: mustInputSchema[workloadMetricsInput](func(s *jsonschema.Schema) {
 			s.Properties["resource"].Enum = []any{metrics.ResourceTypeCPU, metrics.ResourceTypeMemory}
 			s.Properties["aggregation"].Enum = []any{

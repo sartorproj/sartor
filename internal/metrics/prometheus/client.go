@@ -553,7 +553,7 @@ func (c *Client) GetUsageSeries(
 		return nil, err
 	}
 	r := usageSeriesRange(c.now(), window)
-	var usageQ, countQ, resumedQ string
+	var usageQ, countQ, resumedQ, sampledQ string
 	var err error
 	if workload.RunsToCompletion() {
 		usageQ, countQ, resumedQ, err = c.runSeriesQueries(ctx, namespace, workload, containerName, resourceType, agg, window, r.Step)
@@ -563,6 +563,7 @@ func (c *Client) GetUsageSeries(
 			return nil, err
 		}
 		usageQ, countQ, err = usageSeriesQueries(sel, containerName, resourceType, agg)
+		sampledQ = sel.sampledQuery(containerName, resourceType, r.Step)
 	}
 	if err != nil {
 		return nil, err
@@ -607,12 +608,21 @@ func (c *Client) GetUsageSeries(
 			out.PodCount = append(out.PodCount, TimeSeriesPoint{Timestamp: ts, Value: counts[ts]})
 		}
 	}
-	if resumedQ != "" && len(usage) < len(out.Points) {
+	first, last, missing := out.Missing()
+	switch {
+	case !missing:
+	case resumedQ != "":
 		resumed, err := c.rangeValues(ctx, resumedQ, r)
 		if err != nil {
 			return nil, fmt.Errorf("failed to query when the runs were interrupted: %w", err)
 		}
 		out.MarkGaps(resumed)
+	default:
+		sampled, err := c.rangeValues(ctx, sampledQ, promv1.Range{Start: first, End: last, Step: r.Step})
+		if err != nil {
+			return nil, fmt.Errorf("failed to query where samples are missing: %w", err)
+		}
+		out.MarkLongGaps(sampled)
 	}
 	return out, nil
 }

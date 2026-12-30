@@ -1264,11 +1264,27 @@ With `aggregation` or `include`, `data` is an object:
 | `unit` | `cores` or `MiB` |
 | `rateWindow` | CPU only: the rate window, the same 5 minutes as the analysis. Not present when CPU is the rate between two samples, see [other target kinds](#other-target-kinds). |
 | `stepSeconds` | Step between points: the window divided by 200, in whole seconds, at least 15. Points are aligned to multiples of the step. |
-| `points` | One point per step. `value` is `null` at steps where no pod has samples, for example while the workload is scaled to zero, so `avg` is never a division by zero. For kinds that run to completion, `gap: true` marks where [no run was going on](#other-target-kinds). |
+| `points` | One point per step. `value` is `null` at steps where no pod has samples, for example while the workload is scaled to zero, so `avg` is never a division by zero. `gap: true` marks [longer times without samples](#gaps), where a chart should not draw a line. |
 | `podCount` | Number of pods with samples at each step (`0` when none); `null` unless `include=podCount` |
 | `reason` | Present when no pod has samples in the window; `points` and `podCount` are then empty |
 
 Each pod's usage is reduced with `max` before the pods are combined, so duplicate cAdvisor series of one pod count once, and old and new pods that overlap during a rollout each count as a pod. The pod selector and cluster label matcher are the same as in the default query.
+
+### Gaps
+
+A point without a value has `gap: true` when a chart should not draw a line there:
+
+```json
+{"points": [{"timestamp": 1767606624, "value": 0.5}, {"timestamp": 1767609648, "value": null, "gap": true}]}
+```
+
+It is part of a time of **more than 15 minutes** in which no pod of the workload has samples, for example because it was scaled to zero, did not exist yet, was deleted, or because the metrics were not collected. When a step is longer than 15 minutes, which is the case for a `window` of more than 50 hours, the time has to be longer than one step: about 50 minutes for 7 days and 3 hours 43 minutes for 31 days. A shorter gap would look longer than it is.
+
+A `null` without `gap` is a shorter time without samples, and a line can go on there. A few missed scrapes, a rollout that stops the old pod first, or a container that waits up to 5 minutes for its next restart never make a gap, whatever the `window`. Only the time without samples counts, not how many points have no value. It is checked at each point, so a time that is longer than the threshold by less than a step can also be without `gap`. The time before the `window` counts too.
+
+Prometheus and ClickHouse have the same gaps for the same samples. The value before a gap can still be there for up to 5 minutes after the last sample, because CPU is a rate over 5 minutes.
+
+For kinds that run to completion, any time between two runs is a gap, see below.
 
 ### Other Target Kinds
 
@@ -1276,11 +1292,7 @@ For a kind other than `Deployment`, `StatefulSet` and `DaemonSet`, the pods are 
 
 The runs of a CronJob, Job, ScaledJob or another kind with `runs: true` can start and end between two points. With `aggregation` or `include`, and always with a ClickHouse metrics source, each point of these kinds is therefore the highest value since the previous point, also of runs whose Job and pods are deleted. CPU is then the rate between two neighboring samples, as in the analysis, because a rate over 5 minutes is too low for a shorter run. `podCount` is the highest number of pods at the same time. With Prometheus and without `aggregation` and `include`, a run between two points can be missing.
 
-Only these kinds have points with `gap: true`. Their `value` is `null` because no pod was running, so a chart should not draw a line there. A `null` without `gap` is during a run whose samples are missing: the same pod has samples before and after, and still counts in `podCount`. A run with a single sample has memory but no CPU usage, so it is a gap in the CPU usage. Runs less than one step apart have no gap between them.
-
-```json
-{"points": [{"timestamp": 1767606624, "value": 0.5}, {"timestamp": 1767609648, "value": null, "gap": true}]}
-```
+For these kinds, `gap: true` means that no run was going on, however short that was. A `null` without `gap` is during a run whose samples are missing: the same pod has samples before and after, and still counts in `podCount`. A run with a single sample has memory but no CPU usage, so it is a gap in the CPU usage. Runs less than one step apart have no gap between them.
 
 ## Container Usage Forecast
 
