@@ -172,7 +172,7 @@ func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Ser
 			Name:  toolApplyRecommendations,
 			Title: "Apply recommendations",
 			Description: "Write the recommendations of the workloads matching the filters to Git, through the same " +
-				"write-back as the controller: one pull request per Tailoring on its own branch, an open pull request " +
+				"write-back as the controller: one pull request (merge request on GitLab) per Tailoring on its own branch, an open one " +
 				"is updated instead of duplicated, and values are bounded by the safety rails and the FitProfile's " +
 				"maxChangePercent; the written values satisfy the namespace's LimitRange and keep each memory limit at " +
 				"or above its runtime memory cap floor (notes lists what that changed). " + filterHelp + " At least one filter that can exclude workloads is required, unless " +

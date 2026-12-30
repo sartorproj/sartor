@@ -19,6 +19,8 @@ package writer
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
 const (
@@ -32,7 +34,7 @@ const (
 
 // throttlingWarning says that the throttling of containers is unknown; empty
 // without containers.
-func throttlingWarning(containers []string) string {
+func throttlingWarning(containers []string, wording provider.Wording) string {
 	if len(containers) == 0 {
 		return ""
 	}
@@ -41,15 +43,15 @@ func throttlingWarning(containers []string) string {
 		noun, their = "containers", "their"
 	}
 	return fmt.Sprintf("%s\n> [!WARNING]\n> **CPU throttling was not detected due to lack of signal** for %s `%s`: the metrics source has no usable throttling counters. "+
-		"If %s CPU limit throttles the %s, the measured CPU usage is too low and so are the CPU values in this pull request. Check this before merging.\n\n%s\n\n",
-		throttlingWarningStart, noun, strings.Join(containers, "`, `"), their, noun, throttlingWarningEnd)
+		"If %s CPU limit throttles the %s, the measured CPU usage is too low and so are the CPU values in this %s. Check this before merging.\n\n%s\n\n",
+		throttlingWarningStart, noun, strings.Join(containers, "`, `"), their, noun, wording.Name, throttlingWarningEnd)
 }
 
 // WithThrottlingWarning returns body, the description of a pull request, with the
 // warning for containers in place of the one it has, or without a warning when
 // there are none. Everything else stays as it is.
-func WithThrottlingWarning(body string, containers []string) string {
-	want := throttlingWarning(containers)
+func WithThrottlingWarning(body string, containers []string, providerType string) string {
+	want := throttlingWarning(containers, provider.WordingFor(providerType))
 	start := strings.Index(body, throttlingWarningStart)
 	if start < 0 {
 		if want == "" {

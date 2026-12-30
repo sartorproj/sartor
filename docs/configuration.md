@@ -242,14 +242,41 @@ The fleet queries also get a table `workloads` with the columns `cluster`, `name
 
 ```yaml
 gitProvider:
-  type: github  # github; gitlab and bitbucket are accepted but not supported yet
+  type: github  # github or gitlab; bitbucket is accepted but not supported yet
   secretRef:
     name: github-token
     namespace: sartor-system
-  baseURL: ""  # For self-hosted instances, e.g. https://github.example.com
+  baseURL: ""  # For self-hosted instances, e.g. https://github.example.com or https://gitlab.example.com
 ```
 
-`type` selects the provider. The Secret is read from the controller's namespace only. For `github` it holds either a `token`, or the GitHub App keys `appId`, `installationId` and `privateKey`.
+`type` selects the provider. The Secret is read from the controller's namespace only. For `github` it holds either a `token`, or the GitHub App keys `appId`, `installationId` and `privateKey`. For `gitlab` see below.
+
+When the connection fails, the reason is in the Atelier's `GitProviderConnected` condition.
+
+#### GitLab
+
+On GitLab, Sartor opens merge requests. The Secret holds these keys:
+
+| Key | Required | Content |
+|-----|----------|---------|
+| `token` | Yes | A project, group, service account or personal access token with the scope `api`. `read_api` and `write_repository` are not enough |
+| `ca.crt` | No | PEM certificates of a private certificate authority, trusted in addition to those of the system |
+
+```bash
+kubectl create secret generic gitlab-token -n sartor-system \
+  --from-literal=token=YOUR_GITLAB_TOKEN \
+  --from-file=ca.crt=ca.crt  # only for a private certificate authority
+```
+
+- **Role.** The user of the token needs at least the role Developer in every project Sartor writes to. A project access token reaches only its own project, so use one of a group or a service account when Tailorings write to several.
+- **Protected branches.** Sartor never pushes to the base branch. When a rule protects branches that match `prSettings.branchPrefix`, it must allow the token's user to push and to force push: a branch without an open merge request is started again from the base branch.
+- **Expiry.** GitLab tokens expire. From 14 days before, the `GitProviderConnected` condition has the reason `TokenExpiresSoon` and the date. A new token in the Secret is used from the next request on, without a restart.
+- **Address.** `baseURL` is the address of the web interface, also with a path (`https://example.com/gitlab`). It must start with `https://`, because the token is sent with every request.
+- **Renamed or moved projects.** The old path keeps working as long as GitLab redirects it (16.11 and later), and Sartor keeps track of its merge request. Change `spec.writeBack.repository` to the new path anyway: before 16.11, and once another project takes the old path, the merge request is reported as not found.
+- **Labels.** A label can't contain a comma on GitLab. Such a label is left out and named in `status.prMessage`.
+- **Rate limits.** When GitLab answers with 429, Sartor pauses the checks of merge requests for the time GitLab asks for.
+
+GitLab 16.0 or later is needed. Tested with GitLab.com and with the self-managed versions 16.0.0 and 19.7.0.
 
 ### SafetyRailsConfig
 
@@ -473,7 +500,7 @@ writeBack:
   branch: "main"
 ```
 
-`repository` can be written as `org/repo`, as a URL (`https://github.com/org/repo`, with or without the scheme and `.git`) or as an SSH address (`git@github.com:org/repo.git`). Requests always go to the Atelier's Git provider with its credentials, so a repository on another host is rejected: with `gitProvider.baseURL` set, URLs must use that host. GitHub repositories are exactly `org/repo`.
+`repository` can be written as `org/repo`, as a URL (`https://github.com/org/repo`, with or without the scheme and `.git`) or as an SSH address (`git@github.com:org/repo.git`). Requests always go to the Atelier's Git provider with its credentials, so a repository on another host is rejected: with `gitProvider.baseURL` set, URLs must use that host. GitHub repositories are exactly `org/repo`; GitLab projects can be in subgroups, such as `group/subgroup/project`.
 
 #### Helm write-back
 

@@ -67,6 +67,24 @@ They use `SARTOR_CLICKHOUSE_BIN` (for example, to test another version), `bin/cl
 
 `TestFleetMatchesPromQL` also needs `promtool` in `PATH`: it evaluates the Prometheus client's queries on the same samples and compares the totals. `TestSnapshotMatchesPromQL` in `internal/metrics/prometheus` needs it too. `make promtool` downloads it to `bin/promtool` (about 110 MB). `SARTOR_REQUIRE_PROMTOOL=1` makes both fail without it.
 
+### Git Providers
+
+`internal/gitops/provider/providertest` holds the tests every Git provider has to pass. They run against fake servers of GitHub and GitLab, without network access.
+
+`TestLive` runs the same tests and some more against a project of a real GitLab. It is meant to be run by hand after a change to the GitLab provider, and CI doesn't run it. It needs both variables and is skipped without them:
+
+| Variable | Value |
+|----------|-------|
+| `GITLAB_TEST_TOKEN` | A token with the scope `api` and at least the role Developer in the project |
+| `GITLAB_TEST_PROJECT` | The path of a project without anything of value, such as `group/project` |
+| `GITLAB_TEST_BASE_URL` | Optional: the address of a self-managed GitLab |
+
+```bash
+go test ./internal/gitops/provider/gitlab/ -count=1 -run TestLive -v
+```
+
+The tests only call paths under that project and never change its default branch: they create a branch to merge into. All their branches and labels have names of the run (`sartor-e2e/<id>/`) and are removed at the end. The merge requests stay, merged or closed, because only owners can delete them.
+
 ### Target Kind Presets
 
 The tests in `internal/targetkind` compare the presets with the operators' own CRDs. `make upstream-crds` downloads the releases pinned in `hack/crds/sources.json` to `bin/crds`; without them these tests are skipped, and `SARTOR_REQUIRE_UPSTREAM_CRDS=1` makes them fail instead. `TestCluster` also needs envtest: it creates the resources in `testdata/samples.yaml` on an API server with those CRDs.

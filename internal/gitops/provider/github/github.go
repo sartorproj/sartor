@@ -113,7 +113,7 @@ func (p *Provider) Name() string {
 }
 
 // CheckConnection verifies the connection to GitHub.
-func (p *Provider) CheckConnection(ctx context.Context) error {
+func (p *Provider) CheckConnection(ctx context.Context) (provider.Connection, error) {
 	var err error
 	if p.config.IsApp() {
 		// Installation tokens cannot call /user.
@@ -122,9 +122,9 @@ func (p *Provider) CheckConnection(ctx context.Context) error {
 		_, _, err = p.client.Users.Get(ctx, "")
 	}
 	if err != nil {
-		return fmt.Errorf("failed to connect to GitHub: %w", err)
+		return provider.Connection{}, fmt.Errorf("failed to connect to GitHub: %w", err)
 	}
-	return nil
+	return provider.Connection{}, nil
 }
 
 // parseRepository splits "owner/repo" into owner and repo.
@@ -226,16 +226,11 @@ func (p *Provider) CreateBranch(ctx context.Context, repository, branchName, bas
 	return nil
 }
 
-// ResetBranch points branchName at the head of baseBranch, creating it if needed.
-func (p *Provider) ResetBranch(ctx context.Context, repository, branchName, baseBranch string) error {
+// resetBranch points branchName at sha, creating it if needed.
+func (p *Provider) resetBranch(ctx context.Context, repository, branchName, sha string) error {
 	owner, repo, err := parseRepository(repository)
 	if err != nil {
 		return err
-	}
-
-	baseSHA, err := p.GetBranchSHA(ctx, repository, baseBranch)
-	if err != nil {
-		return fmt.Errorf("failed to get base branch ref: %w", err)
 	}
 
 	exists, err := p.BranchExists(ctx, repository, branchName)
@@ -244,12 +239,12 @@ func (p *Provider) ResetBranch(ctx context.Context, repository, branchName, base
 	}
 	ref := "refs/heads/" + branchName
 	if !exists {
-		if _, _, err := p.client.Git.CreateRef(ctx, owner, repo, github.CreateRef{Ref: ref, SHA: baseSHA}); err != nil {
+		if _, _, err := p.client.Git.CreateRef(ctx, owner, repo, github.CreateRef{Ref: ref, SHA: sha}); err != nil {
 			return fmt.Errorf("failed to create branch: %w", err)
 		}
 		return nil
 	}
-	update := github.UpdateRef{SHA: baseSHA, Force: new(true)}
+	update := github.UpdateRef{SHA: sha, Force: new(true)}
 	if _, _, err := p.client.Git.UpdateRef(ctx, owner, repo, ref, update); err != nil {
 		return fmt.Errorf("failed to reset branch: %w", err)
 	}
@@ -276,6 +271,12 @@ func (p *Provider) Commit(ctx context.Context, req provider.CommitRequest) (stri
 	}
 
 	branchRef, parentSHA := "refs/heads/"+req.Branch, req.ParentSHA
+	if req.StartSHA != "" {
+		if err := p.resetBranch(ctx, req.Repository, req.Branch, req.StartSHA); err != nil {
+			return "", err
+		}
+		parentSHA = req.StartSHA
+	}
 	if parentSHA == "" {
 		ref, _, err := p.client.Git.GetRef(ctx, owner, repo, branchRef)
 		if err != nil {

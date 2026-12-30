@@ -124,13 +124,13 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 
 	plan, noop := pullRequestPlan(req.Change, short.Corrections)
 	req.Updates, req.Current = plan.Updates, plan.Current
-	text := body(plan) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short)
+	text := body(plan) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
 	if noop {
-		text += "This pull request no longer changes any request or limit and can be closed.\n"
+		text += "This " + req.wording().Name + " no longer changes any request or limit and can be closed.\n"
 	}
-	updated, err := p.UpdatePullRequest(ctx, req.Repository, open.Number, req.Title, text)
+	updated, err := updatePullRequest(ctx, p, req, open, req.Title, text)
 	if err != nil {
-		return result, fmt.Errorf("pull request #%d was corrected, but its description was not updated: %w", open.Number, err)
+		return result, fmt.Errorf("%s was corrected, but its description was not updated: %w", req.wording().Numbered(open.Number), err)
 	}
 	result.PR = updated
 	return result, nil
@@ -367,7 +367,7 @@ func boundsOf(bounds map[string]map[string]writer.VPABounds, updates []writer.Re
 
 // shortfallSection tells reviewers which values were set back, and which ones
 // they have to look at.
-func shortfallSection(short *Shortfall) string {
+func shortfallSection(short *Shortfall, wording provider.Wording) string {
 	var b strings.Builder
 	list := func(title string, lines []string) {
 		if len(lines) == 0 {
@@ -378,8 +378,8 @@ func shortfallSection(short *Shortfall) string {
 			b.WriteString("- " + l + "\n")
 		}
 	}
-	list("Set back to the running values. This pull request no longer lowers:", short.Corrected)
-	list("Check before merging. This pull request still lowers these values of containers that ran short, and Sartor cannot tell that it wrote them:", short.Kept)
+	list("Set back to the running values. This "+wording.Name+" no longer lowers:", short.Corrected)
+	list("Check before merging. This "+wording.Name+" still lowers these values of containers that ran short, and Sartor cannot tell that it wrote them:", short.Kept)
 	return b.String()
 }
 
