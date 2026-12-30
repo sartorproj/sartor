@@ -92,7 +92,7 @@ func (b *gpuBuilder) workloadOf(key gpuPodKey) (ref GPUWorkloadRef, job bool) {
 func (b *gpuBuilder) groups() []*gpuGroup {
 	byRef := map[GPUWorkloadRef]*gpuGroup{}
 	for key, p := range b.pods {
-		if len(p.requests) == 0 && len(p.devices) == 0 {
+		if !p.hasRequests() && len(p.devices) == 0 {
 			continue
 		}
 		ref, job := b.workloadOf(key)
@@ -114,13 +114,25 @@ func compareWorkloads(x, y GPUWorkloadRef) int {
 
 // requested returns how many devices the pod requests.
 func (p *gpuPod) requested() int32 {
-	var n int32
+	byResource := map[string]float64{}
 	for _, resources := range p.requests {
-		for _, count := range resources {
-			n += count
+		for resource, count := range resources {
+			byResource[resource] += float64(count)
 		}
 	}
-	return n
+	p.init.addTo(byResource)
+	return devicesOf(byResource)
+}
+
+// devicesOf returns how many of the requested resources are GPUs.
+func devicesOf(requests map[string]float64) int32 {
+	n := 0.0
+	for resource, v := range requests {
+		if strings.HasPrefix(resource, gpuResourcePrefix) {
+			n += v
+		}
+	}
+	return toInt32(n)
 }
 
 // phase returns the phase of a pod at the end of the period. Without
@@ -150,6 +162,12 @@ func (b *gpuBuilder) workload(g *gpuGroup) GPUWorkload {
 	for _, p := range g.pods {
 		w.PerPod = max(w.PerPod, p.requested())
 		for container, requests := range p.requests {
+			containers[container] = true
+			for resource := range requests {
+				resources[resource] = true
+			}
+		}
+		for container, requests := range p.init.requests {
 			containers[container] = true
 			for resource := range requests {
 				resources[resource] = true
@@ -363,8 +381,13 @@ func (b *gpuBuilder) node(n *gpuNode, homes map[*gpuDevice]string, groups []*gpu
 			continue
 		}
 		ref, _ := b.workloadOf(key)
+		if init := b.nodeInit[key]; init != nil {
+			init.addTo(p.requests)
+		}
 		out.Pods = append(out.Pods, NodePod{
-			Name: key.name, Workload: ref, Requests: p.requests, GPUs: p.gpus,
+			Name: key.name, Workload: ref, Requests: cpuMemory(p.requests),
+			// Never too few: a GPU without a known request keeps the node too.
+			GPUs:    max(devicesOf(p.requests), b.heldNow(key, n, homes)),
 			PerNode: ref.Kind == KindDaemonSet || ref.Kind == kindNode,
 		})
 	}
@@ -388,6 +411,21 @@ func (p *gpuPod) heldOn(n *gpuNode, homes map[*gpuDevice]string) bool {
 	}
 	return p.nodes[n.name] ||
 		slices.ContainsFunc(p.devices, func(d *gpuDevice) bool { return homes[d] == n.name })
+}
+
+// heldNow returns how many GPUs of the node name the pod at the end.
+func (b *gpuBuilder) heldNow(key gpuPodKey, n *gpuNode, homes map[*gpuDevice]string) int32 {
+	p := b.pods[key]
+	if p == nil {
+		return 0
+	}
+	units := map[[2]string]bool{}
+	for _, d := range p.devices {
+		if homes[d] == n.name && d.any.last == b.scope.At.Unix() {
+			units[[2]string{d.uuid, d.instance}] = true
+		}
+	}
+	return int32(len(units))
 }
 
 // addDevices tells which GPUs the node has.
@@ -443,7 +481,7 @@ func addResources(out *GPUNode, n *gpuNode, measured int32) {
 		out.Shared = out.Shared || strings.HasSuffix(name, ".shared")
 	}
 	out.Advertised = allocatable
-	replicas, _ := strconv.Atoi(n.labels[labelReplicas])
+	replicas, _ := strconv.ParseInt(n.labels[labelReplicas], 10, 32)
 	sharing := n.labels[labelSharing]
 	out.Shared = out.Shared || replicas > 1 || sharing != "" && sharing != "none"
 
@@ -509,7 +547,10 @@ func providerOf(id string) (provider, region string) {
 	return "", ""
 }
 
-const migResourcePrefix = "nvidia.com/mig-"
+const (
+	gpuResourcePrefix = "nvidia.com/"
+	migResourcePrefix = gpuResourcePrefix + "mig-"
+)
 
 // gpuResourceName returns the name in Kubernetes of a resource as
 // kube-state-metrics writes it; empty when it isn't a GPU.
@@ -611,7 +652,7 @@ func (b *gpuBuilder) missingOwners() string {
 	pods, known := 0, 0
 	unowned, owned := map[string]bool{}, map[string]bool{}
 	for key, p := range b.pods {
-		if len(p.requests) == 0 && len(p.devices) == 0 {
+		if !p.hasRequests() && len(p.devices) == 0 {
 			continue
 		}
 		pods++

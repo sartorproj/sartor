@@ -134,9 +134,17 @@ type gpuTestPod struct {
 	resource              string // of the GPUs
 	gpus                  float64
 	cpu, memory           float64
+	init                  []gpuTestInit
 	// The pod is pending from from, runs from runs to ends and stays Succeeded
 	// until to.
 	from, runs, ends, to int
+}
+
+// gpuTestInit is an init container of a gpuTestPod.
+type gpuTestInit struct {
+	name              string
+	sidecar           bool
+	gpus, cpu, memory float64
 }
 
 func (w *gpuWorld) pod(p gpuTestPod) {
@@ -180,6 +188,20 @@ func (w *gpuWorld) pod(p gpuTestPod) {
 		if v > 0 {
 			r := pod.with(attrs{"container": p.container, "node": p.node, "resource": resource, "unit": "integer"})
 			w.kube("kube_pod_container_resource_requests", r, p.from, p.to, v)
+		}
+	}
+	for _, c := range p.init {
+		container := pod.with(attrs{"container": c.name})
+		policy := ""
+		if c.sidecar {
+			policy = "Always"
+		}
+		w.kube("kube_pod_init_container_info", container.with(attrs{"restart_policy": policy}), p.from, p.to, 1)
+		// kube-state-metrics doesn't report the node here.
+		for resource, v := range map[string]float64{"cpu": c.cpu, "memory": c.memory, "nvidia_com_gpu": c.gpus} {
+			if v > 0 {
+				w.kube("kube_pod_init_container_resource_requests", container.with(attrs{"resource": resource, "unit": "integer"}), p.from, p.to, v)
+			}
 		}
 	}
 }
@@ -687,6 +709,58 @@ var gpuWorlds = []func() []*gpuWorld{
 		honored.honorLabels = true
 		w.device(honored, gpuTestDevice{uuid: "GPU-0", model: h100, host: "node-1", pod: &model, from: 21, engine: constant(0.5), usedMiB: 900, totalMiB: 81559})
 		w.device(honored, gpuTestDevice{uuid: "GPU-1", model: h100, host: "node-1", pod: &pod, from: 21, engine: constant(0.5), usedMiB: 900, totalMiB: 81559})
+		return []*gpuWorld{w}
+	},
+	// GPUs, CPU and memory that init containers and sidecars request. The scrape
+	// keeps the exporter's labels, so only the requests tell whose the GPUs are.
+	func() []*gpuWorld {
+		w := newGPUWorld("sidecars").cluster(1)
+		for i := range 6 {
+			n := g5(fmt.Sprintf("gpu-%d", i), fmt.Sprintf("i-%d", i))
+			n.instanceType, n.cpu, n.memory, n.resources = "VM.GPU.A10.2", 30, 480*gib, map[string]float64{"nvidia_com_gpu": 2}
+			w.node(n)
+		}
+		cpu := g5("cpu", "i-cpu")
+		cpu.resources, cpu.instanceType = nil, "m5.xlarge"
+		w.node(cpu)
+		pod := func(name, node string, gpus float64, init ...gpuTestInit) gpuTestPod {
+			p := gpuTestPod{
+				namespace: "ml", name: name + "-0", node: node, ownerKind: "StatefulSet", owner: name,
+				gpus: gpus, cpu: 0.5, memory: gib, init: init, from: 30,
+			}
+			return p
+		}
+		honored := exporter484
+		honored.honorLabels = true
+		idle := func(node, uuid string, holder gpuTestPod, container string) {
+			holder.container = container
+			w.device(honored, gpuTestDevice{uuid: uuid, model: a10g, host: node, pod: &holder, from: 31, to: holder.to, engine: constant(0.0), usedMiB: 700, totalMiB: 23028})
+		}
+		proxy := gpuTestInit{name: "proxy", sidecar: true, gpus: 1, cpu: 0.25, memory: gib}
+		load := gpuTestInit{name: "load", gpus: 1, cpu: 1, memory: gib / 2}
+
+		only := pod("only-sidecar", "gpu-0", 0, proxy)
+		w.pod(only)
+		idle("gpu-0", "GPU-0", only, "proxy")
+		// Without this pod only the sidecar's GPU keeps the node.
+		unused := pod("unused", "gpu-0", 1)
+		w.pod(unused)
+		idle("gpu-0", "GPU-0b", unused, "")
+		// The kubelet doesn't name the pod for a GPU of an ordinary init container.
+		w.pod(pod("only-init", "gpu-1", 0, load))
+		both := pod("both", "gpu-2", 1, load, proxy)
+		w.pod(both)
+		idle("gpu-2", "GPU-2a", both, "")
+		idle("gpu-2", "GPU-2b", both, "proxy")
+		gone := pod("gone", "gpu-3", 0, proxy)
+		gone.to = 600
+		w.pod(gone)
+		idle("gpu-3", "GPU-3", gone, "proxy")
+		w.pod(pod("no-gpu", "gpu-4", 0, gpuTestInit{name: "proxy", sidecar: true, cpu: 0.25, memory: gib}))
+		w.pod(pod("other", "cpu", 0, gpuTestInit{name: "proxy", sidecar: true, cpu: 0.25, memory: gib}, gpuTestInit{name: "load", cpu: 1, memory: gib / 2}))
+		done := pod("done", "cpu", 0, proxy)
+		done.ends = 60
+		w.pod(done)
 		return []*gpuWorld{w}
 	},
 	// Room on nodes without GPUs, of which some take no pods, and bare pods whose

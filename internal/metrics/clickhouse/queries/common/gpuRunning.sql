@@ -1,6 +1,8 @@
 -- At how many steps the pods with GPU requests ran, and at which one last, from
 -- kube-state-metrics.
-{{define "gpuRunningMetrics"}}'kube_pod_status_phase', 'kube_pod_container_resource_requests'{{end}}
+{{define "gpuRunningMetrics"}}
+    'kube_pod_status_phase', 'kube_pod_container_resource_requests', 'kube_pod_init_container_resource_requests'
+{{end}}
 {{define "gpuRunningFilter"}}
     has({namespaces:Array(String)}, Attributes['namespace'])
     AND (Attributes['phase'] = 'Running' OR {{template "gpuResource"}})
@@ -38,7 +40,7 @@ FROM (
             HAVING NOT isNaN(value)
         )
         GROUP BY namespace, pod, ts
-        HAVING maxIf(value, metric = 'kube_pod_status_phase') = 1 AND countIf(metric = 'kube_pod_container_resource_requests') > 0
+        HAVING maxIf(value, metric = 'kube_pod_status_phase') = 1 AND countIf(metric != 'kube_pod_status_phase') > 0
     )
     GROUP BY namespace, pod
 )

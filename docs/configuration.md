@@ -247,7 +247,7 @@ Sartor can read which workloads hold NVIDIA GPUs, how busy those are and which n
 |--------|---------|----------|
 | [DCGM exporter](https://github.com/NVIDIA/dcgm-exporter) | `DCGM_FI_PROF_GR_ENGINE_ACTIVE`, or else `DCGM_FI_DEV_GPU_UTIL`; `DCGM_FI_DEV_ENC_UTIL` and `DCGM_FI_DEV_DEC_UTIL` | How busy a GPU is |
 | | `DCGM_FI_DEV_FB_USED`, `DCGM_FI_DEV_FB_FREE` and `DCGM_FI_DEV_FB_RESERVED` | GPU memory |
-| kube-state-metrics | `kube_pod_container_resource_requests` | Which pods request GPUs, and what is free on nodes |
+| kube-state-metrics | `kube_pod_container_resource_requests`, `kube_pod_init_container_resource_requests`, `kube_pod_init_container_info` | Which pods request GPUs, and what is free on nodes |
 | | `kube_pod_owner`, `kube_replicaset_owner`, `kube_job_owner`, `kube_pod_info` | The workload of a pod |
 | | `kube_pod_status_phase`, `kube_pod_created`, `kube_deployment_spec_replicas`, `kube_statefulset_replicas`, `kube_replicaset_spec_replicas`, `kube_daemonset_status_desired_number_scheduled` | Its pods and replicas |
 | | `kube_node_info`, `kube_node_created`, `kube_node_labels`, `kube_node_status_capacity`, `kube_node_status_allocatable`, `kube_node_status_condition`, `kube_node_spec_unschedulable`, `kube_node_spec_taint` | The nodes |
@@ -298,10 +298,10 @@ The GPU Operator labels the exporter's pods `app: nvidia-dcgm-exporter` instead.
 - How busy a GPU is, is the share of the time in which something ran on it, not how much of it was used.
 - Without the exporter's `--kubernetes-virtual-gpus`, a GPU that several pods share is reported for only one of them.
 - MIG instances are only measured with `DCGM_FI_PROF_GR_ENGINE_ACTIVE`, which the exporter reports only when it may use the profiling metrics.
-- GPUs that only init containers or sidecars request are not counted.
+- A pod counts with what it holds for its whole life: the requests of its containers, or of its largest init container if that is more, plus those of its native sidecars. kube-state-metrics tells sidecars from other init containers since version 2.11; before that, a sidecar's request only counts when it is larger than that of the containers.
 - The exporter's own export over OTLP uses other names and is not read.
 
-**Cost.** Prometheus limits the samples in a query with `--query.max-samples`, 50 million by default. A window of 14 days needs about 7 million for a cluster with 200 GPUs. ClickHouse needed about 0.5 GB of memory for the largest query of the same cluster, scraped every minute.
+**Cost.** Prometheus limits the samples in a query with `--query.max-samples`, 50 million by default. A window of 14 days needs about 7 million for a cluster with 200 GPUs. ClickHouse needed up to 0.9 GB of memory for a query on the same cluster, scraped every minute.
 
 **Custom queries.** The ClickHouse queries can be replaced like the [others](#clickhouse). All return `labels` (a map) and `value`. Labels keep the names of kube-state-metrics, with the name of the metric in `gpu_metric`. Those of the exporter are `gpu_namespace`, `gpu_pod`, `gpu_container`, `gpu_uuid`, `GPU_I_ID`, `GPU_I_PROFILE`, `modelName`, `gpu_host`, `vgpu` and `gpu_named` (not empty when the pod's name can't be that of the exporter's own pod).
 
@@ -312,17 +312,18 @@ The GPU Operator labels the exporter's pods `app: nvidia-dcgm-exporter` instead.
 | `gpuDevices` | The first and last step with a sample of each GPU and metric (`gpu_stat` is `first` or `last`; unix seconds) |
 | `gpuUsage` | For each pod and GPU, the number of steps with a sample (`gpu_stat` is `steps`) and of those at which it was busy (`busy`), the 99th percentile of the activity (`p99`), the highest use of its memory and its size (`memory` and `memoryTotal`; bytes) |
 | `gpuPods` | The most GPUs each pod used at a time (`gpu_stat` is `used`), and at how many steps several pods had the same GPU (`overlap`) |
-| `gpuRequests` | The highest GPU request by `namespace`, `pod`, `container`, `resource` and `node` |
+| `gpuRequests` | The highest GPU request of each container and init container by `namespace`, `pod`, `container`, `resource` and `node`; `gpu_metric` tells which of the two it is. Init containers have no `node` |
 | `gpuRunning` | At how many steps each pod with GPU requests ran (`gpu_stat` is `steps`), and the last one (`last`, unix seconds) |
+| `gpuInitContainers` | For the pods whose init containers request GPUs, `kube_pod_info` with the `node`, and `kube_pod_init_container_info` with the `container` and its `restart_policy` |
 | `gpuNodes` | Capacity, allocatable resources, creation time, IDs and labels of the nodes with GPUs. `gpu_at` is `now`, or `before` for `kube_node_info` at the first step. The creation time of `kube-system` is in the label `gpu_created` |
-| `gpuNodePods` | `kube_pod_info` and the requests of the pending and running pods on these nodes |
+| `gpuNodePods` | `kube_pod_info` of the pending and running pods on these nodes, the sum of their containers' requests by `node` and `resource`, and for each init container its requests and `restart_policy` |
 | `gpuRoom` | Free CPU and memory by `node` and `resource`, on nodes without GPUs that take any pod |
 | `gpuOwners` | The owners of pods, ReplicaSets and Jobs |
 | `gpuStates` | Phase and creation time of pods, and the desired replicas of workloads |
 | `gpuClusters` | The clusters with GPUs, in the label `cluster` |
 | `gpuUnlabelled` | The metrics with data points that lack the cluster attribute |
 
-Besides `cluster`, `clusterAttribute`, `start`, `end`, `step` and `lookback`, they can use `namespaces` (`Array(String)`, in `gpuRunning`, `gpuOwners` and `gpuStates`), `nodeLabels` (`Array(String)`, the labels of `kube_node_labels` to read), `busyShare` and `idleMemoryShare` (`Float64`, the activity from which a GPU counts as busy, and the share of its memory up to which it counts as unused). `gpuClusters` and `gpuUnlabelled` have no `cluster`.
+Besides `cluster`, `clusterAttribute`, `start`, `end`, `step` and `lookback`, they can use `namespaces` (`Array(String)`, in `gpuRunning`, `gpuInitContainers`, `gpuOwners` and `gpuStates`), `nodeLabels` (`Array(String)`, the labels of `kube_node_labels` to read), `busyShare` and `idleMemoryShare` (`Float64`, the activity from which a GPU counts as busy, and the share of its memory up to which it counts as unused). `gpuClusters` and `gpuUnlabelled` have no `cluster`.
 
 ### GitProviderConfig
 

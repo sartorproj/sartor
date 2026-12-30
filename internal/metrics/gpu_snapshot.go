@@ -39,8 +39,9 @@ const GPULongerStep = time.Hour
 type GPUPart string
 
 const (
-	// GPUPartRequests are the GPU requests at any step in the window, by
-	// namespace, pod, container, resource and node.
+	// GPUPartRequests are the GPU requests of containers and init containers at
+	// any step in the window, by namespace, pod, container, resource and node,
+	// which those of init containers don't have.
 	GPUPartRequests GPUPart = "requests"
 	// GPUPartDevices are the first and last step (GPUStatFirst, GPUStatLast) with
 	// a sample of each GPU and metric, by all GPULabel*.
@@ -62,7 +63,9 @@ const (
 	// GPULabelCreated hold the creation times of the namespace kube-system.
 	GPUPartNodes GPUPart = "nodes"
 	// GPUPartNodePods are the pending and running pods on those nodes, with the
-	// labels of kube_pod_info, and their requests by namespace, pod and resource.
+	// labels of kube_pod_info, and the requests of their containers by namespace,
+	// pod and resource. Those of init containers are also by container, without
+	// the node, next to kube_pod_init_container_info.
 	GPUPartNodePods GPUPart = "nodePods"
 	// GPUPartRoom is what is free on the nodes without GPUs that take any pod, by
 	// node and resource.
@@ -73,7 +76,9 @@ const (
 	// GPUPartStates are kube_pod_status_phase, kube_pod_created and the desired
 	// replicas of workloads in GPUScope.Namespaces. The samples with GPULabelStat
 	// tell, by namespace and pod, at how many steps the pods with GPU requests ran
-	// (GPUStatSteps) and at which one last (GPUStatLast).
+	// (GPUStatSteps) and at which one last (GPUStatLast). For the pods whose init
+	// containers request GPUs there are also kube_pod_info and
+	// kube_pod_init_container_info at any step in the window.
 	GPUPartStates GPUPart = "states"
 )
 
@@ -137,6 +142,8 @@ const (
 	metricReplicaSetOwner = "kube_replicaset_owner"
 	metricJobOwner        = "kube_job_owner"
 	metricRequests        = "kube_pod_container_resource_requests"
+	metricInitRequests    = "kube_pod_init_container_resource_requests"
+	metricInitInfo        = "kube_pod_init_container_info"
 )
 
 // GPUDeviceMetrics are the DCGM metrics that tell that a GPU is measured, with the
@@ -151,7 +158,7 @@ var GPUDeviceMetrics = []string{
 var GPUStateMetrics = []string{
 	metricNodeCapacity, metricNodeAllocatable, metricNodeCreated, metricNodeInfo, metricNodeLabels,
 	metricPodInfo, metricPodPhase, metricPodCreated,
-	metricPodOwner, metricReplicaSetOwner, metricJobOwner, metricRequests,
+	metricPodOwner, metricReplicaSetOwner, metricJobOwner, metricRequests, metricInitRequests, metricInitInfo,
 }
 
 // GPUReplicaMetrics are the metrics of the desired replicas by kind of workload.
@@ -245,7 +252,7 @@ func ReadGPUSnapshot(
 		pods:  map[gpuPodKey]*gpuPod{}, devices: map[gpuDeviceKey]*gpuDevice{}, nodes: map[string]*gpuNode{},
 		longer: map[gpuPodKey]*gpuShare{}, room: map[string]*CPUMemory{}, clusterAges: map[string]bool{},
 		owners: map[gpuObject]gpuOwner{}, phases: map[gpuPodKey]string{}, created: map[gpuPodKey]int64{},
-		replicas: map[gpuObject]int32{}, failed: map[GPUPart]error{},
+		replicas: map[gpuObject]int32{}, failed: map[GPUPart]error{}, nodeInit: map[gpuPodKey]*gpuInitContainers{},
 	}
 	b.out = &GPUSnapshot{
 		Cluster: q.Cluster, CollectedAt: b.scope.At, WindowSeconds: int64(q.Window / time.Second),
@@ -300,8 +307,9 @@ type gpuPod struct {
 	// nodes are where the pod ran. A pod of a StatefulSet can have several.
 	nodes    map[string]bool
 	requests map[string]map[string]int32 // devices by container and resource
-	steps    int64                       // how many steps the pod ran
-	last     int64                       // the last of them
+	init     gpuInitContainers
+	steps    int64 // how many steps the pod ran
+	last     int64 // the last of them
 	used     float64
 	devices  []*gpuDevice
 }
@@ -328,8 +336,13 @@ type gpuNodePod struct {
 	// listed tells that kube_pod_info has the pod. Without that metric it is
 	// unknown which pods without requests are on the node.
 	listed   bool
-	requests CPUMemory
-	gpus     int32
+	requests map[string]float64 // of its containers, by resource
+}
+
+// gpuInitContainers are the init containers of a pod that request something.
+type gpuInitContainers struct {
+	requests map[string]map[string]float64 // by container and resource
+	sidecars map[string]bool
 }
 
 type gpuBuilder struct {
@@ -344,6 +357,7 @@ type gpuBuilder struct {
 	devices     map[gpuDeviceKey]*gpuDevice
 	longer      map[gpuPodKey]*gpuShare
 	nodes       map[string]*gpuNode
+	nodeInit    map[gpuPodKey]*gpuInitContainers // of the pods on nodes
 	room        map[string]*CPUMemory
 	clusterAges map[string]bool
 	// owners holds those of pods, ReplicaSets and Jobs.
@@ -433,12 +447,63 @@ func (b *gpuBuilder) addRequest(s GPUSample) {
 	}
 	b.hasRequests = true
 	p, container := b.pod(key), s.Labels["container"]
+	if s.Labels[GPULabelMetric] == metricInitRequests {
+		p.init.add(s)
+		return
+	}
 	if p.requests[container] == nil {
 		p.requests[container] = map[string]int32{}
 	}
 	p.requests[container][resource] = max(p.requests[container][resource], toInt32(s.Value))
 	if node := s.Labels["node"]; node != "" {
 		p.nodes[node] = true
+	}
+}
+
+// hasRequests reports whether a container of the pod requests GPUs.
+func (p *gpuPod) hasRequests() bool { return len(p.requests) > 0 || len(p.init.requests) > 0 }
+
+func (c *gpuInitContainers) add(s GPUSample) {
+	container, resource := s.Labels["container"], s.Labels["resource"]
+	if s.Labels[GPULabelMetric] == metricInitInfo {
+		if s.Labels["restart_policy"] == "Always" {
+			if c.sidecars == nil {
+				c.sidecars = map[string]bool{}
+			}
+			c.sidecars[container] = true
+		}
+		return
+	}
+	if c.requests == nil {
+		c.requests = map[string]map[string]float64{}
+	}
+	if c.requests[container] == nil {
+		c.requests[container] = map[string]float64{}
+	}
+	resource = cmp.Or(gpuResourceName(resource), resource)
+	c.requests[container][resource] = max(c.requests[container][resource], s.Value)
+}
+
+// addTo turns the requests of the containers, by resource, into what the pod
+// holds for its whole life. Sidecars run next to the containers. The other init
+// containers run one by one before them, so only the largest can need more. All
+// sidecars count next to it: which of them start later isn't reported.
+func (c *gpuInitContainers) addTo(containers map[string]float64) {
+	sidecars, largest := map[string]float64{}, map[string]float64{}
+	for container, requests := range c.requests {
+		for resource, v := range requests {
+			if c.sidecars[container] {
+				sidecars[resource] += v
+			} else {
+				largest[resource] = max(largest[resource], v)
+			}
+		}
+	}
+	for resource, v := range largest {
+		containers[resource] = max(containers[resource], v)
+	}
+	for resource, v := range sidecars {
+		containers[resource] += v
 	}
 }
 
@@ -556,13 +621,15 @@ func (b *gpuBuilder) assignDevices() {
 // isExporter reports whether the pod of a GPU is the exporter's own. Series of a
 // GPU without a pod have its labels, unless the scrape honors those of the
 // exporter.
+//
+// Requests alone don't tell: a resource claim assigns a GPU without one.
 func (b *gpuBuilder) isExporter(key gpuDeviceKey) bool {
-	if b.hasRequests {
-		p := b.pods[key.pod]
-		return p == nil || len(p.requests) == 0
+	if p := b.pods[key.pod]; p != nil && p.hasRequests() {
+		return false
 	}
+	owner := b.owners[gpuObject{key.pod.namespace, kindPod, key.pod.name}].kind
 	return strings.Contains(key.pod.name, "dcgm-exporter") || strings.Contains(key.container, "dcgm-exporter") ||
-		b.owners[gpuObject{key.pod.namespace, kindPod, key.pod.name}].kind == KindDaemonSet
+		owner == KindDaemonSet || b.hasRequests && (owner == "" || owner == kindNode)
 }
 
 func (b *gpuBuilder) addNode(s GPUSample) {
@@ -607,13 +674,20 @@ func (b *gpuBuilder) addNode(s GPUSample) {
 
 func (b *gpuBuilder) addNodePod(s GPUSample) {
 	key := kubePod(s.Labels)
+	if metric := s.Labels[GPULabelMetric]; metric == metricInitRequests || metric == metricInitInfo {
+		if b.nodeInit[key] == nil {
+			b.nodeInit[key] = &gpuInitContainers{}
+		}
+		b.nodeInit[key].add(s)
+		return
+	}
 	n := b.nodes[s.Labels["node"]]
 	if n == nil || key.name == "" {
 		return
 	}
 	p := n.pods[key]
 	if p == nil {
-		p = &gpuNodePod{}
+		p = &gpuNodePod{requests: map[string]float64{}}
 		n.pods[key] = p
 	}
 	if s.Labels[GPULabelMetric] == metricPodInfo {
@@ -621,16 +695,8 @@ func (b *gpuBuilder) addNodePod(s GPUSample) {
 		b.addOwner(s)
 		return
 	}
-	switch resource := s.Labels["resource"]; resource {
-	case ResourceTypeCPU:
-		p.requests.CPUCores = s.Value
-	case ResourceTypeMemory:
-		p.requests.MemoryBytes = toInt64(s.Value)
-	default:
-		if gpuResourceName(resource) != "" {
-			p.gpus += toInt32(s.Value)
-		}
-	}
+	resource := s.Labels["resource"]
+	p.requests[cmp.Or(gpuResourceName(resource), resource)] = s.Value
 }
 
 func (b *gpuBuilder) addRoom(s GPUSample) {
@@ -690,6 +756,16 @@ func (b *gpuBuilder) addState(s GPUSample) {
 		return
 	}
 	switch metric := s.Labels[GPULabelMetric]; metric {
+	case metricPodInfo, metricInitInfo:
+		p := b.pods[kubePod(s.Labels)]
+		if p == nil {
+			return
+		}
+		if metric == metricInitInfo {
+			p.init.add(s)
+		} else if node := s.Labels["node"]; node != "" {
+			p.nodes[node] = true
+		}
 	case metricPodPhase:
 		// A pod can have two phases for a short time, for lack of a stale marker.
 		if key := kubePod(s.Labels); s.Labels["phase"] > b.phases[key] {

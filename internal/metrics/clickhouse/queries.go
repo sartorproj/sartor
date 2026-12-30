@@ -84,20 +84,21 @@ const (
 
 	// The GPUs of a cluster. They read the names of the DCGM exporter and
 	// kube-state-metrics with every preset.
-	queryGPUSamples    = "gpuSamples"
-	queryGPUActivity   = "gpuActivity"
-	queryGPUClusters   = "gpuClusters"
-	queryGPUUnlabelled = "gpuUnlabelled"
-	queryGPURequests   = "gpuRequests"
-	queryGPUDevices    = "gpuDevices"
-	queryGPUUsage      = "gpuUsage"
-	queryGPUPods       = "gpuPods"
-	queryGPUNodes      = "gpuNodes"
-	queryGPUNodePods   = "gpuNodePods"
-	queryGPURoom       = "gpuRoom"
-	queryGPUOwners     = "gpuOwners"
-	queryGPUStates     = "gpuStates"
-	queryGPURunning    = "gpuRunning"
+	queryGPUSamples        = "gpuSamples"
+	queryGPUActivity       = "gpuActivity"
+	queryGPUClusters       = "gpuClusters"
+	queryGPUUnlabelled     = "gpuUnlabelled"
+	queryGPURequests       = "gpuRequests"
+	queryGPUDevices        = "gpuDevices"
+	queryGPUUsage          = "gpuUsage"
+	queryGPUPods           = "gpuPods"
+	queryGPUNodes          = "gpuNodes"
+	queryGPUNodePods       = "gpuNodePods"
+	queryGPURoom           = "gpuRoom"
+	queryGPUOwners         = "gpuOwners"
+	queryGPUStates         = "gpuStates"
+	queryGPURunning        = "gpuRunning"
+	queryGPUInitContainers = "gpuInitContainers"
 )
 
 // includedQueries are only used inside other queries.
@@ -142,18 +143,19 @@ var resultColumns = map[string][]string{
 	queryFleetRequests: {
 		"ts", columnCluster, "cpu_request", "mem_request", "cpu_limit", "mem_limit", "cpu_unlimited", "mem_unlimited",
 	},
-	queryGPUClusters:   {columnLabels, columnValue},
-	queryGPUUnlabelled: {columnLabels, columnValue},
-	queryGPURequests:   {columnLabels, columnValue},
-	queryGPUDevices:    {columnLabels, columnValue},
-	queryGPUUsage:      {columnLabels, columnValue},
-	queryGPUPods:       {columnLabels, columnValue},
-	queryGPUNodes:      {columnLabels, columnValue},
-	queryGPUNodePods:   {columnLabels, columnValue},
-	queryGPURoom:       {columnLabels, columnValue},
-	queryGPUOwners:     {columnLabels, columnValue},
-	queryGPUStates:     {columnLabels, columnValue},
-	queryGPURunning:    {columnLabels, columnValue},
+	queryGPUClusters:       {columnLabels, columnValue},
+	queryGPUUnlabelled:     {columnLabels, columnValue},
+	queryGPURequests:       {columnLabels, columnValue},
+	queryGPUDevices:        {columnLabels, columnValue},
+	queryGPUUsage:          {columnLabels, columnValue},
+	queryGPUPods:           {columnLabels, columnValue},
+	queryGPUNodes:          {columnLabels, columnValue},
+	queryGPUNodePods:       {columnLabels, columnValue},
+	queryGPURoom:           {columnLabels, columnValue},
+	queryGPUOwners:         {columnLabels, columnValue},
+	queryGPUStates:         {columnLabels, columnValue},
+	queryGPURunning:        {columnLabels, columnValue},
+	queryGPUInitContainers: {columnLabels, columnValue},
 }
 
 //go:embed queries

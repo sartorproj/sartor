@@ -39,6 +39,9 @@ const (
 	bytesPerMiB = 1 << 20
 
 	resourceRequests = "kube_pod_container_resource_requests"
+	initRequests     = "kube_pod_init_container_resource_requests"
+	initInfo         = "kube_pod_init_container_info"
+	podInfo          = "kube_pod_info"
 	nodeCapacity     = "kube_node_status_capacity"
 	nodeAllocatable  = "kube_node_status_allocatable"
 	podPhase         = "kube_pod_status_phase"
@@ -325,8 +328,8 @@ func (q gpuQueries) pods() string {
 const gpuResources = `resource=~"` + metrics.GPUResourceRegex + `"`
 
 func (q gpuQueries) requests() string {
-	return "max_over_time((max by (namespace, pod, container, resource, node) (" +
-		q.series(resourceRequests, gpuResources) + "))" + q.steps() + ")"
+	return "max_over_time((max by (gpu_metric, namespace, pod, container, resource, node) (" +
+		withMetric(q.series("", oneOf(resourceRequests, initRequests), gpuResources)) + "))" + q.steps() + ")"
 }
 
 // gpuNodes selects the names of the nodes with GPUs.
@@ -359,18 +362,35 @@ func (q gpuQueries) activePods() string {
 
 func (q gpuQueries) nodePods() string {
 	selected := " and on (node) " + q.gpuNodes() + " and on (namespace, pod) " + q.activePods()
+	pods := "max by (gpu_metric, namespace, pod, node, created_by_kind, created_by_name) (" +
+		withMetric(q.series(podInfo)) + ")" + selected
 	requests := fmt.Sprintf(
 		"sum by (namespace, pod, node, resource) (max by (namespace, pod, container, node, resource) (%s))",
 		q.series(resourceRequests, fmt.Sprintf(`resource=~"cpu|memory|%s"`, metrics.GPUResourceRegex)))
-	return "max by (gpu_metric, namespace, pod, node, created_by_kind, created_by_name) (" +
-		withMetric(q.series("kube_pod_info")) + ")" + selected + " or " + requests + selected
+	init := "max by (gpu_metric, namespace, pod, container, resource, restart_policy) (" +
+		withMetric(q.series("", oneOf(initRequests, initInfo), fmt.Sprintf(`resource=~"|cpu|memory|%s"`, metrics.GPUResourceRegex))) + ")"
+	return pods + " or " + requests + selected + " or " + init + " and on (namespace, pod) (" + pods + ")"
 }
 
+// room counts what pods hold like the snapshot does. Only kube_pod_info tells the
+// nodes of init containers.
 func (q gpuQueries) room() string {
 	const resources = `resource=~"cpu|memory"`
 	allocatable := "max by (node, resource) (" + q.series(nodeAllocatable, resources) + ")"
-	requested := "sum by (node, resource) (max by (namespace, pod, container, node, resource) (" +
-		q.series(resourceRequests, resources, `node!=""`) + ") and on (namespace, pod) " + q.activePods() + ")"
+	containers := "sum by (namespace, pod, node, resource) (max by (namespace, pod, container, node, resource) (" +
+		q.series(resourceRequests, resources, `node!=""`) + "))"
+	init := "max by (namespace, pod, container, resource) (" + q.series(initRequests, resources) + ")"
+	isSidecar := " on (namespace, pod, container) " + q.series(initInfo, `restart_policy="Always"`)
+	places := "max by (namespace, pod, node) (" + q.series(podInfo, `node!=""`) + ")"
+	places = "(" + withLabel(places, "resource", "cpu") + " or " + withLabel(places, "resource", "memory") + ")"
+	onNodes := func(amount string) string {
+		return places + " * on (namespace, pod, resource) group_left () " + amount
+	}
+	most := "max by (namespace, pod, node, resource) (" + withLabel(containers, "gpu_part", "containers") + " or " +
+		withLabel(onNodes("max by (namespace, pod, resource) ("+init+" unless"+isSidecar+")"), "gpu_part", "init") + ")"
+	sidecars := onNodes("sum by (namespace, pod, resource) (" + init + " and" + isSidecar + ")")
+	requested := "sum by (node, resource) ((" + withLabel(most, "gpu_part", "most") + " or " +
+		withLabel(sidecars, "gpu_part", "sidecars") + ") and on (namespace, pod) " + q.activePods() + ")"
 	return allocatable + " - (" + requested + " or " + allocatable + " * 0)" +
 		" and on (node) " + q.series("kube_node_status_condition", `condition="Ready"`, `status="true"`) + " == 1" +
 		" unless on (node) " + q.series("kube_node_spec_unschedulable") + " == 1" +
@@ -380,7 +400,7 @@ func (q gpuQueries) room() string {
 
 func (q gpuQueries) owners() string {
 	series := "(max by (gpu_metric, namespace, pod, replicaset, job_name, owner_kind, owner_name, owner_is_controller, created_by_kind, created_by_name) (" +
-		withMetric(q.inNamespaces("", oneOf("kube_pod_owner", "kube_replicaset_owner", "kube_job_owner", "kube_pod_info"))) + "))"
+		withMetric(q.inNamespaces("", oneOf("kube_pod_owner", "kube_replicaset_owner", "kube_job_owner", podInfo))) + "))"
 	query := "max_over_time(" + series + q.steps() + ")"
 	if q.longer > 0 {
 		query += " or max_over_time(" + series + over(q.longer, metrics.GPULongerStep) + ")"
@@ -391,7 +411,10 @@ func (q gpuQueries) owners() string {
 func (q gpuQueries) states() string {
 	replicas := slices.Sorted(maps.Values(metrics.GPUReplicaMetrics))
 	running := "(max by (namespace, pod) (" + q.inNamespaces(podPhase, `phase="Running"`) + " == 1) and on (namespace, pod) " +
-		q.inNamespaces(resourceRequests, gpuResources) + ")"
+		q.series("", oneOf(resourceRequests, initRequests), gpuResources) + ")"
+	init := "(max by (gpu_metric, namespace, pod, container, node, restart_policy) (" +
+		withMetric(q.inNamespaces("", oneOf(podInfo, initInfo))) + ") and on (namespace, pod) " +
+		q.series(initRequests, gpuResources) + ")"
 	return strings.Join([]string{
 		"max by (gpu_metric, namespace, pod, deployment, statefulset, daemonset, replicaset) (" +
 			withMetric(q.inNamespaces("", oneOf(append(replicas, "kube_pod_created")...))) + ")",
@@ -399,6 +422,7 @@ func (q gpuQueries) states() string {
 			withMetric(q.inNamespaces(podPhase, `phase=~"Pending|Running|Succeeded"`)+" == 1") + ")",
 		withLabel("count_over_time("+running+q.steps()+")", metrics.GPULabelStat, metrics.GPUStatSteps),
 		withLabel("max_over_time(("+running+" * 0 + time())"+q.steps()+")", metrics.GPULabelStat, metrics.GPUStatLast),
+		"max_over_time(" + init + q.steps() + ")",
 	}, " or ")
 }
 
@@ -410,7 +434,7 @@ func gpuClustersQuery(label string) string {
 	return "max_over_time((max" + by + " (" + strings.Join([]string{
 		"max" + by + " (" + q.series("", oneOf(metrics.GPUDeviceMetrics...)) + ")",
 		"max" + by + " (" + q.series(nodeCapacity, gpuResources) + " > 0)",
-		"max" + by + " (" + q.series(resourceRequests, gpuResources) + ")",
+		"max" + by + " (" + q.series("", oneOf(resourceRequests, initRequests), gpuResources) + ")",
 	}, " or ") + "))" + over(gpuClustersWindow, gpuClustersStep) + ")"
 }
 

@@ -239,3 +239,129 @@ func TestGPUPodsOfOneName(t *testing.T) {
 	assert.InDelta(t, 24, w.Usage.GPUHours, 1e-9)
 	assert.Equal(t, int32(1), w.Usage.UsedPerPod)
 }
+
+// The GPUs of init containers and sidecars belong to a pod for its whole life,
+// also when nothing else tells that it has any.
+func TestGPUInitContainers(t *testing.T) {
+	const gpus = "nvidia_com_gpu"
+	container := func(v float64, name, resource string) GPUSample {
+		return gpuSampleOf(v, GPULabelMetric, metricRequests, "namespace", "ml", "pod", "model-0", "container", name, "resource", resource, "node", "node-1")
+	}
+	initContainer := func(v float64, name, resource string) GPUSample {
+		return gpuSampleOf(v, GPULabelMetric, metricInitRequests, "namespace", "ml", "pod", "model-0", "container", name, "resource", resource)
+	}
+	sidecar := func(name string) GPUSample {
+		return gpuSampleOf(1, GPULabelMetric, metricInitInfo, "namespace", "ml", "pod", "model-0", "container", name, "restart_policy", "Always")
+	}
+	for name, tc := range map[string]struct {
+		requests, sidecars []GPUSample
+		gpus               int32
+		containers         []string
+	}{
+		"only a sidecar":                {[]GPUSample{initContainer(1, "proxy", gpus)}, []GPUSample{sidecar("proxy")}, 1, []string{"proxy"}},
+		"only an init container":        {[]GPUSample{initContainer(1, "load", gpus)}, nil, 1, []string{"load"}},
+		"a sidecar adds to the others":  {[]GPUSample{container(2, "app", gpus), initContainer(1, "proxy", gpus)}, []GPUSample{sidecar("proxy")}, 3, []string{"app", "proxy"}},
+		"an init container shares them": {[]GPUSample{container(2, "app", gpus), initContainer(1, "load", gpus)}, nil, 2, []string{"app", "load"}},
+		"the largest init container":    {[]GPUSample{container(1, "app", gpus), initContainer(2, "a", gpus), initContainer(4, "b", gpus)}, nil, 4, []string{"a", "app", "b"}},
+		"all of them": {
+			[]GPUSample{container(1, "app", gpus), initContainer(2, "load", gpus), initContainer(1, "proxy", gpus)},
+			[]GPUSample{sidecar("proxy")}, 3, []string{"app", "load", "proxy"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parts := gpuParts()
+			info := parts[GPUPartNodePods][0]
+			parts[GPUPartRequests] = tc.requests
+			parts[GPUPartNodePods] = slices.Concat(tc.requests, tc.sidecars, []GPUSample{info})
+			parts[GPUPartStates] = slices.Concat(parts[GPUPartStates], tc.sidecars, []GPUSample{info})
+			// The exporter names the pod in the labels of its own pod, and the
+			// GPUs are idle.
+			for i := range parts[GPUPartUsage] {
+				if s := &parts[GPUPartUsage][i]; s.Labels[GPULabelStat] == GPUStatBusy {
+					s.Value = 0
+				}
+			}
+			s, _, err := gpuSnapshot(t, parts)
+			require.NoError(t, err)
+			require.Len(t, s.Workloads, 1)
+			w := s.Workloads[0]
+			assert.Equal(t, "model", w.Name)
+			assert.Equal(t, tc.gpus, w.PerPod)
+			assert.Equal(t, tc.containers, w.Containers)
+			require.Len(t, s.Nodes, 1)
+			assert.Equal(t, []GPUWorkloadRef{w.GPUWorkloadRef}, s.Nodes[0].Holders)
+			require.Len(t, s.Nodes[0].Pods, 1)
+			assert.Equal(t, max(tc.gpus, 2), s.Nodes[0].Pods[0].GPUs, "at least the two that the exporter names")
+		})
+	}
+
+	t.Run("CPU and memory", func(t *testing.T) {
+		parts := gpuParts()
+		parts[GPUPartNodePods] = append(parts[GPUPartNodePods],
+			container(1, "", "cpu"), container(4e9, "", "memory"),
+			initContainer(3, "load", "cpu"), initContainer(1e9, "load", "memory"),
+			initContainer(0.5, "proxy", "cpu"), initContainer(1e9, "proxy", "memory"), sidecar("proxy"))
+		s, _, err := gpuSnapshot(t, parts)
+		require.NoError(t, err)
+		require.Len(t, s.Nodes, 1)
+		require.Len(t, s.Nodes[0].Pods, 1)
+		assert.Equal(t, CPUMemory{CPUCores: 3.5, MemoryBytes: 5e9}, s.Nodes[0].Pods[0].Requests)
+	})
+
+	t.Run("gone before the end", func(t *testing.T) {
+		parts := gpuParts()
+		info := parts[GPUPartNodePods][0]
+		parts[GPUPartRequests] = []GPUSample{initContainer(1, "proxy", gpus)}
+		parts[GPUPartNodePods], parts[GPUPartDevices] = nil, nil
+		parts[GPUPartStates] = []GPUSample{info, sidecar("proxy")}
+		s, _, err := gpuSnapshot(t, parts)
+		require.NoError(t, err)
+		require.Len(t, s.Workloads, 1)
+		require.Len(t, s.Nodes, 1)
+		assert.Equal(t, []GPUWorkloadRef{s.Workloads[0].GPUWorkloadRef}, s.Nodes[0].Holders)
+	})
+}
+
+// A GPU can be assigned without a request that the metrics show, for example by a
+// resource claim. It still belongs to the pod that the exporter names.
+func TestGPUWithoutRequest(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ownerKind, ownerName string
+		holds                bool
+	}{
+		"a workload":          {KindStatefulSet, "claimed", true},
+		"the exporter itself": {KindDaemonSet, "gpu-metrics", false},
+		"unknown":             {"", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parts := gpuParts()
+			parts[GPUPartNodePods] = append(parts[GPUPartNodePods], gpuSampleOf(1, GPULabelMetric, metricPodInfo, "namespace", "ml", "pod", "other-0", "node", "node-1"))
+			if tc.ownerKind != "" {
+				parts[GPUPartOwners] = append(parts[GPUPartOwners], gpuSampleOf(1, GPULabelMetric, metricPodOwner,
+					"namespace", "ml", "pod", "other-0", "owner_kind", tc.ownerKind, "owner_name", tc.ownerName))
+			}
+			parts[GPUPartDevices] = append(parts[GPUPartDevices], gpuSampleOf(float64(gpuTestNow.Unix()), GPULabelNamespace, "ml", GPULabelPod, "other-0",
+				GPULabelContainer, "app", GPULabelUUID, "GPU-2", GPULabelHost, "node-1", GPULabelMetric, "DCGM_FI_DEV_FB_USED", GPULabelStat, GPUStatLast))
+			s, _, err := gpuSnapshot(t, parts)
+			require.NoError(t, err)
+			require.Len(t, s.Nodes, 1)
+			require.Len(t, s.Nodes[0].Pods, 2)
+			other := s.Nodes[0].Pods[1]
+			assert.Equal(t, "other-0", other.Name)
+			assert.Equal(t, tc.holds, other.GPUs == 1)
+			assert.Equal(t, tc.holds, slices.Contains(s.Nodes[0].Holders, other.Workload))
+		})
+	}
+}
+
+func TestGPUReplicasLabel(t *testing.T) {
+	for label, want := range map[string]int32{"2": 1, "1": 2, "-2": 2, "two": 2, "4294967296": 0} {
+		parts := gpuParts()
+		parts[GPUPartDevices] = nil
+		parts[GPUPartNodes] = append(parts[GPUPartNodes], gpuSampleOf(1, GPULabelMetric, metricNodeLabels, "node", "node-1", labelReplicas, label))
+		s, _, err := gpuSnapshot(t, parts)
+		require.NoError(t, err)
+		require.Len(t, s.Nodes, 1)
+		assert.Equal(t, want, s.Nodes[0].GPUs, label)
+	}
+}

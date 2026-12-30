@@ -118,7 +118,7 @@ func (c *Client) readGPUPart(ctx context.Context, part metrics.GPUPart, scope me
 			queries = append(queries, query{queryGPUOwners, longer})
 		}
 	case metrics.GPUPartStates:
-		queries = []query{{queryGPUStates, now}, {queryGPURunning, window}}
+		queries = []query{{queryGPUStates, now}, {queryGPURunning, window}, {queryGPUInitContainers, window}}
 	}
 
 	var out []metrics.GPUSample
