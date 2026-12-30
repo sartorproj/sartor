@@ -39,6 +39,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 const testAPIKey = "example-api-key"
@@ -449,7 +450,7 @@ func listToolNames(t *testing.T, cs *mcp.ClientSession) []string {
 }
 
 func TestMCP_ApplyToolGating(t *testing.T) {
-	writes := &api.ApplyOptions{ControllerNamespace: "sartor-system"}
+	writes := &service.ApplyOptions{ControllerNamespace: "sartor-system"}
 	withWrites := handlerOptions{apiKeys: testKeys, enableMCP: true, mcpWrites: writes}
 	tests := []struct {
 		name    string
@@ -484,7 +485,7 @@ func TestMCP_ApplyToolGating(t *testing.T) {
 func TestMCP_ApplyToolRequiresAPIKey(t *testing.T) {
 	h := testHandler(handlerOptions{
 		apiKeys: testKeys, enableMCP: true,
-		mcpWrites: &api.ApplyOptions{ControllerNamespace: "sartor-system"},
+		mcpWrites: &service.ApplyOptions{ControllerNamespace: "sartor-system"},
 	})
 	call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"apply_recommendations",` +
 		`"arguments":{"workload":"web","dryRun":false,"confirm":true}}}`

@@ -19,6 +19,8 @@ package api
 import (
 	"errors"
 	"net/http"
+
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // GetDiscoveryReport returns the report of the last scan, in the format of
@@ -29,7 +31,7 @@ func (h *Handler) GetDiscoveryReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report, err := h.service.DiscoveryReport()
-	if errors.Is(err, ErrDiscoveryOff) {
+	if errors.Is(err, service.ErrDiscoveryOff) {
 		writeError(w, http.StatusNotFound, "Discovery is off; start the server with --auto-discover")
 		return
 	}

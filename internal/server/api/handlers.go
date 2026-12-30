@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/sartorproj/sartor/internal/recommender"
+	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -33,7 +34,7 @@ import (
 // Handler answers the requests of the REST API and of MCP. What both answer
 // comes from the Service.
 type Handler struct {
-	service *Service
+	service *service.Service
 	// client reads the credentials of Argo CD and the workloads it deploys.
 	client     client.Client
 	calculator *recommender.Calculator
@@ -42,7 +43,7 @@ type Handler struct {
 // NewHandler creates a new API Handler that reads the cluster of c.
 func NewHandler(c client.Client) *Handler {
 	return &Handler{
-		service:    New(Options{Store: store.Kubernetes{Client: c}, Cluster: c}),
+		service:    service.New(service.Options{Store: store.Kubernetes{Client: c}, Cluster: c}),
 		client:     c,
 		calculator: recommender.NewCalculator(),
 	}
@@ -62,7 +63,7 @@ func (h *Handler) SetTargetKinds(kinds *targetkind.Registry) {
 
 // StartDiscovery starts the scans of GetDiscoveryReport. Call it after
 // SetControllerNamespace and before the handler serves requests.
-func (h *Handler) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
+func (h *Handler) StartDiscovery(ctx context.Context, opts service.DiscoveryOptions) {
 	h.service.StartDiscovery(ctx, opts)
 }
 
@@ -91,8 +92,8 @@ func writeError(w http.ResponseWriter, status int, message string) {
 
 // statusOf returns the HTTP status of an error of the Service.
 func statusOf(err error) int {
-	var invalid *InvalidError
-	var timeout *TimeoutError
+	var invalid *service.InvalidError
+	var timeout *service.TimeoutError
 	switch {
 	case errors.As(err, &invalid):
 		return http.StatusBadRequest

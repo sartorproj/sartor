@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func mustLookup(t *testing.T, provider, region string) pricing.UnitPrice {
@@ -39,8 +40,8 @@ func mustLookup(t *testing.T, provider, region string) pricing.UnitPrice {
 	return p
 }
 
-func builtinPricing(p pricing.UnitPrice) SavingsPricing {
-	return SavingsPricing{
+func builtinPricing(p pricing.UnitPrice) service.SavingsPricing {
+	return service.SavingsPricing{
 		CPUPricePerCoreHour: &p.CPUPerCoreHour, MemPricePerGiBHour: &p.MemoryPerGiBHour,
 		Source: "static", Provider: p.Provider, Region: p.Region, Currency: p.Currency, AsOf: p.AsOf,
 	}
@@ -68,11 +69,11 @@ func TestParsePricing(t *testing.T) {
 	cpuOverride.CPUPricePerCoreHour = ptrFloat(0.5)
 	memOverride := builtinPricing(awsDefault)
 	memOverride.MemPricePerGiBHour = ptrFloat(0)
-	override := SavingsPricing{CPUPricePerCoreHour: ptrFloat(0.5), MemPricePerGiBHour: ptrFloat(0.25), Source: "override"}
+	override := service.SavingsPricing{CPUPricePerCoreHour: ptrFloat(0.5), MemPricePerGiBHour: ptrFloat(0.25), Source: "override"}
 
 	tests := []struct {
 		name, query string
-		want        SavingsPricing
+		want        service.SavingsPricing
 	}{
 		{name: "no parameter", query: ""},
 		{name: "default region", query: "pricingProvider=aws", want: builtinPricing(awsDefault)},
@@ -82,7 +83,7 @@ func TestParsePricing(t *testing.T) {
 		{name: "memory price wins, even when zero", query: "pricingProvider=aws&memPricePerGiBHour=0", want: memOverride},
 		{name: "both prices win", query: "pricingProvider=aws&pricingRegion=us-west-2&cpuPricePerCoreHour=0.5&memPricePerGiBHour=0.25", want: override},
 		{name: "prices only", query: "cpuPricePerCoreHour=0.5&memPricePerGiBHour=0.25", want: override},
-		{name: "one price only", query: "cpuPricePerCoreHour=0.5", want: SavingsPricing{CPUPricePerCoreHour: ptrFloat(0.5), Source: "override"}},
+		{name: "one price only", query: "cpuPricePerCoreHour=0.5", want: service.SavingsPricing{CPUPricePerCoreHour: ptrFloat(0.5), Source: "override"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -148,7 +149,7 @@ func TestSavings_UnpricedResponseIsStable(t *testing.T) {
 func TestSavings_BuiltinPrices(t *testing.T) {
 	price := mustLookup(t, "gcp", "europe-west1")
 	const query = "?pricingProvider=gcp&pricingRegion=europe-west1"
-	assertCost := func(t *testing.T, a SavingsAmounts) {
+	assertCost := func(t *testing.T, a service.SavingsAmounts) {
 		t.Helper()
 		require.NotNil(t, a.Cost)
 		reclaim := a.CPU.ReclaimableCores*price.CPUPerCoreHour + a.Memory.ReclaimableGiB*price.MemoryPerGiBHour
@@ -178,7 +179,7 @@ func TestSavings_BuiltinPrices(t *testing.T) {
 	rec := getSavings("/api/v1/analytics/savings" + query)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, wantPricing, pricingJSON(t, rec.Body.Bytes()))
-	var savings struct{ Data SavingsReport }
+	var savings struct{ Data service.SavingsReport }
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &savings))
 	assertCost(t, savings.Data.Totals)
 	require.NotZero(t, savings.Data.Totals.Cost.NetPerMonth)
@@ -189,7 +190,7 @@ func TestSavings_BuiltinPrices(t *testing.T) {
 	rec = getSavings("/api/v1/analytics/savings/workloads" + query + "&sort=cost.netPerMonth&order=desc")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, wantPricing, pricingJSON(t, rec.Body.Bytes()))
-	var workloads struct{ Data WorkloadSavingsReport }
+	var workloads struct{ Data service.WorkloadSavingsReport }
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &workloads))
 	assert.Equal(t, savings.Data.Totals, workloads.Data.Totals)
 	previous := workloads.Data.Workloads[0].Cost.NetPerMonth

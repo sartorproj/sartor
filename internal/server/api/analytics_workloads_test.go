@@ -31,10 +31,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // workloadReport parses rawQuery and builds the report for items.
-func workloadReport(t *testing.T, items []autoscalingv1alpha1.Tailoring, rawQuery string) WorkloadSavingsReport {
+func workloadReport(t *testing.T, items []autoscalingv1alpha1.Tailoring, rawQuery string) service.WorkloadSavingsReport {
 	t.Helper()
 	values, err := url.ParseQuery(rawQuery)
 	require.NoError(t, err)
@@ -42,10 +43,10 @@ func workloadReport(t *testing.T, items []autoscalingv1alpha1.Tailoring, rawQuer
 	require.NoError(t, err)
 	q, err := parseWorkloadQuery(values, prices)
 	require.NoError(t, err)
-	return BuildWorkloadSavings(items, q)
+	return service.BuildWorkloadSavings(items, q)
 }
 
-func rowNames(rows []WorkloadSavings) []string {
+func rowNames(rows []service.WorkloadSavings) []string {
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, r.Namespace+"/"+r.Tailoring)
@@ -105,13 +106,13 @@ func sumDataset() []autoscalingv1alpha1.Tailoring {
 			ctr("app", "3", "1Gi", "1", "4Gi"), ctr("extra", "1", "1Gi", "", "")),
 		analyzed("example-namespace", "g-app", "", replicas(2), ctr("app", "1500m", "1536Mi", "1", "1Gi")),
 		overridden,
-		notAnalyzed("example-namespace", "pending"),
+		notAnalyzed("example-namespace"),
 		analyzed("example-namespace", "no-replicas", "example-cluster", nil, ctr("app", "8", "8Gi", "1", "1Gi")),
 		analyzed("another-namespace", "no-recommendation", "other-cluster", replicas(3), ctr("app", "8", "8Gi", "", "")),
 	}
 }
 
-func addAmounts(sum *SavingsAmounts, w WorkloadSavings) {
+func addAmounts(sum *service.SavingsAmounts, w service.WorkloadSavings) {
 	sum.CPU.ReclaimableCores += w.CPU.ReclaimableCores
 	sum.CPU.IncreaseCores += w.CPU.IncreaseCores
 	sum.CPU.NetCores += w.CPU.NetCores
@@ -122,7 +123,7 @@ func addAmounts(sum *SavingsAmounts, w WorkloadSavings) {
 	sum.Memory.TotalRequestedGiB += w.Memory.TotalRequestedGiB
 	if w.Cost != nil {
 		if sum.Cost == nil {
-			sum.Cost = &CostSavings{}
+			sum.Cost = &service.CostSavings{}
 		}
 		sum.Cost.ReclaimablePerHour += w.Cost.ReclaimablePerHour
 		sum.Cost.IncreasePerHour += w.Cost.IncreasePerHour
@@ -133,7 +134,7 @@ func addAmounts(sum *SavingsAmounts, w WorkloadSavings) {
 	}
 }
 
-func assertAmountsEqual(t *testing.T, want, got SavingsAmounts, msg string) {
+func assertAmountsEqual(t *testing.T, want, got service.SavingsAmounts, msg string) {
 	t.Helper()
 	assert.InDelta(t, want.CPU.ReclaimableCores, got.CPU.ReclaimableCores, delta, msg)
 	assert.InDelta(t, want.CPU.IncreaseCores, got.CPU.IncreaseCores, delta, msg)
@@ -158,9 +159,9 @@ func assertAmountsEqual(t *testing.T, want, got SavingsAmounts, msg string) {
 // up to the totals, byCluster and byNamespace of the savings report.
 func TestWorkloadSavings_AddUpToSavingsReport(t *testing.T) {
 	cpuPrice, memPrice := 0.04, 0.005
-	pricing := SavingsPricing{CPUPricePerCoreHour: &cpuPrice, MemPricePerGiBHour: &memPrice}
+	pricing := service.SavingsPricing{CPUPricePerCoreHour: &cpuPrice, MemPricePerGiBHour: &memPrice}
 	items := sumDataset()
-	report := BuildSavings(items, pricing)
+	report := service.BuildSavings(items, pricing)
 	all := workloadReport(t, items, "limit=500&cpuPricePerCoreHour=0.04&memPricePerGiBHour=0.005")
 
 	require.Equal(t, len(items), all.Total)
@@ -169,9 +170,9 @@ func TestWorkloadSavings_AddUpToSavingsReport(t *testing.T) {
 	assert.Equal(t, report.Totals, all.Totals, "same totals, computed identically")
 
 	type nsKey struct{ cluster, namespace string }
-	var total SavingsAmounts
-	clusters := map[string]*SavingsAmounts{}
-	namespaces := map[nsKey]*SavingsAmounts{}
+	var total service.SavingsAmounts
+	clusters := map[string]*service.SavingsAmounts{}
+	namespaces := map[nsKey]*service.SavingsAmounts{}
 	included := 0
 	for _, w := range all.Workloads {
 		if !w.Included {
@@ -180,10 +181,10 @@ func TestWorkloadSavings_AddUpToSavingsReport(t *testing.T) {
 		included++
 		key := nsKey{w.Cluster, w.WorkloadNamespace}
 		if clusters[w.Cluster] == nil {
-			clusters[w.Cluster] = &SavingsAmounts{}
+			clusters[w.Cluster] = &service.SavingsAmounts{}
 		}
 		if namespaces[key] == nil {
-			namespaces[key] = &SavingsAmounts{}
+			namespaces[key] = &service.SavingsAmounts{}
 		}
 		addAmounts(&total, w)
 		addAmounts(clusters[w.Cluster], w)
@@ -232,7 +233,7 @@ func filterDataset() []autoscalingv1alpha1.Tailoring {
 			0, hpa("keda-hpa-worker", "worker"), scaledObject("worker")),
 		stateful,
 		daemon,
-		notAnalyzed("other-namespace", "pending"),
+		notAnalyzed("other-namespace"),
 		analyzed("other-namespace", "Example-Web-Frontend", "other-cluster", nil, ctr("app", "1", "1Gi", "500m", "512Mi")),
 	}
 }
@@ -380,7 +381,7 @@ func TestWorkloadSavings_Pagination(t *testing.T) {
 	})
 
 	t.Run("pages concatenate to the full list", func(t *testing.T) {
-		var got []WorkloadSavings
+		var got []service.WorkloadSavings
 		offset := 0
 		for pages := 0; pages < 10; pages++ {
 			r := workloadReport(t, items, "limit=33&sort=replicas&order=desc&offset="+strconv.Itoa(offset))
@@ -594,7 +595,7 @@ func TestGetWorkloadSavings_Response(t *testing.T) {
 	t.Run("one row", func(t *testing.T) {
 		tl := withAutoscalers(analyzed("example-namespace", "example-app", "example-cluster", replicas(3),
 			ctr("app", "1", "1Gi", "500m", "512Mi")), 1, hpa("example-app", ""), vpa("example-app"))
-		pending := notAnalyzed("example-namespace", "pending")
+		pending := notAnalyzed("example-namespace")
 		rec := httptest.NewRecorder()
 		NewHandler(newFakeClient(&tl, &pending)).GetWorkloadSavings(rec, httptest.NewRequest(http.MethodGet,
 			"/api/v1/analytics/savings/workloads?cpuPricePerCoreHour=0.04&memPricePerGiBHour=0.005&sort=tailoring", nil))
@@ -605,15 +606,15 @@ func TestGetWorkloadSavings_Response(t *testing.T) {
 				Workloads  []map[string]interface{} `json:"workloads"`
 				Total      int                      `json:"total"`
 				NextOffset *int                     `json:"nextOffset"`
-				Tailorings SavingsCounts            `json:"tailorings"`
-				Totals     SavingsAmounts           `json:"totals"`
+				Tailorings service.SavingsCounts    `json:"tailorings"`
+				Totals     service.SavingsAmounts   `json:"totals"`
 			} `json:"data"`
 		}
 		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
 		require.Len(t, resp.Data.Workloads, 2)
 		assert.Equal(t, 2, resp.Data.Total)
 		assert.Nil(t, resp.Data.NextOffset)
-		assert.Equal(t, SavingsCounts{Total: 2, Included: 1, SkippedNoAnalysis: 1}, resp.Data.Tailorings)
+		assert.Equal(t, service.SavingsCounts{Total: 2, Included: 1, SkippedNoAnalysis: 1}, resp.Data.Tailorings)
 		assert.InDelta(t, 1.5, resp.Data.Totals.CPU.NetCores, delta)
 		assert.Equal(t, map[string]interface{}{
 			"cluster":           "example-cluster",
@@ -694,7 +695,7 @@ func TestWorkloadSavings_ExtremeValuesStayEncodable(t *testing.T) {
 		} {
 			assert.False(t, math.IsInf(v, 0) || math.IsNaN(v), "value %v", v)
 		}
-		assert.Equal(t, DirectionUnchanged, *w.Direction, "the max and min containers cancel out")
+		assert.Equal(t, service.DirectionUnchanged, *w.Direction, "the max and min containers cancel out")
 	}
 	_, err := json.Marshal(r)
 	require.NoError(t, err)

@@ -42,6 +42,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func clickHouseAtelier(ch autoscalingv1alpha1.ClickHouseConfig) *autoscalingv1alpha1.Atelier {
@@ -303,13 +304,13 @@ func TestFleetFromClickHouse(t *testing.T) {
 	api, web := fleetTailoring("example-api", "app"), fleetTailoring("example-web", "app")
 	now := time.Now()
 	api.Status.RecommendationHistory = []autoscalingv1alpha1.RecommendationPoint{recommendationPoint(now, 3, 1000)}
-	get := func(query string) (FleetReport, string) {
+	get := func(query string) (service.FleetReport, string) {
 		mux := http.NewServeMux()
 		NewHandler(newFakeClient(clickHouseAtelier(autoscalingv1alpha1.ClickHouseConfig{URL: srv.URL}), &api, &web)).RegisterRoutes(mux)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/fleet"+query, nil))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var resp struct{ Data FleetReport }
+		var resp struct{ Data service.FleetReport }
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 		return resp.Data, rec.Body.String()
 	}

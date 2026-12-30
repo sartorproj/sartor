@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/scan"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func TestMCP_GPUReport(t *testing.T) {
@@ -37,7 +38,7 @@ func TestMCP_GPUReport(t *testing.T) {
 	h := NewHandler(readOnlyClient(t, atelierFor(usageBackend(t, &down, nil).URL), discoveryDeployment("apps", "example-api")))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	h.StartDiscovery(ctx, DiscoveryOptions{Interval: time.Hour})
+	h.StartDiscovery(ctx, service.DiscoveryOptions{Interval: time.Hour})
 	cs = connectMCP(t, h)
 	var res *mcp.CallToolResult
 	require.Eventually(t, func() bool {

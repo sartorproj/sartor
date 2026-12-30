@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func newFakeClient(objs ...client.Object) client.Client {
@@ -1113,7 +1114,7 @@ func TestResponse_JSON(t *testing.T) {
 
 func TestTailoringSummary(t *testing.T) {
 	prNumber := 42
-	summary := TailoringSummary{
+	summary := service.TailoringSummary{
 		Name:           "test-tailoring",
 		Namespace:      "default",
 		TargetKind:     "Deployment",
@@ -1132,7 +1133,7 @@ func TestTailoringSummary(t *testing.T) {
 	data, err := json.Marshal(summary)
 	require.NoError(t, err)
 
-	var decoded TailoringSummary
+	var decoded service.TailoringSummary
 	err = json.Unmarshal(data, &decoded)
 	require.NoError(t, err)
 

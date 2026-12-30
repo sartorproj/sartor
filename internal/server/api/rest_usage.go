@@ -32,6 +32,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
+	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/workload"
 )
 
@@ -85,8 +86,8 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 
 // containerRequestOf reads the query parameters shared by the Prometheus time
 // series endpoints. podNamePrefix is the legacy name of name.
-func containerRequestOf(query url.Values) ContainerRequest {
-	return ContainerRequest{
+func containerRequestOf(query url.Values) service.ContainerRequest {
+	return service.ContainerRequest{
 		Namespace:     query.Get("namespace"),
 		Kind:          query.Get("kind"),
 		Name:          cmp.Or(query.Get("name"), query.Get("podNamePrefix")),
@@ -102,11 +103,11 @@ func containerRequestOf(query url.Values) ContainerRequest {
 // pod count series.
 const includePodCount = "podCount"
 
-func parseUsageSeriesOptions(query url.Values) (*UsageSeriesOptions, error) {
+func parseUsageSeriesOptions(query url.Values) (*service.UsageSeriesOptions, error) {
 	if !query.Has("aggregation") && !query.Has("include") {
 		return nil, nil
 	}
-	opts := &UsageSeriesOptions{Aggregation: query.Get("aggregation")}
+	opts := &service.UsageSeriesOptions{Aggregation: query.Get("aggregation")}
 	if opts.Aggregation == "" {
 		opts.Aggregation = metrics.AggregationMax
 	}

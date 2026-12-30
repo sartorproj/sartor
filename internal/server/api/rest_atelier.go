@@ -30,6 +30,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/redact"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // AtelierSummary is a summary of an Atelier resource. The URLs are for showing,
@@ -157,7 +158,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		status := http.StatusInternalServerError
-		var notFound *NotFoundError
+		var notFound *service.NotFoundError
 		if errors.As(err, &notFound) {
 			status = http.StatusNotFound
 		}

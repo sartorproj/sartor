@@ -28,11 +28,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // savingsWithAtelier returns the data of target for the Tailorings of
 // sumDataset and an Atelier with the given pricing.
-func savingsWithAtelier(t *testing.T, target string, spec autoscalingv1alpha1.AtelierSpec) (int, SavingsReport) {
+func savingsWithAtelier(t *testing.T, target string, spec autoscalingv1alpha1.AtelierSpec) (int, service.SavingsReport) {
 	t.Helper()
 	atelier := atelierFor("http://prometheus.example:9090")
 	atelier.Spec.Pricing, atelier.Spec.OpenCost = spec.Pricing, spec.OpenCost
@@ -46,7 +47,7 @@ func savingsWithAtelier(t *testing.T, target string, spec autoscalingv1alpha1.At
 	NewHandler(newFakeClient(objs...)).RegisterRoutes(mux)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
-	var resp struct{ Data SavingsReport }
+	var resp struct{ Data service.SavingsReport }
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	return rec.Code, resp.Data
 }
@@ -59,13 +60,13 @@ func TestSavings_AtelierPricing(t *testing.T) {
 	}}
 	withMemory := builtinPricing(azure)
 	withMemory.MemPricePerGiBHour = ptrFloat(0.002)
-	onlyGivenPrices := SavingsPricing{
+	onlyGivenPrices := service.SavingsPricing{
 		CPUPricePerCoreHour: ptrFloat(1), MemPricePerGiBHour: ptrFloat(0.002), Source: "override",
 	}
 
 	tests := []struct {
 		name, query string
-		want        SavingsPricing
+		want        service.SavingsPricing
 	}{
 		{"defaults", "", withMemory},
 		{"request price wins", "?cpuPricePerCoreHour=1", onlyGivenPrices},

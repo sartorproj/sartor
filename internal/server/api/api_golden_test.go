@@ -47,6 +47,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files in testdata")
@@ -418,7 +419,7 @@ func TestGolden_Discovery(t *testing.T) {
 	h := NewHandler(readOnlyClient(t, atelier, discoveryDeployment(recNamespace, "web"), discoveryDeployment("other", "web")))
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	h.StartDiscovery(ctx, DiscoveryOptions{Interval: time.Hour, Namespaces: []string{recNamespace}, Cluster: recClusterA})
+	h.StartDiscovery(ctx, service.DiscoveryOptions{Interval: time.Hour, Namespaces: []string{recNamespace}, Cluster: recClusterA})
 	var report any
 	require.Eventually(t, func() bool {
 		mux := http.NewServeMux()

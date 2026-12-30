@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func TestParseTopGainsLimit(t *testing.T) {
@@ -189,15 +190,15 @@ func TestGetSavings_Response(t *testing.T) {
 
 	t.Run("with prices", func(t *testing.T) {
 		tl := analyzed("example-namespace", "my-app", "example-cluster", replicas(2), ctr("app", "1", "1Gi", "500m", "512Mi"))
-		pending := notAnalyzed("example-namespace", "pending")
+		pending := notAnalyzed("example-namespace")
 		rec := httptest.NewRecorder()
 		NewHandler(newFakeClient(&tl, &pending)).GetSavings(rec, httptest.NewRequest(http.MethodGet,
 			"/api/v1/analytics/savings?cpuPricePerCoreHour=0.03&memPricePerGiBHour=0.004", nil))
 		require.Equal(t, http.StatusOK, rec.Code)
 
 		var resp struct {
-			Success bool          `json:"success"`
-			Data    SavingsReport `json:"data"`
+			Success bool                  `json:"success"`
+			Data    service.SavingsReport `json:"data"`
 		}
 		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
 		r := resp.Data
@@ -215,7 +216,7 @@ func TestGetSavings_Response(t *testing.T) {
 		assert.Equal(t, "example-cluster", r.ByCluster[0].Cluster)
 		require.Len(t, r.ByNamespace, 1)
 		assert.Equal(t, "example-namespace", r.ByNamespace[0].Namespace)
-		assert.Equal(t, SavingsCounts{Total: 2, Included: 1, SkippedNoAnalysis: 1}, r.Tailorings)
+		assert.Equal(t, service.SavingsCounts{Total: 2, Included: 1, SkippedNoAnalysis: 1}, r.Tailorings)
 		require.NotNil(t, r.Pricing)
 		assert.InDelta(t, 0.03, *r.Pricing.CPUPricePerCoreHour, delta)
 	})
@@ -252,15 +253,15 @@ func TestGetTopGains_Response(t *testing.T) {
 	}, resp.Data.ByCPU[0])
 }
 
-func getVerifiedSavings(t *testing.T, h *Handler, target string) (int, VerifiedSavingsReport, string) {
+func getVerifiedSavings(t *testing.T, h *Handler, target string) (int, service.VerifiedSavingsReport, string) {
 	t.Helper()
 	w := httptest.NewRecorder()
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
 	var body struct {
-		Data  VerifiedSavingsReport `json:"data"`
-		Error string                `json:"error"`
+		Data  service.VerifiedSavingsReport `json:"data"`
+		Error string                        `json:"error"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	return w.Code, body.Data, body.Error
@@ -284,7 +285,7 @@ func TestGetVerifiedSavings(t *testing.T) {
 
 	code, got, _ := getVerifiedSavings(t, h, "/api/v1/analytics/verified-savings?cpuPricePerCoreHour=0.04&memPricePerGiBHour=0.005")
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, VerificationCounts{AwaitingRollout: 1, Observing: 1, Verified: 2, Regressed: 1, Inconclusive: 1}, got.Counts)
+	assert.Equal(t, service.VerificationCounts{AwaitingRollout: 1, Observing: 1, Verified: 2, Regressed: 1, Inconclusive: 1}, got.Counts)
 	assert.InDelta(t, 6, got.Totals.CPUCores, 1e-9)
 	assert.InDelta(t, 8, got.Totals.MemoryGiB, 1e-9)
 	require.NotNil(t, got.Totals.Cost)
@@ -298,7 +299,7 @@ func TestGetVerifiedSavings(t *testing.T) {
 	assert.Equal(t, []int{8, 7, 5, 6, 4, 3}, numbers, "newest merge first, without the open one")
 	assert.Equal(t, autoscalingv1alpha1.VerificationAwaitingRollout, got.Changes[0].Phase)
 	six, eight := 6.0, 8.0
-	assert.Equal(t, VerifiedChange{
+	assert.Equal(t, service.VerifiedChange{
 		Namespace: "apps", Tailoring: "example-web", Provider: "github", PRNumber: 5, PRUrl: "https://example.com/pull/5",
 		Phase: autoscalingv1alpha1.VerificationRegressed, Message: "Regressed.", MergedAt: "2026-12-06T10:00:00Z", CPUCores: &six, MemoryGiB: &eight,
 	}, got.Changes[2])
@@ -337,7 +338,7 @@ func TestGetVerifiedSavings(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.GetVerifiedSavings(w, httptest.NewRequest(http.MethodPost, "/api/v1/analytics/verified-savings", nil))
 	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	raw, err := json.Marshal(BuildVerifiedSavings(nil, SavingsPricing{}))
+	raw, err := json.Marshal(service.BuildVerifiedSavings(nil, service.SavingsPricing{}))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"totals":{"cpuCores":0,"memoryGiB":0},"counts":{"awaitingRollout":0,"observing":0,"verified":0,"regressed":0,"inconclusive":0},"changes":[]}`, string(raw))
 }

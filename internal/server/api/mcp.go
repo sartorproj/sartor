@@ -33,6 +33,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 const (
@@ -73,7 +74,7 @@ has approved that exact plan.`
 // Streamable HTTP transport so that any replica can answer any request.
 // version is reported to clients on initialize. The server is read-only
 // unless writes is set, which adds apply_recommendations.
-func (h *Handler) MCPHandler(version string, writes *ApplyOptions) http.Handler {
+func (h *Handler) MCPHandler(version string, writes *service.ApplyOptions) http.Handler {
 	server := h.newMCPServer(version, writes)
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -87,7 +88,7 @@ func (h *Handler) MCPHandler(version string, writes *ApplyOptions) http.Handler 
 	})
 }
 
-func (h *Handler) newMCPServer(version string, writes *ApplyOptions) *mcp.Server {
+func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mcp.Server {
 	instructions := mcpInstructions + mcpReadOnlyInstructions
 	if writes != nil {
 		instructions = mcpInstructions + mcpWriteInstructions
@@ -254,7 +255,7 @@ type listTailoringsInput struct {
 
 // MCPTailoringItem is one entry of the list_tailorings result.
 type MCPTailoringItem struct {
-	TailoringSummary
+	service.TailoringSummary
 	TargetNamespace string `json:"targetNamespace"`
 	TargetCluster   string `json:"targetCluster,omitempty"`
 	// Mode is "paused" when spec.paused is set, "active" otherwise.
@@ -263,8 +264,8 @@ type MCPTailoringItem struct {
 	// Replicas is the replica count seen by the last analysis.
 	Replicas *int32 `json:"replicas,omitempty"`
 	// PodSecondsPerDay is set instead for pods that run to completion.
-	PodSecondsPerDay *int64               `json:"podSecondsPerDay,omitempty"`
-	Containers       []ContainerResources `json:"containers"`
+	PodSecondsPerDay *int64                       `json:"podSecondsPerDay,omitempty"`
+	Containers       []service.ContainerResources `json:"containers"`
 }
 
 // MCPTailoringList is the list_tailorings result.
@@ -289,12 +290,12 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 	for i := range items {
 		t := &items[i]
 		item := MCPTailoringItem{
-			TailoringSummary: SummaryOf(t),
+			TailoringSummary: service.SummaryOf(t),
 			TargetNamespace:  t.TargetNamespace(),
 			TargetCluster:    t.Spec.Target.Cluster,
 			Mode:             "active",
 			WriteBackType:    string(t.Spec.WriteBack.Type),
-			Containers:       []ContainerResources{},
+			Containers:       []service.ContainerResources{},
 		}
 		if t.Spec.Paused {
 			item.Mode = "paused"
@@ -302,7 +303,7 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 		if a := t.Status.LastAnalysis; a != nil {
 			item.Replicas, item.PodSecondsPerDay = a.Replicas, a.PodSecondsPerDay
 			for _, c := range a.Containers {
-				item.Containers = append(item.Containers, ContainerResources{
+				item.Containers = append(item.Containers, service.ContainerResources{
 					Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
 				})
 			}
@@ -325,7 +326,7 @@ type MCPTailoringDetail struct {
 	Status    autoscalingv1alpha1.TailoringStatus `json:"status"`
 	// Explanation is the data of
 	// GET /api/v1/tailorings/{namespace}/{name}/explanation.
-	Explanation    ExplanationResponse                 `json:"explanation"`
+	Explanation    service.ExplanationResponse         `json:"explanation"`
 	AutoscalingFit *autoscalingv1alpha1.AutoscalingFit `json:"autoscalingFit,omitempty"`
 }
 
@@ -352,7 +353,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 		}
 		return nil, nil, fmt.Errorf("reading Tailoring %s/%s: %w", in.Namespace, in.Name, err)
 	}
-	explanation := ExplanationOf(t)
+	explanation := service.ExplanationOf(t)
 	status := *t.Status.DeepCopy()
 	if status.LastAnalysis != nil {
 		status.LastAnalysis.Explanation = nil
@@ -390,7 +391,7 @@ type MCPWorkloadMetrics struct {
 	Container string `json:"container"`
 	Cluster   string `json:"cluster,omitempty"`
 	Window    string `json:"window"`
-	UsageSeriesResponse
+	service.UsageSeriesResponse
 }
 
 func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequest, in workloadMetricsInput) (*mcp.CallToolResult, any, error) {
@@ -427,7 +428,7 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	}
 	series, err := h.service.UsageSeries(ctx, q, *opts)
 	if err != nil {
-		var nf *NotFoundError
+		var nf *service.NotFoundError
 		if errors.As(err, &nf) {
 			return nil, nil, errors.New("no Atelier found: the metrics source is configured in the Atelier's spec.prometheus or spec.metricsSource")
 		}

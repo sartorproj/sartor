@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 const testMiB = 1024 * 1024
@@ -152,9 +153,9 @@ func newForecastHandler(promURL, clusterLabel string) *Handler {
 }
 
 type forecastBody struct {
-	Success bool             `json:"success"`
-	Error   string           `json:"error"`
-	Data    ForecastResponse `json:"data"`
+	Success bool                     `json:"success"`
+	Error   string                   `json:"error"`
+	Data    service.ForecastResponse `json:"data"`
 }
 
 func forecastParams(overrides ...string) url.Values {

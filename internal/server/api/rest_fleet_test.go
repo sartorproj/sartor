@@ -31,9 +31,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
-func mustFleetQuery(t *testing.T, raw string) FleetQuery {
+func mustFleetQuery(t *testing.T, raw string) service.FleetQuery {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "/?"+raw, nil)
 	q, err := parseFleetQuery(r.URL.Query())
@@ -43,12 +44,12 @@ func mustFleetQuery(t *testing.T, raw string) FleetQuery {
 
 func TestParseFleetQuery(t *testing.T) {
 	q := mustFleetQuery(t, "")
-	assert.Equal(t, FleetScopeManaged, q.Scope)
-	assert.Equal(t, FleetWindow{168 * time.Hour, time.Hour}, q.Window)
+	assert.Equal(t, service.FleetScopeManaged, q.Scope)
+	assert.Equal(t, service.FleetWindow{Length: 168 * time.Hour, Step: time.Hour}, q.Window)
 	assert.Nil(t, q.Clusters)
 	q = mustFleetQuery(t, "scope=all&window=720h&cluster=east,west&namespace=apps&namespace=tools&unknown=1")
-	assert.Equal(t, FleetScopeAll, q.Scope)
-	assert.Equal(t, FleetWindow{720 * time.Hour, 4 * time.Hour}, q.Window)
+	assert.Equal(t, service.FleetScopeAll, q.Scope)
+	assert.Equal(t, service.FleetWindow{Length: 720 * time.Hour, Step: 4 * time.Hour}, q.Window)
 	assert.Equal(t, map[string]bool{"east": true, "west": true}, q.Clusters)
 	assert.Equal(t, map[string]bool{"apps": true, "tools": true}, q.Namespaces)
 
@@ -94,7 +95,7 @@ func TestHandler_GetFleet(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var resp struct {
 		Success bool
-		Data    FleetReport
+		Data    service.FleetReport
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	assert.True(t, resp.Success)

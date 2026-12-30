@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/scan"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func getDiscoveryReport(t *testing.T, h *Handler) (int, scan.Report, string) {
@@ -56,7 +57,7 @@ func TestGetDiscoveryReport(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	h.StartDiscovery(ctx, DiscoveryOptions{Interval: 20 * time.Millisecond})
+	h.StartDiscovery(ctx, service.DiscoveryOptions{Interval: 20 * time.Millisecond})
 	require.Eventually(t, func() bool {
 		status, _, msg = getDiscoveryReport(t, h)
 		return strings.Contains(msg, "metrics source of the Atelier")

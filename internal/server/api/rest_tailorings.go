@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // DashboardStats contains dashboard statistics.
@@ -53,9 +54,9 @@ func (h *Handler) ListTailorings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	summaries := make([]TailoringSummary, 0, len(items))
+	summaries := make([]service.TailoringSummary, 0, len(items))
 	for i := range items {
-		summaries = append(summaries, SummaryOf(&items[i]))
+		summaries = append(summaries, service.SummaryOf(&items[i]))
 	}
 
 	writeJSON(w, http.StatusOK, Response{
@@ -91,7 +92,7 @@ func (h *Handler) GetTailoring(w http.ResponseWriter, r *http.Request) {
 
 	var data any = tailoring
 	if explanation {
-		data = ExplanationOf(tailoring)
+		data = service.ExplanationOf(tailoring)
 	}
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
@@ -120,7 +121,7 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 		} else {
 			stats.ActiveTailorings++
 		}
-		if t.Status.Provisioning == autoscalingv1alpha1.ProvisioningUnder && !TargetGone(&t) {
+		if t.Status.Provisioning == autoscalingv1alpha1.ProvisioningUnder && !service.TargetGone(&t) {
 			stats.UnderProvisioned++
 		}
 	}

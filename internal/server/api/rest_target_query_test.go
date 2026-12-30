@@ -32,6 +32,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // The chart asks for the pods that the analysis found, also with the legacy
@@ -130,7 +131,7 @@ definitions:
 			h.GetPrometheusMetrics(rec, httptest.NewRequest(http.MethodGet, "/api/v1/prometheus/metrics?"+params.Encode(), nil))
 			var got struct {
 				Error string
-				Data  UsageSeriesResponse
+				Data  service.UsageSeriesResponse
 			}
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 			if tt.err != "" {
@@ -153,7 +154,7 @@ definitions:
 
 	for kind, want := range map[string]string{"CronJob report": "", "Rollout shop": "5m0s"} {
 		kind, name, _ := strings.Cut(kind, " ")
-		got := getJSON[UsageSeriesResponse](t, h, "/api/v1/prometheus/metrics?namespace=apps&containerName=app&resourceType=cpu&aggregation=max&cluster=east&kind="+kind+"&name="+name)
+		got := getJSON[service.UsageSeriesResponse](t, h, "/api/v1/prometheus/metrics?namespace=apps&containerName=app&resourceType=cpu&aggregation=max&cluster=east&kind="+kind+"&name="+name)
 		assert.Equal(t, want, got.RateWindow, kind)
 	}
 
@@ -176,7 +177,7 @@ func TestComponents_AreApart(t *testing.T) {
 	cc := kafkaTailoring("cc", "cruise-control", "bus-cruise-control", "cruise-control")
 	h := NewHandler(readOnlyClient(t, eo, cc))
 
-	list := getJSON[[]TailoringSummary](t, h, "/api/v1/tailorings")
+	list := getJSON[[]service.TailoringSummary](t, h, "/api/v1/tailorings")
 	require.Len(t, list, 2)
 	components := map[string]string{}
 	for _, s := range list {
@@ -204,14 +205,14 @@ func TestMCP_OtherKinds(t *testing.T) {
 		}),
 	}
 	list := newRecEnv(t, objs...).connect(t).list(map[string]any{})
-	got := map[string]Recommendation{}
+	got := map[string]service.Recommendation{}
 	for _, r := range list.Recommendations {
 		got[r.Target.Name] = r
 	}
 	require.Len(t, got, 3)
-	assert.Equal(t, SkipOwnerTargeted, got["generated"].NotApplicableReason)
+	assert.Equal(t, service.SkipOwnerTargeted, got["generated"].NotApplicableReason)
 	assert.Contains(t, got["generated"].NotApplicableMessage, "Tailoring apps/bus targets Kafka bus")
-	assert.Equal(t, SkipOverridden, got["overridden"].NotApplicableReason)
+	assert.Equal(t, service.SkipOverridden, got["overridden"].NotApplicableReason)
 	assert.Equal(t, "kafka.strimzi.io", got["pool"].Target.Group)
 	assert.Equal(t, "cruise-control", got["pool"].Target.Component)
 	assert.Empty(t, got["generated"].Target.Group)

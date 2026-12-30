@@ -30,6 +30,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // Tool names of the recommendation tools.
@@ -89,42 +91,42 @@ func validatePattern(name, pattern string) error {
 	return nil
 }
 
-func parseRecommendationFilter(in recommendationFilterInput) (RecommendationFilter, error) {
+func parseRecommendationFilter(in recommendationFilterInput) (service.RecommendationFilter, error) {
 	if err := checkLengths(map[string]string{paramCluster: in.Cluster, paramNamespace: in.Namespace, paramWorkload: in.Workload}); err != nil {
-		return RecommendationFilter{}, err
+		return service.RecommendationFilter{}, err
 	}
 	if len(in.LabelSelector) > maxLabelSelectorLength {
-		return RecommendationFilter{}, fmt.Errorf("labelSelector is longer than %d characters", maxLabelSelectorLength)
+		return service.RecommendationFilter{}, fmt.Errorf("labelSelector is longer than %d characters", maxLabelSelectorLength)
 	}
-	f := RecommendationFilter{Cluster: in.Cluster, Namespace: in.Namespace, Workload: in.Workload}
+	f := service.RecommendationFilter{Cluster: in.Cluster, Namespace: in.Namespace, Workload: in.Workload}
 	if f.Cluster != "" {
 		if strings.ContainsFunc(f.Cluster, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }) {
-			return RecommendationFilter{}, fmt.Errorf("invalid cluster %q: must not contain spaces or control characters", f.Cluster)
+			return service.RecommendationFilter{}, fmt.Errorf("invalid cluster %q: must not contain spaces or control characters", f.Cluster)
 		}
 		if err := validatePattern(paramCluster, f.Cluster); err != nil {
-			return RecommendationFilter{}, err
+			return service.RecommendationFilter{}, err
 		}
 	}
 	if f.Namespace != "" {
 		if !namespacePatternChars.MatchString(f.Namespace) {
-			return RecommendationFilter{}, fmt.Errorf("invalid namespace %q: must be a namespace name or a glob pattern of one", f.Namespace)
+			return service.RecommendationFilter{}, fmt.Errorf("invalid namespace %q: must be a namespace name or a glob pattern of one", f.Namespace)
 		}
 		if err := validatePattern(paramNamespace, f.Namespace); err != nil {
-			return RecommendationFilter{}, err
+			return service.RecommendationFilter{}, err
 		}
 	}
 	if f.Workload != "" {
 		if !workloadPatternChars.MatchString(f.Workload) {
-			return RecommendationFilter{}, fmt.Errorf("invalid workload %q: must be a Kubernetes object name or a glob pattern of one", f.Workload)
+			return service.RecommendationFilter{}, fmt.Errorf("invalid workload %q: must be a Kubernetes object name or a glob pattern of one", f.Workload)
 		}
 		if err := validatePattern(paramWorkload, f.Workload); err != nil {
-			return RecommendationFilter{}, err
+			return service.RecommendationFilter{}, err
 		}
 	}
 	if strings.TrimSpace(in.LabelSelector) != "" {
 		sel, err := labels.Parse(in.LabelSelector)
 		if err != nil {
-			return RecommendationFilter{}, fmt.Errorf("invalid labelSelector: %v", err)
+			return service.RecommendationFilter{}, fmt.Errorf("invalid labelSelector: %v", err)
 		}
 		f.Selector = sel
 	}
@@ -155,7 +157,7 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 	}
 }
 
-func (h *Handler) mcpApplyRecommendations(writes *ApplyOptions) mcp.ToolHandlerFor[applyRecommendationsInput, any] {
+func (h *Handler) mcpApplyRecommendations(writes *service.ApplyOptions) mcp.ToolHandlerFor[applyRecommendationsInput, any] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in applyRecommendationsInput) (*mcp.CallToolResult, any, error) {
 		f, err := parseRecommendationFilter(in.recommendationFilterInput)
 		if err != nil {
@@ -207,5 +209,5 @@ func moreWorkloadsMessage(nextOffset *int) string {
 		return ""
 	}
 	return fmt.Sprintf(" One call changes at most %d workloads and more matching workloads were not examined: "+
-		"call again with offset=%d.", MaxApplyWorkloads, *nextOffset)
+		"call again with offset=%d.", service.MaxApplyWorkloads, *nextOffset)
 }

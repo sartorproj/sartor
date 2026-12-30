@@ -24,7 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // discoverFlags are the --auto-discover flags.
@@ -40,8 +40,8 @@ func (f *discoverFlags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.enabled, "auto-discover", false,
 		"Scan the workloads of the cluster at start and every --auto-discover-interval, and serve the savings report on "+
 			"/api/v1/discovery/report. Only reads.")
-	fs.DurationVar(&f.interval, "auto-discover-interval", api.DefaultDiscoveryInterval,
-		fmt.Sprintf("Time from the end of a scan to the next one, at least %s.", api.MinDiscoveryInterval))
+	fs.DurationVar(&f.interval, "auto-discover-interval", service.DefaultDiscoveryInterval,
+		fmt.Sprintf("Time from the end of a scan to the next one, at least %s.", service.MinDiscoveryInterval))
 	fs.StringVar(&f.namespaces, "auto-discover-namespaces", "",
 		"Comma-separated namespaces to scan. Empty (default) scans all.")
 	fs.StringVar(&f.cluster, "auto-discover-cluster", "",
@@ -53,14 +53,14 @@ func (f *discoverFlags) bind(fs *flag.FlagSet) {
 }
 
 // options returns nil when discovery is off.
-func (f *discoverFlags) options() (*api.DiscoveryOptions, error) {
+func (f *discoverFlags) options() (*service.DiscoveryOptions, error) {
 	if !f.enabled {
 		return nil, nil
 	}
-	if f.interval < api.MinDiscoveryInterval {
-		return nil, fmt.Errorf("--auto-discover-interval must be at least %s", api.MinDiscoveryInterval)
+	if f.interval < service.MinDiscoveryInterval {
+		return nil, fmt.Errorf("--auto-discover-interval must be at least %s", service.MinDiscoveryInterval)
 	}
-	opts := &api.DiscoveryOptions{Interval: f.interval, Cluster: f.cluster, ReadNodes: f.readNodes}
+	opts := &service.DiscoveryOptions{Interval: f.interval, Cluster: f.cluster, ReadNodes: f.readNodes}
 	for ns := range strings.SplitSeq(f.namespaces, ",") {
 		if ns = strings.TrimSpace(ns); ns == "" {
 			continue

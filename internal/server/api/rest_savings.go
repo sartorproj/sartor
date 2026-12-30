@@ -32,6 +32,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 const (
@@ -93,7 +94,7 @@ func (h *Handler) GetTopGains(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: BuildTopGains(items, limit)})
+	writeJSON(w, http.StatusOK, Response{Success: true, Data: service.BuildTopGains(items, limit)})
 }
 
 // GetWorkloadSavings returns one savings row per Tailoring, computed like
@@ -123,7 +124,7 @@ func (h *Handler) GetWorkloadSavings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: BuildWorkloadSavings(items, q)})
+	writeJSON(w, http.StatusOK, Response{Success: true, Data: service.BuildWorkloadSavings(items, q)})
 }
 
 // GetVerifiedSavings returns what the merged pull requests saved without
@@ -149,24 +150,24 @@ func (h *Handler) GetVerifiedSavings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.service.AddDefaultPrices(r.Context(), &prices)
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: BuildVerifiedSavings(items, prices)})
+	writeJSON(w, http.StatusOK, Response{Success: true, Data: service.BuildVerifiedSavings(items, prices)})
 }
 
 // parsePricing reads the optional price parameters. cpuPricePerCoreHour and
 // memPricePerGiBHour each win over the built-in price of pricingProvider and
 // pricingRegion.
-func parsePricing(query url.Values) (SavingsPricing, error) {
-	var out SavingsPricing
+func parsePricing(query url.Values) (service.SavingsPricing, error) {
+	var out service.SavingsPricing
 	var err error
 	if out.CPUPricePerCoreHour, err = parsePrice(query, "cpuPricePerCoreHour"); err != nil {
-		return SavingsPricing{}, err
+		return service.SavingsPricing{}, err
 	}
 	if out.MemPricePerGiBHour, err = parsePrice(query, "memPricePerGiBHour"); err != nil {
-		return SavingsPricing{}, err
+		return service.SavingsPricing{}, err
 	}
 	builtin, err := parseBuiltinPrice(query)
 	if err != nil {
-		return SavingsPricing{}, err
+		return service.SavingsPricing{}, err
 	}
 	if out.Priced() {
 		out.Source = pricing.SourceOverride
@@ -242,19 +243,19 @@ var kindPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,62}$`)
 
 // parseWorkloadQuery reads the parameters of GetWorkloadSavings other than
 // the prices, which decide the valid sort keys. Unknown parameters are ignored.
-func parseWorkloadQuery(query url.Values, prices SavingsPricing) (WorkloadQuery, error) {
-	q := WorkloadQuery{Pricing: prices}
+func parseWorkloadQuery(query url.Values, prices service.SavingsPricing) (service.WorkloadQuery, error) {
+	q := service.WorkloadQuery{Pricing: prices}
 	if err := parseWorkloadFilters(query, &q); err != nil {
-		return WorkloadQuery{}, err
+		return service.WorkloadQuery{}, err
 	}
 	if err := parseWorkloadPage(query, &q); err != nil {
-		return WorkloadQuery{}, err
+		return service.WorkloadQuery{}, err
 	}
 	return q, nil
 }
 
 // parseWorkloadFilters reads the filter parameters into q.
-func parseWorkloadFilters(query url.Values, q *WorkloadQuery) error {
+func parseWorkloadFilters(query url.Values, q *service.WorkloadQuery) error {
 	var err error
 	q.Clusters, _ = setParam(query, "cluster", func(v string) (string, bool) { return v, true }, "")
 	if q.Namespaces, err = setParam(query, "namespace", func(v string) (string, bool) {
@@ -267,10 +268,10 @@ func parseWorkloadFilters(query url.Values, q *WorkloadQuery) error {
 	}, "a Kubernetes kind such as Deployment, StatefulSet or DaemonSet"); err != nil {
 		return err
 	}
-	if q.Directions, err = enumParam(query, "direction", Directions); err != nil {
+	if q.Directions, err = enumParam(query, "direction", service.Directions); err != nil {
 		return err
 	}
-	if q.Autoscalers, err = enumParam(query, "autoscalerKind", AutoscalerFilters); err != nil {
+	if q.Autoscalers, err = enumParam(query, "autoscalerKind", service.AutoscalerFilters); err != nil {
 		return err
 	}
 	if q.Conflicts, err = boolParam(query, "conflicts"); err != nil {
@@ -291,7 +292,7 @@ func parseWorkloadFilters(query url.Values, q *WorkloadQuery) error {
 }
 
 // parseWorkloadPage reads the sort, order and pagination parameters into q.
-func parseWorkloadPage(query url.Values, q *WorkloadQuery) error {
+func parseWorkloadPage(query url.Values, q *service.WorkloadQuery) error {
 	sortName, ok, err := singleParam(query, "sort")
 	if err != nil {
 		return err
@@ -299,9 +300,9 @@ func parseWorkloadPage(query url.Values, q *WorkloadQuery) error {
 	if !ok {
 		sortName = defaultWorkloadsSort
 	}
-	if q.Sort, ok = LookupWorkloadSortKey(sortName); !ok {
-		names := make([]string, 0, len(WorkloadSortKeys))
-		for _, k := range WorkloadSortKeys {
+	if q.Sort, ok = service.LookupWorkloadSortKey(sortName); !ok {
+		names := make([]string, 0, len(service.WorkloadSortKeys))
+		for _, k := range service.WorkloadSortKeys {
 			names = append(names, k.Name)
 		}
 		return fmt.Errorf("invalid sort %q: must be one of %s", sortName, strings.Join(names, ", "))

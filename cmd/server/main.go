@@ -39,6 +39,7 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -126,7 +127,7 @@ func main() {
 	handler := &swapHandler{}
 	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP}
 	if access.mcpAllowWrites {
-		options.mcpWrites = &api.ApplyOptions{
+		options.mcpWrites = &service.ApplyOptions{
 			ControllerNamespace: controllerNamespace, WorkloadSource: workloadSource, TargetKinds: targetKinds,
 		}
 	}
@@ -186,7 +187,7 @@ type handlerOptions struct {
 	corsOrigins []string
 	enableMCP   bool
 	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
-	mcpWrites *api.ApplyOptions
+	mcpWrites *service.ApplyOptions
 }
 
 // logMCP says at startup who can use the MCP server. mcpAuth is the deprecated
