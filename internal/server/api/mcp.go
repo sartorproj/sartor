@@ -252,21 +252,6 @@ type listTailoringsInput struct {
 	Namespace string `json:"namespace,omitempty" jsonschema:"Only list the Tailorings in this namespace. Omit to list all namespaces."`
 }
 
-// MCPContainerResources are the current and recommended values of one
-// container of a Tailoring's last analysis.
-type MCPContainerResources struct {
-	Name string `json:"name"`
-	// Role is Init or Sidecar for an init container.
-	Role        autoscalingv1alpha1.ContainerRole        `json:"role,omitempty"`
-	Current     autoscalingv1alpha1.ResourceRequirements `json:"current"`
-	Recommended autoscalingv1alpha1.ResourceRequirements `json:"recommended"`
-	// Guards are the guards the recommendation passed (list_recommendations only).
-	Guards []autoscalingv1alpha1.AppliedGuard `json:"guards,omitempty"`
-	// Warnings say what to change, such as a runtime memory cap to lower
-	// together with the memory limit (list_recommendations only).
-	Warnings []string `json:"warnings,omitempty"`
-}
-
 // MCPTailoringItem is one entry of the list_tailorings result.
 type MCPTailoringItem struct {
 	TailoringSummary

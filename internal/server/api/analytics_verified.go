@@ -18,8 +18,6 @@ package api
 
 import (
 	"cmp"
-	"net/http"
-	"net/url"
 	"slices"
 	"time"
 
@@ -289,30 +287,4 @@ func timeText(t *metav1.Time) string {
 		return ""
 	}
 	return t.UTC().Format(time.RFC3339)
-}
-
-// GetVerifiedSavings returns what the merged pull requests saved without
-// taking cpu or memory the workloads need. It takes the price parameters and
-// uses the default prices of GetSavings.
-func (h *Handler) GetVerifiedSavings(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "malformed query string: "+err.Error())
-		return
-	}
-	prices, err := parsePricing(query)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	items, ok := h.listTailoringsForAnalytics(w, r)
-	if !ok {
-		return
-	}
-	h.service.addDefaultPrices(r.Context(), &prices)
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: buildVerifiedSavingsReport(items, prices)})
 }

@@ -20,16 +20,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
-
-	"k8s.io/apimachinery/pkg/util/validation"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
@@ -43,10 +38,6 @@ const (
 
 	fleetDay = 24 * time.Hour
 )
-
-// fleetAnswerTimeout is when GetFleet answers with the parts that are
-// ready. It leaves room below the API server's write timeout of 15s.
-const fleetAnswerTimeout = 12 * time.Second
 
 // fleetWindow is a supported window. Its step divides a day, so that the
 // window can be read in parts of a day.
@@ -139,35 +130,6 @@ type fleetQuery struct {
 	clusters, namespaces map[string]bool
 }
 
-func parseFleetQuery(query url.Values) (fleetQuery, error) {
-	q := fleetQuery{scope: fleetScopeManaged, window: fleetWindows[0]}
-	if raw, ok, err := singleParam(query, "scope"); err != nil {
-		return q, err
-	} else if ok && raw != "" {
-		if raw != fleetScopeManaged && raw != fleetScopeAll {
-			return q, fmt.Errorf("invalid scope %q: must be managed or all", raw)
-		}
-		q.scope = raw
-	}
-	if raw, ok, err := singleParam(query, "window"); err != nil {
-		return q, err
-	} else if ok && raw != "" {
-		i := slices.IndexFunc(fleetWindows, func(w fleetWindow) bool { return hours(w.length) == raw })
-		if i < 0 {
-			return q, fmt.Errorf("invalid window %q: must be 168h, 336h or 720h", raw)
-		}
-		q.window = fleetWindows[i]
-	}
-	var err error
-	if q.clusters, err = setParam(query, "cluster", func(v string) (string, bool) { return v, true }, ""); err != nil {
-		return q, err
-	}
-	q.namespaces, err = setParam(query, "namespace", func(v string) (string, bool) {
-		return v, len(validation.IsDNS1123Label(v)) == 0
-	}, "a Kubernetes namespace name")
-	return q, err
-}
-
 // matches reports whether the workload passes the filters.
 func (q fleetQuery) matches(target autoscalingv1alpha1.TargetIdentity) bool {
 	return (q.clusters == nil || q.clusters[target.Cluster]) &&
@@ -178,41 +140,6 @@ func (q fleetQuery) matches(target autoscalingv1alpha1.TargetIdentity) bool {
 func (w fleetWindow) timeRange(now time.Time) (start, end time.Time) {
 	end = now.UTC().Truncate(w.step)
 	return end.Add(w.step - w.length), end
-}
-
-// GetFleet returns the total requests, limits and average usage over time of
-// the workloads with a Tailoring (scope=managed) or of every pod (scope=all).
-// The window is read in parts of one UTC day, which are cached; what is not
-// ready within fleetAnswerTimeout is left out and finishes in the background.
-func (h *Handler) GetFleet(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "malformed query string: "+err.Error())
-		return
-	}
-	q, err := parseFleetQuery(values)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), fleetAnswerTimeout)
-	defer cancel()
-	report, err := h.service.fleetReport(ctx, q)
-	if err != nil {
-		status := statusOf(err)
-		var nf *NotFoundError
-		if errors.As(err, &nf) {
-			status = http.StatusNotFound
-		}
-		writeError(w, status, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: report})
 }
 
 func (s *Service) fleetReport(ctx context.Context, q fleetQuery) (*FleetReport, error) {

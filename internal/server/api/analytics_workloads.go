@@ -18,25 +18,10 @@ package api
 
 import (
 	"cmp"
-	"fmt"
-	"math"
-	"net/http"
-	"net/url"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/util/validation"
-
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-)
-
-const (
-	defaultWorkloadsLimit = 50
-	maxWorkloadsLimit     = 500
-	maxSearchLength       = 253
-	defaultWorkloadsSort  = "cluster"
 )
 
 // Directions of a workload's recommended request change: over-provisioned
@@ -62,8 +47,6 @@ var (
 	workloadDirections = []string{directionOver, directionUnder, directionUnchanged, directionMixed}
 	autoscalerFilters  = []string{autoscalerHPA, autoscalerKEDA, autoscalerVPA, autoscalerNone}
 )
-
-var kindPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,62}$`)
 
 // WorkloadCPU is the CPU request change of one workload in cores.
 type WorkloadCPU struct {
@@ -411,182 +394,6 @@ func (q *workloadQuery) matches(w *WorkloadSavings) bool {
 		strings.Contains(strings.ToLower(w.WorkloadName), q.search)
 }
 
-// listParam returns the values of a filter parameter that may be repeated
-// and may hold comma-separated values; empty values are dropped.
-func listParam(query url.Values, name string) []string {
-	var out []string
-	for _, raw := range query[name] {
-		for v := range strings.SplitSeq(raw, ",") {
-			if v = strings.TrimSpace(v); v != "" {
-				out = append(out, v)
-			}
-		}
-	}
-	return out
-}
-
-// setParam reads a list parameter whose values all pass check, keyed by
-// the value check returns; nil when the parameter has no values.
-func setParam(query url.Values, name string, check func(string) (string, bool), want string) (map[string]bool, error) {
-	values := listParam(query, name)
-	if len(values) == 0 {
-		return nil, nil
-	}
-	set := make(map[string]bool, len(values))
-	for _, v := range values {
-		key, ok := check(v)
-		if !ok {
-			return nil, fmt.Errorf("invalid %s %q: must be %s", name, v, want)
-		}
-		set[key] = true
-	}
-	return set, nil
-}
-
-// enumParam reads a list parameter whose values are among allowed, ignoring
-// case; the set holds the allowed spelling.
-func enumParam(query url.Values, name string, allowed []string) (map[string]bool, error) {
-	return setParam(query, name, func(v string) (string, bool) {
-		i := slices.IndexFunc(allowed, func(a string) bool { return strings.EqualFold(a, v) })
-		if i < 0 {
-			return "", false
-		}
-		return allowed[i], true
-	}, "one of "+strings.Join(allowed, ", "))
-}
-
-// singleParam reads a parameter that may be given at most once.
-func singleParam(query url.Values, name string) (string, bool, error) {
-	values, ok := query[name]
-	if !ok {
-		return "", false, nil
-	}
-	if len(values) > 1 {
-		return "", false, fmt.Errorf("%s must be given at most once", name)
-	}
-	return values[0], true, nil
-}
-
-// boolParam reads an optional true or false parameter, ignoring case.
-func boolParam(query url.Values, name string) (*bool, error) {
-	raw, ok, err := singleParam(query, name)
-	if err != nil || !ok {
-		return nil, err
-	}
-	var v bool
-	switch strings.ToLower(raw) {
-	case "true":
-		v = true
-	case "false":
-	default:
-		return nil, fmt.Errorf("invalid %s %q: must be true or false", name, raw)
-	}
-	return &v, nil
-}
-
-// intParam reads an optional integer parameter from lo to hi.
-func intParam(query url.Values, name string, lo, hi, def int) (int, error) {
-	raw, ok, err := singleParam(query, name)
-	if err != nil {
-		return 0, err
-	}
-	if !ok {
-		return def, nil
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < lo || n > hi {
-		return 0, fmt.Errorf("invalid %s %q: must be an integer from %d to %d", name, raw, lo, hi)
-	}
-	return n, nil
-}
-
-// parseWorkloadFilters reads the filter parameters into q.
-func parseWorkloadFilters(query url.Values, q *workloadQuery) error {
-	var err error
-	q.clusters, _ = setParam(query, "cluster", func(v string) (string, bool) { return v, true }, "")
-	if q.namespaces, err = setParam(query, "namespace", func(v string) (string, bool) {
-		return v, len(validation.IsDNS1123Label(v)) == 0
-	}, "a Kubernetes namespace name"); err != nil {
-		return err
-	}
-	if q.kinds, err = setParam(query, "kind", func(v string) (string, bool) {
-		return strings.ToLower(v), kindPattern.MatchString(v)
-	}, "a Kubernetes kind such as Deployment, StatefulSet or DaemonSet"); err != nil {
-		return err
-	}
-	if q.directions, err = enumParam(query, "direction", workloadDirections); err != nil {
-		return err
-	}
-	if q.autoscalers, err = enumParam(query, "autoscalerKind", autoscalerFilters); err != nil {
-		return err
-	}
-	if q.conflicts, err = boolParam(query, "conflicts"); err != nil {
-		return err
-	}
-	if q.included, err = boolParam(query, "included"); err != nil {
-		return err
-	}
-	search, _, err := singleParam(query, "search")
-	if err != nil {
-		return err
-	}
-	if len(search) > maxSearchLength {
-		return fmt.Errorf("invalid search: must be at most %d characters", maxSearchLength)
-	}
-	q.search = strings.ToLower(strings.TrimSpace(search))
-	return nil
-}
-
-// parseWorkloadPage reads the sort, order and pagination parameters into q.
-func parseWorkloadPage(query url.Values, q *workloadQuery) error {
-	sortName, ok, err := singleParam(query, "sort")
-	if err != nil {
-		return err
-	}
-	if !ok {
-		sortName = defaultWorkloadsSort
-	}
-	if q.sort, ok = lookupWorkloadSortKey(sortName); !ok {
-		names := make([]string, 0, len(workloadSortKeyList))
-		for _, k := range workloadSortKeyList {
-			names = append(names, k.name)
-		}
-		return fmt.Errorf("invalid sort %q: must be one of %s", sortName, strings.Join(names, ", "))
-	}
-	if q.sort.needsPrice && !q.pricing.Priced() {
-		return fmt.Errorf("sort %s needs cpuPricePerCoreHour or memPricePerGiBHour, or pricingProvider, or spec.pricing in the Atelier", q.sort.name)
-	}
-	order, ok, err := singleParam(query, "order")
-	if err != nil {
-		return err
-	}
-	switch {
-	case !ok, strings.EqualFold(order, "asc"):
-	case strings.EqualFold(order, "desc"):
-		q.desc = true
-	default:
-		return fmt.Errorf("invalid order %q: must be asc or desc", order)
-	}
-	if q.limit, err = intParam(query, "limit", 1, maxWorkloadsLimit, defaultWorkloadsLimit); err != nil {
-		return err
-	}
-	q.offset, err = intParam(query, "offset", 0, math.MaxInt32, 0)
-	return err
-}
-
-// parseWorkloadQuery reads the parameters of GetWorkloadSavings other than
-// the prices, which decide the valid sort keys. Unknown parameters are ignored.
-func parseWorkloadQuery(query url.Values, prices SavingsPricing) (workloadQuery, error) {
-	q := workloadQuery{pricing: prices}
-	if err := parseWorkloadFilters(query, &q); err != nil {
-		return workloadQuery{}, err
-	}
-	if err := parseWorkloadPage(query, &q); err != nil {
-		return workloadQuery{}, err
-	}
-	return q, nil
-}
-
 // buildWorkloadSavingsReport builds one row per Tailoring, keeps the rows
 // that match the query, sorts them and returns the requested page with the
 // totals of all matching rows.
@@ -632,34 +439,4 @@ func buildWorkloadSavingsReport(items []autoscalingv1alpha1.Tailoring, q workloa
 		report.Pricing = &q.pricing
 	}
 	return report
-}
-
-// GetWorkloadSavings returns one savings row per Tailoring, computed like
-// GetSavings, with filters, sorting and pagination; see the API reference.
-func (h *Handler) GetWorkloadSavings(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "malformed query string: "+err.Error())
-		return
-	}
-	prices, err := parsePricing(query)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	h.service.addDefaultPrices(r.Context(), &prices)
-	q, err := parseWorkloadQuery(query, prices)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	items, ok := h.listTailoringsForAnalytics(w, r)
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: buildWorkloadSavingsReport(items, q)})
 }

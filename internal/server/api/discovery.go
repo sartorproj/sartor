@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -224,25 +223,6 @@ func discoveryGPUPrices(cfg *autoscalingv1alpha1.PricingConfig, openCost func() 
 		return unit
 	}
 	return p, append(unused, unknown...)
-}
-
-// GetDiscoveryReport returns the report of the last scan, in the format of
-// sartor scan -o json.
-func (h *Handler) GetDiscoveryReport(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	report, err := h.service.discoveryReport()
-	if errors.Is(err, errDiscoveryOff) {
-		writeError(w, http.StatusNotFound, "Discovery is off; start the server with --auto-discover")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: report})
 }
 
 var errDiscoveryOff = errors.New("discovery is off; start the server with --auto-discover")

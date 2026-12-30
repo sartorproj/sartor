@@ -18,25 +18,14 @@ package api
 
 import (
 	"context"
-	"fmt"
-	"math"
-	"net/http"
-	"net/url"
 	"sort"
-	"strconv"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/savings"
-)
-
-const (
-	defaultTopGainsLimit = 20
-	maxTopGainsLimit     = 200
 )
 
 const bytesPerGiB = 1 << 30
@@ -492,70 +481,6 @@ func rankGains(gains []containerSaving, value func(containerSaving) float64, lim
 	return out
 }
 
-// parsePrice reads an optional price parameter from 0 to pricing.MaxPrice.
-func parsePrice(query url.Values, name string) (*float64, error) {
-	if !query.Has(name) {
-		return nil, nil
-	}
-	raw := query.Get(name)
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(v) || v < 0 || v > pricing.MaxPrice {
-		return nil, fmt.Errorf("invalid %s %q: must be a non-negative number up to %g", name, raw, pricing.MaxPrice)
-	}
-	return &v, nil
-}
-
-// parseTopGainsLimit reads the limit parameter: an integer from 1 to
-// maxTopGainsLimit, defaultTopGainsLimit when absent.
-func parseTopGainsLimit(query url.Values) (int, error) {
-	if !query.Has("limit") {
-		return defaultTopGainsLimit, nil
-	}
-	raw := query.Get("limit")
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 1 || n > maxTopGainsLimit {
-		return 0, fmt.Errorf("invalid limit %q: must be an integer from 1 to %d", raw, maxTopGainsLimit)
-	}
-	return n, nil
-}
-
-// listTailoringsForAnalytics lists all Tailorings, writing the error response
-// when the list fails.
-func (h *Handler) listTailoringsForAnalytics(w http.ResponseWriter, r *http.Request) ([]autoscalingv1alpha1.Tailoring, bool) {
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	items, err := h.service.listTailorings(ctx, "")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return nil, false
-	}
-	return items, true
-}
-
-// GetSavings returns the request change recommended by the last analysis of
-// every Tailoring, multiplied by the workload's replica count, in total, per
-// cluster and per workload namespace. The optional query parameters
-// pricingProvider and pricingRegion, or cpuPricePerCoreHour and
-// memPricePerGiBHour, add cost figures; spec.pricing of the Atelier is the
-// default.
-func (h *Handler) GetSavings(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	prices, err := parsePricing(r.URL.Query())
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	report, err := h.service.savingsReport(r.Context(), prices)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: report})
-}
-
 // savingsReport lists all Tailorings and aggregates their savings. Prices that
 // are not given come from the Atelier.
 func (s *Service) savingsReport(ctx context.Context, prices SavingsPricing) (SavingsReport, error) {
@@ -567,24 +492,4 @@ func (s *Service) savingsReport(ctx context.Context, prices SavingsPricing) (Sav
 	}
 	s.addDefaultPrices(ctx, &prices)
 	return buildSavingsReport(items, prices), nil
-}
-
-// GetTopGains returns the containers with the largest reclaimable CPU and
-// memory requests (multiplied by replicas). The optional limit query
-// parameter (1 to 200, default 20) bounds each list.
-func (h *Handler) GetTopGains(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	limit, err := parseTopGainsLimit(r.URL.Query())
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	items, ok := h.listTailoringsForAnalytics(w, r)
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: buildTopGainsReport(items, limit)})
 }

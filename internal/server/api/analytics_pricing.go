@@ -19,8 +19,6 @@ package api
 import (
 	"context"
 	"errors"
-	"net/url"
-	"strings"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/pricing"
@@ -28,31 +26,6 @@ import (
 
 // SavingsPricing echoes the prices used for the cost figures.
 type SavingsPricing = pricing.Prices
-
-// parsePricing reads the optional price parameters. cpuPricePerCoreHour and
-// memPricePerGiBHour each win over the built-in price of pricingProvider and
-// pricingRegion.
-func parsePricing(query url.Values) (SavingsPricing, error) {
-	var out SavingsPricing
-	var err error
-	if out.CPUPricePerCoreHour, err = parsePrice(query, "cpuPricePerCoreHour"); err != nil {
-		return SavingsPricing{}, err
-	}
-	if out.MemPricePerGiBHour, err = parsePrice(query, "memPricePerGiBHour"); err != nil {
-		return SavingsPricing{}, err
-	}
-	builtin, err := parseBuiltinPrice(query)
-	if err != nil {
-		return SavingsPricing{}, err
-	}
-	if out.Priced() {
-		out.Source = pricing.SourceOverride
-	}
-	if builtin != nil {
-		out.Fill(*builtin)
-	}
-	return out, nil
-}
 
 // addDefaultPrices sets the prices the request did not give from spec.pricing
 // of the Atelier. Without an Atelier or without spec.pricing it changes nothing.
@@ -76,31 +49,4 @@ func (s *Service) addAtelierPrices(ctx context.Context, atelier *autoscalingv1al
 	p.FillFromConfig(atelier.Spec.Pricing, func() (pricing.UnitPrice, error) {
 		return s.openCostPrice(ctx, atelier)
 	})
-}
-
-// parseBuiltinPrice looks up the built-in price of pricingProvider in
-// pricingRegion, or in the provider's default region without one. It returns
-// nil without a pricingProvider.
-func parseBuiltinPrice(query url.Values) (*pricing.UnitPrice, error) {
-	provider, hasProvider, err := singleParam(query, "pricingProvider")
-	if err != nil {
-		return nil, err
-	}
-	region, hasRegion, err := singleParam(query, "pricingRegion")
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case !hasProvider && !hasRegion:
-		return nil, nil
-	case !hasProvider:
-		return nil, errors.New("pricingRegion needs pricingProvider")
-	case hasRegion && strings.TrimSpace(region) == "":
-		return nil, errors.New("invalid pricingRegion: must not be empty; leave it out to use the default region")
-	}
-	price, err := pricing.Lookup(provider, region)
-	if err != nil {
-		return nil, err
-	}
-	return &price, nil
 }
