@@ -86,15 +86,15 @@ func MinChangePercent(atelier *autoscalingv1alpha1.Atelier) int32 {
 	return minChangePercent
 }
 
-// defaultCooldown applies when the Atelier has no readable cooldownPeriod.
-const defaultCooldown = 7 * 24 * time.Hour
+// DefaultCooldown applies when the Atelier has no readable cooldownPeriod.
+const DefaultCooldown = 7 * 24 * time.Hour
 
 // checkCooldownPeriod checks if the cooldown period has elapsed since the last PR update.
 func (e *Engine) checkCooldownPeriod(tailoring *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) bool {
 	if tailoring.Status.LastPRUpdateTime == nil {
 		return true // No previous PR, cooldown doesn't apply
 	}
-	cooldown := defaultCooldown
+	cooldown := DefaultCooldown
 	if atelier.Spec.PRSettings != nil && atelier.Spec.PRSettings.CooldownPeriod != nil {
 		if d, err := atelier.Spec.PRSettings.CooldownPeriod.Parse(); err == nil {
 			cooldown = d

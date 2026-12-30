@@ -29,7 +29,7 @@ import (
 
 func (r *TailoringReconciler) reconcileGitOps(ctx context.Context, t *autoscalingv1alpha1.Tailoring, a *autoscalingv1alpha1.Atelier,
 	live map[string]autoscalingv1alpha1.ResourceRequirements, logger logr.Logger) {
-	r.engine().reconcileGitOps(ctx, t, a, live, logger)
+	r.engine().WriteBack(ctx, t, a, live, logger)
 }
 
 func (r *TailoringReconciler) PrepareWriteBack(ctx context.Context, t *autoscalingv1alpha1.Tailoring, a *autoscalingv1alpha1.Atelier,
@@ -38,5 +38,5 @@ func (r *TailoringReconciler) PrepareWriteBack(ctx context.Context, t *autoscali
 }
 
 func (r *TailoringReconciler) writeBackGuard(ctx context.Context, t *autoscalingv1alpha1.Tailoring, a *autoscalingv1alpha1.Atelier, logger logr.Logger) writeback.Guard {
-	return r.engine().writeBackGuard(ctx, t, a, logger)
+	return r.engine().WriteBackGuard(ctx, t, a, logger)
 }

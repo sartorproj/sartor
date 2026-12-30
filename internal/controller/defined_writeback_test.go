@@ -64,7 +64,7 @@ func TestWriteBackDefinedKind(t *testing.T) {
 	tl, live := definedTailoring()
 
 	f.reconciler.reconcileGitOps(context.Background(), tl, atelier, live, logr.Discard())
-	assert.Equal(t, reasonWriteBackFailed, reason(tl, ConditionTypeReady), "without definitions nothing is known about it")
+	assert.Equal(t, ReasonWriteBackFailed, reason(tl, ConditionTypeReady), "without definitions nothing is known about it")
 	assert.Empty(t, f.git.Calls)
 
 	var err error

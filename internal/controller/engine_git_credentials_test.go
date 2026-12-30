@@ -60,7 +60,7 @@ func TestNewGitProviderDefaultFactory(t *testing.T) {
 				tt.mutate(&atelier.Spec.GitProvider)
 			}
 			c := fake.NewClientBuilder().WithScheme(wbScheme(t)).WithObjects(gitSecret(tt.secret)).Build()
-			p, err := newGitProvider(context.Background(), c, atelier, wbControllerNS, nil)
+			p, err := NewGitProvider(context.Background(), c, atelier, wbControllerNS, nil)
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				assert.Nil(t, p)

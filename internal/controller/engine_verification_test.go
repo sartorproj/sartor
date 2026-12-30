@@ -51,18 +51,18 @@ func TestChangeRecords_Baseline(t *testing.T) {
 	merged := &provider.PullRequest{Number: 1, State: provider.StateMerged, MergedAt: &at}
 
 	s := status(at.Add(-time.Hour))
-	recordPullRequestState(s, merged, "github")
+	RecordPullRequestState(s, merged, "github")
 	require.Len(t, s.Changes[0].Baseline, 1, "only the written containers")
 	assert.Equal(t, ptr.To[int32](3), s.Changes[0].Baseline[0].OOMKills)
 	assert.Equal(t, 24*time.Hour, s.Changes[0].BaselineWindow.Duration)
 	assert.Equal(t, autoscalingv1alpha1.VerificationAwaitingRollout, s.Changes[0].Verification.Phase)
 
 	s = status(at.Add(time.Hour))
-	recordPullRequestState(s, merged, "github")
+	RecordPullRequestState(s, merged, "github")
 	assert.Equal(t, ptr.To[int32](1), s.Changes[0].Baseline[0].OOMKills, "an analysis after the merge may see the new values")
 
 	s.Changes[0].Verification.Phase = autoscalingv1alpha1.VerificationVerified
-	recordPullRequestState(s, merged, "github")
+	RecordPullRequestState(s, merged, "github")
 	assert.Equal(t, autoscalingv1alpha1.VerificationVerified, s.Changes[0].Verification.Phase, "a later check does not start again")
 }
 

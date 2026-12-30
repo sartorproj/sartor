@@ -109,7 +109,7 @@ func (e *Engine) withholdWriteBack(
 	result, err := e.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
 	if err != nil {
 		logger.Error(err, "Failed to correct the open pull request")
-		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reasonWriteBackFailed,
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonWriteBackFailed,
 			fmt.Sprintf("Check %s before merging it: it may lower values of a container that ran short, and it could not be corrected: %v",
 				PullRequestWording(&tailoring.Status).Numbered(tailoring.Status.PRNumber), err))
 		return
@@ -154,7 +154,7 @@ func (e *Engine) correctOpenPullRequest(
 	if result != nil && result.CommitSHA != "" {
 		logger.Info("Corrected the open pull request", "pr", result.PR.URL, "corrected", result.Shortfall.Corrected)
 		req.Updates = nil
-		recordWrittenChange(s, req, result, e.clock())
+		recordWrittenChange(s, req, result, e.Clock())
 	}
 	return result, err
 }

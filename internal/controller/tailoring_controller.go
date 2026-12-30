@@ -131,7 +131,7 @@ func tailoringPredicates() predicate.Predicate {
 // SetupWithManager sets up the controller with the Manager.
 func (r *TailoringReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.startedAt.IsZero() {
-		r.startedAt = r.engine().clock()
+		r.startedAt = r.engine().Clock()
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&autoscalingv1alpha1.Tailoring{}, builder.WithPredicates(tailoringPredicates())).

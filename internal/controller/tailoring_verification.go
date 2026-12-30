@@ -86,7 +86,7 @@ func (e *Engine) verifyChanges(
 		default:
 			continue
 		}
-		c.Verification.CheckedAt = &metav1.Time{Time: e.clock()}
+		c.Verification.CheckedAt = &metav1.Time{Time: e.Clock()}
 		if after := c.Verification.Phase; after != before {
 			logger.Info("Verification of a merged pull request", "pr", c.PRUrl, "phase", after, "message", c.Verification.Message)
 		}
@@ -99,7 +99,7 @@ func (e *Engine) verifyChanges(
 // awaitRollout starts the observation once the written values are live. newer
 // are the changes after c.
 func (e *Engine) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, newer []autoscalingv1alpha1.ChangeRecord, view *analysis.WorkloadView) {
-	v, now := c.Verification, e.clock()
+	v, now := c.Verification, e.Clock()
 	inconclusive := func(format string, args ...any) {
 		v.Phase, v.Message = autoscalingv1alpha1.VerificationInconclusive, fmt.Sprintf(format, args...)
 	}
@@ -138,7 +138,7 @@ func (e *Engine) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, newer []autos
 func (e *Engine) observe(
 	ctx context.Context, src metricsapi.Source, c *autoscalingv1alpha1.ChangeRecord, in analysis.Input, logger logr.Logger,
 ) {
-	v, now := c.Verification, e.clock()
+	v, now := c.Verification, e.Clock()
 	conclude := func(phase autoscalingv1alpha1.VerificationPhase, message string) { v.Phase, v.Message = phase, message }
 	if c.RolledOutAt == nil || v.ObserveUntil == nil {
 		conclude(autoscalingv1alpha1.VerificationInconclusive, "It is not known when the values became live.")
@@ -200,7 +200,7 @@ func (e *Engine) observe(
 // targets, so that is not looked at. The check goes on when the target is
 // changed back in time.
 func (e *Engine) leaveUnverified(c *autoscalingv1alpha1.ChangeRecord) {
-	v, now := c.Verification, e.clock()
+	v, now := c.Verification, e.Clock()
 	switch v.Phase {
 	case autoscalingv1alpha1.VerificationAwaitingRollout, autoscalingv1alpha1.VerificationObserving:
 	default:

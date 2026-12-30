@@ -194,7 +194,7 @@ func unreadableDurations(atelier *autoscalingv1alpha1.Atelier) string {
 	}
 	check("spec.defaultAnalysisWindow", atelier.Spec.DefaultAnalysisWindow, analysis.DefaultWindow)
 	if atelier.Spec.PRSettings != nil {
-		check("spec.prSettings.cooldownPeriod", atelier.Spec.PRSettings.CooldownPeriod, defaultCooldown)
+		check("spec.prSettings.cooldownPeriod", atelier.Spec.PRSettings.CooldownPeriod, DefaultCooldown)
 	}
 	return strings.Join(invalid, " ")
 }
@@ -301,7 +301,7 @@ func shorten(message string) string {
 func (r *AtelierReconciler) checkGitProviderConnection(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Connection, error) {
 	logger := log.FromContext(ctx)
 
-	gitProvider, err := newGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
+	gitProvider, err := NewGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
 	if err != nil {
 		logger.Error(err, "Failed to create Git provider")
 		return provider.Connection{}, err

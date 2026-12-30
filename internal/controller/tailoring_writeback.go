@@ -47,21 +47,21 @@ const (
 	// SartorIgnoreLabel is the label that indicates the PR should be ignored.
 	SartorIgnoreLabel = "sartor-ignore"
 
-	reasonWriteBackFailed = "WriteBackFailed"
+	ReasonWriteBackFailed = "WriteBackFailed"
 
 	// ReasonIgnored is the reason of the Ready and PRMerged conditions of a
 	// Tailoring whose pull request was closed with the SartorIgnoreLabel.
 	ReasonIgnored = "Ignored"
 )
 
-// reconcileGitOps writes the latest analysis back to Git and records the
+// WriteBack writes the latest analysis back to Git and records the
 // outcome in the Tailoring status and conditions. It never returns an error:
 // Git failures are reported as conditions and retried on the next analysis.
 //
 // Git is only contacted when --enable-git-writeback is set and the Tailoring
 // is neither paused nor ignored. It returns what was done to autoscalers in the
 // Git file.
-func (e *Engine) reconcileGitOps(
+func (e *Engine) WriteBack(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
@@ -86,8 +86,8 @@ func (e *Engine) reconcileGitOps(
 
 	fail := func(err error) {
 		logger.Error(err, "Git write-back failed")
-		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
-		e.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, reasonWriteBackFailed, err.Error())
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonWriteBackFailed, err.Error())
+		e.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionFalse, ReasonWriteBackFailed, err.Error())
 	}
 
 	req, plan, err := e.prepareWriteBack(ctx, tailoring, atelier, live, lowConfidenceHold(tailoring, atelier), logger)
@@ -197,7 +197,7 @@ func (e *Engine) prepareWriteBack(
 	recommendations := slices.DeleteFunc(slices.Clone(tailoring.Status.LastAnalysis.Containers),
 		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return slices.Contains(excluded, c.Name) })
 
-	guard := e.writeBackGuard(ctx, tailoring, atelier, logger)
+	guard := e.WriteBackGuard(ctx, tailoring, atelier, logger)
 	guard.Hold = hold
 	plan := writeback.BuildPlan(recommendations, live, guard)
 	req.NoShrink = guard.NoShrink
@@ -268,7 +268,7 @@ func containerRoles(a *autoscalingv1alpha1.AnalysisResult) map[string]autoscalin
 // GitProvider creates the Git provider from the credentials Secret that the
 // Atelier references, read from the controller namespace only.
 func (e *Engine) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
-	return newGitProvider(ctx, e.Cluster, atelier, e.ControllerNamespace, e.NewGitProvider)
+	return NewGitProvider(ctx, e.Cluster, atelier, e.ControllerNamespace, e.NewGitProvider)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring
@@ -295,7 +295,7 @@ func (e *Engine) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req w
 		e.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionTrue, string(result.Outcome),
 			fmt.Sprintf("%s: %s", provider.Sentence(provider.WordingFor(req.Provider).Numbered(result.PR.Number)), result.PR.URL))
 	}
-	recordWrittenChange(&tailoring.Status, req, result, e.clock())
+	recordWrittenChange(&tailoring.Status, req, result, e.Clock())
 }
 
 // buildWriteBackRequest validates the Tailoring's writeBack spec without contacting Git.
@@ -351,8 +351,8 @@ func buildWriteBackRequest(
 	return req, req.Validate()
 }
 
-// writeBackGuard collects the limits applied to every value written to Git.
-func (e *Engine) writeBackGuard(
+// WriteBackGuard collects the limits applied to every value written to Git.
+func (e *Engine) WriteBackGuard(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,

@@ -81,7 +81,7 @@ func TestWriteBack_WritesTheOtherContainers(t *testing.T) {
 
 	helm := tl.DeepCopy()
 	f.reconciler.reconcileGitOps(context.Background(), helm, atelier, live, logr.Discard())
-	assert.Equal(t, reasonWriteBackFailed, reason(helm, ConditionTypeReady), "a Helm values path holds one container")
+	assert.Equal(t, ReasonWriteBackFailed, reason(helm, ConditionTypeReady), "a Helm values path holds one container")
 	assert.Empty(t, f.git.PullRequests())
 
 	const path = "apps/api/deployment.yaml"
@@ -264,7 +264,7 @@ func TestReconcile_ReportsAnOpenPullRequestItCannotCorrect(t *testing.T) {
 		_, tl := fx.reconcile(t, "web")
 		ready := condition(tl, ConditionTypeReady)
 		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, reasonWriteBackFailed, ready.Reason)
+		assert.Equal(t, ReasonWriteBackFailed, ready.Reason)
 		assert.Contains(t, ready.Message, "Check pull request #1 before merging it")
 	})
 }

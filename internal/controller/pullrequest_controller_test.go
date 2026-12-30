@@ -480,7 +480,7 @@ func TestGitHubErrorsHaveNoToken(t *testing.T) {
 			written := wbTailoring("150m")
 			written.Spec.WriteBack.Repository = "acme/gitops"
 			f.reconciler.reconcileGitOps(t.Context(), written, f.atelier, wbLive(), logger)
-			assert.Equal(t, reasonWriteBackFailed, reason(written, ConditionTypeReady))
+			assert.Equal(t, ReasonWriteBackFailed, reason(written, ConditionTypeReady))
 			assert.Contains(t, logs.String(), "Git write-back failed")
 			for _, condition := range []string{ConditionTypeReady, ConditionTypePRCreated} {
 				assert.Contains(t, meta.FindStatusCondition(written.Status.Conditions, condition).Message, "no access with REDACTED")

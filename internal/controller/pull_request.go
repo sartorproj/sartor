@@ -59,7 +59,8 @@ func PullRequestWording(s *autoscalingv1alpha1.TailoringStatus) provider.Wording
 	return provider.WordingFor(PullRequestProvider(s))
 }
 
-func pullRequestName(s *autoscalingv1alpha1.TailoringStatus) string {
+// PullRequestName returns the current pull request as the start of a sentence.
+func PullRequestName(s *autoscalingv1alpha1.TailoringStatus) string {
 	wording := PullRequestWording(s)
 	if s.PRUrl != "" {
 		return provider.Sentence(wording.Name) + " " + s.PRUrl
@@ -67,11 +68,11 @@ func pullRequestName(s *autoscalingv1alpha1.TailoringStatus) string {
 	return provider.Sentence(wording.Numbered(s.PRNumber))
 }
 
-// applyPullRequest copies the provider's view of the pull request to the status.
-func applyPullRequest(s *autoscalingv1alpha1.TailoringStatus, pr *provider.PullRequest) {
-	name := pullRequestName(s)
+// ApplyPullRequest copies the provider's view of the pull request to the status.
+func ApplyPullRequest(s *autoscalingv1alpha1.TailoringStatus, pr *provider.PullRequest) {
+	name := PullRequestName(s)
 	s.PRState = autoscalingv1alpha1.PRState(pr.State)
-	s.Ignored = isIgnored(pr)
+	s.Ignored = IsIgnored(pr)
 	s.MergedAt = mergeTime(pr)
 	record := func(status metav1.ConditionStatus, reason, message string) {
 		if pr.Warning != "" {
@@ -99,15 +100,15 @@ func applyPullRequest(s *autoscalingv1alpha1.TailoringStatus, pr *provider.PullR
 	}
 }
 
-// isIgnored reports whether the pull request was rejected for good. The label
+// IsIgnored reports whether the pull request was rejected for good. The label
 // has no effect while the pull request is open or once it is merged.
-func isIgnored(pr *provider.PullRequest) bool {
+func IsIgnored(pr *provider.PullRequest) bool {
 	return pr.State == provider.StateClosed && slices.Contains(pr.Labels, SartorIgnoreLabel)
 }
 
-// setCheckFailure explains a failed check without changing what is known about
+// SetCheckFailure explains a failed check without changing what is known about
 // the pull request: the condition keeps its status, or is Unknown.
-func setCheckFailure(s *autoscalingv1alpha1.TailoringStatus, reason, message string) {
+func SetCheckFailure(s *autoscalingv1alpha1.TailoringStatus, reason, message string) {
 	status := metav1.ConditionUnknown
 	if c := meta.FindStatusCondition(s.Conditions, ConditionTypePRMerged); c != nil {
 		status = c.Status
@@ -121,11 +122,11 @@ func setPRMerged(s *autoscalingv1alpha1.TailoringStatus, status metav1.Condition
 	})
 }
 
-// needsPullRequestCheck reports whether the Tailoring has a pull request whose
+// NeedsPullRequestCheck reports whether the Tailoring has a pull request whose
 // state can still change or whose merge is not recorded yet. Paused Tailorings
 // never touch Git.
-func needsPullRequestCheck(t *autoscalingv1alpha1.Tailoring) bool {
+func NeedsPullRequestCheck(t *autoscalingv1alpha1.Tailoring) bool {
 	s := &t.Status
 	return t.DeletionTimestamp.IsZero() && !t.Spec.Paused && s.PRNumber != 0 &&
-		(s.PRState != autoscalingv1alpha1.PRStateMerged || needsMergeRecord(s) || len(openEarlierChanges(s)) > 0)
+		(s.PRState != autoscalingv1alpha1.PRStateMerged || needsMergeRecord(s) || len(OpenEarlierChanges(s)) > 0)
 }

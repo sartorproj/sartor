@@ -87,7 +87,8 @@ func (e *Engine) analysisInterval() time.Duration {
 	return DefaultAnalysisInterval
 }
 
-func (e *Engine) clock() time.Time {
+// Clock returns the current time.
+func (e *Engine) Clock() time.Time {
 	if e.Now != nil {
 		return e.Now()
 	}
@@ -108,8 +109,8 @@ func (e *Engine) checkStatusWritable(ctx context.Context, tailoring *autoscaling
 	return e.Store.CheckStatus(ctx, tailoring)
 }
 
-// getAtelier retrieves the Atelier configuration.
-func getAtelier(ctx context.Context, s store.Store) (*autoscalingv1alpha1.Atelier, error) {
+// GetAtelier retrieves the Atelier configuration.
+func GetAtelier(ctx context.Context, s store.Store) (*autoscalingv1alpha1.Atelier, error) {
 	atelier, err := s.Atelier(ctx)
 	if err != nil && !errors.Is(err, store.ErrNoAtelier) {
 		return nil, fmt.Errorf("failed to list Ateliers: %w", err)
@@ -150,6 +151,6 @@ func (e *Engine) analysisInput(
 		SafetyRails:         safetyRails,
 		MinChangePercent:    MinChangePercent(atelier),
 		Profile:             profileOptions(tailoring, profile),
-		Now:                 e.clock,
+		Now:                 e.Clock,
 	}, windowFallback
 }

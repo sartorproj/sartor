@@ -37,9 +37,9 @@ func DefaultGitProviderFactory(cfg provider.Config) (provider.Provider, error) {
 	return factory.New(cfg)
 }
 
-// newGitProvider creates the Git provider configured in the Atelier. A nil
+// NewGitProvider creates the Git provider configured in the Atelier. A nil
 // newProvider means DefaultGitProviderFactory.
-func newGitProvider(
+func NewGitProvider(
 	ctx context.Context,
 	reader client.Reader,
 	atelier *autoscalingv1alpha1.Atelier,

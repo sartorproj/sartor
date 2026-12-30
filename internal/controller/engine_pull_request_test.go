@@ -45,6 +45,6 @@ func TestSameNumberOfTwoProviders(t *testing.T) {
 		c := findChange(s.Changes, s.PRNumber, s.PRUrl)
 		require.NotNil(t, c)
 		assert.Equal(t, want.provider, c.Provider)
-		assert.Equal(t, want.name, pullRequestName(s))
+		assert.Equal(t, want.name, PullRequestName(s))
 	}
 }

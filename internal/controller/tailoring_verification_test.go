@@ -86,7 +86,7 @@ func (f *verification) merge() {
 	f.now = f.now.Add(time.Hour)
 	mergedAt := f.now
 	f.update(func(tl *autoscalingv1alpha1.Tailoring) {
-		recordPullRequestState(&tl.Status, &provider.PullRequest{
+		RecordPullRequestState(&tl.Status, &provider.PullRequest{
 			Number: 1, URL: tl.Status.PRUrl, State: provider.StateMerged, MergedAt: &mergedAt,
 		}, "github")
 	})

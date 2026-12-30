@@ -103,10 +103,10 @@ func writtenSignals(record *autoscalingv1alpha1.ChangeRecord, signals []autoscal
 	return out
 }
 
-// recordPullRequestState copies the provider's view of a pull request to its
+// RecordPullRequestState copies the provider's view of a pull request to its
 // record. The current pull request gets a record without values when it was
 // merged before records were kept, so that the merge itself is not lost.
-func recordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider.PullRequest, providerName string) {
+func RecordPullRequestState(s *autoscalingv1alpha1.TailoringStatus, pr *provider.PullRequest, providerName string) {
 	mergedAt := mergeTime(pr)
 	record := findChange(s.Changes, pr.Number, pr.URL)
 	if record == nil {
@@ -175,10 +175,10 @@ func needsMergeRecord(s *autoscalingv1alpha1.TailoringStatus) bool {
 	return record == nil || record.State != provider.StateMerged
 }
 
-// openEarlierChanges returns the records of earlier pull requests whose
+// OpenEarlierChanges returns the records of earlier pull requests whose
 // outcome is unknown: Sartor opened the current one before it saw what became
 // of them.
-func openEarlierChanges(s *autoscalingv1alpha1.TailoringStatus) []autoscalingv1alpha1.ChangeRecord {
+func OpenEarlierChanges(s *autoscalingv1alpha1.TailoringStatus) []autoscalingv1alpha1.ChangeRecord {
 	var open []autoscalingv1alpha1.ChangeRecord
 	for i := range s.Changes {
 		if c := &s.Changes[i]; c.State == provider.StateOpen && !isPullRequest(c, s.PRNumber, s.PRUrl) {

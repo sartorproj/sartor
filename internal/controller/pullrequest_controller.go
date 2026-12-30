@@ -97,7 +97,7 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !needsPullRequestCheck(tailoring) {
+	if !NeedsPullRequestCheck(tailoring) {
 		return ctrl.Result{}, nil
 	}
 	if wait := r.rateLimitWait(); wait > 0 {
@@ -114,17 +114,17 @@ func (r *PullRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	before := tailoring.Status
 	if err := r.store().UpdatePullRequest(ctx, tailoring, func(s *autoscalingv1alpha1.TailoringStatus) {
-		applyPullRequest(s, pr)
-		recordPullRequestState(s, pr, providerName)
+		ApplyPullRequest(s, pr)
+		RecordPullRequestState(s, pr, providerName)
 	}); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to record the pull request state: %w", err)
 	}
-	if ignored := isIgnored(pr); string(before.PRState) != pr.State || before.Ignored != ignored {
+	if ignored := IsIgnored(pr); string(before.PRState) != pr.State || before.Ignored != ignored {
 		log.FromContext(ctx).Info("Pull request state changed", "pr", pr.URL,
 			"from", before.PRState, "to", pr.State, "ignored", ignored)
 	}
 
-	if len(openEarlierChanges(&tailoring.Status)) > 0 {
+	if len(OpenEarlierChanges(&tailoring.Status)) > 0 {
 		stillOpen, err := r.checkEarlierPullRequests(ctx, tailoring)
 		if err != nil {
 			return r.handleEarlierCheckError(ctx, err)
@@ -154,7 +154,7 @@ func (r *PullRequestReconciler) store() store.Store {
 // reports whether one of them is still open.
 func (r *PullRequestReconciler) checkEarlierPullRequests(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (bool, error) {
 	stillOpen := false
-	for _, change := range openEarlierChanges(&t.Status) {
+	for _, change := range OpenEarlierChanges(&t.Status) {
 		pr, providerName, err := r.fetchPullRequest(ctx, t, change.PRNumber, change.PRUrl)
 		if errors.Is(err, provider.ErrNotFound) {
 			// Without an end, a deleted pull request or one in a former
@@ -166,7 +166,7 @@ func (r *PullRequestReconciler) checkEarlierPullRequests(ctx context.Context, t 
 		}
 		stillOpen = stillOpen || pr.State == provider.StateOpen
 		if err := r.store().UpdatePullRequest(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) {
-			recordPullRequestState(s, pr, providerName)
+			RecordPullRequestState(s, pr, providerName)
 		}); err != nil {
 			return false, fmt.Errorf("failed to record the state of the earlier pull request %s: %w", change.PRUrl, err)
 		}
@@ -221,7 +221,7 @@ func (r *PullRequestReconciler) fetchPullRequest(
 // gitAccess returns the Git provider and the Tailoring's repository, resolved
 // as the write-back resolves them.
 func (r *PullRequestReconciler) gitAccess(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (provider.Provider, string, error) {
-	atelier, err := getAtelier(ctx, r.store())
+	atelier, err := GetAtelier(ctx, r.store())
 	if err != nil {
 		return nil, "", err
 	}
@@ -230,16 +230,16 @@ func (r *PullRequestReconciler) gitAccess(ctx context.Context, t *autoscalingv1a
 	if err != nil {
 		return nil, "", err
 	}
-	gitProvider, err := newGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
+	gitProvider, err := NewGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
 	return gitProvider, repository, err
 }
 
 // handleCheckError records why the pull request could not be checked. The last
 // known state stays, and the next check waits longer than usual.
 func (r *PullRequestReconciler) handleCheckError(ctx context.Context, t *autoscalingv1alpha1.Tailoring, err error) (ctrl.Result, error) {
-	name := pullRequestName(&t.Status)
+	name := PullRequestName(&t.Status)
 	record := func(reason, message string) error {
-		return r.store().UpdatePullRequest(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) { setCheckFailure(s, reason, message) })
+		return r.store().UpdatePullRequest(ctx, t, func(s *autoscalingv1alpha1.TailoringStatus) { SetCheckFailure(s, reason, message) })
 	}
 	recordAndWait := func(wait time.Duration, reason, message string) (ctrl.Result, error) {
 		if err := record(reason, message); err != nil {

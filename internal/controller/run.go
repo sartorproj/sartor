@@ -113,7 +113,7 @@ type collected struct {
 // collect reads the configuration and the state of the target, and describes
 // the target in the status.
 func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logger logr.Logger) (*collected, *failure) {
-	atelier, err := getAtelier(ctx, e.Store)
+	atelier, err := GetAtelier(ctx, e.Store)
 	if err != nil {
 		logger.Error(err, "Failed to get Atelier")
 		return nil, &failure{ConditionTypeReady, ReasonAtelierNotFound, err.Error()}
@@ -287,7 +287,7 @@ func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 	case gitCorrected:
 		e.withholdWriteBack(ctx, t, c.atelier, c.view.Current, d.reason, d.message, logger)
 	case gitWritten:
-		notes := e.reconcileGitOps(ctx, t, c.atelier, c.view.Current, logger)
+		notes := e.WriteBack(ctx, t, c.atelier, c.view.Current, logger)
 		if len(notes) == 0 {
 			return
 		}

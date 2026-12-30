@@ -82,7 +82,7 @@ func (e *Engine) failureBackoff(failures int32) time.Duration {
 func (e *Engine) nextAnalysisAt(t *autoscalingv1alpha1.Tailoring) time.Time {
 	// The status is about another workload, and so is its schedule.
 	if t.TargetChanged() {
-		return e.clock()
+		return e.Clock()
 	}
 	o := e.spreadOffset(t)
 	var due time.Time
@@ -105,7 +105,7 @@ func (e *Engine) nextAnalysisAt(t *autoscalingv1alpha1.Tailoring) time.Time {
 // analysisDueIn returns how long until the Tailoring needs a new analysis;
 // zero means now.
 func (e *Engine) analysisDueIn(t *autoscalingv1alpha1.Tailoring) time.Duration {
-	remaining := e.nextAnalysisAt(t).Sub(e.clock())
+	remaining := e.nextAnalysisAt(t).Sub(e.Clock())
 	if remaining <= 0 {
 		return 0
 	}
@@ -122,7 +122,7 @@ func (e *Engine) scheduleRetry(t *autoscalingv1alpha1.Tailoring) time.Duration {
 	t.Status.ConsecutiveFailures++
 	backoff := e.failureBackoff(t.Status.ConsecutiveFailures)
 	wait := backoff + scale(backoff/10, e.spreadOffset(t))
-	next := e.clock().Add(wait)
+	next := e.Clock().Add(wait)
 	t.Status.NextAnalysisTime = &metav1.Time{Time: next}
 	return wait
 }

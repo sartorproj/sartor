@@ -211,9 +211,9 @@ func TestWriteBackNeverTouchesGit(t *testing.T) {
 			tl.Status.PRNumber, tl.Status.PRState = 7, autoscalingv1alpha1.PRStateOpen
 		}, wantReady: "Paused"},
 		{name: "missing helmValuePath", enabled: true, mutate: func(tl *autoscalingv1alpha1.Tailoring) { tl.Spec.WriteBack.HelmValuePath = "" },
-			wantReady: reasonWriteBackFailed, wantPRCreated: reasonWriteBackFailed},
-		{name: "secretRef in another namespace is not read", enabled: true, secretNS: "kube-system", wantPRCreated: reasonWriteBackFailed},
-		{name: "controller namespace unknown", enabled: true, controllerNS: ptrTo(""), wantPRCreated: reasonWriteBackFailed},
+			wantReady: ReasonWriteBackFailed, wantPRCreated: ReasonWriteBackFailed},
+		{name: "secretRef in another namespace is not read", enabled: true, secretNS: "kube-system", wantPRCreated: ReasonWriteBackFailed},
+		{name: "controller namespace unknown", enabled: true, controllerNS: ptrTo(""), wantPRCreated: ReasonWriteBackFailed},
 	}
 
 	for _, tt := range tests {
@@ -533,7 +533,7 @@ func TestHelmWriteBackNeedsOneContainer(t *testing.T) {
 				for _, condType := range []string{ConditionTypeReady, ConditionTypePRCreated} {
 					c := meta.FindStatusCondition(tl.Status.Conditions, condType)
 					require.NotNil(t, c, condType)
-					assert.Equal(t, reasonWriteBackFailed, c.Reason)
+					assert.Equal(t, ReasonWriteBackFailed, c.Reason)
 					assert.Contains(t, c.Message, tt.wantErr)
 				}
 			})
@@ -589,7 +589,7 @@ func TestReconcileHelmWithUnmeasuredContainer(t *testing.T) {
 			require.NotNil(t, got.Status.LastAnalysis)
 			require.Len(t, got.Status.LastAnalysis.Containers, 1, "only one container has a recommendation")
 			if exclude == nil {
-				assert.Equal(t, reasonWriteBackFailed, reason(got, ConditionTypePRCreated))
+				assert.Equal(t, ReasonWriteBackFailed, reason(got, ConditionTypePRCreated))
 				assert.Empty(t, f.git.Calls)
 				return
 			}
