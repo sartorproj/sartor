@@ -336,6 +336,9 @@ func (w *KustomizeWriter) UpdateKustomization(content []byte, entry Kustomizatio
 	if err := yaml.Unmarshal(content, &root); err != nil {
 		return nil, fmt.Errorf("failed to parse kustomization.yaml: %w", err)
 	}
+	if err := checkNotEncrypted(&root); err != nil {
+		return nil, err
+	}
 
 	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 {
 		return nil, fmt.Errorf("invalid kustomization.yaml")

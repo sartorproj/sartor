@@ -63,7 +63,8 @@ type scalarEdit struct {
 	newValue string
 }
 
-// parseYAMLFile parses every document in content.
+// parseYAMLFile parses every document in content. It returns ErrEncrypted for a
+// file encrypted with SOPS, so that no writer can change one.
 func parseYAMLFile(content []byte) (*yamlFile, error) {
 	f := &yamlFile{src: content}
 	dec := yaml.NewDecoder(bytes.NewReader(content))
@@ -80,6 +81,9 @@ func parseYAMLFile(content []byte) (*yamlFile, error) {
 	}
 	if len(f.docs) == 0 {
 		return nil, fmt.Errorf("invalid YAML document")
+	}
+	if err := checkNotEncrypted(f.docs...); err != nil {
+		return nil, err
 	}
 	return f, nil
 }

@@ -1,0 +1,23 @@
+# Values of the example app
+api:
+  password: ENC[AES256_GCM,data:L60+baH2wA==,iv:qFhB2rlUQ7P0Ze8rSv8UgCoyD9NuwVzEpd9Jjgy+nnI=,tag:rfWxa69VRgFw30XJcsTqFw==,type:str]
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+sops:
+  age:
+    - enc: |
+        -----BEGIN AGE ENCRYPTED FILE-----
+        YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBmS2FGUHQ0aWFFS2EwWlBG
+        MHZXV3VoZ1FVOTBRTmdsN1VuZGxMS3h6VVdZCktNY29FQzZhL0xJUGhBTlNRUDBI
+        M3RJNHlSNzVMZTZGZU9WWkpGRzNYYW8KLS0tIFZiTGdFY1A5VWw2aTFveEFkM3Jn
+        QWxkamZiQ0tZdE92bW05RE12SFEyY2cKafi6v4fr5+wOTVJ7zmsO5EBvcD3kbAwn
+        g+Td3imKAWWDTYLQB8TDwF1gcJ/l8ytCki4VLgNOF/mmmpSLgHjtLA==
+        -----END AGE ENCRYPTED FILE-----
+      recipient: age1twn6ccvg89vnjcsz2xxkqe99u3lhfakkpaurrz80hqxsfle3e9ysapu84r
+  encrypted_regex: ^password$
+  lastmodified: "2026-12-30T13:11:32Z"
+  mac: ENC[AES256_GCM,data:LuG1rx6oekV20p1cMZk6TEmg4w68R/EOw+mqZIWhEaKSiYdGSWFsCJNo8C+nM8p6zE7AhfFWfV1f+6jlTdDmzPXSSrfrqK7gmO1xnEXonDj6btfF+3X76eEeUZGZImE8lXjBY/gIT+M14p/b6I1cd0bjlp/pXISqHHf1xchmqTE=,iv:9ZlFDWyCllXyfIcFoDP/bxN4Egy9EBhZL12kky+T1qQ=,tag:XPyREdg0oPZWm8kGh+fMdQ==,type:str]
+  mac_only_encrypted: true
+  version: 3.13.3

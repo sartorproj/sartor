@@ -490,6 +490,11 @@ writeBack:
 With Flux, the first three types also work for files that Flux only passes on, such as a manifest in the `path` of a Flux `Kustomization`, or a values file that a `configMapGenerator` or `valuesFiles` reads.
 
 A value that comes from a variable, such as `cpu: ${CPU}` with `spec.postBuild` of Flux, is not replaced with any `type`, because the file would no longer follow the variable. The `Ready` condition names the value. Variables in other places of the file don't matter.
+#### Encrypted files
+
+Sartor never changes a file with values encrypted by [SOPS](https://getsops.io/), with any `type`. The same applies to an encrypted text in the file that has the values, such as a key of a ConfigMap. An encrypted value can't be replaced without the key, and SOPS also protects the readable values and all other documents of the file with a checksum. The `Ready` and `PRCreated` conditions are then `False` with reason `WriteBackFailed`. Keep `resources` in a file that isn't encrypted, for example a second values file. This also applies to files made with `--mac-only-encrypted`.
+
+**Upgrading.** Earlier versions changed such files, which `sops` then may not decrypt. Close pull requests that Sartor opened for them, and restore files from before a merged one.
 
 #### Helm write-back
 
