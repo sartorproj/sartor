@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -40,16 +41,16 @@ import (
 	"github.com/sartorproj/sartor/internal/server/api"
 )
 
-func keysOf(t *testing.T, url string, args ...string) (code int, out, errOut string) {
+func keysOf(t *testing.T, databaseURL string, args ...string) (code int, out, errOut string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code = runKeys(t.Context(), args, url, &stdout, &stderr)
+	code = runKeys(t.Context(), args, databaseURL, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
 func TestKeys(t *testing.T) {
-	url := databasetest.URL(t) // not migrated yet: the command can run before the server
-	code, out, errOut := keysOf(t, url, "create", "--name", "ci", "--role", "operator", "--expires-in", "30d",
+	databaseURL := databasetest.URL(t) // not migrated yet: the command can run before the server
+	code, out, errOut := keysOf(t, databaseURL, "create", "--name", "ci", "--role", "operator", "--expires-in", "30d",
 		"--cluster", "a", "--cluster=b")
 	require.Zero(t, code, errOut)
 	token := strings.TrimSpace(out)
@@ -57,7 +58,7 @@ func TestKeys(t *testing.T) {
 	assert.NotContains(t, errOut, token)
 	assert.Contains(t, errOut, "from now on every request needs an API key")
 
-	store := apikey.NewStore(databasetest.Connect(t, url))
+	store := apikey.NewStore(databasetest.Connect(t, databaseURL))
 	key, err := store.Check(t.Context(), token)
 	require.NoError(t, err)
 	assert.Equal(t, apikey.Operator, key.Role)
@@ -65,51 +66,51 @@ func TestKeys(t *testing.T) {
 	assert.Equal(t, actor.Actor{Kind: actor.System, Name: "server keys", Origin: "command"}, key.CreatedBy)
 	assert.WithinDuration(t, time.Now().Add(30*24*time.Hour), key.ExpiresAt, time.Minute)
 
-	code, out, errOut = keysOf(t, url, "create", "--name", "short", "--expires-in", "2h")
+	code, out, errOut = keysOf(t, databaseURL, "create", "--name", "short", "--expires-in", "2h")
 	require.Zero(t, code, errOut)
 	assert.NotContains(t, errOut, "from now on")
 	second := strings.TrimSpace(out)
-	code, _, errOut = keysOf(t, url, "revoke", key.ID)
+	code, _, errOut = keysOf(t, databaseURL, "revoke", key.ID)
 	require.Zero(t, code, errOut)
 	_, err = store.Check(t.Context(), token)
 	require.ErrorIs(t, err, apikey.ErrRevoked)
 
-	code, out, _ = keysOf(t, url, "list")
+	code, out, _ = keysOf(t, databaseURL, "list")
 	require.Zero(t, code)
 	assert.NotContains(t, out, second)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	require.Len(t, lines, 3)
 	assert.Regexp(t, key.ID+` +ci +operator +a,b +revoked .+Z +\d{4}-.+Z$`, lines[1])
 	assert.Regexp(t, `short +viewer +all +active .+ never$`, lines[2])
-	_, err = databasetest.Connect(t, url).Exec(t.Context(), "UPDATE api_keys SET expires_at = now()")
+	_, err = databasetest.Connect(t, databaseURL).Exec(t.Context(), "UPDATE api_keys SET expires_at = now()")
 	require.NoError(t, err)
-	_, out, _ = keysOf(t, url, "list")
+	_, out, _ = keysOf(t, databaseURL, "list")
 	assert.Contains(t, out, "expired")
 }
 
 func TestKeys_Mistakes(t *testing.T) {
-	const url = "postgres://user:hunter2@127.0.0.1:1/none"
+	const databaseURL = "postgres://user:hunter2@127.0.0.1:1/none"
 	for name, test := range map[string]struct {
-		url  string
-		args []string
-		code int
-		want string
+		databaseURL string
+		args        []string
+		code        int
+		want        string
 	}{
-		"nothing":        {url, nil, 2, "server keys create"},
-		"help":           {url, []string{"help"}, 0, "server keys create"},
-		"create help":    {url, []string{"create", "-h"}, 0, "server keys create"},
-		"unknown":        {url, []string{"delete"}, 2, "server keys create"},
-		"unknown flag":   {url, []string{"create", "--nam", "x"}, 2, "flag provided but not defined"},
-		"role":           {url, []string{"create", "--name", "x", "--role", "root"}, 2, "unknown role"},
-		"days":           {url, []string{"create", "--name", "x", "--expires-in", "-1d"}, 2, "number of days"},
-		"duration":       {url, []string{"create", "--name", "x", "--expires-in", "soon"}, 2, "invalid duration"},
-		"more arguments": {url, []string{"create", "--name", "my", "key"}, 2, "server keys create"},
-		"no id":          {url, []string{"revoke"}, 2, "server keys create"},
+		"nothing":        {databaseURL, nil, 2, "server keys create"},
+		"help":           {databaseURL, []string{"help"}, 0, "server keys create"},
+		"create help":    {databaseURL, []string{"create", "-h"}, 0, "server keys create"},
+		"unknown":        {databaseURL, []string{"delete"}, 2, "server keys create"},
+		"unknown flag":   {databaseURL, []string{"create", "--nam", "x"}, 2, "flag provided but not defined"},
+		"role":           {databaseURL, []string{"create", "--name", "x", "--role", "root"}, 2, "unknown role"},
+		"days":           {databaseURL, []string{"create", "--name", "x", "--expires-in", "-1d"}, 2, "number of days"},
+		"duration":       {databaseURL, []string{"create", "--name", "x", "--expires-in", "soon"}, 2, "invalid duration"},
+		"more arguments": {databaseURL, []string{"create", "--name", "my", "key"}, 2, "server keys create"},
+		"no id":          {databaseURL, []string{"revoke"}, 2, "server keys create"},
 		"no database":    {"", []string{"list"}, 1, database.URLVariable + " is not set"},
 		"invalid URL":    {"postgres://a:hunter2@b:c/d", []string{"list"}, 1, "invalid " + database.URLVariable},
-		"away":           {url, []string{"list"}, 1, "connect"},
+		"away":           {databaseURL, []string{"list"}, 1, "connect"},
 	} {
-		code, out, errOut := keysOf(t, test.url, test.args...)
+		code, out, errOut := keysOf(t, test.databaseURL, test.args...)
 		assert.Equal(t, test.code, code, name)
 		assert.Empty(t, out, name)
 		assert.Contains(t, errOut, test.want, name)
@@ -147,7 +148,9 @@ func TestUseDatabase(t *testing.T) {
 	tailoring.Status.RecommendationHistory = []autoscalingv1alpha1.RecommendationPoint{{Time: metav1.Now()}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tailoring).Build()
 
-	h := newHandler(api.NewHandler(c), handlerOptions{databaseKeys: apikey.NewStore(db), ready: db.Ready})
+	options := handlerOptions{clusterName: "home"}
+	options.useDatabase(db)
+	h := newHandler(api.NewHandler(c), options)
 	assert.Equal(t, http.StatusServiceUnavailable, do(h, http.MethodGet, "/readyz", nil, "").Code)
 	assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/healthz", nil, "").Code)
 
@@ -168,4 +171,43 @@ func TestUseDatabase(t *testing.T) {
 	assert.True(t, ready(), "a later outage doesn't take the server out of service")
 	cancel()
 	require.NoError(t, <-done)
+}
+
+// The API v2 behind the same middleware as everything else.
+func TestAPIV2(t *testing.T) {
+	const cluster = "arn:aws:eks:eu-central-1:123:cluster/prod"
+	tailoring := &autoscalingv1alpha1.Tailoring{ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: "web"}}
+	tailoring.Spec.Target = autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "web"}
+	clusterPath := "/api/v2/clusters/" + url.PathEscape(cluster)
+
+	h := testHandler(handlerOptions{clusterName: cluster}, tailoring)
+	workloadPath := clusterPath + "/namespaces/apps/workloads/Deployment/web"
+	for _, path := range []string{"/api/v2/clusters", clusterPath, workloadPath} {
+		rec := do(h, http.MethodGet, path, nil, "")
+		assert.Equal(t, http.StatusOK, rec.Code, path)
+		assert.Contains(t, rec.Body.String(), cluster)
+	}
+	for _, path := range []string{"/api/v2", "/api/v2/", "/api/v2/nothing"} {
+		rec := do(h, http.MethodGet, path, nil, "")
+		assert.Equal(t, http.StatusNotFound, rec.Code, path)
+		assert.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"), path)
+	}
+	assert.Equal(t, http.StatusMethodNotAllowed, do(h, http.MethodPost, "/api/v2/workloads", nil, "").Code)
+
+	h = testHandler(handlerOptions{
+		clusterName: cluster, apiKeys: testKeys, corsOrigins: []string{"https://ui.example.com"},
+	}, tailoring)
+	assert.Equal(t, http.StatusOK, do(h, http.MethodGet, "/api/v2/workloads", bearer(testAPIKey), "").Code)
+	for _, path := range []string{
+		"/api/v2/workloads", "/api/v2/openapi.yaml", "/api/v2/workloads?api_key=" + testAPIKey, "/api/v2/nothing",
+	} {
+		rec := do(h, http.MethodGet, path, nil, "")
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, path)
+		assert.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"), path)
+	}
+	rec := do(h, http.MethodOptions, "/api/v2/workloads", map[string]string{
+		"Origin": "https://ui.example.com", "Access-Control-Request-Method": "GET",
+	}, "")
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Equal(t, "https://ui.example.com", rec.Header().Get("Access-Control-Allow-Origin"))
 }

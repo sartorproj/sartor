@@ -43,6 +43,7 @@ import (
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
@@ -162,9 +163,9 @@ func main() {
 	apiHandler.SetControllerNamespace(controllerNamespace)
 	apiHandler.SetTargetKinds(targetKinds)
 	handler := &swapHandler{}
-	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP}
+	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName}
 	if db != nil {
-		options.databaseKeys, options.ready = apikey.NewStore(db), db.Ready
+		options.useDatabase(db)
 	}
 	if access.mcpAllowWrites {
 		options.mcpWrites = &service.ApplyOptions{
@@ -230,14 +231,19 @@ const mcpPath = "/mcp"
 
 type handlerOptions struct {
 	apiKeys map[string]bool
-	// databaseKeys are the API keys in the database, or nil without one.
+	// clusterName is the name of the cluster the server runs in.
+	clusterName string
+	// database is nil without one, as are databaseKeys, the API keys in it.
+	database     *database.DB
 	databaseKeys *apikey.Store
-	// ready tells whether the server can answer requests. Nil means always.
-	ready       func() bool
-	corsOrigins []string
-	enableMCP   bool
+	corsOrigins  []string
+	enableMCP    bool
 	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
 	mcpWrites *service.ApplyOptions
+}
+
+func (o *handlerOptions) useDatabase(db *database.DB) {
+	o.database, o.databaseKeys = db, apikey.NewStore(db)
 }
 
 // logMCP says at startup who can use the MCP server. mcpAuth is the deprecated
@@ -290,7 +296,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	})
 
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if opts.ready != nil && !opts.ready() {
+		if opts.database != nil && !opts.database.Ready() {
 			http.Error(w, "waiting for the database", http.StatusServiceUnavailable)
 			return
 		}
@@ -300,6 +306,11 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 
 	// Register API routes
 	apiHandler.RegisterRoutes(mux)
+	v2 := apiv2.New(apiv2.Options{
+		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
+	})
+	mux.Handle(auth.PathV2, v2)
+	mux.Handle(auth.PathV2+"/", v2)
 
 	if opts.enableMCP {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))

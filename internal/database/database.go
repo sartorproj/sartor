@@ -138,6 +138,11 @@ func (d *DB) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	return classify(pgx.BeginFunc(ctx, d.pool, fn))
 }
 
+// Ping asks the database whether it is there.
+func (d *DB) Ping(ctx context.Context) error {
+	return d.Query(ctx, func(pgx.Rows) error { return nil }, "SELECT 1")
+}
+
 // Query runs one statement and passes every row to scan.
 func (d *DB) Query(ctx context.Context, scan func(pgx.Rows) error, sql string, args ...any) error {
 	if !d.Ready() {

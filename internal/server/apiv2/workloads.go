@@ -1,0 +1,326 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package apiv2
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/service"
+)
+
+func (h *handler) clusters(ctx context.Context) ([]Cluster, error) {
+	items, err := h.tailorings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byName := map[string]*Cluster{h.Cluster: {Name: h.Cluster, Own: true}}
+	for _, w := range h.workloadsOf(items) {
+		c := byName[w.Cluster]
+		if c == nil {
+			c = &Cluster{Name: w.Cluster}
+			byName[w.Cluster] = c
+		}
+		c.Workloads++
+		if a := w.tailoring.Status.LastAnalysis; a != nil && (c.LastAnalysis == nil || a.Timestamp.After(*c.LastAnalysis)) {
+			c.LastAnalysis = utc(a.Timestamp.Time)
+		}
+	}
+	caller := auth.CallerOf(ctx)
+	clusters := make([]Cluster, 0, len(byName))
+	for name, c := range byName {
+		if caller.May(auth.Read, auth.Object{Cluster: name}) {
+			clusters = append(clusters, *c)
+		}
+	}
+	slices.SortFunc(clusters, func(a, b Cluster) int { return strings.Compare(a.Name, b.Name) })
+	return clusters, nil
+}
+
+func (h *handler) ListClusters(ctx context.Context, _ ListClustersRequestObject) (ListClustersResponseObject, error) {
+	clusters, err := h.clusters(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ListClusters200JSONResponse{Items: clusters}, nil
+}
+
+func (h *handler) GetCluster(ctx context.Context, r GetClusterRequestObject) (GetClusterResponseObject, error) {
+	if err := (path{cluster: r.Cluster}).allowed(ctx); err != nil {
+		return nil, err
+	}
+	clusters, err := h.clusters(ctx)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(clusters, func(c Cluster) bool { return c.Name == r.Cluster })
+	if i < 0 {
+		return nil, notFound("No workload with a Tailoring is in a cluster of this name")
+	}
+	return GetCluster200JSONResponse(clusters[i]), nil
+}
+
+// workloadPlace is the place of a workload in a list.
+type workloadPlace struct {
+	// Value is what the list is sorted by before the identity. Without one the
+	// workload comes last, in either order.
+	Value    *float64         `json:"v,omitempty"`
+	Workload history.Workload `json:"w"`
+}
+
+func (a workloadPlace) compare(b workloadPlace, order SortOrder) int {
+	switch {
+	case a.Value == nil && b.Value != nil:
+		return 1
+	case a.Value != nil && b.Value == nil:
+		return -1
+	}
+	c := compareIdentities(a.Workload, b.Workload)
+	if a.Value != nil {
+		c = cmp.Or(cmp.Compare(*a.Value, *b.Value), c)
+	}
+	if order == Desc {
+		return -c
+	}
+	return c
+}
+
+func placeOf(w history.Workload, s service.WorkloadSavings, by WorkloadSort) workloadPlace {
+	place := workloadPlace{Workload: w}
+	switch {
+	case by == WorkloadSortCPU && s.CPU != nil:
+		place.Value = &s.CPU.NetCores
+	case by == WorkloadSortMemory && s.Memory != nil:
+		place.Value = &s.Memory.NetGiB
+	case by == WorkloadSortCost && s.Cost != nil:
+		place.Value = &s.Cost.NetPerMonth
+	}
+	return place
+}
+
+type workloadRow struct {
+	managed
+	savings service.WorkloadSavings
+	place   workloadPlace
+}
+
+func (h *handler) ListWorkloads(ctx context.Context, r ListWorkloadsRequestObject) (ListWorkloadsResponseObject, error) {
+	p := r.Params
+	size, err := pageSize(p.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	token := p.PageToken
+	p.PageSize, p.PageToken = nil, nil
+	query := queryHash("workloads", p)
+	last, err := decodePageToken[workloadPlace](token, query)
+	if err != nil {
+		return nil, err
+	}
+	items, err := h.selected(ctx, p.Cluster, p.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	var prices service.SavingsPricing
+	h.Service.AddDefaultPrices(ctx, &prices)
+
+	var rows []workloadRow
+	var matching []autoscalingv1alpha1.Tailoring
+	for _, w := range h.workloadsOf(items) {
+		savings := service.SavingsOf(w.tailoring, prices)
+		if !matchesWorkload(p, w, savings) {
+			continue
+		}
+		rows = append(rows, workloadRow{w, savings, placeOf(w.Workload, savings, value(p.Sort, WorkloadSortWorkload))})
+		matching = append(matching, *w.tailoring)
+	}
+	order := value(p.Order, Asc)
+	slices.SortFunc(rows, func(a, b workloadRow) int { return a.place.compare(b.place, order) })
+	report := service.BuildSavings(matching, prices)
+	list := ListWorkloads200JSONResponse{Items: []Workload{}, Total: len(rows), Totals: report.Totals, Pricing: report.Pricing}
+	if last != nil {
+		rows = slices.DeleteFunc(rows, func(r workloadRow) bool { return r.place.compare(*last, order) <= 0 })
+	}
+	if len(rows) > size {
+		rows = rows[:size]
+		if list.NextPageToken, err = encodePageToken(query, rows[size-1].place); err != nil {
+			return nil, err
+		}
+	}
+	for _, row := range rows {
+		list.Items = append(list.Items, workloadOf(row.managed, row.savings))
+	}
+	return list, nil
+}
+
+// matchesWorkload tells whether the filters select w, besides cluster and
+// namespace.
+func matchesWorkload(p ListWorkloadsParams, w managed, s service.WorkloadSavings) bool {
+	if kinds := value(p.Kind, nil); len(kinds) > 0 &&
+		!slices.ContainsFunc(kinds, func(kind string) bool { return parseKind(kind).matches(w.Workload) }) {
+		return false
+	}
+	if directions := value(p.Direction, nil); len(directions) > 0 &&
+		(s.Direction == nil || !slices.Contains(directions, Direction(*s.Direction))) {
+		return false
+	}
+	if wanted := value(p.Autoscaler, nil); len(wanted) > 0 &&
+		(len(s.AutoscalerKinds) != 0 || !slices.Contains(wanted, None)) &&
+		!slices.ContainsFunc(s.AutoscalerKinds, func(kind string) bool { return slices.Contains(wanted, AutoscalerFilter(kind)) }) {
+		return false
+	}
+	if p.Conflicts != nil && *p.Conflicts != (s.AutoscalerConflicts > 0) || p.Included != nil && *p.Included != s.Included {
+		return false
+	}
+	search := strings.ToLower(strings.TrimSpace(value(p.Search, "")))
+	return strings.Contains(strings.ToLower(w.Name), search) || strings.Contains(strings.ToLower(w.tailoring.Name), search)
+}
+
+func workloadOf(w managed, s service.WorkloadSavings) Workload {
+	t := w.tailoring
+	summary := service.SummaryOf(t)
+	out := Workload{
+		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: optional(w.Component),
+		Tailoring:           refOf(t),
+		FitProfile:          summary.FitProfile,
+		Paused:              summary.Paused,
+		Ready:               stateOf(summary.ReadyCondition, summary.NotReadyReason, summary.NotReadyMessage),
+		Analyzed:            stateOf(summary.AnalyzedCondition, summary.AnalyzedReason, summary.AnalyzedMessage),
+		LastAnalysis:        lastAnalysis(t),
+		NextAnalysis:        timeOf(t.Status.NextAnalysisTime),
+		ConsecutiveFailures: int(summary.ConsecutiveFailures),
+		Provisioning:        optional(summary.Provisioning),
+		Containers:          summary.ContainerCount,
+		Replicas:            s.Replicas,
+		PodSecondsPerDay:    s.PodSecondsPerDay,
+		Savings: WorkloadSavings{
+			Included: s.Included, ExcludedReason: s.ExcludedReason, Direction: (*Direction)(s.Direction),
+			CPU: s.CPU, Memory: s.Memory, Cost: s.Cost,
+		},
+		Autoscalers:         s.AutoscalerKinds,
+		AutoscalerConflicts: s.AutoscalerConflicts,
+		PullRequest:         service.PullRequestOf(t),
+		GitOps:              summary.GitOps,
+	}
+	if len(w.others) > 0 {
+		out.OtherTailorings = &w.others
+	}
+	if c := meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypeTargetFound); c != nil {
+		found := c.Status == metav1.ConditionTrue
+		out.TargetFound = &found
+	}
+	if summary.ConfidenceScore != nil {
+		out.Confidence = &ConfidenceSummary{Score: *summary.ConfidenceScore, Level: summary.ConfidenceLevel}
+	}
+	if t.Status.LastAnalysis != nil {
+		out.Signals = &Signals{
+			OomKills: summary.OOMKills, MaxCPUThrottledPercent: summary.MaxCPUThrottledPercent,
+			NoCPULimit: optional(summary.NoCPULimit), Incomplete: optional(summary.SignalsUnknown),
+		}
+	}
+	if r := t.Status.ProfileRecommendation; r != nil {
+		out.ProfileFit = &ProfileFit{Pattern: r.Pattern, Strategy: r.Strategy, Confidence: r.Confidence, MatchesActive: r.MatchesActive}
+	}
+	return out
+}
+
+func stateOf(status, reason, message string) *State {
+	if status == "" {
+		return nil
+	}
+	return &State{Status: status, Reason: optional(reason), Message: optional(message)}
+}
+
+func timeOf(t *metav1.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	return utc(t.Time)
+}
+
+func lastAnalysis(t *autoscalingv1alpha1.Tailoring) *time.Time {
+	if t.Status.LastAnalysis == nil {
+		return nil
+	}
+	return timeOf(&t.Status.LastAnalysis.Timestamp)
+}
+
+func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (GetWorkloadResponseObject, error) {
+	found, err := h.workloadAt(ctx, path{r.Cluster, r.Namespace, r.Kind, r.Name, r.Params.Component})
+	if err != nil {
+		return nil, err
+	}
+	var prices service.SavingsPricing
+	h.Service.AddDefaultPrices(ctx, &prices)
+	w := workloadOf(found, service.SavingsOf(found.tailoring, prices))
+	status := found.tailoring.Status
+	out := GetWorkload200JSONResponse{
+		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
+		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, Paused: w.Paused,
+		TargetFound: w.TargetFound, Ready: w.Ready, Analyzed: w.Analyzed, LastAnalysis: w.LastAnalysis, NextAnalysis: w.NextAnalysis,
+		ConsecutiveFailures: w.ConsecutiveFailures, Provisioning: w.Provisioning, Containers: w.Containers,
+		Replicas: w.Replicas, PodSecondsPerDay: w.PodSecondsPerDay, Savings: w.Savings, Confidence: w.Confidence,
+		Autoscalers: w.Autoscalers, AutoscalerConflicts: w.AutoscalerConflicts, PullRequest: w.PullRequest, GitOps: w.GitOps,
+		Signals: w.Signals, ProfileFit: w.ProfileFit,
+
+		Conditions: status.Conditions, Scaling: status.Scaling, ProfileRecommendation: status.ProfileRecommendation,
+	}
+	if out.Conditions == nil {
+		out.Conditions = []Condition{}
+	}
+	if len(status.Autoscalers) > 0 {
+		out.AutoscalerDetails = &status.Autoscalers
+	}
+	if a := status.LastAnalysis; a != nil && len(a.Signals) > 0 {
+		out.ContainerSignals = &a.Signals
+	}
+	if prices.Priced() || prices.Note != "" {
+		out.Pricing = &prices
+	}
+	return out, nil
+}
+
+func (h *handler) GetRecommendation(ctx context.Context, r GetRecommendationRequestObject) (GetRecommendationResponseObject, error) {
+	found, err := h.workloadAt(ctx, path{r.Cluster, r.Namespace, r.Kind, r.Name, r.Params.Component})
+	if err != nil {
+		return nil, err
+	}
+	rec := service.RecommendationOf(found.tailoring)
+	out := GetRecommendation200JSONResponse{
+		Workload: identityOf(found.Workload), Tailoring: rec.Tailoring, AnalyzedAt: timeOf(rec.AnalyzedAt),
+		Containers: rec.Containers, EstimatedSaving: rec.EstimatedSaving, Reason: rec.Reason, Confidence: rec.Confidence,
+		Applicable: rec.Applicable, NotApplicableReason: optional(rec.NotApplicableReason),
+		NotApplicableMessage: optional(rec.NotApplicableMessage), PullRequest: rec.PullRequest,
+	}
+	if a := found.tailoring.Status.LastAnalysis; a != nil {
+		out.AnalysisWindow = optional(a.AnalysisWindow.Duration.String())
+		if a.Explanation != nil {
+			out.Strategy, out.Explanation = optional(a.Explanation.Strategy), a.Explanation
+		}
+	}
+	return out, nil
+}

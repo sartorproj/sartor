@@ -1,0 +1,9 @@
+# What oapi-codegen generates from v2.yaml: run "make generate-api".
+package: apiv2
+output: ../../internal/server/apiv2/openapi.gen.go
+generate:
+  std-http-server: true
+  strict-server: true
+  models: true
+output-options:
+  name-normalizer: ToCamelCaseWithInitialisms

@@ -175,6 +175,12 @@ func workloadDirection(netMilli, netBytes float64) string {
 	}
 }
 
+// SavingsOf returns what the last analysis of t would save.
+func SavingsOf(t *autoscalingv1alpha1.Tailoring, prices SavingsPricing) WorkloadSavings {
+	ts, reason := evaluateSavings(t)
+	return buildWorkloadRow(t, ts, reason, prices)
+}
+
 // buildWorkloadRow builds the row of Tailoring t from the result of
 // evaluateSavings.
 func buildWorkloadRow(t *autoscalingv1alpha1.Tailoring, ts tailoringSavings, reason string, prices SavingsPricing) WorkloadSavings {

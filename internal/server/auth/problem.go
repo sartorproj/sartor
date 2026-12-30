@@ -32,6 +32,8 @@ const (
 	CodeKeyInvalid          = "api_key_invalid"
 	CodeForbidden           = "forbidden"
 	CodeNotFound            = "not_found"
+	CodeAtelierNotFound     = "atelier_not_found"
+	CodeNotAnalyzed         = "not_analyzed"
 	CodeMethodNotAllowed    = "method_not_allowed"
 	CodeInternal            = "internal_error"
 	CodeDatabaseUnavailable = "database_unavailable"

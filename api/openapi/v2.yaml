@@ -1,0 +1,1370 @@
+openapi: 3.0.3
+info:
+  title: Sartor API
+  version: v2
+  description: |
+    Reads what Sartor knows about the workloads of one or several clusters.
+
+    **Compatibility.** Within v2, fields, endpoints, optional parameters and
+    values of enumerations can be added. Ignore what you don't know. Nothing is
+    removed or changes its meaning.
+
+    **Names.** A workload is named by its cluster, namespace, kind and name, and
+    by its component when several parts of it are sized on their own. The cluster
+    that Sartor runs in has the name set with `--cluster-name`.
+
+    **Errors** are `application/problem+json` (RFC 9457). Act on `code`, not on
+    `detail`.
+
+    **Units.** CPU is in cores and memory in GiB, unless the field says
+    otherwise. Times are RFC 3339 in UTC; the `timestamp` of a time series is in
+    Unix seconds. Costs are in the currency of `pricing`, or in that of your own
+    prices if it names none.
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+servers:
+  - url: /api/v2
+security:
+  - bearer: []
+  - header: []
+  - {}
+tags:
+  - name: server
+  - name: clusters
+  - name: workloads
+  - name: changes
+  - name: analytics
+
+paths:
+  /server-info:
+    get:
+      operationId: getServerInfo
+      tags: [server]
+      summary: What this server offers, and what the caller may do
+      responses:
+        "200":
+          description: The server
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ServerInfo"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /openapi.yaml:
+    get:
+      operationId: getSpecification
+      tags: [server]
+      summary: This document
+      responses:
+        "200":
+          description: The OpenAPI document
+          content:
+            application/yaml:
+              schema: {type: string}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters:
+    get:
+      operationId: listClusters
+      tags: [clusters]
+      summary: The clusters with workloads, and the one Sartor runs in
+      responses:
+        "200":
+          description: The clusters, sorted by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClusterList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}:
+    parameters:
+      - $ref: "#/components/parameters/ClusterPath"
+    get:
+      operationId: getCluster
+      tags: [clusters]
+      summary: One cluster
+      responses:
+        "200":
+          description: The cluster
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Cluster"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /workloads:
+    get:
+      operationId: listWorkloads
+      tags: [workloads]
+      summary: The workloads that have a Tailoring
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/NamespaceFilter"
+        - $ref: "#/components/parameters/KindFilter"
+        - name: search
+          in: query
+          description: Part of the name of the workload or of its Tailoring, in upper or lower case.
+          schema: {type: string, maxLength: 253}
+        - name: direction
+          in: query
+          description: Where the requests go. Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/Direction"}
+        - name: autoscaler
+          in: query
+          description: Which autoscalers the workload has. Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/AutoscalerFilter"}
+        - name: conflicts
+          in: query
+          description: Whether its autoscalers conflict with the recommendation.
+          schema: {type: boolean}
+        - name: included
+          in: query
+          description: Whether it counts in the savings.
+          schema: {type: boolean}
+        - name: sort
+          in: query
+          description: |
+            `workload` sorts by cluster, namespace, kind, name and component. The
+            others sort by the net saving; workloads without one come last.
+          schema:
+            type: string
+            enum: [workload, cpu, memory, cost]
+            default: workload
+            x-go-type-name: WorkloadSort
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+            x-go-type-name: SortOrder
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the workloads
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WorkloadList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}:
+    parameters: &workload
+      - $ref: "#/components/parameters/ClusterPath"
+      - $ref: "#/components/parameters/NamespacePath"
+      - $ref: "#/components/parameters/KindPath"
+      - $ref: "#/components/parameters/NamePath"
+      - $ref: "#/components/parameters/ComponentQuery"
+    get:
+      operationId: getWorkload
+      tags: [workloads]
+      summary: One workload
+      responses:
+        "200":
+          description: The workload
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WorkloadDetail"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation:
+    parameters: *workload
+    get:
+      operationId: getRecommendation
+      tags: [workloads]
+      summary: The current recommendation for a workload, and how it was calculated
+      responses:
+        "200":
+          description: The recommendation. Before the first analysis it has no containers, and `reason` says so.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Recommendation"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/history:
+    parameters: *workload
+    get:
+      operationId: getHistory
+      tags: [workloads]
+      summary: The recommendations of the last months, one for each day
+      description: |
+        With a database Sartor keeps them for 400 days, also after the workload or
+        its Tailoring was deleted. Without one it keeps the last weeks.
+      responses:
+        "200":
+          description: The recommendations, oldest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/History"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/metrics:
+    parameters: *workload
+    get:
+      operationId: getMetrics
+      tags: [workloads]
+      summary: The usage of one container over time
+      parameters:
+        - $ref: "#/components/parameters/ContainerQuery"
+        - $ref: "#/components/parameters/ResourceQuery"
+        - name: window
+          in: query
+          description: How far to look back, as a Go duration of at most 744h.
+          schema: {type: string, default: 1h}
+          example: 24h
+        - name: aggregation
+          in: query
+          description: How to put the pods together.
+          schema:
+            type: string
+            enum: [max, avg, sum]
+            default: max
+            x-go-type-name: Aggregation
+        - name: podCount
+          in: query
+          description: Whether to count the pods too.
+          schema: {type: boolean, default: false}
+      responses:
+        "200":
+          description: The usage. Without samples it has no points, and `reason` says why.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UsageSeries"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/forecast:
+    parameters: *workload
+    get:
+      operationId: getForecast
+      tags: [workloads]
+      summary: A forecast of the usage of one container
+      parameters:
+        - $ref: "#/components/parameters/ContainerQuery"
+        - $ref: "#/components/parameters/ResourceQuery"
+        - name: window
+          in: query
+          description: How far to look back, as a Go duration of at most 744h.
+          schema: {type: string, default: 168h}
+        - name: horizon
+          in: query
+          description: How far to look ahead, as a Go duration of at most 168h. It can't be longer than `window`.
+          schema: {type: string, default: 24h}
+        - name: confidence
+          in: query
+          description: How sure the interval around the forecast is, above 0 and below 1.
+          schema: {type: number, format: double, default: 0.95}
+      responses:
+        "200":
+          description: The forecast. When there is none, `fallbackReason` says why.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Forecast"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /changes:
+    get:
+      operationId: listChanges
+      tags: [changes]
+      summary: The pull and merge requests that Sartor opened
+      description: |
+        With a database Sartor keeps them for 400 days, also after the workload or
+        its Tailoring was deleted. Without one it keeps the last ones of each
+        Tailoring.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - name: namespace
+          in: query
+          description: The namespace of the workload.
+          schema: {type: string}
+        - name: kind
+          in: query
+          description: The kind of the workload, as `Kind` or `Kind.group`.
+          schema: {type: string}
+        - name: name
+          in: query
+          description: The name of the workload.
+          schema: {type: string}
+        - $ref: "#/components/parameters/ComponentQuery"
+        - name: state
+          in: query
+          schema: {$ref: "#/components/schemas/ChangeState"}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the changes, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ChangeList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /analytics/savings:
+    get:
+      operationId: getSavings
+      tags: [analytics]
+      summary: What the current recommendations would save
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/NamespaceFilter"
+      responses:
+        "200":
+          description: The savings in total, by cluster and by namespace
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Savings"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /analytics/top-gains:
+    get:
+      operationId: getTopGains
+      tags: [analytics]
+      summary: The containers with the most to save
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/NamespaceFilter"
+        - name: limit
+          in: query
+          description: How many containers each list has at most.
+          schema: {type: integer, minimum: 1, maximum: 200, default: 20}
+      responses:
+        "200":
+          description: The containers, the largest saving first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TopGains"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /analytics/verified-savings:
+    get:
+      operationId: getVerifiedSavings
+      tags: [analytics]
+      summary: What the merged changes saved without harm to the workloads
+      description: It covers the changes that are in the status of a Tailoring, not older ones.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/NamespaceFilter"
+      responses:
+        "200":
+          description: The savings and the merged changes
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/VerifiedSavings"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /analytics/fleet:
+    get:
+      operationId: getFleet
+      tags: [analytics]
+      summary: Requests, limits and usage of all workloads over time
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/NamespaceFilter"
+        - name: scope
+          in: query
+          description: "`managed` covers the workloads with a Tailoring, `all` every pod."
+          schema:
+            type: string
+            enum: [managed, all]
+            default: managed
+            x-go-type-name: FleetScope
+        - name: window
+          in: query
+          schema:
+            type: string
+            enum: [168h, 336h, 720h]
+            default: 168h
+            x-go-type-name: FleetWindow
+      responses:
+        "200":
+          description: The totals. Ask again when `partial` is true.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Fleet"}
+        default: {$ref: "#/components/responses/Problem"}
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: An API key. Nothing is needed as long as the server has no API keys.
+    header:
+      type: apiKey
+      in: header
+      name: X-API-Key
+
+  parameters:
+    ClusterPath:
+      name: cluster
+      in: path
+      required: true
+      description: The name of the cluster.
+      schema: {type: string}
+    NamespacePath:
+      name: namespace
+      in: path
+      required: true
+      description: The namespace of the workload.
+      schema: {type: string}
+    KindPath:
+      name: kind
+      in: path
+      required: true
+      description: |
+        The kind of the workload, spelled as in Kubernetes. Add the API group when
+        several have a kind of this name, as in `Cluster.postgresql.cnpg.io`.
+      schema: {type: string}
+      example: Deployment
+    NamePath:
+      name: name
+      in: path
+      required: true
+      description: The name of the workload.
+      schema: {type: string}
+    ComponentQuery:
+      name: component
+      in: query
+      description: The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+      schema: {type: string}
+    ContainerQuery:
+      name: container
+      in: query
+      required: true
+      schema: {type: string}
+    ResourceQuery:
+      name: resource
+      in: query
+      required: true
+      schema: {$ref: "#/components/schemas/Resource"}
+    ClusterFilter:
+      name: cluster
+      in: query
+      description: Only workloads in this cluster. Can be repeated.
+      schema:
+        type: array
+        items: {type: string}
+    NamespaceFilter:
+      name: namespace
+      in: query
+      description: Only workloads in this namespace. Can be repeated.
+      schema:
+        type: array
+        items: {type: string}
+    KindFilter:
+      name: kind
+      in: query
+      description: Only workloads of this kind, as `Kind` or `Kind.group`. Can be repeated.
+      schema:
+        type: array
+        items: {type: string}
+    PageSize:
+      name: pageSize
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    PageToken:
+      name: pageToken
+      in: query
+      description: |
+        `nextPageToken` of the page before. All other parameters except `pageSize`
+        have to be the same as there.
+      schema: {type: string}
+
+  responses:
+    Problem:
+      description: The request failed
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+
+  schemas:
+    Problem:
+      type: object
+      required: [title, status, code, detail]
+      x-go-type: auth.Problem
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/server/auth}
+      properties:
+        title: {type: string}
+        status: {type: integer}
+        code:
+          type: string
+          description: |
+            What went wrong: `invalid_parameter`, `invalid_page_token`,
+            `ambiguous_workload`, `api_key_required`, `api_key_invalid`,
+            `forbidden`, `not_found`, `atelier_not_found`, `not_analyzed`,
+            `method_not_allowed`, `database_unavailable`, `timeout` or
+            `internal_error`. There can be others.
+        detail: {type: string}
+        choices:
+          type: array
+          description: Values to choose from, for example the components of the workload.
+          items: {type: string}
+
+    ServerInfo:
+      type: object
+      required: [version, cluster, database, missing, caller]
+      properties:
+        version: {type: string}
+        cluster:
+          type: string
+          description: The name of the cluster Sartor runs in.
+        database:
+          $ref: "#/components/schemas/DatabaseState"
+        missing:
+          type: array
+          description: What this server can't do, and why.
+          items: {$ref: "#/components/schemas/MissingFeature"}
+        caller:
+          $ref: "#/components/schemas/Caller"
+    DatabaseState:
+      type: string
+      description: "`none` when the server has no database, `unavailable` when it can't be reached or isn't ready yet."
+      enum: [none, ready, unavailable]
+      x-enum-varnames: [DatabaseNone, DatabaseReady, DatabaseUnavailable]
+    MissingFeature:
+      type: object
+      required: [feature, reason]
+      properties:
+        feature:
+          type: string
+          description: "`apiKeys` or `longHistory`."
+        reason: {type: string}
+    Caller:
+      type: object
+      required: [role, authenticated]
+      properties:
+        role:
+          type: string
+          description: "`viewer`, `operator` or `admin`."
+        clusters:
+          type: array
+          description: The only clusters the caller can see. Absent when that is all of them.
+          items: {type: string}
+        authenticated:
+          type: boolean
+          description: False when the server has no API keys, so that everybody can do everything.
+
+    Cluster:
+      type: object
+      required: [name, own, workloads]
+      properties:
+        name: {type: string}
+        own:
+          type: boolean
+          description: Whether Sartor runs in it.
+        workloads:
+          type: integer
+          description: How many workloads in it have a Tailoring.
+        lastAnalysis:
+          type: string
+          format: date-time
+          description: When the last one of them was analyzed.
+    ClusterList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Cluster"}
+
+    WorkloadIdentity:
+      type: object
+      required: [cluster, namespace, group, kind, name]
+      properties:
+        cluster: {type: string}
+        namespace: {type: string}
+        group:
+          type: string
+          description: The API group of the kind, empty for the core group.
+        kind: {type: string}
+        name: {type: string}
+        component:
+          type: string
+          description: The part of the workload that is sized, for kinds with several.
+    TailoringRef:
+      type: object
+      required: [namespace, name]
+      x-go-type: service.TailoringRef
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        namespace: {type: string}
+        name: {type: string}
+    State:
+      type: object
+      description: A condition of the Tailoring.
+      required: [status]
+      properties:
+        status:
+          type: string
+          description: "`True`, `False` or `Unknown`."
+        reason: {type: string}
+        message: {type: string}
+    Direction:
+      type: string
+      description: "`over` means that the workload requests too much, `under` too little, `mixed` one of each."
+      enum: [over, under, unchanged, mixed]
+    AutoscalerFilter:
+      type: string
+      enum: [HPA, KEDA, VPA, none]
+    Resource:
+      type: string
+      enum: [cpu, memory]
+      x-enum-varnames: [ResourceCPU, ResourceMemory]
+
+    Workload:
+      allOf:
+        - $ref: "#/components/schemas/WorkloadIdentity"
+        - type: object
+          required: [tailoring, fitProfile, paused, consecutiveFailures, containers, savings, autoscalers, autoscalerConflicts]
+          properties:
+            tailoring:
+              $ref: "#/components/schemas/TailoringRef"
+            otherTailorings:
+              type: array
+              description: Other Tailorings of the same workload. What is shown here is of the oldest one.
+              items: {$ref: "#/components/schemas/TailoringRef"}
+            fitProfile:
+              type: string
+              description: The name of the FitProfile it is analyzed with.
+            paused: {type: boolean}
+            targetFound:
+              type: boolean
+              description: Whether the last analysis found the workload. Absent before that.
+            ready:
+              allOf: [{$ref: "#/components/schemas/State"}]
+              description: Whether all is well. Reason and message are about the first thing to fix. Absent before the first analysis.
+            analyzed:
+              allOf: [{$ref: "#/components/schemas/State"}]
+              description: Whether the last analysis succeeded. Absent before that.
+            lastAnalysis: {type: string, format: date-time}
+            nextAnalysis: {type: string, format: date-time}
+            consecutiveFailures:
+              type: integer
+              description: How many analyses failed since the last one that succeeded.
+            provisioning:
+              type: string
+              description: "How the requests relate to the usage: `ok`, `overProvisioned`, `underProvisioned` or `unknown`."
+            containers:
+              type: integer
+              description: How many containers were analyzed.
+            replicas:
+              type: integer
+              format: int32
+              description: Absent when unknown and for pods that run to completion.
+            podSecondsPerDay:
+              type: integer
+              format: int64
+              description: How long the pods of a workload that runs to completion run in a day, together.
+            savings:
+              $ref: "#/components/schemas/WorkloadSavings"
+            confidence:
+              $ref: "#/components/schemas/ConfidenceSummary"
+            autoscalers:
+              type: array
+              description: "`HPA`, `KEDA` and `VPA`, as far as the workload has them. The HPA of a ScaledObject counts as KEDA."
+              items: {type: string}
+            autoscalerConflicts:
+              type: integer
+              description: How many conflicts there are between its autoscalers and the recommendation.
+            pullRequest:
+              $ref: "#/components/schemas/PullRequest"
+            gitOps:
+              $ref: "#/components/schemas/GitOps"
+            signals:
+              $ref: "#/components/schemas/Signals"
+            profileFit:
+              $ref: "#/components/schemas/ProfileFit"
+    WorkloadSavings:
+      type: object
+      description: What the recommendation would save, for all replicas together.
+      required: [included]
+      properties:
+        included:
+          type: boolean
+          description: Whether the workload counts in the totals.
+        excludedReason:
+          type: string
+          description: "Why not: `noAnalysis`, `targetNotFound`, `noReplicas` or `noCurrentRequest`."
+        direction: {$ref: "#/components/schemas/Direction"}
+        cpu: {$ref: "#/components/schemas/WorkloadCPU"}
+        memory: {$ref: "#/components/schemas/WorkloadMemory"}
+        cost: {$ref: "#/components/schemas/Cost"}
+    WorkloadCPU:
+      type: object
+      description: In cores.
+      required: [currentPerPodCores, recommendedPerPodCores, totalRequestedCores, totalRecommendedCores, reclaimableCores, increaseCores, netCores, netPercent]
+      x-go-type: service.WorkloadCPU
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        currentPerPodCores: {type: number}
+        recommendedPerPodCores: {type: number}
+        totalRequestedCores: {type: number}
+        totalRecommendedCores: {type: number}
+        reclaimableCores: {type: number, description: The sum of the requests that go down.}
+        increaseCores: {type: number, description: The sum of the requests that go up.}
+        netCores: {type: number, description: What is left of the first after the second.}
+        netPercent: {type: number, nullable: true}
+    WorkloadMemory:
+      type: object
+      description: In GiB.
+      required: [currentPerPodGiB, recommendedPerPodGiB, totalRequestedGiB, totalRecommendedGiB, reclaimableGiB, increaseGiB, netGiB, netPercent]
+      x-go-type: service.WorkloadMemory
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        currentPerPodGiB: {type: number}
+        recommendedPerPodGiB: {type: number}
+        totalRequestedGiB: {type: number}
+        totalRecommendedGiB: {type: number}
+        reclaimableGiB: {type: number}
+        increaseGiB: {type: number}
+        netGiB: {type: number}
+        netPercent: {type: number, nullable: true}
+    Cost:
+      type: object
+      description: Absent when there is no price.
+      required: [reclaimablePerHour, increasePerHour, netPerHour, reclaimablePerMonth, increasePerMonth, netPerMonth]
+      x-go-type: service.CostSavings
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        reclaimablePerHour: {type: number}
+        increasePerHour: {type: number}
+        netPerHour: {type: number}
+        reclaimablePerMonth: {type: number, description: A month has 730 hours.}
+        increasePerMonth: {type: number}
+        netPerMonth: {type: number}
+    ConfidenceSummary:
+      type: object
+      description: How well the measured usage represents the workload.
+      required: [score, level]
+      properties:
+        score: {type: integer, format: int32, minimum: 0, maximum: 100}
+        level: {type: string, description: "`high`, `medium` or `low`."}
+    PullRequest:
+      type: object
+      description: The last pull or merge request for the workload.
+      x-go-type: service.PullRequest
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        provider: {type: string, description: "The Git provider, such as `github` or `gitlab`."}
+        number: {type: integer}
+        url: {type: string}
+        state: {type: string}
+        branch: {type: string}
+    GitOps:
+      type: object
+      description: The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
+      required: [owners]
+      x-go-type: autoscalingv1alpha1.GitOpsStatus
+      x-go-type-import: &types {name: autoscalingv1alpha1, path: github.com/sartorproj/sartor/api/v1alpha1}
+      properties:
+        owners:
+          type: array
+          items:
+            type: object
+            required: [tool, kind, name]
+            properties:
+              tool: {type: string, description: "`flux` or `argocd`."}
+              kind: {type: string}
+              namespace: {type: string}
+              name: {type: string}
+              suspended: {type: boolean}
+              ready: {type: boolean}
+        warnings:
+          type: array
+          items:
+            type: object
+            required: [reason, message]
+            properties:
+              reason: {type: string}
+              message: {type: string}
+        note: {type: string}
+    Signals:
+      type: object
+      description: Signs of too little cpu or memory in the analyzed time.
+      properties:
+        oomKills:
+          type: integer
+          format: int32
+          description: Of all containers together. Absent when unknown.
+        maxCpuThrottledPercent:
+          type: integer
+          format: int32
+          description: Of the container that is throttled the most. Absent when unknown.
+        noCpuLimit:
+          type: boolean
+          description: True when no container has a cpu limit, so that none can be throttled.
+        incomplete:
+          type: boolean
+          description: True when something about at least one container is unknown.
+    ProfileFit:
+      type: object
+      description: Which strategy suits the usage.
+      required: [pattern, strategy, confidence, matchesActive]
+      properties:
+        pattern: {type: string}
+        strategy: {type: string}
+        confidence: {type: integer, format: int32}
+        matchesActive:
+          type: boolean
+          description: Whether it is the strategy of the FitProfile in use.
+
+    WorkloadList:
+      type: object
+      required: [items, total, totals]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Workload"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+        total:
+          type: integer
+          description: How many workloads there are on all pages.
+        totals:
+          allOf: [{$ref: "#/components/schemas/Amounts"}]
+          description: The savings on all pages.
+        pricing: {$ref: "#/components/schemas/Pricing"}
+
+    WorkloadDetail:
+      allOf:
+        - $ref: "#/components/schemas/Workload"
+        - type: object
+          required: [conditions]
+          properties:
+            conditions:
+              type: array
+              description: The conditions of the Tailoring.
+              items: {$ref: "#/components/schemas/Condition"}
+            autoscalerDetails:
+              type: array
+              description: The autoscalers, as in `status.autoscalers` of the Tailoring.
+              items: {$ref: "#/components/schemas/Autoscaler"}
+            scaling:
+              type: object
+              description: How the autoscalers and the recommendation go together, as in `status.scaling` of the Tailoring.
+              additionalProperties: true
+              x-go-type: autoscalingv1alpha1.ScalingSummary
+              x-go-type-import: *types
+            containerSignals:
+              type: array
+              description: The signals of each container.
+              items: {$ref: "#/components/schemas/ContainerSignals"}
+            profileRecommendation:
+              type: object
+              description: Why the strategy suits the usage, as in `status.profileRecommendation` of the Tailoring.
+              additionalProperties: true
+              x-go-type: autoscalingv1alpha1.ProfileRecommendation
+              x-go-type-import: *types
+            pricing: {$ref: "#/components/schemas/Pricing"}
+    Condition:
+      type: object
+      required: [type, status, lastTransitionTime, reason, message]
+      x-go-type: metav1.Condition
+      x-go-type-import: {name: metav1, path: k8s.io/apimachinery/pkg/apis/meta/v1}
+      properties:
+        type: {type: string}
+        status: {type: string}
+        observedGeneration: {type: integer, format: int64}
+        lastTransitionTime: {type: string, format: date-time, nullable: true}
+        reason: {type: string}
+        message: {type: string}
+    Autoscaler:
+      type: object
+      required: [kind]
+      additionalProperties: true
+      x-go-type: autoscalingv1alpha1.DetectedAutoscaler
+      x-go-type-import: *types
+      properties:
+        kind: {type: string}
+        name: {type: string}
+    ContainerSignals:
+      type: object
+      required: [name]
+      x-go-type: autoscalingv1alpha1.ContainerSignals
+      x-go-type-import: *types
+      properties:
+        name: {type: string}
+        cpuThrottledPercent: {type: integer, format: int32}
+        noCPULimit: {type: boolean}
+        oomKills: {type: integer, format: int32}
+        lastOOMKill: {type: string, format: date-time}
+        restarts: {type: integer, format: int32}
+
+    Recommendation:
+      type: object
+      required: [workload, tailoring, containers, estimatedSaving, reason, applicable]
+      properties:
+        workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+        tailoring: {$ref: "#/components/schemas/TailoringRef"}
+        analyzedAt: {type: string, format: date-time}
+        analysisWindow: {type: string, description: "How much usage was analyzed, as a Go duration."}
+        strategy: {type: string}
+        containers:
+          type: array
+          items: {$ref: "#/components/schemas/ContainerRecommendation"}
+        estimatedSaving: {$ref: "#/components/schemas/EstimatedSaving"}
+        reason:
+          type: string
+          description: A summary of the explanation.
+        confidence: {$ref: "#/components/schemas/Confidence"}
+        applicable:
+          type: boolean
+          description: Whether it can be written to Git now.
+        notApplicableReason: {type: string}
+        notApplicableMessage: {type: string}
+        pullRequest: {$ref: "#/components/schemas/PullRequest"}
+        explanation:
+          type: object
+          description: How each value was calculated, as in `status.lastAnalysis.explanation` of the Tailoring.
+          additionalProperties: true
+          x-go-type: autoscalingv1alpha1.RecommendationExplanation
+          x-go-type-import: *types
+    ContainerRecommendation:
+      type: object
+      required: [name, current, recommended]
+      x-go-type: service.ContainerResources
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        name: {type: string}
+        role: {type: string, description: "`Init` or `Sidecar` for an init container."}
+        current: {$ref: "#/components/schemas/ContainerResources"}
+        recommended: {$ref: "#/components/schemas/ContainerResources"}
+        guards:
+          type: array
+          description: The limits that the recommendation was kept in.
+          items:
+            type: object
+            required: [guard, resource, clamped, message]
+            properties:
+              guard: {type: string}
+              resource: {type: string}
+              clamped: {type: boolean, description: Whether it changed the value.}
+              message: {type: string}
+        warnings:
+          type: array
+          items: {type: string}
+    ContainerResources:
+      type: object
+      x-go-type: autoscalingv1alpha1.ResourceRequirements
+      x-go-type-import: *types
+      properties:
+        requests: {$ref: "#/components/schemas/ResourceValues"}
+        limits: {$ref: "#/components/schemas/ResourceValues"}
+    ResourceValues:
+      type: object
+      description: Kubernetes quantities, such as `250m` or `512Mi`.
+      x-go-type: autoscalingv1alpha1.ResourceValues
+      x-go-type-import: *types
+      properties:
+        cpu: {type: string}
+        memory: {type: string}
+    EstimatedSaving:
+      type: object
+      description: The current requests minus the recommended ones, for all replicas. Negative when they go up.
+      x-go-type: service.EstimatedSaving
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        replicas: {type: integer, format: int32}
+        podSecondsPerDay: {type: integer, format: int64}
+        cpuCores: {type: number}
+        memoryGiB: {type: number}
+        unavailable:
+          type: string
+          description: "Why there is none: `noAnalysis`, `targetNotFound`, `noReplicas` or `noCurrentRequest`."
+    Confidence:
+      type: object
+      required: [score, level]
+      x-go-type: service.Confidence
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        score: {type: integer, format: int32}
+        level: {type: string, description: "`high`, `medium` or `low`."}
+        reasons:
+          type: array
+          items:
+            type: object
+            required: [code, message, impact]
+            properties:
+              code: {type: string}
+              message: {type: string}
+              impact: {type: integer, format: int32}
+
+    History:
+      type: object
+      required: [workload, items]
+      properties:
+        workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/HistoryPoint"}
+    HistoryPoint:
+      type: object
+      required: [time]
+      x-go-type: autoscalingv1alpha1.RecommendationPoint
+      x-go-type-import: *types
+      properties:
+        time: {type: string, format: date-time, description: When the last analysis of the day was.}
+        replicas: {type: integer, format: int32}
+        podSecondsPerDay: {type: integer, format: int64}
+        cpuRequestMilli: {type: integer, format: int64, description: The recommended request of one pod in millicores.}
+        memoryRequestMiB: {type: integer, format: int64, description: The recommended request of one pod in MiB.}
+
+    UsageSeries:
+      type: object
+      required: [aggregation, resourceType, unit, stepSeconds, points, podCount]
+      x-go-type: service.UsageSeriesResponse
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        aggregation: {type: string}
+        resourceType: {type: string}
+        unit: {type: string, description: "`cores` or `MiB`."}
+        rateWindow: {type: string}
+        stepSeconds: {type: integer, format: int64}
+        points:
+          type: array
+          items:
+            type: object
+            required: [timestamp, value]
+            properties:
+              timestamp: {type: integer, format: int64}
+              value: {type: number, nullable: true, description: Null without samples.}
+              gap: {type: boolean, description: True when no pod ran.}
+        podCount:
+          type: array
+          nullable: true
+          description: Null unless asked for.
+          items: &sample
+            type: object
+            required: [timestamp, value]
+            properties:
+              timestamp: {type: integer, format: int64}
+              value: {type: number}
+        reason: {type: string}
+    Forecast:
+      type: object
+      description: CPU is in cores, memory in MiB.
+      required: [history, forecast, level, model, sampleInterval]
+      x-go-type: service.ForecastResponse
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        history:
+          type: array
+          items: *sample
+        forecast:
+          type: array
+          items:
+            type: object
+            required: [timestamp, value, lower, upper]
+            properties:
+              timestamp: {type: integer, format: int64}
+              value: {type: number}
+              lower: {type: number}
+              upper: {type: number}
+        level: {type: number, description: The confidence.}
+        model: {type: string}
+        sampleInterval: {type: string}
+        fallbackReason: {type: string}
+
+    ChangeState:
+      type: string
+      enum: [open, merged, closed]
+      x-enum-varnames: [ChangeOpen, ChangeMerged, ChangeClosed]
+    Change:
+      type: object
+      required: [id, workload, tailoring, number, state, createdAt, before, written]
+      properties:
+        id: {type: string}
+        workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+        tailoring: {$ref: "#/components/schemas/TailoringRef"}
+        provider: {type: string, description: "The Git provider, such as `github` or `gitlab`."}
+        number: {type: integer}
+        url: {type: string}
+        state: {$ref: "#/components/schemas/ChangeState"}
+        createdAt: {type: string, format: date-time}
+        mergedAt: {type: string, format: date-time}
+        mergeCommit: {type: string}
+        rolledOutAt:
+          type: string
+          format: date-time
+          description: When the new values were first seen in the cluster.
+        replicas: {type: integer, format: int32}
+        podSecondsPerDay: {type: integer, format: int64}
+        before:
+          type: array
+          description: The resources before the change.
+          items: {$ref: "#/components/schemas/NamedResources"}
+        written:
+          type: array
+          description: The resources that Sartor wrote.
+          items: {$ref: "#/components/schemas/NamedResources"}
+        verification:
+          type: object
+          description: What was seen after the rollout, as in `status.changes` of the Tailoring.
+          additionalProperties: true
+          required: [phase]
+          x-go-type: autoscalingv1alpha1.ChangeVerification
+          x-go-type-import: *types
+          properties:
+            phase: {type: string}
+    NamedResources:
+      type: object
+      required: [name]
+      x-go-type: autoscalingv1alpha1.ContainerResourcesRecord
+      x-go-type-import: *types
+      properties:
+        name: {type: string, description: The container.}
+        requests: {$ref: "#/components/schemas/ResourceValues"}
+        limits: {$ref: "#/components/schemas/ResourceValues"}
+    ChangeList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Change"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+
+    Pricing:
+      type: object
+      description: The prices of the Atelier. Absent when it sets none.
+      x-go-type: service.SavingsPricing
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        cpuPricePerCoreHour: {type: number}
+        memPricePerGiBHour: {type: number}
+        source: {type: string}
+        provider: {type: string}
+        region: {type: string}
+        currency: {type: string}
+        asOf: {type: string}
+        note: {type: string, description: Why a price is missing.}
+    Amounts:
+      type: object
+      required: [cpu, memory]
+      x-go-type: service.SavingsAmounts
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        cpu:
+          type: object
+          required: [reclaimableCores, increaseCores, netCores, totalRequestedCores, netPercent]
+          properties:
+            reclaimableCores: {type: number}
+            increaseCores: {type: number}
+            netCores: {type: number}
+            totalRequestedCores: {type: number}
+            netPercent: {type: number, nullable: true}
+        memory:
+          type: object
+          required: [reclaimableGiB, increaseGiB, netGiB, totalRequestedGiB, netPercent]
+          properties:
+            reclaimableGiB: {type: number}
+            increaseGiB: {type: number}
+            netGiB: {type: number}
+            totalRequestedGiB: {type: number}
+            netPercent: {type: number, nullable: true}
+        cost: {$ref: "#/components/schemas/Cost"}
+    SavingsGroup:
+      x-go-type: service.SavingsGroup
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      allOf:
+        - $ref: "#/components/schemas/Amounts"
+        - type: object
+          required: [cluster, tailorings]
+          properties:
+            cluster: {type: string}
+            namespace: {type: string}
+            tailorings: {type: integer}
+    SavingsCounts:
+      type: object
+      description: How many Tailorings count, and why others don't.
+      required: [total, included, skippedNoAnalysis, skippedTargetNotFound, skippedNoReplicas, skippedNoCurrentRequest]
+      x-go-type: service.SavingsCounts
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        total: {type: integer}
+        included: {type: integer}
+        skippedNoAnalysis: {type: integer}
+        skippedTargetNotFound: {type: integer}
+        skippedNoReplicas: {type: integer}
+        skippedNoCurrentRequest: {type: integer}
+    Savings:
+      type: object
+      required: [totals, byCluster, byNamespace, tailorings]
+      x-go-type: service.SavingsReport
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        totals: {$ref: "#/components/schemas/Amounts"}
+        byCluster:
+          type: array
+          items: {$ref: "#/components/schemas/SavingsGroup"}
+        byNamespace:
+          type: array
+          items: {$ref: "#/components/schemas/SavingsGroup"}
+        tailorings: {$ref: "#/components/schemas/SavingsCounts"}
+        pricing: {$ref: "#/components/schemas/Pricing"}
+    ContainerGain:
+      type: object
+      required: [cluster, namespace, tailoring, workloadKind, workloadName, workloadNamespace, container, replicas]
+      x-go-type: service.ContainerGain
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        cluster: {type: string}
+        namespace: {type: string, description: The namespace of the Tailoring.}
+        tailoring: {type: string}
+        workloadKind: {type: string}
+        workloadGroup: {type: string, description: "The API group of the kind, absent when it is `apps`."}
+        workloadComponent: {type: string}
+        workloadName: {type: string}
+        workloadNamespace: {type: string}
+        container: {type: string}
+        replicas: {type: integer, format: int32, description: 0 for pods that run to completion.}
+        podSecondsPerDay: {type: integer, format: int64}
+        currentRequests: {$ref: "#/components/schemas/ResourceValues"}
+        recommendedRequests: {$ref: "#/components/schemas/ResourceValues"}
+        cpuSavingCores: {type: number}
+        memorySavingGiB: {type: number}
+    TopGains:
+      type: object
+      required: [limit, byCPU, byMemory, tailorings]
+      x-go-type: service.TopGainsReport
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        limit: {type: integer}
+        byCPU:
+          type: array
+          items: {$ref: "#/components/schemas/ContainerGain"}
+        byMemory:
+          type: array
+          items: {$ref: "#/components/schemas/ContainerGain"}
+        tailorings: {$ref: "#/components/schemas/SavingsCounts"}
+    VerifiedSavings:
+      type: object
+      required: [totals, counts, changes]
+      x-go-type: service.VerifiedSavingsReport
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        totals:
+          type: object
+          description: What the verified changes saved. Negative when the requests went up.
+          required: [cpuCores, memoryGiB]
+          properties:
+            cpuCores: {type: number}
+            memoryGiB: {type: number}
+            cost:
+              type: object
+              required: [netPerMonth]
+              properties:
+                netPerMonth: {type: number}
+        pricing: {$ref: "#/components/schemas/Pricing"}
+        counts:
+          type: object
+          description: How many merged changes are in each phase.
+          required: [awaitingRollout, observing, verified, regressed, inconclusive]
+          properties:
+            awaitingRollout: {type: integer}
+            observing: {type: integer}
+            verified: {type: integer}
+            regressed: {type: integer}
+            inconclusive: {type: integer}
+        changes:
+          type: array
+          description: The merged changes, newest first.
+          items:
+            type: object
+            required: [cluster, namespace, tailoring, prNumber, phase]
+            properties:
+              cluster: {type: string}
+              namespace: {type: string, description: The namespace of the Tailoring.}
+              tailoring: {type: string}
+              provider: {type: string}
+              prNumber: {type: integer}
+              prUrl: {type: string}
+              phase: {type: string}
+              message: {type: string}
+              mergedAt: {type: string, format: date-time}
+              rolledOutAt: {type: string, format: date-time}
+              observeUntil: {type: string, format: date-time}
+              cpuCores: {type: number}
+              memoryGiB: {type: number}
+    Fleet:
+      type: object
+      required: [scope, workloads, window, step, supported, partial, timestamps, events]
+      x-go-type: service.FleetReport
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        scope: {type: string}
+        workloads: {type: integer}
+        excluded:
+          type: object
+          description: How many Tailorings are left out, and why.
+          required: [notAnalyzed, invalidTarget, targetNotFound]
+          properties:
+            notAnalyzed: {type: integer}
+            invalidTarget: {type: integer}
+            targetNotFound: {type: integer}
+        window: {type: string}
+        step: {type: string}
+        supported: {type: boolean, description: False when the metrics backend has no such series.}
+        partial: {type: boolean, description: True when some of it wasn't read in time. Ask again to get it.}
+        dataFrom: {type: string, format: date-time}
+        timestamps:
+          type: array
+          items: {type: integer, format: int64}
+        cpu: {$ref: "#/components/schemas/FleetResource"}
+        memory: {$ref: "#/components/schemas/FleetResource"}
+        recommendedFrom: {type: string, format: date-time}
+        eventsFrom: {type: string, format: date-time}
+        events:
+          type: array
+          description: The merged changes, oldest first.
+          items:
+            type: object
+            required: [time, type, number, cluster, namespace, tailoring, verification]
+            properties:
+              time: {type: string, format: date-time}
+              type: {type: string}
+              provider: {type: string}
+              number: {type: integer}
+              url: {type: string}
+              cluster: {type: string}
+              namespace: {type: string, description: The namespace of the Tailoring.}
+              tailoring: {type: string}
+              cpuCores: {type: number, description: By how much the requests changed. Negative when they went down.}
+              memoryGiB: {type: number}
+              verification: {type: string}
+              rolledOutAt: {type: string, format: date-time}
+        savings:
+          type: object
+          description: What the verified changes saved up to each timestamp.
+          required: [cpuCores, memoryGiB, basis]
+          properties:
+            cpuCores: {$ref: "#/components/schemas/Series"}
+            memoryGiB: {$ref: "#/components/schemas/Series"}
+            costPerMonth: {$ref: "#/components/schemas/Series"}
+            basis: {type: string}
+            pricing: {$ref: "#/components/schemas/Pricing"}
+        errors:
+          type: array
+          items:
+            type: object
+            required: [resource, series, message]
+            properties:
+              resource: {type: string}
+              series: {type: string}
+              message: {type: string}
+    FleetResource:
+      type: object
+      description: One value for each timestamp.
+      required: [requested, limits, usage]
+      x-go-type: service.FleetResource
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+      properties:
+        requested: {$ref: "#/components/schemas/Series"}
+        limits: {$ref: "#/components/schemas/Series"}
+        usage: {$ref: "#/components/schemas/Series"}
+        recommended: {$ref: "#/components/schemas/Series"}
+        containersWithoutLimit: {type: integer, format: int32}
+    Series:
+      type: array
+      items: {type: number, nullable: true, description: Null without data.}
