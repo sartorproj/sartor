@@ -1,12 +1,12 @@
 # API Reference
 
-The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other clients on `--addr` (default `:8080`).
+The Sartor server (`cmd/server`) serves a JSON REST API for the UI and other clients on `--addr` (default `:8080`). This page is about the API v1. For new clients that only read, use the [API v2](api-v2.md).
 
 ## Conventions
 
-**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client). Every entry of the Secret named `api-key` or `key-…` is a valid key.
+**Authentication**: when API keys are configured (Secret `--api-key-secret-name` in `--api-key-secret-namespace`), every request except `/healthz` and `/readyz` must send a key in the `X-API-Key` header, as `Authorization: Bearer <key>`, or in the `api_key` query parameter. A missing key returns `401`, an unknown key `403`. That includes the MCP endpoint `/mcp`; see [Connecting an MCP client](../README.md#connecting-an-mcp-client). Every entry of the Secret named `api-key` or `key-…` is a valid key. With a [database](database.md#api-keys), there can also be keys with a role and an expiry date; an expired, revoked or too weak key returns `403`.
 
-Without API keys, every request is accepted. That is only the case when the Secret has the default name and doesn't exist, when it is empty, or with `--api-key-secret-name=""`. In every other case the server retries for 30 seconds and then stops with an error instead of serving without authentication:
+Without API keys, every request is accepted. Without a database, that is only the case when the Secret has the default name and doesn't exist, when it is empty, or with `--api-key-secret-name=""`. In every other case the server retries for 30 seconds and then stops with an error instead of serving without authentication:
 
 | Problem | What to do |
 |---------|------------|

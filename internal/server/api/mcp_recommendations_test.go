@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1024,4 +1025,19 @@ func TestMCP_ApplyRecommendations_GitHubErrorsHaveNoToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(answer), "no access with REDACTED")
 	assert.NotContains(t, string(answer), "example-token")
+}
+
+// Clients only know the reasons that the description names.
+func TestMCP_ListRecommendations_DescribesEveryReason(t *testing.T) {
+	tools, err := connectMCP(t, NewHandler(newFakeClient())).ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	i := slices.IndexFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == toolListRecommendations })
+	require.GreaterOrEqual(t, i, 0)
+	for _, reason := range []string{
+		service.SkipNoRecommendation, service.SkipPaused, service.SkipIgnored, service.SkipTargetNotFound,
+		service.SkipPodsDisagree, service.SkipTargetChanged, service.SkipTargetUnknown, service.SkipOtherTargetPR,
+		service.SkipOwnerTargeted, service.SkipOverridden, service.SkipImmutable,
+	} {
+		assert.Contains(t, tools.Tools[i].Description, reason)
+	}
 }

@@ -20,53 +20,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/sartorproj/sartor/internal/server/auth"
 )
-
-// AuthMiddleware provides API key authentication.
-func AuthMiddleware(apiKeys map[string]bool, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Skip auth for health endpoints
-		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		apiKey := r.Header.Get("X-API-Key")
-		if apiKey == "" {
-			apiKey = bearerToken(r.Header.Get("Authorization"))
-		}
-		if apiKey == "" {
-			apiKey = r.URL.Query().Get("api_key")
-		}
-
-		if apiKey == "" {
-			writeError(w, http.StatusUnauthorized, "API key required")
-			return
-		}
-
-		if !apiKeys[apiKey] {
-			writeError(w, http.StatusForbidden, "Invalid API key")
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
-}
-
-// bearerToken returns the token of an "Authorization: Bearer <token>" header
-// value, or "" for any other value.
-func bearerToken(header string) string {
-	scheme, token, ok := strings.Cut(header, " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return ""
-	}
-	return strings.TrimSpace(token)
-}
 
 // CORSMiddleware adds CORS headers for the allowed origins. An empty list
 // disables CORS (same-origin only); "*" must be listed explicitly to allow
 // any origin. Preflight requests are answered here, so this middleware must
-// wrap AuthMiddleware: browsers never send X-API-Key on a preflight.
+// wrap auth.Middleware: browsers never send X-API-Key on a preflight.
 func CORSMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 	allowAny := slices.Contains(allowedOrigins, "*")
 	allowed := make(map[string]bool, len(allowedOrigins))
@@ -116,10 +77,8 @@ func ParseOrigins(value string) []string {
 // WrapHandler applies the server middleware in the required order: CORS
 // outermost (so preflights are answered without credentials), then API key
 // authentication when keys are configured.
-func WrapHandler(next http.Handler, apiKeys map[string]bool, corsOrigins []string) http.Handler {
-	if len(apiKeys) > 0 {
-		next = AuthMiddleware(apiKeys, next)
-	}
+func WrapHandler(next http.Handler, keys auth.Keys, corsOrigins []string) http.Handler {
+	next = auth.Middleware(keys, next)
 	if len(corsOrigins) > 0 {
 		next = CORSMiddleware(corsOrigins, next)
 	}

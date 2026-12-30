@@ -28,7 +28,7 @@ import (
 	"github.com/sartorproj/sartor/internal/workload"
 )
 
-// ContainerQuery is newContainerQuery, but also takes kinds with a target
+// ContainerQuery is NewContainerQuery, but also takes kinds with a target
 // kind definition. Which pods belong to those is only known from the status of a
 // Tailoring that targets the workload, so they are the pods it was analyzed with.
 // component is needed when the container name doesn't tell which component of the
@@ -36,7 +36,7 @@ import (
 func (s *Service) ContainerQuery(ctx context.Context, req ContainerRequest, defaultWindow time.Duration) (ContainerQuery, error) {
 	kind, name := req.Kind, req.Name
 	if kind == "" || targetkind.Builtin(kind) || name == "" {
-		return newContainerQuery(req, defaultWindow, nil)
+		return NewContainerQuery(req, defaultWindow, nil)
 	}
 	items, err := s.Tailorings(ctx, "")
 	if err != nil {
@@ -56,7 +56,7 @@ func (s *Service) ContainerQuery(ctx context.Context, req ContainerRequest, defa
 		if component := req.Component; component != "" && component != target.Component {
 			continue
 		}
-		w, err := s.analyzedPods(t)
+		w, err := s.AnalyzedPods(t)
 		switch {
 		case err != nil:
 			if unknown == nil || inAnalysis {
@@ -76,7 +76,7 @@ func (s *Service) ContainerQuery(ctx context.Context, req ContainerRequest, defa
 		if slices.ContainsFunc(analyzed, func(w metrics.Workload) bool { return w != analyzed[0] }) {
 			return ContainerQuery{}, fmt.Errorf("several components of %s %s can have this container: set component", kind, name)
 		}
-		return newContainerQuery(req, defaultWindow, &analyzed[0])
+		return NewContainerQuery(req, defaultWindow, &analyzed[0])
 	case unknown != nil:
 		return ContainerQuery{}, unknown
 	case s.TargetKinds == nil || len(s.TargetKinds.LookupKind(kind)) == 0:
@@ -92,8 +92,8 @@ func (s *Service) ContainerQuery(ctx context.Context, req ContainerRequest, defa
 	return ContainerQuery{}, fmt.Errorf("the pods of %s %s are not known: no Tailoring targets it%s", kind, name, which)
 }
 
-// analyzedPods returns the workload whose pods the analysis of t reads.
-func (s *Service) analyzedPods(t *autoscalingv1alpha1.Tailoring) (metrics.Workload, error) {
+// AnalyzedPods returns the workload whose pods the analysis of t reads.
+func (s *Service) AnalyzedPods(t *autoscalingv1alpha1.Tailoring) (metrics.Workload, error) {
 	if s.TargetKinds != nil {
 		if err := (workload.Reader{TargetKinds: s.TargetKinds}).CheckKind(t.TargetIdentity()); err != nil {
 			return metrics.Workload{}, err

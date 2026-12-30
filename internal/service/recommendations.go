@@ -26,6 +26,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -167,9 +168,8 @@ type EstimatedSaving struct {
 }
 
 func estimateSaving(t *autoscalingv1alpha1.Tailoring) EstimatedSaving {
-	ts, reason := evaluateSavings(t)
-	row := buildWorkloadRow(t, ts, reason, SavingsPricing{})
-	out := EstimatedSaving{Replicas: row.Replicas, PodSecondsPerDay: row.PodSecondsPerDay, Unavailable: reason}
+	row := SavingsOf(t, SavingsPricing{})
+	out := EstimatedSaving{Replicas: row.Replicas, PodSecondsPerDay: row.PodSecondsPerDay, Unavailable: ptr.Deref(row.ExcludedReason, "")}
 	if row.CPU != nil {
 		out.CPUCores = &row.CPU.NetCores
 	}
@@ -189,7 +189,8 @@ type PullRequest struct {
 	Branch   string `json:"branch,omitempty"`
 }
 
-func pullRequestOf(t *autoscalingv1alpha1.Tailoring) *PullRequest {
+// PullRequestOf returns the last pull request for t, or nil without one.
+func PullRequestOf(t *autoscalingv1alpha1.Tailoring) *PullRequest {
 	s := t.Status
 	if s.PRNumber == 0 && s.PRUrl == "" {
 		return nil
@@ -267,38 +268,42 @@ func (s *Service) Recommendations(ctx context.Context, f RecommendationFilter, o
 		out.NextOffset = &end
 	}
 	for i := start; i < end; i++ {
-		t := &items[i]
-		ref, target := refsOf(t)
-		rec := Recommendation{
-			Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target,
-			Containers:      []ContainerResources{},
-			EstimatedSaving: estimateSaving(t),
-			Reason:          recommendationReason(t),
-			Confidence:      confidenceOf(t),
-			PullRequest:     pullRequestOf(t),
-		}
-		if a := t.Status.LastAnalysis; a != nil {
-			ts := a.Timestamp
-			rec.AnalyzedAt = &ts
-			explained := map[string]autoscalingv1alpha1.ContainerExplanation{}
-			if ex := a.Explanation; ex != nil {
-				rec.Policy, rec.LimitRange = ex.Policy, ex.LimitRange
-				for _, c := range ex.Containers {
-					explained[c.Name] = c
-				}
-			}
-			for _, c := range a.Containers {
-				rec.Containers = append(rec.Containers, ContainerResources{
-					Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
-					Guards: explained[c.Name].Guards, Warnings: explained[c.Name].Warnings,
-				})
-			}
-		}
-		rec.NotApplicableReason, rec.NotApplicableMessage = applyBlocker(t)
-		rec.Applicable = rec.NotApplicableReason == ""
-		out.Recommendations = append(out.Recommendations, rec)
+		out.Recommendations = append(out.Recommendations, RecommendationOf(&items[i]))
 	}
 	return out, nil
+}
+
+// RecommendationOf returns the recommendation of the last analysis of t.
+func RecommendationOf(t *autoscalingv1alpha1.Tailoring) Recommendation {
+	ref, target := refsOf(t)
+	rec := Recommendation{
+		Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target,
+		Containers:      []ContainerResources{},
+		EstimatedSaving: estimateSaving(t),
+		Reason:          recommendationReason(t),
+		Confidence:      confidenceOf(t),
+		PullRequest:     PullRequestOf(t),
+	}
+	if a := t.Status.LastAnalysis; a != nil {
+		ts := a.Timestamp
+		rec.AnalyzedAt = &ts
+		explained := map[string]autoscalingv1alpha1.ContainerExplanation{}
+		if ex := a.Explanation; ex != nil {
+			rec.Policy, rec.LimitRange = ex.Policy, ex.LimitRange
+			for _, c := range ex.Containers {
+				explained[c.Name] = c
+			}
+		}
+		for _, c := range a.Containers {
+			rec.Containers = append(rec.Containers, ContainerResources{
+				Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
+				Guards: explained[c.Name].Guards, Warnings: explained[c.Name].Warnings,
+			})
+		}
+	}
+	rec.NotApplicableReason, rec.NotApplicableMessage = applyBlocker(t)
+	rec.Applicable = rec.NotApplicableReason == ""
+	return rec
 }
 
 // ContainerResources are the current and recommended values of one

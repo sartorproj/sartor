@@ -225,15 +225,22 @@ func (s *swapHandler) start(
 func (s *swapHandler) use(
 	apiHandler *api.Handler, opts handlerOptions, keys map[string]bool, mcpAuth bool, log logr.Logger,
 ) {
+	inDatabase := opts.databaseKeys != nil
 	switch {
+	case len(keys) == 0 && inDatabase:
+		log.Info("The Secret has no API keys. Requests need one as soon as there is one in the database; until then the API is unauthenticated!")
 	case len(keys) == 0:
 		log.Info("Warning: No API keys loaded. API will be unauthenticated!")
 	case !maps.Equal(keys, rejectAll):
 		log.Info("Loaded API keys", "count", len(keys))
 	}
-	logMCP(opts.enableMCP, mcpAuth, len(keys), log)
+	if opts.enableMCP && len(keys) == 0 && inDatabase {
+		log.Info("MCP server enabled; it needs an API key whenever the API does", "path", mcpPath)
+	} else {
+		logMCP(opts.enableMCP, mcpAuth, len(keys), log)
+	}
 	opts.apiKeys = keys
-	if mcpWritesAllowed(opts.enableMCP, opts.mcpWrites != nil, len(keys), log) {
+	if mcpWritesAllowed(opts.enableMCP, opts.mcpWrites != nil, len(keys) > 0 || inDatabase, log) {
 		log.Info("MCP writes enabled: apply_recommendations is registered",
 			"credentialsNamespace", opts.mcpWrites.ControllerNamespace, "workloadSource", opts.mcpWrites.WorkloadSource)
 	} else {

@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
@@ -934,7 +935,7 @@ func TestAuthMiddleware(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			})
 
-			middleware := AuthMiddleware(tt.apiKeys, handler)
+			middleware := auth.Middleware(auth.Keys{Secret: tt.apiKeys}, handler)
 
 			path := "/api/v1/test"
 			if tt.queryKey != "" {
@@ -964,7 +965,7 @@ func TestAuthMiddleware_SkipHealthEndpoints(t *testing.T) {
 			})
 
 			// Empty API keys - should still pass for health endpoints
-			middleware := AuthMiddleware(map[string]bool{}, handler)
+			middleware := auth.Middleware(auth.Keys{}, handler)
 
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			rec := httptest.NewRecorder()
@@ -1057,7 +1058,7 @@ func TestWrapHandler_CORSOutsideAuth(t *testing.T) {
 				req.Header.Set("X-API-Key", tt.apiKey)
 			}
 			rec := httptest.NewRecorder()
-			WrapHandler(ok, tt.keys, origins).ServeHTTP(rec, req)
+			WrapHandler(ok, auth.Keys{Secret: tt.keys}, origins).ServeHTTP(rec, req)
 			assert.Equal(t, tt.wantStatus, rec.Code)
 			assert.Equal(t, tt.wantAllowed, rec.Header().Get("Access-Control-Allow-Origin"))
 		})
@@ -1068,7 +1069,7 @@ func TestWrapHandler_CORSOutsideAuth(t *testing.T) {
 		req.Header.Set("Origin", "https://evil.example.com")
 		req.Header.Set("X-API-Key", "k1")
 		rec := httptest.NewRecorder()
-		WrapHandler(ok, keys, ParseOrigins("")).ServeHTTP(rec, req)
+		WrapHandler(ok, auth.Keys{Secret: keys}, ParseOrigins("")).ServeHTTP(rec, req)
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Empty(t, rec.Header().Get("Access-Control-Allow-Origin"))
 	})
@@ -1544,23 +1545,8 @@ func TestHandler_IntegrationFlow(t *testing.T) {
 var _ = context.Background
 var _ = time.Now
 
-func TestBearerToken(t *testing.T) {
-	tests := map[string]string{
-		"Bearer secret":   "secret",
-		"bearer secret":   "secret",
-		"Bearer  secret ": "secret",
-		"Basic secret":    "",
-		"Bearer":          "",
-		"":                "",
-		"secret":          "",
-	}
-	for header, want := range tests {
-		assert.Equal(t, want, bearerToken(header), header)
-	}
-}
-
 func TestAuthMiddleware_BearerToken(t *testing.T) {
-	handler := AuthMiddleware(map[string]bool{"example-key": true}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := auth.Middleware(auth.Keys{Secret: map[string]bool{"example-key": true}}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	for header, want := range map[string]int{

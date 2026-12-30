@@ -1,0 +1,206 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package database connects to PostgreSQL and keeps its schema up to date.
+package database
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"regexp"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// URLVariable is the environment variable with the connection URL. It is not a
+// flag, because the arguments of a process are easier to see than its
+// environment.
+const URLVariable = "SARTOR_DATABASE_URL"
+
+const (
+	connectTimeout = 5 * time.Second
+	maxRetryWait   = 30 * time.Second
+	// queryTimeout also ends queries whose connection is dead without being
+	// closed. The server's answers must be complete after 15 seconds.
+	queryTimeout = 10 * time.Second
+)
+
+// ownAddress is the part of a network error that is different every time.
+var ownAddress = regexp.MustCompile(`\S+->`)
+
+// ErrUnavailable is the error of everything that needs the database while it
+// can't be used.
+var ErrUnavailable = errors.New("the database is not available")
+
+// DB is a PostgreSQL database. It can't be used before Prepare is done.
+// Connections that are lost later are replaced by themselves.
+type DB struct {
+	pool  *pgxpool.Pool
+	ready atomic.Bool
+}
+
+// Open checks the URL, but doesn't connect yet.
+func Open(url string) (*DB, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		// The error quotes the URL. pgx removes the password only if it can
+		// find it, so the URL is left out completely.
+		return nil, errors.New("invalid " + URLVariable + ": it must look like " +
+			"postgres://user:password@host:5432/database?sslmode=verify-full, with special characters in the password percent-encoded")
+	}
+	if cfg.ConnConfig.ConnectTimeout == 0 {
+		cfg.ConnConfig.ConnectTimeout = connectTimeout
+	}
+	if cfg.ConnConfig.RuntimeParams["application_name"] == "" {
+		cfg.ConnConfig.RuntimeParams["application_name"] = "sartor"
+	}
+	// Nothing connects before the first query.
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		return nil, fmt.Errorf("creating the connection pool: %w", err)
+	}
+	return &DB{pool: pool}, nil
+}
+
+// Close waits for running queries and closes the connections.
+func (d *DB) Close() { d.pool.Close() }
+
+// Prepare connects and applies the missing migrations, and tries again until
+// that worked or ctx ends. It gives up when the database needs a newer server.
+func (d *DB) Prepare(ctx context.Context, log logr.Logger) error {
+	last := ""
+	for wait := time.Second; ; wait = min(2*wait, maxRetryWait) {
+		err := d.PrepareOnce(ctx, log)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, ErrServerTooOld) {
+			return err
+		}
+		if text := ownAddress.ReplaceAllString(err.Error(), ""); text != last {
+			last = text
+			log.Error(err, "Database is not ready, trying again")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+// PrepareOnce is Prepare without trying again.
+func (d *DB) PrepareOnce(ctx context.Context, log logr.Logger) error {
+	version, err := d.migrate(ctx)
+	if err != nil {
+		return err
+	}
+	log.Info("Database is ready", "schemaVersion", version)
+	d.ready.Store(true)
+	return nil
+}
+
+// Ready tells whether Prepare is done.
+func (d *DB) Ready() bool { return d.ready.Load() }
+
+// InTx runs fn in a transaction, which is committed when fn returns no error.
+// Its errors are ErrUnavailable when the database is the problem.
+func (d *DB) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	if !d.Ready() {
+		return ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	return classify(pgx.BeginFunc(ctx, d.pool, fn))
+}
+
+// Ping asks the database whether it is there.
+func (d *DB) Ping(ctx context.Context) error {
+	return d.Query(ctx, func(pgx.Rows) error { return nil }, "SELECT 1")
+}
+
+// Query runs one statement and passes every row to scan.
+func (d *DB) Query(ctx context.Context, scan func(pgx.Rows) error, sql string, args ...any) error {
+	if !d.Ready() {
+		return ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	rows, err := d.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return classify(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return classify(err)
+		}
+	}
+	return classify(rows.Err())
+}
+
+// Exec runs one statement and returns how many rows it changed.
+func (d *DB) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
+	if !d.Ready() {
+		return 0, ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	tag, err := d.pool.Exec(ctx, sql, args...)
+	return tag.RowsAffected(), classify(err)
+}
+
+// classify adds ErrUnavailable to the errors of a database that is away,
+// starting, stopping or full. A request that was cancelled is none of these.
+func classify(err error) error {
+	if err == nil || errors.Is(err, ErrUnavailable) || !unavailable(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnavailable, err)
+}
+
+// Refused tells whether PostgreSQL answered that it can't do what it was asked,
+// so that trying again can't help.
+func Refused(err error) bool {
+	var answer *pgconn.PgError
+	return errors.As(err, &answer) && !unavailable(err)
+}
+
+func unavailable(err error) bool {
+	var answer *pgconn.PgError
+	if errors.As(err, &answer) {
+		switch answer.Code[:min(2, len(answer.Code))] {
+		case "08", "53", "57": // connection, resources, operator intervention
+			return true
+		}
+	}
+	var connect *pgconn.ConnectError
+	var network net.Error
+	return errors.As(err, &connect) || errors.As(err, &network) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, pgconn.ErrConnClosed) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed)
+}

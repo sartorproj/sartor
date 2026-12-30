@@ -1,0 +1,88 @@
+# Database
+
+Without a database, Sartor keeps everything in the status of the Tailorings. That is the default and needs nothing else. With a PostgreSQL database, the server (`cmd/server`) also has:
+
+- **A longer history.** The status of a Tailoring has room for a limited number of recommendations and pull requests. The database keeps both for 400 days, also after the Tailoring was deleted.
+- **[API keys](#api-keys) with a role, an expiry date and, if wanted, only some clusters.**
+
+The [API v2](api-v2.md) shows the history. The API v1, MCP and the controller work as without a database.
+
+## Setup
+
+Any PostgreSQL from version 15 works. Give Sartor a database of its own, and a user that owns it, because the server creates its tables itself:
+
+```sql
+CREATE USER sartor PASSWORD '...';
+CREATE DATABASE sartor OWNER sartor;
+```
+
+Set the address in the environment variable `SARTOR_DATABASE_URL` of the server, from a Secret:
+
+```yaml
+env:
+  - name: SARTOR_DATABASE_URL
+    valueFrom:
+      secretKeyRef:
+        name: sartor-database
+        key: url # postgres://sartor:...@postgres.example.com:5432/sartor?sslmode=verify-full
+```
+
+There is no flag for it, since the arguments of a process are visible to others. The server never logs the password.
+
+- **Encryption:** `sslmode=verify-full` checks the certificate of the database. Without `sslmode`, a connection may be unencrypted.
+- **Connection poolers:** use a direct connection or a pooler in session mode. PgBouncer in transaction mode doesn't work, because the servers use a lock of the session while they change the tables.
+- **`--cluster-name`** (default `local`) is the name of the cluster the server runs in. Set it before the database is used for the first time: the history is saved under this name. When your metrics have a [cluster label](configuration.md#prometheusconfig), use its value for this cluster.
+
+## Operation
+
+**Start.** The server creates and updates the tables when it starts. Several replicas can start at once; one of them does it. Until the database could be reached, `/readyz` answers `503`, so no requests arrive, and the server keeps trying.
+
+**Saving.** One replica at a time copies the Tailorings to the database, every 5 minutes. What is in the status is always shown, also when it wasn't copied yet. Entries older than 400 days are deleted once a day.
+
+**When the database is away** after the start, the server stays ready, and connects again by itself:
+
+| | Meanwhile |
+|---|---|
+| Keys from the Secret | Work |
+| Other keys, and requests without one if there is none in the Secret | `503`, since the server can't tell whether a key is valid or needed |
+| History and changes in the API v2 | `503` |
+| The controller, analyses and pull requests | Aren't affected |
+
+**Updates.** Update as usual. A migration only adds to the tables what the previous version can ignore, so replicas of both versions work during a rollout. A server that is too old for the tables stops with an error.
+
+**Backup.** Back it up like any other database. After a restore, check the API keys: one that was revoked after the backup is valid again. Recommendations and pull requests that are still in the status of a Tailoring are copied again.
+
+**Going back.** Remove `SARTOR_DATABASE_URL`. The keys in the database stop working then. If there are no keys in the Secret either, the API is open again.
+
+## API keys
+
+Keys in the Secret ([Conventions](api-reference.md#conventions)) keep working next to those in the database. They have the role `admin` and don't expire.
+
+| Role | Can |
+|------|-----|
+| `viewer` | Read everything |
+| `operator` | Also start what changes something: `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
+| `admin` | At the moment the same as `operator` |
+
+The command `server keys` manages them. Run it where the database can be reached, for example in the pod of the server (the names depend on your installation):
+
+```bash
+kubectl exec -n sartor-system deploy/sartor-server -- /server keys create --name dashboard --role viewer --expires-in 90d
+kubectl exec -n sartor-system deploy/sartor-server -- /server keys list
+kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdefghijkl
+```
+
+`create` writes the key to the standard output, and everything else to the standard error. The key can't be shown again: the database has only its SHA-256 hash.
+
+| Option of `create` | Default | Description |
+|--------------------|---------|-------------|
+| `--name` | | What the key is for. Required |
+| `--role` | `viewer` | See above |
+| `--expires-in` | `90d` | Days (`30d`) or a duration (`12h`), at most 366 days |
+| `--cluster` | all | A cluster the key can be used for. Can be repeated |
+
+- **The first key turns authentication on.** From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
+- **A revoked or expired key** is refused at once by all replicas.
+- **A key for some clusters** only works with the API v2, which leaves out all other clusters. The API v1 and MCP answer `403`.
+- **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.
+- **A proxy that adds a key to requests** can limit it with the header `X-Sartor-Max-Role: viewer`. The header can only take rights away. Make the proxy overwrite one that the client sent.

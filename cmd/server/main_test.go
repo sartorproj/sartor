@@ -400,7 +400,7 @@ func TestMCPWritesAllowed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var log errorLog
-			got := mcpWritesAllowed(tt.enableMCP, tt.allowWrites, tt.keys, log.logger())
+			got := mcpWritesAllowed(tt.enableMCP, tt.allowWrites, tt.keys > 0, log.logger())
 			assert.Equal(t, tt.want, got)
 			if tt.wantError == "" {
 				assert.Empty(t, log.errors)

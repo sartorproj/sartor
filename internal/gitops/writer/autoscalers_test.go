@@ -238,7 +238,11 @@ func TestUpdate_ScaledObjectTriggers(t *testing.T) {
 	assert.Equal(t, KindScaledObject, note.Kind)
 	assert.True(t, note.Adjusted)
 	assert.True(t, note.KeepsScalingPoint)
-	assert.Contains(t, strings.Join(note.Details, "\n"), "AverageValue is an absolute target")
+	assert.Equal(t, []string{
+		"trigger 0 (cpu): Utilization 60% -> 30%",
+		"trigger 1 (memory): AverageValue is an absolute target, left unchanged",
+		"trigger 3 (memory): Utilization 80% -> 40%",
+	}, note.Details)
 	assert.Contains(t, out, `value: "30"`, "quoting must be preserved")
 
 	// Writing the same values again (e.g. on the PR branch) must not rescale twice.

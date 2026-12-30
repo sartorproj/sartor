@@ -1,0 +1,188 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package history
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/sartorproj/sartor/internal/database"
+)
+
+// Reader reads what a Recorder has saved.
+type Reader struct{ db *database.DB }
+
+// NewReader returns a reader.
+func NewReader(db *database.DB) *Reader { return &Reader{db: db} }
+
+// Filter selects workloads. An empty field selects all.
+type Filter struct {
+	Clusters  []string
+	Namespace string
+	Kind      string
+	Name      string
+	// Group and Component select only one value when they are not nil.
+	Group, Component *string
+}
+
+// Matches tells whether f selects w.
+func (f Filter) Matches(w Workload) bool {
+	return (len(f.Clusters) == 0 || slices.Contains(f.Clusters, w.Cluster)) &&
+		(f.Namespace == "" || f.Namespace == w.Namespace) &&
+		(f.Kind == "" || f.Kind == w.Kind) &&
+		(f.Name == "" || f.Name == w.Name) &&
+		(f.Group == nil || *f.Group == w.Group) &&
+		(f.Component == nil || *f.Component == w.Component)
+}
+
+// conditions are those of a query, with their arguments.
+type conditions struct {
+	text []string
+	args []any
+}
+
+// add adds a condition with one %s for each argument.
+func (c *conditions) add(condition string, args ...any) {
+	places := make([]any, len(args))
+	for i, arg := range args {
+		c.args = append(c.args, arg)
+		places[i] = fmt.Sprintf("$%d", len(c.args))
+	}
+	c.text = append(c.text, fmt.Sprintf(condition, places...))
+}
+
+func (c *conditions) String() string { return strings.Join(c.text, " AND ") }
+
+func (f Filter) conditions() *conditions {
+	c := &conditions{text: []string{"true"}}
+	if len(f.Clusters) > 0 {
+		c.add("c.name = ANY(%s)", f.Clusters)
+	}
+	for column, value := range map[string]string{"namespace": f.Namespace, "kind": f.Kind, "name": f.Name} {
+		if value != "" {
+			c.add("w."+column+" = %s", value)
+		}
+	}
+	for column, value := range map[string]*string{"api_group": f.Group, "component": f.Component} {
+		if value != nil {
+			c.add("w."+column+" = %s", *value)
+		}
+	}
+	return c
+}
+
+const workloadColumns = "c.name, w.namespace, w.api_group, w.kind, w.name, w.component"
+
+func workloadFields(w *Workload) []any {
+	return []any{&w.Cluster, &w.Namespace, &w.Group, &w.Kind, &w.Name, &w.Component}
+}
+
+// Workloads returns the workloads with a history.
+func (r *Reader) Workloads(ctx context.Context, f Filter) (workloads []Workload, err error) {
+	where := f.conditions()
+	err = r.db.Query(ctx, func(rows pgx.Rows) error {
+		var w Workload
+		if err := rows.Scan(workloadFields(&w)...); err != nil {
+			return err
+		}
+		workloads = append(workloads, w)
+		return nil
+	}, "SELECT "+workloadColumns+" FROM workloads w JOIN clusters c ON c.id = w.cluster_id WHERE "+where.String(), where.args...)
+	return workloads, err
+}
+
+// Points returns the points of one workload, oldest first.
+func (r *Reader) Points(ctx context.Context, w Workload) (points []Point, err error) {
+	where := w.filter().conditions()
+	err = r.db.Query(ctx, func(rows pgx.Rows) error {
+		var p Point
+		var analyzedAt time.Time
+		if err := rows.Scan(&analyzedAt, &p.Replicas, &p.PodSecondsPerDay, &p.CPURequestMilli, &p.MemoryRequestMiB); err != nil {
+			return err
+		}
+		p.Time = metav1.NewTime(analyzedAt)
+		points = append(points, p)
+		return nil
+	}, `SELECT p.analyzed_at, p.replicas, p.pod_seconds_per_day, p.cpu_request_milli, p.memory_request_mib
+		FROM recommendation_points p JOIN workloads w ON w.id = p.workload_id JOIN clusters c ON c.id = w.cluster_id
+		WHERE `+where.String()+" ORDER BY p.day", where.args...)
+	return points, err
+}
+
+func (w Workload) filter() Filter {
+	return Filter{
+		Clusters: []string{w.Cluster}, Namespace: w.Namespace, Kind: w.Kind, Name: w.Name, Group: &w.Group, Component: &w.Component,
+	}
+}
+
+// ChangeQuery selects pull requests.
+type ChangeQuery struct {
+	Filter
+	// State is open, merged or closed, or "" for all.
+	State string
+	// After is the last change of the page before.
+	After *Position
+	// Except has the ids of changes that are left out.
+	Except []string
+	Limit  int
+}
+
+// Position is a place in the list of changes.
+type Position struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// Before tells whether c comes later in the list than p.
+func (p Position) Before(c Change) bool {
+	created := c.Record.CreatedAt.Time
+	return created.Before(p.CreatedAt) || created.Equal(p.CreatedAt) && c.ID > p.ID
+}
+
+// Changes returns pull requests, the newest first.
+func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, err error) {
+	where := q.conditions()
+	if q.State != "" {
+		where.add("h.state = %s", q.State)
+	}
+	if q.After != nil {
+		where.add(`(h.created_at < %s OR h.created_at = %s AND h.id > %s)`, q.After.CreatedAt, q.After.CreatedAt, q.After.ID)
+	}
+	if len(q.Except) > 0 {
+		where.add("h.id <> ALL(%s)", q.Except)
+	}
+	err = r.db.Query(ctx, func(rows pgx.Rows) error {
+		var change Change
+		var record []byte
+		fields := append(workloadFields(&change.Workload), &change.ID, &change.Tailoring.Namespace, &change.Tailoring.Name, &record)
+		if err := rows.Scan(fields...); err != nil {
+			return err
+		}
+		changes = append(changes, change)
+		return json.Unmarshal(record, &changes[len(changes)-1].Record)
+	}, "SELECT "+workloadColumns+`, h.id, h.tailoring_namespace, h.tailoring_name, h.record
+		FROM changes h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id
+		WHERE `+where.String()+fmt.Sprintf(` ORDER BY h.created_at DESC, h.id LIMIT %d`, q.Limit), where.args...)
+	return changes, err
+}
