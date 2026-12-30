@@ -243,7 +243,7 @@ The fleet queries also get a table `workloads` with the columns `cluster`, `name
 
 ### GPU metrics
 
-Sartor can read which workloads hold NVIDIA GPUs, how busy those are and which nodes they are on. No API or page shows this yet. It comes only from metrics, not from the Kubernetes API, and works the same with Prometheus, VictoriaMetrics and ClickHouse. Nothing has to be turned on. Without GPUs in the metrics, looking for them is one query.
+Sartor can read which workloads hold NVIDIA GPUs, how busy those are and which nodes they are on. `sartor scan` and Discovery [report it](gpu.md). It works the same with Prometheus, VictoriaMetrics and ClickHouse. Nothing has to be turned on. Without GPUs in the metrics, looking for them is one query.
 
 | Source | Metrics | Used for |
 |--------|---------|----------|
@@ -259,12 +259,7 @@ Version 4.9.0 of the exporter renamed its metrics, for example to `DCGM_FI_DEV_G
 
 **Labels of the exporter.** To name the pod that holds a GPU, the exporter needs its Kubernetes support, which its Helm chart and the GPU Operator turn on. The names `pod`, `namespace` and `container` are read, `exported_pod` and so on from a scrape without `honorLabels`, and `pod_name`, `pod_namespace` and `container_name` from the exporter's `--use-old-namespace`.
 
-**Node labels.** kube-state-metrics exports no node labels by default, so the instance type of a node is unknown. Allow these in the values of its Helm chart (below `kube-state-metrics:` for kube-prometheus-stack):
-
-```yaml
-metricLabelsAllowlist:
-  - nodes=[node.kubernetes.io/instance-type,topology.kubernetes.io/region,nvidia.com/gpu.*,nvidia.com/mig.strategy,eks.amazonaws.com/nodegroup,karpenter.sh/nodepool,cloud.google.com/gke-nodepool,kubernetes.azure.com/agentpool]
-```
+**Node labels.** kube-state-metrics exports no node labels by default, so the instance type of a node is unknown. Allow them as described in [Machine types](gpu.md#machine-types).
 
 **Several clusters.** With `clusterLabel` or `clusterAttribute`, all of these metrics need it, those of the exporter and those of kube-state-metrics. Series without it are left out.
 
@@ -445,8 +440,8 @@ pricing:
 
 - The server refreshes the OpenCost price once an hour. While OpenCost does not answer, the built-in price of `provider` is used, or none without a `provider`, and `pricing.note` in the response says why.
 - A few regions have no built-in price. Sartor then reports no cost instead of using another region; choose a nearby region yourself, or set both prices.
-- `gpus` is only for nodes with GPUs and never changes the CPU and memory figures. A node whose model is listed costs its GPUs times `perHour`, plus its CPU and memory at the prices above. Other nodes keep the [built-in price of their machine type](api-reference.md#gpu-machines). No report uses GPU prices yet.
-- The `PricingValid` condition of the Atelier is `False`, with the reason, when a price is missing or the configuration cannot be used.
+- `gpus` is only for nodes with GPUs and never changes the CPU and memory figures. A node whose model is listed costs its GPUs times `perHour`, plus its CPU and memory at the prices above. Other nodes keep the [built-in price of their machine type](api-reference.md#gpu-machines). They are used in the [GPU report](gpu.md#prices) of Discovery.
+- The `PricingValid` condition of the Atelier is `False`, with the reason, when a price is missing or the configuration cannot be used, also for a price in `gpus` that is not above zero. A `model` that Sartor does not know is only named in the message, because the DCGM exporter may report it.
 
 ### RecommendationPolicy
 

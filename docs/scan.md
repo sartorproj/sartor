@@ -24,8 +24,15 @@ sartor scan --metrics-url http://localhost:9090
 
 `--metrics-url` may hold credentials (`https://user:password@...`), a path prefix and query parameters. They are not printed. Bearer tokens are not supported.
 
-> [!IMPORTANT]
-> Workloads are matched by namespace and name. When the backend holds several clusters, limit it to this one with a label filter, or workloads with the same name are mixed up. VictoriaMetrics takes the filter in the URL: `--metrics-url 'http://localhost:8481/select/0/prometheus?extra_label=cluster=example-cluster'`.
+### Several clusters
+
+Workloads are matched by namespace and name. When the backend holds several clusters, name the label that tells them apart and its value for this cluster, or workloads with the same name are mixed up:
+
+```bash
+sartor scan --cluster-label cluster --cluster example-cluster
+```
+
+CPU and memory are then those of this cluster, and [GPUs](gpu.md#several-clusters) those of all clusters. To leave out the GPUs of the others, use a label filter instead. VictoriaMetrics takes it in the URL: `--metrics-url 'http://localhost:8481/select/0/prometheus?extra_label=cluster=example-cluster'`.
 
 [kube-state-metrics](https://github.com/kubernetes/kube-state-metrics) is optional. With it, pods are matched to workloads by their owner instead of their name, and OOM kills are known.
 
@@ -39,6 +46,8 @@ sartor scan --metrics-url http://localhost:9090
 | `--metrics-url` | A service in the cluster | URL of the Prometheus API to read usage from |
 | `--window` | `7d` | The usage window to analyze |
 | `--compare-30d` | `false` | Compare the usage with that of the last 30 days, see [Confidence](#confidence) |
+| `--no-gpu` | `false` | Leave out the [GPUs](#gpus) |
+| `--cluster-label`, `--cluster` | | The metrics label that holds the cluster, and its value for this one. See [Several clusters](#several-clusters) |
 | `--pricing-provider`, `--pricing-region` | Read from the nodes | Price the savings with the built-in prices of this provider and region |
 | `--output`, `-o` | `table` | `table`, `json` or `markdown` |
 | `--target-kinds-config` | | File that turns off or adds [target kinds](target-kinds.md#configuration) |
@@ -123,6 +132,10 @@ By default the score is based on the window only: how much of it has usage data,
 
 The savings are priced with the same [built-in table](api-reference.md#savings) as the API. By default the provider and region are those that most nodes name in `spec.providerID` and `topology.kubernetes.io/region`, and the report says that they are guessed. When the table has no price for them, the report says so and shows resources only: another region is never used instead. List prices don't include discounts, spot or reserved capacity.
 
+### GPUs
+
+When the metrics have NVIDIA GPUs, the report ends with a part about them: how busy they are, what to change, and what that saves. Its amounts are for whole nodes and not part of the savings above. See [GPUs](gpu.md).
+
 ## Permissions
 
 The scan needs these permissions. The built-in `view` role does not include nodes and the service proxy.
@@ -166,7 +179,7 @@ rules:
   verbs: ["list"]
 ```
 
-Only the workloads are required. Without the others the scan goes on, and the report says what it could not take into account. A workload whose resource could not be read is listed as skipped with `noPermission`, because changing the generated workload would have no effect. `services` and `services/proxy` are not needed with `--metrics-url`. With `--namespace`, a Role in those namespaces is enough for everything except `nodes`; a metrics service is then only found in those and in namespaces such as `monitoring`, where the same permissions are needed.
+Only the workloads are required. Without the others the scan goes on, and the report says what it could not take into account. A workload whose resource could not be read is listed as skipped with `noPermission`, because changing the generated workload would have no effect. `nodes` is for the provider and region of the prices, and for the machine types of GPU nodes when the metrics don't have them. `services` and `services/proxy` are not needed with `--metrics-url`. With `--namespace`, a Role in those namespaces is enough for everything except `nodes`; a metrics service is then only found in those and in namespaces such as `monitoring`, where the same permissions are needed.
 
 > [!NOTE]
 > `get` on `services/proxy` allows `GET` requests to every service in the cluster. Bind it with a Role in the namespace of the metrics backend and set `resourceNames` (`<service>:<port>`) to limit it, or use `--metrics-url`.

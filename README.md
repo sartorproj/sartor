@@ -113,6 +113,7 @@ spec:
 
 - [Getting Started Guide](docs/getting-started.md)
 - [Scan a Cluster](docs/scan.md) - A read-only savings report, without installing anything
+- [GPUs](docs/gpu.md) - How GPUs are used, and which nodes can go
 - [Configuration Reference](docs/configuration.md)
 - [Target Kinds](docs/target-kinds.md) - Resources of operators, and definitions for your own kinds
 - [Recommendation Strategies](docs/recommendation-strategies.md) - Percentile, DSP and ARIMA strategies
@@ -231,15 +232,16 @@ Recommendations take the autoscalers into account (`status.scaling`, see the [AP
 
 ### Connecting an MCP client
 
-The server serves an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, stateless, so any replica can answer any request). By default it has five read-only tools:
+The server serves an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, stateless, so any replica can answer any request). By default it has six read-only tools:
 
 - `list_tailorings`: Tailorings with their target workload and state, and the current vs. recommended requests and limits of each container.
 - `get_tailoring`: the full status of one Tailoring (without `recommendationHistory`), the explanation of its last analysis and the autoscaler advice (`autoscalingFit`).
 - `get_workload_metrics`: a container's CPU or memory usage from Prometheus, aggregated across the pods of its workload.
 - `get_savings_summary`: the savings of `GET /api/v1/analytics/savings`.
+- `get_gpu_report`: how the [GPUs](docs/gpu.md) of every cluster are used and what could change, from the last `--auto-discover` scan.
 - `list_recommendations`: the recommendation of every workload matching the filters below: cluster, Tailoring, target workload, current vs. recommended requests and limits per container, estimated saving (`(current - recommended requests) x replicas`, in cores and GiB; for [jobs](docs/target-kinds.md#savings) times the average number of running pods), a short reason built from `status.lastAnalysis.explanation`, the [confidence](docs/configuration.md#confidence), and whether it can be applied. Sorted by cluster, workload namespace and workload name, and paginated with `limit` (default 50, at most 200) and `offset`; `nextOffset` is set while more entries remain.
 
-With `--mcp-allow-writes`, a sixth tool writes recommendations to Git:
+With `--mcp-allow-writes`, a seventh tool writes recommendations to Git:
 
 - `apply_recommendations`: the same filters, plus `dryRun` (default `true`) and `confirm`. With `dryRun=true`, or without `confirm=true`, it returns the plan (every workload and every value `from` → `to`) and changes nothing: no Kubernetes write, no Git call. With `dryRun=false` and `confirm=true` it writes each workload through the controller's Git write-back and returns per workload `applied` (with the write-back outcome `Created`, `Updated` or `Unchanged`, the pull request and the commit), `skipped` (with the reason) or `failed` (with the error).
 
