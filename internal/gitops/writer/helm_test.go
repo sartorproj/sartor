@@ -343,46 +343,39 @@ func TestHelmWriter_UpdateValuesMultiContainer_InvalidYAML(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestHelmWriter_UpdateValuesMultiContainer_SkipUnmappedContainers(t *testing.T) {
-	inputYAML := `app:
-  resources:
-    requests:
-      cpu: 100m
-`
-	writer := NewHelmWriter()
-	output, err := writer.UpdateValuesMultiContainer([]byte(inputYAML), []ResourceUpdate{
-		{
-			ContainerName: "app",
-			Requests:      &ResourceValues{CPU: resourcePtr("200m")},
-		},
-		{
-			ContainerName: "unmapped",
-			Requests:      &ResourceValues{CPU: resourcePtr("50m")},
-		},
-	}, map[string]string{
-		"app": "app.resources",
-	})
-	assert.NoError(t, err)
-	assert.Contains(t, string(output), "200m")
+func TestHelmWriter_UpdateValuesMultiContainer_Refused(t *testing.T) {
+	const values = "app:\n  resources: &small\n    requests:\n      cpu: 100m\nagent:\n  resources: *small\nworkers:\n- name: a\n"
+	for name, tt := range map[string]struct {
+		container, path, want string
+	}{
+		"no path":             {"other", "", "container other has no path in spec.writeBack.containers"},
+		"parent not in file":  {"app", "web.resources", "container app: path not found: web"},
+		"item not in list":    {"app", "workers[name=b].resources", "container app: path not found: workers[name=b]"},
+		"used by an alias":    {"app", "app.resources", "app.resources is used in other places of the file as *small"},
+		"value of an alias":   {"app", "agent.resources", "agent.resources is the YAML alias *small"},
+		"ends with list item": {"app", "workers[name=a]", "must end with the key of the resources"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			paths := map[string]string{"agent": "agent.resources"}
+			if tt.path != "" {
+				paths[tt.container] = tt.path
+			}
+			_, err := NewHelmWriter().UpdateValuesMultiContainer([]byte(values), []ResourceUpdate{
+				{ContainerName: tt.container, Requests: &ResourceValues{CPU: resourcePtr("200m")}},
+			}, paths)
+			assert.ErrorContains(t, err, tt.want)
+		})
+	}
 }
 
-func TestHelmWriter_UpdateValuesMultiContainer_CreatePath(t *testing.T) {
-	inputYAML := `image:
-  repository: nginx
-`
-	writer := NewHelmWriter()
-	output, err := writer.UpdateValuesMultiContainer([]byte(inputYAML), []ResourceUpdate{
-		{
-			ContainerName: "app",
-			Requests:      &ResourceValues{CPU: resourcePtr("200m")},
-		},
-	}, map[string]string{
-		"app": "app.resources",
-	})
-	assert.NoError(t, err)
-	assert.Contains(t, string(output), "app")
-	assert.Contains(t, string(output), "resources")
-	assert.Contains(t, string(output), "200m")
+func TestHelmWriter_UpdateValuesMultiContainer_ListPath(t *testing.T) {
+	const values = "web: {}\nworkers:\n- name: a # first\n  resources:\n    requests:\n      cpu: 100m\n"
+	out, err := NewHelmWriter().UpdateValuesMultiContainer([]byte(values), []ResourceUpdate{
+		{ContainerName: "a", Requests: &ResourceValues{CPU: resourcePtr("200m")}},
+		{ContainerName: "proxy", Init: true, Limits: &ResourceValues{Memory: resourcePtr("64Mi")}},
+	}, map[string]string{"a": "workers[name=a].resources", "proxy": "web.resources"})
+	require.NoError(t, err)
+	assert.Equal(t, "web:\n  resources:\n    limits:\n      memory: 64Mi\nworkers:\n- name: a # first\n  resources:\n    requests:\n      cpu: 200m\n", string(out))
 }
 
 func TestHelmWriter_DetectHelmStructure_InvalidYAML(t *testing.T) {

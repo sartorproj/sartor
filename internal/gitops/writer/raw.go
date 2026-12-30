@@ -36,6 +36,7 @@ const (
 	// resourcesKey is the YAML key holding container resource settings.
 	resourcesKey = "resources"
 
+	nameKey           = "name"
 	containersKey     = "containers"
 	initContainersKey = "initContainers"
 )

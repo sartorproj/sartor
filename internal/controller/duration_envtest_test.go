@@ -207,6 +207,57 @@ func TestReconcile_StatusNotWritable(t *testing.T) {
 	assert.Len(t, e.git.PullRequests(), 1)
 }
 
+// TestEnvtest_WriteBackValidation: the settings for Flux and for several
+// containers are only accepted where they have an effect, and Tailorings of
+// earlier versions stay valid.
+func TestEnvtest_WriteBackValidation(t *testing.T) {
+	e := newPREnv(t)
+	tailoring := e.stored(t)
+	tailoring.ObjectMeta = metav1.ObjectMeta{Name: "probe", Namespace: e.key.Namespace}
+	const helm, release, patches = autoscalingv1alpha1.WriteBackTypeHelm, autoscalingv1alpha1.WriteBackTypeFluxHelmRelease, autoscalingv1alpha1.WriteBackTypeFluxKustomization
+	flux := &autoscalingv1alpha1.FluxWriteBack{Name: "api"}
+	values := &autoscalingv1alpha1.FluxWriteBack{ValuesConfigMap: &autoscalingv1alpha1.FluxValuesConfigMap{Name: "values"}}
+	path := func(names ...string) (out []autoscalingv1alpha1.ContainerValuePath) {
+		for _, n := range names {
+			out = append(out, autoscalingv1alpha1.ContainerValuePath{Name: n, ValuePath: n + ".resources"})
+		}
+		return out
+	}
+	for name, tt := range map[string]struct {
+		wb   autoscalingv1alpha1.WriteBackConfig
+		want string
+	}{
+		"helm without a path":        {wb: autoscalingv1alpha1.WriteBackConfig{Type: helm}},
+		"raw with a path":            {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeRaw, HelmValuePath: "resources"}},
+		"helm, containers":           {wb: autoscalingv1alpha1.WriteBackConfig{Type: helm, Containers: path("app", "agent")}},
+		"HelmRelease":                {wb: autoscalingv1alpha1.WriteBackConfig{Type: release, HelmValuePath: "resources"}},
+		"HelmRelease, everything":    {wb: autoscalingv1alpha1.WriteBackConfig{Type: release, Containers: path("app"), Flux: values}},
+		"Kustomization":              {wb: autoscalingv1alpha1.WriteBackConfig{Type: patches}},
+		"Kustomization, name":        {wb: autoscalingv1alpha1.WriteBackConfig{Type: patches, Flux: flux}},
+		"HelmRelease without a path": {autoscalingv1alpha1.WriteBackConfig{Type: release}, "flux-helmrelease needs helmValuePath or containers"},
+		"flux with helm":             {autoscalingv1alpha1.WriteBackConfig{Type: helm, HelmValuePath: "resources", Flux: flux}, "flux is only for the types"},
+		"ConfigMap with patches":     {autoscalingv1alpha1.WriteBackConfig{Type: patches, Flux: values}, "flux.valuesConfigMap is only for"},
+		"containers with patches":    {autoscalingv1alpha1.WriteBackConfig{Type: patches, Containers: path("app")}, "containers is only for"},
+		"path and containers":        {autoscalingv1alpha1.WriteBackConfig{Type: helm, HelmValuePath: "resources", Containers: path("app")}, "not both"},
+		"the same container twice":   {autoscalingv1alpha1.WriteBackConfig{Type: helm, Containers: path("app", "app")}, "Duplicate value"},
+		"container without a path":   {autoscalingv1alpha1.WriteBackConfig{Type: helm, Containers: []autoscalingv1alpha1.ContainerValuePath{{Name: "app"}}}, "valuePath"},
+		"type that is not known":     {autoscalingv1alpha1.WriteBackConfig{Type: "flux"}, "Unsupported value"},
+	} {
+		tl := tailoring.DeepCopy()
+		wb := &tl.Spec.WriteBack
+		wb.Type, wb.HelmValuePath, wb.Containers, wb.Flux = tt.wb.Type, tt.wb.HelmValuePath, tt.wb.Containers, tt.wb.Flux.DeepCopy()
+		err := e.client.Create(t.Context(), tl, client.DryRunAll)
+		if tt.want != "" {
+			assert.True(t, apierrors.IsInvalid(err), "%s: %v", name, err)
+			assert.ErrorContains(t, err, tt.want, name)
+			continue
+		}
+		if assert.NoError(t, err, name) && wb.Flux != nil && wb.Flux.ValuesConfigMap != nil {
+			assert.Equal(t, "values.yaml", wb.Flux.ValuesConfigMap.Key)
+		}
+	}
+}
+
 // TestEnvtest_DurationValidation: the CRDs accept exactly the values that can
 // be read.
 func TestEnvtest_DurationValidation(t *testing.T) {

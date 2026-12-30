@@ -19,7 +19,9 @@ sartor/
 │   │   ├── writer/
 │   │   │   ├── raw_test.go         # Raw YAML writer tests
 │   │   │   ├── helm_test.go        # Helm writer tests
-│   │   │   └── kustomize_test.go   # Kustomize writer tests
+│   │   │   ├── kustomize_test.go   # Kustomize writer tests
+│   │   │   ├── flux_test.go        # HelmRelease and values ConfigMap tests
+│   │   │   └── fluxpatches_test.go # Flux Kustomization patches tests
 │   │   └── argocd/
 │   │       └── client_test.go      # ArgoCD client tests
 │   ├── notification/
@@ -66,6 +68,10 @@ go test ./internal/metrics/clickhouse/...
 They use `SARTOR_CLICKHOUSE_BIN` (for example, to test another version), `bin/clickhouse` or `clickhouse` from `PATH`, in this order. Without a binary they are skipped; CI sets `SARTOR_REQUIRE_CLICKHOUSE=1` to fail instead. The table definitions in `testdata` are copies of those of the OpenTelemetry collector and ClickStack; those of SigNoz are written for the tests.
 
 `TestFleetMatchesPromQL` also needs `promtool` in `PATH`: it evaluates the Prometheus client's queries on the same samples and compares the totals. `TestSnapshotMatchesPromQL` in `internal/metrics/prometheus` needs it too. `make promtool` downloads it to `bin/promtool` (about 110 MB). `SARTOR_REQUIRE_PROMTOOL=1` makes both fail without it.
+
+### Flux Patches
+
+The tests of `flux-kustomization` write-back in `internal/gitops/writer` also build the changed patches with `kustomize`, to show that the workload gets the values. `make kustomize` downloads it to `bin/kustomize`; `kustomize` from `PATH` works too. Without it this part is skipped, and `SARTOR_REQUIRE_KUSTOMIZE=1` makes the tests fail instead.
 
 ### Target Kind Presets
 

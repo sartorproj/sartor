@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -50,7 +51,12 @@ type Request struct {
 	Path          string
 	Type          autoscalingv1alpha1.WriteBackType
 	HelmValuePath string
-	Target        Target
+	// ContainerPaths has the value path of each container instead of
+	// HelmValuePath.
+	ContainerPaths map[string]string
+	// Flux selects the resource of Flux in the file; nil for its only one.
+	Flux   *autoscalingv1alpha1.FluxWriteBack
+	Target Target
 	// Workload is the target as the Tailoring status records it.
 	Workload autoscalingv1alpha1.TargetIdentity
 	// Definition says where a resource other than a Deployment, StatefulSet or
@@ -59,6 +65,9 @@ type Request struct {
 	// InitContainers names the init containers and native sidecars among
 	// Containers.
 	InitContainers []string
+	// OnlyContainer is the container of a workload that has just one, not
+	// counting init containers but counting excluded ones; empty otherwise.
+	OnlyContainer string
 	// Containers names every container of the workload except the excluded
 	// ones, including containers without an update. Helm write-back needs it
 	// to know whose values helmValuePath holds.
@@ -163,27 +172,66 @@ func (r Request) Validate() error {
 		return fmt.Errorf("writeBack.path is required")
 	}
 	switch r.Type {
-	case autoscalingv1alpha1.WriteBackTypeRaw, autoscalingv1alpha1.WriteBackTypeKustomize:
-	case autoscalingv1alpha1.WriteBackTypeHelm:
-		if r.HelmValuePath == "" {
-			return fmt.Errorf("helmValuePath is required for helm write-back")
-		}
+	case autoscalingv1alpha1.WriteBackTypeRaw, autoscalingv1alpha1.WriteBackTypeKustomize, autoscalingv1alpha1.WriteBackTypeFluxKustomization:
+	case autoscalingv1alpha1.WriteBackTypeHelm, autoscalingv1alpha1.WriteBackTypeFluxHelmRelease:
+		return r.checkValuePaths()
 	default:
 		return fmt.Errorf("unsupported writeBack type %q", r.Type)
 	}
 	return nil
 }
 
-// CheckContainers refuses a Helm write-back unless the updated container is
-// the only one of the workload: helmValuePath holds one container's values
-// and does not say whose. The number of updates cannot decide this, because a
+// helmValues reports whether the file has Helm values.
+func (r Request) helmValues() bool {
+	return r.Type == autoscalingv1alpha1.WriteBackTypeHelm || r.Type == autoscalingv1alpha1.WriteBackTypeFluxHelmRelease
+}
+
+// SharedValues reports whether the file has one resources section that doesn't
+// say which container it is for.
+func (r Request) SharedValues() bool { return r.helmValues() && len(r.ContainerPaths) == 0 }
+
+func (r Request) checkValuePaths() error {
+	switch {
+	case r.HelmValuePath == "" && len(r.ContainerPaths) == 0:
+		return fmt.Errorf("helmValuePath is required for %s write-back, or containers with a path for each container", r.Type)
+	case r.HelmValuePath != "" && len(r.ContainerPaths) > 0:
+		return errors.New("set either helmValuePath or containers, not both")
+	}
+	owner := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(r.ContainerPaths)) {
+		path := r.ContainerPaths[name]
+		if other, ok := owner[path]; ok {
+			return fmt.Errorf("the containers %s and %s have the same path %s in spec.writeBack.containers", other, name, path)
+		}
+		owner[path] = name
+	}
+	return nil
+}
+
+// CheckContainers refuses a Helm write-back when it is not known where the file
+// has the values of an updated container. With helmValuePath, it must be the
+// only one of the workload: the path holds one container's values and does not
+// say whose. The number of updates cannot decide this, because a
 // container without usage samples has no update.
 func (r Request) CheckContainers() error {
-	if r.Type != autoscalingv1alpha1.WriteBackTypeHelm || len(r.Updates) == 0 {
+	if !r.helmValues() || len(r.Updates) == 0 {
+		return nil
+	}
+	if !r.SharedValues() {
+		var missing []string
+		for _, u := range r.Updates {
+			if _, ok := r.ContainerPaths[u.ContainerName]; !ok {
+				missing = append(missing, u.ContainerName)
+			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("%s: spec.writeBack.containers has no path for %s; add one, or list the container in spec.excludeContainers",
+				r.Path, strings.Join(missing, ", "))
+		}
 		return nil
 	}
 	if len(r.Containers) == 0 {
-		return fmt.Errorf("%s: helm write-back needs the names of the workload's containers", r.Path)
+		return fmt.Errorf("%s: %s write-back needs the names of the workload's containers", r.Path, r.Type)
 	}
 	names := slices.Clone(r.Containers)
 	for _, u := range r.Updates {
@@ -191,8 +239,9 @@ func (r Request) CheckContainers() error {
 	}
 	slices.Sort(names)
 	if names = slices.Compact(names); len(names) > 1 {
-		return fmt.Errorf("%s: helm write-back writes one container's values but the pods run %s; "+
-			"list the other containers in spec.excludeContainers", r.Path, strings.Join(names, ", "))
+		return fmt.Errorf("%s: %s write-back writes one container's values but the pods run %s; "+
+			"list the other containers in spec.excludeContainers, or set spec.writeBack.containers with a path for each",
+			r.Path, r.Type, strings.Join(names, ", "))
 	}
 	return nil
 }
@@ -360,7 +409,7 @@ func render(content []byte, req Request, updates []writer.ResourceUpdate) (*rend
 		KeepUtilizationTargets: req.AlignedResources,
 		VPABounds:              req.VPABounds,
 	}
-	if req.Definition != nil && req.Type != autoscalingv1alpha1.WriteBackTypeHelm {
+	if req.Definition != nil && (req.Type == autoscalingv1alpha1.WriteBackTypeRaw || req.Type == autoscalingv1alpha1.WriteBackTypeKustomize) {
 		res, err := writer.UpdateDefined(content, target, updates, writer.DefinedOptions{
 			RawOptions: raw, Patch: req.Type == autoscalingv1alpha1.WriteBackTypeKustomize, Live: req.live(),
 		})
@@ -371,6 +420,11 @@ func render(content []byte, req Request, updates []writer.ResourceUpdate) (*rend
 		r.changes = changed(req.Path, content, res.Content)
 		return r, nil
 	}
+	if req.helmValues() && req.Definition != nil && req.Definition.HasOperatorContainers() {
+		if updates, r.notes, err = req.keepLive(content, updates); err != nil {
+			return nil, fmt.Errorf("%s: %w", req.Path, err)
+		}
+	}
 	switch req.Type {
 	case autoscalingv1alpha1.WriteBackTypeRaw:
 		res, err := writer.NewRawWriter().Update(content, target, updates, raw)
@@ -380,12 +434,11 @@ func render(content []byte, req Request, updates []writer.ResourceUpdate) (*rend
 		updated, r.autoscalers, r.skipped = res.Content, res.Autoscalers, res.Skipped
 
 	case autoscalingv1alpha1.WriteBackTypeHelm:
-		if req.Definition != nil && req.Definition.HasOperatorContainers() && len(updates) == 1 {
-			if updates, r.notes, err = req.keepLive(content, updates[0]); err != nil {
-				return nil, fmt.Errorf("%s: %w", req.Path, err)
-			}
+		if req.SharedValues() {
+			updated, err = writer.NewHelmWriter().UpdateValues(content, updates, req.HelmValuePath)
+		} else {
+			updated, err = writer.NewHelmWriter().UpdateValuesMultiContainer(content, updates, req.ContainerPaths)
 		}
-		updated, err = writer.NewHelmWriter().UpdateValues(content, updates, req.HelmValuePath)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", req.Path, err)
 		}
@@ -396,6 +449,17 @@ func render(content []byte, req Request, updates []writer.ResourceUpdate) (*rend
 			return nil, fmt.Errorf("%s: %w", req.Path, err)
 		}
 
+	case autoscalingv1alpha1.WriteBackTypeFluxHelmRelease, autoscalingv1alpha1.WriteBackTypeFluxKustomization:
+		var res *writer.FluxResult
+		if req.Type == autoscalingv1alpha1.WriteBackTypeFluxHelmRelease {
+			res, err = writer.UpdateHelmRelease(content, req.fluxRelease(), updates)
+		} else {
+			res, err = writer.UpdateFluxKustomization(content, req.fluxKustomization(), target, updates)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", req.Path, err)
+		}
+		updated, r.skipped, r.notes = res.Content, res.Skipped, append(r.notes, res.Notes...)
 	default:
 		return nil, fmt.Errorf("unsupported writeBack type %q", req.Type)
 	}
@@ -419,18 +483,78 @@ func (r Request) live() map[string]writer.ResourceUpdate {
 	return out
 }
 
-// keepLive adds the live values to the update of a values file that sets none,
+// keepLive adds the live values to the updates of values files that set none,
 // because a default of the operator only applies until the first value is set.
-func (r Request) keepLive(content []byte, u writer.ResourceUpdate) ([]writer.ResourceUpdate, []string, error) {
-	have, err := writer.ReadHelmValues(content, r.HelmValuePath)
-	if err != nil || !have.Empty() {
-		return []writer.ResourceUpdate{u}, nil, err
+func (r Request) keepLive(content []byte, updates []writer.ResourceUpdate) (out []writer.ResourceUpdate, notes []string, err error) {
+	have, err := r.inFile(content)
+	if err != nil {
+		return nil, nil, err
 	}
-	u, note := writer.KeepLive(u, r.live()[u.ContainerName], "The file sets no resources for it, and a default of the operator would no longer apply")
-	if note == "" {
-		return []writer.ResourceUpdate{u}, nil, nil
+	for _, u := range updates {
+		file, err := have(u.ContainerName)
+		if err != nil {
+			return nil, nil, err
+		}
+		if file.Empty() {
+			var note string
+			u, note = writer.KeepLive(u, r.live()[u.ContainerName], "The file sets no resources for it, and a default of the operator would no longer apply")
+			if note != "" {
+				notes = append(notes, note)
+			}
+		}
+		out = append(out, u)
 	}
-	return []writer.ResourceUpdate{u}, []string{note}, nil
+	return out, notes, nil
+}
+
+// inFile reads the requests and limits the file sets, for any type of
+// write-back. The result returns those of a container, which are empty when the
+// file has none.
+func (r Request) inFile(content []byte) (func(container string) (writer.ResourceUpdate, error), error) {
+	var (
+		all map[string]writer.ResourceUpdate
+		err error
+	)
+	switch r.Type {
+	case autoscalingv1alpha1.WriteBackTypeHelm, autoscalingv1alpha1.WriteBackTypeFluxHelmRelease:
+		return func(container string) (writer.ResourceUpdate, error) {
+			path := r.HelmValuePath
+			if !r.SharedValues() {
+				var ok bool
+				if path, ok = r.ContainerPaths[container]; !ok {
+					return writer.ResourceUpdate{ContainerName: container}, nil
+				}
+			}
+			if r.Type == autoscalingv1alpha1.WriteBackTypeHelm {
+				return writer.ReadHelmValues(content, path)
+			}
+			return writer.ReadHelmRelease(content, r.fluxRelease(), container)
+		}, nil
+	case autoscalingv1alpha1.WriteBackTypeFluxKustomization:
+		all, err = writer.ReadFluxKustomization(content, r.fluxKustomization(), r.manifestTarget())
+	default:
+		all, err = writer.ReadContainers(content, r.manifestTarget())
+	}
+	return func(container string) (writer.ResourceUpdate, error) { return all[container], nil }, err
+}
+
+func (r Request) fluxRelease() writer.FluxRelease {
+	out := writer.FluxRelease{Values: writer.ValuePaths{Path: r.HelmValuePath, Containers: r.ContainerPaths}}
+	if f := r.Flux; f != nil {
+		out.Name, out.Namespace = f.Name, f.Namespace
+		if cm := f.ValuesConfigMap; cm != nil {
+			out.ConfigMap, out.ConfigMapKey = cm.Name, cm.Key
+		}
+	}
+	return out
+}
+
+func (r Request) fluxKustomization() writer.FluxKustomization {
+	out := writer.FluxKustomization{OnlyContainer: r.OnlyContainer, SkipMissingContainers: r.LiveFromPods, Live: r.live()}
+	if f := r.Flux; f != nil {
+		out.Name, out.Namespace = f.Name, f.Namespace
+	}
+	return out
 }
 
 // notesSection tells reviewers what was written besides the recommendation.
