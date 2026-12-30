@@ -175,9 +175,12 @@ func TestReplacedDatabase(t *testing.T) {
 	require.ErrorIs(t, requests.Wait(), database.ErrUnavailable)
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		_, err := db.Exec(t.Context(), add+" ON CONFLICT DO NOTHING")
-		assert.NoError(c, err)
+		require.NoError(c, err)
+		// Requests can work before the last tables are there.
+		applied := 0
+		require.NoError(c, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&applied) }, appliedMigrations))
+		assert.Equal(c, migrations(t), applied)
 	}, 20*time.Second, 20*time.Millisecond)
-	assert.Equal(t, migrations(t), count(t, db, appliedMigrations))
 	assert.Equal(t, 1, count(t, db, "SELECT count(*) FROM clusters"))
 	assert.True(t, db.Ready())
 }

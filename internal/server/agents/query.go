@@ -190,6 +190,20 @@ const (
 	maxForm     = agentlink.MaxMessage / 2
 )
 
+// Connected returns the clusters whose agents are connected to this server and
+// have a capability.
+func (h *Hub) Connected(capability string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for cluster, s := range h.sessions {
+		if slices.Contains(s.capabilities, capability) {
+			out = append(out, cluster)
+		}
+	}
+	return out
+}
+
 // session returns the session of a cluster, if its agent has a capability.
 func (h *Hub) session(cluster, capability string) (*session, error) {
 	h.mu.Lock()

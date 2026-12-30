@@ -75,6 +75,7 @@ type Cluster struct {
 	TokenExpiresAt *time.Time
 	Objects        int
 	Problems       []Problem
+	Metrics        Metrics
 }
 
 // Collector says how an agent reads one kind of object.
@@ -225,7 +226,8 @@ func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
 			collectors, problems []byte
 		)
 		err := rows.Scan(&c.Name, &c.UID, &c.RegisteredAt, &c.Transport, &c.Version, &c.KubernetesVersion, &c.Capabilities,
-			&collectors, &c.ConnectedAt, &c.LastSeenAt, &c.ClosedAt, &c.SnapshotAt, &c.CertificateExpiresAt, &c.TokenExpiresAt, &c.Objects, &problems)
+			&collectors, &c.ConnectedAt, &c.LastSeenAt, &c.ClosedAt, &c.SnapshotAt, &c.CertificateExpiresAt, &c.TokenExpiresAt, &c.Objects, &problems,
+			&c.Metrics.Source, &c.Metrics.Label, &c.Metrics.CheckedAt, &c.Metrics.Error)
 		if err != nil {
 			return err
 		}
@@ -238,7 +240,8 @@ func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
 		(SELECT max(expires_at) FROM agent_tokens WHERE cluster_id = a.cluster_id AND used_at IS NULL AND revoked_at IS NULL),
 		(SELECT count(*) FROM cluster_objects WHERE cluster_id = a.cluster_id),
 		(SELECT COALESCE(jsonb_agg(jsonb_build_object('code', code, 'message', message, 'count', count, 'firstAt', first_at, 'lastAt', last_at)
-			ORDER BY last_at DESC), '[]') FROM agent_problems WHERE cluster_id = a.cluster_id AND last_at > now() - `+problemsShown+`)
+			ORDER BY last_at DESC), '[]') FROM agent_problems WHERE cluster_id = a.cluster_id AND last_at > now() - `+problemsShown+`),
+		a.metrics_source, a.metrics_label, a.metrics_checked_at, a.metrics_error
 		FROM agents a JOIN clusters c ON c.id = a.cluster_id ORDER BY c.name`)
 	return list, err
 }

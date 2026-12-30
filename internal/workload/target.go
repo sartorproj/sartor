@@ -243,12 +243,16 @@ func (r Reader) resolveComponent(ctx context.Context, t *Target, obj *unstructur
 	}
 
 	configurable := v.Containers
+	memory, err := r.targetMemory(ctx, t, v, generated)
+	if err != nil {
+		return nil, err
+	}
 	if v.Template != nil {
 		if configurable, err = r.template(ctx, t.ID.Namespace, v.Template); err != nil {
 			return nil, err
 		}
 	}
-	t.setContainers(configurable, generated)
+	t.setContainers(configurable, generated, memory)
 	t.setReplicas(obj, v, generated)
 	return t, nil
 }
@@ -402,7 +406,7 @@ func (r Reader) template(ctx context.Context, ns string, ref *targetkind.Templat
 
 // setContainers sets the containers from the generated workloads, as far as the
 // resource can set them, and compares both.
-func (t *Target) setContainers(configurable []targetkind.ContainerView, generated []generatedWorkload) {
+func (t *Target) setContainers(configurable []targetkind.ContainerView, generated []generatedWorkload, memory func(targetkind.ContainerView) ContainerMemory) {
 	live := func(g generatedWorkload, name string) *corev1.Container {
 		for _, list := range [][]corev1.Container{g.pod.Containers, g.pod.InitContainers} {
 			for i := range list {
@@ -430,7 +434,7 @@ func (t *Target) setContainers(configurable []targetkind.ContainerView, generate
 				break
 			}
 		}
-		t.addMemorySettings(c, container.Env)
+		t.addMemorySettings(c, container.Env, memory(c))
 		if c.Init || c.Sidecar {
 			t.InitContainers = append(t.InitContainers, container)
 		} else {
@@ -447,15 +451,17 @@ func (t *Target) setContainers(configurable []targetkind.ContainerView, generate
 }
 
 // addMemorySettings reads the memory settings of a container, those in variables
-// from the environment that the operator generated.
-func (t *Target) addMemorySettings(c targetkind.ContainerView, env []corev1.EnvVar) {
-	var out runtimecap.Result
+// from the environment that the operator generated. known are those that were
+// found in the container where it is.
+func (t *Target) addMemorySettings(c targetkind.ContainerView, env []corev1.EnvVar, known ContainerMemory) {
+	out := runtimecap.Result{Caps: slices.Clone(known.Set.Caps), Warnings: slices.Clone(known.Set.Warnings)}
 	for _, m := range c.Memory {
 		value, source := m.Value, m.Field
 		if m.Variable != "" {
 			source = "env " + m.Variable
 			i := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == m.Variable })
 			if i < 0 {
+				out.Caps = append(out.Caps, known.variable(m.Runtime, source)...)
 				continue
 			}
 			value = env[i].Value

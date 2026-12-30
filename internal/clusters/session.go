@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 )
 
@@ -162,6 +163,23 @@ type MemoryCap struct {
 	Setting string `json:"setting"`
 	Source  string `json:"source"`
 	Bytes   int64  `json:"bytes"`
+}
+
+// MemoryOf returns what an agent sent.
+func MemoryOf(list []*agentv1.ContainerMemory) []ContainerMemory {
+	caps := func(list []*agentv1.MemoryCap) (out []MemoryCap) {
+		for _, c := range list {
+			out = append(out, MemoryCap{Runtime: c.GetRuntime(), Setting: c.GetSetting(), Source: c.GetSource(), Bytes: c.GetBytes()})
+		}
+		return out
+	}
+	out := make([]ContainerMemory, 0, len(list))
+	for _, m := range list {
+		out = append(out, ContainerMemory{
+			Path: m.GetPath(), Effective: caps(m.GetEffective()), Variables: caps(m.GetVariables()), Warnings: m.GetWarnings(),
+		})
+	}
+	return out
 }
 
 // Hashes returns the hashes of the objects of a session's cluster.

@@ -1,0 +1,372 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package fleettest gives tests clusters with an agent, without the agents.
+package fleettest
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	discoveryfake "k8s.io/client-go/discovery/fake"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/pki"
+	"github.com/sartorproj/sartor/internal/server/agents"
+	"github.com/sartorproj/sartor/internal/targetkind"
+)
+
+// Scheme has all kinds that tests use.
+func Scheme(t testing.TB) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, autoscalingv1alpha1.AddToScheme(scheme))
+	return scheme
+}
+
+// Cluster is a cluster whose agent is connected and can do everything.
+type Cluster struct {
+	ID   int64
+	Name string
+
+	db      *database.DB
+	session clusters.Session
+	scheme  *runtime.Scheme
+	// sent are the objects of the cluster.
+	sent []*unstructured.Unstructured
+}
+
+// NewCluster creates a cluster that has these objects.
+func NewCluster(t testing.TB, db *database.DB, name string, objects ...client.Object) *Cluster {
+	t.Helper()
+	c := &Cluster{Name: name, db: db, scheme: Scheme(t)}
+	store := clusters.NewStore(db)
+	by := actor.Actor{Kind: actor.System, Name: "test", Origin: "command"}
+	require.NoError(t, store.Create(t.Context(), name, by))
+	token, _, err := store.CreateToken(t.Context(), name, by, false, time.Hour)
+	require.NoError(t, err)
+	authority, err := pki.CreateAuthority(t.TempDir())
+	require.NoError(t, err)
+	key, err := pki.NewKey()
+	require.NoError(t, err)
+	request, err := pki.NewRequest(key)
+	require.NoError(t, err)
+	r, err := store.Register(t.Context(), clusters.Registration{Token: token, CertificateRequest: request, ClusterUID: name}, authority)
+	require.NoError(t, err)
+	c.session, err = store.Open(t.Context(), clusters.SessionStart{
+		Certificate: r.Certificate, ClusterUID: name, Instance: "one",
+		Capabilities: []string{agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityStatus},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&c.ID) },
+		"SELECT id FROM clusters WHERE name = $1", name))
+	c.Set(t, "last_seen_at = now() + interval '1 day'") // Nothing refreshes it.
+	c.Send(t, objects...)
+	return c
+}
+
+// Set changes columns of the agent, as in "closed_at = now()".
+func (c *Cluster) Set(t testing.TB, columns string, args ...any) {
+	t.Helper()
+	_, err := c.db.Exec(t.Context(), "UPDATE agents SET "+columns+" WHERE cluster_id = $1", append([]any{c.ID}, args...)...)
+	require.NoError(t, err)
+}
+
+// Send replaces everything in the cluster by these objects, as the agent reads
+// and reduces them. The cluster has the kinds of Kubernetes and Sartor, and those
+// of the objects.
+func (c *Cluster) Send(t testing.TB, objects ...client.Object) {
+	t.Helper()
+	c.sent = nil
+	for _, o := range objects {
+		c.sent = append(c.sent, c.unstructured(t, o))
+	}
+	registry, err := targetkind.New(targetkind.Config{})
+	require.NoError(t, err)
+	collectors := collect.All(registry)
+	c.collect(t, collectors)
+
+	states := make([]clusters.Collector, 0, len(collectors))
+	changed := []clusters.Object{}
+	for _, collector := range collectors {
+		status := collector.Status()
+		state := clusters.Collector{
+			Capability: collector.Capability, Group: collector.Group, Kind: collector.Kind, Version: status.Version,
+			State: clusters.CollectorNotInstalled, Count: int64(status.Count), Omitted: int64(status.Omitted),
+		}
+		if status.State == agentv1.CollectorState_COLLECTOR_STATE_ACTIVE {
+			state.State = clusters.CollectorActive
+		}
+		states = append(states, state)
+		collector.Items(func(i *collect.Item) {
+			o := i.Object
+			changed = append(changed, clusters.Object{
+				Key: agentlink.KeyOf(o.GetKey()), Version: o.GetVersion(), Hash: o.GetHash(), Content: o.GetContent(),
+				Memory: clusters.MemoryOf(o.GetMemory()),
+			})
+		})
+	}
+	c.store(t, states, changed)
+}
+
+func (c *Cluster) store(t testing.TB, states []clusters.Collector, objects []clusters.Object) {
+	t.Helper()
+	session := c.session
+	store := clusters.NewStore(c.db)
+	require.NoError(t, store.SetCollectors(t.Context(), session, states))
+	hashes, err := store.Hashes(t.Context(), session)
+	require.NoError(t, err)
+	for _, o := range objects {
+		delete(hashes, o.Key)
+	}
+	removed := make([]agentlink.Key, 0, len(hashes))
+	for key := range hashes {
+		removed = append(removed, key)
+	}
+	require.NoError(t, store.Apply(t.Context(), session, objects, removed, true))
+}
+
+func (c *Cluster) unstructured(t testing.TB, o client.Object) *unstructured.Unstructured {
+	t.Helper()
+	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(o.DeepCopyObject())
+	require.NoError(t, err)
+	u := &unstructured.Unstructured{Object: content}
+	gvk, err := apiutil.GVKForObject(o, c.scheme)
+	require.NoError(t, err)
+	u.SetGroupVersionKind(gvk)
+	if u.GetUID() == "" {
+		// Every object of a cluster has one.
+		sum := sha256.Sum256([]byte(gvk.Kind + "/" + o.GetNamespace() + "/" + o.GetName()))
+		u.SetUID(types.UID(hex.EncodeToString(sum[:16])))
+	}
+	return u
+}
+
+// collect runs the collectors until each has read its kind.
+func (c *Cluster) collect(t testing.TB, collectors []*collect.Collector) {
+	t.Helper()
+	served := []string{"", "apps", "batch", "autoscaling", autoscalingv1alpha1.GroupVersion.Group}
+	lists := map[schema.GroupVersionResource]string{}
+	disco := &discoveryfake.FakeDiscovery{Fake: &k8stesting.Fake{}}
+	resources := map[schema.GroupKind]string{}
+	for _, collector := range collectors {
+		resources[schema.GroupKind{Group: collector.Group, Kind: collector.Kind}] = collector.Resource
+		for _, version := range collector.Versions {
+			gv := schema.GroupVersion{Group: collector.Group, Version: version}
+			lists[gv.WithResource(collector.Resource)] = collector.Kind + "List"
+			if slices.Contains(served, collector.Group) || slices.ContainsFunc(c.sent, func(u *unstructured.Unstructured) bool {
+				return u.GroupVersionKind() == gv.WithKind(collector.Kind)
+			}) {
+				i := slices.IndexFunc(disco.Resources, func(l *metav1.APIResourceList) bool { return l.GroupVersion == gv.String() })
+				if i < 0 {
+					i = len(disco.Resources)
+					disco.Resources = append(disco.Resources, &metav1.APIResourceList{GroupVersion: gv.String()})
+				}
+				list := disco.Resources[i]
+				list.APIResources = append(list.APIResources, metav1.APIResource{Name: collector.Resource, Kind: collector.Kind})
+			}
+		}
+	}
+	dynamic := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists)
+	for _, u := range c.sent {
+		gvk := u.GroupVersionKind()
+		gvr := gvk.GroupVersion().WithResource(resources[gvk.GroupKind()])
+		require.NotEmpty(t, gvr.Resource, "no agent reads %s", gvk)
+		_, err := dynamic.Resource(gvr).Namespace(u.GetNamespace()).Create(t.Context(), u, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	var running sync.WaitGroup
+	running.Go(func() { collect.NewRunner(dynamic, disco, logr.Discard()).Run(ctx, collectors) })
+	require.Eventually(t, func() bool {
+		return !slices.ContainsFunc(collectors, func(c *collect.Collector) bool { return !c.Status().Settled })
+	}, 20*time.Second, time.Millisecond)
+	cancel()
+	running.Wait()
+}
+
+// Agents are the agents of clusters, connected to one server.
+type Agents struct {
+	mu sync.Mutex
+	// metrics has the address of the metrics backend of each cluster.
+	metrics map[string]string
+	results map[string][]*agentv1.TailoringStatus
+	refuse  error
+}
+
+// NewAgents returns agents without a connection.
+func NewAgents() *Agents {
+	return &Agents{metrics: map[string]string{}, results: map[string][]*agentv1.TailoringStatus{}}
+}
+
+// Connect connects the agent of a cluster, with the address of its metrics
+// backend or "".
+func (a *Agents) Connect(cluster, metricsURL string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.metrics[cluster] = metricsURL
+}
+
+// Disconnect ends the connection of a cluster.
+func (a *Agents) Disconnect(cluster string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.metrics, cluster)
+}
+
+// RefuseResults lets every agent answer a result with this error, or none.
+func (a *Agents) RefuseResults(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refuse = err
+}
+
+// Results returns what a cluster was sent.
+func (a *Agents) Results(cluster string) []*agentv1.TailoringStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.results[cluster])
+}
+
+// Connected implements fleet.Agents.
+func (a *Agents) Connected(capability string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []string
+	for name, metricsURL := range a.metrics {
+		if capability != agentlink.CapabilityPromQL || metricsURL != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// SendStatus implements fleet.Agents.
+func (a *Agents) SendStatus(_ context.Context, cluster string, result *agentv1.TailoringStatus) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.metrics[cluster]; !ok {
+		return agents.ErrNotConnected
+	}
+	if a.refuse != nil {
+		return a.refuse
+	}
+	a.results[cluster] = append(a.results[cluster], result)
+	return nil
+}
+
+// Transport implements fleet.Agents.
+func (a *Agents) Transport(cluster string, _ bool) http.RoundTripper {
+	return roundTripper(func(r *http.Request) (*http.Response, error) {
+		a.mu.Lock()
+		target, err := url.Parse(a.metrics[cluster])
+		a.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if target.Host == "" {
+			return nil, agents.ErrNotConnected
+		}
+		r = r.Clone(r.Context())
+		r.URL.Scheme, r.URL.Host, r.Host = target.Scheme, target.Host, target.Host
+		return http.DefaultTransport.RoundTrip(r)
+	})
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Prometheus is a metrics backend where each container of any workload uses the
+// same. Before, if it is set, is called with each query and can answer it itself
+// by returning true.
+type Prometheus struct {
+	Containers []string
+	CPU        float64
+	Memory     float64
+	Before     func(w http.ResponseWriter, query string) bool
+}
+
+// Start serves it until the test ends and returns its URL.
+func (p *Prometheus) Start(t testing.TB) string {
+	t.Helper()
+	server := httptest.NewServer(p)
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	query := r.FormValue("query")
+	if p.Before != nil && p.Before(w, query) {
+		return
+	}
+	type sample struct {
+		Metric map[string]string `json:"metric"`
+		Value  [2]any            `json:"value"`
+	}
+	samples := []sample{}
+	add := func(labels map[string]string, value float64) {
+		samples = append(samples, sample{labels, [2]any{time.Now().Unix(), strconv.FormatFloat(value, 'f', -1, 64)}})
+	}
+	usage := 0.0
+	switch {
+	case query == "vector(1)":
+		add(map[string]string{}, 1)
+	case strings.Contains(query, "kube_"):
+	case strings.Contains(query, "memory"):
+		usage = p.Memory
+	case strings.Contains(query, "cpu"):
+		usage = p.CPU
+	}
+	if usage > 0 {
+		for _, c := range p.Containers {
+			add(map[string]string{"container": c}, usage)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": samples}})
+}

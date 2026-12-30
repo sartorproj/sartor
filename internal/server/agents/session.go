@@ -522,7 +522,7 @@ func (s *session) objects(m *agentv1.Objects) (last *agentv1.ConnectResponse, do
 			delete(changed, k)
 			continue
 		}
-		changed[k] = clusters.Object{Key: k, Version: o.GetVersion(), Hash: o.GetHash(), Content: o.GetContent(), Memory: memoryOf(o.GetMemory())}
+		changed[k] = clusters.Object{Key: k, Version: o.GetVersion(), Hash: o.GetHash(), Content: o.GetContent(), Memory: clusters.MemoryOf(o.GetMemory())}
 	}
 	var removed []agentlink.Key
 	for _, p := range m.GetRemoved() {
@@ -553,22 +553,6 @@ func (s *session) snapshotEnd() (last *agentv1.ConnectResponse, done bool) {
 	}
 	s.state.seen = nil
 	return s.apply(nil, removed, true)
-}
-
-func memoryOf(list []*agentv1.ContainerMemory) []clusters.ContainerMemory {
-	caps := func(list []*agentv1.MemoryCap) (out []clusters.MemoryCap) {
-		for _, c := range list {
-			out = append(out, clusters.MemoryCap{Runtime: c.GetRuntime(), Setting: c.GetSetting(), Source: c.GetSource(), Bytes: c.GetBytes()})
-		}
-		return out
-	}
-	out := make([]clusters.ContainerMemory, 0, len(list))
-	for _, m := range list {
-		out = append(out, clusters.ContainerMemory{
-			Path: m.GetPath(), Effective: caps(m.GetEffective()), Variables: caps(m.GetVariables()), Warnings: m.GetWarnings(),
-		})
-	}
-	return out
 }
 
 // apply changes the objects in the database and then in the state.

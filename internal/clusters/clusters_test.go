@@ -149,7 +149,7 @@ func TestStore_Create(t *testing.T) {
 	f.exec("INSERT INTO clusters (name) VALUES ('history')")
 	require.NoError(t, f.Create(t.Context(), "history", creator), "it goes on with its history")
 	c := f.cluster("shop")
-	assert.Equal(t, Cluster{Name: "shop", Capabilities: []string{}, Collectors: []Collector{}, Problems: []Problem{}}, c)
+	assert.Equal(t, Cluster{Name: "shop", Capabilities: []string{}, Collectors: []Collector{}, Problems: []Problem{}, Metrics: Metrics{Source: MetricsAuto}}, c)
 
 	require.NoError(t, f.Remove(t.Context(), "history"))
 	require.ErrorIs(t, f.Remove(t.Context(), "history"), ErrUnknown)

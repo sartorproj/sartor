@@ -1,0 +1,123 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package clusters
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sartorproj/sartor/internal/agentlink"
+)
+
+// MetricsSource says where the usage of the workloads in a cluster is read from.
+type MetricsSource string
+
+// The metrics sources.
+const (
+	// MetricsAuto is the agent if it can reach a metrics backend, and else the
+	// central one.
+	MetricsAuto MetricsSource = "auto"
+	// MetricsAgent asks the backend of the cluster through its agent.
+	MetricsAgent MetricsSource = "agent"
+	// MetricsCentral asks the backend of the Atelier.
+	MetricsCentral MetricsSource = "central"
+)
+
+// Valid tells whether it is one of the constants.
+func (m MetricsSource) Valid() bool {
+	return slices.Contains([]MetricsSource{MetricsAuto, MetricsAgent, MetricsCentral}, m)
+}
+
+// Metrics says how to read the usage of a cluster.
+type Metrics struct {
+	Source MetricsSource
+	// Label is the value of the cluster label in the central metrics; empty for
+	// the name of the cluster.
+	Label string
+	// CheckedAt is when the backend was last asked through the agent, and Error
+	// what went wrong.
+	CheckedAt *time.Time
+	Error     string
+}
+
+// MetricsOf returns the source that is used, never MetricsAuto.
+func MetricsOf(source MetricsSource, capabilities []string) MetricsSource {
+	if source != MetricsAuto {
+		return source
+	}
+	if slices.Contains(capabilities, agentlink.CapabilityPromQL) {
+		return MetricsAgent
+	}
+	return MetricsCentral
+}
+
+// Place is what an analysis has to know about a cluster with an agent.
+type Place struct {
+	ID   int64
+	Name string
+	// Label is the value of the cluster label in the central metrics.
+	Label string
+	// Source is MetricsAgent or MetricsCentral.
+	Source MetricsSource
+	// CanQuery tells whether the agent can ask a metrics backend.
+	CanQuery bool
+	// Complete is true when everything there is in the cluster was sent once, and
+	// Connected when the agent keeps it up to date now.
+	Complete, Connected bool
+}
+
+// Places returns the clusters whose agents have registered.
+func (s *Store) Places(ctx context.Context) (list []Place, err error) {
+	err = s.db.Query(ctx, func(rows pgx.Rows) error {
+		var p Place
+		var capabilities []string
+		err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Source, &capabilities, &p.Complete, &p.Connected)
+		p.CanQuery = slices.Contains(capabilities, agentlink.CapabilityPromQL)
+		p.Source = MetricsOf(p.Source, capabilities)
+		list = append(list, p)
+		return err
+	}, `SELECT c.id, c.name, COALESCE(NULLIF(a.metrics_label, ''), c.name), a.metrics_source, a.capabilities, a.snapshot_at IS NOT NULL,
+			a.closed_at IS NULL AND COALESCE(a.last_seen_at > now() - $1::interval, false)
+		FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL ORDER BY c.id`, seenWithin)
+	return list, err
+}
+
+// SetMetrics changes where the usage of a cluster is read from. A nil value stays
+// as it is.
+func (s *Store) SetMetrics(ctx context.Context, name string, source *MetricsSource, label *string) error {
+	if source != nil && !source.Valid() {
+		return errors.New("the metrics source must be auto, agent or central")
+	}
+	n, err := s.db.Exec(ctx, `UPDATE agents SET metrics_source = COALESCE($2, metrics_source), metrics_label = COALESCE($3, metrics_label)
+		FROM clusters c WHERE c.id = cluster_id AND c.name = $1`, name, source, label)
+	if err == nil && n == 0 {
+		return ErrUnknown
+	}
+	return err
+}
+
+// SetMetricsCheck records whether the agent of a cluster reaches its metrics
+// backend. problem is empty if it does.
+func (s *Store) SetMetricsCheck(ctx context.Context, name, problem string) error {
+	_, err := s.db.Exec(ctx, `UPDATE agents SET metrics_checked_at = now(), metrics_error = $2
+		FROM clusters c WHERE c.id = cluster_id AND c.name = $1`, name, problem)
+	return err
+}
