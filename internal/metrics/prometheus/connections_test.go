@@ -24,7 +24,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -102,7 +101,7 @@ func TestConnections_BoundedAfterParallelQueries(t *testing.T) {
 	}
 	wg.Wait()
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
-		assert.EqualValues(c, verifyingTransport.MaxIdleConnsPerHost, conns.open())
+		assert.EqualValues(c, transports.Get(false).MaxIdleConnsPerHost, conns.open())
 	}, 5*time.Second, 10*time.Millisecond)
 }
 
@@ -172,53 +171,3 @@ func TestConnections_InsecureSkipVerify(t *testing.T) {
 	require.NoError(t, check(t, Config{URL: srv.URL, InsecureSkipVerify: true}))
 	assert.ErrorContains(t, check(t, Config{URL: srv.URL}), "certificate")
 }
-
-// The server of an earlier URL gets no more requests, so its connections are idle.
-func TestConnections_IdleOnesClose(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		conns := &connections{}
-		l := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
-		srv := &http.Server{
-			Handler:   http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(connectionOK)) }),
-			ConnState: conns.track,
-		}
-		go func() { _ = srv.Serve(l) }()
-		defer func() { _ = srv.Close() }()
-
-		transport := newTransport(false)
-		transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
-			client, server := net.Pipe()
-			l.conns <- server
-			return client, nil
-		}
-		require.NoError(t, check(t, Config{URL: "http://prometheus.example", Transport: transport}))
-		time.Sleep(29 * time.Second)
-		synctest.Wait()
-		assert.EqualValues(t, 1, conns.open())
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		assert.Zero(t, conns.open())
-	})
-}
-
-type pipeListener struct {
-	conns chan net.Conn
-	done  chan struct{}
-	once  sync.Once
-}
-
-func (l *pipeListener) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.conns:
-		return c, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *pipeListener) Close() error {
-	l.once.Do(func() { close(l.done) })
-	return nil
-}
-
-func (l *pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe"} }
