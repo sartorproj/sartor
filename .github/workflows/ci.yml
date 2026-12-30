@@ -93,10 +93,10 @@ jobs:
           export KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.x --bin-dir "$PWD/bin" -p path)"
           # The tests of one package also run code of others, such as those of the
           # controller, which run whole analyses. -coverpkg counts that code too.
-          go test -v -coverpkg=./... -coverprofile=coverage-all.out -covermode=atomic ./...
+          go test -v -coverpkg=./... -coverprofile="$RUNNER_TEMP/profile.out" -covermode=atomic ./...
           # Every package reports every block, so add up the counts of each block.
           awk 'NR == 1 { print; next } { hits[$1 " " $2] += $3 } END { for (block in hits) print block, hits[block] }' \
-            coverage-all.out > coverage.out
+            "$RUNNER_TEMP/profile.out" > coverage.out
 
       - name: Check coverage threshold
         run: |
