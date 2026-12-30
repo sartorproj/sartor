@@ -39,7 +39,6 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
-	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/metrics"
@@ -218,7 +217,7 @@ func metricsSourceSummary(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSum
 	out := MetricsSourceSummary{Type: string(t), Connected: checked && atelier.Status.MetricsSourceConnected}
 	if t == autoscalingv1alpha1.MetricsSourceClickHouse {
 		if checked && !out.Connected {
-			out.Message = failureMessage(atelier, controller.ConditionTypeMetricsSourceConnected)
+			out.Message = failureMessage(atelier, engine.ConditionTypeMetricsSourceConnected)
 		}
 		if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil {
 			out.URL, out.Preset = redact.URL(ch.URL), string(ch.Preset)
@@ -228,7 +227,7 @@ func metricsSourceSummary(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSum
 	out.URL, out.Connected = redact.URL(atelier.Spec.Prometheus.URL), atelier.Status.PrometheusConnected
 	if !out.Connected {
 		// Controllers that do not know metricsSource set it too.
-		out.Message = failureMessage(atelier, controller.ConditionTypePrometheusConnected)
+		out.Message = failureMessage(atelier, engine.ConditionTypePrometheusConnected)
 	}
 	return out
 }
@@ -238,8 +237,8 @@ func metricsSourceSummary(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSum
 // is well, and when the condition does not describe the current spec or
 // contradicts the rest of the status.
 func gitProviderNotice(atelier *autoscalingv1alpha1.Atelier) (reason, message string) {
-	c := meta.FindStatusCondition(atelier.Status.Conditions, controller.ConditionTypeGitProviderConnected)
-	if c == nil || c.Reason == controller.ReasonConnected ||
+	c := meta.FindStatusCondition(atelier.Status.Conditions, engine.ConditionTypeGitProviderConnected)
+	if c == nil || c.Reason == engine.ReasonConnected ||
 		(c.Status == metav1.ConditionTrue) != atelier.Status.GitProviderConnected {
 		return "", ""
 	}

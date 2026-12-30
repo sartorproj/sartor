@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
 )
 
 // fakeClickHouse answers the built-in queries for one container named app.
@@ -174,7 +175,7 @@ func TestAtelierReconcile_MetricsSource(t *testing.T) {
 		assert.True(t, got.Status.MetricsSourceConnected)
 		assert.True(t, got.Status.PrometheusConnected)
 		assert.NotNil(t, got.Status.LastPrometheusCheck)
-		for _, conditionType := range []string{ConditionTypeMetricsSourceConnected, ConditionTypePrometheusConnected} {
+		for _, conditionType := range []string{engine.ConditionTypeMetricsSourceConnected, engine.ConditionTypePrometheusConnected} {
 			status, reason, message := condition(got, conditionType)
 			assert.Equal(t, metav1.ConditionTrue, status)
 			assert.Equal(t, "Connected", reason)
@@ -192,15 +193,15 @@ func TestAtelierReconcile_MetricsSource(t *testing.T) {
 	assert.True(t, got.Status.MetricsSourceConnected)
 	assert.False(t, got.Status.PrometheusConnected)
 	assert.Nil(t, got.Status.LastPrometheusCheck)
-	assert.Nil(t, meta.FindStatusCondition(got.Status.Conditions, ConditionTypePrometheusConnected))
-	_, _, message := condition(got, ConditionTypeMetricsSourceConnected)
+	assert.Nil(t, meta.FindStatusCondition(got.Status.Conditions, engine.ConditionTypePrometheusConnected))
+	_, _, message := condition(got, engine.ConditionTypeMetricsSourceConnected)
 	assert.Equal(t, "ClickHouse connection successful", message)
-	status, _, _ := condition(got, ConditionTypeSecretRefsValid)
+	status, _, _ := condition(got, engine.ConditionTypeSecretRefsValid)
 	assert.Equal(t, metav1.ConditionTrue, status)
 
 	got = reconcile(func(a *autoscalingv1alpha1.Atelier) { a.Spec.MetricsSource.ClickHouse.URL = "http://127.0.0.1:1" })
 	assert.False(t, got.Status.MetricsSourceConnected)
-	status, reason, message := condition(got, ConditionTypeMetricsSourceConnected)
+	status, reason, message := condition(got, engine.ConditionTypeMetricsSourceConnected)
 	assert.Equal(t, metav1.ConditionFalse, status)
 	assert.Equal(t, "ConnectionFailed", reason)
 	assert.Contains(t, message, "Failed to connect to ClickHouse: ")
@@ -208,7 +209,7 @@ func TestAtelierReconcile_MetricsSource(t *testing.T) {
 	got = reconcile(func(a *autoscalingv1alpha1.Atelier) {
 		a.Spec.MetricsSource.ClickHouse.SecretRef = &corev1.SecretReference{Name: "creds", Namespace: "monitoring"}
 	})
-	for _, conditionType := range []string{ConditionTypeMetricsSourceConnected, ConditionTypeSecretRefsValid} {
+	for _, conditionType := range []string{engine.ConditionTypeMetricsSourceConnected, engine.ConditionTypeSecretRefsValid} {
 		status, reason, _ = condition(got, conditionType)
 		assert.Equal(t, metav1.ConditionFalse, status)
 		assert.Equal(t, ReasonSecretNamespaceNotAllowed, reason)

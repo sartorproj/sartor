@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
 )
 
 // secretGetRecorder builds a fake client that records every Secret Get.
@@ -115,14 +116,14 @@ func TestAtelierReconcile_SecretNamespaceRestriction(t *testing.T) {
 			if err := c.Get(context.Background(), types.NamespacedName{Name: "default"}, got); err != nil {
 				t.Fatal(err)
 			}
-			valid := meta.FindStatusCondition(got.Status.Conditions, ConditionTypeSecretRefsValid)
+			valid := meta.FindStatusCondition(got.Status.Conditions, engine.ConditionTypeSecretRefsValid)
 			if valid == nil || valid.Status != tt.wantValid {
 				t.Fatalf("SecretRefsValid = %+v, want %s", valid, tt.wantValid)
 			}
 			if tt.wantValid == metav1.ConditionFalse && valid.Reason != ReasonSecretNamespaceNotAllowed {
 				t.Fatalf("SecretRefsValid reason = %s", valid.Reason)
 			}
-			prom := meta.FindStatusCondition(got.Status.Conditions, ConditionTypePrometheusConnected)
+			prom := meta.FindStatusCondition(got.Status.Conditions, engine.ConditionTypePrometheusConnected)
 			if prom == nil || prom.Reason != tt.wantPromReason {
 				t.Fatalf("PrometheusConnected = %+v, want reason %s", prom, tt.wantPromReason)
 			}

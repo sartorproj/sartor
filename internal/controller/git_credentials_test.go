@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 )
@@ -82,7 +83,7 @@ func TestGitProviderCondition(t *testing.T) {
 	}{
 		{"connected", provider.Connection{}, nil, metav1.ConditionTrue, "Connected", "Git provider connection successful"},
 		{"expires later", at(tokenExpiryNotice + time.Hour), nil, metav1.ConditionTrue, "Connected", "Git provider connection successful"},
-		{"expires soon", soon, nil, metav1.ConditionTrue, ReasonTokenExpiresSoon, "Git provider connection successful, but the token expires on " +
+		{"expires soon", soon, nil, metav1.ConditionTrue, engine.ReasonTokenExpiresSoon, "Git provider connection successful, but the token expires on " +
 			soon.TokenExpiresAt.UTC().Format(time.DateOnly) + ": replace it in the Secret before then"},
 		{"failed", provider.Connection{}, assert.AnError, metav1.ConditionFalse, "ConnectionFailed",
 			"Failed to connect to Git provider: " + assert.AnError.Error()},
@@ -97,7 +98,7 @@ func TestGitProviderCondition(t *testing.T) {
 			atelier := &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Generation: 3}}
 			(&AtelierReconciler{}).updateGitProviderStatus(atelier, tt.connection, tt.err)
 			assert.Equal(t, tt.err == nil, atelier.Status.GitProviderConnected)
-			c := meta.FindStatusCondition(atelier.Status.Conditions, ConditionTypeGitProviderConnected)
+			c := meta.FindStatusCondition(atelier.Status.Conditions, engine.ConditionTypeGitProviderConnected)
 			require.NotNil(t, c)
 			assert.Equal(t, []string{string(tt.status), tt.reason, tt.message}, []string{string(c.Status), c.Reason, c.Message})
 			assert.Equal(t, int64(3), c.ObservedGeneration)

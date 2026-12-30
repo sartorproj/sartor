@@ -82,3 +82,30 @@ func clearNotReady(tailoring *autoscalingv1alpha1.Tailoring, reason string) {
 		meta.RemoveStatusCondition(&tailoring.Status.Conditions, ConditionTypeReady)
 	}
 }
+
+// Conditions of an Atelier.
+const (
+	// ConditionTypeMetricsSourceConnected indicates connectivity of the
+	// metrics backend, whichever it is.
+	ConditionTypeMetricsSourceConnected = "MetricsSourceConnected"
+	// ConditionTypePrometheusConnected indicates Prometheus connectivity. Only
+	// set when Prometheus is the metrics backend.
+	ConditionTypePrometheusConnected = "PrometheusConnected"
+	// ConditionTypeGitProviderConnected indicates Git provider connectivity.
+	ConditionTypeGitProviderConnected = "GitProviderConnected"
+	// ConditionTypeArgoCDConnected indicates ArgoCD connectivity.
+	ConditionTypeArgoCDConnected = "ArgoCDConnected"
+	// ConditionTypeSecretRefsValid indicates all secretRefs point to Secrets
+	// the controller is allowed to read.
+	ConditionTypeSecretRefsValid = "SecretRefsValid"
+	// ConditionTypeDurationsValid is False when a duration in the spec can't be
+	// read, and absent otherwise.
+	ConditionTypeDurationsValid = "DurationsValid"
+	// ReasonInvalidDuration is the reason of that condition.
+	ReasonInvalidDuration = "InvalidDuration"
+	// ReasonConnected is the reason of a connection that needs no attention.
+	ReasonConnected = "Connected"
+	// ReasonTokenExpiresSoon is the reason of a working Git connection whose
+	// token has to be replaced soon.
+	ReasonTokenExpiresSoon = "TokenExpiresSoon"
+)
