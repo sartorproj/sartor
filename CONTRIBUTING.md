@@ -115,12 +115,18 @@ sartor/
 ├── api/              # CRD definitions
 ├── cmd/              # Entry points (controller, server, sartor CLI)
 ├── internal/         # Private packages
-│   ├── controller/   # Kubernetes controllers
+│   ├── controller/   # Kubernetes controllers: when to analyze, and the results in status
+│   ├── engine/       # Analysis of one workload and write-back of its recommendation
 │   ├── gitops/       # Git operations
-│   ├── metrics/      # Prometheus client
-│   └── recommender/  # Resource recommendation logic
+│   ├── metrics/      # Clients of the metrics backends
+│   ├── recommender/  # Resource recommendation logic
+│   ├── server/       # REST API and MCP: parse requests and word the answers
+│   ├── service/      # What the REST API and MCP have in common
+│   └── store/        # Reads and writes Tailorings and the settings they are analyzed with
 └── docs/             # Documentation
 ```
+
+`engine`, `service` and `store` don't import `controller` or `server`, and `server` doesn't import `controller`.
 
 ### Naming Conventions
 
