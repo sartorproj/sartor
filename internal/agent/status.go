@@ -82,9 +82,11 @@ func (w Tailorings) update(ctx context.Context, name types.NamespacedName, chang
 // Connected updates the condition of all Tailorings with a summary.
 func (w Tailorings) Connected(ctx context.Context, up bool, message string) error {
 	var errs []error
-	list := autoscalingv1alpha1.TailoringList{}
+	next := ""
 	for {
-		if err := w.Client.List(ctx, &list, client.Limit(listPage), client.Continue(list.Continue)); err != nil {
+		// Decoding into the list of the last page would keep fields of its items.
+		var list autoscalingv1alpha1.TailoringList
+		if err := w.Client.List(ctx, &list, client.Limit(listPage), client.Continue(next)); err != nil {
 			return errors.Join(append(errs, err)...)
 		}
 		for i := range list.Items {
@@ -103,7 +105,7 @@ func (w Tailorings) Connected(ctx context.Context, up bool, message string) erro
 				return errors.Join(errs...)
 			}
 		}
-		if list.Continue == "" {
+		if next = list.Continue; next == "" {
 			return errors.Join(errs...)
 		}
 	}
