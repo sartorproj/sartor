@@ -37,6 +37,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -60,6 +61,12 @@ const (
 	ConditionTypeDurationsValid = "DurationsValid"
 	// ReasonInvalidDuration is the reason of that condition.
 	ReasonInvalidDuration = "InvalidDuration"
+	// ReasonTokenExpiresSoon is the reason of a working Git connection whose
+	// token has to be replaced soon.
+	ReasonTokenExpiresSoon = "TokenExpiresSoon"
+
+	// tokenExpiryNotice is how long before its expiry a token is reported.
+	tokenExpiryNotice = 14 * 24 * time.Hour
 
 	// ConnectivityCheckInterval is the interval between connectivity checks.
 	ConnectivityCheckInterval = 5 * time.Minute
@@ -124,15 +131,8 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// Check Git provider connectivity
 	if r.EnableGitWriteBack {
-		gitConnected := r.checkGitProviderConnection(ctx, atelier)
-		atelier.Status.GitProviderConnected = gitConnected
-		atelier.Status.LastGitProviderCheck = &metav1.Time{Time: time.Now()}
-
-		if gitConnected {
-			r.setCondition(atelier, ConditionTypeGitProviderConnected, metav1.ConditionTrue, "Connected", "Git provider connection successful")
-		} else {
-			r.setCondition(atelier, ConditionTypeGitProviderConnected, metav1.ConditionFalse, "ConnectionFailed", "Failed to connect to Git provider")
-		}
+		connection, err := r.checkGitProviderConnection(ctx, atelier)
+		r.updateGitProviderStatus(atelier, connection, err)
 	}
 
 	// Check ArgoCD connectivity if enabled
@@ -262,22 +262,41 @@ func (r *AtelierReconciler) checkMetricsSourceConnection(ctx context.Context, at
 	return nil
 }
 
+// updateGitProviderStatus records the result of the Git provider's
+// connectivity check.
+func (r *AtelierReconciler) updateGitProviderStatus(atelier *autoscalingv1alpha1.Atelier, connection provider.Connection, err error) {
+	now := time.Now()
+	atelier.Status.GitProviderConnected = err == nil
+	atelier.Status.LastGitProviderCheck = &metav1.Time{Time: now}
+
+	status, reason, message := metav1.ConditionTrue, "Connected", "Git provider connection successful"
+	switch expiry := connection.TokenExpiresAt; {
+	case IsSecretNamespaceError(err):
+		status, reason, message = metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error()
+	case err != nil:
+		status, reason, message = metav1.ConditionFalse, "ConnectionFailed", fmt.Sprintf("Failed to connect to Git provider: %v", err)
+	case expiry != nil && expiry.Before(now.Add(tokenExpiryNotice)):
+		reason, message = ReasonTokenExpiresSoon, fmt.Sprintf(
+			"Git provider connection successful, but the token expires on %s: replace it in the Secret before then", expiry.UTC().Format(time.DateOnly))
+	}
+	r.setCondition(atelier, ConditionTypeGitProviderConnected, status, reason, message)
+}
+
 // checkGitProviderConnection tests the Git provider connection.
-func (r *AtelierReconciler) checkGitProviderConnection(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) bool {
+func (r *AtelierReconciler) checkGitProviderConnection(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Connection, error) {
 	logger := log.FromContext(ctx)
 
 	gitProvider, err := newGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
 	if err != nil {
 		logger.Error(err, "Failed to create Git provider")
-		return false
+		return provider.Connection{}, err
 	}
 
-	if err := gitProvider.CheckConnection(ctx); err != nil {
+	connection, err := gitProvider.CheckConnection(ctx)
+	if err != nil {
 		logger.Error(err, "Git provider connection check failed")
-		return false
 	}
-
-	return true
+	return connection, err
 }
 
 // checkArgoCDConnection tests the ArgoCD connection.

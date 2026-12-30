@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 )
 
@@ -34,12 +35,13 @@ func RecordPRMessage(tailoring *autoscalingv1alpha1.Tailoring, req writeback.Req
 		return
 	}
 	missing := func(label string) bool {
-		// GitHub label names ignore case.
+		// Label names ignore case on GitHub, and nothing is lost where they do not.
 		return !slices.ContainsFunc(pr.Labels, func(l string) bool { return strings.EqualFold(l, label) })
 	}
 	switch {
 	case pr.Warning != "":
-		tailoring.Status.PRMessage = fmt.Sprintf("Pull request #%d was opened, but Sartor %s", pr.Number, pr.Warning)
+		tailoring.Status.PRMessage = fmt.Sprintf("%s was opened, but Sartor %s",
+			provider.Sentence(provider.WordingFor(req.Provider).Numbered(pr.Number)), pr.Warning)
 	case result.Outcome == writeback.OutcomeCreated || !slices.ContainsFunc(req.Labels, missing):
 		tailoring.Status.PRMessage = ""
 	}

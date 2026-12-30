@@ -150,7 +150,7 @@ func TestApplyKeepsTheThrottlingWarningCurrent(t *testing.T) {
 		assert.Empty(t, got.CommitSHA, "a commit would start the cooldown again")
 		assert.Equal(t, commits, p.Commits())
 		assert.Equal(t, "An edited title", got.PR.Title)
-		assert.Equal(t, writer.WithThrottlingWarning(edited, undetected), p.Body(1))
+		assert.Equal(t, writer.WithThrottlingWarning(edited, undetected, ""), p.Body(1))
 		assert.Equal(t, len(undetected) > 0, strings.Contains(p.Body(1), "was not detected due to lack of signal** for container `api`"))
 		assert.Equal(t, before != p.Body(1), slices.Contains(p.Calls[calls:], "UpdatePullRequest 1"), "only written when it changes")
 	}

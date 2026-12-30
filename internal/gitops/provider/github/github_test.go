@@ -309,30 +309,21 @@ func TestProvider_CreatePullRequest_Labels(t *testing.T) {
 	}
 }
 
-func TestProvider_CheckConnection_Success(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/user" {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"login": "testuser",
-				"id":    123,
-			})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer server.Close()
-
-	// Create provider with mock server
-	// Note: This requires the provider to use a custom base URL
-	p, err := New(Config{
-		Token:   "test-token",
-		BaseURL: server.URL,
+func TestProvider_CheckConnection(t *testing.T) {
+	status := http.StatusOK
+	p := testProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v3/user", r.URL.Path)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"login": "testuser"}`))
 	})
+	connection, err := p.CheckConnection(t.Context())
 	require.NoError(t, err)
+	assert.Nil(t, connection.TokenExpiresAt)
 
-	// The actual test would need to mock the GitHub client properly
-	assert.NotNil(t, p)
+	status = http.StatusUnauthorized
+	_, err = p.CheckConnection(t.Context())
+	require.ErrorContains(t, err, "failed to connect to GitHub")
+	assert.NotContains(t, err.Error(), "test-token")
 }
 
 // TestProvider_PullRequestState checks GitHub's responses against the

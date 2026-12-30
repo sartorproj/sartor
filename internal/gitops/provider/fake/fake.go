@@ -20,6 +20,7 @@ package fake
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -37,9 +38,11 @@ type Provider struct {
 	mu       sync.Mutex
 	branches map[string]map[string][]byte
 	heads    map[string]string
-	pushes   int
-	prs      []*pullRequest
-	commits  int
+	// snapshots holds the files of every commit.
+	snapshots map[string]map[string][]byte
+	pushes    int
+	prs       []*pullRequest
+	commits   int
 
 	// Calls lists every method invoked, in order.
 	Calls []string
@@ -49,6 +52,10 @@ type Provider struct {
 	// LabelErr, if set, makes CreatePullRequest open the PR without labels
 	// and report this error in its Warning.
 	LabelErr error
+
+	// Connection and ConnectionErr are returned by CheckConnection.
+	Connection    provider.Connection
+	ConnectionErr error
 
 	// BeforeCommit, if set, runs once before the next commit, for example to
 	// push to the branch in between.
@@ -65,6 +72,7 @@ func New(baseBranch string, files map[string]string) *Provider {
 	for k, v := range files {
 		p.branches[baseBranch][k] = []byte(v)
 	}
+	p.snapshots = map[string]map[string][]byte{"base": maps.Clone(p.branches[baseBranch])}
 	return p
 }
 
@@ -89,7 +97,11 @@ func (p *Provider) SetFile(branch, path, content string) {
 	}
 	p.branches[branch][path] = []byte(content)
 	p.pushes++
-	p.heads[branch] = fmt.Sprintf("push-%d", p.pushes)
+	p.setHead(branch, fmt.Sprintf("push-%d", p.pushes))
+}
+
+func (p *Provider) setHead(branch, sha string) {
+	p.heads[branch], p.snapshots[sha] = sha, maps.Clone(p.branches[branch])
 }
 
 // PullRequests returns all pull requests ever created.
@@ -184,11 +196,11 @@ func (p *Provider) Commits() int {
 func (p *Provider) Name() string { return "fake" }
 
 // CheckConnection implements provider.Provider.
-func (p *Provider) CheckConnection(context.Context) error {
+func (p *Provider) CheckConnection(context.Context) (provider.Connection, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.record("CheckConnection")
-	return nil
+	return p.Connection, p.ConnectionErr
 }
 
 // GetFileContent implements provider.Provider.
@@ -197,10 +209,8 @@ func (p *Provider) GetFileContent(_ context.Context, _, path, ref string) ([]byt
 	defer p.mu.Unlock()
 	p.record("GetFileContent " + ref + ":" + path)
 	files, ok := p.branches[ref]
-	for branch, head := range p.heads {
-		if head == ref {
-			files, ok = p.branches[branch], true
-		}
+	if !ok {
+		files, ok = p.snapshots[ref]
 	}
 	if !ok {
 		return nil, fmt.Errorf("branch %s: %w", ref, provider.ErrNotFound)
@@ -223,12 +233,16 @@ func (p *Provider) CreateBranch(_ context.Context, _, branch, base string) error
 	return p.copyBranch(branch, base)
 }
 
-// ResetBranch implements provider.Provider.
-func (p *Provider) ResetBranch(_ context.Context, _, branch, base string) error {
+// GetBranchSHA implements provider.Provider.
+func (p *Provider) GetBranchSHA(_ context.Context, _, branch string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.record("ResetBranch " + branch)
-	return p.copyBranch(branch, base)
+	p.record("GetBranchSHA " + branch)
+	head, ok := p.heads[branch]
+	if !ok {
+		return "", fmt.Errorf("branch %s: %w", branch, provider.ErrNotFound)
+	}
+	return head, nil
 }
 
 func (p *Provider) copyBranch(branch, base string) error {
@@ -236,11 +250,7 @@ func (p *Provider) copyBranch(branch, base string) error {
 	if !ok {
 		return fmt.Errorf("branch %s: %w", base, provider.ErrNotFound)
 	}
-	dst := make(map[string][]byte, len(src))
-	for k, v := range src {
-		dst[k] = append([]byte(nil), v...)
-	}
-	p.branches[branch], p.heads[branch] = dst, p.heads[base]
+	p.branches[branch], p.heads[branch] = maps.Clone(src), p.heads[base]
 	return nil
 }
 
@@ -262,6 +272,13 @@ func (p *Provider) Commit(_ context.Context, req provider.CommitRequest) (string
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.record("Commit " + req.Branch)
+	if req.StartSHA != "" {
+		start, ok := p.snapshots[req.StartSHA]
+		if !ok {
+			return "", fmt.Errorf("commit %s: %w", req.StartSHA, provider.ErrNotFound)
+		}
+		p.branches[req.Branch], p.heads[req.Branch] = maps.Clone(start), req.StartSHA
+	}
 	files, ok := p.branches[req.Branch]
 	if !ok {
 		return "", fmt.Errorf("branch %s: %w", req.Branch, provider.ErrNotFound)
@@ -273,7 +290,7 @@ func (p *Provider) Commit(_ context.Context, req provider.CommitRequest) (string
 		files[c.Path] = append([]byte(nil), c.Content...)
 	}
 	p.commits++
-	p.heads[req.Branch] = fmt.Sprintf("sha-%d", p.commits)
+	p.setHead(req.Branch, fmt.Sprintf("sha-%d", p.commits))
 	return p.heads[req.Branch], nil
 }
 
@@ -390,4 +407,12 @@ func (p *Provider) HasLabel(ctx context.Context, repo string, number int, label 
 		}
 	}
 	return false, nil
+}
+
+// DeleteBranch deletes a branch.
+func (p *Provider) DeleteBranch(branch string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.branches, branch)
+	delete(p.heads, branch)
 }

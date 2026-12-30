@@ -118,7 +118,7 @@ func TestReconcile_LowConfidenceKeepsTheOpenPullRequest(t *testing.T) {
 	after, _ := fx.git.File("sartor/apps/web", mmPath)
 	assert.Equal(t, before, after, "neither lowered further nor taken back")
 	assert.Equal(t, commits, fx.git.Commits())
-	assert.Equal(t, writer.WithThrottlingWarning(body, nil), fx.git.Body(1), "only the warning goes, now that the throttling is known")
+	assert.Equal(t, writer.WithThrottlingWarning(body, nil, ""), fx.git.Body(1), "only the warning goes, now that the throttling is known")
 }
 
 // TestPrepareWriteBack_LowConfidence: an explicit request writes what the

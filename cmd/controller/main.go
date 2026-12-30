@@ -98,7 +98,8 @@ func main() {
 		"If set, watch pods for OOMKilled containers and raise the memory limit of workloads "+
 			"targeted by a non-paused Tailoring. Requires update/patch on deployments, statefulsets and daemonsets.")
 	flag.BoolVar(&enableGitWriteBack, "enable-git-writeback", false,
-		"If set, write recommendations back to Git and open pull requests. When unset the controller never touches Git.")
+		"If set, write recommendations back to Git and open pull requests, or merge requests on GitLab. "+
+			"When unset the controller never touches Git.")
 	flag.DurationVar(&analysisInterval, "analysis-interval", controller.DefaultAnalysisInterval,
 		"Time between analyses of a Tailoring. Spec changes are picked up by the next scheduled analysis; "+
 			"only a new target is analyzed right away.")
@@ -107,7 +108,7 @@ func main() {
 			"(kube-state-metrics series in the metrics backend; the target cluster's API is not used).")
 	flag.StringVar(&targetKindsConfig, targetkind.ConfigFlag, "", targetkind.ConfigFlagUsage)
 	flag.BoolFunc("track-pull-requests",
-		"If set, check the pull requests Sartor opened and record in the Tailoring status when they are merged, "+
+		"If set, check the pull or merge requests Sartor opened and record in the Tailoring status when they are merged, "+
 			"closed or closed with the sartor-ignore label. Defaults to the value of --enable-git-writeback. "+
 			"Set it when pull requests are only opened through the server's MCP tools.",
 		func(value string) error {
@@ -116,7 +117,7 @@ func main() {
 			return err
 		})
 	flag.DurationVar(&prCheckInterval, "pr-check-interval", controller.PRCheckInterval,
-		"Time between checks of an open pull request, at least 1m. Closed ones are checked hourly. "+
+		"Time between checks of an open pull or merge request, at least 1m. Closed ones are checked hourly. "+
 			"Every check is one request to the Git provider.")
 	opts := zap.Options{
 		Development: true,

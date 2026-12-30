@@ -39,7 +39,8 @@ type Target struct {
 
 // Request describes one write-back for one Tailoring.
 type Request struct {
-	// Provider is the Git provider type of the Atelier; only recorded.
+	// Provider is the Git provider type of the Atelier. It is recorded and
+	// decides whether texts say pull request or merge request.
 	Provider string
 	// Repository is the path returned by provider.NormalizeRepository, such
 	// as "owner/repo".
@@ -157,6 +158,8 @@ func (r Request) TargetName() writer.TargetName {
 	return t
 }
 
+func (r Request) wording() provider.Wording { return provider.WordingFor(r.Provider) }
+
 // Validate checks a request without contacting Git.
 func (r Request) Validate() error {
 	if err := checkRepository(r.Repository); err != nil {
@@ -250,11 +253,11 @@ func (r Request) CheckContainers() error {
 //   - if an open PR exists for the Tailoring's branch, the file is re-rendered
 //     from that branch and a commit is added only if the content changed;
 //   - otherwise, if the base branch already has the values, nothing is written;
-//   - otherwise the branch is reset to the base branch, one commit is added and
-//     one PR is opened. If GitHub reports the PR already exists, it is reused.
+//   - otherwise the branch is replaced by one commit on top of the base branch
+//     and one PR is opened. If one already exists, it is reused.
 //
 // A commit is only added to the version of the branch the file was read from,
-// so commits others push to an open PR are never undone.
+// so commits others push to an open PR or to the base branch are never undone.
 func Apply(ctx context.Context, p provider.Provider, req Request) (*Result, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -275,7 +278,14 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		return updateOpen(ctx, p, req, open)
 	}
 
-	content, err := p.GetFileContent(ctx, req.Repository, req.Path, req.BaseBranch)
+	base, err := p.GetBranchSHA(ctx, req.Repository, req.BaseBranch)
+	if err != nil {
+		return nil, err
+	}
+	content, err := p.GetFileContent(ctx, req.Repository, req.Path, base)
+	if errors.Is(err, provider.ErrNotFound) {
+		return nil, fmt.Errorf("%s@%s: %w", req.Path, req.BaseBranch, provider.ErrNotFound)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -288,14 +298,12 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		return result, nil
 	}
 
-	if err := p.ResetBranch(ctx, req.Repository, req.Branch, req.BaseBranch); err != nil {
-		return nil, err
-	}
 	sha, err := p.Commit(ctx, provider.CommitRequest{
 		Repository: req.Repository,
 		Branch:     req.Branch,
 		Message:    req.CommitMessage,
 		Changes:    r.changes,
+		StartSHA:   base,
 	})
 	if err != nil {
 		return nil, err
@@ -338,14 +346,36 @@ func findOpen(ctx context.Context, p provider.Provider, req Request) (*provider.
 	if err != nil || open == nil {
 		return nil, err
 	}
-	if c := req.Change; c != nil && c.PRNumber == open.Number && c.Target != nil && *c.Target != req.Workload {
-		return nil, fmt.Errorf("pull request #%d changes %s: %w", open.Number, c.Target, ErrOtherTarget)
+	if c := req.Change; c != nil && c.PRNumber == open.Number {
+		same, err := provider.SamePullRequest(ctx, p, c.PRUrl, open)
+		if err != nil {
+			return nil, err
+		}
+		if same && c.PRUrl != "" {
+			// Its record would not be found under the address after a rename.
+			open.URL = c.PRUrl
+		}
+		if c.Target != nil && *c.Target != req.Workload {
+			return nil, fmt.Errorf("%s changes %s: %w", req.wording().Numbered(open.Number), c.Target, ErrOtherTarget)
+		}
 	}
 	want := writer.TargetText(req.TargetName())
 	if got := writer.DescribedTarget(open.Body); got != "" && got != want {
-		return nil, fmt.Errorf("pull request #%d changes %s: %w", open.Number, got, ErrOtherTarget)
+		return nil, fmt.Errorf("%s changes %s: %w", req.wording().Numbered(open.Number), got, ErrOtherTarget)
 	}
 	return open, nil
+}
+
+// updatePullRequest changes the title and description of open.
+func updatePullRequest(
+	ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest, title, body string,
+) (*provider.PullRequest, error) {
+	updated, err := p.UpdatePullRequest(ctx, req.Repository, open.Number, title, body)
+	if err != nil {
+		return nil, err
+	}
+	updated.URL = open.URL
+	return updated, nil
 }
 
 func updateOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Result, error) {
@@ -376,7 +406,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	updated, err := p.UpdatePullRequest(ctx, req.Repository, open.Number, req.Title, req.Body+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short))
+	updated, err := updatePullRequest(ctx, p, req, open, req.Title, req.Body+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short, req.wording()))
 	if err != nil {
 		return nil, err
 	}
@@ -387,11 +417,11 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 // updateWarning adds or removes the warning about unknown throttling in the
 // description of an open pull request, and leaves the rest as it is.
 func updateWarning(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*provider.PullRequest, error) {
-	body := writer.WithThrottlingWarning(open.Body, req.Undetected)
+	body := writer.WithThrottlingWarning(open.Body, req.Undetected, req.Provider)
 	if body == open.Body {
 		return open, nil
 	}
-	return p.UpdatePullRequest(ctx, req.Repository, open.Number, open.Title, body)
+	return updatePullRequest(ctx, p, req, open, open.Title, body)
 }
 
 // render writes updates into content and returns the file changes, omitting files whose content is unchanged.

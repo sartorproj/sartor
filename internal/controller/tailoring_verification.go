@@ -124,7 +124,7 @@ func (r *TailoringReconciler) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, 
 		mergedAt = c.MergedAt.Time
 	}
 	if n := replacement(c, newer); n != nil {
-		inconclusive("Pull request #%d replaced the values before they were seen live.", n.PRNumber)
+		inconclusive("%s replaced the values before they were seen live.", numberedPullRequest(n))
 	} else if now.Sub(mergedAt) > rolloutTimeout {
 		inconclusive("More than 7 days after the merge the written values are not live: %s.", waiting)
 	} else {
@@ -286,5 +286,10 @@ func (r *TailoringReconciler) setSavingsVerified(t *autoscalingv1alpha1.Tailorin
 		status = metav1.ConditionFalse
 	}
 	r.setCondition(t, ConditionTypeSavingsVerified, status, string(c.Verification.Phase),
-		fmt.Sprintf("Pull request #%d: %s", c.PRNumber, c.Verification.Message))
+		fmt.Sprintf("%s: %s", numberedPullRequest(c), c.Verification.Message))
+}
+
+// numberedPullRequest names the pull request of c at the start of a sentence.
+func numberedPullRequest(c *autoscalingv1alpha1.ChangeRecord) string {
+	return provider.Sentence(provider.WordingFor(c.Provider).Numbered(c.PRNumber))
 }
