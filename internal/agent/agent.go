@@ -92,8 +92,11 @@ type timing struct {
 	start time.Duration
 	// retry is the shortest time between two attempts, and retryMax the longest.
 	retry, retryMax time.Duration
-	// token is how often a new token is looked for.
-	token time.Duration
+	// files is how often the token and the hash are looked for while they are
+	// missing.
+	files time.Duration
+	// refused is how long the agent waits when only a person can help.
+	refused time.Duration
 	// superseded and tooOld are how long the agent waits after these refusals.
 	superseded, tooOld time.Duration
 	// sync is how often changes are sent.
@@ -109,8 +112,8 @@ type timing struct {
 }
 
 var defaultTiming = timing{
-	dial: 10 * time.Second, start: 15 * time.Second, retry: time.Second, retryMax: 5 * time.Minute, token: time.Minute,
-	superseded: 5 * time.Minute, tooOld: 10 * time.Minute, sync: 10 * time.Second, volatile: 5 * time.Minute,
+	dial: 10 * time.Second, start: 15 * time.Second, retry: time.Second, retryMax: 5 * time.Minute,
+	files: 5 * time.Second, refused: time.Minute, superseded: 5 * time.Minute, tooOld: 10 * time.Minute, sync: 10 * time.Second, volatile: 5 * time.Minute,
 	renew: time.Hour, renewAgain: 2 * time.Minute, away: 15 * time.Minute,
 }
 
@@ -212,7 +215,7 @@ func (a *Agent) pause(err error, wait time.Duration) (pause, next time.Duration)
 	case errors.As(err, &again):
 		return randomPart(min(again.spread, a.timing.retryMax)), a.timing.retry
 	case errors.Is(err, errNoToken), errors.Is(err, errNoPin):
-		return a.timing.token, a.timing.retry
+		return a.timing.files, a.timing.retry
 	case errors.As(err, &refused):
 		switch refused.GetReason() {
 		case agentv1.RefusalReason_REFUSAL_REASON_AGENT_TOO_OLD:
@@ -222,7 +225,7 @@ func (a *Agent) pause(err error, wait time.Duration) (pause, next time.Duration)
 		case agentv1.RefusalReason_REFUSAL_REASON_UNAVAILABLE, agentv1.RefusalReason_REFUSAL_REASON_INVALID_MESSAGE,
 			agentv1.RefusalReason_REFUSAL_REASON_UNSPECIFIED:
 		default:
-			return spread(a.timing.token), a.timing.retry
+			return spread(a.timing.refused), a.timing.retry
 		}
 	}
 	return spread(wait), min(2*wait, a.timing.retryMax)

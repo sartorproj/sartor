@@ -96,7 +96,7 @@ It waits for the database, and can be repeated: it changes nothing if the cluste
 |------|---------|-------------|
 | `--server` | | The addresses of the server, separated by commas. Required |
 | `--server-ca-hash`, `--server-ca-hash-file` | `/var/run/secrets/sartor-agent/ca-hash` (file) | The hash of the server's authority. Only used to register |
-| `--token-file` | `/var/run/secrets/sartor-agent/token` | The token. It can appear later: the agent looks every minute |
+| `--token-file` | `/var/run/secrets/sartor-agent/token` | The token. It can appear later: the agent looks every 5 seconds |
 | `--server-ca-file` | those of the system | Authorities for the certificate of a `wss://` address |
 | `--identity-secret` | `sartor-agent-identity` | Where the agent keeps its certificate and key |
 | `--prometheus-url` | | A Prometheus-compatible API that the server queries through the agent |
