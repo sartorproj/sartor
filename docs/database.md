@@ -4,6 +4,7 @@ Without a database, Sartor keeps everything in the status of the Tailorings. Tha
 
 - **A longer history.** The status of a Tailoring has room for a limited number of recommendations and pull requests. The database keeps both for 400 days, also after the Tailoring was deleted.
 - **[API keys](#api-keys) with a role, an expiry date and, if wanted, only some clusters.**
+- **[Agents](agent.md)** that connect more clusters, if you turn them on.
 
 The [API v2](api-v2.md) shows the history. The API v1, MCP and the controller work as without a database.
 
@@ -45,7 +46,8 @@ There is no flag for it, since the arguments of a process are visible to others.
 |---|---|
 | Keys from the Secret | Work |
 | Other keys, and requests without one if there is none in the Secret | `503`, since the server can't tell whether a key is valid or needed |
-| History and changes in the API v2 | `503` |
+| History, changes and single clusters in the API v2 | `503`. The other answers of the API v2 work, but only with a key from the Secret |
+| [Agents](agent.md) | Stay connected, and send again what wasn't stored |
 | The controller, analyses and pull requests | Aren't affected |
 
 **Updates.** Update as usual. A migration only adds to the tables what the previous version can ignore, so replicas of both versions work during a rollout. A server that is too old for the tables stops with an error.
@@ -81,7 +83,7 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdef
 | `--expires-in` | `90d` | Days (`30d`) or a duration (`12h`), at most 366 days |
 | `--cluster` | all | A cluster the key can be used for. Can be repeated |
 
-- **The first key turns authentication on.** From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
+- **The first key turns authentication on,** and so do [agents](agent.md). From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
 - **A revoked or expired key** is refused at once by all replicas.
 - **A key for some clusters** only works with the API v2, which leaves out all other clusters. The API v1 and MCP answer `403`.
 - **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.

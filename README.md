@@ -121,10 +121,12 @@ spec:
 - [Webhooks for Flux and Argo CD](docs/gitops-webhooks.md) - Apply merged changes at once
 - [Troubleshooting](docs/troubleshooting.md)
 - [API Reference](docs/api-reference.md)
+- [Database](docs/database.md) - A longer history and API keys with roles
+- [Agents](docs/agent.md) - Connect more clusters to one server
 
 ## Architecture
 
-Sartor consists of two main components:
+Sartor consists of two main components, and an optional [agent](docs/agent.md) for other clusters:
 
 1. **Controller**: Kubernetes controller that reconciles `Atelier`, `Tailoring`, and `FitProfile` resources
 2. **Server**: REST API and MCP server for UI and AI agent integration

@@ -45,9 +45,10 @@ Release tags (`v*`) publish multi-arch (`linux/amd64`, `linux/arm64`) distroless
 |-------|------------|------------|
 | `ghcr.io/sartorproj/sartor` | `Dockerfile` | `/manager` (`/controller` is a symlink) |
 | `ghcr.io/sartorproj/sartor-server` | `Dockerfile.server` | `/server` |
+| `ghcr.io/sartorproj/sartor-agent` | `Dockerfile.agent` | `/agent` |
 
 Tags are the version without the leading `v` (e.g. `0.1.0`), `major.minor`, the raw git tag (e.g. `v0.1.0`) and `latest` for non-pre-releases.
-To build your own: `make docker-build docker-push IMG=<registry>/sartor:<tag>` (or `docker-buildx` / `docker-buildx-server` for multi-arch).
+To build your own: `make docker-build docker-push IMG=<registry>/sartor:<tag>` (or `docker-buildx` / `docker-buildx-server` / `docker-buildx-agent` for multi-arch).
 
 ## Configuration
 

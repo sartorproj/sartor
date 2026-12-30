@@ -11,7 +11,7 @@ All are `GET`, below `/api/v2`:
 | Path | Returns |
 |------|---------|
 | `/server-info` | Version, state of the database, role and clusters of the caller, and what isn't available and why |
-| `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads and the time of the last analysis |
+| `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
 | `/workloads` | Workloads with a Tailoring, their health, savings and last pull request. Filtered, sorted and in pages, with totals of everything that matches |
 | `…/workloads/{kind}/{name}` | One workload, with its conditions and autoscalers |
 | `…/recommendation` | Current and recommended requests and limits, and how they were calculated |
@@ -56,6 +56,8 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 500 | `internal_error`, also when the metrics backend fails |
 | 503 | `database_unavailable` |
 | 504 | `timeout` |
+
+When the database is away, `/clusters` still answers, but without what it knows about agents. `agentsUnavailable` is `true` then.
 
 ## Without a database
 
