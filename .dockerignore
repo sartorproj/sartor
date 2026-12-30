@@ -12,6 +12,7 @@
 !internal/gpu/models.json
 !internal/metrics/clickhouse/queries/**/*.sql
 !internal/targetkind/presets/*.yaml
+!internal/database/migrations/*.sql
 
 # Re-include Go module files
 !go.mod
