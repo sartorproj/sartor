@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sartorproj/sartor/internal/metrics"
 )
@@ -39,6 +40,9 @@ type podSelector struct {
 	// ownerJoin selects pods through kube-state-metrics ownership series
 	// instead of the pod-name regex.
 	ownerJoin bool
+	// ownedWithin, when set, also selects pods whose ownership was last reported
+	// that long ago.
+	ownedWithin time.Duration
 }
 
 func newPodSelector(namespace string, w Workload, clusterLabel string) (podSelector, error) {
@@ -96,11 +100,11 @@ func (s podSelector) ownedPods() string {
 	through := func(kind, label, owner string) string {
 		return fmt.Sprintf(
 			`max by (namespace, pod) (`+
-				`label_replace(kube_pod_owner{%s, owner_kind="%s"}, "%s", "$1", "owner_name", "(.+)")`+
+				`label_replace(%s, "%s", "$1", "owner_name", "(.+)")`+
 				` * on (namespace, %s) group_left() `+
-				`max by (namespace, %s) (%s{%s, %s})`+
+				`max by (namespace, %s) (%s)`+
 				`)`,
-			scope, kind, label, label, label, owner, scope, s.ownerMatchers())
+			s.owners("kube_pod_owner", scope+`, owner_kind="`+kind+`"`), label, label, label, s.owners(owner, scope+", "+s.ownerMatchers()))
 	}
 	switch {
 	case s.workload.OwnsReplicaSets():
@@ -108,7 +112,29 @@ func (s podSelector) ownedPods() string {
 	case s.workload.Pods == metrics.PodsByJob:
 		return through("Job", "job_name", "kube_job_owner")
 	}
-	return fmt.Sprintf(`max by (namespace, pod) (kube_pod_owner{%s, %s})`, scope, s.ownerMatchers())
+	return fmt.Sprintf(`max by (namespace, pod) (%s)`, s.owners("kube_pod_owner", scope+", "+s.ownerMatchers()))
+}
+
+// owners selects ownership series.
+func (s podSelector) owners(metric, matchers string) string {
+	if s.ownedWithin == 0 {
+		return fmt.Sprintf(`%s{%s}`, metric, matchers)
+	}
+	return fmt.Sprintf(`last_over_time(%s{%s}[%s])`, metric, matchers, formatDuration(s.ownedWithin))
+}
+
+// sampledQuery returns how many pods have samples in the GapThreshold before a
+// step, for metrics.UsageSeries.MarkLongGaps.
+func (s podSelector) sampledQuery(container, resourceType string, step time.Duration) string {
+	metric := "container_cpu_usage_seconds_total"
+	if resourceType == ResourceTypeMemory {
+		metric = "container_memory_working_set_bytes"
+	}
+	threshold := metrics.GapThreshold(step)
+	// A pod can be deleted since its last sample.
+	s.ownedWithin = threshold
+	samples := fmt.Sprintf(`last_over_time(%s{%s}[%s])`, metric, s.matchers("container="+promString(container)), formatDuration(threshold))
+	return "count(" + s.scope(samples) + ")"
 }
 
 // ownerMatchers selects the ownership series of the objects of the workload.
