@@ -18,8 +18,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1000,4 +1003,24 @@ func TestMCP_Confidence(t *testing.T) {
 	assert.Equal(t, applyPlanned, got.Workloads[0].Result)
 	assert.Equal(t, want, got.Workloads[0].Confidence)
 	assert.NotEmpty(t, got.Workloads[0].Changes)
+}
+
+func TestMCP_ApplyRecommendations_GitHubErrorsHaveNoToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "no access with " + strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
+	}))
+	defer server.Close()
+	atelier := recAtelier()
+	atelier.Spec.GitProvider.BaseURL = server.URL
+	env := newRecEnv(t, atelier, recSecret(), recTailoring(recClusterA, "web"))
+	options := env.writeOptions()
+	options.NewGitProvider = nil
+
+	res := callTool(t, connectMCPWithWrites(t, env.h, options), toolApplyRecommendations,
+		map[string]any{"workload": "web", "dryRun": false, "confirm": true})
+	answer, err := json.Marshal(res)
+	require.NoError(t, err)
+	assert.Contains(t, string(answer), "no access with REDACTED")
+	assert.NotContains(t, string(answer), "example-token")
 }

@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/sartorproj/sartor/internal/gpu"
+	"github.com/sartorproj/sartor/internal/httptransport"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/scan"
@@ -319,6 +320,8 @@ func (o *scanOptions) metricsSource(
 	if err != nil {
 		return nil, "", err
 	}
+	// A service can redirect, and transport adds the credentials of the cluster.
+	transport = httptransport.NewClient(transport, 0).Transport
 	c, svc, err := scan.FindSource(ctx, reader, o.namespaces, func(s scan.Service) (*prometheus.Client, error) {
 		return prometheus.NewClient(prometheus.Config{
 			URL: s.ProxyURL(apiServer), GETOnly: true, Transport: transport, ClusterLabel: o.clusterLabel,

@@ -64,13 +64,12 @@ func NewClient(cfg Config) (*Client, error) {
 		timeout = 30 * time.Second
 	}
 
-	return &Client{
-		httpClient: &http.Client{
-			Transport: transports.Get(cfg.InsecureSkipVerify),
-			Timeout:   timeout,
-		},
-		baseURL: cfg.URL,
-	}, nil
+	transport := transports.Get(cfg.InsecureSkipVerify)
+	httpClient := &http.Client{Transport: transport, Timeout: timeout}
+	if redact.HasSecret(cfg.URL) {
+		httpClient = httptransport.NewClient(transport, timeout)
+	}
+	return &Client{httpClient: httpClient, baseURL: cfg.URL}, nil
 }
 
 // AllocationResponse represents the response from the OpenCost allocation API.

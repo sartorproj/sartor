@@ -29,6 +29,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/httptransport"
 	"github.com/sartorproj/sartor/internal/redact"
 )
 
@@ -65,6 +66,7 @@ func (c Config) Validate() error {
 type Provider struct {
 	client *github.Client
 	config Config
+	sent   *credentials
 }
 
 // New creates a new GitHub provider.
@@ -76,17 +78,19 @@ func New(cfg Config) (*Provider, error) {
 	ctx := context.Background()
 
 	var ts oauth2.TokenSource
+	sent := &credentials{}
 	if cfg.IsApp() {
-		src, err := newAppTokenSource(cfg, http.DefaultClient)
+		src, err := newAppTokenSource(cfg, httptransport.NewClient(http.DefaultTransport, 0))
 		if err != nil {
 			return nil, err
 		}
-		ts = oauth2.ReuseTokenSource(nil, src)
+		ts, sent = oauth2.ReuseTokenSource(nil, src), src.sent
 	} else {
+		sent.add(cfg.Token)
 		ts = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: cfg.Token})
 	}
 
-	client, err := newGitHubClient(oauth2.NewClient(ctx, ts), cfg.BaseURL)
+	client, err := newGitHubClient(httptransport.NewClient(oauth2.NewClient(ctx, ts).Transport, 0), cfg.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +98,7 @@ func New(cfg Config) (*Provider, error) {
 	return &Provider{
 		client: client,
 		config: cfg,
+		sent:   sent,
 	}, nil
 }
 
@@ -140,11 +145,7 @@ func (p *Provider) CheckConnection(ctx context.Context) (provider.Connection, er
 		_, _, err = p.client.Users.Get(ctx, "")
 	}
 	if err != nil {
-		text := err.Error()
-		if p.config.Token != "" {
-			text = strings.ReplaceAll(text, p.config.Token, "REDACTED")
-		}
-		return provider.Connection{}, errors.New("failed to connect to GitHub: " + redact.Text(text))
+		return provider.Connection{}, errors.New("failed to connect to GitHub: " + redact.Text(p.sent.removeFrom(err.Error())))
 	}
 	return provider.Connection{}, nil
 }
@@ -183,7 +184,8 @@ func asRateLimit(err error) error {
 
 // GetFileContent retrieves the content of a file from a repository.
 // It returns an error wrapping provider.ErrNotFound if the file does not exist.
-func (p *Provider) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {
+func (p *Provider) GetFileContent(ctx context.Context, repository, path, ref string) (_ []byte, err error) {
+	defer p.sent.clean(&err)
 	owner, repo, err := parseRepository(repository)
 	if err != nil {
 		return nil, err
@@ -211,7 +213,8 @@ func (p *Provider) GetFileContent(ctx context.Context, repository, path, ref str
 }
 
 // GetBranchSHA returns the commit SHA the branch points to.
-func (p *Provider) GetBranchSHA(ctx context.Context, repository, branchName string) (string, error) {
+func (p *Provider) GetBranchSHA(ctx context.Context, repository, branchName string) (_ string, err error) {
+	defer p.sent.clean(&err)
 	owner, repo, err := parseRepository(repository)
 	if err != nil {
 		return "", err
@@ -227,7 +230,8 @@ func (p *Provider) GetBranchSHA(ctx context.Context, repository, branchName stri
 }
 
 // CreateBranch creates a new branch from the given base.
-func (p *Provider) CreateBranch(ctx context.Context, repository, branchName, baseBranch string) error {
+func (p *Provider) CreateBranch(ctx context.Context, repository, branchName, baseBranch string) (err error) {
+	defer p.sent.clean(&err)
 	owner, repo, err := parseRepository(repository)
 	if err != nil {
 		return err
@@ -274,8 +278,9 @@ func (p *Provider) resetBranch(ctx context.Context, repository, branchName, sha 
 }
 
 // BranchExists checks if a branch exists.
-func (p *Provider) BranchExists(ctx context.Context, repository, branchName string) (bool, error) {
-	_, err := p.GetBranchSHA(ctx, repository, branchName)
+func (p *Provider) BranchExists(ctx context.Context, repository, branchName string) (_ bool, err error) {
+	defer p.sent.clean(&err)
+	_, err = p.GetBranchSHA(ctx, repository, branchName)
 	if err == nil {
 		return true, nil
 	}
@@ -286,7 +291,8 @@ func (p *Provider) BranchExists(ctx context.Context, repository, branchName stri
 }
 
 // Commit creates a commit with the given changes.
-func (p *Provider) Commit(ctx context.Context, req provider.CommitRequest) (string, error) {
+func (p *Provider) Commit(ctx context.Context, req provider.CommitRequest) (_ string, err error) {
+	defer p.sent.clean(&err)
 	owner, repo, err := parseRepository(req.Repository)
 	if err != nil {
 		return "", err
@@ -353,7 +359,8 @@ func (p *Provider) Commit(ctx context.Context, req provider.CommitRequest) (stri
 }
 
 // CreatePullRequest creates a new pull request.
-func (p *Provider) CreatePullRequest(ctx context.Context, req provider.CreatePRRequest) (*provider.PullRequest, error) {
+func (p *Provider) CreatePullRequest(ctx context.Context, req provider.CreatePRRequest) (_ *provider.PullRequest, err error) {
+	defer p.sent.clean(&err)
 	owner, repo, err := parseRepository(req.Repository)
 	if err != nil {
 		return nil, err
@@ -376,7 +383,7 @@ func (p *Provider) CreatePullRequest(ctx context.Context, req provider.CreatePRR
 	if len(req.Labels) > 0 {
 		labels, _, err := p.client.Issues.AddLabelsToIssue(ctx, owner, repo, pr.GetNumber(), req.Labels)
 		if err != nil {
-			created.Warning = fmt.Sprintf("could not add the labels %s: %v", strings.Join(req.Labels, ", "), err)
+			created.Warning = fmt.Sprintf("could not add the labels %s: %v", strings.Join(req.Labels, ", "), p.sent.cleaned(err))
 		} else {
 			created.Labels = extractLabels(labels)
 		}
@@ -385,7 +392,8 @@ func (p *Provider) CreatePullRequest(ctx context.Context, req provider.CreatePRR
 }
 
 // UpdatePullRequest updates the title and body of an existing pull request.
-func (p *Provider) UpdatePullRequest(ctx context.Context, repository string, number int, title, body string) (*provider.PullRequest, error) {
+func (p *Provider) UpdatePullRequest(ctx context.Context, repository string, number int, title, body string) (_ *provider.PullRequest, err error) {
+	defer p.sent.clean(&err)
 	owner, repo, err := parseRepository(repository)
 	if err != nil {
 		return nil, err
@@ -401,7 +409,8 @@ func (p *Provider) UpdatePullRequest(ctx context.Context, repository string, num
 }
 
 // GetPullRequest retrieves a pull request by number.
-func (p *Provider) GetPullRequest(ctx context.Context, repository string, number int) (*provider.PullRequest, error) {
+func (p *Provider) GetPullRequest(ctx context.Context, repository string, number int) (_ *provider.PullRequest, err error) {
+	defer p.sent.clean(&err)
 	owner, repo, err := parseRepository(repository)
 	if err != nil {
 		return nil, err
@@ -419,12 +428,14 @@ func (p *Provider) GetPullRequest(ctx context.Context, repository string, number
 }
 
 // GetPullRequestByBranch retrieves a pull request by head branch.
-func (p *Provider) GetPullRequestByBranch(ctx context.Context, repository, headBranch string) (*provider.PullRequest, error) {
+func (p *Provider) GetPullRequestByBranch(ctx context.Context, repository, headBranch string) (_ *provider.PullRequest, err error) {
+	defer p.sent.clean(&err)
 	return p.findPullRequest(ctx, repository, headBranch, "", "all")
 }
 
 // FindOpenPullRequest returns the open pull request from headBranch into baseBranch, or nil.
-func (p *Provider) FindOpenPullRequest(ctx context.Context, repository, headBranch, baseBranch string) (*provider.PullRequest, error) {
+func (p *Provider) FindOpenPullRequest(ctx context.Context, repository, headBranch, baseBranch string) (_ *provider.PullRequest, err error) {
+	defer p.sent.clean(&err)
 	return p.findPullRequest(ctx, repository, headBranch, baseBranch, "open")
 }
 
@@ -451,7 +462,8 @@ func (p *Provider) findPullRequest(ctx context.Context, repository, headBranch, 
 }
 
 // HasLabel checks if a PR has a specific label.
-func (p *Provider) HasLabel(ctx context.Context, repository string, number int, label string) (bool, error) {
+func (p *Provider) HasLabel(ctx context.Context, repository string, number int, label string) (_ bool, err error) {
+	defer p.sent.clean(&err)
 	pr, err := p.GetPullRequest(ctx, repository, number)
 	if err != nil {
 		return false, err

@@ -34,6 +34,12 @@ Older CRDs accepted any text in the first three, so a value that can't be read m
 
 Kubernetes 1.25 to 1.32 refuses status updates of an object while it holds such a value. There, the Tailoring is not analyzed until you correct it and the conditions above don't appear; the controller's log has the reason. Other Tailorings are not affected. This lists the Tailorings' values: `kubectl get tailorings -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,WINDOW:.spec.analysisWindow`.
 
+### Addresses that redirect
+
+When a server redirects to another host name, subdomain or port, or from `https` to `http`, configure its final address. Sartor doesn't follow such a redirect with credentials, and the error names both addresses. Redirects within the same server work, and so do those from `http` to `https` on the same host name, also with other ports. Requests that write need the status 307 or 308 for this: after a 301, 302 or 303 they would become reads, so they end with an error. Prometheus queries count as writes here, because they are sent as `POST`. It is best to configure the final address in every case.
+
+This applies to `gitProvider.baseURL` with GitHub and to `argocd.serverURL`, and to `prometheus.url` and `opencost.url` when they are used with credentials. For [GitLab](#gitlab), the address must always be the final one, except for renamed projects, and for [ClickHouse](#clickhouse) no redirect is followed.
+
 ### PrometheusConfig
 
 ```yaml

@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -42,6 +43,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -276,6 +279,89 @@ func TestScan_ReadOnly(t *testing.T) {
 	assert.Positive(t, verbs["list deployments"])
 	for verb := range verbs {
 		assert.True(t, strings.HasPrefix(verb, "get ") || strings.HasPrefix(verb, "list "), "a scan must not send %q", verb)
+	}
+}
+
+// TestScan_Redirects scans with the token of a service account, while the
+// metrics service in the cluster redirects.
+func TestScan_Redirects(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("needs the envtest binaries in KUBEBUILDER_ASSETS")
+	}
+	ip := hostIP(t)
+	var mu sync.Mutex
+	var received []string
+	prom := &fakePrometheus{methods: map[string]int{}}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		received = append(received, r.Header.Get("Authorization"))
+		mu.Unlock()
+		prom.ServeHTTP(w, r)
+	}))
+	defer other.Close()
+	target := other.URL
+	listener, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	require.NoError(t, err)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path, moved := strings.CutPrefix(r.URL.Path, "/moved"); moved {
+			r.URL.Path = path
+			prom.ServeHTTP(w, r)
+			return
+		}
+		http.Redirect(w, r, target+r.URL.RequestURI(), http.StatusFound)
+	}))
+	require.NoError(t, server.Listener.Close())
+	server.Listener = listener
+	server.Start()
+	defer server.Close()
+
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, env.Stop()) }()
+	admin, err := client.New(cfg, client.Options{Scheme: clientgoscheme.Scheme})
+	require.NoError(t, err)
+	createCluster(t, admin, ip, int32(listener.Addr().(*net.TCPAddr).Port))
+	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "scanner"}}
+	require.NoError(t, admin.Create(t.Context(), account))
+	require.NoError(t, admin.Create(t.Context(), &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "scanner-account"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "scanner"},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: "default", Name: "scanner"}},
+	}))
+	token := &authenticationv1.TokenRequest{}
+	require.NoError(t, admin.SubResource("token").Create(t.Context(), account, token))
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	require.NoError(t, clientcmd.WriteToFile(clientcmdapi.Config{
+		Clusters:       map[string]*clientcmdapi.Cluster{"c": {Server: cfg.Host, CertificateAuthorityData: cfg.CAData}},
+		AuthInfos:      map[string]*clientcmdapi.AuthInfo{"u": {Token: token.Status.Token}},
+		Contexts:       map[string]*clientcmdapi.Context{"c": {Cluster: "c", AuthInfo: "u"}},
+		CurrentContext: "c",
+	}, kubeconfig))
+
+	code, _, stderr := runCommand("scan", "--kubeconfig", kubeconfig)
+	assert.Equal(t, exitFailure, code)
+	assert.Contains(t, stderr, " redirects to "+other.URL+", which is not followed")
+	assert.NotContains(t, stderr, token.Status.Token)
+	assert.Empty(t, received)
+
+	withPassword := "http://user:example-password@" + listener.Addr().String()
+	code, _, stderr = runCommand("scan", "--kubeconfig", kubeconfig, "--metrics-url", withPassword)
+	assert.Equal(t, exitFailure, code)
+	assert.Contains(t, stderr, server.URL+" redirects to "+other.URL+", which is not followed")
+	assert.NotContains(t, stderr, "example-password")
+	assert.Empty(t, received)
+
+	// Without credentials, the redirect is followed.
+	code, _, stderr = runCommand("scan", "--kubeconfig", kubeconfig, "--metrics-url", server.URL)
+	assert.Equal(t, exitOK, code, stderr)
+	assert.NotEmpty(t, received)
+	assert.Empty(t, strings.Join(received, ""))
+
+	target = "/moved"
+	for _, args := range [][]string{{}, {"--metrics-url", withPassword}} {
+		code, _, stderr = runCommand(append([]string{"scan", "--kubeconfig", kubeconfig}, args...)...)
+		assert.Equal(t, exitOK, code, stderr)
 	}
 }
 
