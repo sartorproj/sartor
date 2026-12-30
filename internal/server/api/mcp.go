@@ -29,7 +29,6 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -360,7 +359,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 	defer cancel()
-	t, err := h.service.Store.Tailoring(ctx, types.NamespacedName{Namespace: in.Namespace, Name: in.Name})
+	t, err := h.service.tailoring(ctx, in.Namespace, in.Name)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil, fmt.Errorf("no Tailoring %s/%s found; use %s to see the existing Tailorings",
@@ -368,7 +367,6 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 		}
 		return nil, nil, fmt.Errorf("reading Tailoring %s/%s: %w", in.Namespace, in.Name, err)
 	}
-	hideOtherTarget(t)
 	explanation := buildExplanationResponse(t)
 	status := *t.Status.DeepCopy()
 	if status.LastAnalysis != nil {

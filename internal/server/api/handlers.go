@@ -367,6 +367,16 @@ func (s *Service) listTailorings(ctx context.Context, namespace string) ([]autos
 	return tailorings, nil
 }
 
+// tailoring returns one Tailoring.
+func (s *Service) tailoring(ctx context.Context, namespace, name string) (*autoscalingv1alpha1.Tailoring, error) {
+	t, err := s.Store.Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	if err != nil {
+		return nil, err
+	}
+	hideOtherTarget(t)
+	return t, nil
+}
+
 // summarizeTailoring returns the TailoringSummary of t.
 func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 	summary := TailoringSummary{
@@ -475,12 +485,11 @@ func (h *Handler) GetTailoring(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	tailoring, err := h.service.Store.Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	tailoring, err := h.service.tailoring(ctx, namespace, name)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	hideOtherTarget(tailoring)
 
 	var data any = tailoring
 	if explanation {
@@ -649,12 +658,11 @@ func (h *Handler) GetRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	tailoring, err := h.service.Store.Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	tailoring, err := h.service.tailoring(ctx, namespace, name)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	hideOtherTarget(tailoring)
 
 	if tailoring.Status.LastAnalysis == nil {
 		writeJSON(w, http.StatusOK, Response{
