@@ -76,6 +76,8 @@ type Options struct {
 	// DaemonSet; nil means none. A workload that such a resource generated is
 	// reported as the resource.
 	TargetKinds *targetkind.Registry
+	// GPU adds the GPUs of every cluster in the metrics; nil leaves them out.
+	GPU *GPUOptions
 	// Now returns the current time; time.Now when nil.
 	Now func() time.Time
 }
@@ -109,6 +111,9 @@ func Run(ctx context.Context, reader client.Reader, src metricsapi.Source, price
 	outcomes := make([]outcome, len(targets))
 	next := make(chan int)
 	var wg sync.WaitGroup
+	var gpus *gpuData
+	var gpuErr error
+	wg.Go(func() { gpus, gpuErr = collectGPUs(ctx, reader, src, opts) })
 	for range min(opts.Concurrency, len(targets)) {
 		wg.Go(func() {
 			for i := range next {
@@ -121,7 +126,15 @@ func Run(ctx context.Context, reader client.Reader, src metricsapi.Source, price
 	}
 	close(next)
 	wg.Wait()
-	return s.report(outcomes), nil
+	report := s.report(outcomes)
+	switch {
+	case gpuErr != nil:
+		// The rest of the report doesn't depend on it.
+		report.Warnings = append(slices.Clone(report.Warnings), fmt.Sprintf("The use of GPUs could not be read, so they are left out: %v", gpuErr))
+	case gpus != nil:
+		report.GPU = buildGPUReport(gpus, opts)
+	}
+	return report, nil
 }
 
 type scanner struct {
