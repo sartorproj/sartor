@@ -49,7 +49,7 @@ func TestNewClientErrors(t *testing.T) {
 		"negative time limit": {Config{URL: addr, MaxExecutionTime: -time.Second}, "must be at least 1s"},
 		"unknown query": {
 			Config{URL: addr, Queries: map[string]string{"cpu": "SELECT 1"}},
-			`unknown ClickHouse query "cpu": must be one of containerUsage, fleetRequestSamples, fleetRequests, fleetUsage, fleetUsageSamples, nodeMemory, peakPodMemory, podCounts, podHistory, podSamples, podUsage, replicaHistory, replicas, restartSamples, restarts, runJobs, runOOMKills, runPods, runUsage, scalingSignals, terminationSamples, throttling, throttlingSamples, usageHistory, usageSamples, usageSeries, workloadState`,
+			`unknown ClickHouse query "cpu": must be one of containerUsage, fleetRequestSamples, fleetRequests, fleetUsage, fleetUsageSamples, gpuActivity, gpuClusters, gpuDevices, gpuNodePods, gpuNodes, gpuOwners, gpuPods, gpuRequests, gpuRoom, gpuRunning, gpuSamples, gpuStates, gpuUnlabelled, gpuUsage, nodeMemory, peakPodMemory, podCounts, podHistory, podSamples, podUsage, replicaHistory, replicas, restartSamples, restarts, runJobs, runOOMKills, runPods, runUsage, scalingSignals, terminationSamples, throttling, throttlingSamples, usageHistory, usageSamples, usageSeries, workloadState`,
 		},
 		"empty query":      {Config{URL: addr, Queries: map[string]string{"replicas": " ;\n"}}, `ClickHouse query "replicas" is empty`},
 		"template syntax":  {Config{URL: addr, Queries: map[string]string{"replicas": "SELECT {{.Database"}}, `invalid ClickHouse query "replicas"`},
