@@ -93,12 +93,17 @@ func (s *Store) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
 }
 
 func (p *problem) record(ctx context.Context, tx pgx.Tx) error {
-	known := false
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND code = $2 AND last_at > now() - $3::interval)
-		FROM agents a WHERE cluster_id = $1 FOR UPDATE`, p.cluster, p.code, problemPeriod).Scan(&known)
-	if errors.Is(err, pgx.ErrNoRows) {
+	// Lock first, then read in a second statement so that it sees what a concurrent
+	// transaction committed before releasing the lock.
+	var one int
+	if err := tx.QueryRow(ctx, "SELECT 1 FROM agents WHERE cluster_id = $1 FOR UPDATE", p.cluster).Scan(&one); errors.Is(err, pgx.ErrNoRows) {
 		return nil // The cluster was removed in the meantime.
+	} else if err != nil {
+		return err
 	}
+	known := false
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM agent_problems WHERE cluster_id = $1 AND code = $2 AND last_at > now() - $3::interval)`,
+		p.cluster, p.code, problemPeriod).Scan(&known)
 	if err != nil {
 		return err
 	}
