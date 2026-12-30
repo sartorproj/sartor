@@ -27,7 +27,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/token"
 )
+
+// TokenPrefix is how bootstrap tokens begin.
+const TokenPrefix = "sbt_"
+
+// TokenID returns the part of a bootstrap token that isn't secret.
+func TokenID(secret string) (string, bool) { return token.ID(TokenPrefix, secret) }
 
 // What agents can do. A server uses only what an agent has.
 const (

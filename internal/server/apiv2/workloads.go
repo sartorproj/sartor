@@ -50,6 +50,18 @@ func (h *handler) clusters(ctx context.Context) ([]Cluster, error) {
 			c.LastAnalysis = utc(a.Timestamp.Time)
 		}
 	}
+	if h.Agents != nil {
+		withAgent, err := h.Agents.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range withAgent {
+			if byName[a.Name] == nil {
+				byName[a.Name] = &Cluster{Name: a.Name}
+			}
+			byName[a.Name].Agent = agentOf(a)
+		}
+	}
 	caller := auth.CallerOf(ctx)
 	clusters := make([]Cluster, 0, len(byName))
 	for name, c := range byName {
@@ -79,7 +91,7 @@ func (h *handler) GetCluster(ctx context.Context, r GetClusterRequestObject) (Ge
 	}
 	i := slices.IndexFunc(clusters, func(c Cluster) bool { return c.Name == r.Cluster })
 	if i < 0 {
-		return nil, notFound("No workload with a Tailoring is in a cluster of this name")
+		return nil, notFound("There is no cluster with this name that has an agent or a workload with a Tailoring")
 	}
 	return GetCluster200JSONResponse(clusters[i]), nil
 }

@@ -95,6 +95,53 @@ const (
 	CollectorFailed       = "failed"
 )
 
+// State is how the connection to an agent is.
+type State string
+
+// The states of a cluster.
+const (
+	// StateWaiting: no agent has registered.
+	StateWaiting   State = "waiting"
+	StateConnected State = "connected"
+	// StateDisconnected: the agent was there minutes ago, as during an update.
+	StateDisconnected State = "disconnected"
+	// StateUnreachable: the agent has been away for longer.
+	StateUnreachable State = "unreachable"
+	// StateTooOld: the agent is refused until somebody updates it.
+	StateTooOld State = "tooOld"
+)
+
+const (
+	// seenWithin is how old the last contact of a connection can be. Servers
+	// write it much more often, unless they were killed.
+	seenWithin = time.Minute
+	// awayAfter is when an agent isn't expected to come back by itself.
+	awayAfter = 15 * time.Minute
+)
+
+// State tells how the connection is.
+func (c Cluster) State(now time.Time) State {
+	if c.RegisteredAt == nil {
+		return StateWaiting
+	}
+	last := *c.RegisteredAt
+	if c.LastSeenAt != nil {
+		last = *c.LastSeenAt
+		if c.ClosedAt == nil && now.Sub(last) < seenWithin {
+			return StateConnected
+		}
+	}
+	for _, p := range c.Problems {
+		if p.Code == ProblemAgentTooOld && !p.LastAt.Before(last) {
+			return StateTooOld
+		}
+	}
+	if now.Sub(last) < awayAfter {
+		return StateDisconnected
+	}
+	return StateUnreachable
+}
+
 // ProblemCode is what went wrong.
 type ProblemCode string
 

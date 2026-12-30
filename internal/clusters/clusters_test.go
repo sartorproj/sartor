@@ -131,7 +131,7 @@ func requireRefusal(t *testing.T, err error, want agentv1.RefusalReason) (messag
 	var r *Refusal
 	require.ErrorAs(t, err, &r)
 	require.Equal(t, want, r.Reason, r.Message)
-	assert.NotContains(t, r.Message, tokenPrefix)
+	assert.NotContains(t, r.Message, agentlink.TokenPrefix)
 	return r.Message, r.MinimumVersion
 }
 
@@ -167,12 +167,12 @@ func TestStore_TokenLifetime(t *testing.T) {
 func TestStore_KeepsNoSecret(t *testing.T) {
 	f := newFixture(t, "shop")
 	secret := f.token("shop", false)
-	id, ok := TokenID(secret)
+	id, ok := agentlink.TokenID(secret)
 	require.True(t, ok)
 	var row string
 	require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&row) }, "SELECT agent_tokens::text FROM agent_tokens"))
 	assert.Contains(t, row, id)
-	assert.NotContains(t, row, secret[len(tokenPrefix)+len(id)+1:])
+	assert.NotContains(t, row, secret[len(agentlink.TokenPrefix)+len(id)+1:])
 }
 
 func TestStore_Register(t *testing.T) {
@@ -210,7 +210,8 @@ func TestStore_Register(t *testing.T) {
 	_, err = f.register(other, "uid-1")
 	message, _ := requireRefusal(t, err, agentv1.RefusalReason_REFUSAL_REASON_CLUSTER_REGISTERED)
 	assert.NotContains(t, message, "shop", "an agent learns nothing about other clusters")
-	assert.Contains(t, f.cluster("bank").Problems[0].Message, `"shop"`)
+	assert.Equal(t, ProblemClusterRegistered, f.cluster("bank").Problems[0].Code)
+	assert.NotContains(t, f.cluster("bank").Problems[0].Message, "shop", "who sees it may not see that cluster")
 	_, err = f.register(other, "uid-2")
 	require.NoError(t, err, "a refusal doesn't use up the token")
 	assert.Empty(t, f.problems("bank"), "a registration solves the problems")
@@ -237,9 +238,9 @@ func TestStore_Register(t *testing.T) {
 func TestStore_RegisterRefuses(t *testing.T) {
 	f := newFixture(t, "shop")
 	secret, other := f.token("shop", false), f.token("shop", false)
-	id, _ := TokenID(secret)
-	mixed := secret[:len(tokenPrefix)+len(id)] + other[len(tokenPrefix)+len(id):]
-	for _, bad := range []string{"", "sbt_", secret[1:], secret + "a", mixed, tokenPrefix + "aaaaaaaaaaaa_" + strings.Repeat("a", 52)} {
+	id, _ := agentlink.TokenID(secret)
+	mixed := secret[:len(agentlink.TokenPrefix)+len(id)] + other[len(agentlink.TokenPrefix)+len(id):]
+	for _, bad := range []string{"", "sbt_", secret[1:], secret + "a", mixed, agentlink.TokenPrefix + "aaaaaaaaaaaa_" + strings.Repeat("a", 52)} {
 		_, err := f.register(bad, "uid-1")
 		requireRefusal(t, err, agentv1.RefusalReason_REFUSAL_REASON_TOKEN_INVALID)
 	}
@@ -516,7 +517,7 @@ func TestStore_WithoutDatabase(t *testing.T) {
 	t.Cleanup(db.Close)
 	s := NewStore(db)
 	_, request := newRequest(t)
-	secret := tokenPrefix + "aaaaaaaaaaaa_" + strings.Repeat("a", 52)
+	secret := agentlink.TokenPrefix + "aaaaaaaaaaaa_" + strings.Repeat("a", 52)
 	_, err = s.Register(t.Context(), Registration{Token: secret, CertificateRequest: request, ClusterUID: "uid"}, nil)
 	require.ErrorIs(t, err, database.ErrUnavailable)
 	_, err = s.Refresh(t.Context(), []Session{{}})

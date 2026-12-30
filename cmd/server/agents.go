@@ -1,0 +1,138 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/go-logr/logr"
+
+	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/pki"
+	"github.com/sartorproj/sartor/internal/server/agents"
+	"github.com/sartorproj/sartor/internal/tunnel"
+)
+
+// agentFlags say whether agents can connect.
+type agentFlags struct{ caDir, addr string }
+
+func (f *agentFlags) bind(fs *flag.FlagSet) {
+	fs.StringVar(&f.caDir, "agent-ca-dir", "",
+		"Accept connections from agents in other clusters, with the certificate authority in this directory "+
+			"(tls.crt and tls.key, as \"server agent-ca create\" writes them). It needs a database, and every "+
+			"request to the API needs an API key then.")
+	fs.StringVar(&f.addr, "agent-addr", ":8443",
+		"The address for direct connections of agents with TLS, or \"\" for none. "+
+			"Agents can always connect with WebSocket on "+tunnel.Path+" of --addr. Only used with --agent-ca-dir.")
+}
+
+// agentServer has the connections to the agents.
+type agentServer struct {
+	store    *clusters.Store
+	hub      *agents.Hub
+	db       *database.DB
+	listener net.Listener // nil without direct connections
+	tunnel   *tunnel.Listener
+	log      logr.Logger
+	serving  sync.WaitGroup
+}
+
+// caWarning is how long before its end the certificate authority is reported.
+// Agents that are away for less than that learn of a new one in time.
+const caWarning = 180 * 24 * time.Hour
+
+// start returns nil without --agent-ca-dir. Agents are only accepted after run.
+func (f *agentFlags) start(db *database.DB, log logr.Logger) (*agentServer, error) {
+	if f.caDir == "" {
+		return nil, nil
+	}
+	if db == nil {
+		return nil, fmt.Errorf("--agent-ca-dir needs a database: set %s", database.URLVariable)
+	}
+	authority, err := pki.LoadAuthority(f.caDir)
+	if err != nil {
+		return nil, fmt.Errorf("--agent-ca-dir: %w", err)
+	}
+	name, err := os.Hostname()
+	if err != nil {
+		return nil, err
+	}
+	a := &agentServer{db: db, store: clusters.NewStore(db), tunnel: tunnel.NewListener(), log: log.WithName("agents")}
+	a.hub = agents.NewHub(agents.Options{Store: a.store, Authority: authority, Name: name, Version: version, Log: a.log})
+	if f.addr != "" {
+		if a.listener, err = net.Listen("tcp", f.addr); err != nil {
+			return nil, fmt.Errorf("--agent-addr: %w", err)
+		}
+	}
+	a.log.Info("Agents can connect; every request to the API needs an API key",
+		"directAddress", f.addr, "webSocketPath", tunnel.Path,
+		"certificateAuthority", authority.Pin(), "expires", authority.NotAfter())
+	if time.Until(authority.NotAfter()) < caWarning {
+		a.log.Error(errors.New("the certificate authority for agents expires soon"), "Replace it as docs/agent.md says",
+			"expires", authority.NotAfter())
+	}
+	return a, nil
+}
+
+// run accepts agents until ctx ends or stop is called. The database must be ready.
+func (a *agentServer) run(ctx context.Context) {
+	for _, l := range []net.Listener{a.listener, a.tunnel} {
+		if l == nil {
+			continue
+		}
+		a.serving.Go(func() {
+			if err := a.hub.Serve(l); err != nil && ctx.Err() == nil {
+				a.log.Error(err, "Agents can't connect any more", "address", l.Addr().String())
+			}
+		})
+	}
+	a.serving.Go(func() { a.hub.Run(ctx) })
+}
+
+// stop asks the agents to connect to another server and waits until they are gone.
+func (a *agentServer) stop(ctx context.Context) {
+	a.hub.Stop(ctx)
+	_ = a.tunnel.Close()
+	if a.listener != nil {
+		_ = a.listener.Close()
+	}
+	a.serving.Wait()
+}
+
+// wrap serves the WebSocket connections of agents. They have a certificate
+// instead of an API key.
+func (a *agentServer) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path != tunnel.Path:
+			next.ServeHTTP(w, r)
+		case !a.db.Ready():
+			http.Error(w, "waiting for the database", http.StatusServiceUnavailable)
+		default:
+			a.tunnel.ServeHTTP(w, r)
+		}
+	})
+}

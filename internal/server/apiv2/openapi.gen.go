@@ -21,6 +21,33 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// Defines values for AgentState.
+const (
+	AgentConnected    AgentState = "connected"
+	AgentDisconnected AgentState = "disconnected"
+	AgentTooOld       AgentState = "tooOld"
+	AgentUnreachable  AgentState = "unreachable"
+	AgentWaiting      AgentState = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the AgentState enum.
+func (e AgentState) Valid() bool {
+	switch e {
+	case AgentConnected:
+		return true
+	case AgentDisconnected:
+		return true
+	case AgentTooOld:
+		return true
+	case AgentUnreachable:
+		return true
+	case AgentWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AutoscalerFilter.
 const (
 	HPA  AutoscalerFilter = "HPA"
@@ -231,6 +258,65 @@ func (e SortOrder) Valid() bool {
 	}
 }
 
+// Agent The agent of a cluster that is registered with this server.
+type Agent struct {
+	// Capabilities What the agent can do, such as `query.promql/v1`.
+	Capabilities *[]string `json:"capabilities,omitempty"`
+
+	// CertificateExpiresAt Absent when the agent has no valid certificate. It renews the certificate itself.
+	CertificateExpiresAt *time.Time `json:"certificateExpiresAt,omitempty"`
+
+	// ConnectedAt When the last connection began.
+	ConnectedAt       *time.Time `json:"connectedAt,omitempty"`
+	KubernetesVersion *string    `json:"kubernetesVersion,omitempty"`
+	LastSeenAt        *time.Time `json:"lastSeenAt,omitempty"`
+
+	// MissingCollectors The kinds that the agent can't read completely.
+	MissingCollectors []AgentCollector `json:"missingCollectors"`
+
+	// Objects How many objects of the cluster the server has.
+	Objects int `json:"objects"`
+
+	// Problems What somebody should look at, the latest first.
+	Problems []AgentProblem `json:"problems"`
+
+	// SnapshotAt When the agent last sent everything there is in the cluster.
+	SnapshotAt *time.Time `json:"snapshotAt,omitempty"`
+
+	// State `waiting` until an agent has registered, `disconnected` for up to 15 minutes without a connection and `unreachable` afterwards. `tooOld` agents are refused until somebody updates them.
+	State AgentState `json:"state"`
+
+	// Transport `grpc` for a direct connection, or `websocket`.
+	Transport *string `json:"transport,omitempty"`
+	Version   *string `json:"version,omitempty"`
+}
+
+// AgentCollector defines model for AgentCollector.
+type AgentCollector struct {
+	Group   *string `json:"group,omitempty"`
+	Kind    string  `json:"kind"`
+	Message *string `json:"message,omitempty"`
+
+	// Omitted How many objects are too large to be sent.
+	Omitted *int64 `json:"omitted,omitempty"`
+
+	// State `forbidden` when the agent has no permission, `failed` when something else is wrong, and `active` when only some objects are missing because they are too large.
+	State string `json:"state"`
+}
+
+// AgentProblem defines model for AgentProblem.
+type AgentProblem struct {
+	// Code `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents` or `agentTooOld`.
+	Code    string    `json:"code"`
+	Count   int64     `json:"count"`
+	FirstAt time.Time `json:"firstAt"`
+	LastAt  time.Time `json:"lastAt"`
+	Message string    `json:"message"`
+}
+
+// AgentState `waiting` until an agent has registered, `disconnected` for up to 15 minutes without a connection and `unreachable` afterwards. `tooOld` agents are refused until somebody updates them.
+type AgentState string
+
 // Amounts defines model for Amounts.
 type Amounts = service.SavingsAmounts
 
@@ -294,6 +380,9 @@ type ChangeState string
 
 // Cluster defines model for Cluster.
 type Cluster struct {
+	// Agent The agent of a cluster that is registered with this server.
+	Agent *Agent `json:"agent,omitempty"`
+
 	// LastAnalysis When the last one of them was analyzed.
 	LastAnalysis *time.Time `json:"lastAnalysis,omitempty"`
 	Name         string     `json:"name"`
@@ -370,7 +459,7 @@ type HistoryPoint = autoscalingv1alpha1.RecommendationPoint
 
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys` or `longHistory`.
+	// Feature `apiKeys`, `longHistory` or `agents`.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
@@ -939,7 +1028,7 @@ type ServerInterface interface {
 	// ListChanges The pull and merge requests that Sartor opened
 	// (GET /changes)
 	ListChanges(w http.ResponseWriter, r *http.Request, params ListChangesParams)
-	// ListClusters The clusters with workloads, and the one Sartor runs in
+	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(w http.ResponseWriter, r *http.Request)
 	// GetCluster One cluster
@@ -2812,7 +2901,7 @@ type StrictServerInterface interface {
 	// ListChanges The pull and merge requests that Sartor opened
 	// (GET /changes)
 	ListChanges(ctx context.Context, request ListChangesRequestObject) (ListChangesResponseObject, error)
-	// ListClusters The clusters with workloads, and the one Sartor runs in
+	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(ctx context.Context, request ListClustersRequestObject) (ListClustersResponseObject, error)
 	// GetCluster One cluster

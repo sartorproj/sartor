@@ -156,7 +156,7 @@ func TestUseDatabase(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- useDatabase(ctx, db, c, "home", logr.Discard()) }()
+	go func() { done <- useDatabase(ctx, db, c, "home", nil, logr.Discard()) }()
 	proxy.Restore()
 	ready := func() bool { return do(h, http.MethodGet, "/readyz", nil, "").Code == http.StatusOK }
 	require.Eventually(t, ready, 10*time.Second, 10*time.Millisecond)

@@ -238,7 +238,7 @@ func (h *Hub) Register(ctx context.Context, r *agentv1.RegisterRequest) (*agentv
 		return nil, status.Error(codes.ResourceExhausted, "too many registrations from this address, try again later")
 	}
 	log := h.options.Log.WithValues("address", address)
-	if id, ok := clusters.TokenID(r.GetToken()); ok {
+	if id, ok := agentlink.TokenID(r.GetToken()); ok {
 		log = log.WithValues("token", id)
 	}
 	registered, err := h.options.Store.Register(ctx, clusters.Registration{

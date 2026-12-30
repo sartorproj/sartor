@@ -34,7 +34,6 @@ import (
 )
 
 const (
-	tokenPrefix = "sbt_"
 	// MaxTokenLifetime is the longest time until a bootstrap token expires.
 	MaxTokenLifetime = 7 * 24 * time.Hour
 	// retryPeriod is how long an agent gets its certificate again for the same
@@ -98,7 +97,7 @@ func (s *Store) CreateToken(
 	if lifetime < time.Minute || lifetime > MaxTokenLifetime {
 		return "", time.Time{}, errors.New("a bootstrap token must expire after at least a minute and at most 7 days")
 	}
-	secret, id := token.New(tokenPrefix)
+	secret, id := token.New(agentlink.TokenPrefix)
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
 		clusterID, err := lockCluster(ctx, tx, cluster)
 		if err != nil {
@@ -112,9 +111,6 @@ func (s *Store) CreateToken(
 	}
 	return secret, expires, nil
 }
-
-// TokenID returns the part of a bootstrap token that isn't secret.
-func TokenID(secret string) (string, bool) { return token.ID(tokenPrefix, secret) }
 
 // Registration is what an agent sends to get its first certificate.
 type Registration struct {
@@ -141,7 +137,7 @@ func (s *Store) Register(ctx context.Context, r Registration, signer Signer) (Re
 	if err != nil {
 		return Registered{}, refuse(agentv1.RefusalReason_REFUSAL_REASON_INVALID_MESSAGE, "the certificate request can't be used: %v", err)
 	}
-	id, ok := token.ID(tokenPrefix, r.Token)
+	id, ok := agentlink.TokenID(r.Token)
 	if !ok {
 		return Registered{}, errInvalidToken()
 	}
@@ -260,16 +256,17 @@ func registerAgain(t *tokenRow, r Registration, request *x509.CertificateRequest
 // checkCluster refuses a cluster that has another name already, and one that
 // isn't the cluster that has the name.
 func checkCluster(ctx context.Context, tx pgx.Tx, t *tokenRow, r Registration) error {
-	var other string
-	err := tx.QueryRow(ctx, "SELECT c.name FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.cluster_uid = $1 AND a.cluster_id <> $2",
-		r.ClusterUID, t.cluster).Scan(&other)
+	var other int64
+	err := tx.QueryRow(ctx, "SELECT cluster_id FROM agents WHERE cluster_uid = $1 AND cluster_id <> $2", r.ClusterUID, t.cluster).Scan(&other)
 	switch {
 	case err == nil:
 		return &problem{
 			Refusal: refuse(agentv1.RefusalReason_REFUSAL_REASON_CLUSTER_REGISTERED, "this cluster is already registered under another name: "+
 				"remove that one on the server first, or use its name"),
 			cluster: t.cluster, code: ProblemClusterRegistered,
-			message: fmt.Sprintf("An agent wanted to register its cluster under this name, but it is already registered as %q.", other),
+			// It is also shown to those who may only see this cluster, so it doesn't
+			// have the other name.
+			message: "An agent wanted to register its cluster under this name, but it is already registered under another one.",
 		}
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err

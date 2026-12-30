@@ -67,7 +67,7 @@ paths:
     get:
       operationId: listClusters
       tags: [clusters]
-      summary: The clusters with workloads, and the one Sartor runs in
+      summary: The clusters with workloads or an agent, and the one Sartor runs in
       responses:
         "200":
           description: The clusters, sorted by name
@@ -529,7 +529,7 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys` or `longHistory`."
+          description: "`apiKeys`, `longHistory` or `agents`."
         reason: {type: string}
     Caller:
       type: object
@@ -561,6 +561,78 @@ components:
           type: string
           format: date-time
           description: When the last one of them was analyzed.
+        agent:
+          $ref: "#/components/schemas/Agent"
+    Agent:
+      type: object
+      description: The agent of a cluster that is registered with this server.
+      required: [state, objects, problems, missingCollectors]
+      properties:
+        state: {$ref: "#/components/schemas/AgentState"}
+        version: {type: string}
+        kubernetesVersion: {type: string}
+        transport:
+          type: string
+          description: "`grpc` for a direct connection, or `websocket`."
+        capabilities:
+          type: array
+          description: What the agent can do, such as `query.promql/v1`.
+          items: {type: string}
+        connectedAt:
+          type: string
+          format: date-time
+          description: When the last connection began.
+        lastSeenAt: {type: string, format: date-time}
+        snapshotAt:
+          type: string
+          format: date-time
+          description: When the agent last sent everything there is in the cluster.
+        certificateExpiresAt:
+          type: string
+          format: date-time
+          description: Absent when the agent has no valid certificate. It renews the certificate itself.
+        objects:
+          type: integer
+          description: How many objects of the cluster the server has.
+        problems:
+          type: array
+          description: What somebody should look at, the latest first.
+          items: {$ref: "#/components/schemas/AgentProblem"}
+        missingCollectors:
+          type: array
+          description: The kinds that the agent can't read completely.
+          items: {$ref: "#/components/schemas/AgentCollector"}
+    AgentState:
+      type: string
+      description: >-
+        `waiting` until an agent has registered, `disconnected` for up to 15 minutes without a connection and
+        `unreachable` afterwards. `tooOld` agents are refused until somebody updates them.
+      enum: [waiting, connected, disconnected, unreachable, tooOld]
+      x-enum-varnames: [AgentWaiting, AgentConnected, AgentDisconnected, AgentUnreachable, AgentTooOld]
+    AgentProblem:
+      type: object
+      required: [code, message, count, firstAt, lastAt]
+      properties:
+        code:
+          type: string
+          description: "`tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents` or `agentTooOld`."
+        message: {type: string}
+        count: {type: integer, format: int64}
+        firstAt: {type: string, format: date-time}
+        lastAt: {type: string, format: date-time}
+    AgentCollector:
+      type: object
+      required: [kind, state]
+      properties:
+        group: {type: string}
+        kind: {type: string}
+        state:
+          type: string
+          description: >-
+            `forbidden` when the agent has no permission, `failed` when something else is wrong, and `active` when only
+            some objects are missing because they are too large.
+        message: {type: string}
+        omitted: {type: integer, format: int64, description: How many objects are too large to be sent.}
     ClusterList:
       type: object
       required: [items]

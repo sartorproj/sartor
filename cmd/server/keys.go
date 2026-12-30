@@ -45,19 +45,23 @@ const keysUsage = `Manage the API keys in the database of ` + database.URLVariab
   server keys revoke ID
 `
 
-const keysTimeout = 30 * time.Second
+// commandTimeout is for the commands that use the database.
+const commandTimeout = 30 * time.Second
 
-// errKeysUsage means that the command line was wrong and that this was said already.
-var errKeysUsage = errors.New("usage")
+// errUsage means that the command line was wrong and that this was said already.
+var errUsage = errors.New("usage")
 
 // runKeys runs the command and returns the exit code of the process. The key
 // that was created is the only thing it writes to out besides the list.
 func runKeys(ctx context.Context, args []string, url string, out, errOut io.Writer) int {
-	err := keys(ctx, args, url, out, errOut)
+	return exitCode(keys(ctx, args, url, out, errOut), errOut)
+}
+
+func exitCode(err error, errOut io.Writer) int {
 	switch {
 	case errors.Is(err, flag.ErrHelp):
 		return 0
-	case errors.Is(err, errKeysUsage):
+	case errors.Is(err, errUsage):
 		return 2
 	case err != nil:
 		_, _ = fmt.Fprintln(errOut, "Error:", err)
@@ -67,15 +71,8 @@ func runKeys(ctx context.Context, args []string, url string, out, errOut io.Writ
 }
 
 func keys(ctx context.Context, args []string, url string, out, errOut io.Writer) error {
-	fs := flag.NewFlagSet(keysCommand, flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	fs.Usage = func() {
-		_, _ = fmt.Fprint(errOut, keysUsage)
-	}
-	command := ""
-	if len(args) > 0 {
-		command, args = args[0], args[1:]
-	}
+	fs := newCommand(keysCommand, keysUsage, errOut)
+	command, args := subcommand(args)
 	key := apikey.Key{
 		Role: apikey.Viewer,
 		// The command can't tell who runs it.
@@ -84,7 +81,7 @@ func keys(ctx context.Context, args []string, url string, out, errOut io.Writer)
 	lifetime := 90 * 24 * time.Hour
 	positional := 0
 	switch command {
-	case "create":
+	case commandCreate:
 		fs.StringVar(&key.Name, "name", "", "")
 		fs.Func("role", "", func(value string) (err error) {
 			key.Role, err = apikey.ParseRole(value)
@@ -98,27 +95,36 @@ func keys(ctx context.Context, args []string, url string, out, errOut io.Writer)
 			lifetime, err = parseLifetime(value)
 			return err
 		})
-	case "revoke":
+	case commandRevoke:
 		positional = 1
 	case "list":
-	case "help", "-h", "-help", "--help":
-		fs.Usage()
-		return flag.ErrHelp
 	default:
-		fs.Usage()
-		return errKeysUsage
+		return noSuchCommand(fs, command)
 	}
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return err
-		}
-		return errKeysUsage
-	}
-	if fs.NArg() != positional {
-		fs.Usage()
-		return errKeysUsage
+	id, err := parseCommand(fs, args, positional)
+	if err != nil {
+		return err
 	}
 
+	return withDatabase(ctx, url, func(ctx context.Context, db *database.DB) error {
+		store := apikey.NewStore(db)
+		switch command {
+		case commandCreate:
+			return createKey(ctx, store, key, lifetime, out, errOut)
+		case commandRevoke:
+			if err := store.Revoke(ctx, id); err != nil {
+				return err
+			}
+			_, err := fmt.Fprintln(errOut, "Revoked", id)
+			return err
+		default:
+			return listKeys(ctx, store, out)
+		}
+	})
+}
+
+// withDatabase runs a command that needs the database.
+func withDatabase(ctx context.Context, url string, fn func(context.Context, *database.DB) error) error {
 	if url == "" {
 		return errors.New(database.URLVariable + " is not set")
 	}
@@ -127,24 +133,12 @@ func keys(ctx context.Context, args []string, url string, out, errOut io.Writer)
 		return err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(ctx, keysTimeout)
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	if err := db.PrepareOnce(ctx, logr.Discard()); err != nil {
 		return err
 	}
-	store := apikey.NewStore(db)
-	switch command {
-	case "create":
-		return createKey(ctx, store, key, lifetime, out, errOut)
-	case "revoke":
-		if err := store.Revoke(ctx, fs.Arg(0)); err != nil {
-			return err
-		}
-		_, err := fmt.Fprintln(errOut, "Revoked", fs.Arg(0))
-		return err
-	default:
-		return listKeys(ctx, store, out)
-	}
+	return fn(ctx, db)
 }
 
 func createKey(

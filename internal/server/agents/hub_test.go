@@ -513,7 +513,7 @@ func TestHub_Registration(t *testing.T) {
 	}
 	assert.Len(t, r.hub.limiters, 1)
 
-	id, _ := clusters.TokenID(secret)
+	id, _ := agentlink.TokenID(secret)
 	logs := f.logs.String()
 	assert.Contains(t, logs, id)
 	assert.NotContains(t, logs, secret[len("sbt_")+len(id):])

@@ -48,6 +48,8 @@ type Keys struct {
 	// as there is one, every request needs a key, also when none of them can be
 	// used any more.
 	Database *apikey.Store
+	// Required means that every request needs a key, even if there is none.
+	Required bool
 }
 
 // Caller is who sent a request.
@@ -191,7 +193,7 @@ func (k Keys) identify(r *http.Request) (Caller, *refusal) {
 			"Send the API key in the header Authorization or X-API-Key, not in the URL, where it ends up in logs"}
 	}
 
-	if len(k.Secret) == 0 {
+	if len(k.Secret) == 0 && !k.Required {
 		if k.Database == nil {
 			return anyone, nil
 		}
