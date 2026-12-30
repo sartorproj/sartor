@@ -650,7 +650,7 @@ func (h *Handler) GetWorkloadSavings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	h.addDefaultPrices(r.Context(), &prices)
+	h.service.addDefaultPrices(r.Context(), &prices)
 	q, err := parseWorkloadQuery(query, prices)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

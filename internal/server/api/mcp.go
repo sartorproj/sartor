@@ -297,7 +297,7 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 	defer cancel()
-	items, err := h.listTailorings(ctx, in.Namespace)
+	items, err := h.service.listTailorings(ctx, in.Namespace)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing Tailorings: %w", err)
 	}
@@ -360,7 +360,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 	defer cancel()
-	t, err := h.store().Tailoring(ctx, types.NamespacedName{Namespace: in.Namespace, Name: in.Name})
+	t, err := h.service.Store.Tailoring(ctx, types.NamespacedName{Namespace: in.Namespace, Name: in.Name})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil, fmt.Errorf("no Tailoring %s/%s found; use %s to see the existing Tailorings",
@@ -434,7 +434,7 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpMetricsTimeout)
 	defer cancel()
-	q, err := h.containerQuery(ctx, query, time.Hour)
+	q, err := h.service.containerQuery(ctx, query, time.Hour)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -442,9 +442,9 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	if err != nil {
 		return nil, nil, err
 	}
-	series, err := h.usageSeries(ctx, q, *opts)
+	series, err := h.service.usageSeries(ctx, q, *opts)
 	if err != nil {
-		var nf *notFoundError
+		var nf *NotFoundError
 		if errors.As(err, &nf) {
 			return nil, nil, errors.New("no Atelier found: the metrics source is configured in the Atelier's spec.prometheus or spec.metricsSource")
 		}
@@ -478,7 +478,7 @@ func (h *Handler) mcpGetSavingsSummary(ctx context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return nil, nil, err
 	}
-	report, err := h.savingsReport(ctx, pricing)
+	report, err := h.service.savingsReport(ctx, pricing)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing Tailorings: %w", err)
 	}

@@ -58,11 +58,11 @@ func kafkaTailoring(name, component, deployment, container string) *autoscalingv
 func TestContainerQuery_OtherKinds(t *testing.T) {
 	retargeted := kafkaTailoring("retargeted", "cruise-control", "old", "cruise-control")
 	retargeted.Spec.Target.Name = "other"
-	h := &Handler{client: readOnlyClient(t,
+	h := NewHandler(readOnlyClient(t,
 		kafkaTailoring("eo", "entity-operator", "bus-entity-operator", "topic-operator"),
 		kafkaTailoring("cc", "cruise-control", "bus-cruise-control", "cruise-control"),
 		kafkaTailoring("same-1", "one", "bus-one", "shared"), kafkaTailoring("same-2", "two", "bus-two", "shared"), retargeted,
-	)}
+	))
 	h.SetTargetKinds(targetKinds(t, ""))
 	const base = "namespace=apps&kind=Kafka&name=bus&containerName="
 	for _, tt := range []struct{ query, want, err string }{
@@ -82,7 +82,7 @@ func TestContainerQuery_OtherKinds(t *testing.T) {
 	} {
 		query, err := url.ParseQuery(tt.query + "&resourceType=cpu")
 		require.NoError(t, err)
-		q, err := h.containerQuery(t.Context(), query, time.Hour)
+		q, err := h.service.containerQuery(t.Context(), query, time.Hour)
 		if tt.err != "" {
 			assert.ErrorContains(t, err, tt.err, tt.query)
 			continue
@@ -241,7 +241,7 @@ definitions:
 func TestComponents_AreApart(t *testing.T) {
 	eo := kafkaTailoring("eo", "entity-operator", "bus-entity-operator", "topic-operator")
 	cc := kafkaTailoring("cc", "cruise-control", "bus-cruise-control", "cruise-control")
-	h := &Handler{client: readOnlyClient(t, eo, cc)}
+	h := NewHandler(readOnlyClient(t, eo, cc))
 
 	list := getJSON[[]TailoringSummary](t, h, "/api/v1/tailorings")
 	require.Len(t, list, 2)

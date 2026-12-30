@@ -142,12 +142,12 @@ func TestDiscovery_Report(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, status)
 	assert.Contains(t, msg, "--auto-discover")
 
-	h.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour, Namespaces: []string{"apps"}}}
+	h.service.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour, Namespaces: []string{"apps"}}}
 	status, _, msg = getDiscoveryReport(t, h)
 	assert.Equal(t, http.StatusServiceUnavailable, status)
 	assert.Contains(t, msg, "not finished yet")
 
-	require.NoError(t, h.discover(context.Background()))
+	require.NoError(t, h.service.discover(context.Background()))
 	status, report, _ := getDiscoveryReport(t, h)
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, "Atelier default", report.MetricsSource)
@@ -163,7 +163,7 @@ func TestDiscovery_Report(t *testing.T) {
 	assert.Empty(t, report.Warnings)
 
 	down.Store(true)
-	require.Error(t, h.discover(context.Background()))
+	require.Error(t, h.service.discover(context.Background()))
 	status, stale, _ := getDiscoveryReport(t, h)
 	require.Equal(t, http.StatusOK, status, "a failed scan keeps the last report")
 	assert.Equal(t, report.Totals, stale.Totals)
@@ -171,7 +171,7 @@ func TestDiscovery_Report(t *testing.T) {
 	assert.Contains(t, stale.Warnings[0], "out of date")
 
 	down.Store(false)
-	require.NoError(t, h.discover(context.Background()))
+	require.NoError(t, h.service.discover(context.Background()))
 	_, report, _ = getDiscoveryReport(t, h)
 	assert.Empty(t, report.Warnings)
 }
@@ -180,15 +180,15 @@ func TestDiscovery_ScanFails(t *testing.T) {
 	var down atomic.Bool
 	down.Store(true)
 	h := NewHandler(readOnlyClient(t, atelierFor(usageBackend(t, &down, nil).URL)))
-	h.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
-	require.Error(t, h.discover(context.Background()))
+	h.service.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
+	require.Error(t, h.service.discover(context.Background()))
 	status, _, msg := getDiscoveryReport(t, h)
 	assert.Equal(t, http.StatusServiceUnavailable, status)
 	assert.Contains(t, msg, "metrics source of the Atelier")
 
 	h = NewHandler(readOnlyClient(t))
-	h.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
-	require.Error(t, h.discover(context.Background()))
+	h.service.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
+	require.Error(t, h.service.discover(context.Background()))
 	status, _, msg = getDiscoveryReport(t, h)
 	assert.Equal(t, http.StatusServiceUnavailable, status)
 	assert.Contains(t, msg, "there is no Atelier")
@@ -197,7 +197,7 @@ func TestDiscovery_ScanFails(t *testing.T) {
 func TestDiscovery_NoPricing(t *testing.T) {
 	var down atomic.Bool
 	atelier := atelierFor(usageBackend(t, &down, nil).URL)
-	report, err := NewHandler(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api"))).
+	report, err := NewHandler(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api"))).service.
 		scanCluster(context.Background(), DiscoveryOptions{})
 	require.NoError(t, err)
 	assert.Nil(t, report.Totals.Cost, "the server never guesses a provider")
@@ -211,10 +211,10 @@ func TestDiscovery_ClusterLabel(t *testing.T) {
 	atelier.Spec.Prometheus.ClusterLabel = "cluster"
 	h := NewHandler(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api")))
 
-	_, err := h.scanCluster(context.Background(), DiscoveryOptions{})
+	_, err := h.service.scanCluster(context.Background(), DiscoveryOptions{})
 	require.ErrorContains(t, err, "--auto-discover-cluster")
 
-	report, err := h.scanCluster(context.Background(), DiscoveryOptions{Cluster: "east"})
+	report, err := h.service.scanCluster(context.Background(), DiscoveryOptions{Cluster: "east"})
 	require.NoError(t, err)
 	assert.Equal(t, "east", report.Cluster)
 	assert.Len(t, report.Workloads, 1)
@@ -242,8 +242,8 @@ func TestDiscovery_WaitsForOpenCost(t *testing.T) {
 	atelier.Spec.OpenCost = &autoscalingv1alpha1.OpenCostConfig{Enabled: true, URL: openCost.URL}
 	atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{Source: "opencost"}
 	h := NewHandler(newFakeClient())
-	h.openCostPrices.wait = time.Millisecond
-	p := discoveryPrices(atelier, h.discoveryOpenCost(context.Background(), atelier))
+	h.service.openCostPrices.wait = time.Millisecond
+	p := discoveryPrices(atelier, h.service.discoveryOpenCost(context.Background(), atelier))
 	assert.True(t, p.Priced())
 	assert.Equal(t, "opencost", p.Source)
 	assert.Empty(t, p.Note)
@@ -256,7 +256,7 @@ func TestStartDiscovery(t *testing.T) {
 	defer cancel()
 	h.StartDiscovery(ctx, DiscoveryOptions{Interval: 50 * time.Millisecond})
 	generated := func() time.Time {
-		report, err := h.discovery.last()
+		report, err := h.service.discovery.last()
 		if err != nil {
 			return time.Time{}
 		}

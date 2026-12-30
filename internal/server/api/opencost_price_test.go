@@ -137,7 +137,7 @@ func TestSavings_OpenCostPricing(t *testing.T) {
 
 func TestAddDefaultPrices_UnreadableAtelier(t *testing.T) {
 	var p SavingsPricing
-	NewHandler(failingListClient()).addDefaultPrices(context.Background(), &p)
+	NewHandler(failingListClient()).service.addDefaultPrices(context.Background(), &p)
 	assert.False(t, p.Priced())
 	assert.Contains(t, p.Note, "the Atelier cannot be read: list failed")
 }

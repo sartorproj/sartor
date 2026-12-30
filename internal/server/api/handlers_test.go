@@ -1339,7 +1339,7 @@ func TestWriteError(t *testing.T) {
 }
 
 func TestNotFoundError(t *testing.T) {
-	err := &notFoundError{message: "resource not found"}
+	err := &NotFoundError{message: "resource not found"}
 	assert.Equal(t, "resource not found", err.Error())
 }
 

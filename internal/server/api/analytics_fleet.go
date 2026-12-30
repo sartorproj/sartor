@@ -202,10 +202,10 @@ func (h *Handler) GetFleet(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), fleetAnswerTimeout)
 	defer cancel()
-	report, err := h.fleetReport(ctx, q)
+	report, err := h.service.fleetReport(ctx, q)
 	if err != nil {
 		status := statusOf(err)
-		var nf *notFoundError
+		var nf *NotFoundError
 		if errors.As(err, &nf) {
 			status = http.StatusNotFound
 		}
@@ -215,23 +215,22 @@ func (h *Handler) GetFleet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: report})
 }
 
-func (h *Handler) fleetReport(ctx context.Context, q fleetQuery) (*FleetReport, error) {
-	atelier, err := h.getAtelier(ctx)
+func (s *Service) fleetReport(ctx context.Context, q fleetQuery) (*FleetReport, error) {
+	atelier, err := s.getAtelier(ctx)
 	if err != nil {
 		return nil, err
 	}
 	clusterLabel := factory.ClusterLabel(atelier)
 	if clusterLabel == "" && len(q.clusters) > 0 {
-		return nil, &statusError{
-			status:  http.StatusBadRequest,
+		return nil, &InvalidError{
 			message: "cluster needs an Atelier that sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute",
 		}
 	}
-	items, err := h.listTailorings(ctx, "")
+	items, err := s.listTailorings(ctx, "")
 	if err != nil {
 		return nil, internalError("Failed to list Tailorings: %v", err)
 	}
-	source, err := h.createPrometheusClient(ctx, atelier)
+	source, err := s.createPrometheusClient(ctx, atelier)
 	if err != nil {
 		return nil, internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err)
 	}
@@ -242,10 +241,10 @@ func (h *Handler) fleetReport(ctx context.Context, q fleetQuery) (*FleetReport, 
 	prices := make(chan SavingsPricing, 1)
 	go func() {
 		var p SavingsPricing
-		h.addAtelierPrices(ctx, atelier, &p)
+		s.addAtelierPrices(ctx, atelier, &p)
 		prices <- p
 	}()
-	report, err := h.fleet.report(ctx, source, sourceKey, clusterLabel, items, q)
+	report, err := s.fleet.report(ctx, source, sourceKey, clusterLabel, items, q)
 	if err != nil {
 		return nil, err
 	}

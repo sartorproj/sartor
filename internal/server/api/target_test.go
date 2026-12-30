@@ -251,7 +251,7 @@ func TestDeletedTarget_DoesNotCount(t *testing.T) {
 		}
 	}
 
-	list, err := env.h.listTailorings(context.Background(), "")
+	list, err := env.h.service.listTailorings(context.Background(), "")
 	require.NoError(t, err)
 	items := make([]*autoscalingv1alpha1.Tailoring, len(list))
 	for i := range list {

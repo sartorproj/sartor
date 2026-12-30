@@ -18,7 +18,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -57,10 +56,7 @@ func (h *Handler) addGPUReportTool(server *mcp.Server) {
 }
 
 func (h *Handler) mcpGetGPUReport(context.Context, *mcp.CallToolRequest, gpuReportInput) (*mcp.CallToolResult, any, error) {
-	if h.discovery == nil {
-		return nil, nil, errors.New("discovery is off; start the server with --auto-discover")
-	}
-	report, err := h.discovery.last()
+	report, err := h.service.discoveryReport()
 	if err != nil {
 		return nil, nil, err
 	}

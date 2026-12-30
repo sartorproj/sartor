@@ -511,7 +511,7 @@ func TestGetPrometheusForecast_Cancellation(t *testing.T) {
 		prom := newFakeForecastProm(t, dailyUsage)
 		prom.delay = 10 * time.Second
 		h := newForecastHandler(prom.URL, "")
-		h.forecastTimeout = 100 * time.Millisecond
+		h.service.forecastTimeout = 100 * time.Millisecond
 		start := time.Now()
 		status, body := getForecast(t, h, context.Background(), forecastParams())
 		assert.Equal(t, http.StatusGatewayTimeout, status)
@@ -521,16 +521,16 @@ func TestGetPrometheusForecast_Cancellation(t *testing.T) {
 	t.Run("busy forecast slots time out", func(t *testing.T) {
 		prom := newFakeForecastProm(t, dailyUsage)
 		h := newForecastHandler(prom.URL, "")
-		h.forecastTimeout = 500 * time.Millisecond
+		h.service.forecastTimeout = 500 * time.Millisecond
 		for range maxConcurrentForecasts {
-			h.forecastSlots <- struct{}{}
+			h.service.forecastSlots <- struct{}{}
 		}
 		status, body := getForecast(t, h, context.Background(), forecastParams())
 		assert.Equal(t, http.StatusGatewayTimeout, status)
 		assert.Contains(t, body.Error, "deadline exceeded")
 
 		for range maxConcurrentForecasts {
-			<-h.forecastSlots
+			<-h.service.forecastSlots
 		}
 		status, body = getForecast(t, h, context.Background(), forecastParams())
 		require.Equal(t, http.StatusOK, status, body.Error)
@@ -551,6 +551,6 @@ func TestGetPrometheusForecast_Cancellation(t *testing.T) {
 		for i, status := range statuses {
 			assert.Equal(t, http.StatusOK, status, "request %d", i)
 		}
-		assert.Empty(t, h.forecastSlots, "every slot is released")
+		assert.Empty(t, h.service.forecastSlots, "every slot is released")
 	})
 }

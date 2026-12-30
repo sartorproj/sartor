@@ -80,13 +80,13 @@ type discovery struct {
 
 // StartDiscovery scans the workloads of the cluster now and every
 // opts.Interval until ctx ends, sooner after a failed scan. It only reads.
-// Call it after SetControllerNamespace and before the handler serves requests.
-func (h *Handler) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
-	h.discovery = &discovery{opts: opts}
+// Call it before the service answers requests.
+func (s *Service) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
+	s.discovery = &discovery{opts: opts}
 	go func() {
 		for {
 			wait := opts.Interval
-			if err := h.discover(ctx); err != nil {
+			if err := s.discover(ctx); err != nil {
 				wait = min(discoveryRetry, opts.Interval)
 			}
 			select {
@@ -99,13 +99,13 @@ func (h *Handler) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
 }
 
 // discover runs one scan. When it fails, the report of the one before stays.
-func (h *Handler) discover(ctx context.Context) error {
+func (s *Service) discover(ctx context.Context) error {
 	log := ctrl.Log.WithName("discovery")
-	d := h.discovery
+	d := s.discovery
 	scanCtx, cancel := context.WithTimeout(ctx, min(discoveryTimeout, d.opts.Interval))
 	defer cancel()
 	start := time.Now()
-	report, err := h.scanCluster(scanCtx, d.opts)
+	report, err := s.scanCluster(scanCtx, d.opts)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -125,23 +125,23 @@ func (h *Handler) discover(ctx context.Context) error {
 
 // scanCluster scans with the settings of the Atelier, or without one with the
 // defaults and a metrics backend found in the cluster.
-func (h *Handler) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan.Report, error) {
+func (s *Service) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan.Report, error) {
 	scanOpts := scan.Options{
 		Cluster:        opts.Cluster,
 		MetricsCluster: opts.Cluster,
 		Namespaces:     opts.Namespaces,
 		Concurrency:    discoveryConcurrency,
-		TargetKinds:    h.targetKinds,
+		TargetKinds:    s.TargetKinds,
 		GPU:            &scan.GPUOptions{ReadNodes: opts.ReadNodes},
 	}
 	var src metrics.Source
 	var prices pricing.Prices
 
-	atelier, err := h.getAtelier(ctx)
-	var notFound *notFoundError
+	atelier, err := s.getAtelier(ctx)
+	var notFound *NotFoundError
 	switch {
 	case errors.As(err, &notFound):
-		client, svc, err := scan.FindSource(ctx, h.client, opts.Namespaces, func(s scan.Service) (*prometheus.Client, error) {
+		client, svc, err := scan.FindSource(ctx, s.Cluster, opts.Namespaces, func(s scan.Service) (*prometheus.Client, error) {
 			return prometheus.NewClient(prometheus.Config{URL: s.ClusterURL(), GETOnly: true})
 		})
 		if err != nil {
@@ -157,7 +157,7 @@ func (h *Handler) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 		if err := factory.ValidateCluster(atelier, opts.Cluster); err != nil {
 			return nil, fmt.Errorf("--auto-discover-cluster: %w", err)
 		}
-		if src, err = h.createPrometheusClient(ctx, atelier); err != nil {
+		if src, err = s.createPrometheusClient(ctx, atelier); err != nil {
 			return nil, fmt.Errorf("metrics source of the Atelier: %w", err)
 		}
 		if err := src.CheckConnection(ctx); err != nil {
@@ -167,20 +167,20 @@ func (h *Handler) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 		scanOpts.Policy = atelier.Spec.RecommendationPolicy
 		scanOpts.SafetyRails = engine.SafetyRails(atelier)
 		scanOpts.MinChangePercent = engine.MinChangePercent(atelier)
-		openCost := h.discoveryOpenCost(ctx, atelier)
+		openCost := s.discoveryOpenCost(ctx, atelier)
 		prices = discoveryPrices(atelier, openCost)
 		scanOpts.GPU.ClusterLabel = factory.ClusterLabel(atelier)
 		scanOpts.GPU.Prices, scanOpts.GPU.PriceNotes = discoveryGPUPrices(atelier.Spec.Pricing, openCost)
 	}
-	return scan.Run(ctx, h.client, src, prices, scanOpts)
+	return scan.Run(ctx, s.Cluster, src, prices, scanOpts)
 }
 
 // discoveryOpenCost returns the OpenCost prices of the Atelier and asks for them
 // once, when they are needed. Unlike a request, a scan waits until OpenCost has
 // computed them.
-func (h *Handler) discoveryOpenCost(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) func() (pricing.UnitPrice, error) {
+func (s *Service) discoveryOpenCost(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) func() (pricing.UnitPrice, error) {
 	return sync.OnceValues(func() (pricing.UnitPrice, error) {
-		c, err := h.createOpenCostClient(atelier)
+		c, err := s.createOpenCostClient(atelier)
 		if err != nil {
 			return pricing.UnitPrice{}, err
 		}
@@ -233,16 +233,26 @@ func (h *Handler) GetDiscoveryReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if h.discovery == nil {
+	report, err := h.service.discoveryReport()
+	if errors.Is(err, errDiscoveryOff) {
 		writeError(w, http.StatusNotFound, "Discovery is off; start the server with --auto-discover")
 		return
 	}
-	report, err := h.discovery.last()
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: report})
+}
+
+var errDiscoveryOff = errors.New("discovery is off; start the server with --auto-discover")
+
+// discoveryReport returns the report of the last scan, or errDiscoveryOff.
+func (s *Service) discoveryReport() (*scan.Report, error) {
+	if s.discovery == nil {
+		return nil, errDiscoveryOff
+	}
+	return s.discovery.last()
 }
 
 // last returns the last report, with a warning when a later scan failed.

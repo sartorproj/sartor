@@ -58,7 +58,7 @@ func TestDiscovery_AllGPUClusters(t *testing.T) {
 	atelier.Spec.Prometheus.ClusterLabel = "cluster"
 	atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{Provider: "aws"}
 	h := NewHandler(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api")))
-	report, err := h.scanCluster(context.Background(), DiscoveryOptions{Cluster: "east"})
+	report, err := h.service.scanCluster(context.Background(), DiscoveryOptions{Cluster: "east"})
 	require.NoError(t, err)
 	assert.Len(t, report.Workloads, 1)
 	require.NotNil(t, report.GPU)
@@ -103,7 +103,7 @@ func TestDiscoveryGPUPrices(t *testing.T) {
 	calls := 0
 	atelier := atelierFor("http://prometheus.example")
 	atelier.Spec.OpenCost = &autoscalingv1alpha1.OpenCostConfig{}
-	openCost := NewHandler(newFakeClient()).discoveryOpenCost(context.Background(), atelier)
+	openCost := NewHandler(newFakeClient()).service.discoveryOpenCost(context.Background(), atelier)
 	_, first := openCost()
 	_, second := openCost()
 	assert.Equal(t, first, second)
@@ -120,16 +120,16 @@ func TestMCP_GPUReport(t *testing.T) {
 	h := NewHandler(newFakeClient())
 	cs := connectMCP(t, h)
 	requireToolError(t, callTool(t, cs, toolGetGPUReport, nil), "--auto-discover")
-	h.discovery = &discovery{}
+	h.service.discovery = &discovery{}
 	requireToolError(t, callTool(t, cs, toolGetGPUReport, nil), "not finished yet")
 
-	h.discovery.report = &scan.Report{Window: "168h", MetricsSource: "Atelier default"}
+	h.service.discovery.report = &scan.Report{Window: "168h", MetricsSource: "Atelier default"}
 	got := decodeTool[MCPGPUReport](t, callTool(t, cs, toolGetGPUReport, nil))
 	assert.Nil(t, got.GPU)
 	assert.Equal(t, "No workload with GPUs was found.", got.Message)
 
-	h.discovery.report.GPU = &scan.GPUReport{Clusters: []scan.GPUCluster{{Name: "east", Machines: scan.MachinesFromLabels}}}
-	h.discovery.err, h.discovery.failedAt = errors.New("down"), time.Now()
+	h.service.discovery.report.GPU = &scan.GPUReport{Clusters: []scan.GPUCluster{{Name: "east", Machines: scan.MachinesFromLabels}}}
+	h.service.discovery.err, h.service.discovery.failedAt = errors.New("down"), time.Now()
 	got = decodeTool[MCPGPUReport](t, callTool(t, cs, toolGetGPUReport, nil))
 	assert.Empty(t, got.Message)
 	assert.Equal(t, "Atelier default", got.MetricsSource)

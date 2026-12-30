@@ -236,8 +236,8 @@ func (f recommendationFilter) matches(t *autoscalingv1alpha1.Tailoring) bool {
 
 // listMatchingTailorings returns the Tailorings that match f, sorted by
 // cluster, target namespace, target name and Tailoring namespace and name.
-func (h *Handler) listMatchingTailorings(ctx context.Context, f recommendationFilter) ([]autoscalingv1alpha1.Tailoring, error) {
-	items, err := h.store().Tailorings(ctx, store.Filter{Labels: f.selector})
+func (s *Service) listMatchingTailorings(ctx context.Context, f recommendationFilter) ([]autoscalingv1alpha1.Tailoring, error) {
+	items, err := s.Store.Tailorings(ctx, store.Filter{Labels: f.selector})
 	if err != nil {
 		return nil, fmt.Errorf("listing Tailorings: %w", err)
 	}
@@ -485,7 +485,7 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 		}
 		ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 		defer cancel()
-		items, err := h.listMatchingTailorings(ctx, f)
+		items, err := h.service.listMatchingTailorings(ctx, f)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -680,13 +680,13 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 
 		ctx, cancel := context.WithTimeout(ctx, mcpApplyTimeout)
 		defer cancel()
-		items, err := h.listMatchingTailorings(ctx, f)
+		items, err := h.service.listMatchingTailorings(ctx, f)
 		if err != nil {
 			return nil, nil, err
 		}
-		atelier, err := h.getAtelier(ctx)
+		atelier, err := h.service.getAtelier(ctx)
 		if err != nil {
-			var nf *notFoundError
+			var nf *NotFoundError
 			if errors.As(err, &nf) {
 				return nil, nil, errors.New("no Atelier found: the write-back settings are read from the Atelier")
 			}
@@ -775,7 +775,7 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 		}
 		for _, p := range planned {
 			item := &out.Workloads[p.item]
-			h.applyOne(ctx, r, gitProvider, p, item)
+			h.service.applyOne(ctx, r, gitProvider, p, item)
 			logger.Info("Applied recommendation", "tailoring", p.tailoring.Namespace+"/"+p.tailoring.Name,
 				paramCluster, p.tailoring.Spec.Target.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)
 			if item.Result == applyApplied {
@@ -800,13 +800,13 @@ func moreWorkloadsMessage(nextOffset *int) string {
 
 // applyOne writes one planned workload back to Git and records the result
 // in the Tailoring status, like the controller does.
-func (h *Handler) applyOne(ctx context.Context, r *engine.Engine, p provider.Provider, w plannedWrite, item *MCPApplyItem) {
+func (s *Service) applyOne(ctx context.Context, r *engine.Engine, p provider.Provider, w plannedWrite, item *MCPApplyItem) {
 	if err := ctx.Err(); err != nil {
 		item.Result, item.Message = applyFailed, fmt.Sprintf("not attempted: %v", err)
 		return
 	}
 	key := client.ObjectKeyFromObject(w.tailoring)
-	current, err := h.store().Tailoring(ctx, key)
+	current, err := s.Store.Tailoring(ctx, key)
 	if err != nil {
 		item.Result, item.Message = applyFailed, fmt.Sprintf("nothing was written: reading the Tailoring: %v", err)
 		return
@@ -833,7 +833,7 @@ func (h *Handler) applyOne(ctx context.Context, r *engine.Engine, p provider.Pro
 	if text := engine.ShortfallText(result, w.request.Provider); text != "" {
 		warnings = append(warnings, strings.TrimPrefix(text, ". "))
 	}
-	err = h.store().UpdateStatus(ctx, key, func(current *autoscalingv1alpha1.Tailoring) {
+	err = s.Store.UpdateStatus(ctx, key, func(current *autoscalingv1alpha1.Tailoring) {
 		r.RecordWriteBack(current, w.request, result)
 		engine.RecordPRMessage(current, w.request, result)
 	})

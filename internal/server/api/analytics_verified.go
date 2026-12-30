@@ -313,6 +313,6 @@ func (h *Handler) GetVerifiedSavings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.addDefaultPrices(r.Context(), &prices)
+	h.service.addDefaultPrices(r.Context(), &prices)
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: buildVerifiedSavingsReport(items, prices)})
 }

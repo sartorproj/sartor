@@ -27,12 +27,12 @@ import (
 )
 
 // openCostPrice returns the cached OpenCost prices of the Atelier.
-func (h *Handler) openCostPrice(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (pricing.UnitPrice, error) {
-	c, err := h.createOpenCostClient(atelier)
+func (s *Service) openCostPrice(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (pricing.UnitPrice, error) {
+	c, err := s.createOpenCostClient(atelier)
 	if err != nil {
 		return pricing.UnitPrice{}, err
 	}
-	return h.openCostPrices.get(ctx, atelier.Spec.OpenCost.URL, func(ctx context.Context) (pricing.UnitPrice, error) {
+	return s.openCostPrices.get(ctx, atelier.Spec.OpenCost.URL, func(ctx context.Context) (pricing.UnitPrice, error) {
 		return pricing.FromOpenCost(ctx, c, time.Now())
 	})
 }

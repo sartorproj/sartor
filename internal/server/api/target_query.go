@@ -34,12 +34,12 @@ import (
 // Tailoring that targets the workload, so they are the pods it was analyzed with.
 // component is needed when the container name doesn't tell which component of the
 // workload is meant.
-func (h *Handler) containerQuery(ctx context.Context, query url.Values, defaultWindow time.Duration) (containerQuery, error) {
+func (s *Service) containerQuery(ctx context.Context, query url.Values, defaultWindow time.Duration) (containerQuery, error) {
 	kind, name := query.Get("kind"), queriedWorkload(query)
 	if kind == "" || targetkind.Builtin(kind) || name == "" {
 		return parseContainerQuery(query, defaultWindow, nil)
 	}
-	items, err := h.listTailorings(ctx, "")
+	items, err := s.listTailorings(ctx, "")
 	if err != nil {
 		return containerQuery{}, err
 	}
@@ -57,7 +57,7 @@ func (h *Handler) containerQuery(ctx context.Context, query url.Values, defaultW
 		if component := query.Get("component"); component != "" && component != target.Component {
 			continue
 		}
-		w, err := h.analyzedPods(t)
+		w, err := s.analyzedPods(t)
 		switch {
 		case err != nil:
 			if unknown == nil || inAnalysis {
@@ -80,7 +80,7 @@ func (h *Handler) containerQuery(ctx context.Context, query url.Values, defaultW
 		return parseContainerQuery(query, defaultWindow, &analyzed[0])
 	case unknown != nil:
 		return containerQuery{}, unknown
-	case h.targetKinds == nil || len(h.targetKinds.LookupKind(kind)) == 0:
+	case s.TargetKinds == nil || len(s.TargetKinds.LookupKind(kind)) == 0:
 		return containerQuery{}, fmt.Errorf("unsupported workload kind %q: it has no target kind definition, or its preset is turned off", kind)
 	}
 	which := ""
@@ -94,9 +94,9 @@ func (h *Handler) containerQuery(ctx context.Context, query url.Values, defaultW
 }
 
 // analyzedPods returns the workload whose pods the analysis of t reads.
-func (h *Handler) analyzedPods(t *autoscalingv1alpha1.Tailoring) (metrics.Workload, error) {
-	if h.targetKinds != nil {
-		if err := (workload.Reader{TargetKinds: h.targetKinds}).CheckKind(t.TargetIdentity()); err != nil {
+func (s *Service) analyzedPods(t *autoscalingv1alpha1.Tailoring) (metrics.Workload, error) {
+	if s.TargetKinds != nil {
+		if err := (workload.Reader{TargetKinds: s.TargetKinds}).CheckKind(t.TargetIdentity()); err != nil {
 			return metrics.Workload{}, err
 		}
 	}

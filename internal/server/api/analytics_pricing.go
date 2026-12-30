@@ -56,25 +56,25 @@ func parsePricing(query url.Values) (SavingsPricing, error) {
 
 // addDefaultPrices sets the prices the request did not give from spec.pricing
 // of the Atelier. Without an Atelier or without spec.pricing it changes nothing.
-func (h *Handler) addDefaultPrices(ctx context.Context, p *SavingsPricing) {
+func (s *Service) addDefaultPrices(ctx context.Context, p *SavingsPricing) {
 	if p.CPUPricePerCoreHour != nil && p.MemPricePerGiBHour != nil {
 		return
 	}
-	atelier, err := h.getAtelier(ctx)
-	var notFound *notFoundError
+	atelier, err := s.getAtelier(ctx)
+	var notFound *NotFoundError
 	switch {
 	case errors.As(err, &notFound):
 	case err != nil:
 		p.Note = "default prices are not available: the Atelier cannot be read: " + err.Error()
 	default:
-		h.addAtelierPrices(ctx, atelier, p)
+		s.addAtelierPrices(ctx, atelier, p)
 	}
 }
 
 // addAtelierPrices sets the prices missing in p from spec.pricing of atelier.
-func (h *Handler) addAtelierPrices(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, p *SavingsPricing) {
+func (s *Service) addAtelierPrices(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, p *SavingsPricing) {
 	p.FillFromConfig(atelier.Spec.Pricing, func() (pricing.UnitPrice, error) {
-		return h.openCostPrice(ctx, atelier)
+		return s.openCostPrice(ctx, atelier)
 	})
 }
 

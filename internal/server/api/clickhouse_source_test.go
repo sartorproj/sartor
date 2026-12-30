@@ -360,11 +360,11 @@ func TestDiscovery_ClickHouse(t *testing.T) {
 	h := NewHandler(readOnlyClient(t, atelier, secret, discoveryDeployment("apps", "example-api")))
 	h.SetControllerNamespace("sartor")
 
-	_, err := h.scanCluster(t.Context(), DiscoveryOptions{})
+	_, err := h.service.scanCluster(t.Context(), DiscoveryOptions{})
 	require.ErrorContains(t, err, "--auto-discover-cluster: a target cluster is required when the Atelier sets metricsSource.clickhouse.clusterAttribute")
 	assert.Zero(t, queries.Load())
 
-	report, err := h.scanCluster(t.Context(), DiscoveryOptions{Cluster: "east"})
+	report, err := h.service.scanCluster(t.Context(), DiscoveryOptions{Cluster: "east"})
 	require.NoError(t, err)
 	assert.Equal(t, "east", report.Cluster)
 	assert.Equal(t, "Atelier default", report.MetricsSource)

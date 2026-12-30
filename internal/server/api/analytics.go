@@ -524,7 +524,7 @@ func parseTopGainsLimit(query url.Values) (int, error) {
 func (h *Handler) listTailoringsForAnalytics(w http.ResponseWriter, r *http.Request) ([]autoscalingv1alpha1.Tailoring, bool) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	items, err := h.listTailorings(ctx, "")
+	items, err := h.service.listTailorings(ctx, "")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return nil, false
@@ -548,7 +548,7 @@ func (h *Handler) GetSavings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	report, err := h.savingsReport(r.Context(), prices)
+	report, err := h.service.savingsReport(r.Context(), prices)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -558,14 +558,14 @@ func (h *Handler) GetSavings(w http.ResponseWriter, r *http.Request) {
 
 // savingsReport lists all Tailorings and aggregates their savings. Prices that
 // are not given come from the Atelier.
-func (h *Handler) savingsReport(ctx context.Context, prices SavingsPricing) (SavingsReport, error) {
+func (s *Service) savingsReport(ctx context.Context, prices SavingsPricing) (SavingsReport, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	items, err := h.listTailorings(ctx, "")
+	items, err := s.listTailorings(ctx, "")
 	if err != nil {
 		return SavingsReport{}, err
 	}
-	h.addDefaultPrices(ctx, &prices)
+	s.addDefaultPrices(ctx, &prices)
 	return buildSavingsReport(items, prices), nil
 }
 

@@ -53,49 +53,40 @@ import (
 	"github.com/sartorproj/sartor/internal/workload"
 )
 
-// Handler provides HTTP handlers for the Sartor API.
+// Handler answers the requests of the REST API and of MCP. What both answer
+// comes from the Service.
 type Handler struct {
+	service *Service
+	// client reads the credentials of Argo CD and the workloads it deploys.
 	client     client.Client
 	calculator *recommender.Calculator
-	// controllerNamespace is the only namespace ClickHouse credentials are
-	// read from.
-	controllerNamespace string
-	// forecastSlots bounds the number of concurrent forecast fits.
-	forecastSlots   chan struct{}
-	forecastTimeout time.Duration
-	fleet           *fleetCache
-	openCostPrices  *openCostPriceCache
-	// discovery is nil unless StartDiscovery was called.
-	discovery *discovery
-	// targetKinds are the kinds a scan covers besides Deployment, StatefulSet
-	// and DaemonSet; nil means none.
-	targetKinds *targetkind.Registry
 }
 
-// NewHandler creates a new API Handler.
+// NewHandler creates a new API Handler that reads the cluster of c.
 func NewHandler(c client.Client) *Handler {
 	return &Handler{
-		client:          c,
-		calculator:      recommender.NewCalculator(),
-		forecastSlots:   make(chan struct{}, maxConcurrentForecasts),
-		forecastTimeout: defaultForecastTimeout,
-		fleet:           newFleetCache(),
-		openCostPrices:  newOpenCostPriceCache(),
+		service:    New(Options{Store: store.Kubernetes{Client: c}, Cluster: c}),
+		client:     c,
+		calculator: recommender.NewCalculator(),
 	}
 }
-
-func (h *Handler) store() store.Store { return store.Kubernetes{Client: h.client} }
 
 // SetControllerNamespace sets the namespace Sartor runs in. Without it, a
 // ClickHouse metrics source with a secretRef is refused.
 func (h *Handler) SetControllerNamespace(namespace string) {
-	h.controllerNamespace = namespace
+	h.service.ControllerNamespace = namespace
 }
 
 // SetTargetKinds sets the kinds that a scan covers besides Deployment,
 // StatefulSet and DaemonSet. Call it before StartDiscovery.
 func (h *Handler) SetTargetKinds(kinds *targetkind.Registry) {
-	h.targetKinds = kinds
+	h.service.TargetKinds = kinds
+}
+
+// StartDiscovery starts the scans of GetDiscoveryReport. Call it after
+// SetControllerNamespace and before the handler serves requests.
+func (h *Handler) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
+	h.service.StartDiscovery(ctx, opts)
 }
 
 // Response is a generic API response.
@@ -347,7 +338,7 @@ func (h *Handler) ListTailorings(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	items, err := h.listTailorings(ctx, r.URL.Query().Get("namespace"))
+	items, err := h.service.listTailorings(ctx, r.URL.Query().Get("namespace"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -366,8 +357,8 @@ func (h *Handler) ListTailorings(w http.ResponseWriter, r *http.Request) {
 
 // listTailorings lists the Tailorings in namespace, or in all namespaces when
 // namespace is empty.
-func (h *Handler) listTailorings(ctx context.Context, namespace string) ([]autoscalingv1alpha1.Tailoring, error) {
-	tailorings, err := h.store().Tailorings(ctx, store.Filter{Namespace: namespace})
+func (s *Service) listTailorings(ctx context.Context, namespace string) ([]autoscalingv1alpha1.Tailoring, error) {
+	tailorings, err := s.Store.Tailorings(ctx, store.Filter{Namespace: namespace})
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +476,7 @@ func (h *Handler) GetTailoring(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	tailoring, err := h.store().Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	tailoring, err := h.service.Store.Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -553,10 +544,10 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		status := http.StatusInternalServerError
-		var notFound *notFoundError
+		var notFound *NotFoundError
 		if errors.As(err, &notFound) {
 			status = http.StatusNotFound
 		}
@@ -599,7 +590,7 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 	stats := DashboardStats{}
 
 	// Count Tailorings
-	tailorings, err := h.listTailorings(ctx, "")
+	tailorings, err := h.service.listTailorings(ctx, "")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -634,7 +625,7 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Count FitProfiles
-	fitProfiles, err := h.store().FitProfiles(ctx, "")
+	fitProfiles, err := h.service.Store.FitProfiles(ctx, "")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -659,7 +650,7 @@ func (h *Handler) GetRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	tailoring, err := h.store().Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	tailoring, err := h.service.Store.Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -699,7 +690,7 @@ func (h *Handler) ListFitProfiles(w http.ResponseWriter, r *http.Request) {
 
 	namespace := r.URL.Query().Get("namespace")
 
-	fitProfiles, err := h.store().FitProfiles(ctx, namespace)
+	fitProfiles, err := h.service.Store.FitProfiles(ctx, namespace)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -729,7 +720,7 @@ func (h *Handler) GetFitProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	fitProfile, err := h.store().FitProfile(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	fitProfile, err := h.service.Store.FitProfile(ctx, types.NamespacedName{Namespace: namespace, Name: name})
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -759,7 +750,7 @@ func (h *Handler) ListArgoCDApps(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// Get Atelier for ArgoCD configuration
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -804,7 +795,7 @@ func (h *Handler) GetArgoCDApp(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -849,7 +840,7 @@ func (h *Handler) SyncArgoCDApp(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -908,7 +899,7 @@ func (h *Handler) RefreshArgoCDApp(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -954,7 +945,7 @@ func (h *Handler) DetectArgoCDApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -990,15 +981,6 @@ func (h *Handler) DetectArgoCDApp(w http.ResponseWriter, r *http.Request) {
 		Success: true,
 		Data:    argoCDAppSummary(app),
 	})
-}
-
-// getAtelier retrieves the Atelier resource.
-func (h *Handler) getAtelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, error) {
-	atelier, err := h.store().Atelier(ctx)
-	if errors.Is(err, store.ErrNoAtelier) {
-		return nil, &notFoundError{message: "No Atelier found"}
-	}
-	return atelier, err
 }
 
 // createArgoCDClient creates an ArgoCD client from Atelier configuration.
@@ -1037,11 +1019,6 @@ func (h *Handler) argoCDConfig(ctx context.Context, atelier *autoscalingv1alpha1
 	return cfg, nil
 }
 
-// createPrometheusClient creates a client of the Atelier's metrics backend.
-func (h *Handler) createPrometheusClient(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (metrics.Source, error) {
-	return factory.New(ctx, h.client, atelier, h.controllerNamespace, factory.Options{AllowAnySecretNamespace: true})
-}
-
 // GetMetrics returns usage metrics for a specific tailoring.
 func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -1055,20 +1032,20 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	namespace, name := parts[0], parts[1]
 
 	// Get Tailoring
-	tailoring, err := h.store().Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
+	tailoring, err := h.service.Store.Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	promClient, err := h.createPrometheusClient(ctx, atelier)
+	promClient, err := h.service.createPrometheusClient(ctx, atelier)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to create %s client: %v", factory.DisplayName(atelier), err))
 		return
@@ -1227,7 +1204,7 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	q, err := h.containerQuery(ctx, r.URL.Query(), time.Hour)
+	q, err := h.service.containerQuery(ctx, r.URL.Query(), time.Hour)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1239,7 +1216,7 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if opts != nil {
-		resp, err := h.usageSeries(ctx, q, *opts)
+		resp, err := h.service.usageSeries(ctx, q, *opts)
 		if err != nil {
 			writeError(w, statusOf(err), err.Error())
 			return
@@ -1248,7 +1225,7 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	promClient, err := h.prometheusClientFor(ctx, q.workload.Cluster)
+	promClient, err := h.service.prometheusClientFor(ctx, q.workload.Cluster)
 	if err != nil {
 		writeError(w, statusOf(err), err.Error())
 		return
@@ -1266,52 +1243,24 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// statusError is an error with the HTTP status it is answered with.
-type statusError struct {
-	status  int
-	message string
-}
-
-func (e *statusError) Error() string {
-	return e.message
-}
-
-// internalError returns a statusError with status 500.
-func internalError(format string, args ...any) error {
-	return &statusError{status: http.StatusInternalServerError, message: fmt.Sprintf(format, args...)}
-}
-
-// statusOf returns the HTTP status of err: its own for a statusError, 500
-// otherwise.
+// statusOf returns the HTTP status of an error of the Service.
 func statusOf(err error) int {
-	var se *statusError
-	if errors.As(err, &se) {
-		return se.status
+	var invalid *InvalidError
+	var timeout *TimeoutError
+	switch {
+	case errors.As(err, &invalid):
+		return http.StatusBadRequest
+	case errors.As(err, &timeout):
+		return http.StatusGatewayTimeout
+	default:
+		return http.StatusInternalServerError
 	}
-	return http.StatusInternalServerError
-}
-
-// prometheusClientFor returns a client of the Atelier's metrics backend after
-// checking that cluster suits its cluster label or attribute.
-func (h *Handler) prometheusClientFor(ctx context.Context, cluster string) (metrics.Source, error) {
-	atelier, err := h.getAtelier(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := factory.ValidateCluster(atelier, cluster); err != nil {
-		return nil, &statusError{status: http.StatusBadRequest, message: err.Error()}
-	}
-	promClient, err := h.createPrometheusClient(ctx, atelier)
-	if err != nil {
-		return nil, internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err)
-	}
-	return promClient, nil
 }
 
 // usageSeries queries the usage of a container aggregated across the pods of
 // its workload, as returned by GetPrometheusMetrics with aggregation set.
-func (h *Handler) usageSeries(ctx context.Context, q containerQuery, opts usageSeriesOptions) (UsageSeriesResponse, error) {
-	promClient, err := h.prometheusClientFor(ctx, q.workload.Cluster)
+func (s *Service) usageSeries(ctx context.Context, q containerQuery, opts usageSeriesOptions) (UsageSeriesResponse, error) {
+	promClient, err := s.prometheusClientFor(ctx, q.workload.Cluster)
 	if err != nil {
 		return UsageSeriesResponse{}, err
 	}
@@ -1379,68 +1328,70 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	q, err := h.containerQuery(r.Context(), r.URL.Query(), defaultForecastWindow)
+	data, err := h.service.forecast(r.Context(), r.URL.Query())
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, statusOf(err), err.Error())
 		return
 	}
-	cfg, horizon, confidence, err := parseForecastConfig(r.URL.Query())
+	writeJSON(w, http.StatusOK, Response{Success: true, Data: data})
+}
+
+// forecast answers GetPrometheusForecast.
+func (s *Service) forecast(ctx context.Context, query url.Values) (*ForecastResponse, error) {
+	q, err := s.containerQuery(ctx, query, defaultForecastWindow)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, &InvalidError{message: err.Error()}
+	}
+	cfg, horizon, confidence, err := parseForecastConfig(query)
+	if err != nil {
+		return nil, &InvalidError{message: err.Error()}
 	}
 	if q.window < horizon {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("window (%s) must not be shorter than horizon (%s)", q.window, horizon))
-		return
+		return nil, &InvalidError{message: fmt.Sprintf("window (%s) must not be shorter than horizon (%s)", q.window, horizon)}
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), h.forecastTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.forecastTimeout)
 	defer cancel()
-	fail := func(status int, message string) {
-		if err := ctx.Err(); err != nil {
-			status, message = http.StatusGatewayTimeout, fmt.Sprintf("Forecast cancelled: %v", err)
+	fail := func(err error) error {
+		if ctx.Err() != nil {
+			return &TimeoutError{message: fmt.Sprintf("Forecast cancelled: %v", ctx.Err())}
 		}
-		writeError(w, status, message)
+		return err
 	}
 
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := s.getAtelier(ctx)
 	if err != nil {
-		fail(http.StatusInternalServerError, err.Error())
-		return
+		return nil, fail(err)
 	}
 	if err := factory.ValidateCluster(atelier, q.workload.Cluster); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, &InvalidError{message: err.Error()}
 	}
-	promClient, err := h.createPrometheusClient(ctx, atelier)
+	promClient, err := s.createPrometheusClient(ctx, atelier)
 	if err != nil {
-		fail(http.StatusInternalServerError, fmt.Sprintf("Failed to create %s client: %v", factory.DisplayName(atelier), err))
-		return
+		return nil, fail(internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err))
 	}
 
 	arima := strategy.NewARIMAStrategy(strategy.DefaultARIMASampleInterval)
 	step := arima.HistoryStep(q.window)
 	histories, err := promClient.GetContainerHistory(ctx, q.namespace, q.workload, q.window, step)
 	if err != nil {
-		fail(http.StatusInternalServerError, fmt.Sprintf("Failed to get usage history: %v", err))
-		return
+		return nil, fail(internalError("Failed to get usage history: %v", err))
 	}
 	history, scale := histories[q.containerName].CPU, 1.0
 	if q.resourceType == metrics.ResourceTypeMemory {
 		history, scale = histories[q.containerName].Memory, 1.0/bytesPerMiB
 	}
 
-	data := ForecastResponse{
+	data := &ForecastResponse{
 		History:        usagePoints(history, scale),
 		Forecast:       []strategy.ForecastPoint{},
 		Level:          confidence,
 		SampleInterval: step.String(),
 	}
-	fc, err := h.runForecast(ctx, arima, history, cfg)
+	fc, err := s.runForecast(ctx, arima, history, cfg)
 	switch {
 	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
-		fail(http.StatusGatewayTimeout, fmt.Sprintf("Forecast cancelled: %v", err))
-		return
+		return nil, fail(&TimeoutError{message: fmt.Sprintf("Forecast cancelled: %v", err)})
 	case err != nil:
 		data.FallbackReason = err.Error()
 	default:
@@ -1452,7 +1403,7 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 			})
 		}
 	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: data})
+	return data, nil
 }
 
 // parseForecastConfig reads and validates the forecast query parameters.
@@ -1509,14 +1460,14 @@ func forecastModelParameters(query url.Values) map[string]interface{} {
 // runForecast fits the model in a goroutine, so the request returns when ctx
 // is done even if a fit does not. A fit holds one of the forecast slots until
 // it returns, which bounds the CPU used by fits whose request has gone.
-func (h *Handler) runForecast(
+func (s *Service) runForecast(
 	ctx context.Context,
-	s *strategy.ARIMAStrategy,
+	arima *strategy.ARIMAStrategy,
 	history []metrics.TimeSeriesPoint,
 	cfg strategy.ForecastConfig,
 ) (strategy.Forecast, error) {
 	select {
-	case h.forecastSlots <- struct{}{}:
+	case s.forecastSlots <- struct{}{}:
 	case <-ctx.Done():
 		return strategy.Forecast{}, fmt.Errorf("waiting for a forecast slot: %w", ctx.Err())
 	}
@@ -1526,7 +1477,7 @@ func (h *Handler) runForecast(
 	}
 	done := make(chan result, 1)
 	go func() {
-		defer func() { <-h.forecastSlots }()
+		defer func() { <-s.forecastSlots }()
 		var res result
 		// A panic in this goroutine would take down the server.
 		defer func() {
@@ -1535,7 +1486,7 @@ func (h *Handler) runForecast(
 			}
 			done <- res
 		}()
-		res.fc, res.err = s.Forecast(ctx, history, cfg)
+		res.fc, res.err = arima.Forecast(ctx, history, cfg)
 	}()
 	select {
 	case res := <-done:
@@ -1556,31 +1507,6 @@ func usagePoints(history []metrics.TimeSeriesPoint, scale float64) []metrics.Tim
 		points = append(points, metrics.TimeSeriesPoint{Timestamp: p.Timestamp, Value: p.Value * scale})
 	}
 	return points
-}
-
-// notFoundError represents a not found error.
-type notFoundError struct {
-	message string
-}
-
-func (e *notFoundError) Error() string {
-	return e.message
-}
-
-// createOpenCostClient creates an OpenCost client from Atelier configuration.
-func (h *Handler) createOpenCostClient(atelier *autoscalingv1alpha1.Atelier) (*opencost.Client, error) {
-	if atelier.Spec.OpenCost == nil || !atelier.Spec.OpenCost.Enabled {
-		return nil, fmt.Errorf("OpenCost integration is not enabled")
-	}
-
-	if atelier.Spec.OpenCost.URL == "" {
-		return nil, fmt.Errorf("OpenCost URL is not configured")
-	}
-
-	return opencost.NewClient(opencost.Config{
-		URL:                atelier.Spec.OpenCost.URL,
-		InsecureSkipVerify: atelier.Spec.OpenCost.InsecureSkipVerify,
-	})
 }
 
 // OpenCostAllocationRequest represents parameters for OpenCost allocation queries.
@@ -1637,14 +1563,14 @@ func (h *Handler) GetOpenCostAllocations(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1719,14 +1645,14 @@ func (h *Handler) GetOpenCostSummary(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1770,14 +1696,14 @@ func (h *Handler) GetOpenCostNamespaceCosts(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1836,14 +1762,14 @@ func (h *Handler) GetOpenCostControllerCosts(w http.ResponseWriter, r *http.Requ
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1910,14 +1836,14 @@ func (h *Handler) CheckOpenCostHealth(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: true, Data: openCostStatus(false, false, err)})
 		return
@@ -1951,14 +1877,14 @@ func (h *Handler) GetOpenCostResourceAnalytics(w http.ResponseWriter, r *http.Re
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1983,14 +1909,14 @@ func (h *Handler) GetOpenCostCostAnalytics(w http.ResponseWriter, r *http.Reques
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -2015,14 +1941,14 @@ func (h *Handler) GetOpenCostClusterSummary(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -2055,14 +1981,14 @@ func (h *Handler) GetOpenCostNamespaceBreakdown(w http.ResponseWriter, r *http.R
 	namespace := parts[0]
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -2087,14 +2013,14 @@ func (h *Handler) GetOpenCostMetrics(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.getAtelier(ctx)
+	atelier, err := h.service.getAtelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.createOpenCostClient(atelier)
+	ocClient, err := h.service.createOpenCostClient(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
