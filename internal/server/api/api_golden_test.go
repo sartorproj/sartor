@@ -370,7 +370,13 @@ func TestGolden_REST(t *testing.T) {
 			if !json.Valid(body) {
 				body, _ = json.Marshal(rec.Body.String())
 			}
-			out = append(out, goldenAnswer{Request: request, Status: rec.Code, Header: rec.Header(), Body: body, Upstream: u.taken()})
+			upstream := u.taken()
+			if strings.HasPrefix(target, "/api/v1/analytics/fleet") {
+				// Each UTC day is asked for on its own, and in the last hour of a
+				// day the window covers one day less.
+				upstream = slices.Compact(upstream)
+			}
+			out = append(out, goldenAnswer{Request: request, Status: rec.Code, Header: rec.Header(), Body: body, Upstream: upstream})
 		}
 		return out
 	}
