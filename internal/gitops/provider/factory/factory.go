@@ -21,6 +21,7 @@ package factory
 import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/provider/github"
+	"github.com/sartorproj/sartor/internal/gitops/provider/gitlab"
 )
 
 // New creates the provider named by cfg.Type. Types without an implementation
@@ -29,6 +30,8 @@ func New(cfg provider.Config) (provider.Provider, error) {
 	switch cfg.Type {
 	case provider.TypeGitHub:
 		return github.NewFromConfig(cfg)
+	case provider.TypeGitLab:
+		return gitlab.NewFromConfig(cfg)
 	default:
 		return nil, provider.NotSupportedError(cfg.Type)
 	}

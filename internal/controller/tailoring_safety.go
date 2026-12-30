@@ -29,6 +29,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
@@ -109,11 +110,11 @@ func (r *TailoringReconciler) withholdWriteBack(
 	if err != nil {
 		logger.Error(err, "Failed to correct the open pull request")
 		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, reasonWriteBackFailed,
-			fmt.Sprintf("Check pull request #%d before merging it: it may lower values of a container that ran short, and it could not be corrected: %v",
-				tailoring.Status.PRNumber, err))
+			fmt.Sprintf("Check %s before merging it: it may lower values of a container that ran short, and it could not be corrected: %v",
+				PullRequestWording(&tailoring.Status).Numbered(tailoring.Status.PRNumber), err))
 		return
 	}
-	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reason, message+ShortfallText(result))
+	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reason, message+ShortfallText(result, string(atelier.Spec.GitProvider.Type)))
 }
 
 // correctOpenPullRequest sets the values the open pull request lowers for
@@ -145,7 +146,7 @@ func (r *TailoringReconciler) correctOpenPullRequest(
 		return nil, err
 	}
 	result, err := writeback.CorrectOpen(ctx, gitProvider, req, func(plan writeback.Plan) string {
-		return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName()))
+		return writer.GeneratePRDescriptionDetailed(plan.Updates, prDescriptionOptions(tailoring, plan, req.TargetName(), req.Provider))
 	})
 	if errors.Is(err, writeback.ErrOtherTarget) {
 		return nil, nil
@@ -161,19 +162,19 @@ func (r *TailoringReconciler) correctOpenPullRequest(
 // ShortfallText continues a message with what was done about an open pull
 // request that lowers values of containers that ran short; empty when it
 // doesn't.
-func ShortfallText(result *writeback.Result) string {
+func ShortfallText(result *writeback.Result, providerType string) string {
 	if result == nil || result.PR == nil || result.Shortfall == nil {
 		return ""
 	}
-	text := ""
+	text, wording := "", provider.WordingFor(providerType)
 	if result.CommitSHA != "" && len(result.Shortfall.Corrected) > 0 {
-		text += fmt.Sprintf(". Pull request #%d was corrected: it no longer lowers %s",
-			result.PR.Number, strings.Join(result.Shortfall.Corrected, "; "))
+		text += fmt.Sprintf(". %s was corrected: it no longer lowers %s",
+			provider.Sentence(wording.Numbered(result.PR.Number)), strings.Join(result.Shortfall.Corrected, "; "))
 	}
 	if len(result.Shortfall.Kept) > 0 {
-		text += fmt.Sprintf(". Check pull request #%d before merging it: it lowers %s although the container ran short, "+
-			"and Sartor cannot tell that it wrote this, so it left the pull request as it is",
-			result.PR.Number, strings.Join(result.Shortfall.Kept, "; "))
+		text += fmt.Sprintf(". Check %s before merging it: it lowers %s although the container ran short, "+
+			"and Sartor cannot tell that it wrote this, so it left the %s as it is",
+			wording.Numbered(result.PR.Number), strings.Join(result.Shortfall.Kept, "; "), wording.Name)
 	}
 	return text
 }

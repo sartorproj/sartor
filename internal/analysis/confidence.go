@@ -114,6 +114,11 @@ func (ci *confidenceInput) score() *autoscalingv1alpha1.AnalysisConfidence {
 	}, ci.windows())
 }
 
+// Score returns the confidence that is left after the reasons. Some can be nil.
+func Score(reasons []*autoscalingv1alpha1.ConfidenceReason) *autoscalingv1alpha1.AnalysisConfidence {
+	return scored(reasons, nil)
+}
+
 // scored takes the impact of all reasons off the score. Some can be nil.
 func scored(all []*autoscalingv1alpha1.ConfidenceReason, windows []autoscalingv1alpha1.WindowUsage) *autoscalingv1alpha1.AnalysisConfidence {
 	var reasons []autoscalingv1alpha1.ConfidenceReason

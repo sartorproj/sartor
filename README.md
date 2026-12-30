@@ -49,7 +49,7 @@ To see what Sartor would save before you install it, run the read-only [`sartor 
 
 - Kubernetes cluster (v1.11.3+)
 - Prometheus or VictoriaMetrics with cAdvisor container metrics (kube-state-metrics recommended), or [ClickHouse](docs/configuration.md#clickhouse) with metrics from the OpenTelemetry collector, also in ClickStack (HyperDX) or SigNoz
-- GitHub repository access (only needed for Git write-back)
+- GitHub or GitLab repository access (only needed for Git write-back)
 - kubectl configured to access your cluster
 
 ### Installation
@@ -193,7 +193,7 @@ flowchart TB
 
 1. **Metrics Collection**: Controller queries Prometheus for CPU/memory usage patterns
 2. **Analysis**: Recommendation engine calculates optimal resources using configured strategy
-3. **PR Creation**: Changes are proposed via Git pull requests (raw YAML, Helm, Kustomize, or Flux)
+3. **PR Creation**: Changes are proposed via Git pull requests, or merge requests on GitLab (raw YAML, Helm, Kustomize, or Flux)
 4. **GitOps Sync**: After PR merge, Argo CD or Flux applies the change to the cluster, at once with a [webhook](docs/gitops-webhooks.md)
 5. **OOM Protection** (opt-in, `--enable-oom-patching`): Controller watches for OOMKilled pods and raises the memory limit of workloads that have a non-paused Tailoring
 
@@ -202,7 +202,7 @@ flowchart TB
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--analysis-interval` | `6h` | How often each Tailoring is re-analyzed. Neither status nor spec updates trigger an analysis; spec changes are picked up by the next scheduled one. The exception is another `spec.target`, which is analyzed right away, because nothing known about the previous workload applies to it. Analyses are spread: first analyses (new Tailorings, or overdue ones after a controller start) over up to 10 minutes, later ones by up to a tenth of the interval. Failed analyses are retried after 5m, doubling up to the interval. |
-| `--enable-git-writeback` | `false` | Opens and updates GitHub pull requests with recommendations. When off, Sartor never reads Git credentials or calls GitHub (unless `--track-pull-requests` is set) and only writes recommendations to Tailoring status. Paused Tailorings never touch Git. |
+| `--enable-git-writeback` | `false` | Opens and updates GitHub pull requests or [GitLab](docs/configuration.md#gitlab) merge requests with recommendations. When off, Sartor never reads Git credentials or calls the Git provider (unless `--track-pull-requests` is set) and only writes recommendations to Tailoring status. Paused Tailorings never touch Git. |
 | `--track-pull-requests` | value of `--enable-git-writeback` | Checks what became of the pull requests Sartor opened and records it in the Tailoring status: open, merged, closed, or closed with the `sartor-ignore` label, which stops Git writes for that workload. When off, the recorded state stays `open`. See [pull request fields](docs/configuration.md#pull-request-fields). |
 | `--pr-check-interval` | `5m` | How often an open pull request is checked (at least `1m`). Closed ones are checked hourly, merged ones no more. Each check is one API request plus authentication, so with hundreds of open pull requests raise the interval to stay within the provider's rate limit. |
 | `--workload-source` | `kubernetes` | Where workload requests/limits, ResourceQuotas and autoscalers are read from: `kubernetes` (the API of the cluster the controller runs in) or `metrics` (kube-state-metrics series in the metrics backend). See *Metrics-only mode* below. |
@@ -285,7 +285,7 @@ Requests that reach the server on a loopback address must use a loopback `Host` 
 
 These fields exist in the API but are not implemented yet:
 
-- **GitLab and Bitbucket**: only `gitProvider.type: github` can write back.
+- **Bitbucket**: only the `gitProvider.type` values `github` and `gitlab` can write back.
 - **ArgoCD**: Sartor checks connectivity (`status.argoCDConnected`), but `syncOnMerge`, `refreshOnPRCreate` and `hardRefresh` have no effect. Set up a [webhook](docs/gitops-webhooks.md) to apply merges at once.
 
 ## Concepts

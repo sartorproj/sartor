@@ -245,14 +245,41 @@ The fleet queries also get a table `workloads` with the columns `cluster`, `name
 
 ```yaml
 gitProvider:
-  type: github  # github; gitlab and bitbucket are accepted but not supported yet
+  type: github  # github or gitlab; bitbucket is accepted but not supported yet
   secretRef:
     name: github-token
     namespace: sartor-system
-  baseURL: ""  # For self-hosted instances, e.g. https://github.example.com
+  baseURL: ""  # For self-hosted instances, e.g. https://github.example.com or https://gitlab.example.com
 ```
 
-`type` selects the provider. The Secret is read from the controller's namespace only. For `github` it holds either a `token`, or the GitHub App keys `appId`, `installationId` and `privateKey`.
+`type` selects the provider. The Secret is read from the controller's namespace only. For `github` it holds either a `token`, or the GitHub App keys `appId`, `installationId` and `privateKey`. For `gitlab` see below.
+
+When the connection fails, the reason is in the Atelier's `GitProviderConnected` condition.
+
+#### GitLab
+
+On GitLab, Sartor opens merge requests. The Secret holds these keys:
+
+| Key | Required | Content |
+|-----|----------|---------|
+| `token` | Yes | A project, group, service account or personal access token with the scope `api`. `read_api` and `write_repository` are not enough |
+| `ca.crt` | No | PEM certificates of a private certificate authority, trusted in addition to those of the system |
+
+```bash
+kubectl create secret generic gitlab-token -n sartor-system \
+  --from-literal=token=YOUR_GITLAB_TOKEN \
+  --from-file=ca.crt=ca.crt  # only for a private certificate authority
+```
+
+- **Role.** The user of the token needs at least the role Developer in every project Sartor writes to. A project access token reaches only its own project, so use one of a group or a service account when Tailorings write to several.
+- **Protected branches.** Sartor never pushes to the base branch. When a rule protects branches that match `prSettings.branchPrefix`, it must allow the token's user to push and to force push: a branch without an open merge request is started again from the base branch.
+- **Expiry.** GitLab tokens expire. From 14 days before, the `GitProviderConnected` condition has the reason `TokenExpiresSoon` and the date. A new token in the Secret is used from the next request on, without a restart.
+- **Address.** `baseURL` is the address of the web interface, also with a path (`https://example.com/gitlab`). It must start with `https://`, because the token is sent with every request.
+- **Renamed or moved projects.** The old path keeps working as long as GitLab redirects it (16.11 and later), and Sartor keeps track of its merge request. Change `spec.writeBack.repository` to the new path anyway: before 16.11, and once another project takes the old path, the merge request is reported as not found.
+- **Labels.** A label can't contain a comma on GitLab. Such a label is left out and named in `status.prMessage`.
+- **Rate limits.** When GitLab answers with 429, Sartor pauses the checks of merge requests for the time GitLab asks for.
+
+GitLab 16.0 or later is needed. Tested with GitLab.com and with the self-managed versions 16.0.0 and 19.7.0.
 
 ### SafetyRailsConfig
 
@@ -318,6 +345,9 @@ pricing:
   region: us-east-1
   cpuPerCoreHour: "0.03"      # optional: your own price, as a string
   memoryPerGiBHour: "0.004"   # optional
+  gpus:                       # optional: your own GPU prices
+    - model: a100-80gb
+      perHour: "1.80"         # one GPU, without the CPU and memory of its node
 ```
 
 | Field | Description |
@@ -325,9 +355,11 @@ pricing:
 | `source` | `static` uses the [built-in prices](api-reference.md#built-in-prices) of `provider` in `region`. `opencost` uses what OpenCost allocated to workloads over the last 7 days: CPU cost divided by core-hours, and memory cost divided by GiB-hours, so discounts known to OpenCost count. It needs `spec.opencost`. |
 | `provider`, `region` | The row of the built-in table; an empty `region` is `us-east-1`, `eastus` or `us-central1`. With `source: opencost` they are the fallback. |
 | `cpuPerCoreHour`, `memoryPerGiBHour` | Replace the price of the source for one resource. With both, no source is needed. |
+| `gpus` | Your own price per GPU and hour, as a string above zero, for each `model`: `t4`, `v100-16gb`, `v100-32gb`, `a10`, `a10g`, `a30`, `l4`, `l40s`, `a100-40gb`, `a100-80gb`, `h100-80gb` (SXM), `h100-pcie-80gb`, `h100-94gb` (NVL), `h200`, `b200`, `b300`, `rtx-pro-4500` or `rtx-pro-6000`. For another model, use the name the DCGM exporter reports, in lower case, with hyphens and without `nvidia`, for example `a40`. |
 
 - The server refreshes the OpenCost price once an hour. While OpenCost does not answer, the built-in price of `provider` is used, or none without a `provider`, and `pricing.note` in the response says why.
 - A few regions have no built-in price. Sartor then reports no cost instead of using another region; choose a nearby region yourself, or set both prices.
+- `gpus` is only for nodes with GPUs and never changes the CPU and memory figures. A node whose model is listed costs its GPUs times `perHour`, plus its CPU and memory at the prices above. Other nodes keep the [built-in price of their machine type](api-reference.md#gpu-machines). No report uses GPU prices yet.
 - The `PricingValid` condition of the Atelier is `False`, with the reason, when a price is missing or the configuration cannot be used.
 
 ### RecommendationPolicy
@@ -478,7 +510,7 @@ writeBack:
   branch: "main"
 ```
 
-`repository` can be written as `org/repo`, as a URL (`https://github.com/org/repo`, with or without the scheme and `.git`) or as an SSH address (`git@github.com:org/repo.git`). Requests always go to the Atelier's Git provider with its credentials, so a repository on another host is rejected: with `gitProvider.baseURL` set, URLs must use that host. GitHub repositories are exactly `org/repo`.
+`repository` can be written as `org/repo`, as a URL (`https://github.com/org/repo`, with or without the scheme and `.git`) or as an SSH address (`git@github.com:org/repo.git`). Requests always go to the Atelier's Git provider with its credentials, so a repository on another host is rejected: with `gitProvider.baseURL` set, URLs must use that host. GitHub repositories are exactly `org/repo`; GitLab projects can be in subgroups, such as `group/subgroup/project`.
 
 `type` depends on the file that `path` names:
 

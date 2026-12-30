@@ -19,7 +19,6 @@ package argocd
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,6 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/sartorproj/sartor/internal/httptransport"
 )
 
 const (
@@ -70,22 +71,18 @@ type Client struct {
 	k8sClient  client.Client
 }
 
+var transports = httptransport.New(nil)
+
 // NewClient creates a new ArgoCD client.
 func NewClient(cfg Config, k8sClient client.Client) *Client {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 30 * time.Second
 	}
 
-	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: cfg.InsecureSkipVerify,
-		},
-	}
-
 	return &Client{
 		config: cfg,
 		httpClient: &http.Client{
-			Transport: transport,
+			Transport: transports.Get(cfg.InsecureSkipVerify),
 			Timeout:   cfg.Timeout,
 		},
 		k8sClient: k8sClient,

@@ -62,8 +62,8 @@ type PullRequest struct {
 	// does not report it.
 	HeadSHA string
 	// Warning describes a problem that did not stop the pull request from
-	// being opened, such as labels that could not be added. Only
-	// CreatePullRequest sets it.
+	// being opened, such as labels that could not be added. It continues a
+	// sentence that starts with "Sartor".
 	Warning string
 	// MergedAt is when the PR was merged; nil unless it is merged.
 	MergedAt *time.Time
@@ -88,7 +88,14 @@ type CreatePRRequest struct {
 	Labels []string
 }
 
-// FileChange represents a file change to commit.
+// Connection is what a provider reports about working credentials.
+type Connection struct {
+	// TokenExpiresAt is when the token stops working; nil when the provider
+	// does not say or the token does not expire.
+	TokenExpiresAt *time.Time
+}
+
+// FileChange represents a change to an existing file to commit.
 type FileChange struct {
 	// Path is the file path within the repository.
 	Path string
@@ -110,6 +117,9 @@ type CommitRequest struct {
 	// commit fails with ErrBranchMoved when the branch is not at it anymore,
 	// so that it never undoes what somebody else pushed.
 	ParentSHA string
+	// StartSHA, when set, creates Branch or replaces it, so that it holds the
+	// changes on top of this commit and nothing else. It excludes ParentSHA.
+	StartSHA string
 }
 
 // Provider defines the interface for Git providers (GitHub, GitLab, etc.).
@@ -118,7 +128,7 @@ type Provider interface {
 	Name() string
 
 	// CheckConnection verifies the connection to the Git provider.
-	CheckConnection(ctx context.Context) error
+	CheckConnection(ctx context.Context) (Connection, error)
 
 	// GetFileContent retrieves the content of a file from a repository.
 	// Missing files return an error wrapping ErrNotFound.
@@ -127,8 +137,9 @@ type Provider interface {
 	// CreateBranch creates a new branch from the given base.
 	CreateBranch(ctx context.Context, repository, branchName, baseBranch string) error
 
-	// ResetBranch points branchName at the head of baseBranch, creating it if needed.
-	ResetBranch(ctx context.Context, repository, branchName, baseBranch string) error
+	// GetBranchSHA returns the last commit of a branch. A missing branch
+	// returns an error wrapping ErrNotFound.
+	GetBranchSHA(ctx context.Context, repository, branchName string) (string, error)
 
 	// BranchExists checks if a branch exists.
 	BranchExists(ctx context.Context, repository, branchName string) (bool, error)

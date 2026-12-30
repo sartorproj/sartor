@@ -71,8 +71,8 @@ func (r *TailoringReconciler) reconcileGitOps(
 	}
 	if tailoring.Status.Ignored {
 		r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, ReasonIgnored,
-			fmt.Sprintf("The last pull request was closed with the %s label: recommendations calculated but nothing written to Git",
-				SartorIgnoreLabel))
+			fmt.Sprintf("The last %s was closed with the %s label: recommendations calculated but nothing written to Git",
+				PullRequestWording(&tailoring.Status).Name, SartorIgnoreLabel))
 		return nil
 	}
 	if !r.EnableGitWriteBack || tailoring.Status.LastAnalysis == nil {
@@ -125,7 +125,7 @@ func (r *TailoringReconciler) reconcileGitOps(
 	if len(plan.Skipped) > 0 {
 		message = skippedMessage(plan)
 	}
-	message += ShortfallText(result)
+	message += ShortfallText(result, req.Provider)
 	r.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", message)
 	return result.Autoscalers
 }
@@ -198,6 +198,10 @@ func (r *TailoringReconciler) prepareWriteBack(
 	plan := writeback.BuildPlan(recommendations, live, guard)
 	req.NoShrink = guard.NoShrink
 	req.Change = findChange(tailoring.Status.Changes, tailoring.Status.PRNumber, tailoring.Status.PRUrl)
+	if c := req.Change; c != nil && c.Provider != "" && c.Provider != req.Provider {
+		// Another provider can have an open one with the same number.
+		req.Change = nil
+	}
 	req.Updates = plan.Updates
 	if err := req.CheckContainers(); err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
@@ -209,7 +213,7 @@ func (r *TailoringReconciler) prepareWriteBack(
 	req.AlignedResources = alignedResources(tailoring)
 	req.VPABounds = withoutHeld(vpaWriteBackBounds(tailoring), plan.Held)
 	req.Undetected = undetectedThrottling(tailoring, plan)
-	req.Body = buildPRBody(tailoring, plan, req.TargetName())
+	req.Body = buildPRBody(tailoring, plan, req.TargetName(), req.Provider)
 	return req, plan, nil
 }
 
@@ -285,7 +289,7 @@ func (r *TailoringReconciler) RecordWriteBack(tailoring *autoscalingv1alpha1.Tai
 		tailoring.Status.PRUrl = result.PR.URL
 		tailoring.Status.PRState = autoscalingv1alpha1.PRStateOpen
 		r.setCondition(tailoring, ConditionTypePRCreated, metav1.ConditionTrue, string(result.Outcome),
-			fmt.Sprintf("Pull request #%d: %s", result.PR.Number, result.PR.URL))
+			fmt.Sprintf("%s: %s", provider.Sentence(provider.WordingFor(req.Provider).Numbered(result.PR.Number)), result.PR.URL))
 	}
 	recordWrittenChange(&tailoring.Status, req, result, r.clock())
 }
@@ -386,8 +390,8 @@ func (r *TailoringReconciler) writeBackGuard(
 }
 
 // buildPRBody renders the PR description.
-func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, target writer.TargetName) string {
-	opts := prDescriptionOptions(tailoring, plan, target)
+func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, target writer.TargetName, providerType string) string {
+	opts := prDescriptionOptions(tailoring, plan, target, providerType)
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		if rec := tailoring.Status.ProfileRecommendation; rec != nil && rec.Applied {
 			// The warning about the throttling has its own place.
@@ -443,7 +447,7 @@ func undetectedThrottling(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 }
 
 // prDescriptionOptions describes the workload and its last analysis.
-func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, target writer.TargetName) writer.PRDescriptionOptions {
+func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, target writer.TargetName, providerType string) writer.PRDescriptionOptions {
 	last := tailoring.Status.LastAnalysis
 	metrics := make(map[string]*writer.MetricsInfo)
 	for _, c := range last.Containers {
@@ -456,6 +460,7 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 		}
 	}
 	opts := writer.PRDescriptionOptions{
+		Provider:         providerType,
 		Confidence:       confidenceText(last.Confidence),
 		AnalysisWindow:   last.AnalysisWindow.Duration.String(),
 		TargetName:       target.Name,
