@@ -14,8 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command pricing generates internal/pricing/prices.json from the price lists
-// AWS, Azure and Google Cloud publish. See README.md for the method.
+// Command pricing generates internal/pricing/prices.json and gpu_machines.json
+// from the price lists AWS, Azure and Google Cloud publish. See README.md for
+// the method.
 package main
 
 import (
@@ -48,6 +49,8 @@ type machine struct {
 	VCPU      float64 `json:"vcpu"`
 	MemoryGiB float64 `json:"memoryGiB"`
 	PerHour   float64 `json:"perHour"`
+	// GPUs is zero when the price list doesn't have it.
+	GPUs float64 `json:"-"`
 }
 
 // price is one row of prices.json. Source and AsOf tell where and when the
@@ -75,23 +78,63 @@ type provider struct {
 	name     string
 	machines []string
 	fetch    func(ctx context.Context, types []string) ([]regionPrices, error)
+	// fetchGPUs reads the prices of the machine types with GPUs.
+	fetchGPUs func(ctx context.Context, types []string) ([]regionPrices, error)
 }
 
 // The machine types have 4 vCPUs and 2, 4 and 8 GiB per vCPU: the compute-,
 // general- and memory-optimized sizes of one generation.
 var providers = []provider{
-	{name: "aws", machines: []string{"c7i.xlarge", "m7i.xlarge", "r7i.xlarge"}, fetch: fetchAWS},
-	{name: "azure", machines: []string{"Standard_D4ls_v6", "Standard_D4s_v6", "Standard_E4s_v6"}, fetch: fetchAzure},
-	{name: "gcp", machines: []string{"n4-highcpu-4", "n4-standard-4", "n4-highmem-4"}, fetch: fetchGCP},
+	{name: "aws", machines: []string{"c7i.xlarge", "m7i.xlarge", "r7i.xlarge"}, fetch: fetchAWS, fetchGPUs: fetchAWS},
+	{name: "azure", machines: []string{"Standard_D4ls_v6", "Standard_D4s_v6", "Standard_E4s_v6"},
+		fetch: fetchAzure, fetchGPUs: fetchAzureGPUs},
+	{name: "gcp", machines: []string{"n4-highcpu-4", "n4-standard-4", "n4-highmem-4"},
+		fetch: fetchGCP, fetchGPUs: fetchGCPGPUs},
 }
 
 func main() {
-	out := flag.String("out", "internal/pricing/prices.json", "File to write.")
+	out := flag.String("out", "internal/pricing/prices.json", "File for the CPU and memory prices; empty skips them.")
+	gpuOut := flag.String("gpu-out", "internal/pricing/gpu_machines.json", "File for the GPU machines; empty skips them.")
 	flag.Parse()
-	if err := run(context.Background(), *out); err != nil {
-		fmt.Fprintln(os.Stderr, "pricing:", err)
-		os.Exit(1)
+	for _, f := range []struct {
+		path string
+		run  func(ctx context.Context, out string) error
+	}{{*out, run}, {*gpuOut, runGPUs}} {
+		if f.path == "" {
+			continue
+		}
+		if err := f.run(context.Background(), f.path); err != nil {
+			fmt.Fprintln(os.Stderr, "pricing:", err)
+			os.Exit(1)
+		}
 	}
+}
+
+// runGPUs writes the prices of the machines with GPUs of all providers, or
+// nothing when one cannot be read.
+func runGPUs(ctx context.Context, out string) error {
+	asOf := time.Now().UTC().Format(time.DateOnly)
+	var rows []gpuPrices
+	for _, p := range providers {
+		regions, err := p.fetchGPUs(ctx, gpuTypes(p.name))
+		if err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
+		}
+		priced, err := buildGPUPrices(p.name, regions, asOf)
+		if err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
+		}
+		if len(priced) == 0 {
+			return fmt.Errorf("%s: no region has a price of a machine with GPUs", p.name)
+		}
+		fmt.Fprintf(os.Stderr, "%s: GPU machines in %d regions\n", p.name, len(priced))
+		rows = append(rows, priced...)
+	}
+	data, err := encodeGPUs(rows)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(out, data, 0o644)
 }
 
 // run writes the prices of all providers, or nothing when one cannot be read.
@@ -159,18 +202,8 @@ func missingTypes(want []string, got []machine) []string {
 func encode(rows []price) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.WriteString("{\"prices\": [\n")
-	for i, r := range rows {
-		var line bytes.Buffer
-		enc := json.NewEncoder(&line)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(r); err != nil {
-			return nil, err
-		}
-		buf.Write(bytes.TrimSpace(line.Bytes()))
-		if i < len(rows)-1 {
-			buf.WriteByte(',')
-		}
-		buf.WriteByte('\n')
+	if err := encodeLines(&buf, rows); err != nil {
+		return nil, err
 	}
 	buf.WriteString("]}\n")
 	return buf.Bytes(), nil

@@ -313,6 +313,9 @@ pricing:
   region: us-east-1
   cpuPerCoreHour: "0.03"      # optional: your own price, as a string
   memoryPerGiBHour: "0.004"   # optional
+  gpus:                       # optional: your own GPU prices
+    - model: a100-80gb
+      perHour: "1.80"         # one GPU, without the CPU and memory of its node
 ```
 
 | Field | Description |
@@ -320,9 +323,11 @@ pricing:
 | `source` | `static` uses the [built-in prices](api-reference.md#built-in-prices) of `provider` in `region`. `opencost` uses what OpenCost allocated to workloads over the last 7 days: CPU cost divided by core-hours, and memory cost divided by GiB-hours, so discounts known to OpenCost count. It needs `spec.opencost`. |
 | `provider`, `region` | The row of the built-in table; an empty `region` is `us-east-1`, `eastus` or `us-central1`. With `source: opencost` they are the fallback. |
 | `cpuPerCoreHour`, `memoryPerGiBHour` | Replace the price of the source for one resource. With both, no source is needed. |
+| `gpus` | Your own price per GPU and hour, as a string above zero, for each `model`: `t4`, `v100-16gb`, `v100-32gb`, `a10`, `a10g`, `a30`, `l4`, `l40s`, `a100-40gb`, `a100-80gb`, `h100-80gb` (SXM), `h100-pcie-80gb`, `h100-94gb` (NVL), `h200`, `b200`, `b300`, `rtx-pro-4500` or `rtx-pro-6000`. For another model, use the name the DCGM exporter reports, in lower case, with hyphens and without `nvidia`, for example `a40`. |
 
 - The server refreshes the OpenCost price once an hour. While OpenCost does not answer, the built-in price of `provider` is used, or none without a `provider`, and `pricing.note` in the response says why.
 - A few regions have no built-in price. Sartor then reports no cost instead of using another region; choose a nearby region yourself, or set both prices.
+- `gpus` is only for nodes with GPUs and never changes the CPU and memory figures. A node whose model is listed costs its GPUs times `perHour`, plus its CPU and memory at the prices above. Other nodes keep the [built-in price of their machine type](api-reference.md#gpu-machines). No report uses GPU prices yet.
 - The `PricingValid` condition of the Atelier is `False`, with the reason, when a price is missing or the configuration cannot be used.
 
 ### RecommendationPolicy
