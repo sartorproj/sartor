@@ -1,0 +1,2158 @@
+{
+  "claims": {
+    "cluster": "claims",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "claims",
+        "name": "node-1",
+        "id": "aws:///us-east-1a/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "p5.48xlarge",
+        "region": "us-east-1",
+        "nodePool": "gpu",
+        "provider": "aws",
+        "model": "NVIDIA H100 80GB HBM3",
+        "gpus": 8,
+        "advertised": 8,
+        "capacity": {
+          "cpuCores": 192,
+          "memoryBytes": 2199023255552
+        },
+        "allocatable": {
+          "cpuCores": 191.9,
+          "memoryBytes": 2198023255552
+        },
+        "pods": [
+          {
+            "name": "claimed-0",
+            "workload": {
+              "cluster": "claims",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "claimed"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          },
+          {
+            "name": "model-0",
+            "workload": {
+              "cluster": "claims",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "model"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "claims",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "claimed"
+          },
+          {
+            "cluster": "claims",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "model"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "claims",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "claimed",
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA H100 80GB HBM3"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 4,
+          "busyShare": 1,
+          "activityP99": 0.5,
+          "memoryPeakBytes": 943718400,
+          "memoryTotalBytes": 85520809984,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      },
+      {
+        "cluster": "claims",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "model",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA H100 80GB HBM3"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 4,
+          "busyShare": 1,
+          "activityP99": 0.5,
+          "memoryPeakBytes": 943718400,
+          "memoryTotalBytes": 85520809984,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      }
+    ]
+  },
+  "cpu-only": {
+    "cluster": "cpu-only",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [],
+    "room": [],
+    "workloads": []
+  },
+  "incomplete": {
+    "cluster": "incomplete",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "incomplete",
+        "name": "node-1",
+        "id": "aws:///us-east-1a/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "p5.48xlarge",
+        "region": "us-east-1",
+        "nodePool": "gpu",
+        "provider": "aws",
+        "model": "NVIDIA H100 80GB HBM3",
+        "gpus": 8,
+        "advertised": 8,
+        "capacity": {
+          "cpuCores": 192,
+          "memoryBytes": 2199023255552
+        },
+        "allocatable": {
+          "cpuCores": 191.9,
+          "memoryBytes": 2198023255552
+        },
+        "pods": [
+          {
+            "name": "model-5d4f8c7b9-abcde",
+            "workload": {
+              "cluster": "incomplete",
+              "namespace": "ml",
+              "kind": "ReplicaSet",
+              "name": "model-5d4f8c7b9"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 4
+          },
+          {
+            "name": "video-0",
+            "workload": {
+              "cluster": "incomplete",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "video"
+            },
+            "requests": {
+              "cpuCores": 0,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "incomplete",
+            "namespace": "ml",
+            "kind": "ReplicaSet",
+            "name": "model-5d4f8c7b9"
+          },
+          {
+            "cluster": "incomplete",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "video"
+          }
+        ]
+      },
+      {
+        "cluster": "incomplete",
+        "name": "node-2",
+        "id": "aws:///eu-west-1b/i-2",
+        "created": "1970-01-01T00:10:00Z",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": []
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "incomplete",
+        "namespace": "ml",
+        "kind": "ReplicaSet",
+        "name": "model-5d4f8c7b9",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 4,
+        "replicas": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA H100 80GB HBM3"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 0.619792,
+          "gpuHours": 16,
+          "busyShare": 0,
+          "activityP99": 0,
+          "memoryPeakBytes": 20971520000,
+          "memoryTotalBytes": 85520809984,
+          "usedPerPod": 4,
+          "longerBusyShare": 0
+        }
+      },
+      {
+        "cluster": "incomplete",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "video",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA H100 80GB HBM3"
+          ],
+          "engineMetric": false,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 4,
+          "busyShare": 1,
+          "activityP99": 0.4,
+          "memoryPeakBytes": 734003200,
+          "memoryTotalBytes": 85520809984,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      }
+    ],
+    "problems": [
+      {
+        "code": "noOwners",
+        "detail": "kube_replicaset_owner"
+      },
+      {
+        "code": "noNodeLabels",
+        "detail": "node-2"
+      },
+      {
+        "code": "unmatchedGPUs",
+        "detail": "GPU-9 on other-machine"
+      }
+    ]
+  },
+  "jobs": {
+    "cluster": "jobs",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "jobs",
+        "name": "node-1",
+        "id": "aws:///eu-west-1b/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "model": "NVIDIA A10G",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [
+          {
+            "name": "nightly-3-abcde",
+            "workload": {
+              "cluster": "jobs",
+              "namespace": "batch",
+              "kind": "CronJob",
+              "name": "nightly"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 1073741824
+            },
+            "gpus": 1
+          },
+          {
+            "name": "agent-xyz12",
+            "workload": {
+              "cluster": "jobs",
+              "namespace": "kube-system",
+              "kind": "DaemonSet",
+              "name": "agent"
+            },
+            "requests": {
+              "cpuCores": 0.1,
+              "memoryBytes": 100000000
+            },
+            "perNode": true
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "jobs",
+            "namespace": "batch",
+            "kind": "CronJob",
+            "name": "nightly"
+          },
+          {
+            "cluster": "jobs",
+            "namespace": "batch",
+            "kind": "Job",
+            "name": "once"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "jobs",
+        "namespace": "batch",
+        "kind": "CronJob",
+        "name": "nightly",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 1,
+        "pending": 1,
+        "pendingSince": "1970-01-01T11:50:00Z",
+        "completes": true,
+        "finished": 2,
+        "changed": "1970-01-01T11:40:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:25:00Z",
+          "coverage": 1,
+          "gpuHours": 2.166667,
+          "busyShare": 1,
+          "activityP99": 0.8,
+          "memoryPeakBytes": 20971520000,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      },
+      {
+        "cluster": "jobs",
+        "namespace": "batch",
+        "kind": "Job",
+        "name": "once",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 0,
+        "pending": 0,
+        "completes": true,
+        "finished": 1
+      }
+    ]
+  },
+  "mig-mixed": {
+    "cluster": "mig-mixed",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "mig-mixed",
+        "name": "node-1",
+        "id": "aws:///us-east-1a/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "p5.48xlarge",
+        "region": "us-east-1",
+        "nodePool": "gpu",
+        "provider": "aws",
+        "model": "NVIDIA H100 80GB HBM3",
+        "gpus": 8,
+        "advertised": 15,
+        "mig": true,
+        "capacity": {
+          "cpuCores": 192,
+          "memoryBytes": 2199023255552
+        },
+        "allocatable": {
+          "cpuCores": 191.9,
+          "memoryBytes": 2198023255552
+        },
+        "pods": [
+          {
+            "name": "small-5d4f8c7b9-0",
+            "workload": {
+              "cluster": "mig-mixed",
+              "namespace": "ml",
+              "kind": "Deployment",
+              "name": "small"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          },
+          {
+            "name": "small-5d4f8c7b9-1",
+            "workload": {
+              "cluster": "mig-mixed",
+              "namespace": "ml",
+              "kind": "Deployment",
+              "name": "small"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "mig-mixed",
+            "namespace": "ml",
+            "kind": "Deployment",
+            "name": "small"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "mig-mixed",
+        "namespace": "ml",
+        "kind": "Deployment",
+        "name": "small",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/mig-1g.10gb",
+        "perPod": 1,
+        "replicas": 2,
+        "running": 2,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA H100 80GB HBM3"
+          ],
+          "migProfiles": [
+            "1g.10gb",
+            "3g.40gb"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 8,
+          "busyShare": 1,
+          "activityP99": 0.2,
+          "memoryPeakBytes": 734003200,
+          "memoryTotalBytes": 10200547328,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      }
+    ]
+  },
+  "mig-single": {
+    "cluster": "mig-single",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "mig-single",
+        "name": "node-1",
+        "id": "aws:///eu-west-1b/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "model": "NVIDIA H100 80GB HBM3",
+        "gpus": 1,
+        "advertised": 7,
+        "mig": true,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [
+          {
+            "name": "model-0",
+            "workload": {
+              "cluster": "mig-single",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "model"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 2
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "mig-single",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "model"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "mig-single",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "model",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 2,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA H100 80GB HBM3"
+          ],
+          "migProfiles": [
+            "1g.10gb"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 8,
+          "busyShare": 0.25,
+          "activityP99": 0.5,
+          "memoryPeakBytes": 12582912,
+          "memoryTotalBytes": 10200547328,
+          "usedPerPod": 1,
+          "longerBusyShare": 0.5
+        }
+      }
+    ]
+  },
+  "mixed": {
+    "cluster": "mixed",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "mixed",
+        "name": "node-a",
+        "id": "aws:///eu-west-1b/i-a",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": []
+      },
+      {
+        "cluster": "mixed",
+        "name": "node-b",
+        "id": "aws:///eu-west-1b/i-b",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": []
+      }
+    ],
+    "room": [],
+    "workloads": [],
+    "problems": [
+      {
+        "code": "noNodes",
+        "detail": "kube_pod_info"
+      },
+      {
+        "code": "mixedClusters",
+        "detail": "2 namespaces kube-system"
+      }
+    ]
+  },
+  "mixed-nodes": {
+    "cluster": "mixed-nodes",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "mixed-nodes",
+        "name": "node-1",
+        "id": "aws:///eu-west-1b/i-a",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": []
+      }
+    ],
+    "room": [],
+    "workloads": [],
+    "problems": [
+      {
+        "code": "noNodes",
+        "detail": "kube_pod_info"
+      },
+      {
+        "code": "mixedClusters",
+        "detail": "2 nodes node-1"
+      }
+    ]
+  },
+  "no-exporter": {
+    "cluster": "no-exporter",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "no-exporter",
+        "name": "node-1",
+        "id": "aws:///us-east-1a/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "region": "us-east-1",
+        "provider": "aws",
+        "gpus": 8,
+        "advertised": 8,
+        "capacity": {
+          "cpuCores": 192,
+          "memoryBytes": 2199023255552
+        },
+        "allocatable": {
+          "cpuCores": 191.9,
+          "memoryBytes": 2198023255552
+        },
+        "pods": [
+          {
+            "name": "model-0",
+            "workload": {
+              "cluster": "no-exporter",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "model"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 4
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "no-exporter",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "model"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "no-exporter",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "model",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 4,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z"
+      }
+    ],
+    "problems": [
+      {
+        "code": "noGPUMetrics"
+      },
+      {
+        "code": "noNodeLabels"
+      }
+    ]
+  },
+  "no-kube-state-metrics": {
+    "cluster": "no-kube-state-metrics",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "no-kube-state-metrics",
+        "namespace": "ml",
+        "kind": "Pod",
+        "name": "legacy-0",
+        "running": 1,
+        "pending": 0,
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": false,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 4,
+          "busyShare": 1,
+          "activityP99": 0.7,
+          "memoryPeakBytes": 9437184000,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      },
+      {
+        "cluster": "no-kube-state-metrics",
+        "namespace": "ml",
+        "kind": "Pod",
+        "name": "model-0",
+        "running": 1,
+        "pending": 0,
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:20:00Z",
+          "coverage": 1,
+          "gpuHours": 3.75,
+          "busyShare": 1,
+          "activityP99": 0.7,
+          "memoryPeakBytes": 9437184000,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      }
+    ],
+    "problems": [
+      {
+        "code": "noRequests"
+      },
+      {
+        "code": "noOwners",
+        "detail": "kube_pod_owner"
+      },
+      {
+        "code": "noNodes",
+        "detail": "kube_node_status_capacity"
+      }
+    ]
+  },
+  "no-pod-labels": {
+    "cluster": "no-pod-labels",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "no-pod-labels",
+        "name": "node-1",
+        "id": "aws:///eu-west-1b/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "model": "NVIDIA A10G",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [
+          {
+            "name": "nvidia-dcgm-exporter-node-1",
+            "workload": {
+              "cluster": "no-pod-labels",
+              "namespace": "gpu-operator",
+              "kind": "DaemonSet",
+              "name": "nvidia-dcgm-exporter"
+            },
+            "requests": {
+              "cpuCores": 0,
+              "memoryBytes": 0
+            },
+            "perNode": true
+          },
+          {
+            "name": "model-0",
+            "workload": {
+              "cluster": "no-pod-labels",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "model"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          }
+        ],
+        "unclaimedBusy": true,
+        "holders": [
+          {
+            "cluster": "no-pod-labels",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "model"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "no-pod-labels",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "model",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z"
+      }
+    ],
+    "problems": [
+      {
+        "code": "noPodLabels"
+      }
+    ]
+  },
+  "prod-a": {
+    "cluster": "prod-a",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "prod-a",
+        "name": "node-1",
+        "id": "aws:///us-east-1a/i-a",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "p5.48xlarge",
+        "region": "us-east-1",
+        "nodePool": "gpu",
+        "provider": "aws",
+        "model": "NVIDIA H100 80GB HBM3",
+        "gpus": 8,
+        "advertised": 8,
+        "capacity": {
+          "cpuCores": 192,
+          "memoryBytes": 2199023255552
+        },
+        "allocatable": {
+          "cpuCores": 191.9,
+          "memoryBytes": 2198023255552
+        },
+        "pods": [
+          {
+            "name": "agent-xyz12",
+            "workload": {
+              "cluster": "prod-a",
+              "namespace": "kube-system",
+              "kind": "DaemonSet",
+              "name": "agent"
+            },
+            "requests": {
+              "cpuCores": 0.1,
+              "memoryBytes": 100000000
+            },
+            "perNode": true
+          },
+          {
+            "name": "proxy-node-1",
+            "workload": {
+              "cluster": "prod-a",
+              "namespace": "kube-system",
+              "kind": "Node",
+              "name": "node-1"
+            },
+            "requests": {
+              "cpuCores": 0.1,
+              "memoryBytes": 0
+            },
+            "perNode": true
+          },
+          {
+            "name": "model-5d4f8c7b9-abcde",
+            "workload": {
+              "cluster": "prod-a",
+              "namespace": "ml",
+              "kind": "Deployment",
+              "name": "model"
+            },
+            "requests": {
+              "cpuCores": 2,
+              "memoryBytes": 4294967296
+            },
+            "gpus": 8
+          },
+          {
+            "name": "site-0",
+            "workload": {
+              "cluster": "prod-a",
+              "namespace": "web",
+              "kind": "StatefulSet",
+              "name": "site"
+            },
+            "requests": {
+              "cpuCores": 0.5,
+              "memoryBytes": 1073741824
+            }
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "prod-a",
+            "namespace": "ml",
+            "kind": "Deployment",
+            "name": "model"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "prod-a",
+        "namespace": "ml",
+        "kind": "Deployment",
+        "name": "model",
+        "containers": [
+          "server"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 8,
+        "replicas": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA H100 80GB HBM3"
+          ],
+          "engineMetric": false,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 32,
+          "busyShare": 0.708333,
+          "activityP99": 0.9,
+          "memoryPeakBytes": 5242880000,
+          "memoryTotalBytes": 85520809984,
+          "usedPerPod": 8,
+          "longerBusyShare": 1
+        }
+      }
+    ]
+  },
+  "prod-b": {
+    "cluster": "prod-b",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "prod-b",
+        "name": "node-1",
+        "id": "aws:///eu-west-1b/i-b",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "model": "NVIDIA A10G",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [
+          {
+            "name": "agent-xyz12",
+            "workload": {
+              "cluster": "prod-b",
+              "namespace": "kube-system",
+              "kind": "DaemonSet",
+              "name": "agent"
+            },
+            "requests": {
+              "cpuCores": 0.1,
+              "memoryBytes": 100000000
+            },
+            "perNode": true
+          },
+          {
+            "name": "proxy-node-1",
+            "workload": {
+              "cluster": "prod-b",
+              "namespace": "kube-system",
+              "kind": "Node",
+              "name": "node-1"
+            },
+            "requests": {
+              "cpuCores": 0.1,
+              "memoryBytes": 0
+            },
+            "perNode": true
+          },
+          {
+            "name": "model-5d4f8c7b9-abcde",
+            "workload": {
+              "cluster": "prod-b",
+              "namespace": "ml",
+              "kind": "Deployment",
+              "name": "model"
+            },
+            "requests": {
+              "cpuCores": 2,
+              "memoryBytes": 4294967296
+            },
+            "gpus": 1
+          },
+          {
+            "name": "site-0",
+            "workload": {
+              "cluster": "prod-b",
+              "namespace": "web",
+              "kind": "StatefulSet",
+              "name": "site"
+            },
+            "requests": {
+              "cpuCores": 0.5,
+              "memoryBytes": 1073741824
+            }
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "prod-b",
+            "namespace": "ml",
+            "kind": "Deployment",
+            "name": "model"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "prod-b",
+        "namespace": "ml",
+        "kind": "Deployment",
+        "name": "model",
+        "containers": [
+          "server"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "replicas": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 4,
+          "busyShare": 0,
+          "activityP99": 0.02,
+          "memoryPeakBytes": 5242880000,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 1,
+          "longerBusyShare": 0
+        }
+      }
+    ]
+  },
+  "replaced": {
+    "cluster": "replaced",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "replaced",
+        "name": "node-1",
+        "id": "aws:///eu-west-1b/i-new",
+        "created": "1970-01-01T11:57:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": []
+      },
+      {
+        "cluster": "replaced",
+        "name": "node-2",
+        "id": "i-new-2",
+        "created": "1970-01-01T09:11:00Z",
+        "instanceType": "g5.xlarge",
+        "model": "NVIDIA A10G",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [
+          {
+            "name": "moved-0",
+            "workload": {
+              "cluster": "replaced",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "moved"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "replaced",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "moved"
+          }
+        ]
+      },
+      {
+        "cluster": "replaced",
+        "name": "node-3",
+        "id": "aws:///eu-west-1b/i-3",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [],
+        "holders": [
+          {
+            "cluster": "replaced",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "moved"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "replaced",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "before",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 0,
+        "pending": 0,
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 1,
+          "busyShare": 1,
+          "activityP99": 0.5,
+          "memoryPeakBytes": 943718400,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      },
+      {
+        "cluster": "replaced",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "moved",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T10:02:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 3.916667,
+          "busyShare": 1,
+          "activityP99": 0.5,
+          "memoryPeakBytes": 943718400,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      }
+    ]
+  },
+  "room": {
+    "cluster": "room",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "room",
+        "name": "gpu-1",
+        "id": "aws:///eu-west-1b/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [
+          {
+            "name": "bare",
+            "workload": {
+              "cluster": "room",
+              "namespace": "ml",
+              "kind": "Pod",
+              "name": "bare"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "room",
+            "namespace": "ml",
+            "kind": "Pod",
+            "name": "bare"
+          }
+        ]
+      }
+    ],
+    "room": [
+      {
+        "node": "free",
+        "free": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        }
+      },
+      {
+        "node": "used",
+        "free": {
+          "cpuCores": 2.4,
+          "memoryBytes": 11884901888
+        }
+      }
+    ],
+    "workloads": [
+      {
+        "cluster": "room",
+        "namespace": "ml",
+        "kind": "Pod",
+        "name": "bare",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:30:00Z"
+      }
+    ],
+    "problems": [
+      {
+        "code": "noGPUMetrics"
+      }
+    ]
+  },
+  "sidecars": {
+    "cluster": "sidecars",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "sidecars",
+        "name": "gpu-0",
+        "id": "aws:///eu-west-1b/i-0",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "VM.GPU.A10.2",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "model": "NVIDIA A10G",
+        "gpus": 2,
+        "advertised": 2,
+        "capacity": {
+          "cpuCores": 30,
+          "memoryBytes": 515396075520
+        },
+        "allocatable": {
+          "cpuCores": 29.9,
+          "memoryBytes": 514396075520
+        },
+        "pods": [
+          {
+            "name": "only-sidecar-0",
+            "workload": {
+              "cluster": "sidecars",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "only-sidecar"
+            },
+            "requests": {
+              "cpuCores": 0.75,
+              "memoryBytes": 2147483648
+            },
+            "gpus": 1
+          },
+          {
+            "name": "unused-0",
+            "workload": {
+              "cluster": "sidecars",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "unused"
+            },
+            "requests": {
+              "cpuCores": 0.5,
+              "memoryBytes": 1073741824
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "sidecars",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "only-sidecar"
+          },
+          {
+            "cluster": "sidecars",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "unused"
+          }
+        ]
+      },
+      {
+        "cluster": "sidecars",
+        "name": "gpu-1",
+        "id": "aws:///eu-west-1b/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "VM.GPU.A10.2",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 2,
+        "advertised": 2,
+        "capacity": {
+          "cpuCores": 30,
+          "memoryBytes": 515396075520
+        },
+        "allocatable": {
+          "cpuCores": 29.9,
+          "memoryBytes": 514396075520
+        },
+        "pods": [
+          {
+            "name": "only-init-0",
+            "workload": {
+              "cluster": "sidecars",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "only-init"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 1073741824
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "sidecars",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "only-init"
+          }
+        ]
+      },
+      {
+        "cluster": "sidecars",
+        "name": "gpu-2",
+        "id": "aws:///eu-west-1b/i-2",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "VM.GPU.A10.2",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "model": "NVIDIA A10G",
+        "gpus": 2,
+        "advertised": 2,
+        "capacity": {
+          "cpuCores": 30,
+          "memoryBytes": 515396075520
+        },
+        "allocatable": {
+          "cpuCores": 29.9,
+          "memoryBytes": 514396075520
+        },
+        "pods": [
+          {
+            "name": "both-0",
+            "workload": {
+              "cluster": "sidecars",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "both"
+            },
+            "requests": {
+              "cpuCores": 1.25,
+              "memoryBytes": 2147483648
+            },
+            "gpus": 2
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "sidecars",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "both"
+          }
+        ]
+      },
+      {
+        "cluster": "sidecars",
+        "name": "gpu-3",
+        "id": "aws:///eu-west-1b/i-3",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "VM.GPU.A10.2",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 2,
+        "advertised": 2,
+        "capacity": {
+          "cpuCores": 30,
+          "memoryBytes": 515396075520
+        },
+        "allocatable": {
+          "cpuCores": 29.9,
+          "memoryBytes": 514396075520
+        },
+        "pods": [],
+        "holders": [
+          {
+            "cluster": "sidecars",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "gone"
+          }
+        ]
+      },
+      {
+        "cluster": "sidecars",
+        "name": "gpu-4",
+        "id": "aws:///eu-west-1b/i-4",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "VM.GPU.A10.2",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 2,
+        "advertised": 2,
+        "capacity": {
+          "cpuCores": 30,
+          "memoryBytes": 515396075520
+        },
+        "allocatable": {
+          "cpuCores": 29.9,
+          "memoryBytes": 514396075520
+        },
+        "pods": [
+          {
+            "name": "no-gpu-0",
+            "workload": {
+              "cluster": "sidecars",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "no-gpu"
+            },
+            "requests": {
+              "cpuCores": 0.75,
+              "memoryBytes": 2147483648
+            }
+          }
+        ]
+      },
+      {
+        "cluster": "sidecars",
+        "name": "gpu-5",
+        "id": "aws:///eu-west-1b/i-5",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "VM.GPU.A10.2",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "gpus": 2,
+        "advertised": 2,
+        "capacity": {
+          "cpuCores": 30,
+          "memoryBytes": 515396075520
+        },
+        "allocatable": {
+          "cpuCores": 29.9,
+          "memoryBytes": 514396075520
+        },
+        "pods": []
+      }
+    ],
+    "room": [
+      {
+        "node": "cpu",
+        "free": {
+          "cpuCores": 2.65,
+          "memoryBytes": 14032385536
+        }
+      }
+    ],
+    "workloads": [
+      {
+        "cluster": "sidecars",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "both",
+        "containers": [
+          "app",
+          "load",
+          "proxy"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 2,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:30:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 8,
+          "busyShare": 0,
+          "activityP99": 0,
+          "memoryPeakBytes": 734003200,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 0,
+          "longerBusyShare": 0
+        }
+      },
+      {
+        "cluster": "sidecars",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "done",
+        "containers": [
+          "proxy"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 0,
+        "pending": 0,
+        "completes": true
+      },
+      {
+        "cluster": "sidecars",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "gone",
+        "containers": [
+          "proxy"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 0,
+        "pending": 0,
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 1.916667,
+          "busyShare": 0,
+          "activityP99": 0,
+          "memoryPeakBytes": 734003200,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 0,
+          "longerBusyShare": 0
+        }
+      },
+      {
+        "cluster": "sidecars",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "only-init",
+        "containers": [
+          "load"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:30:00Z"
+      },
+      {
+        "cluster": "sidecars",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "only-sidecar",
+        "containers": [
+          "proxy"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:30:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 4,
+          "busyShare": 0,
+          "activityP99": 0,
+          "memoryPeakBytes": 734003200,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 0,
+          "longerBusyShare": 0
+        }
+      },
+      {
+        "cluster": "sidecars",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "unused",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:30:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 4,
+          "busyShare": 0,
+          "activityP99": 0,
+          "memoryPeakBytes": 734003200,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 0,
+          "longerBusyShare": 0
+        }
+      }
+    ]
+  },
+  "sliced": {
+    "cluster": "sliced",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "sliced",
+        "name": "node-1.example.internal",
+        "id": "aws:///eu-west-1b/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "model": "NVIDIA A10G",
+        "gpus": 1,
+        "advertised": 4,
+        "shared": true,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [
+          {
+            "name": "model-0",
+            "workload": {
+              "cluster": "sliced",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "model"
+            },
+            "requests": {
+              "cpuCores": 0.5,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          },
+          {
+            "name": "model-1",
+            "workload": {
+              "cluster": "sliced",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "model"
+            },
+            "requests": {
+              "cpuCores": 0.5,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "sliced",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "model"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "sliced",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "model",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "running": 2,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "shared": true,
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 0.5,
+          "gpuHours": 8,
+          "busyShare": 1,
+          "activityP99": 0.7,
+          "memoryPeakBytes": 9437184000,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      }
+    ]
+  },
+  "sliced-vgpu": {
+    "cluster": "sliced-vgpu",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "sliced-vgpu",
+        "name": "node-1",
+        "id": "aws:///eu-west-1b/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "model": "NVIDIA A10G",
+        "gpus": 1,
+        "advertised": 4,
+        "shared": true,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [
+          {
+            "name": "model-0-0",
+            "workload": {
+              "cluster": "sliced-vgpu",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "model-0"
+            },
+            "requests": {
+              "cpuCores": 0.5,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          },
+          {
+            "name": "model-1-0",
+            "workload": {
+              "cluster": "sliced-vgpu",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "model-1"
+            },
+            "requests": {
+              "cpuCores": 0.5,
+              "memoryBytes": 0
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "sliced-vgpu",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "model-0"
+          },
+          {
+            "cluster": "sliced-vgpu",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "model-1"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "sliced-vgpu",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "model-0",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu.shared",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "shared": true,
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 4,
+          "busyShare": 0,
+          "activityP99": 0,
+          "memoryPeakBytes": 943718400,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 0,
+          "longerBusyShare": 0
+        }
+      },
+      {
+        "cluster": "sliced-vgpu",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "model-1",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu.shared",
+        "perPod": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "shared": true,
+          "engineMetric": true,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 1,
+          "gpuHours": 4,
+          "busyShare": 1,
+          "activityP99": 0.3,
+          "memoryPeakBytes": 943718400,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      }
+    ],
+    "problems": [
+      {
+        "code": "noNodeLabels"
+      }
+    ]
+  },
+  "upgrade": {
+    "cluster": "upgrade",
+    "collectedAt": "1970-01-01T12:00:00Z",
+    "windowSeconds": 14400,
+    "nodes": [
+      {
+        "cluster": "upgrade",
+        "name": "node-1",
+        "id": "aws:///eu-west-1b/i-1",
+        "created": "1970-01-01T00:10:00Z",
+        "instanceType": "g5.xlarge",
+        "region": "eu-west-1",
+        "provider": "aws",
+        "model": "NVIDIA A10G",
+        "gpus": 1,
+        "advertised": 1,
+        "capacity": {
+          "cpuCores": 4,
+          "memoryBytes": 17179869184
+        },
+        "allocatable": {
+          "cpuCores": 3.9,
+          "memoryBytes": 16179869184
+        },
+        "pods": [
+          {
+            "name": "model-0",
+            "workload": {
+              "cluster": "upgrade",
+              "namespace": "ml",
+              "kind": "StatefulSet",
+              "name": "model"
+            },
+            "requests": {
+              "cpuCores": 1,
+              "memoryBytes": 1073741824
+            },
+            "gpus": 1
+          }
+        ],
+        "holders": [
+          {
+            "cluster": "upgrade",
+            "namespace": "ml",
+            "kind": "StatefulSet",
+            "name": "model"
+          }
+        ]
+      }
+    ],
+    "room": [],
+    "workloads": [
+      {
+        "cluster": "upgrade",
+        "namespace": "ml",
+        "kind": "StatefulSet",
+        "name": "model",
+        "containers": [
+          "app"
+        ],
+        "resource": "nvidia.com/gpu",
+        "perPod": 1,
+        "replicas": 1,
+        "running": 1,
+        "pending": 0,
+        "changed": "1970-01-01T00:20:00Z",
+        "usage": {
+          "models": [
+            "NVIDIA A10G"
+          ],
+          "engineMetric": false,
+          "first": "1970-01-01T08:05:00Z",
+          "coverage": 0.9375,
+          "gpuHours": 4,
+          "busyShare": 1,
+          "activityP99": 0.6,
+          "memoryPeakBytes": 10485760000,
+          "memoryTotalBytes": 24146608128,
+          "usedPerPod": 1,
+          "longerBusyShare": 1
+        }
+      }
+    ]
+  }
+}

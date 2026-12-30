@@ -1,0 +1,69 @@
+[
+{"key": "t4", "name": "T4", "names": "t4", "memoryGiB": 16, "fp32TFLOPS": 8.1, "slowestFP32TFLOPS": 8.1, "memoryGBps": 320, "slowestMemoryGBps": 320, "source": "https://www.nvidia.com/en-us/data-center/tesla-t4/"},
+{"key": "v100-16gb", "name": "V100 16 GB", "names": "v100-((sxm[23]|pcie|fhhl)-)?16gb", "memoryGiB": 16, "fp32TFLOPS": 15.7, "slowestFP32TFLOPS": 14, "memoryGBps": 900, "slowestMemoryGBps": 900, "source": "https://images.nvidia.com/content/technologies/volta/pdf/volta-v100-datasheet-update-us-1165301-r5.pdf"},
+{"key": "v100-32gb", "name": "V100 32 GB", "names": "v100s?-((sxm[23]|pcie)-)?32gb", "memoryGiB": 32, "fp32TFLOPS": 16.4, "slowestFP32TFLOPS": 14, "memoryGBps": 1134, "slowestMemoryGBps": 900, "source": "https://images.nvidia.com/content/technologies/volta/pdf/volta-v100-datasheet-update-us-1165301-r5.pdf"},
+{"key": "a10", "name": "A10", "names": "a10", "memoryGiB": 24, "fp32TFLOPS": 31.2, "slowestFP32TFLOPS": 31.2, "memoryGBps": 600, "slowestMemoryGBps": 600, "source": "https://www.nvidia.com/en-us/data-center/products/a10-gpu/"},
+{"key": "a10g", "name": "A10G", "names": "a10g", "memoryGiB": 24, "fp32TFLOPS": 35, "slowestFP32TFLOPS": 35, "memoryGBps": 600, "slowestMemoryGBps": 600, "source": "https://d1.awsstatic.com/product-marketing/ec2/NVIDIA_AWS_A10G_DataSheet_FINAL_02_17_2022.pdf"},
+{"key": "a30", "name": "A30", "names": "a30", "memoryGiB": 24, "fp32TFLOPS": 10.3, "slowestFP32TFLOPS": 10.3, "memoryGBps": 933, "slowestMemoryGBps": 933, "source": "https://www.nvidia.com/en-us/data-center/products/a30-gpu/",
+  "mig": [
+    {"name": "1g.6gb", "memoryGiB": 6, "slices": 1, "of": 4, "perGPU": 4},
+    {"name": "2g.12gb", "memoryGiB": 12, "slices": 2, "of": 4, "perGPU": 2}]},
+{"key": "l4", "name": "L4", "names": "l4", "memoryGiB": 24, "fp32TFLOPS": 30.3, "slowestFP32TFLOPS": 30.3, "memoryGBps": 300, "slowestMemoryGBps": 300, "source": "https://www.nvidia.com/en-us/data-center/l4/"},
+{"key": "l40s", "name": "L40S", "names": "l40s", "memoryGiB": 48, "fp32TFLOPS": 91.6, "slowestFP32TFLOPS": 91.6, "memoryGBps": 864, "slowestMemoryGBps": 864, "source": "https://www.nvidia.com/en-us/data-center/l40s/"},
+{"key": "a100-40gb", "name": "A100 40 GB", "names": "a100-((sxm4|pcie)-)?40gb", "memoryGiB": 40, "fp32TFLOPS": 19.5, "slowestFP32TFLOPS": 19.5, "memoryGBps": 1555, "slowestMemoryGBps": 1555, "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet.pdf",
+  "mig": [
+    {"name": "1g.5gb", "memoryGiB": 5, "slices": 1, "of": 7, "perGPU": 7},
+    {"name": "1g.10gb", "memoryGiB": 10, "slices": 1, "of": 7, "perGPU": 4},
+    {"name": "2g.10gb", "memoryGiB": 10, "slices": 2, "of": 7, "perGPU": 3},
+    {"name": "3g.20gb", "memoryGiB": 20, "slices": 3, "of": 7, "perGPU": 2},
+    {"name": "4g.20gb", "memoryGiB": 20, "slices": 4, "of": 7, "perGPU": 1}]},
+{"key": "a100-80gb", "name": "A100 80 GB", "names": "a100-(((sxm4|pcie)-)?80gb|80gb-pcie)", "memoryGiB": 80, "fp32TFLOPS": 19.5, "slowestFP32TFLOPS": 19.5, "memoryGBps": 2039, "slowestMemoryGBps": 1935, "source": "https://www.nvidia.com/en-us/data-center/a100/",
+  "mig": [
+    {"name": "1g.10gb", "memoryGiB": 10, "slices": 1, "of": 7, "perGPU": 7},
+    {"name": "1g.20gb", "memoryGiB": 20, "slices": 1, "of": 7, "perGPU": 4},
+    {"name": "2g.20gb", "memoryGiB": 20, "slices": 2, "of": 7, "perGPU": 3},
+    {"name": "3g.40gb", "memoryGiB": 40, "slices": 3, "of": 7, "perGPU": 2}]},
+{"key": "h100-80gb", "name": "H100 80 GB SXM", "names": "h100-(80gb(-hbm3)?|(sxm5|mega)-80gb)", "memoryGiB": 80, "fp32TFLOPS": 67, "slowestFP32TFLOPS": 67, "memoryGBps": 3350, "slowestMemoryGBps": 3350, "source": "https://www.nvidia.com/en-us/data-center/h100/",
+  "mig": [
+    {"name": "1g.10gb", "memoryGiB": 10, "slices": 1, "of": 7, "perGPU": 7},
+    {"name": "1g.20gb", "memoryGiB": 20, "slices": 1, "of": 7, "perGPU": 4},
+    {"name": "2g.20gb", "memoryGiB": 20, "slices": 2, "of": 7, "perGPU": 3},
+    {"name": "3g.40gb", "memoryGiB": 40, "slices": 3, "of": 7, "perGPU": 2}]},
+{"key": "h100-pcie-80gb", "name": "H100 80 GB PCIe", "names": "h100-(pcie(-80gb)?|80gb-hbm2e)", "memoryGiB": 80, "source": "https://www.nvidia.com/content/dam/en-zz/Solutions/gtcs22/data-center/h100/PB-11133-001_v01.pdf",
+  "mig": [
+    {"name": "1g.10gb", "memoryGiB": 10, "slices": 1, "of": 7, "perGPU": 7},
+    {"name": "1g.20gb", "memoryGiB": 20, "slices": 1, "of": 7, "perGPU": 4},
+    {"name": "2g.20gb", "memoryGiB": 20, "slices": 2, "of": 7, "perGPU": 3},
+    {"name": "3g.40gb", "memoryGiB": 40, "slices": 3, "of": 7, "perGPU": 2}]},
+{"key": "h100-94gb", "name": "H100 NVL 94 GB", "names": "h100-(nvl(-94gb)?|94gb)", "memoryGiB": 94, "fp32TFLOPS": 60, "slowestFP32TFLOPS": 60, "memoryGBps": 3900, "slowestMemoryGBps": 3900, "source": "https://www.nvidia.com/en-us/data-center/h100/",
+  "mig": [
+    {"name": "1g.12gb", "memoryGiB": 12, "slices": 1, "of": 7, "perGPU": 7},
+    {"name": "1g.24gb", "memoryGiB": 24, "slices": 1, "of": 7, "perGPU": 4},
+    {"name": "2g.24gb", "memoryGiB": 24, "slices": 2, "of": 7, "perGPU": 3},
+    {"name": "3g.47gb", "memoryGiB": 47, "slices": 3, "of": 7, "perGPU": 2}]},
+{"key": "h200", "name": "H200 141 GB", "names": "h200((-sxm5|-nvl)?(-141gb)?(-hbm3e)?)", "memoryGiB": 141, "fp32TFLOPS": 67, "slowestFP32TFLOPS": 60, "memoryGBps": 4800, "slowestMemoryGBps": 4800, "source": "https://www.nvidia.com/en-us/data-center/h200/",
+  "mig": [
+    {"name": "1g.18gb", "memoryGiB": 18, "slices": 1, "of": 7, "perGPU": 7},
+    {"name": "1g.35gb", "memoryGiB": 35, "slices": 1, "of": 7, "perGPU": 4},
+    {"name": "2g.35gb", "memoryGiB": 35, "slices": 2, "of": 7, "perGPU": 3},
+    {"name": "3g.71gb", "memoryGiB": 71, "slices": 3, "of": 7, "perGPU": 2}]},
+{"key": "b200", "name": "B200 180 GB", "names": "b200(-sxm)?(-180gb)?(-hbm3e)?", "memoryGiB": 180, "fp32TFLOPS": 75, "slowestFP32TFLOPS": 75, "memoryGBps": 8000, "slowestMemoryGBps": 8000, "source": "https://www.nvidia.com/en-us/data-center/dgx-b200/",
+  "mig": [
+    {"name": "1g.23gb", "memoryGiB": 23, "slices": 1, "of": 7, "perGPU": 7},
+    {"name": "1g.45gb", "memoryGiB": 45, "slices": 1, "of": 7, "perGPU": 4},
+    {"name": "2g.45gb", "memoryGiB": 45, "slices": 2, "of": 7, "perGPU": 3},
+    {"name": "3g.90gb", "memoryGiB": 90, "slices": 3, "of": 7, "perGPU": 2}]},
+{"key": "b300", "name": "B300 288 GB", "names": "b300(-sxm)?(-288gb)?(-hbm3e)?", "memoryGiB": 288, "source": "https://www.nvidia.com/en-us/data-center/hgx/",
+  "mig": [
+    {"name": "1g.34gb", "memoryGiB": 34, "slices": 1, "of": 7, "perGPU": 7},
+    {"name": "1g.67gb", "memoryGiB": 67, "slices": 1, "of": 7, "perGPU": 4},
+    {"name": "2g.67gb", "memoryGiB": 67, "slices": 2, "of": 7, "perGPU": 3},
+    {"name": "3g.135gb", "memoryGiB": 135, "slices": 3, "of": 7, "perGPU": 2}]},
+{"key": "rtx-pro-6000", "name": "RTX PRO 6000 Server Edition", "names": "rtx-pro-6000(-blackwell-server-edition)?", "memoryGiB": 96, "fp32TFLOPS": 120, "slowestFP32TFLOPS": 120, "memoryGBps": 1597, "slowestMemoryGBps": 1597, "source": "https://www.nvidia.com/en-us/data-center/rtx-pro-6000-blackwell-server-edition/",
+  "mig": [
+    {"name": "1g.24gb", "memoryGiB": 24, "slices": 1, "of": 4, "perGPU": 4},
+    {"name": "2g.48gb", "memoryGiB": 48, "slices": 2, "of": 4, "perGPU": 2}]},
+{"key": "rtx-pro-4500", "name": "RTX PRO 4500 Server Edition", "names": "rtx-pro-4500(-blackwell-server-edition)?", "memoryGiB": 32, "fp32TFLOPS": 51, "slowestFP32TFLOPS": 51, "memoryGBps": 800, "slowestMemoryGBps": 800, "source": "https://www.nvidia.com/en-us/data-center/rtx-pro-4500-blackwell-server-edition/",
+  "mig": [
+    {"name": "1g.16gb", "memoryGiB": 16, "slices": 1, "of": 2, "perGPU": 2}]}
+]

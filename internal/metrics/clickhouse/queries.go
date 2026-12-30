@@ -83,12 +83,30 @@ const (
 	queryRunOOMKills = "runOOMKills"
 	// usageSeries for pods that end.
 	queryRunUsageSeries = "runUsageSeries"
+
+	// The GPUs of a cluster. They read the names of the DCGM exporter and
+	// kube-state-metrics with every preset.
+	queryGPUSamples        = "gpuSamples"
+	queryGPUActivity       = "gpuActivity"
+	queryGPUClusters       = "gpuClusters"
+	queryGPUUnlabelled     = "gpuUnlabelled"
+	queryGPURequests       = "gpuRequests"
+	queryGPUDevices        = "gpuDevices"
+	queryGPUUsage          = "gpuUsage"
+	queryGPUPods           = "gpuPods"
+	queryGPUNodes          = "gpuNodes"
+	queryGPUNodePods       = "gpuNodePods"
+	queryGPURoom           = "gpuRoom"
+	queryGPUOwners         = "gpuOwners"
+	queryGPUStates         = "gpuStates"
+	queryGPURunning        = "gpuRunning"
+	queryGPUInitContainers = "gpuInitContainers"
 )
 
 // includedQueries are only used inside other queries.
 var includedQueries = []string{
 	queryUsageSamples, queryPodUsage, queryFleetUsageSamples, queryFleetRequestSamples, queryThrottlingSamples, queryRestartSamples,
-	queryPodSamples, queryTerminationSamples,
+	queryPodSamples, queryTerminationSamples, queryGPUSamples, queryGPUActivity,
 }
 
 const (
@@ -98,6 +116,7 @@ const (
 	columnCPU       = "cpu"
 	columnMem       = "mem"
 	columnValue     = "value"
+	columnLabels    = "labels"
 	columnPods      = "pods"
 
 	columnOldestSample = "oldest_sample"
@@ -117,7 +136,7 @@ var resultColumns = map[string][]string{
 	queryThrottling:     {columnContainer, "throttled_percent", "coverage", "cpu_limit", columnOldestSample, "requested"},
 	queryRestarts:       {columnContainer, "restarts", "oom_kills", "oom_events", "last_oom", "oom_memory", "terminations"},
 	queryPodHistory:     {"last_rollout", "oldest_pod", columnPods, "short_lived_pods"},
-	queryWorkloadState:  {"metric", "labels", columnValue},
+	queryWorkloadState:  {"metric", columnLabels, columnValue},
 	queryNodeMemory:     {columnValue},
 	queryFleetUsage:     {"ts", columnCluster, columnCPU, columnMem},
 	queryRunJobs:        {"job", "created", "state"},
@@ -128,6 +147,19 @@ var resultColumns = map[string][]string{
 	queryFleetRequests: {
 		"ts", columnCluster, "cpu_request", "mem_request", "cpu_limit", "mem_limit", "cpu_unlimited", "mem_unlimited",
 	},
+	queryGPUClusters:       {columnLabels, columnValue},
+	queryGPUUnlabelled:     {columnLabels, columnValue},
+	queryGPURequests:       {columnLabels, columnValue},
+	queryGPUDevices:        {columnLabels, columnValue},
+	queryGPUUsage:          {columnLabels, columnValue},
+	queryGPUPods:           {columnLabels, columnValue},
+	queryGPUNodes:          {columnLabels, columnValue},
+	queryGPUNodePods:       {columnLabels, columnValue},
+	queryGPURoom:           {columnLabels, columnValue},
+	queryGPUOwners:         {columnLabels, columnValue},
+	queryGPUStates:         {columnLabels, columnValue},
+	queryGPURunning:        {columnLabels, columnValue},
+	queryGPUInitContainers: {columnLabels, columnValue},
 }
 
 //go:embed queries

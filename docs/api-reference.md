@@ -727,6 +727,18 @@ The result is an estimate for comparison, not a bill. It leaves out discounts (s
 
 A region where a machine type has no list price is not in the table; use a nearby region or explicit prices for it.
 
+#### GPU machines
+
+For nodes with NVIDIA GPUs, Sartor ships the price of the whole machine instead, per machine type and region. They are the public on-demand Linux list prices in USD, read on 2026-12-30 from the [EC2 price list](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html), the [Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) and Google Cloud's [accelerator-optimized machine type pricing](https://cloud.google.com/products/compute/pricing/accelerator-optimized). They don't change the CPU and memory prices above, and no endpoint returns them yet.
+
+| Provider | Machine types |
+|----------|---------------|
+| AWS | `g4dn`, `g5`, `g6`, `gr6`, `g6e`, `g7`, `g7e`, `p3`, `p3dn`, `p4d`, `p4de`, `p5`, `p5e`, `p5en`, `p6-b200`, `p6-b300` |
+| Azure | `NCasT4_v3`, `NCads_A100_v4`, `NCads_H100_v5`, `NC_RTXPRO6000BSE_v6`, `NDasr_v4`, `NDamsr_A100_v4`, `NDisr_H100_v5`, `NDisr_H200_v5`, `NVads_A10_v5`, only sizes with whole GPUs |
+| Google Cloud | `a2`, `a3`, `g2`, `g4`; `a2` and `a3` in `us-central1` only, because the price page has no on-demand price for them elsewhere |
+
+A machine type or region that is not in the table has no price. Sartor doesn't use the price of another region or type for it. When the machine type of a node is unknown, the price is that of the machine with the same GPUs whose CPUs and memory are closest. For your own prices, set [`spec.pricing.gpus`](configuration.md#pricingconfig).
+
 ## Workload Savings
 
 `GET /api/v1/analytics/savings/workloads` drills the [savings](#savings) down to one row per Tailoring (one workload), with the same inclusion rules and math: the `cpu`, `memory` and `cost` figures of the included rows of a cluster add up to its `byCluster` entry, those of a cluster and workload namespace to its `byNamespace` entry, and all of them to `totals`. Excluded Tailorings are listed too, with the reason, so a UI can show them.
