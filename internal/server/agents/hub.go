@@ -199,8 +199,7 @@ func (h *Hub) refresh(ctx context.Context) error {
 		case clusters.SessionSuperseded:
 			s.end(superseded())
 		case clusters.SessionRevoked:
-			s.end(refused(agentv1.RefusalReason_REFUSAL_REASON_CERTIFICATE_REVOKED, "the agent's certificate was revoked or has expired: "+
-				"register the cluster again with a new bootstrap token"))
+			s.end(revoked())
 		}
 	}
 	return nil
@@ -309,6 +308,11 @@ func refused(reason agentv1.RefusalReason, message string) *agentv1.ConnectRespo
 
 func superseded() *agentv1.ConnectResponse {
 	return refused(agentv1.RefusalReason_REFUSAL_REASON_SUPERSEDED, "another agent of this cluster has connected")
+}
+
+func revoked() *agentv1.ConnectResponse {
+	return refused(agentv1.RefusalReason_REFUSAL_REASON_CERTIFICATE_REVOKED, clusters.ErrRevoked.Error()+
+		": register the cluster again with a new bootstrap token")
 }
 
 func invalid(format string, args ...any) *agentv1.ConnectResponse {

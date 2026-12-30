@@ -248,7 +248,7 @@ func register(
 	if _, err := tx.Exec(ctx, "DELETE FROM agent_problems WHERE cluster_id = $1", t.cluster); err != nil {
 		return Registered{}, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE agents SET cluster_uid = $2, registered_at = now(), session = session + 1,
+	_, err = tx.Exec(ctx, `UPDATE agents SET cluster_uid = $2, registered_at = now(), revoked_at = NULL, session = nextval('agent_sessions'),
 		closed_at = COALESCE(closed_at, now()), takeovers = 0 WHERE cluster_id = $1`, t.cluster, r.ClusterUID)
 	return Registered{Cluster: t.name, Certificate: certificate}, err
 }
@@ -439,7 +439,7 @@ func open(ctx context.Context, tx pgx.Tx, start SessionStart) (Session, error) {
 	if _, err := tx.Exec(ctx, "DELETE FROM agent_problems WHERE cluster_id = $1 AND code = $2", session.cluster, ProblemAgentTooOld); err != nil {
 		return Session{}, err
 	}
-	err = tx.QueryRow(ctx, `UPDATE agents SET session = session + 1, server = $2, instance = $3, transport = $4, version = $5,
+	err = tx.QueryRow(ctx, `UPDATE agents SET session = nextval('agent_sessions'), server = $2, instance = $3, transport = $4, version = $5,
 			kubernetes_version = $6, capabilities = COALESCE($7::text[], '{}'), connected_at = now(), last_seen_at = now(), closed_at = NULL,
 			takeovers = $8, takeovers_since = CASE WHEN $8 = 0 THEN NULL WHEN $8 = 1 AND $9::boolean THEN now() ELSE takeovers_since END
 		WHERE cluster_id = $1 RETURNING session`, session.cluster, start.Server, start.Instance, start.Transport, start.Version,

@@ -57,7 +57,7 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 503 | `database_unavailable` |
 | 504 | `timeout` |
 
-When the database is away, `/clusters` still answers, but without what it knows about agents. `agentsUnavailable` is `true` then.
+When the database is away, `/clusters` still answers, but without what the database knows about agents. `agentsUnavailable` is `true` then. This is for keys from the Kubernetes Secret, or a server without keys: a key from the database can't be checked then and gets `503`.
 
 ## Without a database
 

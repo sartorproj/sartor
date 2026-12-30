@@ -73,11 +73,21 @@ func TestClusters(t *testing.T) {
 	require.Len(t, lines, 2)
 	assert.Regexp(t, `^shop +waiting +- +- +0`, lines[1])
 
+	db := databasetest.Connect(t, url)
+	_, err := db.Exec(t.Context(), `INSERT INTO agent_problems (cluster_id, code, message)
+		SELECT id, 'tokenReused', 'look at this' FROM clusters`)
+	require.NoError(t, err)
+	_, err = db.Exec(t.Context(), "UPDATE agents SET last_seen_at = '2026-01-02T03:04:05Z'")
+	require.NoError(t, err)
+	_, out, _ = do("list")
+	assert.Contains(t, out, "look at this")
+	assert.Contains(t, out, "2026-01-02T03:04:05Z")
+
 	for _, args := range [][]string{{"revoke", "shop"}, {"remove", "shop"}} {
 		code, _, errOut = do(args...)
 		assert.Zero(t, code, errOut)
 	}
-	list, err := clusters.NewStore(databasetest.Connect(t, url)).List(t.Context())
+	list, err := clusters.NewStore(db).List(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, list)
 	code, _, errOut = do("token", "shop")

@@ -592,14 +592,14 @@ components:
           type: string
           format: date-time
           description: >-
-            When the server last heard from the agent. The data of the cluster is as old as this, except for what
-            `missingCollectors` lists.
+            When the server last heard from the agent. A connected agent sends changes within seconds or minutes, so
+            after a new connection the data can be older than this for a short time.
         snapshotAt:
           type: string
           format: date-time
           description: >-
             When the agent last sent everything there is in the cluster. Afterwards it only sends changes, so this is
-            not the age of the data: that is `lastSeenAt`.
+            not the age of the data.
         certificateExpiresAt:
           type: string
           format: date-time

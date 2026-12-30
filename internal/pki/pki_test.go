@@ -17,6 +17,7 @@ limitations under the License.
 package pki
 
 import (
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -25,6 +26,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"net"
 	"os"
 	"path/filepath"
@@ -299,4 +301,52 @@ func TestKey_RoundTrip(t *testing.T) {
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "secret")
 	}
+}
+
+// None of these can come from this package, but somebody can put them there.
+func TestDecode_Refuses(t *testing.T) {
+	_, dir := newAuthority(t)
+	certificate, err := os.ReadFile(filepath.Join(dir, CertificateFile))
+	require.NoError(t, err)
+	broken := EncodeCertificates([]byte("x"))
+	exchange, err := ecdh.X25519().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(exchange)
+	require.NoError(t, err)
+	_, err = DecodeKey(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	require.EqualError(t, err, "the key can't sign")
+
+	_, err = DecodeCertificates(append(certificate, broken...))
+	require.ErrorContains(t, err, "malformed")
+	list, err := DecodeCertificates(append([]byte("-----BEGIN OTHER-----\n-----END OTHER-----\n"), certificate...))
+	require.NoError(t, err)
+	assert.Len(t, list, 1)
+	_, err = ParseCertificates(nil)
+	require.EqualError(t, err, "there is no certificate")
+	_, err = ParseCertificates([][]byte{list[0].Raw, []byte("x")})
+	require.Error(t, err)
+
+	other := t.TempDir()
+	_, err = LoadPin(other)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, os.WriteFile(filepath.Join(other, CertificateFile), broken, 0o600))
+	_, err = LoadPin(other)
+	require.ErrorContains(t, err, filepath.Join(other, CertificateFile))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, TrustedFile), 0o700))
+	_, err = LoadAuthority(dir)
+	require.ErrorContains(t, err, TrustedFile)
+}
+
+func TestAuthority_MustSignCertificates(t *testing.T) {
+	key, err := NewKey()
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	data, err := EncodeKey(key)
+	require.NoError(t, err)
+	_, err = ParseAuthority(EncodeCertificates(der), data, nil)
+	require.ErrorContains(t, err, "must not sign others")
 }

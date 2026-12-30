@@ -254,6 +254,9 @@ func (s *Store) Revoke(ctx context.Context, name string) error {
 		if _, err := tx.Exec(ctx, "UPDATE agent_tokens SET revoked_at = now() WHERE cluster_id = $1 AND revoked_at IS NULL AND used_at IS NULL", id); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, "UPDATE agents SET revoked_at = now() WHERE cluster_id = $1", id); err != nil {
+			return err
+		}
 		return revokeCertificates(ctx, tx, id, nil)
 	})
 }

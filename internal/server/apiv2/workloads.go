@@ -59,6 +59,9 @@ func (h *handler) clusters(ctx context.Context) (clusters []Cluster, agentsAway 
 		if err != nil && !agentsAway {
 			return nil, false, err
 		}
+		if agentsAway {
+			withAgent = nil // It can have some of them.
+		}
 		for _, a := range withAgent {
 			if byName[a.Name] == nil {
 				byName[a.Name] = &Cluster{Name: a.Name}

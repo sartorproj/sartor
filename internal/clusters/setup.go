@@ -39,7 +39,7 @@ const (
 	SetupHasToken SetupResult = "hasToken"
 	// SetupRegistered: the cluster is registered, also if that was revoked.
 	SetupRegistered SetupResult = "registered"
-	// SetupRevoked: its tokens were revoked before an agent used one.
+	// SetupRevoked: it was revoked before an agent registered.
 	SetupRevoked SetupResult = "revoked"
 )
 
@@ -72,9 +72,8 @@ func (s *Store) Setup(
 			return err
 		}
 		var registered, revoked bool
-		err = tx.QueryRow(ctx, `SELECT registered_at IS NOT NULL,
-				EXISTS (SELECT FROM agent_tokens t WHERE t.cluster_id = a.cluster_id AND t.revoked_at IS NOT NULL)
-			FROM agents a WHERE cluster_id = $1`, cluster).Scan(&registered, &revoked)
+		err = tx.QueryRow(ctx, "SELECT registered_at IS NOT NULL, revoked_at IS NOT NULL FROM agents WHERE cluster_id = $1", cluster).
+			Scan(&registered, &revoked)
 		switch {
 		case err != nil:
 			return err

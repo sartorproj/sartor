@@ -17,6 +17,7 @@ limitations under the License.
 package clusters
 
 import (
+	"context"
 	"crypto"
 	"crypto/x509"
 	"errors"
@@ -50,7 +51,11 @@ type fixture struct {
 
 func newFixture(t *testing.T, clusters ...string) *fixture {
 	t.Helper()
-	db := databasetest.New(t)
+	return fixtureFor(t, databasetest.New(t), clusters...)
+}
+
+func fixtureFor(t *testing.T, db *database.DB, clusters ...string) *fixture {
+	t.Helper()
 	ca, err := pki.CreateAuthority(t.TempDir())
 	require.NoError(t, err)
 	f := &fixture{Store: NewStore(db), t: t, db: db, ca: ca}
@@ -575,4 +580,135 @@ func TestStore_TokenExpiresAt(t *testing.T) {
 	assert.True(t, expires().Before(time.Now()))
 	require.NoError(t, s.Revoke(t.Context(), "shop"))
 	assert.Nil(t, expires())
+}
+
+func TestStore_RevokedSession(t *testing.T) {
+	f := newFixture(t, "shop")
+	s, err := f.open(f.registered("shop", "uid-1"), "uid-1", "a")
+	require.NoError(t, err)
+	_, request := newRequest(t)
+
+	// Renew waits for the revocation, and must see what it changed.
+	done := make(chan error, 1)
+	require.NoError(t, f.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		id, err := lockCluster(t.Context(), tx, "shop")
+		require.NoError(t, err)
+		go func() {
+			_, err := f.Renew(t.Context(), s, request, f.ca)
+			done <- err
+		}()
+		time.Sleep(100 * time.Millisecond)
+		return revokeCertificates(t.Context(), tx, id, nil)
+	}))
+	require.ErrorIs(t, <-done, ErrRevoked)
+	require.ErrorIs(t, f.Apply(t.Context(), s, []Object{newObject("a", "{}")}, nil, false), ErrRevoked)
+	assert.Nil(t, f.cluster("shop").CertificateExpiresAt)
+}
+
+// A connection from before the cluster was removed isn't taken for a new one.
+func TestStore_SessionOfARemovedCluster(t *testing.T) {
+	f := newFixture(t, "shop")
+	old, err := f.open(f.registered("shop", "uid-1"), "uid-1", "a")
+	require.NoError(t, err)
+	require.NoError(t, f.Remove(t.Context(), "shop"))
+	require.NoError(t, f.Create(t.Context(), "shop", creator))
+	s, err := f.open(f.registered("shop", "uid-1"), "uid-1", "a")
+	require.NoError(t, err)
+	assert.Equal(t, old.cluster, s.cluster)
+	assert.Greater(t, s.Number, old.Number)
+	require.ErrorIs(t, f.Apply(t.Context(), old, nil, nil, true), ErrSuperseded)
+}
+
+func TestStore_SetupAfterRevoke(t *testing.T) {
+	f := newFixture(t, "shop")
+	require.NoError(t, f.Revoke(t.Context(), "shop"), "before it had a token")
+	result, err := f.Setup(t.Context(), "shop", creator, time.Hour, nil)
+	require.NoError(t, err)
+	assert.Equal(t, SetupRevoked, result)
+
+	c := f.registered("shop", "uid-1")
+	_, err = f.open(c, "uid-1", "a")
+	require.NoError(t, err)
+	result, err = f.Setup(t.Context(), "shop", creator, time.Hour, nil)
+	require.NoError(t, err)
+	assert.Equal(t, SetupRegistered, result)
+}
+
+type memorySecret struct{ token string }
+
+func (s *memorySecret) Token(context.Context) (string, error) { return s.token, nil }
+
+func (s *memorySecret) Store(_ context.Context, bootstrap string) error {
+	s.token = bootstrap
+	return nil
+}
+
+// Whenever the database goes away, the caller learns that this was the reason, and
+// can do the same again.
+func TestStore_DatabaseLostAtAnyPoint(t *testing.T) {
+	proxy := databasetest.NewProxy(t, databasetest.URL(t))
+	f := fixtureFor(t, databasetest.Connect(t, proxy.URL))
+	ctx := t.Context()
+	atAnyPoint := func(name string, fn func() error) {
+		t.Helper()
+		for n := 1; ; n++ {
+			f.exec("SELECT 1") // so that there is a connection
+			proxy.CutAt(n)
+			err := fn()
+			proxy.Restore()
+			if err == nil {
+				require.Greater(t, n, 1, name)
+				return
+			}
+			require.ErrorIs(t, err, database.ErrUnavailable, "%s, message %d", name, n)
+			require.Less(t, n, 100, name)
+		}
+	}
+	var secret memorySecret
+	for _, want := range []SetupResult{SetupNewToken, SetupHasToken} {
+		atAnyPoint("setup", func() error {
+			got, err := f.Setup(ctx, "shop", creator, time.Hour, &secret)
+			if err == nil {
+				assert.Equal(t, want, got)
+			}
+			return err
+		})
+	}
+	atAnyPoint("create", func() error { return f.Create(ctx, "bank", creator) })
+	var value string
+	atAnyPoint("token", func() (err error) {
+		value, _, err = f.CreateToken(ctx, "bank", creator, true, time.Hour)
+		return err
+	})
+	_, request := newRequest(t)
+	var c *x509.Certificate
+	atAnyPoint("register", func() error {
+		r, err := f.Register(ctx, Registration{Token: value, CertificateRequest: request, ClusterUID: "uid-1"}, f.ca)
+		c = r.Certificate
+		return err
+	})
+	var s Session
+	atAnyPoint("open", func() (err error) {
+		s, err = f.open(c, "uid-1", "a")
+		return err
+	})
+	atAnyPoint("apply", func() error {
+		return f.Apply(ctx, s, []Object{newObject("a", "{}")}, []agentlink.Key{newObject("b", "{}").Key}, true)
+	})
+	atAnyPoint("renew", func() error {
+		_, err := f.Renew(ctx, s, request, f.ca)
+		return err
+	})
+	atAnyPoint("refresh", func() error {
+		states, err := f.Refresh(ctx, []Session{s})
+		assert.Equal(t, SessionCurrent, states[s])
+		return err
+	})
+	assert.Equal(t, 1, f.cluster("bank").Objects)
+	atAnyPoint("list", func() error {
+		_, err := f.List(ctx)
+		return err
+	})
+	atAnyPoint("revoke", func() error { return f.Revoke(ctx, "bank") })
+	atAnyPoint("remove", func() error { return f.Remove(ctx, "bank") })
 }
