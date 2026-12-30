@@ -25,7 +25,7 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/au
 | Action | What happened |
 |--------|---------------|
 | `api_key.create`, `api_key.revoke` | `server keys` created or revoked an API key |
-| `cluster.create`, `cluster.revoke`, `cluster.remove`, `cluster_token.create` | `server clusters` did this |
+| `cluster.create`, `cluster.update`, `cluster.revoke`, `cluster.remove`, `cluster_token.create` | `server clusters` did this |
 | `cluster.register` | An agent registered its cluster. With the result `failed`, it was refused, and `reason` says why: the bootstrap token was used already, or the cluster or the name is taken. Agents try again by themselves, so the same refusal is recorded again only after an hour without one |
 | `argocd.sync`, `argocd.refresh` | Argo CD was asked to do this over the API |
 | `recommendation.apply` | A recommendation was written to Git over MCP |

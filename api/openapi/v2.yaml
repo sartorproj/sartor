@@ -2343,7 +2343,7 @@ components:
             What was done. What stands before the dot is its group.
 
             - `api_key.create` and `api_key.revoke`
-            - `cluster.create`, `cluster.revoke`, `cluster.remove` and
+            - `cluster.create`, `cluster.update`, `cluster.revoke`, `cluster.remove` and
               `cluster_token.create`: what the command `server clusters` does.
             - `cluster.register`: An agent registered its cluster, or was refused,
               for example because its bootstrap token was used already.

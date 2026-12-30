@@ -128,7 +128,7 @@ func manageClusters(ctx context.Context, args []string, url string, kube kubeCli
 			if source == nil && label == nil {
 				return errors.New("set --source, --label or both")
 			}
-			done, err = "Changed the metrics source of the cluster "+name, store.SetMetrics(ctx, name, source, label)
+			done, err = "Changed the metrics source of the cluster "+name, store.SetMetrics(ctx, name, source, label, by)
 		case commandRevoke:
 			done, err = "Revoked the certificate and the tokens of the cluster "+name, store.Revoke(ctx, name, by)
 		case "remove":

@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -361,7 +362,7 @@ func TestFleet_CentralMetrics(t *testing.T) {
 	f.atelier.Spec.Prometheus.ClusterLabel = "cluster"
 	f.exec("DELETE FROM tailoring_status")
 	f.exec("UPDATE jobs SET run_at = now()")
-	require.NoError(t, server.Clusters.SetMetrics(t.Context(), "east", nil, new("eu-east")))
+	require.NoError(t, server.Clusters.SetMetrics(t.Context(), "east", nil, new("eu-east"), actor.Actor{Kind: actor.System}))
 	f.analyze(f.server(f.db))
 	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(east, "api")))
 	assert.Contains(t, asked.Load(), `cluster="eu-east"`)

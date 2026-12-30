@@ -24,7 +24,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/audit"
 )
 
 // MetricsSource says where the usage of the workloads in a cluster is read from.
@@ -105,16 +107,25 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 
 // SetMetrics changes where the usage of a cluster is read from. A nil value stays
 // as it is.
-func (s *Store) SetMetrics(ctx context.Context, name string, source *MetricsSource, label *string) error {
+func (s *Store) SetMetrics(ctx context.Context, name string, source *MetricsSource, label *string, by actor.Actor) error {
 	if source != nil && !source.Valid() {
 		return errors.New("the metrics source must be auto, agent or central")
 	}
-	n, err := s.db.Exec(ctx, `UPDATE agents SET metrics_source = COALESCE($2, metrics_source), metrics_label = COALESCE($3, metrics_label)
-		FROM clusters c WHERE c.id = cluster_id AND c.name = $1`, name, source, label)
-	if err == nil && n == 0 {
-		return ErrUnknown
-	}
-	return err
+	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		var newSource, newLabel string
+		err := tx.QueryRow(ctx, `UPDATE agents SET metrics_source = COALESCE($2, metrics_source), metrics_label = COALESCE($3, metrics_label)
+			FROM clusters c WHERE c.id = cluster_id AND c.name = $1 RETURNING metrics_source, metrics_label`, name, source, label).
+			Scan(&newSource, &newLabel)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUnknown
+		}
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, event(audit.ClusterUpdate, name, by, map[string]any{
+			"metricsSource": newSource, "metricsLabel": newLabel,
+		}))
+	})
 }
 
 // SetMetricsCheck records whether the agent of a cluster reaches its metrics
