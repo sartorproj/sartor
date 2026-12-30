@@ -31,10 +31,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // workloadReport parses rawQuery and builds the report for items.
-func workloadReport(t *testing.T, items []autoscalingv1alpha1.Tailoring, rawQuery string) WorkloadSavingsReport {
+func workloadReport(t *testing.T, items []autoscalingv1alpha1.Tailoring, rawQuery string) service.WorkloadSavingsReport {
 	t.Helper()
 	values, err := url.ParseQuery(rawQuery)
 	require.NoError(t, err)
@@ -42,10 +43,10 @@ func workloadReport(t *testing.T, items []autoscalingv1alpha1.Tailoring, rawQuer
 	require.NoError(t, err)
 	q, err := parseWorkloadQuery(values, prices)
 	require.NoError(t, err)
-	return buildWorkloadSavingsReport(items, q)
+	return service.BuildWorkloadSavings(items, q)
 }
 
-func rowNames(rows []WorkloadSavings) []string {
+func rowNames(rows []service.WorkloadSavings) []string {
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, r.Namespace+"/"+r.Tailoring)
@@ -88,243 +89,6 @@ func vpa(name string) autoscalingv1alpha1.DetectedAutoscaler {
 	return autoscalingv1alpha1.DetectedAutoscaler{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: name, UpdateMode: "Auto"}
 }
 
-func TestAutoscalerSummary(t *testing.T) {
-	tests := []struct {
-		name          string
-		status        autoscalingv1alpha1.TailoringStatus
-		wantKinds     []string
-		wantConflicts int
-	}{
-		{name: "none", wantKinds: []string{}},
-		{name: "plain HPA", status: autoscalingv1alpha1.TailoringStatus{
-			Autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{hpa("example-app", "")},
-		}, wantKinds: []string{"HPA"}},
-		{name: "HPA managed by KEDA counts as KEDA only", status: autoscalingv1alpha1.TailoringStatus{
-			Autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{hpa("keda-hpa-example-app", "example-app"), scaledObject("example-app")},
-		}, wantKinds: []string{"KEDA"}},
-		{name: "KEDA-managed HPA without its ScaledObject", status: autoscalingv1alpha1.TailoringStatus{
-			Autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{hpa("keda-hpa-example-app", "example-app")},
-		}, wantKinds: []string{"KEDA"}},
-		{name: "ScaledObject without its HPA", status: autoscalingv1alpha1.TailoringStatus{
-			Autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{scaledObject("example-app")},
-		}, wantKinds: []string{"KEDA"}},
-		{name: "several autoscalers, with conflicts", status: withAutoscalers(autoscalingv1alpha1.Tailoring{}, 2,
-			vpa("example-app"), hpa("example-app", ""), hpa("keda-hpa-example-app", "example-app"), vpa("other")).Status,
-			wantKinds: []string{"HPA", "KEDA", "VPA"}, wantConflicts: 2},
-		{name: "unknown kinds are ignored", status: autoscalingv1alpha1.TailoringStatus{
-			Autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{{Kind: "ExampleAutoscaler", Name: "example-app"}, {Kind: ""}},
-		}, wantKinds: []string{}},
-		{name: "vpaDetected without an autoscaler entry", status: autoscalingv1alpha1.TailoringStatus{VPADetected: true},
-			wantKinds: []string{"VPA"}},
-		{name: "scaling summary without conflicts", status: autoscalingv1alpha1.TailoringStatus{
-			Scaling: &autoscalingv1alpha1.ScalingSummary{Reason: "No autoscalers."},
-		}, wantKinds: []string{}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			kinds, conflicts := autoscalerSummary(&tt.status)
-			assert.Equal(t, tt.wantKinds, kinds)
-			assert.Equal(t, tt.wantConflicts, conflicts)
-		})
-	}
-}
-
-func TestWorkloadDirection(t *testing.T) {
-	tests := []struct {
-		cpu, mem float64
-		want     string
-	}{
-		{0, 0, directionUnchanged},
-		{1, 0, directionOver},
-		{0, 1, directionOver},
-		{1, 1, directionOver},
-		{-1, 0, directionUnder},
-		{0, -1, directionUnder},
-		{-1, -1, directionUnder},
-		{1, -1, directionMixed},
-		{-1, 1, directionMixed},
-	}
-	for _, tt := range tests {
-		assert.Equal(t, tt.want, workloadDirection(tt.cpu, tt.mem), "cpu %v, memory %v", tt.cpu, tt.mem)
-	}
-}
-
-func TestBuildWorkloadRow(t *testing.T) {
-	type want struct {
-		excluded                 string
-		replicas                 *int32
-		direction                string
-		cpuCurPod, cpuRecPod     float64
-		cpuCur, cpuRec, cpuNet   float64
-		memCurPod, memRecPod     float64
-		memCur, memRec, memNet   float64
-		cpuPercent, memPercent   *float64
-		cpuReclaim, cpuIncrease  float64
-		memReclaim, memIncreased float64
-	}
-	tests := []struct {
-		name string
-		item autoscalingv1alpha1.Tailoring
-		want want
-	}{
-		{name: "no last analysis", item: notAnalyzed("example-namespace", "example-app"), want: want{excluded: excludedNoAnalysis}},
-		{
-			name: "no replica count",
-			item: analyzed("example-namespace", "example-app", "", nil, ctr("app", "1", "1Gi", "500m", "512Mi")),
-			want: want{excluded: excludedNoReplicas},
-		},
-		{
-			name: "negative replicas",
-			item: analyzed("example-namespace", "example-app", "", replicas(-3), ctr("app", "1", "1Gi", "500m", "512Mi")),
-			want: want{excluded: excludedNoReplicas},
-		},
-		{
-			name: "no containers",
-			item: analyzed("example-namespace", "example-app", "", replicas(2)),
-			want: want{excluded: excludedNoCurrentRequest, replicas: replicas(2)},
-		},
-		{
-			name: "no recommendation",
-			item: analyzed("example-namespace", "example-app", "", replicas(2), ctr("app", "1", "1Gi", "", "")),
-			want: want{excluded: excludedNoCurrentRequest, replicas: replicas(2)},
-		},
-		{
-			name: "zero replicas: zero totals, null percentages, direction from the per-pod change",
-			item: analyzed("example-namespace", "example-app", "", replicas(0), ctr("app", "1", "1Gi", "500m", "512Mi")),
-			want: want{
-				replicas: replicas(0), direction: directionOver,
-				cpuCurPod: 1, cpuRecPod: 0.5, memCurPod: 1, memRecPod: 0.5,
-			},
-		},
-		{
-			name: "CPU recommendation only: memory keeps its current request",
-			item: analyzed("example-namespace", "example-app", "", replicas(2), ctr("app", "1", "1Gi", "250m", "")),
-			want: want{
-				replicas: replicas(2), direction: directionOver,
-				cpuCurPod: 1, cpuRecPod: 0.25, cpuCur: 2, cpuRec: 0.5, cpuNet: 1.5, cpuReclaim: 1.5, cpuPercent: ptrFloat(75),
-				memCurPod: 1, memRecPod: 1, memCur: 2, memRec: 2, memPercent: ptrFloat(0),
-			},
-		},
-		{
-			name: "memory recommendation only, no CPU request at all",
-			item: analyzed("example-namespace", "example-app", "", replicas(4), ctr("app", "", "1Gi", "", "1536Mi")),
-			want: want{
-				replicas: replicas(4), direction: directionUnder,
-				memCurPod: 1, memRecPod: 1.5, memCur: 4, memRec: 6, memNet: -2, memIncreased: 2, memPercent: ptrFloat(-50),
-			},
-		},
-		{
-			name: "zero current requests: null percentages",
-			item: analyzed("example-namespace", "example-app", "", replicas(2), ctr("app", "0", "0", "500m", "512Mi")),
-			want: want{
-				replicas: replicas(2), direction: directionUnder,
-				cpuRecPod: 0.5, cpuRec: 1, cpuNet: -1, cpuIncrease: 1,
-				memRecPod: 0.5, memRec: 1, memNet: -1, memIncreased: 1,
-			},
-		},
-		{
-			name: "mixed: CPU down, memory up; a container without a recommendation keeps its request",
-			item: analyzed("example-namespace", "example-app", "", replicas(2),
-				ctr("app", "1", "1Gi", "500m", "2Gi"),
-				ctr("sidecar", "500m", "1Gi", "", ""),
-			),
-			want: want{
-				replicas: replicas(2), direction: directionMixed,
-				cpuCurPod: 1.5, cpuRecPod: 1, cpuCur: 3, cpuRec: 2, cpuNet: 1, cpuReclaim: 1, cpuPercent: ptrFloat(100.0 / 3),
-				memCurPod: 2, memRecPod: 3, memCur: 4, memRec: 6, memNet: -2, memIncreased: 2, memPercent: ptrFloat(-50),
-			},
-		},
-		{
-			name: "opposite container changes cancel out: unchanged net, but reclaimable and increase are kept",
-			item: analyzed("example-namespace", "example-app", "", replicas(1),
-				ctr("app", "1", "1Gi", "500m", "1Gi"),
-				ctr("sidecar", "500m", "1Gi", "1", "1Gi"),
-			),
-			want: want{
-				replicas: replicas(1), direction: directionUnchanged,
-				cpuCurPod: 1.5, cpuRecPod: 1.5, cpuCur: 1.5, cpuRec: 1.5, cpuReclaim: 0.5, cpuIncrease: 0.5, cpuPercent: ptrFloat(0),
-				memCurPod: 2, memRecPod: 2, memCur: 2, memRec: 2, memPercent: ptrFloat(0),
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ts, reason := evaluateSavings(&tt.item)
-			row := buildWorkloadRow(&tt.item, ts, reason, SavingsPricing{})
-			assert.Equal(t, tt.want.replicas, row.Replicas)
-			assert.NotNil(t, row.AutoscalerKinds)
-			if tt.want.excluded != "" {
-				assert.False(t, row.Included)
-				require.NotNil(t, row.ExcludedReason)
-				assert.Equal(t, tt.want.excluded, *row.ExcludedReason)
-				assert.Nil(t, row.Direction)
-				assert.Nil(t, row.CPU)
-				assert.Nil(t, row.Memory)
-				assert.Nil(t, row.Cost)
-				return
-			}
-			assert.True(t, row.Included)
-			assert.Nil(t, row.ExcludedReason)
-			require.NotNil(t, row.Direction)
-			assert.Equal(t, tt.want.direction, *row.Direction)
-			require.NotNil(t, row.CPU)
-			require.NotNil(t, row.Memory)
-			c, m := row.CPU, row.Memory
-			for _, f := range []struct {
-				name      string
-				want, got float64
-			}{
-				{"cpu.currentPerPodCores", tt.want.cpuCurPod, c.CurrentPerPodCores},
-				{"cpu.recommendedPerPodCores", tt.want.cpuRecPod, c.RecommendedPerPodCores},
-				{"cpu.totalRequestedCores", tt.want.cpuCur, c.TotalRequestedCores},
-				{"cpu.totalRecommendedCores", tt.want.cpuRec, c.TotalRecommendedCores},
-				{"cpu.netCores", tt.want.cpuNet, c.NetCores},
-				{"cpu.reclaimableCores", tt.want.cpuReclaim, c.ReclaimableCores},
-				{"cpu.increaseCores", tt.want.cpuIncrease, c.IncreaseCores},
-				{"memory.currentPerPodGiB", tt.want.memCurPod, m.CurrentPerPodGiB},
-				{"memory.recommendedPerPodGiB", tt.want.memRecPod, m.RecommendedPerPodGiB},
-				{"memory.totalRequestedGiB", tt.want.memCur, m.TotalRequestedGiB},
-				{"memory.totalRecommendedGiB", tt.want.memRec, m.TotalRecommendedGiB},
-				{"memory.netGiB", tt.want.memNet, m.NetGiB},
-				{"memory.reclaimableGiB", tt.want.memReclaim, m.ReclaimableGiB},
-				{"memory.increaseGiB", tt.want.memIncreased, m.IncreaseGiB},
-			} {
-				assert.InDelta(t, f.want, f.got, delta, f.name)
-			}
-			assert.InDelta(t, c.TotalRequestedCores-c.TotalRecommendedCores, c.NetCores, delta, "cpu net is requested - recommended")
-			assert.InDelta(t, m.TotalRequestedGiB-m.TotalRecommendedGiB, m.NetGiB, delta, "memory net is requested - recommended")
-			for _, p := range []struct {
-				name      string
-				want, got *float64
-			}{{"cpu.netPercent", tt.want.cpuPercent, c.NetPercent}, {"memory.netPercent", tt.want.memPercent, m.NetPercent}} {
-				if p.want == nil {
-					assert.Nil(t, p.got, p.name)
-					continue
-				}
-				require.NotNil(t, p.got, p.name)
-				assert.InDelta(t, *p.want, *p.got, delta, p.name)
-			}
-		})
-	}
-}
-
-func TestBuildWorkloadRow_Identity(t *testing.T) {
-	item := analyzed("example-namespace", "example-app", "example-cluster", replicas(3), ctr("app", "1", "1Gi", "500m", "512Mi"))
-	item.Spec.Target = autoscalingv1alpha1.TargetRef{Kind: "ExampleKind", Name: "example-workload", Namespace: "workload-namespace", Cluster: "example-cluster"}
-	item = withAutoscalers(item, 1, hpa("example-app", ""), vpa("example-app"))
-	ts, reason := evaluateSavings(&item)
-	row := buildWorkloadRow(&item, ts, reason, SavingsPricing{})
-
-	assert.Equal(t, "example-cluster", row.Cluster)
-	assert.Equal(t, "example-namespace", row.Namespace)
-	assert.Equal(t, "example-app", row.Tailoring)
-	assert.Equal(t, "ExampleKind", row.WorkloadKind, "unknown workload kinds are passed through")
-	assert.Equal(t, "example-workload", row.WorkloadName)
-	assert.Equal(t, "workload-namespace", row.WorkloadNamespace)
-	assert.Equal(t, []string{"HPA", "VPA"}, row.AutoscalerKinds)
-	assert.Equal(t, 1, row.AutoscalerConflicts)
-}
-
 // sumDataset has several clusters, namespaces (one overridden by
 // spec.target.namespace), increases, decreases, zero replicas, partial
 // recommendations and excluded Tailorings.
@@ -342,13 +106,13 @@ func sumDataset() []autoscalingv1alpha1.Tailoring {
 			ctr("app", "3", "1Gi", "1", "4Gi"), ctr("extra", "1", "1Gi", "", "")),
 		analyzed("example-namespace", "g-app", "", replicas(2), ctr("app", "1500m", "1536Mi", "1", "1Gi")),
 		overridden,
-		notAnalyzed("example-namespace", "pending"),
+		notAnalyzed("example-namespace"),
 		analyzed("example-namespace", "no-replicas", "example-cluster", nil, ctr("app", "8", "8Gi", "1", "1Gi")),
 		analyzed("another-namespace", "no-recommendation", "other-cluster", replicas(3), ctr("app", "8", "8Gi", "", "")),
 	}
 }
 
-func addAmounts(sum *SavingsAmounts, w WorkloadSavings) {
+func addAmounts(sum *service.SavingsAmounts, w service.WorkloadSavings) {
 	sum.CPU.ReclaimableCores += w.CPU.ReclaimableCores
 	sum.CPU.IncreaseCores += w.CPU.IncreaseCores
 	sum.CPU.NetCores += w.CPU.NetCores
@@ -359,7 +123,7 @@ func addAmounts(sum *SavingsAmounts, w WorkloadSavings) {
 	sum.Memory.TotalRequestedGiB += w.Memory.TotalRequestedGiB
 	if w.Cost != nil {
 		if sum.Cost == nil {
-			sum.Cost = &CostSavings{}
+			sum.Cost = &service.CostSavings{}
 		}
 		sum.Cost.ReclaimablePerHour += w.Cost.ReclaimablePerHour
 		sum.Cost.IncreasePerHour += w.Cost.IncreasePerHour
@@ -370,7 +134,7 @@ func addAmounts(sum *SavingsAmounts, w WorkloadSavings) {
 	}
 }
 
-func assertAmountsEqual(t *testing.T, want, got SavingsAmounts, msg string) {
+func assertAmountsEqual(t *testing.T, want, got service.SavingsAmounts, msg string) {
 	t.Helper()
 	assert.InDelta(t, want.CPU.ReclaimableCores, got.CPU.ReclaimableCores, delta, msg)
 	assert.InDelta(t, want.CPU.IncreaseCores, got.CPU.IncreaseCores, delta, msg)
@@ -395,9 +159,9 @@ func assertAmountsEqual(t *testing.T, want, got SavingsAmounts, msg string) {
 // up to the totals, byCluster and byNamespace of the savings report.
 func TestWorkloadSavings_AddUpToSavingsReport(t *testing.T) {
 	cpuPrice, memPrice := 0.04, 0.005
-	pricing := SavingsPricing{CPUPricePerCoreHour: &cpuPrice, MemPricePerGiBHour: &memPrice}
+	pricing := service.SavingsPricing{CPUPricePerCoreHour: &cpuPrice, MemPricePerGiBHour: &memPrice}
 	items := sumDataset()
-	report := buildSavingsReport(items, pricing)
+	report := service.BuildSavings(items, pricing)
 	all := workloadReport(t, items, "limit=500&cpuPricePerCoreHour=0.04&memPricePerGiBHour=0.005")
 
 	require.Equal(t, len(items), all.Total)
@@ -406,9 +170,9 @@ func TestWorkloadSavings_AddUpToSavingsReport(t *testing.T) {
 	assert.Equal(t, report.Totals, all.Totals, "same totals, computed identically")
 
 	type nsKey struct{ cluster, namespace string }
-	var total SavingsAmounts
-	clusters := map[string]*SavingsAmounts{}
-	namespaces := map[nsKey]*SavingsAmounts{}
+	var total service.SavingsAmounts
+	clusters := map[string]*service.SavingsAmounts{}
+	namespaces := map[nsKey]*service.SavingsAmounts{}
 	included := 0
 	for _, w := range all.Workloads {
 		if !w.Included {
@@ -417,10 +181,10 @@ func TestWorkloadSavings_AddUpToSavingsReport(t *testing.T) {
 		included++
 		key := nsKey{w.Cluster, w.WorkloadNamespace}
 		if clusters[w.Cluster] == nil {
-			clusters[w.Cluster] = &SavingsAmounts{}
+			clusters[w.Cluster] = &service.SavingsAmounts{}
 		}
 		if namespaces[key] == nil {
-			namespaces[key] = &SavingsAmounts{}
+			namespaces[key] = &service.SavingsAmounts{}
 		}
 		addAmounts(&total, w)
 		addAmounts(clusters[w.Cluster], w)
@@ -469,7 +233,7 @@ func filterDataset() []autoscalingv1alpha1.Tailoring {
 			0, hpa("keda-hpa-worker", "worker"), scaledObject("worker")),
 		stateful,
 		daemon,
-		notAnalyzed("other-namespace", "pending"),
+		notAnalyzed("other-namespace"),
 		analyzed("other-namespace", "Example-Web-Frontend", "other-cluster", nil, ctr("app", "1", "1Gi", "500m", "512Mi")),
 	}
 }
@@ -617,7 +381,7 @@ func TestWorkloadSavings_Pagination(t *testing.T) {
 	})
 
 	t.Run("pages concatenate to the full list", func(t *testing.T) {
-		var got []WorkloadSavings
+		var got []service.WorkloadSavings
 		offset := 0
 		for pages := 0; pages < 10; pages++ {
 			r := workloadReport(t, items, "limit=33&sort=replicas&order=desc&offset="+strconv.Itoa(offset))
@@ -831,7 +595,7 @@ func TestGetWorkloadSavings_Response(t *testing.T) {
 	t.Run("one row", func(t *testing.T) {
 		tl := withAutoscalers(analyzed("example-namespace", "example-app", "example-cluster", replicas(3),
 			ctr("app", "1", "1Gi", "500m", "512Mi")), 1, hpa("example-app", ""), vpa("example-app"))
-		pending := notAnalyzed("example-namespace", "pending")
+		pending := notAnalyzed("example-namespace")
 		rec := httptest.NewRecorder()
 		NewHandler(newFakeClient(&tl, &pending)).GetWorkloadSavings(rec, httptest.NewRequest(http.MethodGet,
 			"/api/v1/analytics/savings/workloads?cpuPricePerCoreHour=0.04&memPricePerGiBHour=0.005&sort=tailoring", nil))
@@ -842,15 +606,15 @@ func TestGetWorkloadSavings_Response(t *testing.T) {
 				Workloads  []map[string]interface{} `json:"workloads"`
 				Total      int                      `json:"total"`
 				NextOffset *int                     `json:"nextOffset"`
-				Tailorings SavingsCounts            `json:"tailorings"`
-				Totals     SavingsAmounts           `json:"totals"`
+				Tailorings service.SavingsCounts    `json:"tailorings"`
+				Totals     service.SavingsAmounts   `json:"totals"`
 			} `json:"data"`
 		}
 		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
 		require.Len(t, resp.Data.Workloads, 2)
 		assert.Equal(t, 2, resp.Data.Total)
 		assert.Nil(t, resp.Data.NextOffset)
-		assert.Equal(t, SavingsCounts{Total: 2, Included: 1, SkippedNoAnalysis: 1}, resp.Data.Tailorings)
+		assert.Equal(t, service.SavingsCounts{Total: 2, Included: 1, SkippedNoAnalysis: 1}, resp.Data.Tailorings)
 		assert.InDelta(t, 1.5, resp.Data.Totals.CPU.NetCores, delta)
 		assert.Equal(t, map[string]interface{}{
 			"cluster":           "example-cluster",
@@ -931,7 +695,7 @@ func TestWorkloadSavings_ExtremeValuesStayEncodable(t *testing.T) {
 		} {
 			assert.False(t, math.IsInf(v, 0) || math.IsNaN(v), "value %v", v)
 		}
-		assert.Equal(t, directionUnchanged, *w.Direction, "the max and min containers cancel out")
+		assert.Equal(t, service.DirectionUnchanged, *w.Direction, "the max and min containers cancel out")
 	}
 	_, err := json.Marshal(r)
 	require.NoError(t, err)

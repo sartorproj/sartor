@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 var errWriteAttempt = errors.New("write attempted through a read-only MCP tool")
@@ -90,7 +91,7 @@ func connectMCP(t *testing.T, h *Handler) *mcp.ClientSession {
 
 // connectMCPWithWrites connects an in-memory MCP client to the MCP server of
 // h with the given write options.
-func connectMCPWithWrites(t *testing.T, h *Handler, writes *MCPWriteOptions) *mcp.ClientSession {
+func connectMCPWithWrites(t *testing.T, h *Handler, writes *service.ApplyOptions) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
@@ -451,7 +452,7 @@ func TestMCP_GetWorkloadMetrics_NoAtelier(t *testing.T) {
 func TestMCP_GetSavingsSummary(t *testing.T) {
 	cs := connectMCP(t, NewHandler(newFakeClient(mcpTestTailorings()...)))
 
-	got := decodeTool[SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, nil))
+	got := decodeTool[service.SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, nil))
 	assert.Equal(t, 2, got.Tailorings.Total)
 	assert.Equal(t, 1, got.Tailorings.Included)
 	assert.Equal(t, 1, got.Tailorings.SkippedNoAnalysis)
@@ -468,12 +469,12 @@ func TestMCP_GetSavingsSummary(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/savings", nil))
 	var resp struct {
-		Data SavingsReport `json:"data"`
+		Data service.SavingsReport `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	assert.Equal(t, resp.Data, got)
 
-	priced := decodeTool[SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, map[string]any{
+	priced := decodeTool[service.SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, map[string]any{
 		"cpuPricePerCoreHour": 0.04, "memPricePerGiBHour": 0.005,
 	}))
 	require.NotNil(t, priced.Totals.Cost)
@@ -486,12 +487,12 @@ func TestMCP_GetSavingsSummary_AtelierPricing(t *testing.T) {
 	cs := connectMCP(t, NewHandler(newFakeClient(append(mcpTestTailorings(), atelier)...)))
 	want := builtinPricing(mustLookup(t, "gcp", ""))
 
-	got := decodeTool[SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, nil))
+	got := decodeTool[service.SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, nil))
 	assert.Equal(t, &want, got.Pricing)
 	require.NotNil(t, got.Totals.Cost)
 	assert.InDelta(t, 0.9**want.CPUPricePerCoreHour+0.75**want.MemPricePerGiBHour, got.Totals.Cost.NetPerHour, 1e-9)
 
-	got = decodeTool[SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, map[string]any{"cpuPricePerCoreHour": 0.5}))
+	got = decodeTool[service.SavingsReport](t, callTool(t, cs, toolGetSavingsSummary, map[string]any{"cpuPricePerCoreHour": 0.5}))
 	want.CPUPricePerCoreHour = ptrFloat(0.5)
 	assert.Equal(t, &want, got.Pricing)
 }

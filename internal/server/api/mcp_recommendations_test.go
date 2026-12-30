@@ -39,9 +39,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 const (
@@ -211,10 +212,10 @@ func newRecEnv(t *testing.T, objs ...client.Object) *recEnv {
 	return env
 }
 
-func (e *recEnv) writeOptions() *MCPWriteOptions {
-	return &MCPWriteOptions{
+func (e *recEnv) writeOptions() *service.ApplyOptions {
+	return &service.ApplyOptions{
 		ControllerNamespace: recCredentialsNS,
-		WorkloadSource:      controller.WorkloadSourceKubernetes,
+		WorkloadSource:      engine.WorkloadSourceKubernetes,
 		NewGitProvider: func(cfg provider.Config) (provider.Provider, error) {
 			e.providers.Add(1)
 			if string(cfg.Secret["token"]) != "example-token" {
@@ -242,21 +243,21 @@ type recSession struct {
 	cs *mcp.ClientSession
 }
 
-func (s *recSession) list(args map[string]any) MCPRecommendationList {
+func (s *recSession) list(args map[string]any) service.RecommendationList {
 	s.t.Helper()
-	return decodeTool[MCPRecommendationList](s.t, callTool(s.t, s.session(), toolListRecommendations, args))
+	return decodeTool[service.RecommendationList](s.t, callTool(s.t, s.session(), toolListRecommendations, args))
 }
 
-func (s *recSession) apply(args map[string]any) MCPApplyResult {
+func (s *recSession) apply(args map[string]any) service.ApplyResult {
 	s.t.Helper()
-	return decodeTool[MCPApplyResult](s.t, callTool(s.t, s.session(), toolApplyRecommendations, args))
+	return decodeTool[service.ApplyResult](s.t, callTool(s.t, s.session(), toolApplyRecommendations, args))
 }
 
 func (s *recSession) session() *mcp.ClientSession {
 	return s.cs
 }
 
-func clustersOf(recs []MCPRecommendation) []string {
+func clustersOf(recs []service.Recommendation) []string {
 	out := make([]string, 0, len(recs))
 	for _, r := range recs {
 		out = append(out, r.Cluster+"/"+r.Target.Name)
@@ -348,23 +349,23 @@ func TestMCP_ListRecommendations_Content(t *testing.T) {
 		recTailoring(recClusterA, "gone", func(t *autoscalingv1alpha1.Tailoring) { t.Status.TargetFound = false }),
 		recTailoring(recClusterA, "rolling", func(t *autoscalingv1alpha1.Tailoring) {
 			t.Status.Conditions = []metav1.Condition{{
-				Type: controller.ConditionTypeReady, Status: metav1.ConditionFalse, Reason: controller.ReasonPodsDisagree,
+				Type: engine.ConditionTypeReady, Status: metav1.ConditionFalse, Reason: engine.ReasonPodsDisagree,
 				LastTransitionTime: metav1.Now(),
 			}}
 		}),
 	)
 	got := connectMCPWithWrites(t, env.h, nil)
-	list := decodeTool[MCPRecommendationList](t, callTool(t, got, toolListRecommendations, map[string]any{"cluster": recClusterA}))
+	list := decodeTool[service.RecommendationList](t, callTool(t, got, toolListRecommendations, map[string]any{"cluster": recClusterA}))
 	assert.False(t, list.ApplyEnabled, "apply_recommendations is not registered")
-	byName := map[string]MCPRecommendation{}
+	byName := map[string]service.Recommendation{}
 	for _, r := range list.Recommendations {
 		byName[r.Target.Name] = r
 	}
 
 	web := byName["web"]
 	assert.Equal(t, recClusterA, web.Cluster)
-	assert.Equal(t, MCPTailoringRef{Namespace: recNamespace, Name: "web-" + recClusterA}, web.Tailoring)
-	assert.Equal(t, MCPTarget{Kind: "Deployment", Name: "web", Namespace: recNamespace, Cluster: recClusterA}, web.Target)
+	assert.Equal(t, service.TailoringRef{Namespace: recNamespace, Name: "web-" + recClusterA}, web.Tailoring)
+	assert.Equal(t, service.Target{Kind: "Deployment", Name: "web", Namespace: recNamespace, Cluster: recClusterA}, web.Target)
 	require.Len(t, web.Containers, 1)
 	assert.Equal(t, "500m", web.Containers[0].Current.Requests.CPU.String())
 	assert.Equal(t, "200m", web.Containers[0].Recommended.Requests.CPU.String())
@@ -387,7 +388,7 @@ func TestMCP_ListRecommendations_Content(t *testing.T) {
 	assert.Equal(t, 4, web.PullRequest.Number)
 
 	for name, reason := range map[string]string{
-		"paused": skipPaused, "ignored": skipIgnored, "pending": skipNoRecommendation, "gone": skipTargetNotFound, "rolling": skipPodsDisagree,
+		"paused": service.SkipPaused, "ignored": service.SkipIgnored, "pending": service.SkipNoRecommendation, "gone": service.SkipTargetNotFound, "rolling": service.SkipPodsDisagree,
 	} {
 		r := byName[name]
 		assert.False(t, r.Applicable, name)
@@ -397,7 +398,7 @@ func TestMCP_ListRecommendations_Content(t *testing.T) {
 	pending := byName["pending"]
 	assert.Empty(t, pending.Containers)
 	assert.NotNil(t, pending.Containers)
-	assert.Equal(t, excludedNoAnalysis, pending.EstimatedSaving.Unavailable)
+	assert.Equal(t, service.ExcludedNoAnalysis, pending.EstimatedSaving.Unavailable)
 	assert.Equal(t, "The Tailoring has not been analyzed yet.", pending.Reason)
 	env.requireNoWrites(t)
 }
@@ -518,7 +519,7 @@ func TestMCP_ApplyRecommendations_ExplicitAllNamespaces(t *testing.T) {
 		assert.True(t, got.DryRun, args)
 		assert.Equal(t, 6, got.Matched, args)
 		assert.Equal(t, 5, got.Planned, args)
-		assert.Equal(t, map[string]int{skipPaused: 1}, got.SkippedByReason, args)
+		assert.Equal(t, map[string]int{service.SkipPaused: 1}, got.SkippedByReason, args)
 		assert.Nil(t, got.NextOffset, args)
 	}
 	env.requireNoWrites(t)
@@ -546,9 +547,9 @@ func TestMCP_ApplyRecommendations_DryRunWritesNothing(t *testing.T) {
 		assert.Zero(t, got.Applied, args)
 		require.Len(t, got.Workloads, 4, args)
 		for _, w := range got.Workloads {
-			assert.Equal(t, applyPlanned, w.Result)
+			assert.Equal(t, service.ResultPlanned, w.Result)
 			assert.Empty(t, w.PullRequest)
-			assert.Equal(t, []MCPResourceChange{
+			assert.Equal(t, []service.ResourceChange{
 				{Container: "app", Field: "requests", Resource: "cpu", From: "500m", To: "200m"},
 				{Container: "app", Field: "requests", Resource: "memory", From: "512Mi", To: "256Mi"},
 				{Container: "app", Field: "limits", Resource: "cpu", From: "1", To: "400m"},
@@ -571,7 +572,7 @@ func TestMCP_ApplyRecommendations_AcrossClusters(t *testing.T) {
 	require.Len(t, got.Workloads, 3)
 	for i, w := range got.Workloads {
 		assert.Equal(t, recClusters[i], w.Cluster)
-		assert.Equal(t, applyApplied, w.Result, w.Message)
+		assert.Equal(t, service.ResultApplied, w.Result, w.Message)
 		assert.Equal(t, "Created", w.Outcome)
 		assert.NotEmpty(t, w.CommitSHA)
 		require.NotNil(t, w.PullRequest)
@@ -647,8 +648,8 @@ func TestMCP_ApplyRecommendations_SkipsIneligible(t *testing.T) {
 		recTailoring(recClusterA, "pending", func(t *autoscalingv1alpha1.Tailoring) { t.Status = autoscalingv1alpha1.TailoringStatus{} }),
 		recTailoring(recClusterA, "gone", func(t *autoscalingv1alpha1.Tailoring) { t.Status.TargetFound = false }),
 		recTailoring(recClusterA, "job", func(t *autoscalingv1alpha1.Tailoring) {
-			t.Status.Conditions = append(t.Status.Conditions, metav1.Condition{Type: controller.ConditionTypeReady, Status: metav1.ConditionTrue,
-				Reason: controller.ReasonTargetImmutable, Message: "It can't be changed."})
+			t.Status.Conditions = append(t.Status.Conditions, metav1.Condition{Type: engine.ConditionTypeReady, Status: metav1.ConditionTrue,
+				Reason: engine.ReasonTargetImmutable, Message: "It can't be changed."})
 		}),
 		invalid, same,
 	)
@@ -659,15 +660,15 @@ func TestMCP_ApplyRecommendations_SkipsIneligible(t *testing.T) {
 	assert.Equal(t, 1, got.Applied)
 	assert.Equal(t, 7, got.Skipped)
 	assert.Equal(t, map[string]int{
-		skipPaused: 1, skipIgnored: 1, skipNoRecommendation: 1, skipTargetNotFound: 1, skipInvalidWriteBack: 1, skipNoChange: 1,
-		skipImmutable: 1,
+		service.SkipPaused: 1, service.SkipIgnored: 1, service.SkipNoRecommendation: 1, service.SkipTargetNotFound: 1, service.SkipInvalidWriteBack: 1, service.SkipNoChange: 1,
+		service.SkipImmutable: 1,
 	}, got.SkippedByReason)
 	for _, w := range got.Workloads {
 		if w.Target.Name == "web" {
-			assert.Equal(t, applyApplied, w.Result)
+			assert.Equal(t, service.ResultApplied, w.Result)
 			continue
 		}
-		assert.Equal(t, applySkipped, w.Result, w.Target.Name)
+		assert.Equal(t, service.ResultSkipped, w.Result, w.Target.Name)
 		assert.NotEmpty(t, w.Message, w.Target.Name)
 		assert.Empty(t, w.Changes, w.Target.Name)
 		assert.Nil(t, w.PullRequest, w.Target.Name)
@@ -689,12 +690,12 @@ func TestMCP_ApplyRecommendations_Flux(t *testing.T) {
 	}{
 		"HelmRelease": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxHelmRelease, HelmValuePath: "resources"}, file: release},
 		"HelmRelease, unknown containers": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxHelmRelease, HelmValuePath: "resources"},
-			file: release, noAnalysis: true, wantReason: skipNoRecommendation},
+			file: release, noAnalysis: true, wantReason: service.SkipNoRecommendation},
 		"HelmRelease, unknown containers with their paths": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxHelmRelease,
 			Containers: []autoscalingv1alpha1.ContainerValuePath{{Name: "app", ValuePath: "resources"}}}, file: release, noAnalysis: true},
 		"Kustomization": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxKustomization}, file: kustomization},
 		"Kustomization, unknown containers": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxKustomization},
-			file: kustomization, noAnalysis: true, wantReason: skipNoRecommendation},
+			file: kustomization, noAnalysis: true, wantReason: service.SkipNoRecommendation},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tl := recTailoring(recClusterA, "web")
@@ -738,16 +739,16 @@ func TestMCP_ApplyRecommendations_HelmNeedsOneContainer(t *testing.T) {
 	}{
 		{name: "single container"},
 		{name: "two recommendations", mutate: []func(*autoscalingv1alpha1.Tailoring){agentRecommended},
-			wantReason: skipInvalidWriteBack, wantMessage: refused},
+			wantReason: service.SkipInvalidWriteBack, wantMessage: refused},
 		{name: "one recommendation but two containers", mutate: []func(*autoscalingv1alpha1.Tailoring){agentUnmeasured},
-			wantReason: skipInvalidWriteBack, wantMessage: refused},
+			wantReason: service.SkipInvalidWriteBack, wantMessage: refused},
 		{name: "the other container is excluded", mutate: []func(*autoscalingv1alpha1.Tailoring){agentUnmeasured, excludeAgent}},
 		{name: "excluded since the last analysis", mutate: []func(*autoscalingv1alpha1.Tailoring){agentRecommended, excludeAgent}},
 		{name: "analysis without an explanation", mutate: []func(*autoscalingv1alpha1.Tailoring){
 			func(t *autoscalingv1alpha1.Tailoring) { t.Status.LastAnalysis.Explanation = nil },
-		}, wantReason: skipNoRecommendation, wantMessage: "wait for the next analysis"},
+		}, wantReason: service.SkipNoRecommendation, wantMessage: "wait for the next analysis"},
 	}
-	for _, source := range []controller.WorkloadSource{controller.WorkloadSourceKubernetes, controller.WorkloadSourceMetrics} {
+	for _, source := range []engine.WorkloadSource{engine.WorkloadSourceKubernetes, engine.WorkloadSourceMetrics} {
 		for _, tt := range tests {
 			t.Run(string(source)+"/"+tt.name, func(t *testing.T) {
 				tl := recTailoring(recClusterA, "web", tt.mutate...)
@@ -763,19 +764,19 @@ func TestMCP_ApplyRecommendations_HelmNeedsOneContainer(t *testing.T) {
 				got := s.apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
 				require.Len(t, got.Workloads, 1)
 				if tt.wantReason != "" {
-					for _, w := range []MCPApplyItem{dry.Workloads[0], got.Workloads[0]} {
-						assert.Equal(t, applySkipped, w.Result)
+					for _, w := range []service.ApplyItem{dry.Workloads[0], got.Workloads[0]} {
+						assert.Equal(t, service.ResultSkipped, w.Result)
 						assert.Equal(t, tt.wantReason, w.Reason)
 						assert.Contains(t, w.Message, tt.wantMessage)
 					}
 					env.requireNoWrites(t)
 					return
 				}
-				assert.Equal(t, applyPlanned, dry.Workloads[0].Result)
+				assert.Equal(t, service.ResultPlanned, dry.Workloads[0].Result)
 				for _, c := range got.Workloads[0].Changes {
 					assert.Equal(t, "app", c.Container)
 				}
-				require.Equal(t, applyApplied, got.Workloads[0].Result, got.Workloads[0].Message)
+				require.Equal(t, service.ResultApplied, got.Workloads[0].Result, got.Workloads[0].Message)
 				content, _ := env.git.File(got.Workloads[0].PullRequest.Branch, tl.Spec.WriteBack.Path)
 				assert.Contains(t, content, "cpu: 200m")
 			})
@@ -795,17 +796,17 @@ func TestMCP_ApplyRecommendations_PartialFailure(t *testing.T) {
 	assert.Equal(t, "Applied 2, failed 1, skipped 0.", got.Message)
 	require.Len(t, got.Workloads, 3)
 
-	assert.Equal(t, applyApplied, got.Workloads[0].Result)
+	assert.Equal(t, service.ResultApplied, got.Workloads[0].Result)
 	assert.Empty(t, got.Workloads[0].Warning)
 
 	failed := got.Workloads[1]
 	assert.Equal(t, recClusterB, failed.Cluster)
-	assert.Equal(t, applyFailed, failed.Result)
+	assert.Equal(t, service.ResultFailed, failed.Result)
 	assert.Contains(t, failed.Message, recPath(recClusterB, "web"))
 	assert.Nil(t, failed.PullRequest)
 
 	noStatus := got.Workloads[2]
-	assert.Equal(t, applyApplied, noStatus.Result, "the pull request exists even though the status was not recorded")
+	assert.Equal(t, service.ResultApplied, noStatus.Result, "the pull request exists even though the status was not recorded")
 	assert.Contains(t, noStatus.Warning, "status update rejected")
 	require.NotNil(t, noStatus.PullRequest)
 	assert.NotEmpty(t, noStatus.PullRequest.URL)
@@ -827,7 +828,7 @@ func TestMCP_ApplyRecommendations_GuardedValues(t *testing.T) {
 
 	got := s.apply(map[string]any{"cluster": recClusterA})
 	require.Len(t, got.Workloads, 1)
-	assert.Equal(t, []MCPResourceChange{
+	assert.Equal(t, []service.ResourceChange{
 		{Container: "app", Field: "requests", Resource: "cpu", From: "500m", To: "250m"},
 		{Container: "app", Field: "requests", Resource: "memory", From: "512Mi", To: "300Mi"},
 		{Container: "app", Field: "limits", Resource: "cpu", From: "1", To: "500m"},
@@ -837,9 +838,9 @@ func TestMCP_ApplyRecommendations_GuardedValues(t *testing.T) {
 }
 
 func TestMCP_ApplyRecommendations_Limits(t *testing.T) {
-	objs := make([]client.Object, 0, 2+maxApplyWorkloads+1+300)
+	objs := make([]client.Object, 0, 2+service.MaxApplyWorkloads+1+300)
 	objs = append(objs, recAtelier(), recSecret())
-	for i := range maxApplyWorkloads + 1 {
+	for i := range service.MaxApplyWorkloads + 1 {
 		objs = append(objs, recTailoring(recClusterA, fmt.Sprintf("web-%02d", i)))
 	}
 	for i := range 300 {
@@ -849,10 +850,10 @@ func TestMCP_ApplyRecommendations_Limits(t *testing.T) {
 	s := env.connect(t)
 
 	plan := s.apply(map[string]any{"cluster": recClusterA})
-	assert.Equal(t, maxApplyWorkloads+1, plan.Matched)
-	assert.Equal(t, maxApplyWorkloads, plan.Planned)
+	assert.Equal(t, service.MaxApplyWorkloads+1, plan.Matched)
+	assert.Equal(t, service.MaxApplyWorkloads, plan.Planned)
 	require.NotNil(t, plan.NextOffset)
-	assert.Equal(t, maxApplyWorkloads, *plan.NextOffset)
+	assert.Equal(t, service.MaxApplyWorkloads, *plan.NextOffset)
 	assert.Contains(t, plan.Message, "call again with offset=20")
 	env.requireNoWrites(t)
 
@@ -860,32 +861,32 @@ func TestMCP_ApplyRecommendations_Limits(t *testing.T) {
 	// the second one continues from nextOffset.
 	args := map[string]any{"labelSelector": "team=example", "dryRun": false, "confirm": true}
 	first := s.apply(args)
-	assert.Equal(t, maxApplyWorkloads, first.Applied)
+	assert.Equal(t, service.MaxApplyWorkloads, first.Applied)
 	require.NotNil(t, first.NextOffset)
-	assert.Equal(t, maxApplyWorkloads, *first.NextOffset)
+	assert.Equal(t, service.MaxApplyWorkloads, *first.NextOffset)
 	assert.Zero(t, first.Skipped, "workloads after the 20th change are not examined")
-	assert.Len(t, env.git.PullRequests(), maxApplyWorkloads)
+	assert.Len(t, env.git.PullRequests(), service.MaxApplyWorkloads)
 
 	args["offset"] = *first.NextOffset
 	second := s.apply(args)
-	assert.Equal(t, maxApplyWorkloads, second.Offset)
+	assert.Equal(t, service.MaxApplyWorkloads, second.Offset)
 	assert.Equal(t, 1, second.Applied)
 	assert.Equal(t, 300, second.Skipped)
 	assert.Nil(t, second.NextOffset)
 	assert.Equal(t, "web-20", second.Workloads[0].Target.Name)
-	assert.Len(t, env.git.PullRequests(), maxApplyWorkloads+1)
+	assert.Len(t, env.git.PullRequests(), service.MaxApplyWorkloads+1)
 
 	again := s.apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
-	assert.Equal(t, maxApplyWorkloads, again.Applied, "re-applying a page is safe")
-	assert.Len(t, env.git.PullRequests(), maxApplyWorkloads+1, "no duplicate pull requests")
+	assert.Equal(t, service.MaxApplyWorkloads, again.Applied, "re-applying a page is safe")
+	assert.Len(t, env.git.PullRequests(), service.MaxApplyWorkloads+1, "no duplicate pull requests")
 	writes := env.writes.Load()
 
 	skipped := s.apply(map[string]any{"cluster": recClusterB, "dryRun": false, "confirm": true})
 	assert.Equal(t, 300, skipped.Matched)
 	assert.Equal(t, 300, skipped.Skipped)
-	assert.Equal(t, map[string]int{skipPaused: 300}, skipped.SkippedByReason)
-	assert.Len(t, skipped.Workloads, maxListedSkips)
-	assert.Equal(t, 300-maxListedSkips, skipped.UnlistedSkipped)
+	assert.Equal(t, map[string]int{service.SkipPaused: 300}, skipped.SkippedByReason)
+	assert.Len(t, skipped.Workloads, service.MaxListedSkips)
+	assert.Equal(t, 300-service.MaxListedSkips, skipped.UnlistedSkipped)
 	assert.Contains(t, skipped.Message, "Nothing was changed")
 	assert.Equal(t, writes, env.writes.Load(), "skipped workloads are not written")
 }
@@ -942,7 +943,7 @@ func TestMCP_ApplyRecommendations_SkipsContainersThatRanShort(t *testing.T) {
 		c.Guards = append(c.Guards, autoscalingv1alpha1.AppliedGuard{Guard: autoscalingv1alpha1.GuardOOMHistory, Resource: "memory"})
 	}))
 	got := env.connect(t).apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
-	assert.Equal(t, map[string]int{skipRanShort: 1}, got.SkippedByReason)
+	assert.Equal(t, map[string]int{service.SkipRanShort: 1}, got.SkippedByReason)
 	require.Len(t, got.Workloads, 1)
 	require.Len(t, got.Workloads[0].Notes["app"], 1)
 	assert.Contains(t, got.Workloads[0].Notes["app"][0], "not written: a safety rail or LimitRange would lower the memory request from 512Mi to 256Mi")
@@ -989,7 +990,7 @@ func TestMCP_Confidence(t *testing.T) {
 			Windows: []autoscalingv1alpha1.WindowUsage{{Window: metav1.Duration{Duration: time.Hour}}},
 		}
 	}), recTailoring(recClusterA, "old"))
-	want := &MCPConfidence{Score: 45, Level: "low", Reasons: reasons}
+	want := &service.Confidence{Score: 45, Level: "low", Reasons: reasons}
 	s := env.connect(t)
 	for _, r := range s.list(map[string]any{}).Recommendations {
 		if r.Target.Name == "web" {
@@ -1000,7 +1001,7 @@ func TestMCP_Confidence(t *testing.T) {
 	}
 	got := s.apply(map[string]any{"workload": "web"})
 	require.Len(t, got.Workloads, 1)
-	assert.Equal(t, applyPlanned, got.Workloads[0].Result)
+	assert.Equal(t, service.ResultPlanned, got.Workloads[0].Result)
 	assert.Equal(t, want, got.Workloads[0].Confidence)
 	assert.NotEmpty(t, got.Workloads[0].Changes)
 }

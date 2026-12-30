@@ -33,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func exampleExplanation() *autoscalingv1alpha1.RecommendationExplanation {
@@ -63,13 +64,13 @@ func exampleExplanation() *autoscalingv1alpha1.RecommendationExplanation {
 	}
 }
 
-func getExplanation(t *testing.T, mux *http.ServeMux, method, path string) (int, Response, ExplanationResponse) {
+func getExplanation(t *testing.T, mux *http.ServeMux, method, path string) (int, Response, service.ExplanationResponse) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
 	var resp Response
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp), rec.Body.String())
-	var data ExplanationResponse
+	var data service.ExplanationResponse
 	if resp.Data != nil {
 		raw, err := json.Marshal(resp.Data)
 		require.NoError(t, err)
@@ -243,9 +244,9 @@ func TestGetPrometheusMetrics_Aggregation(t *testing.T) {
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		return rec.Code, rec.Body.String()
 	}
-	decode := func(t *testing.T, body string) UsageSeriesResponse {
+	decode := func(t *testing.T, body string) service.UsageSeriesResponse {
 		var resp struct {
-			Data UsageSeriesResponse `json:"data"`
+			Data service.UsageSeriesResponse `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(body), &resp), body)
 		return resp.Data

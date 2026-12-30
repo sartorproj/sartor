@@ -18,9 +18,6 @@ package controller
 
 import (
 	"context"
-	"errors"
-	"os"
-	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -33,68 +30,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
 )
-
-func TestResolveControllerNamespace(t *testing.T) {
-	tests := []struct {
-		name string
-		env  string
-		file string
-		err  error
-		want string
-	}{
-		{name: "POD_NAMESPACE wins", env: "sartor", file: "other", want: "sartor"},
-		{name: "POD_NAMESPACE is trimmed", env: " sartor \n", want: "sartor"},
-		{name: "falls back to service account file", file: "sartor-system\n", want: "sartor-system"},
-		{name: "unknown outside the cluster", err: os.ErrNotExist, want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := resolveControllerNamespace(
-				func(string) string { return tt.env },
-				func(string) ([]byte, error) {
-					if tt.err != nil {
-						return nil, tt.err
-					}
-					return []byte(tt.file), nil
-				})
-			if got != tt.want {
-				t.Fatalf("got %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestSecretKeyFor(t *testing.T) {
-	tests := []struct {
-		name         string
-		controllerNS string
-		ref          corev1.SecretReference
-		want         types.NamespacedName
-		wantErr      bool
-	}{
-		{"same namespace", "sartor", corev1.SecretReference{Name: "s", Namespace: "sartor"}, types.NamespacedName{Namespace: "sartor", Name: "s"}, false},
-		{"empty namespace defaults to controller namespace", "sartor", corev1.SecretReference{Name: "s"}, types.NamespacedName{Namespace: "sartor", Name: "s"}, false},
-		{"other namespace rejected", "sartor", corev1.SecretReference{Name: "s", Namespace: "kube-system"}, types.NamespacedName{}, true},
-		{"case differences are different namespaces", "sartor", corev1.SecretReference{Name: "s", Namespace: "Sartor"}, types.NamespacedName{}, true},
-		{"unknown controller namespace fails closed", "", corev1.SecretReference{Name: "s", Namespace: "sartor"}, types.NamespacedName{}, true},
-		{"unknown controller namespace, empty ref namespace", "", corev1.SecretReference{Name: "s"}, types.NamespacedName{}, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := secretKeyFor(tt.controllerNS, tt.ref)
-			if tt.wantErr {
-				if !IsSecretNamespaceError(err) {
-					t.Fatalf("want SecretNamespaceError, got %v", err)
-				}
-				return
-			}
-			if err != nil || got != tt.want {
-				t.Fatalf("got %v, %v; want %v", got, err, tt.want)
-			}
-		})
-	}
-}
 
 // secretGetRecorder builds a fake client that records every Secret Get.
 func secretGetRecorder(t *testing.T, objs ...client.Object) (client.Client, *[]types.NamespacedName) {
@@ -179,14 +116,14 @@ func TestAtelierReconcile_SecretNamespaceRestriction(t *testing.T) {
 			if err := c.Get(context.Background(), types.NamespacedName{Name: "default"}, got); err != nil {
 				t.Fatal(err)
 			}
-			valid := meta.FindStatusCondition(got.Status.Conditions, ConditionTypeSecretRefsValid)
+			valid := meta.FindStatusCondition(got.Status.Conditions, engine.ConditionTypeSecretRefsValid)
 			if valid == nil || valid.Status != tt.wantValid {
 				t.Fatalf("SecretRefsValid = %+v, want %s", valid, tt.wantValid)
 			}
 			if tt.wantValid == metav1.ConditionFalse && valid.Reason != ReasonSecretNamespaceNotAllowed {
 				t.Fatalf("SecretRefsValid reason = %s", valid.Reason)
 			}
-			prom := meta.FindStatusCondition(got.Status.Conditions, ConditionTypePrometheusConnected)
+			prom := meta.FindStatusCondition(got.Status.Conditions, engine.ConditionTypePrometheusConnected)
 			if prom == nil || prom.Reason != tt.wantPromReason {
 				t.Fatalf("PrometheusConnected = %+v, want reason %s", prom, tt.wantPromReason)
 			}
@@ -229,17 +166,5 @@ func TestTailoringReconcile_SecretNamespaceRestriction(t *testing.T) {
 	cond := meta.FindStatusCondition(tl.Status.Conditions, ConditionTypeAnalyzed)
 	if cond == nil || cond.Reason != ReasonSecretNamespaceNotAllowed {
 		t.Fatalf("Analyzed condition = %+v", cond)
-	}
-}
-
-func TestSecretNamespaceError_Message(t *testing.T) {
-	err := error(&SecretNamespaceError{Ref: corev1.SecretReference{Name: "s", Namespace: "x"}, ControllerNamespace: "sartor"})
-	wrapped := errors.Join(errors.New("outer"), err)
-	if !IsSecretNamespaceError(wrapped) {
-		t.Fatal("wrapped error not detected")
-	}
-	unknown := &SecretNamespaceError{Ref: corev1.SecretReference{Name: "s"}}
-	if got := unknown.Error(); got == "" || !strings.Contains(got, PodNamespaceEnv) {
-		t.Fatalf("message %q should mention %s", got, PodNamespaceEnv)
 	}
 }

@@ -36,38 +36,16 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/argocd"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/redact"
+	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 const (
-	// ConditionTypeMetricsSourceConnected indicates connectivity of the
-	// metrics backend, whichever it is.
-	ConditionTypeMetricsSourceConnected = "MetricsSourceConnected"
-	// ConditionTypePrometheusConnected indicates Prometheus connectivity. Only
-	// set when Prometheus is the metrics backend.
-	ConditionTypePrometheusConnected = "PrometheusConnected"
-	// ConditionTypeGitProviderConnected indicates Git provider connectivity.
-	ConditionTypeGitProviderConnected = "GitProviderConnected"
-	// ConditionTypeArgoCDConnected indicates ArgoCD connectivity.
-	ConditionTypeArgoCDConnected = "ArgoCDConnected"
-	// ConditionTypeSecretRefsValid indicates all secretRefs point to Secrets
-	// the controller is allowed to read.
-	ConditionTypeSecretRefsValid = "SecretRefsValid"
-	// ConditionTypeDurationsValid is False when a duration in the spec can't be
-	// read, and absent otherwise.
-	ConditionTypeDurationsValid = "DurationsValid"
-	// ReasonInvalidDuration is the reason of that condition.
-	ReasonInvalidDuration = "InvalidDuration"
-	// ReasonConnected is the reason of a connection that needs no attention.
-	ReasonConnected = "Connected"
-	// ReasonTokenExpiresSoon is the reason of a working Git connection whose
-	// token has to be replaced soon.
-	ReasonTokenExpiresSoon = "TokenExpiresSoon"
-
 	// tokenExpiryNotice is how long before its expiry a token is reported.
 	tokenExpiryNotice = 14 * 24 * time.Hour
 
@@ -86,7 +64,7 @@ type AtelierReconciler struct {
 	// the controller never contacts the Git provider.
 	EnableGitWriteBack bool
 	// NewGitProvider creates the Git provider; defaults to DefaultGitProviderFactory.
-	NewGitProvider GitProviderFactory
+	NewGitProvider engine.GitProviderFactory
 
 	// TargetKinds are the kinds whose state is reported in the status; nil
 	// reports none.
@@ -119,15 +97,15 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	if err := validateSecretRefs(atelier, r.ControllerNamespace); err != nil {
 		logger.Error(err, "Atelier references a Secret outside the controller namespace")
-		r.setCondition(atelier, ConditionTypeSecretRefsValid, metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error())
+		r.setCondition(atelier, engine.ConditionTypeSecretRefsValid, metav1.ConditionFalse, engine.ReasonSecretNamespaceNotAllowed, err.Error())
 	} else {
-		r.setCondition(atelier, ConditionTypeSecretRefsValid, metav1.ConditionTrue, "Valid", "All secretRefs are in the controller namespace")
+		r.setCondition(atelier, engine.ConditionTypeSecretRefsValid, metav1.ConditionTrue, "Valid", "All secretRefs are in the controller namespace")
 	}
 
 	if invalid := unreadableDurations(atelier); invalid != "" {
-		r.setCondition(atelier, ConditionTypeDurationsValid, metav1.ConditionFalse, ReasonInvalidDuration, invalid)
+		r.setCondition(atelier, engine.ConditionTypeDurationsValid, metav1.ConditionFalse, engine.ReasonInvalidDuration, invalid)
 	} else {
-		meta.RemoveStatusCondition(&atelier.Status.Conditions, ConditionTypeDurationsValid)
+		meta.RemoveStatusCondition(&atelier.Status.Conditions, engine.ConditionTypeDurationsValid)
 	}
 
 	metricsConnected := r.updateMetricsSourceStatus(atelier, r.checkMetricsSourceConnection(ctx, atelier))
@@ -145,9 +123,9 @@ func (r *AtelierReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		atelier.Status.LastArgoCDCheck = &metav1.Time{Time: time.Now()}
 
 		if argoCDConnected {
-			r.setCondition(atelier, ConditionTypeArgoCDConnected, metav1.ConditionTrue, ReasonConnected, "ArgoCD connection successful")
+			r.setCondition(atelier, engine.ConditionTypeArgoCDConnected, metav1.ConditionTrue, engine.ReasonConnected, "ArgoCD connection successful")
 		} else {
-			r.setCondition(atelier, ConditionTypeArgoCDConnected, metav1.ConditionFalse, "ConnectionFailed", "Failed to connect to ArgoCD")
+			r.setCondition(atelier, engine.ConditionTypeArgoCDConnected, metav1.ConditionFalse, "ConnectionFailed", "Failed to connect to ArgoCD")
 		}
 	}
 
@@ -193,7 +171,7 @@ func unreadableDurations(atelier *autoscalingv1alpha1.Atelier) string {
 	}
 	check("spec.defaultAnalysisWindow", atelier.Spec.DefaultAnalysisWindow, analysis.DefaultWindow)
 	if atelier.Spec.PRSettings != nil {
-		check("spec.prSettings.cooldownPeriod", atelier.Spec.PRSettings.CooldownPeriod, defaultCooldown)
+		check("spec.prSettings.cooldownPeriod", atelier.Spec.PRSettings.CooldownPeriod, engine.DefaultCooldown)
 	}
 	return strings.Join(invalid, " ")
 }
@@ -210,7 +188,7 @@ func validateSecretRefs(atelier *autoscalingv1alpha1.Atelier, controllerNamespac
 		if ref == nil || ref.Name == "" {
 			continue
 		}
-		if _, err := secretKeyFor(controllerNamespace, *ref); err != nil {
+		if _, err := secretref.Key(controllerNamespace, *ref); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -222,11 +200,11 @@ func validateSecretRefs(atelier *autoscalingv1alpha1.Atelier, controllerNamespac
 // and its status fields are only kept while Prometheus is the backend.
 func (r *AtelierReconciler) updateMetricsSourceStatus(atelier *autoscalingv1alpha1.Atelier, err error) bool {
 	name := factory.DisplayName(atelier)
-	status, reason, message := metav1.ConditionTrue, ReasonConnected, name+" connection successful"
+	status, reason, message := metav1.ConditionTrue, engine.ReasonConnected, name+" connection successful"
 	switch {
 	case err == nil:
-	case IsSecretNamespaceError(err):
-		status, reason, message = metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error()
+	case secretref.IsNamespaceError(err):
+		status, reason, message = metav1.ConditionFalse, engine.ReasonSecretNamespaceNotAllowed, err.Error()
 	default:
 		status, reason, message = metav1.ConditionFalse, "ConnectionFailed", fmt.Sprintf("Failed to connect to %s: %v", name, err)
 	}
@@ -234,14 +212,14 @@ func (r *AtelierReconciler) updateMetricsSourceStatus(atelier *autoscalingv1alph
 	now := &metav1.Time{Time: time.Now()}
 	st := &atelier.Status
 	st.MetricsSourceType, st.MetricsSourceConnected, st.LastMetricsSourceCheck = atelier.Spec.MetricsSourceType(), err == nil, now
-	r.setCondition(atelier, ConditionTypeMetricsSourceConnected, status, reason, message)
+	r.setCondition(atelier, engine.ConditionTypeMetricsSourceConnected, status, reason, message)
 
 	if st.MetricsSourceType == autoscalingv1alpha1.MetricsSourcePrometheus {
 		st.PrometheusConnected, st.LastPrometheusCheck = err == nil, now
-		r.setCondition(atelier, ConditionTypePrometheusConnected, status, reason, message)
+		r.setCondition(atelier, engine.ConditionTypePrometheusConnected, status, reason, message)
 	} else {
 		st.PrometheusConnected, st.LastPrometheusCheck = false, nil
-		meta.RemoveStatusCondition(&st.Conditions, ConditionTypePrometheusConnected)
+		meta.RemoveStatusCondition(&st.Conditions, engine.ConditionTypePrometheusConnected)
 	}
 	return err == nil
 }
@@ -272,18 +250,18 @@ func (r *AtelierReconciler) updateGitProviderStatus(atelier *autoscalingv1alpha1
 	atelier.Status.GitProviderConnected = err == nil
 	atelier.Status.LastGitProviderCheck = &metav1.Time{Time: now}
 
-	status, reason, message := metav1.ConditionTrue, ReasonConnected, "Git provider connection successful"
+	status, reason, message := metav1.ConditionTrue, engine.ReasonConnected, "Git provider connection successful"
 	switch expiry := connection.TokenExpiresAt; {
-	case IsSecretNamespaceError(err):
-		status, reason, message = metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error()
+	case secretref.IsNamespaceError(err):
+		status, reason, message = metav1.ConditionFalse, engine.ReasonSecretNamespaceNotAllowed, err.Error()
 	case err != nil:
 		status, reason = metav1.ConditionFalse, "ConnectionFailed"
 		message = shorten(redact.Text(fmt.Sprintf("Failed to connect to Git provider: %v", err)))
 	case expiry != nil && expiry.Before(now.Add(tokenExpiryNotice)):
-		reason, message = ReasonTokenExpiresSoon, fmt.Sprintf(
+		reason, message = engine.ReasonTokenExpiresSoon, fmt.Sprintf(
 			"Git provider connection successful, but the token expires on %s: replace it in the Secret before then", expiry.UTC().Format(time.DateOnly))
 	}
-	r.setCondition(atelier, ConditionTypeGitProviderConnected, status, reason, message)
+	r.setCondition(atelier, engine.ConditionTypeGitProviderConnected, status, reason, message)
 }
 
 // shorten limits a message that repeats the answer of a server. The API server
@@ -300,7 +278,7 @@ func shorten(message string) string {
 func (r *AtelierReconciler) checkGitProviderConnection(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Connection, error) {
 	logger := log.FromContext(ctx)
 
-	gitProvider, err := newGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
+	gitProvider, err := engine.NewGitProvider(ctx, r.Client, atelier, r.ControllerNamespace, r.NewGitProvider)
 	if err != nil {
 		logger.Error(err, "Failed to create Git provider")
 		return provider.Connection{}, err
@@ -326,7 +304,7 @@ func (r *AtelierReconciler) checkArgoCDConnection(ctx context.Context, atelier *
 		cfg.ServerURL = atelier.Spec.ArgoCD.ServerURL
 
 		if atelier.Spec.ArgoCD.SecretRef != nil {
-			secret, err := getCredentialSecret(ctx, r.Client, r.ControllerNamespace, *atelier.Spec.ArgoCD.SecretRef)
+			secret, err := secretref.Get(ctx, r.Client, r.ControllerNamespace, *atelier.Spec.ArgoCD.SecretRef)
 			if err != nil {
 				logger.Error(err, "Failed to get ArgoCD secret")
 				return false

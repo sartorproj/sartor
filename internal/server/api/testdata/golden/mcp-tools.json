@@ -1,0 +1,493 @@
+{
+ "read-only": [
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "Get GPU report"
+   },
+   "description": "Get how the GPUs of every cluster in the metrics are used, from the last discovery scan: per workload the usage, a recommendation (idle, mostlyIdle, fewerGPUs, smallerGPU, mig, timeSlicing, fits, neverRan or notMeasured) with its confidence, message and notes, and per node whether it is freed, replaced by a smaller machine or stays, with what blocks it. savings are amounts of money for whole nodes that are removed or replaced. efficiency is GPU hours that become free on nodes that stay, which doesn't lower the bill: never report it as money. Do not add the amounts to CPU and memory savings, because they overlap. Nothing is applied. Needs a server with --auto-discover.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "type": "object"
+   },
+   "name": "get_gpu_report",
+   "title": "Get GPU report"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "Get savings summary"
+   },
+   "description": "Summarize the request changes recommended by the last analysis of every Tailoring, multiplied by the replica count: reclaimable, increased and net CPU cores and memory GiB, in total, per cluster and per workload namespace, plus how many Tailorings were included or skipped and why. Optional hourly prices add cost figures; the Atelier's spec.pricing is the default.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cpuPricePerCoreHour": {
+      "description": "Optional price of one CPU core per hour, to add cost figures.",
+      "type": [
+       "null",
+       "number"
+      ]
+     },
+     "memPricePerGiBHour": {
+      "description": "Optional price of one GiB of memory per hour, to add cost figures.",
+      "type": [
+       "null",
+       "number"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "name": "get_savings_summary",
+   "title": "Get savings summary"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "Get Tailoring"
+   },
+   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Name of the Tailoring, as returned by list_tailorings.",
+      "type": "string"
+     },
+     "namespace": {
+      "description": "Namespace of the Tailoring (not necessarily of the workload).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "namespace",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "get_tailoring",
+   "title": "Get Tailoring"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "Get workload usage metrics"
+   },
+   "description": "Query the metrics source for the measured CPU (cores) or memory (MiB) usage of one container of a workload over a time window, aggregated across all pods of the workload at each of about 200 steps: max (busiest pod, the default), avg or sum. include [\"podCount\"] adds the number of pods with samples at each step. Points with gap: true have no value because no pod had samples for more than 15 minutes (or one step, when that is longer), or, for CronJobs, Jobs and other kinds with runs, because no run was going on. This is live usage, not a recommendation; use get_tailoring for recommendations.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "aggregation": {
+      "description": "How to combine the pods at each step: max (busiest pod, default), avg or sum.",
+      "enum": [
+       "max",
+       "avg",
+       "sum"
+      ],
+      "type": "string"
+     },
+     "cluster": {
+      "description": "Cluster of the workload; required when the Atelier sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute, otherwise must be omitted.",
+      "type": "string"
+     },
+     "component": {
+      "description": "Component of the workload, as in the target of the Tailoring. Only needed when several of its components have a container of this name.",
+      "type": "string"
+     },
+     "container": {
+      "description": "Name of the container in the workload's pods.",
+      "type": "string"
+     },
+     "include": {
+      "description": "Extra series: podCount adds the number of pods with samples at each step.",
+      "items": {
+       "enum": [
+        "podCount"
+       ],
+       "type": "string"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     },
+     "kind": {
+      "description": "Kind of the workload: Deployment (default), StatefulSet, DaemonSet, or another kind that an analyzed Tailoring targets.",
+      "type": "string"
+     },
+     "namespace": {
+      "description": "Namespace of the workload.",
+      "type": "string"
+     },
+     "resource": {
+      "description": "cpu (in cores) or memory (in MiB).",
+      "enum": [
+       "cpu",
+       "memory"
+      ],
+      "type": "string"
+     },
+     "window": {
+      "description": "How far back to query, as a Go duration such as 30m, 6h or 168h. Default 1h, at most 744h (31 days).",
+      "type": "string"
+     },
+     "workload": {
+      "description": "Name of the workload, such as a Deployment, not of a pod.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "namespace",
+     "workload",
+     "container",
+     "resource"
+    ],
+    "type": "object"
+   },
+   "name": "get_workload_metrics",
+   "title": "Get workload usage metrics"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "List recommendations"
+   },
+   "description": "List the recommendations of the last analysis per workload, filtered by cluster, namespace, workload and labelSelector (all optional). Filters are combined with AND and match across all clusters known to this server: cluster matches spec.target.cluster, namespace the target workload's namespace, workload the target workload's name and labelSelector the labels of the Tailoring object (not of the workload). cluster, namespace and workload accept glob patterns (*, ?, [a-z]). Each entry has the cluster, the Tailoring, the target workload, the current and recommended requests/limits per container, the estimated saving ((current - recommended requests) x replicas, in cores and GiB), a short reason from the explanation, the applied recommendation policy (memory and cpu limit policy, memory request percentile, runtime memory cap guard, and where it was configured), the namespace's LimitRange constraints, per container the guards (peak-pod memory, observed peak, runtime memory cap, autoscaler, LimitRange, node size) with whether each changed a value, and warnings to act on, and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, ignored, targetNotFound, podsDisagree, targetChanged, targetUnknown, otherTargetPullRequest, ownerTargeted, resourcesOverridden). Results are sorted by cluster, namespace and workload and paginated: at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cluster": {
+      "description": "Cluster name or glob pattern (*, ?, [a-z]) matched against spec.target.cluster. Omit for all clusters.",
+      "type": "string"
+     },
+     "labelSelector": {
+      "description": "Kubernetes label selector, such as team=example or tier in (web,api), matched against the labels of the Tailoring objects, not of the workloads.",
+      "type": "string"
+     },
+     "limit": {
+      "description": "Page size, 1 to 200. Default 50.",
+      "type": "integer"
+     },
+     "namespace": {
+      "description": "Namespace name or glob pattern (*, ?, [a-z]) of the target workload (spec.target.namespace, else the Tailoring's namespace). Omit for all namespaces.",
+      "type": "string"
+     },
+     "offset": {
+      "description": "Number of matching workloads to skip, from nextOffset of the previous page.",
+      "type": "integer"
+     },
+     "workload": {
+      "description": "Target workload name or glob pattern (*, ?, [a-z]), matched in every cluster.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_recommendations",
+   "title": "List recommendations"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "List Tailorings"
+   },
+   "description": "List the Tailorings (one per right-sized workload), optionally in one namespace. Each entry has the Tailoring name and namespace, the target workload (kind, name, namespace, cluster), its state (mode active/paused, Ready and Analyzed conditions, pull request state) and, per container, the current and the recommended CPU/memory requests and limits of the last analysis. Use get_tailoring for the full status and the explanation of one Tailoring.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "namespace": {
+      "description": "Only list the Tailorings in this namespace. Omit to list all namespaces.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_tailorings",
+   "title": "List Tailorings"
+  }
+ ],
+ "read-only instructions": "Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.\nA Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its last analysis records the\ncurrent and recommended requests/limits of each container and how they were calculated.\nStart with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),\nuse get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured\nusage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used.\nAll tools are read-only.",
+ "with writes": [
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true,
+    "readOnlyHint": false,
+    "title": "Apply recommendations"
+   },
+   "description": "Write the recommendations of the workloads matching the filters to Git, through the same write-back as the controller: one pull request (merge request on GitLab) per Tailoring on its own branch, an open one is updated instead of duplicated, and values are bounded by the safety rails and the FitProfile's maxChangePercent; the written values satisfy the namespace's LimitRange and keep each memory limit at or above its runtime memory cap floor (notes lists what that changed). Filters are combined with AND and match across all clusters known to this server: cluster matches spec.target.cluster, namespace the target workload's namespace, workload the target workload's name and labelSelector the labels of the Tailoring object (not of the workload). cluster, namespace and workload accept glob patterns (*, ?, [a-z]). At least one filter that can exclude workloads is required, unless namespace is exactly \"*\", which applies in every namespace. By default (dryRun=true), or without confirm=true, it returns the plan (each workload and every value from -\u003e to) and changes nothing. With dryRun=false and confirm=true it writes and returns per workload applied (with the pull request and commit), skipped (with the reason) or failed (with the error). Paused and ignored Tailorings, Tailorings without a recommendation and unchanged values are skipped. Matching workloads are handled in order; one call stops after 20 workloads that change and returns nextOffset: call again with the same arguments and offset=nextOffset for the next ones.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cluster": {
+      "description": "Cluster name or glob pattern (*, ?, [a-z]) matched against spec.target.cluster. Omit for all clusters.",
+      "type": "string"
+     },
+     "confirm": {
+      "description": "Must be true, together with dryRun=false, to write to Git.",
+      "type": "boolean"
+     },
+     "dryRun": {
+      "description": "Default true: return the plan and change nothing. Set false together with confirm=true to write.",
+      "type": [
+       "null",
+       "boolean"
+      ]
+     },
+     "labelSelector": {
+      "description": "Kubernetes label selector, such as team=example or tier in (web,api), matched against the labels of the Tailoring objects, not of the workloads.",
+      "type": "string"
+     },
+     "namespace": {
+      "description": "Namespace name or glob pattern (*, ?, [a-z]) of the target workload (spec.target.namespace, else the Tailoring's namespace). Omit for all namespaces.",
+      "type": "string"
+     },
+     "offset": {
+      "description": "Number of matching workloads to skip, from nextOffset of the previous call.",
+      "type": "integer"
+     },
+     "workload": {
+      "description": "Target workload name or glob pattern (*, ?, [a-z]), matched in every cluster.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "apply_recommendations",
+   "title": "Apply recommendations"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "Get GPU report"
+   },
+   "description": "Get how the GPUs of every cluster in the metrics are used, from the last discovery scan: per workload the usage, a recommendation (idle, mostlyIdle, fewerGPUs, smallerGPU, mig, timeSlicing, fits, neverRan or notMeasured) with its confidence, message and notes, and per node whether it is freed, replaced by a smaller machine or stays, with what blocks it. savings are amounts of money for whole nodes that are removed or replaced. efficiency is GPU hours that become free on nodes that stay, which doesn't lower the bill: never report it as money. Do not add the amounts to CPU and memory savings, because they overlap. Nothing is applied. Needs a server with --auto-discover.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "type": "object"
+   },
+   "name": "get_gpu_report",
+   "title": "Get GPU report"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "Get savings summary"
+   },
+   "description": "Summarize the request changes recommended by the last analysis of every Tailoring, multiplied by the replica count: reclaimable, increased and net CPU cores and memory GiB, in total, per cluster and per workload namespace, plus how many Tailorings were included or skipped and why. Optional hourly prices add cost figures; the Atelier's spec.pricing is the default.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cpuPricePerCoreHour": {
+      "description": "Optional price of one CPU core per hour, to add cost figures.",
+      "type": [
+       "null",
+       "number"
+      ]
+     },
+     "memPricePerGiBHour": {
+      "description": "Optional price of one GiB of memory per hour, to add cost figures.",
+      "type": [
+       "null",
+       "number"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "name": "get_savings_summary",
+   "title": "Get savings summary"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "Get Tailoring"
+   },
+   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Name of the Tailoring, as returned by list_tailorings.",
+      "type": "string"
+     },
+     "namespace": {
+      "description": "Namespace of the Tailoring (not necessarily of the workload).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "namespace",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "get_tailoring",
+   "title": "Get Tailoring"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "Get workload usage metrics"
+   },
+   "description": "Query the metrics source for the measured CPU (cores) or memory (MiB) usage of one container of a workload over a time window, aggregated across all pods of the workload at each of about 200 steps: max (busiest pod, the default), avg or sum. include [\"podCount\"] adds the number of pods with samples at each step. Points with gap: true have no value because no pod had samples for more than 15 minutes (or one step, when that is longer), or, for CronJobs, Jobs and other kinds with runs, because no run was going on. This is live usage, not a recommendation; use get_tailoring for recommendations.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "aggregation": {
+      "description": "How to combine the pods at each step: max (busiest pod, default), avg or sum.",
+      "enum": [
+       "max",
+       "avg",
+       "sum"
+      ],
+      "type": "string"
+     },
+     "cluster": {
+      "description": "Cluster of the workload; required when the Atelier sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute, otherwise must be omitted.",
+      "type": "string"
+     },
+     "component": {
+      "description": "Component of the workload, as in the target of the Tailoring. Only needed when several of its components have a container of this name.",
+      "type": "string"
+     },
+     "container": {
+      "description": "Name of the container in the workload's pods.",
+      "type": "string"
+     },
+     "include": {
+      "description": "Extra series: podCount adds the number of pods with samples at each step.",
+      "items": {
+       "enum": [
+        "podCount"
+       ],
+       "type": "string"
+      },
+      "type": [
+       "null",
+       "array"
+      ]
+     },
+     "kind": {
+      "description": "Kind of the workload: Deployment (default), StatefulSet, DaemonSet, or another kind that an analyzed Tailoring targets.",
+      "type": "string"
+     },
+     "namespace": {
+      "description": "Namespace of the workload.",
+      "type": "string"
+     },
+     "resource": {
+      "description": "cpu (in cores) or memory (in MiB).",
+      "enum": [
+       "cpu",
+       "memory"
+      ],
+      "type": "string"
+     },
+     "window": {
+      "description": "How far back to query, as a Go duration such as 30m, 6h or 168h. Default 1h, at most 744h (31 days).",
+      "type": "string"
+     },
+     "workload": {
+      "description": "Name of the workload, such as a Deployment, not of a pod.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "namespace",
+     "workload",
+     "container",
+     "resource"
+    ],
+    "type": "object"
+   },
+   "name": "get_workload_metrics",
+   "title": "Get workload usage metrics"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "List recommendations"
+   },
+   "description": "List the recommendations of the last analysis per workload, filtered by cluster, namespace, workload and labelSelector (all optional). Filters are combined with AND and match across all clusters known to this server: cluster matches spec.target.cluster, namespace the target workload's namespace, workload the target workload's name and labelSelector the labels of the Tailoring object (not of the workload). cluster, namespace and workload accept glob patterns (*, ?, [a-z]). Each entry has the cluster, the Tailoring, the target workload, the current and recommended requests/limits per container, the estimated saving ((current - recommended requests) x replicas, in cores and GiB), a short reason from the explanation, the applied recommendation policy (memory and cpu limit policy, memory request percentile, runtime memory cap guard, and where it was configured), the namespace's LimitRange constraints, per container the guards (peak-pod memory, observed peak, runtime memory cap, autoscaler, LimitRange, node size) with whether each changed a value, and warnings to act on, and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, ignored, targetNotFound, podsDisagree, targetChanged, targetUnknown, otherTargetPullRequest, ownerTargeted, resourcesOverridden). Results are sorted by cluster, namespace and workload and paginated: at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cluster": {
+      "description": "Cluster name or glob pattern (*, ?, [a-z]) matched against spec.target.cluster. Omit for all clusters.",
+      "type": "string"
+     },
+     "labelSelector": {
+      "description": "Kubernetes label selector, such as team=example or tier in (web,api), matched against the labels of the Tailoring objects, not of the workloads.",
+      "type": "string"
+     },
+     "limit": {
+      "description": "Page size, 1 to 200. Default 50.",
+      "type": "integer"
+     },
+     "namespace": {
+      "description": "Namespace name or glob pattern (*, ?, [a-z]) of the target workload (spec.target.namespace, else the Tailoring's namespace). Omit for all namespaces.",
+      "type": "string"
+     },
+     "offset": {
+      "description": "Number of matching workloads to skip, from nextOffset of the previous page.",
+      "type": "integer"
+     },
+     "workload": {
+      "description": "Target workload name or glob pattern (*, ?, [a-z]), matched in every cluster.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_recommendations",
+   "title": "List recommendations"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true,
+    "title": "List Tailorings"
+   },
+   "description": "List the Tailorings (one per right-sized workload), optionally in one namespace. Each entry has the Tailoring name and namespace, the target workload (kind, name, namespace, cluster), its state (mode active/paused, Ready and Analyzed conditions, pull request state) and, per container, the current and the recommended CPU/memory requests and limits of the last analysis. Use get_tailoring for the full status and the explanation of one Tailoring.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "namespace": {
+      "description": "Only list the Tailorings in this namespace. Omit to list all namespaces.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_tailorings",
+   "title": "List Tailorings"
+  }
+ ],
+ "with writes instructions": "Sartor right-sizes the CPU and memory requests and limits of Kubernetes workloads.\nA Tailoring targets one workload (Deployment, StatefulSet or DaemonSet); its last analysis records the\ncurrent and recommended requests/limits of each container and how they were calculated.\nStart with list_tailorings or list_recommendations (filter by cluster, namespace, workload or label selector),\nuse get_tailoring for the full status and explanation of one Tailoring, get_workload_metrics for the measured\nusage of a container, and get_savings_summary for the cluster-wide request changes. get_gpu_report tells how GPUs are used.\napply_recommendations writes recommendations to Git as pull requests. Always call it first with dryRun=true\n(the default), show the plan to the user, and only call it with dryRun=false and confirm=true once the user\nhas approved that exact plan."
+}

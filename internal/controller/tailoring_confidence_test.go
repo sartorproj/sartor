@@ -138,20 +138,4 @@ func TestPrepareWriteBack_LowConfidence(t *testing.T) {
 	f.reconciler.reconcileGitOps(ctx, tl, atelier, wbLive(), logr.Discard())
 	assert.Zero(t, f.git.Commits())
 	assert.Equal(t, ReasonWriteBackSkipped, reason(tl, ConditionTypeReady))
-
-	tl.Status.LastAnalysis.Confidence.Level = autoscalingv1alpha1.ConfidenceMedium
-	assert.Nil(t, lowConfidenceHold(tl, atelier))
-	tl.Status.LastAnalysis.Confidence = nil
-	assert.Nil(t, lowConfidenceHold(tl, atelier), "analyzed before confidence was introduced")
-}
-
-func TestWithoutHeld(t *testing.T) {
-	values := func() *writer.ResourceValues { return &writer.ResourceValues{CPU: q("1"), Memory: q("1Gi")} }
-	got := withoutHeld(map[string]map[string]writer.VPABounds{"example": {
-		"app": {MinAllowed: values(), MaxAllowed: values()}, "sidecar": {MinAllowed: values()},
-	}}, map[string][]string{"app": {"cpu"}, "gone": {"cpu", "memory"}})
-	memory := &writer.ResourceValues{Memory: q("1Gi")}
-	assert.Equal(t, map[string]map[string]writer.VPABounds{"example": {
-		"app": {MinAllowed: memory, MaxAllowed: memory}, "sidecar": {MinAllowed: values()},
-	}}, got)
 }

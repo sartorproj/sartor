@@ -4,7 +4,6 @@ name: Images
 # Pull requests build (and smoke-test amd64) without pushing; pushes to main and v* tags push to GHCR.
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
     tags:

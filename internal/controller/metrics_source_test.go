@@ -20,18 +20,14 @@ import (
 	"context"
 	"testing"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	metricsapi "github.com/sartorproj/sartor/internal/metrics"
-	"github.com/sartorproj/sartor/internal/metrics/metricstest"
 )
 
 // TestTailoringReconcile_MetricsSourceErrors pins the condition reasons and
@@ -83,29 +79,4 @@ func TestTailoringReconcile_MetricsSourceErrors(t *testing.T) {
 			assert.Equal(t, tt.wantMessage, cond.Message)
 		})
 	}
-}
-
-// TestMetricsSource_AnyBackend runs the controller's readers against a source
-// that is not Prometheus and supports only part of the interface.
-func TestMetricsSource_AnyBackend(t *testing.T) {
-	ctx := context.Background()
-	cpu := resource.MustParse("250m")
-	src := &metricstest.Source{
-		GetWorkloadStateFunc: func(context.Context, string, metricsapi.Workload) (*metricsapi.WorkloadState, error) {
-			return &metricsapi.WorkloadState{Exists: true, Pods: 1, Containers: map[string]metricsapi.ContainerResources{
-				"app": {Requests: metricsapi.ResourceValues{CPU: &cpu}},
-			}}, nil
-		},
-	}
-	tl := mmTailoring("web")
-
-	r := &TailoringReconciler{WorkloadSource: WorkloadSourceMetrics}
-	_, view, err := r.readWorkload(ctx, tl, src, logr.Discard())
-	require.NoError(t, err)
-	assert.Equal(t, "250m", view.Current["app"].Requests.CPU.String())
-
-	want := metricsapi.Workload{Kind: "Deployment", Name: "web"}
-	assert.Equal(t, []metricstest.Call{
-		{Method: "GetWorkloadState", Namespace: tl.TargetNamespace(), Workload: want},
-	}, src.Calls())
 }

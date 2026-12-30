@@ -36,8 +36,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -67,7 +69,7 @@ func main() {
 	flag.StringVar(&corsAllowedOrigins, "cors-allowed-origins", "",
 		"Comma-separated origins allowed to call the API cross-origin (e.g. https://sartor.example.com). "+
 			"Empty (default) disables CORS; serve the UI same-origin instead. Use \"*\" to allow any origin.")
-	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
+	flag.StringVar(&workloadSourceFlag, "workload-source", string(engine.WorkloadSourceKubernetes),
 		"The controller's --workload-source (kubernetes or metrics). apply_recommendations writes back with "+
 			"the same rules as the controller; only used with --mcp-allow-writes.")
 	flag.StringVar(&targetKindsConfig, targetkind.ConfigFlag, "", targetkind.ConfigFlagUsage)
@@ -103,12 +105,12 @@ func main() {
 	background, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
 
-	workloadSource, err := controller.ParseWorkloadSource(workloadSourceFlag)
+	workloadSource, err := engine.ParseWorkloadSource(workloadSourceFlag)
 	if err != nil {
 		setupLog.Error(err, "invalid --workload-source")
 		os.Exit(1)
 	}
-	controllerNamespace := controller.ResolveControllerNamespace()
+	controllerNamespace := secretref.ResolveControllerNamespace()
 
 	origins := api.ParseOrigins(corsAllowedOrigins)
 	if enableCORS && len(origins) == 0 {
@@ -125,7 +127,7 @@ func main() {
 	handler := &swapHandler{}
 	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP}
 	if access.mcpAllowWrites {
-		options.mcpWrites = &api.MCPWriteOptions{
+		options.mcpWrites = &service.ApplyOptions{
 			ControllerNamespace: controllerNamespace, WorkloadSource: workloadSource, TargetKinds: targetKinds,
 		}
 	}
@@ -185,7 +187,7 @@ type handlerOptions struct {
 	corsOrigins []string
 	enableMCP   bool
 	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
-	mcpWrites *api.MCPWriteOptions
+	mcpWrites *service.ApplyOptions
 }
 
 // logMCP says at startup who can use the MCP server. mcpAuth is the deprecated

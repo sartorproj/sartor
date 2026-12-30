@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 const testMiB = 1024 * 1024
@@ -152,9 +153,9 @@ func newForecastHandler(promURL, clusterLabel string) *Handler {
 }
 
 type forecastBody struct {
-	Success bool             `json:"success"`
-	Error   string           `json:"error"`
-	Data    ForecastResponse `json:"data"`
+	Success bool                     `json:"success"`
+	Error   string                   `json:"error"`
+	Data    service.ForecastResponse `json:"data"`
 }
 
 func forecastParams(overrides ...string) url.Values {
@@ -511,35 +512,18 @@ func TestGetPrometheusForecast_Cancellation(t *testing.T) {
 		prom := newFakeForecastProm(t, dailyUsage)
 		prom.delay = 10 * time.Second
 		h := newForecastHandler(prom.URL, "")
-		h.forecastTimeout = 100 * time.Millisecond
+		h.service.ForecastTimeout = 100 * time.Millisecond
 		start := time.Now()
 		status, body := getForecast(t, h, context.Background(), forecastParams())
 		assert.Equal(t, http.StatusGatewayTimeout, status)
 		assert.Contains(t, body.Error, "deadline exceeded")
 		assert.Less(t, time.Since(start), 5*time.Second)
 	})
-	t.Run("busy forecast slots time out", func(t *testing.T) {
-		prom := newFakeForecastProm(t, dailyUsage)
-		h := newForecastHandler(prom.URL, "")
-		h.forecastTimeout = 500 * time.Millisecond
-		for range maxConcurrentForecasts {
-			h.forecastSlots <- struct{}{}
-		}
-		status, body := getForecast(t, h, context.Background(), forecastParams())
-		assert.Equal(t, http.StatusGatewayTimeout, status)
-		assert.Contains(t, body.Error, "deadline exceeded")
-
-		for range maxConcurrentForecasts {
-			<-h.forecastSlots
-		}
-		status, body = getForecast(t, h, context.Background(), forecastParams())
-		require.Equal(t, http.StatusOK, status, body.Error)
-	})
 	t.Run("concurrent requests share the slots", func(t *testing.T) {
 		prom := newFakeForecastProm(t, dailyUsage)
 		h := newForecastHandler(prom.URL, "")
 		var wg sync.WaitGroup
-		statuses := make([]int, 3*maxConcurrentForecasts)
+		statuses := make([]int, 12)
 		for i := range statuses {
 			wg.Add(1)
 			go func() {
@@ -551,6 +535,5 @@ func TestGetPrometheusForecast_Cancellation(t *testing.T) {
 		for i, status := range statuses {
 			assert.Equal(t, http.StatusOK, status, "request %d", i)
 		}
-		assert.Empty(t, h.forecastSlots, "every slot is released")
 	})
 }

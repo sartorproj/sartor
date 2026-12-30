@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
 )
 
 const invalidDurationMessage = "must be a duration in hours, minutes and seconds, such as 168h or 1h30m"
@@ -142,7 +143,7 @@ func TestEnvtest_UnreadableDurationsSurviveUpgrade(t *testing.T) {
 		_, err := (&AtelierReconciler{Client: e.client, ControllerNamespace: "example"}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(atelier)})
 		require.NoError(t, err)
 		require.NoError(t, e.client.Get(ctx, client.ObjectKeyFromObject(atelier), atelier))
-		return meta.FindStatusCondition(atelier.Status.Conditions, ConditionTypeDurationsValid)
+		return meta.FindStatusCondition(atelier.Status.Conditions, engine.ConditionTypeDurationsValid)
 	}
 	invalid := reconcileAtelier()
 	require.NotNil(t, invalid)

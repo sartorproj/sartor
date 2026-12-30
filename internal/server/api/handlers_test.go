@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 	"time"
 
@@ -34,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func newFakeClient(objs ...client.Object) client.Client {
@@ -268,96 +268,6 @@ func TestHandler_ListTailorings_AnalysisHealth(t *testing.T) {
 			}
 			for _, k := range tt.absent {
 				assert.NotContains(t, resp.Data[0], k)
-			}
-		})
-	}
-}
-
-func TestNotReadyCause(t *testing.T) {
-	cond := func(conditionType string, status metav1.ConditionStatus, reason string) metav1.Condition {
-		return metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: reason + " message"}
-	}
-	const yes, no, unknown = metav1.ConditionTrue, metav1.ConditionFalse, metav1.ConditionUnknown
-	tests := []struct {
-		name       string
-		conditions []metav1.Condition
-		want       string
-	}{
-		{name: "no conditions"},
-		{name: "ready", conditions: []metav1.Condition{cond("Ready", yes, "Ready"), cond("Analyzed", yes, "AnalysisComplete")}},
-		{
-			name:       "ready before the last analysis failed",
-			conditions: []metav1.Condition{cond("Ready", yes, "Ready"), cond("Analyzed", no, "MetricsQueryError")},
-		},
-		{
-			name:       "status of a controller that keeps Ready for a missing target",
-			conditions: []metav1.Condition{cond("Ready", yes, "Ready"), cond("TargetFound", no, "TargetNotFound")},
-		},
-		{
-			name: "missing Atelier before a missing target",
-			conditions: []metav1.Condition{
-				cond("Ready", no, "AtelierNotFound"), cond("TargetFound", no, "TargetNotFound"), cond("Analyzed", no, "NoMetrics"),
-			},
-			want: "AtelierNotFound",
-		},
-		{
-			name: "missing target before a failed analysis",
-			conditions: []metav1.Condition{
-				cond("Ready", no, "TargetNotFound"), cond("TargetFound", no, "TargetNotFound"), cond("Analyzed", no, "NoMetrics"),
-			},
-			want: "TargetNotFound",
-		},
-		{
-			name: "missing target before an earlier failed write-back",
-			conditions: []metav1.Condition{
-				cond("Ready", no, "WriteBackFailed"), cond("TargetFound", no, "TargetNotFound"), cond("PRCreated", no, "WriteBackFailed"),
-			},
-			want: "TargetNotFound",
-		},
-		{
-			name: "failed analysis before an earlier failed write-back",
-			conditions: []metav1.Condition{
-				cond("Ready", no, "WriteBackFailed"), cond("TargetFound", yes, "TargetFound"), cond("Analyzed", no, "MetricsQueryError"),
-			},
-			want: "MetricsQueryError",
-		},
-		{
-			name: "failed write-back",
-			conditions: []metav1.Condition{
-				cond("Ready", no, "WriteBackFailed"), cond("Analyzed", yes, "AnalysisComplete"), cond("PRCreated", no, "WriteBackFailed"),
-			},
-			want: "WriteBackFailed",
-		},
-		{
-			name:       "analysis failed before the first success",
-			conditions: []metav1.Condition{cond("TargetFound", yes, "TargetFound"), cond("Analyzed", no, "NoMetrics")},
-			want:       "NoMetrics",
-		},
-		{
-			name: "conditions that say nothing about readiness",
-			conditions: []metav1.Condition{
-				cond("FitProfileResolved", no, "FitProfileFallback"), cond("UnderProvisioned", no, "Sufficient"),
-				cond("PRMerged", no, "PullRequestOpen"), cond("SavingsVerified", unknown, "Observing"),
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			for range max(len(tt.conditions), 1) {
-				for range 2 {
-					got := notReadyCause(tt.conditions)
-					if tt.want == "" {
-						assert.Nil(t, got)
-					} else {
-						require.NotNil(t, got)
-						assert.Equal(t, tt.want, got.Reason)
-						assert.Equal(t, tt.want+" message", got.Message)
-					}
-					slices.Reverse(tt.conditions)
-				}
-				if len(tt.conditions) > 0 {
-					tt.conditions = append(tt.conditions[1:], tt.conditions[0])
-				}
 			}
 		})
 	}
@@ -1204,7 +1114,7 @@ func TestResponse_JSON(t *testing.T) {
 
 func TestTailoringSummary(t *testing.T) {
 	prNumber := 42
-	summary := TailoringSummary{
+	summary := service.TailoringSummary{
 		Name:           "test-tailoring",
 		Namespace:      "default",
 		TargetKind:     "Deployment",
@@ -1223,7 +1133,7 @@ func TestTailoringSummary(t *testing.T) {
 	data, err := json.Marshal(summary)
 	require.NoError(t, err)
 
-	var decoded TailoringSummary
+	var decoded service.TailoringSummary
 	err = json.Unmarshal(data, &decoded)
 	require.NoError(t, err)
 
@@ -1336,11 +1246,6 @@ func TestWriteError(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, response.Success)
 	assert.Equal(t, "test error", response.Error)
-}
-
-func TestNotFoundError(t *testing.T) {
-	err := &notFoundError{message: "resource not found"}
-	assert.Equal(t, "resource not found", err.Error())
 }
 
 func TestOpenCostAllocationSummary(t *testing.T) {

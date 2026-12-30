@@ -1,0 +1,195 @@
+[
+  {
+    "git": [],
+    "log": [
+      "\"level\"=0 \"msg\"=\"Reconciling Tailoring\" \"name\"=\"web\" \"namespace\"=\"apps\"",
+      "\"msg\"=\"Failed to get usage history\" \"error\"=\"unexpected result type: model.Vector\"",
+      "\"level\"=0 \"msg\"=\"Not writing containers whose values must not be lowered\" \"skipped\"={\"app\"=\"cpu request not lowered from 250m to 125m, memory limit not lowered from 1Gi to 585Mi, because the confidence in the recommendation is low (0 of 100)\"}"
+    ],
+    "queries": 11,
+    "requeue": "6h0m0s",
+    "status": {
+      "conditions": [
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Target workload found",
+          "reason": "TargetFound",
+          "status": "True",
+          "type": "TargetFound"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "No OOM kill reported for the target's pods",
+          "reason": "NoOOMKills",
+          "status": "False",
+          "type": "OOMKilled"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Using FitProfile apps/balanced with the percentile strategy",
+          "reason": "FitProfileResolved",
+          "status": "True",
+          "type": "FitProfileResolved"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "No OOM kills and no relevant cpu throttling in the last 7 days, and no request or memory limit is too low.",
+          "reason": "Sufficient",
+          "status": "False",
+          "type": "UnderProvisioned"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Confidence is low (0 of 100). Usage was lower than usual in the last 7 days: the P99 cpu usage of container app was 50m, but 800m over the last 30 days, which is more than the recommendation covers. Usage was higher than usual in the last 7 days: the P95 memory usage of container app was 450Mi, but 200Mi over the last 30 days. The newest version was rolled out 2 days ago, so part of the usage in the last 7 days can be from an earlier version. 3 of the 5 pods in the last 7 days lived for less than an hour, so startup usage weighs heavily. Requests and limits are not lowered automatically until the score is at least 50.",
+          "reason": "LowConfidence",
+          "status": "True",
+          "type": "LowConfidence"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Resource analysis completed",
+          "reason": "AnalysisComplete",
+          "status": "True",
+          "type": "Analyzed"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Recommendations calculated, but container app was not written: cpu request not lowered from 250m to 125m, memory limit not lowered from 1Gi to 585Mi, because the confidence in the recommendation is low (0 of 100)",
+          "reason": "WriteBackSkipped",
+          "status": "True",
+          "type": "Ready"
+        }
+      ],
+      "lastAnalysis": {
+        "analysisWindow": "168h0m0s",
+        "confidence": {
+          "level": "low",
+          "reasons": [
+            {
+              "code": "QuietWindow",
+              "impact": 55,
+              "message": "Usage was lower than usual in the last 7 days: the P99 cpu usage of container app was 50m, but 800m over the last 30 days, which is more than the recommendation covers."
+            },
+            {
+              "code": "WindowsDisagree",
+              "impact": 25,
+              "message": "Usage was higher than usual in the last 7 days: the P95 memory usage of container app was 450Mi, but 200Mi over the last 30 days."
+            },
+            {
+              "code": "RecentRollout",
+              "impact": 18,
+              "message": "The newest version was rolled out 2 days ago, so part of the usage in the last 7 days can be from an earlier version."
+            },
+            {
+              "code": "ShortLivedPods",
+              "impact": 15,
+              "message": "3 of the 5 pods in the last 7 days lived for less than an hour, so startup usage weighs heavily."
+            }
+          ],
+          "score": 0,
+          "windows": [
+            {
+              "containers": [
+                {
+                  "name": "app",
+                  "p95CPU": "50m",
+                  "p95Memory": "450Mi",
+                  "p99CPU": "50m",
+                  "p99Memory": "450Mi"
+                }
+              ],
+              "dataFrom": "2025-12-26T03:04:05Z",
+              "window": "168h0m0s"
+            },
+            {
+              "containers": [
+                {
+                  "name": "app",
+                  "p95CPU": "600m",
+                  "p95Memory": "200Mi",
+                  "p99CPU": "800m",
+                  "p99Memory": "200Mi"
+                }
+              ],
+              "dataFrom": "2025-12-06T03:04:05Z",
+              "window": "720h0m0s"
+            }
+          ]
+        },
+        "containers": [
+          {
+            "current": {
+              "limits": {
+                "memory": "1Gi"
+              },
+              "requests": {
+                "cpu": "250m",
+                "memory": "512Mi"
+              }
+            },
+            "name": "app",
+            "p95CPU": "50m",
+            "p95Memory": "450Mi",
+            "p99CPU": "50m",
+            "p99Memory": "450Mi",
+            "recommended": {
+              "limits": {
+                "memory": "585Mi"
+              },
+              "requests": {
+                "cpu": "125m",
+                "memory": "585Mi"
+              }
+            }
+          }
+        ],
+        "signals": [
+          {
+            "cpuThrottledPercent": 0,
+            "name": "app",
+            "noCPULimit": true,
+            "oomKills": 0,
+            "restarts": 0
+          }
+        ],
+        "timestamp": "2026-01-02T03:04:05Z"
+      },
+      "nextAnalysisTime": "2026-01-02T09:04:05Z",
+      "observedGeneration": 1,
+      "observedTarget": {
+        "group": "apps",
+        "kind": "Deployment",
+        "name": "web",
+        "namespace": "apps"
+      },
+      "profileRecommendation": {
+        "applied": false,
+        "confidence": 0,
+        "evaluatedAt": "2026-01-02T03:04:05Z",
+        "fitProfileRef": {
+          "name": "balanced"
+        },
+        "matchesActive": true,
+        "parameters": {
+          "maxChangePercent": 50
+        },
+        "pattern": "unknown",
+        "reason": "The usage pattern is not known yet: CPU usage of container app: no history.",
+        "strategy": "percentile"
+      },
+      "provisioning": "overProvisioned",
+      "recommendationHistory": [
+        {
+          "cpuRequestMilli": 125,
+          "memoryRequestMiB": 585,
+          "time": "2026-01-02T03:04:05Z"
+        }
+      ],
+      "scaling": {
+        "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
+      },
+      "targetFound": true
+    },
+    "step": "analyze: only raises"
+  }
+]

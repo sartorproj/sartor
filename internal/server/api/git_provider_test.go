@@ -40,6 +40,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 )
 
 // getAtelierData returns the answer of GET /api/v1/atelier.
@@ -59,7 +60,7 @@ func TestGetAtelier_GitProviderNotice(t *testing.T) {
 	const expires = "Git provider connection successful, but the token expires on 2030-01-02: replace it in the Secret before then"
 	condition := func(status metav1.ConditionStatus, reason, message string, generation int64) *metav1.Condition {
 		return &metav1.Condition{
-			Type: controller.ConditionTypeGitProviderConnected, Status: status, Reason: reason, Message: message, ObservedGeneration: generation,
+			Type: engine.ConditionTypeGitProviderConnected, Status: status, Reason: reason, Message: message, ObservedGeneration: generation,
 		}
 	}
 	long := strings.Repeat("the server is not available ", 1000)
@@ -70,8 +71,8 @@ func TestGetAtelier_GitProviderNotice(t *testing.T) {
 	}{
 		"not checked yet":                 {},
 		"connected, no condition":         {connected: true},
-		"connected":                       {connected: true, condition: condition(metav1.ConditionTrue, controller.ReasonConnected, "Git provider connection successful", 2)},
-		"token expires soon":              {true, condition(metav1.ConditionTrue, controller.ReasonTokenExpiresSoon, expires, 2), "TokenExpiresSoon", expires},
+		"connected":                       {connected: true, condition: condition(metav1.ConditionTrue, engine.ReasonConnected, "Git provider connection successful", 2)},
+		"token expires soon":              {true, condition(metav1.ConditionTrue, engine.ReasonTokenExpiresSoon, expires, 2), "TokenExpiresSoon", expires},
 		"disconnected":                    {false, condition(metav1.ConditionFalse, "ConnectionFailed", "it failed", 2), "ConnectionFailed", "it failed"},
 		"older controller":                {false, condition(metav1.ConditionFalse, "ConnectionFailed", "it failed", 0), "ConnectionFailed", "it failed"},
 		"no message":                      {false, condition(metav1.ConditionFalse, "ConnectionFailed", "", 2), "ConnectionFailed", nil},
@@ -80,8 +81,8 @@ func TestGetAtelier_GitProviderNotice(t *testing.T) {
 		"unknown reason, connected":       {true, condition(metav1.ConditionTrue, "SomethingNew", "new", 2), "SomethingNew", "new"},
 		"long":                            {false, condition(metav1.ConditionFalse, "ConnectionFailed", long, 2), "ConnectionFailed", long},
 		"failed before the spec changed":  {condition: condition(metav1.ConditionFalse, "ConnectionFailed", "old", 1)},
-		"expired before the spec changed": {connected: true, condition: condition(metav1.ConditionTrue, controller.ReasonTokenExpiresSoon, "old", 1)},
-		"contradicts disconnected":        {condition: condition(metav1.ConditionTrue, controller.ReasonTokenExpiresSoon, "old", 2)},
+		"expired before the spec changed": {connected: true, condition: condition(metav1.ConditionTrue, engine.ReasonTokenExpiresSoon, "old", 1)},
+		"contradicts disconnected":        {condition: condition(metav1.ConditionTrue, engine.ReasonTokenExpiresSoon, "old", 2)},
 		"contradicts connected":           {connected: true, condition: condition(metav1.ConditionFalse, "ConnectionFailed", "old", 2)},
 		"unknown contradicts connected":   {connected: true, condition: condition(metav1.ConditionUnknown, "Checking", "old", 2)},
 		// Older controllers wrote these.
@@ -97,7 +98,7 @@ func TestGetAtelier_GitProviderNotice(t *testing.T) {
 				atelier.Spec.GitProvider.Type = typ
 				atelier.Status.GitProviderConnected = tc.connected
 				// Another failed condition must not be taken for the one of Git.
-				atelier.Status.Conditions = []metav1.Condition{{Type: controller.ConditionTypePrometheusConnected, Status: metav1.ConditionFalse, Reason: "Other", Message: "other"}}
+				atelier.Status.Conditions = []metav1.Condition{{Type: engine.ConditionTypePrometheusConnected, Status: metav1.ConditionFalse, Reason: "Other", Message: "other"}}
 				if tc.condition != nil {
 					atelier.Status.Conditions = append(atelier.Status.Conditions, *tc.condition)
 				}

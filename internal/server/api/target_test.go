@@ -23,7 +23,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,8 +31,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // observed records the current target as the analyzed one.
@@ -46,7 +46,7 @@ func observed(t *autoscalingv1alpha1.Tailoring) {
 func gone(t *autoscalingv1alpha1.Tailoring) {
 	t.Status.TargetFound = false
 	meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{
-		Type: controller.ConditionTypeTargetFound, Status: metav1.ConditionFalse, Reason: controller.ReasonTargetNotFound,
+		Type: engine.ConditionTypeTargetFound, Status: metav1.ConditionFalse, Reason: engine.ReasonTargetNotFound,
 	})
 }
 
@@ -82,13 +82,13 @@ func TestOtherTarget_IsNeverShownOrApplied(t *testing.T) {
 			recs := s.list(nil).Recommendations
 			require.Len(t, recs, 1)
 			assert.False(t, recs[0].Applicable)
-			assert.Equal(t, skipTargetChanged, recs[0].NotApplicableReason)
+			assert.Equal(t, service.SkipTargetChanged, recs[0].NotApplicableReason)
 			assert.Contains(t, recs[0].NotApplicableMessage, "Deployment example-namespace/web in example-cluster-a")
 			assert.Empty(t, recs[0].Containers)
-			assert.Equal(t, excludedNoAnalysis, recs[0].EstimatedSaving.Unavailable)
+			assert.Equal(t, service.ExcludedNoAnalysis, recs[0].EstimatedSaving.Unavailable)
 
 			got := s.apply(map[string]any{"namespace": "*", "dryRun": false, "confirm": true})
-			assert.Equal(t, map[string]int{skipTargetChanged: 1}, got.SkippedByReason)
+			assert.Equal(t, map[string]int{service.SkipTargetChanged: 1}, got.SkippedByReason)
 			env.requireNoWrites(t)
 
 			detail := decodeTool[MCPTailoringDetail](t, callTool(t, s.session(), "get_tailoring", map[string]any{"namespace": recNamespace, "name": tl.Name}))
@@ -99,15 +99,15 @@ func TestOtherTarget_IsNeverShownOrApplied(t *testing.T) {
 			stored := getJSON[autoscalingv1alpha1.Tailoring](t, env.h, "/api/v1/tailorings/"+path)
 			assert.Nil(t, stored.Status.LastAnalysis)
 			assert.Equal(t, "web", stored.Status.ObservedTarget.Name, "whose analysis was hidden")
-			assert.Empty(t, getJSON[ExplanationResponse](t, env.h, "/api/v1/tailorings/"+path+"/explanation").Containers)
+			assert.Empty(t, getJSON[service.ExplanationResponse](t, env.h, "/api/v1/tailorings/"+path+"/explanation").Containers)
 			assert.Nil(t, getJSON[*autoscalingv1alpha1.AnalysisResult](t, env.h, "/api/v1/recommendations/"+path))
-			assert.Empty(t, getJSON[[]TailoringSummary](t, env.h, "/api/v1/tailorings")[0].LastAnalysis)
+			assert.Empty(t, getJSON[[]service.TailoringSummary](t, env.h, "/api/v1/tailorings")[0].LastAnalysis)
 			assert.Zero(t, getJSON[DashboardStats](t, env.h, "/api/v1/dashboard/stats").UnderProvisioned)
 
-			savings := getJSON[SavingsReport](t, env.h, "/api/v1/analytics/savings")
+			savings := getJSON[service.SavingsReport](t, env.h, "/api/v1/analytics/savings")
 			assert.Zero(t, savings.Totals.CPU.NetCores)
-			assert.Equal(t, SavingsCounts{Total: 1, SkippedNoAnalysis: 1}, savings.Tailorings)
-			assert.Empty(t, getJSON[TopGainsReport](t, env.h, "/api/v1/analytics/top-gains").ByCPU)
+			assert.Equal(t, service.SavingsCounts{Total: 1, SkippedNoAnalysis: 1}, savings.Tailorings)
+			assert.Empty(t, getJSON[service.TopGainsReport](t, env.h, "/api/v1/analytics/top-gains").ByCPU)
 		})
 	}
 }
@@ -128,12 +128,12 @@ func TestTargetUnknown_BlocksOnlyApplying(t *testing.T) {
 		assert.NotEmpty(t, r.Containers, r.Target.Name)
 		assert.Empty(t, r.EstimatedSaving.Unavailable, r.Target.Name)
 	}
-	assert.Equal(t, map[string]string{"as-analyzed": "", "edited": skipTargetUnknown, "older": ""}, reasons)
-	assert.Equal(t, 3, getJSON[SavingsReport](t, env.h, "/api/v1/analytics/savings").Tailorings.Included, "an upgrade empties nothing")
+	assert.Equal(t, map[string]string{"as-analyzed": "", "edited": service.SkipTargetUnknown, "older": ""}, reasons)
+	assert.Equal(t, 3, getJSON[service.SavingsReport](t, env.h, "/api/v1/analytics/savings").Tailorings.Included, "an upgrade empties nothing")
 
 	got := s.apply(map[string]any{"namespace": "*", "dryRun": false, "confirm": true})
 	assert.Equal(t, 2, got.Applied)
-	assert.Equal(t, map[string]int{skipTargetUnknown: 1}, got.SkippedByReason)
+	assert.Equal(t, map[string]int{service.SkipTargetUnknown: 1}, got.SkippedByReason)
 }
 
 func TestApply_OpenPullRequestOfAnotherTarget(t *testing.T) {
@@ -169,19 +169,19 @@ func TestApply_OpenPullRequestOfAnotherTarget(t *testing.T) {
 
 	tl = stored()
 	meta.SetStatusCondition(&tl.Status.Conditions, metav1.Condition{
-		Type: controller.ConditionTypePRMerged, Status: metav1.ConditionFalse, Reason: controller.ReasonPullRequestOpen,
+		Type: engine.ConditionTypePRMerged, Status: metav1.ConditionFalse, Reason: engine.ReasonPullRequestOpen,
 	})
 	require.NoError(t, env.client.Status().Update(ctx, tl))
 	got = s.apply(write)
-	assert.Equal(t, map[string]int{skipOtherTargetPR: 1}, got.SkippedByReason)
+	assert.Equal(t, map[string]int{service.SkipOtherTargetPR: 1}, got.SkippedByReason)
 	assert.Contains(t, got.Workloads[0].Message, "for Deployment example-namespace/old in example-cluster-a is still open")
-	assert.Equal(t, skipOtherTargetPR, s.list(nil).Recommendations[0].NotApplicableReason)
+	assert.Equal(t, service.SkipOtherTargetPR, s.list(nil).Recommendations[0].NotApplicableReason)
 	assert.Equal(t, commits, env.git.Commits())
 
 	// Closed, but the record was not updated because tracking was off.
 	env.git.SetPRState(number, provider.StateClosed, false)
 	tl = stored()
-	meta.RemoveStatusCondition(&tl.Status.Conditions, controller.ConditionTypePRMerged)
+	meta.RemoveStatusCondition(&tl.Status.Conditions, engine.ConditionTypePRMerged)
 	require.NoError(t, env.client.Status().Update(ctx, tl))
 	got = s.apply(write)
 	require.Equal(t, 1, got.Applied)
@@ -232,70 +232,22 @@ func TestDeletedTarget_DoesNotCount(t *testing.T) {
 		}),
 	)
 	assert.Equal(t, 1, getJSON[DashboardStats](t, env.h, "/api/v1/dashboard/stats").UnderProvisioned)
-	for _, summary := range getJSON[[]TailoringSummary](t, env.h, "/api/v1/tailorings") {
+	for _, summary := range getJSON[[]service.TailoringSummary](t, env.h, "/api/v1/tailorings") {
 		assert.Equal(t, summary.TargetName == "web", summary.Provisioning != "", summary.TargetName)
 	}
 
-	want := SavingsCounts{Total: 3, Included: 1, SkippedNoAnalysis: 1, SkippedTargetNotFound: 1}
-	savings := getJSON[SavingsReport](t, env.h, "/api/v1/analytics/savings")
+	want := service.SavingsCounts{Total: 3, Included: 1, SkippedNoAnalysis: 1, SkippedTargetNotFound: 1}
+	savings := getJSON[service.SavingsReport](t, env.h, "/api/v1/analytics/savings")
 	assert.Equal(t, want, savings.Tailorings)
 	assert.InDelta(t, 0.6, savings.Totals.CPU.NetCores, 1e-9, "2 x (500m - 200m) of web")
-	assert.Equal(t, want, getJSON[TopGainsReport](t, env.h, "/api/v1/analytics/top-gains").Tailorings)
+	assert.Equal(t, want, getJSON[service.TopGainsReport](t, env.h, "/api/v1/analytics/top-gains").Tailorings)
 
-	workloads := getJSON[WorkloadSavingsReport](t, env.h, "/api/v1/analytics/savings/workloads")
+	workloads := getJSON[service.WorkloadSavingsReport](t, env.h, "/api/v1/analytics/savings/workloads")
 	assert.Equal(t, want, workloads.Tailorings)
 	for _, w := range workloads.Workloads {
 		if w.WorkloadName == "deleted" {
-			assert.Equal(t, excludedTargetNotFound, *w.ExcludedReason)
+			assert.Equal(t, service.ExcludedTargetNotFound, *w.ExcludedReason)
 			assert.Nil(t, w.Replicas)
 		}
 	}
-
-	list, err := env.h.listTailorings(context.Background(), "")
-	require.NoError(t, err)
-	items := make([]*autoscalingv1alpha1.Tailoring, len(list))
-	for i := range list {
-		items[i] = &list[i]
-	}
-	managed, excluded := managedWorkloads(items, "cluster")
-	require.Len(t, managed, 1)
-	assert.Equal(t, "web", managed[0].Name)
-	assert.Equal(t, FleetExcluded{NotAnalyzed: 1, TargetNotFound: 1}, excluded)
-}
-
-func TestVerifiedSavings_StayWithTheirTarget(t *testing.T) {
-	merged := time.Now().Add(-time.Hour)
-	tl := fleetTailoring("example-api", "app")
-	tl.Spec.Target.Cluster = "east"
-	tl.Status.Changes = []autoscalingv1alpha1.ChangeRecord{verifiedChange(1, merged)}
-	observed(&tl)
-	before := buildVerifiedSavingsReport([]autoscalingv1alpha1.Tailoring{tl}, SavingsPricing{})
-	require.Positive(t, before.Totals.CPUCores)
-	total := func(t *testing.T, tl *autoscalingv1alpha1.Tailoring) {
-		t.Helper()
-		got := buildVerifiedSavingsReport([]autoscalingv1alpha1.Tailoring{*tl}, SavingsPricing{})
-		assert.InDelta(t, before.Totals.CPUCores, got.Totals.CPUCores, 1e-9)
-		assert.Equal(t, "east", got.Changes[0].Cluster)
-	}
-
-	deleted := *tl.DeepCopy()
-	gone(&deleted)
-	total(t, &deleted)
-
-	// The new target requests more than the pull request wrote for the old one.
-	moved := *tl.DeepCopy()
-	moved.Spec.Target.Name, moved.Spec.Target.Cluster = "example-web", "west"
-	hideOtherTarget(&moved)
-	total(t, &moved)
-	target := moved.TargetIdentity()
-	moved.Status.ObservedTarget = &target
-	moved.Status.LastAnalysis = tl.Status.LastAnalysis.DeepCopy()
-	moved.Status.LastAnalysis.Containers[0].Current = resourceRecord("app", "64", "64Gi", "").ResourceRequirements
-	total(t, &moved)
-
-	events := func(query string) []FleetEvent {
-		return fleetChanges([]autoscalingv1alpha1.Tailoring{moved}, mustFleetQuery(t, query), merged.Add(-time.Hour), nil).Events
-	}
-	assert.Len(t, events("cluster=east"), 1, "listed in the cluster it was made in")
-	assert.Empty(t, events("cluster=west"))
 }

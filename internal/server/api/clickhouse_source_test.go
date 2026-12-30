@@ -42,6 +42,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func clickHouseAtelier(ch autoscalingv1alpha1.ClickHouseConfig) *autoscalingv1alpha1.Atelier {
@@ -303,13 +304,13 @@ func TestFleetFromClickHouse(t *testing.T) {
 	api, web := fleetTailoring("example-api", "app"), fleetTailoring("example-web", "app")
 	now := time.Now()
 	api.Status.RecommendationHistory = []autoscalingv1alpha1.RecommendationPoint{recommendationPoint(now, 3, 1000)}
-	get := func(query string) (FleetReport, string) {
+	get := func(query string) (service.FleetReport, string) {
 		mux := http.NewServeMux()
 		NewHandler(newFakeClient(clickHouseAtelier(autoscalingv1alpha1.ClickHouseConfig{URL: srv.URL}), &api, &web)).RegisterRoutes(mux)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/fleet"+query, nil))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var resp struct{ Data FleetReport }
+		var resp struct{ Data service.FleetReport }
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 		return resp.Data, rec.Body.String()
 	}
@@ -332,44 +333,4 @@ func TestFleetFromClickHouse(t *testing.T) {
 	assert.Equal(t, 0.5, *got.CPU.Usage[len(got.Timestamps)-1], "the usage is still shown")
 	require.NotEmpty(t, got.Errors)
 	assert.Contains(t, got.Errors[0].Message, "Unknown table expression identifier")
-}
-
-// TestDiscovery_ClickHouse checks a scan with a cluster attribute and a
-// credentials Secret, which is only readable from the controller namespace.
-func TestDiscovery_ClickHouse(t *testing.T) {
-	var queries atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.NoError(t, r.ParseMultipartForm(1<<20))
-		user, _, _ := r.BasicAuth()
-		assert.Equal(t, "reader", user)
-		query := r.FormValue("query")
-		if r.FormValue("param_workload") != "example-api" {
-			return // The connection check.
-		}
-		queries.Add(1)
-		assert.Equal(t, "east", r.FormValue("param_cluster"))
-		if strings.Contains(query, "cpu_p95") {
-			_, _ = fmt.Fprint(w, `{"container":"app","cpu_p95":0.1,"cpu_p99":0.1,"mem_p95":100000000,"mem_p99":100000000,"oldest_sample":1}`)
-		}
-	}))
-	defer srv.Close()
-	atelier := clickHouseAtelier(autoscalingv1alpha1.ClickHouseConfig{
-		URL: srv.URL, ClusterAttribute: "k8s.cluster.name", SecretRef: &corev1.SecretReference{Name: "creds"},
-	})
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "sartor"}, Data: map[string][]byte{"username": []byte("reader")}}
-	h := NewHandler(readOnlyClient(t, atelier, secret, discoveryDeployment("apps", "example-api")))
-	h.SetControllerNamespace("sartor")
-
-	_, err := h.scanCluster(t.Context(), DiscoveryOptions{})
-	require.ErrorContains(t, err, "--auto-discover-cluster: a target cluster is required when the Atelier sets metricsSource.clickhouse.clusterAttribute")
-	assert.Zero(t, queries.Load())
-
-	report, err := h.scanCluster(t.Context(), DiscoveryOptions{Cluster: "east"})
-	require.NoError(t, err)
-	assert.Equal(t, "east", report.Cluster)
-	assert.Equal(t, "Atelier default", report.MetricsSource)
-	require.Len(t, report.Workloads, 1, report.Skipped)
-	assert.Equal(t, autoscalingv1alpha1.ProvisioningOver, report.Workloads[0].Provisioning)
-	assert.Positive(t, report.Workloads[0].CPUCores)
-	assert.Positive(t, queries.Load())
 }

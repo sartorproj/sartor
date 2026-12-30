@@ -28,12 +28,18 @@ sartor/
 │   │   └── webhook_test.go         # Webhook notification tests
 │   ├── oom/
 │   │   └── interceptor_test.go     # OOM interceptor tests
+│   ├── engine/
+│   │   └── writeback_test.go       # Unit tests of the analysis and the write-back
+│   ├── service/
+│   │   └── savings_test.go         # Unit tests of what the REST API and MCP share
 │   ├── server/api/
-│   │   └── handlers_test.go        # API handler tests
+│   │   ├── handlers_test.go        # API handler tests
+│   │   └── api_golden_test.go      # Every answer of the REST API and MCP
 │   └── controller/
 │       ├── suite_test.go           # Test suite setup
 │       ├── atelier_controller_test.go
-│       └── tailoring_controller_test.go
+│       ├── tailoring_controller_test.go
+│       └── writeback_golden_test.go # Complete analyses: status, events, Git requests
 ```
 
 ## Running Tests
@@ -116,6 +122,18 @@ go test ./internal/metrics/prometheus -run TestClient_GoldenQueries -update
 
 Tests that need a metrics backend but not its queries can use the fake source
 in `internal/metrics/metricstest`.
+
+### Recorded Results
+
+`internal/controller/testdata` and `internal/server/api/testdata` hold the
+results of complete analyses (status, events, metric queries, Git requests) and
+the answers of the REST API and MCP. A restructuring must leave them as they
+are. After an intended change, regenerate them and review the diff:
+
+```bash
+go test ./internal/controller -run Golden -update
+go test ./internal/server/api -run Golden -update
+```
 
 ### With Coverage
 

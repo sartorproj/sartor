@@ -17,6 +17,8 @@ limitations under the License.
 package main
 
 import (
+	"github.com/sartorproj/sartor/internal/engine"
+
 	"crypto/tls"
 	"flag"
 	"fmt"
@@ -44,6 +46,7 @@ import (
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/oom"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
+	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/targetkind"
 	// +kubebuilder:scaffold:imports
 )
@@ -100,10 +103,10 @@ func main() {
 	flag.BoolVar(&enableGitWriteBack, "enable-git-writeback", false,
 		"If set, write recommendations back to Git and open pull requests, or merge requests on GitLab. "+
 			"When unset the controller never touches Git.")
-	flag.DurationVar(&analysisInterval, "analysis-interval", controller.DefaultAnalysisInterval,
+	flag.DurationVar(&analysisInterval, "analysis-interval", engine.DefaultAnalysisInterval,
 		"Time between analyses of a Tailoring. Spec changes are picked up by the next scheduled analysis; "+
 			"only a new target is analyzed right away.")
-	flag.StringVar(&workloadSourceFlag, "workload-source", string(controller.WorkloadSourceKubernetes),
+	flag.StringVar(&workloadSourceFlag, "workload-source", string(engine.WorkloadSourceKubernetes),
 		"Where workload state is read from: \"kubernetes\" (the Kubernetes API) or \"metrics\" "+
 			"(kube-state-metrics series in the metrics backend; the target cluster's API is not used).")
 	flag.StringVar(&targetKindsConfig, targetkind.ConfigFlag, "", targetkind.ConfigFlagUsage)
@@ -147,14 +150,14 @@ func main() {
 		setupLog.Error(err, "invalid --"+targetkind.ConfigFlag)
 		os.Exit(1)
 	}
-	if workloadSource == controller.WorkloadSourceMetrics {
+	if workloadSource == engine.WorkloadSourceMetrics {
 		// The resources are in the Kubernetes API, which this mode doesn't use.
 		targetKinds = nil
 	}
 
-	controllerNamespace := controller.ResolveControllerNamespace()
+	controllerNamespace := secretref.ResolveControllerNamespace()
 	if controllerNamespace == "" {
-		setupLog.Info("Controller namespace is unknown; credential Secrets cannot be read. Set " + controller.PodNamespaceEnv)
+		setupLog.Info("Controller namespace is unknown; credential Secrets cannot be read. Set " + secretref.PodNamespaceEnv)
 	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
@@ -320,12 +323,12 @@ func main() {
 
 // validateWorkloadSource parses --workload-source. OOM patching edits live
 // workloads through the Kubernetes API, which metrics-only mode does not use.
-func validateWorkloadSource(value string, enableOOMPatching bool) (controller.WorkloadSource, error) {
-	source, err := controller.ParseWorkloadSource(value)
+func validateWorkloadSource(value string, enableOOMPatching bool) (engine.WorkloadSource, error) {
+	source, err := engine.ParseWorkloadSource(value)
 	if err != nil {
 		return "", err
 	}
-	if source == controller.WorkloadSourceMetrics && enableOOMPatching {
+	if source == engine.WorkloadSourceMetrics && enableOOMPatching {
 		return "", fmt.Errorf("--enable-oom-patching cannot be used with --workload-source=%s", source)
 	}
 	return source, nil

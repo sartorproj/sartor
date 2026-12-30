@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // TestFleet_CostPerMonth checks the cost of the savings trend with the default
@@ -40,7 +41,7 @@ func TestFleet_CostPerMonth(t *testing.T) {
 	defer prom.Close()
 	now := time.Now()
 
-	fleet := func(pricing *autoscalingv1alpha1.PricingConfig, changes ...autoscalingv1alpha1.ChangeRecord) (*FleetSavings, string) {
+	fleet := func(pricing *autoscalingv1alpha1.PricingConfig, changes ...autoscalingv1alpha1.ChangeRecord) (*service.FleetSavings, string) {
 		t.Helper()
 		atelier := &autoscalingv1alpha1.Atelier{
 			ObjectMeta: metav1.ObjectMeta{Name: "default"},
@@ -51,7 +52,7 @@ func TestFleet_CostPerMonth(t *testing.T) {
 		rec := httptest.NewRecorder()
 		NewHandler(newFakeClient(atelier, &tailoring)).GetFleet(rec, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/fleet", nil))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var resp struct{ Data FleetReport }
+		var resp struct{ Data service.FleetReport }
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 		return resp.Data.Savings, rec.Body.String()
 	}

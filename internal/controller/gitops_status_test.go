@@ -17,7 +17,6 @@ limitations under the License.
 package controller
 
 import (
-	"context"
 	"os"
 	"strings"
 	"testing"
@@ -33,12 +32,9 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	metricsapi "github.com/sartorproj/sartor/internal/metrics"
-	"github.com/sartorproj/sartor/internal/metrics/metricstest"
 )
 
 const (
@@ -240,25 +236,4 @@ func TestEnvtest_GitOpsOwner_Builtin(t *testing.T) {
 		require.Len(t, tl.Status.GitOps.Warnings, 1)
 		assert.Equal(t, autoscalingv1alpha1.GitOpsLivePatches, tl.Status.GitOps.Warnings[0].Reason)
 	}
-}
-
-// In metrics-only mode the Kubernetes API is not used, so nothing is known.
-func TestSetGitOpsStatus_MetricsOnly(t *testing.T) {
-	c := fake.NewClientBuilder().WithScheme(unitScheme(t)).Build()
-	r := &TailoringReconciler{Client: c, WorkloadSource: WorkloadSourceMetrics}
-	tl := &autoscalingv1alpha1.Tailoring{
-		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "example"},
-		Spec:       autoscalingv1alpha1.TailoringSpec{Target: autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "web"}},
-		Status: autoscalingv1alpha1.TailoringStatus{
-			GitOps: &autoscalingv1alpha1.GitOpsStatus{Owners: []autoscalingv1alpha1.GitOpsOwner{{Name: "before"}}}, ArgoCDApp: "before",
-		},
-	}
-	source := &metricstest.Source{GetWorkloadStateFunc: func(context.Context, string, metricsapi.Workload) (*metricsapi.WorkloadState, error) {
-		return &metricsapi.WorkloadState{Exists: true, Pods: 1, Containers: map[string]metricsapi.ContainerResources{"app": {}}}, nil
-	}}
-	target, view, err := r.readWorkload(t.Context(), tl, source, ctrl.Log)
-	require.NoError(t, err)
-	r.setGitOpsStatus(t.Context(), tl, &autoscalingv1alpha1.Atelier{}, target, view)
-	assert.Nil(t, tl.Status.GitOps, "not checked")
-	assert.Empty(t, tl.Status.ArgoCDApp)
 }

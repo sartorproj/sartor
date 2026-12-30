@@ -25,11 +25,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sartorproj/sartor/internal/server/api"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 func TestDiscoverFlags(t *testing.T) {
-	parse := func(args ...string) (*api.DiscoveryOptions, error) {
+	parse := func(args ...string) (*service.DiscoveryOptions, error) {
 		var f discoverFlags
 		fs := flag.NewFlagSet("", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
@@ -44,12 +44,12 @@ func TestDiscoverFlags(t *testing.T) {
 
 	opts, err = parse("--auto-discover")
 	require.NoError(t, err)
-	assert.Equal(t, &api.DiscoveryOptions{Interval: 6 * time.Hour}, opts)
+	assert.Equal(t, &service.DiscoveryOptions{Interval: 6 * time.Hour}, opts)
 
 	opts, err = parse("--auto-discover", "--auto-discover-interval=1h",
 		"--auto-discover-namespaces=apps, other,", "--auto-discover-cluster=east", "--auto-discover-read-nodes")
 	require.NoError(t, err)
-	assert.Equal(t, &api.DiscoveryOptions{
+	assert.Equal(t, &service.DiscoveryOptions{
 		Interval: time.Hour, Namespaces: []string{"apps", "other"}, Cluster: "east", ReadNodes: true,
 	}, opts)
 

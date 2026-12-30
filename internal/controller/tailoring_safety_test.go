@@ -32,7 +32,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
@@ -82,7 +81,7 @@ func TestWriteBack_WritesTheOtherContainers(t *testing.T) {
 
 	helm := tl.DeepCopy()
 	f.reconciler.reconcileGitOps(context.Background(), helm, atelier, live, logr.Discard())
-	assert.Equal(t, reasonWriteBackFailed, reason(helm, ConditionTypeReady), "a Helm values path holds one container")
+	assert.Equal(t, ReasonWriteBackFailed, reason(helm, ConditionTypeReady), "a Helm values path holds one container")
 	assert.Empty(t, f.git.PullRequests())
 
 	const path = "apps/api/deployment.yaml"
@@ -117,20 +116,6 @@ spec:
 	require.Len(t, tl.Status.Changes, 1)
 	for _, w := range tl.Status.Changes[0].Written {
 		assert.NotEqual(t, "sidecar", w.Name, "the change record holds only written containers")
-	}
-}
-
-func TestSetProvisioning(t *testing.T) {
-	yes, no := true, false
-	for under, want := range map[*bool]metav1.ConditionStatus{nil: metav1.ConditionUnknown, &no: metav1.ConditionFalse, &yes: metav1.ConditionTrue} {
-		tl := &autoscalingv1alpha1.Tailoring{}
-		(&TailoringReconciler{}).setProvisioning(tl, analysis.Provisioning{
-			State: autoscalingv1alpha1.ProvisioningOver, Under: under, Reason: "Example", Message: "example",
-		})
-		assert.Equal(t, autoscalingv1alpha1.ProvisioningOver, tl.Status.Provisioning)
-		c := meta.FindStatusCondition(tl.Status.Conditions, ConditionTypeUnderProvisioned)
-		require.NotNil(t, c)
-		assert.Equal(t, want, c.Status)
 	}
 }
 
@@ -279,7 +264,7 @@ func TestReconcile_ReportsAnOpenPullRequestItCannotCorrect(t *testing.T) {
 		_, tl := fx.reconcile(t, "web")
 		ready := condition(tl, ConditionTypeReady)
 		assert.Equal(t, metav1.ConditionFalse, ready.Status)
-		assert.Equal(t, reasonWriteBackFailed, ready.Reason)
+		assert.Equal(t, ReasonWriteBackFailed, ready.Reason)
 		assert.Contains(t, ready.Message, "Check pull request #1 before merging it")
 	})
 }
