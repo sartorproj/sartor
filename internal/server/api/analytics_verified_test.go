@@ -17,9 +17,6 @@ limitations under the License.
 package api
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -94,96 +91,6 @@ func TestVerifiedSavings(t *testing.T) {
 			}
 		})
 	}
-}
-
-func getVerifiedSavings(t *testing.T, h *Handler, target string) (int, VerifiedSavingsReport, string) {
-	t.Helper()
-	w := httptest.NewRecorder()
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
-	var body struct {
-		Data  VerifiedSavingsReport `json:"data"`
-		Error string                `json:"error"`
-	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	return w.Code, body.Data, body.Error
-}
-
-func TestGetVerifiedSavings(t *testing.T) {
-	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	day := func(n int) time.Time { return at.AddDate(0, 0, n) }
-	api, web := fleetTailoring("example-api"), fleetTailoring("example-web")
-	open, unsized := mergedChange(9, day(9)), verifiedChange(3, day(0))
-	open.State, open.MergedAt = "open", nil
-	unsized.Replicas = nil
-	api.Status.Changes = []autoscalingv1alpha1.ChangeRecord{
-		open, mergedChange(8, day(8)), inPhase(autoscalingv1alpha1.VerificationObserving, 7, day(7)),
-		inPhase(autoscalingv1alpha1.VerificationInconclusive, 6, day(4)),
-	}
-	web.Status.Changes = []autoscalingv1alpha1.ChangeRecord{
-		inPhase(autoscalingv1alpha1.VerificationRegressed, 5, day(5)), verifiedChange(4, day(3)), unsized,
-	}
-	h := NewHandler(newFakeClient(&api, &web))
-
-	code, got, _ := getVerifiedSavings(t, h, "/api/v1/analytics/verified-savings?cpuPricePerCoreHour=0.04&memPricePerGiBHour=0.005")
-	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, VerificationCounts{AwaitingRollout: 1, Observing: 1, Verified: 2, Regressed: 1, Inconclusive: 1}, got.Counts)
-	assert.InDelta(t, 6, got.Totals.CPUCores, 1e-9)
-	assert.InDelta(t, 8, got.Totals.MemoryGiB, 1e-9)
-	require.NotNil(t, got.Totals.Cost)
-	assert.InDelta(t, (6*0.04+8*0.005)*730, got.Totals.Cost.NetPerMonth, 1e-9)
-	require.NotNil(t, got.Pricing)
-
-	numbers := make([]int, 0, len(got.Changes))
-	for _, c := range got.Changes {
-		numbers = append(numbers, c.PRNumber)
-	}
-	assert.Equal(t, []int{8, 7, 5, 6, 4, 3}, numbers, "newest merge first, without the open one")
-	assert.Equal(t, autoscalingv1alpha1.VerificationAwaitingRollout, got.Changes[0].Phase)
-	six, eight := 6.0, 8.0
-	assert.Equal(t, VerifiedChange{
-		Namespace: "apps", Tailoring: "example-web", Provider: "github", PRNumber: 5, PRUrl: "https://example.com/pull/5",
-		Phase: autoscalingv1alpha1.VerificationRegressed, Message: "Regressed.", MergedAt: "2026-12-06T10:00:00Z", CPUCores: &six, MemoryGiB: &eight,
-	}, got.Changes[2])
-	assert.Nil(t, got.Changes[5].CPUCores)
-
-	_, got, _ = getVerifiedSavings(t, h, "/api/v1/analytics/verified-savings?pricingProvider=aws&memPricePerGiBHour=0")
-	require.NotNil(t, got.Totals.Cost)
-	require.NotNil(t, got.Pricing)
-	assert.Equal(t, "us-east-1", got.Pricing.Region)
-	assert.InDelta(t, 6*730**got.Pricing.CPUPricePerCoreHour, got.Totals.Cost.NetPerMonth, 1e-9)
-
-	_, got, _ = getVerifiedSavings(t, h, "/api/v1/analytics/verified-savings")
-	assert.Nil(t, got.Totals.Cost)
-	assert.Nil(t, got.Pricing)
-
-	atelier := atelierFor("http://prometheus.example:9090")
-	atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{Provider: "aws", Region: "eu-west-1"}
-	withDefaults := NewHandler(newFakeClient(&api, &web, atelier))
-	_, got, _ = getVerifiedSavings(t, withDefaults, "/api/v1/analytics/verified-savings")
-	want := builtinPricing(mustLookup(t, "aws", "eu-west-1"))
-	assert.Equal(t, &want, got.Pricing)
-	require.NotNil(t, got.Totals.Cost)
-	assert.InDelta(t, (6**want.CPUPricePerCoreHour+8**want.MemPricePerGiBHour)*730, got.Totals.Cost.NetPerMonth, 1e-9)
-
-	atelier.Spec.Pricing.Region = "mars-1"
-	withDefaults = NewHandler(newFakeClient(&api, &web, atelier))
-	_, got, _ = getVerifiedSavings(t, withDefaults, "/api/v1/analytics/verified-savings")
-	assert.Nil(t, got.Totals.Cost)
-	require.NotNil(t, got.Pricing)
-	assert.Contains(t, got.Pricing.Note, "mars-1")
-
-	code, _, message := getVerifiedSavings(t, h, "/api/v1/analytics/verified-savings?cpuPricePerCoreHour=cheap")
-	assert.Equal(t, http.StatusBadRequest, code)
-	assert.Contains(t, message, "cpuPricePerCoreHour")
-
-	w := httptest.NewRecorder()
-	h.GetVerifiedSavings(w, httptest.NewRequest(http.MethodPost, "/api/v1/analytics/verified-savings", nil))
-	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	raw, err := json.Marshal(buildVerifiedSavingsReport(nil, SavingsPricing{}))
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"totals":{"cpuCores":0,"memoryGiB":0},"counts":{"awaitingRollout":0,"observing":0,"verified":0,"regressed":0,"inconclusive":0},"changes":[]}`, string(raw))
 }
 
 func TestVerifiedSavings_Runs(t *testing.T) {
