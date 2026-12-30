@@ -188,9 +188,10 @@ func (a *Authority) NotAfter() time.Time { return a.certificate.NotAfter }
 
 // Pin identifies the authority. An agent that has no certificate yet uses it to
 // tell the server from others.
-func (a *Authority) Pin() string { return pinOf(a.certificate) }
+func (a *Authority) Pin() string { return PinOf(a.certificate) }
 
-func pinOf(c *x509.Certificate) string {
+// PinOf returns the hash of an authority.
+func PinOf(c *x509.Certificate) string {
 	sum := sha256.Sum256(c.RawSubjectPublicKeyInfo)
 	return pinPrefix + hex.EncodeToString(sum[:])
 }
@@ -315,7 +316,7 @@ func PinnedConfig(pin string) *tls.Config {
 		// VerifyConnection does it instead.
 		InsecureSkipVerify: true,
 		VerifyConnection: func(s tls.ConnectionState) error {
-			i := slices.IndexFunc(s.PeerCertificates, func(c *x509.Certificate) bool { return pinOf(c) == pin })
+			i := slices.IndexFunc(s.PeerCertificates, func(c *x509.Certificate) bool { return PinOf(c) == pin })
 			if i < 0 {
 				return errors.New("the server's certificate authority is not the one with the expected hash: " +
 					"the address leads to another server, or its authority was replaced")

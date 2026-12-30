@@ -3002,6 +3002,68 @@ spec:
                 required:
                 - reason
                 type: object
+              summary:
+                description: |-
+                  Summary is the short form of the last result from a Sartor server, when
+                  the agent of the server runs in this cluster. The server has the rest.
+                properties:
+                  analyzedAt:
+                    description: AnalyzedAt is when the server analyzed the workload.
+                    format: date-time
+                    type: string
+                  confidence:
+                    description: Confidence tells how far the values can be trusted,
+                      from 0 to 100.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  containers:
+                    description: |-
+                      Containers have the recommended values. A value that is absent is not
+                      recommended.
+                    items:
+                      description: ContainerSummary has the recommended values of
+                        one container.
+                      properties:
+                        limits:
+                          additionalProperties:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          description: Limits are the recommended limits.
+                          type: object
+                        name:
+                          description: Name is the name of the container.
+                          type: string
+                        requests:
+                          additionalProperties:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          description: Requests are the recommended requests.
+                          type: object
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  observedGeneration:
+                    description: |-
+                      ObservedGeneration is the metadata.generation of the spec that the
+                      result is for.
+                    format: int64
+                    type: integer
+                required:
+                - analyzedAt
+                - confidence
+                type: object
               targetFound:
                 description: TargetFound indicates if the target workload exists.
                 type: boolean
