@@ -34,9 +34,9 @@ func TestOwnPrices(t *testing.T) {
 		return cfg
 	}
 	for name, tt := range map[string]struct {
-		cfg   *autoscalingv1alpha1.PricingConfig
-		want  pricing.GPUPrices
-		notes []string
+		cfg             *autoscalingv1alpha1.PricingConfig
+		want            pricing.GPUPrices
+		unused, unknown []string
 	}{
 		"no pricing": {},
 		"no GPUs":    {cfg: &autoscalingv1alpha1.PricingConfig{Provider: "aws", CPUPerCoreHour: "0.03"}},
@@ -47,26 +47,28 @@ func TestOwnPrices(t *testing.T) {
 		"another name of the model": {cfg: config("a100-sxm4-80gb", "1.80"), want: pricing.GPUPrices{"a100-80gb": 1.8}},
 		"unknown model": {
 			cfg: config("a40", "0.9"), want: pricing.GPUPrices{"a40": 0.9},
-			notes: []string{"spec.pricing.gpus: the model a40 is not known, so its price is only used for GPUs with that name"},
+			unknown: []string{"spec.pricing.gpus: the model a40 is not known, so its price is only used for GPUs with that name"},
 		},
 		"zero": {
 			cfg: config("l4", "0.00", "t4", "0.2"), want: pricing.GPUPrices{"t4": 0.2},
-			notes: []string{`spec.pricing.gpus: "0.00" is not a price above zero for l4, so it is not used`},
+			unused: []string{`spec.pricing.gpus: "0.00" is not a price above zero for l4, so it is not used`},
 		},
 		"twice": {
 			cfg: config("a100-80gb", "1", "a100-sxm4-80gb", "2", "t4", "0.2"), want: pricing.GPUPrices{"t4": 0.2},
-			notes: []string{"spec.pricing.gpus: a100-80gb has more than one price, so none is used"},
+			unused: []string{"spec.pricing.gpus: a100-80gb has more than one price, so none is used"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			prices, notes := OwnPrices(tt.cfg)
+			prices, unused, unknown := OwnPrices(tt.cfg)
 			assert.Equal(t, tt.want, prices)
-			assert.Equal(t, tt.notes, notes)
+			assert.Equal(t, tt.unused, unused)
+			assert.Equal(t, tt.unknown, unknown)
 		})
 	}
 	for _, invalid := range []string{"", "-1", "NaN", "Inf", "free", "1,80", "1000000001"} {
-		prices, notes := OwnPrices(config("l4", invalid))
+		prices, unused, unknown := OwnPrices(config("l4", invalid))
 		assert.Empty(t, prices, invalid)
-		assert.Len(t, notes, 1, invalid)
+		assert.Len(t, unused, 1, invalid)
+		assert.Empty(t, unknown, invalid)
 	}
 }

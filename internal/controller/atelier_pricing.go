@@ -20,12 +20,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/gpu"
 	"github.com/sartorproj/sartor/internal/opencost"
 	"github.com/sartorproj/sartor/internal/pricing"
 )
@@ -34,7 +36,7 @@ const (
 	// ConditionTypeOpenCostConnected indicates OpenCost connectivity.
 	ConditionTypeOpenCostConnected = "OpenCostConnected"
 	// ConditionTypePricingValid indicates that spec.pricing gives a price for
-	// CPU and memory.
+	// CPU and memory, and that every price in spec.pricing.gpus can be used.
 	ConditionTypePricingValid = "PricingValid"
 
 	openCostCheckTimeout = 10 * time.Second
@@ -71,8 +73,9 @@ func checkOpenCostConnection(ctx context.Context, cfg *autoscalingv1alpha1.OpenC
 	return c.HealthCheck(ctx)
 }
 
-// updatePricingStatus reports whether spec.pricing prices both resources. It
-// does not query OpenCost: OpenCostConnected reports its health.
+// updatePricingStatus reports whether spec.pricing prices both resources and
+// its GPU prices can be used. It does not query OpenCost: OpenCostConnected
+// reports its health.
 func (r *AtelierReconciler) updatePricingStatus(atelier *autoscalingv1alpha1.Atelier) {
 	if atelier.Spec.Pricing == nil {
 		meta.RemoveStatusCondition(&atelier.Status.Conditions, ConditionTypePricingValid)
@@ -85,13 +88,20 @@ func (r *AtelierReconciler) updatePricingStatus(atelier *autoscalingv1alpha1.Ate
 		}
 		return pricing.UnitPrice{Source: pricing.SourceOpenCost}, nil
 	})
+	_, unused, unknown := gpu.OwnPrices(atelier.Spec.Pricing)
+	problems := unused
 	if prices.Note != "" {
-		r.setCondition(atelier, ConditionTypePricingValid, metav1.ConditionFalse, "InvalidPricing", prices.Note)
+		problems = append([]string{prices.Note}, unused...)
+	}
+	if len(problems) > 0 {
+		r.setCondition(atelier, ConditionTypePricingValid, metav1.ConditionFalse, "InvalidPricing",
+			strings.Join(append(problems, unknown...), "; "))
 		return
 	}
 	message := "Savings are priced with source " + prices.Source
 	if prices.Provider != "" {
 		message += fmt.Sprintf(" (%s, %s)", prices.Provider, prices.Region)
 	}
+	message = strings.Join(append([]string{message}, unknown...), "; ")
 	r.setCondition(atelier, ConditionTypePricingValid, metav1.ConditionTrue, "Valid", message)
 }

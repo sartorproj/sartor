@@ -24,34 +24,34 @@ import (
 	"github.com/sartorproj/sartor/internal/pricing"
 )
 
-// OwnPrices reads spec.pricing.gpus. The notes name the entries that are not
-// used, and those that can only match a GPU with exactly that name.
-func OwnPrices(cfg *autoscalingv1alpha1.PricingConfig) (pricing.GPUPrices, []string) {
+// OwnPrices reads spec.pricing.gpus. unused says which entries are not used and
+// why, and unknown which are for a model that Sartor doesn't know, so that they
+// only match GPUs with exactly that name.
+func OwnPrices(cfg *autoscalingv1alpha1.PricingConfig) (prices pricing.GPUPrices, unused, unknown []string) {
 	if cfg == nil || len(cfg.GPUs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	prices := pricing.GPUPrices{}
-	var notes []string
+	prices = pricing.GPUPrices{}
 	twice := map[string]bool{}
 	for _, g := range cfg.GPUs {
 		v, err := strconv.ParseFloat(g.PerHour, 64)
 		if err != nil || !(v > 0 && v <= pricing.MaxPrice) {
-			notes = append(notes, fmt.Sprintf("spec.pricing.gpus: %q is not a price above zero for %s, so it is not used", g.PerHour, g.Model))
+			unused = append(unused, fmt.Sprintf("spec.pricing.gpus: %q is not a price above zero for %s, so it is not used", g.PerHour, g.Model))
 			continue
 		}
 		key := ModelKey(g.Model)
 		if _, ok := prices[key]; ok {
 			twice[key] = true
-			notes = append(notes, fmt.Sprintf("spec.pricing.gpus: %s has more than one price, so none is used", key))
+			unused = append(unused, fmt.Sprintf("spec.pricing.gpus: %s has more than one price, so none is used", key))
 			continue
 		}
 		if _, ok := ModelOf(g.Model); !ok {
-			notes = append(notes, fmt.Sprintf("spec.pricing.gpus: the model %s is not known, so its price is only used for GPUs with that name", g.Model))
+			unknown = append(unknown, fmt.Sprintf("spec.pricing.gpus: the model %s is not known, so its price is only used for GPUs with that name", g.Model))
 		}
 		prices[key] = v
 	}
 	for key := range twice {
 		delete(prices, key)
 	}
-	return prices, notes
+	return prices, unused, unknown
 }
