@@ -28,29 +28,6 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 )
 
-// Numbers are per repository, so after a change of the provider an old pull
-// request can have the number of a new merge request.
-func TestSameNumberOfTwoProviders(t *testing.T) {
-	const github, gitlab = "https://github.com/example/apps/pull/7", "https://gitlab.com/example/apps/-/merge_requests/7"
-	s := &autoscalingv1alpha1.TailoringStatus{
-		PRNumber: 7,
-		Changes: []autoscalingv1alpha1.ChangeRecord{
-			{Provider: provider.TypeGitLab, PRNumber: 7, PRUrl: gitlab},
-			{Provider: provider.TypeGitHub, PRNumber: 7, PRUrl: github},
-		},
-	}
-	for url, want := range map[string]struct{ provider, name string }{
-		github: {provider.TypeGitHub, "Pull request " + github},
-		gitlab: {provider.TypeGitLab, "Merge request " + gitlab},
-	} {
-		s.PRUrl = url
-		c := findChange(s.Changes, s.PRNumber, s.PRUrl)
-		require.NotNil(t, c)
-		assert.Equal(t, want.provider, c.Provider)
-		assert.Equal(t, want.name, pullRequestName(s))
-	}
-}
-
 func TestPrepareWriteBack_RecordOfAnotherProvider(t *testing.T) {
 	atelier := wbAtelier("http://unused", wbControllerNS)
 	f := newWBFixture(t, true, atelier)

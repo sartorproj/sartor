@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,11 +29,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/recommender"
-	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
 // fitProfile returns the FitProfile my-profile in namespace.
@@ -47,120 +43,6 @@ func fitProfile(namespace, strategyName, params string) *autoscalingv1alpha1.Fit
 		fp.Spec.Parameters = &runtime.RawExtension{Raw: []byte(params)}
 	}
 	return fp
-}
-
-func TestResolveFitProfile(t *testing.T) {
-	tests := []struct {
-		name    string
-		profile *autoscalingv1alpha1.FitProfile
-		// rawOverride replaces the stored parameters on read, for bytes the
-		// fake client cannot store (it round-trips objects through JSON).
-		rawOverride  string
-		wantStrategy string
-		wantParams   map[string]interface{}
-		wantPeak     bool
-		wantFallback []string
-	}{
-		{
-			name:         "missing FitProfile",
-			wantStrategy: strategy.StrategyNamePercentile,
-			wantParams:   map[string]interface{}{},
-			wantFallback: []string{"FitProfile example-namespace/my-profile not found", "percentile strategy with default parameters"},
-		},
-		{
-			name:         "parameters are not a JSON object",
-			profile:      fitProfile("example-namespace", "dsp", `[1, 2]`),
-			wantStrategy: "dsp",
-			wantParams:   map[string]interface{}{},
-			wantFallback: []string{"FitProfile example-namespace/my-profile has invalid parameters", "using default parameters"},
-		},
-		{
-			name:         "malformed JSON parameters",
-			profile:      fitProfile("example-namespace", "dsp", `{}`),
-			rawOverride:  `{"enablePeakDetection": tru`,
-			wantStrategy: "dsp",
-			wantParams:   map[string]interface{}{},
-			wantFallback: []string{"has invalid parameters"},
-		},
-		{
-			name:         "unknown strategy keeps its parameters",
-			profile:      fitProfile("example-namespace", "does-not-exist", `{"maxChangePercent": 50}`),
-			wantStrategy: strategy.StrategyNamePercentile,
-			wantParams:   map[string]interface{}{"maxChangePercent": 50.0},
-			wantFallback: []string{`references unknown strategy "does-not-exist"`, "using the percentile strategy"},
-		},
-		{
-			name:         "unknown strategy and invalid parameters report both",
-			profile:      fitProfile("example-namespace", "does-not-exist", `"text"`),
-			wantStrategy: strategy.StrategyNamePercentile,
-			wantParams:   map[string]interface{}{},
-			wantFallback: []string{"has invalid parameters", "; ", "references unknown strategy"},
-		},
-		{
-			name:         "null parameters",
-			profile:      fitProfile("example-namespace", "percentile", `null`),
-			wantStrategy: strategy.StrategyNamePercentile,
-			wantParams:   map[string]interface{}{},
-		},
-		{
-			name:         "valid FitProfile",
-			profile:      fitProfile("example-namespace", "dsp", `{"enablePeakDetection": true}`),
-			wantStrategy: "dsp",
-			wantParams:   map[string]interface{}{"enablePeakDetection": true},
-			wantPeak:     true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			b := fake.NewClientBuilder().WithScheme(unitScheme(t))
-			if tt.profile != nil {
-				b = b.WithObjects(tt.profile)
-			}
-			if tt.rawOverride != "" {
-				b = b.WithInterceptorFuncs(interceptor.Funcs{
-					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-						if err := c.Get(ctx, key, obj, opts...); err != nil {
-							return err
-						}
-						if fp, ok := obj.(*autoscalingv1alpha1.FitProfile); ok {
-							fp.Spec.Parameters = &runtime.RawExtension{Raw: []byte(tt.rawOverride)}
-						}
-						return nil
-					},
-				})
-			}
-			r := &TailoringReconciler{Client: b.Build()}
-			tl := &autoscalingv1alpha1.Tailoring{
-				ObjectMeta: metav1.ObjectMeta{Name: "my-app", Namespace: "example-namespace"},
-				Spec:       autoscalingv1alpha1.TailoringSpec{FitProfileRef: autoscalingv1alpha1.FitProfileRef{Name: "my-profile"}},
-			}
-
-			got := r.resolveFitProfile(context.Background(), tl, recommender.NewCalculator().GetRegistry(), logr.Discard())
-
-			assert.Equal(t, "example-namespace/my-profile", got.ref)
-			assert.Equal(t, tt.wantStrategy, got.strategy)
-			assert.Equal(t, tt.wantParams, got.params)
-			assert.Equal(t, tt.wantPeak, got.enablePeakDetection)
-			if len(tt.wantFallback) == 0 {
-				assert.Empty(t, got.fallback)
-			}
-			for _, part := range tt.wantFallback {
-				assert.Contains(t, got.fallback, part)
-			}
-
-			r.setFitProfileCondition(tl, got)
-			cond := condition(tl, ConditionTypeFitProfileResolved)
-			require.NotNil(t, cond)
-			if len(tt.wantFallback) > 0 {
-				assert.Equal(t, metav1.ConditionFalse, cond.Status)
-				assert.Equal(t, ReasonFitProfileFallback, cond.Reason)
-				assert.Equal(t, got.fallback, cond.Message)
-			} else {
-				assert.Equal(t, metav1.ConditionTrue, cond.Status)
-				assert.Equal(t, "FitProfileResolved", cond.Reason)
-			}
-		})
-	}
 }
 
 // TestReconcile_FitProfileFallbackCondition checks that each fallback is

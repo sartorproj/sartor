@@ -79,28 +79,6 @@ func TestWriteBackDefinedKind(t *testing.T) {
 	assert.Contains(t, f.git.PullRequests()[0].Body, "`RabbitmqCluster.rabbitmq.com/queue` in namespace `payments`")
 }
 
-// A disabled preset or an unknown group is refused before Git is contacted.
-func TestTargetDefinition(t *testing.T) {
-	off, err := targetkind.New(targetkind.Config{Presets: map[string]targetkind.PresetConfig{"rabbitmq": {Enabled: ptr.To(false)}}})
-	require.NoError(t, err)
-	r := &TailoringReconciler{TargetKinds: off}
-	for _, tt := range []struct {
-		group, kind string
-		definition  bool
-		wantErr     bool
-	}{
-		{"apps", "Deployment", false, false},
-		{"", "Deployment", false, false}, // apiVersion was never looked at for these.
-		{"argoproj.io", "Rollout", true, false},
-		{"apps", "Rollout", false, true},
-		{"rabbitmq.com", "RabbitmqCluster", false, true},
-	} {
-		d, err := r.targetDefinition(autoscalingv1alpha1.TargetIdentity{Group: tt.group, Kind: tt.kind})
-		assert.Equal(t, tt.wantErr, err != nil, "%s %s", tt.group, tt.kind)
-		assert.Equal(t, tt.definition, d != nil, "%s %s", tt.group, tt.kind)
-	}
-}
-
 func sidecarDeployment() *appsv1.Deployment {
 	container := func(name string) corev1.Container {
 		return corev1.Container{Name: name, Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{

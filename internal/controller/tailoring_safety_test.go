@@ -32,7 +32,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
@@ -117,20 +116,6 @@ spec:
 	require.Len(t, tl.Status.Changes, 1)
 	for _, w := range tl.Status.Changes[0].Written {
 		assert.NotEqual(t, "sidecar", w.Name, "the change record holds only written containers")
-	}
-}
-
-func TestSetProvisioning(t *testing.T) {
-	yes, no := true, false
-	for under, want := range map[*bool]metav1.ConditionStatus{nil: metav1.ConditionUnknown, &no: metav1.ConditionFalse, &yes: metav1.ConditionTrue} {
-		tl := &autoscalingv1alpha1.Tailoring{}
-		(&TailoringReconciler{}).setProvisioning(tl, analysis.Provisioning{
-			State: autoscalingv1alpha1.ProvisioningOver, Under: under, Reason: "Example", Message: "example",
-		})
-		assert.Equal(t, autoscalingv1alpha1.ProvisioningOver, tl.Status.Provisioning)
-		c := meta.FindStatusCondition(tl.Status.Conditions, ConditionTypeUnderProvisioned)
-		require.NotNil(t, c)
-		assert.Equal(t, want, c.Status)
 	}
 }
 

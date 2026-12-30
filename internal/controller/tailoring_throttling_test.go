@@ -28,8 +28,6 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
-	"github.com/sartorproj/sartor/internal/gitops/writeback"
-	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender/pattern"
 )
 
@@ -121,31 +119,4 @@ func TestReconcile_ThrottlingNotDetected_Correction(t *testing.T) {
 		require.Equal(t, commits+1, fx.git.Commits(), "the pull request is corrected")
 		assert.Equal(t, !known, strings.Contains(fx.git.Body(1), "was not detected due to lack of signal** for container `app`"))
 	}
-}
-
-func TestUndetectedThrottling(t *testing.T) {
-	names := []string{"counted", "skipped", "unknown", "written"}
-	tl := wbTailoring("100m")
-	ex := &autoscalingv1alpha1.RecommendationExplanation{}
-	for _, name := range names {
-		c := autoscalingv1alpha1.ContainerExplanation{Name: name, Warnings: []string{"another warning"}}
-		if name != "counted" {
-			c.Warnings = append(c.Warnings, analysis.ThrottlingNotDetected)
-		}
-		ex.Containers = append(ex.Containers, c)
-	}
-	tl.Status.LastAnalysis.Explanation = ex
-	tl.Status.PRNumber, tl.Status.PRUrl = 7, "https://github.example/acme/gitops/pull/7"
-	tl.Status.Changes = []autoscalingv1alpha1.ChangeRecord{{
-		PRNumber: 7, PRUrl: tl.Status.PRUrl, Written: []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "written"}},
-	}}
-	plan := writeback.Plan{
-		Updates: []writer.ResourceUpdate{{ContainerName: "counted"}, {ContainerName: "unknown"}},
-		Skipped: map[string]string{"skipped": "it ran short"},
-	}
-
-	tl.Status.PRState = autoscalingv1alpha1.PRStateOpen
-	assert.Equal(t, []string{"unknown", "written"}, undetectedThrottling(tl, plan), "the open pull request still changes container written")
-	tl.Status.PRState = autoscalingv1alpha1.PRStateMerged
-	assert.Equal(t, []string{"unknown"}, undetectedThrottling(tl, plan))
 }

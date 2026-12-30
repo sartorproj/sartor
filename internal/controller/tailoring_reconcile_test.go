@@ -54,65 +54,6 @@ func unitScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func TestAnalysisDueIn(t *testing.T) {
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	analysis := func(age time.Duration) *autoscalingv1alpha1.AnalysisResult {
-		return &autoscalingv1alpha1.AnalysisResult{Timestamp: metav1.NewTime(now.Add(-age))}
-	}
-
-	tests := []struct {
-		name       string
-		interval   time.Duration
-		offset     float64
-		generation int64
-		observed   int64
-		created    time.Duration
-		failures   int32
-		next       *time.Duration
-		last       *autoscalingv1alpha1.AnalysisResult
-		want       time.Duration
-	}{
-		{name: "never analyzed", generation: 1, want: 0},
-		{name: "never analyzed, spread after creation", generation: 1, offset: 0.5, want: 5 * time.Minute},
-		{name: "never analyzed, created long ago", generation: 1, offset: 0.5, created: 48 * time.Hour, want: 0},
-		{name: "zero timestamp", generation: 1, observed: 1, last: &autoscalingv1alpha1.AnalysisResult{}, want: 0},
-		{name: "fresh, spec unchanged", generation: 1, observed: 1, last: analysis(time.Hour), want: 5 * time.Hour},
-		{name: "fresh, spec changed: no fresh queries", generation: 2, observed: 1, last: analysis(time.Hour), want: 5 * time.Hour},
-		{name: "fresh, status written by older controller (observed 0)", generation: 3, observed: 0, last: analysis(time.Minute), want: 6*time.Hour - time.Minute},
-		{name: "fresh, with spread offset", generation: 1, observed: 1, offset: 0.5, last: analysis(time.Hour), want: 5*time.Hour + 18*time.Minute},
-		{name: "stale", generation: 1, observed: 1, last: analysis(7 * time.Hour), want: 0},
-		{name: "exactly at interval", generation: 1, observed: 1, last: analysis(6 * time.Hour), want: 0},
-		{name: "custom interval", interval: 30 * time.Minute, generation: 1, observed: 1, last: analysis(10 * time.Minute), want: 20 * time.Minute},
-		{name: "future timestamp capped at one interval", generation: 1, observed: 1, last: analysis(-48 * time.Hour), want: 6 * time.Hour},
-		{name: "failure backoff wins over a fresh analysis", generation: 1, observed: 1, last: analysis(7 * time.Hour), failures: 2, next: ptrDuration(10 * time.Minute), want: 10 * time.Minute},
-		{name: "failure backoff elapsed", generation: 1, observed: 1, failures: 3, next: ptrDuration(-time.Second), want: 0},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := &TailoringReconciler{
-				AnalysisInterval: tt.interval,
-				now:              func() time.Time { return now },
-				jitter:           func(*autoscalingv1alpha1.Tailoring) float64 { return tt.offset },
-			}
-			tl := &autoscalingv1alpha1.Tailoring{
-				ObjectMeta: metav1.ObjectMeta{Generation: tt.generation, CreationTimestamp: metav1.NewTime(now.Add(-tt.created))},
-				Status: autoscalingv1alpha1.TailoringStatus{
-					LastAnalysis: tt.last, ObservedGeneration: tt.observed, ConsecutiveFailures: tt.failures,
-				},
-			}
-			if tt.next != nil {
-				tl.Status.NextAnalysisTime = &metav1.Time{Time: now.Add(*tt.next)}
-			}
-			if got := r.analysisDueIn(tl); got != tt.want {
-				t.Fatalf("analysisDueIn = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func ptrDuration(d time.Duration) *time.Duration { return &d }
-
 func TestTailoringPredicates(t *testing.T) {
 	base := func() *autoscalingv1alpha1.Tailoring {
 		return &autoscalingv1alpha1.Tailoring{

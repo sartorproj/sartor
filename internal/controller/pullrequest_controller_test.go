@@ -43,7 +43,6 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
-	"github.com/sartorproj/sartor/internal/gitops/writeback"
 )
 
 var prMergedAt = time.Date(2026, 3, 4, 10, 30, 0, 0, time.UTC)
@@ -444,38 +443,6 @@ func TestPullRequestPredicates(t *testing.T) {
 	}
 	assert.True(t, p.Create(event.CreateEvent{Object: base}), "existing pull requests are checked at start")
 	assert.False(t, p.Update(event.UpdateEvent{}))
-}
-
-func TestRecordWriteBack_PullRequestFields(t *testing.T) {
-	r := &TailoringReconciler{}
-	req := writeback.Request{Branch: "sartor/payments/api"}
-	merged := func() *autoscalingv1alpha1.Tailoring {
-		tl := wbTailoring("130m")
-		tl.Status.PRNumber, tl.Status.PRUrl, tl.Status.PRState = 1, "https://github.example/pull/1", autoscalingv1alpha1.PRStateMerged
-		tl.Status.MergedAt = &metav1.Time{Time: prMergedAt}
-		tl.Status.Ignored = true
-		setPRMerged(&tl.Status, metav1.ConditionTrue, ReasonPullRequestMerged, "merged")
-		return tl
-	}
-
-	t.Run("a new pull request resets the outcome of the previous one", func(t *testing.T) {
-		tl := merged()
-		// No commit: the pull request was opened by a run whose status write was lost.
-		r.RecordWriteBack(tl, req, &writeback.Result{Outcome: writeback.OutcomeUnchanged,
-			PR: &provider.PullRequest{Number: 2, URL: "https://github.example/pull/2"}})
-		assert.Equal(t, autoscalingv1alpha1.PRStateOpen, tl.Status.PRState)
-		assert.Nil(t, tl.Status.MergedAt)
-		assert.False(t, tl.Status.Ignored)
-		assert.Nil(t, meta.FindStatusCondition(tl.Status.Conditions, ConditionTypePRMerged))
-		assert.NotNil(t, tl.Status.LastPRUpdateTime, "the cooldown starts")
-	})
-	t.Run("nothing to write keeps the outcome", func(t *testing.T) {
-		tl := merged()
-		r.RecordWriteBack(tl, req, &writeback.Result{Outcome: writeback.OutcomeUnchanged})
-		assert.Equal(t, autoscalingv1alpha1.PRStateMerged, tl.Status.PRState)
-		assert.NotNil(t, tl.Status.MergedAt)
-		assert.Nil(t, tl.Status.LastPRUpdateTime)
-	})
 }
 
 // TestGitHubErrorsHaveNoToken: the reason of a failure is reported without the

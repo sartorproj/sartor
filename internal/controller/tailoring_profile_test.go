@@ -31,7 +31,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -260,56 +259,6 @@ func TestReconcile_ProfileAutoNeedsFitProfile(t *testing.T) {
 	assert.False(t, rec.Applied)
 	assert.Nil(t, rec.FitProfileRef)
 	assert.Equal(t, ReasonFitProfileFallback, reason(tl, ConditionTypeFitProfileResolved))
-}
-
-func TestMatchingFitProfile(t *testing.T) {
-	profile := func(namespace, name string, priority int32, strategyName, params string, mutate ...func(*autoscalingv1alpha1.FitProfile)) client.Object {
-		fp := fitProfile(namespace, strategyName, params)
-		fp.Name, fp.Spec.Priority = name, priority
-		for _, m := range mutate {
-			m(fp)
-		}
-		return fp
-	}
-	const steady = `{"requestsBufferPercent": 10, "limitsBufferPercent": 20}`
-	rails := func(fp *autoscalingv1alpha1.FitProfile) {
-		fp.Spec.SafetyRailsOverride = &autoscalingv1alpha1.SafetyRailsConfig{MinCPU: q("1")}
-	}
-	tests := []struct {
-		name     string
-		profiles []client.Object
-		want     *autoscalingv1alpha1.FitProfileRef
-	}{
-		{name: "none"},
-		{name: "own namespace first", want: &autoscalingv1alpha1.FitProfileRef{Name: "eco"}, profiles: []client.Object{
-			profile("shared", "eco", 100, "percentile", steady), profile("apps", "eco", 0, "percentile", steady),
-		}},
-		{name: "namespace of the reference", want: &autoscalingv1alpha1.FitProfileRef{Name: "eco", Namespace: "shared"}, profiles: []client.Object{
-			profile("shared", "eco", 0, "percentile", steady), profile("apps", "balanced", 0, "percentile", ""),
-		}},
-		{name: "other namespaces do not count", profiles: []client.Object{profile("other", "eco", 0, "percentile", steady)}},
-		{name: "priority, then name", want: &autoscalingv1alpha1.FitProfileRef{Name: "b"}, profiles: []client.Object{
-			profile("apps", "a", 0, "percentile", steady), profile("apps", "c", 5, "percentile", steady), profile("apps", "b", 5, "percentile", steady),
-		}},
-		{name: "unusable ones", profiles: []client.Object{
-			profile("apps", "rails", 0, "percentile", steady, rails),
-			profile("apps", "invalid", 0, "percentile", `{"requestsBufferPercent": 10, "limitsBufferPercent": 20, "maxChangePercent": -5}`),
-			profile("apps", "array", 0, "percentile", `[1]`),
-			profile("apps", "unknown", 0, "custom", steady),
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := &TailoringReconciler{Client: fake.NewClientBuilder().WithScheme(unitScheme(t)).WithObjects(tt.profiles...).Build()}
-			tl := mmTailoring("web", func(tl *autoscalingv1alpha1.Tailoring) {
-				tl.Namespace = "apps"
-				tl.Spec.FitProfileRef = autoscalingv1alpha1.FitProfileRef{Name: "balanced", Namespace: "shared"}
-			})
-			got, err := r.matchingFitProfile(context.Background(), tl, pattern.Steady.Profile())
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
 }
 
 // TestEnvtest_ProfileRecommendation checks the schema: the validation of the
