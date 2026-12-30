@@ -1082,16 +1082,21 @@ type containerQuery struct {
 	window        time.Duration
 }
 
+// queriedWorkload returns the workload name; podNamePrefix is the legacy name of
+// the parameter.
+func queriedWorkload(query url.Values) string {
+	if name := query.Get("name"); name != "" {
+		return name
+	}
+	return query.Get("podNamePrefix")
+}
+
 // parseContainerQuery reads and validates the query parameters shared by the
 // Prometheus time series endpoints. window defaults to defaultWindow. found
 // replaces the workload that name and kind select, if given. Every error is a client
 // error.
 func parseContainerQuery(query url.Values, defaultWindow time.Duration, found *metrics.Workload) (containerQuery, error) {
-	// name is the workload name; podNamePrefix is the legacy parameter name.
-	workloadName := query.Get("name")
-	if workloadName == "" {
-		workloadName = query.Get("podNamePrefix")
-	}
+	workloadName := queriedWorkload(query)
 	kind := query.Get("kind")
 	if kind == "" {
 		kind = metrics.KindDeployment
@@ -1300,10 +1305,11 @@ func (h *Handler) usageSeries(ctx context.Context, q containerQuery, opts usageS
 		PodCount:     series.PodCount,
 		Reason:       series.Reason,
 	}
-	if q.resourceType == metrics.ResourceTypeCPU {
-		resp.RateWindow = metrics.UsageRateWindow.String()
-	} else {
+	switch {
+	case q.resourceType == metrics.ResourceTypeMemory:
 		resp.Unit = "MiB"
+	case series.RateWindow > 0:
+		resp.RateWindow = series.RateWindow.String()
 	}
 	return resp, nil
 }

@@ -285,11 +285,21 @@ func (c *Client) GetUsageSeries(
 	p.setGrid(g)
 	p.setString("resource", resourceType)
 	p.setString("aggregation", agg)
+	query, rateWindow := queryUsageSeries, lookback
+	if w.RunsToCompletion() {
+		query, rateWindow = queryRunUsageSeries, 0
+		every, recent := metrics.RunSampling(step)
+		p.setInt("every", int64(every/time.Second))
+		p.setInt("recent", int64(recent/time.Second))
+		// Every sample is read, and the one before the first step for its rate.
+		p.setInt("lookback", int64((step+lookback)/time.Second))
+	}
 	rows, err := run[struct {
-		TS    number `json:"ts"`
-		Value number `json:"value"`
-		Pods  number `json:"pods"`
-	}](ctx, c, queryUsageSeries, p)
+		TS      number `json:"ts"`
+		Value   number `json:"value"`
+		Pods    number `json:"pods"`
+		Resumed number `json:"resumed"`
+	}](ctx, c, query, p)
 	if err != nil {
 		return nil, err
 	}
@@ -298,14 +308,17 @@ func (c *Client) GetUsageSeries(
 	if resourceType == metrics.ResourceTypeMemory {
 		scale = 1.0 / bytesPerMiB
 	}
-	usage, pods := map[int64]float64{}, map[int64]float64{}
+	usage, pods, resumed := map[int64]float64{}, map[int64]float64{}, map[int64]float64{}
 	for _, r := range rows {
+		if r.TS.valid && r.Resumed.valid {
+			resumed[int64(r.TS.value)] = r.Resumed.value
+		}
 		if r.TS.valid && r.Value.valid {
 			usage[int64(r.TS.value)] = r.Value.value * scale
 			pods[int64(r.TS.value)] = r.Pods.value
 		}
 	}
-	out := &metrics.UsageSeries{Aggregation: agg, Step: step, Points: []metrics.NullablePoint{}}
+	out := &metrics.UsageSeries{Aggregation: agg, Step: step, RateWindow: rateWindow, Points: []metrics.NullablePoint{}}
 	if podCount {
 		out.PodCount = []metrics.TimeSeriesPoint{}
 	}
@@ -323,6 +336,9 @@ func (c *Client) GetUsageSeries(
 		if podCount {
 			out.PodCount = append(out.PodCount, metrics.TimeSeriesPoint{Timestamp: ts, Value: pods[ts]})
 		}
+	}
+	if w.RunsToCompletion() {
+		out.MarkGaps(resumed)
 	}
 	return out, nil
 }

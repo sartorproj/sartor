@@ -383,7 +383,7 @@ func TestWindowSignalsMatchPromQL(t *testing.T) {
 				"eval_time": at, "exp_samples": []map[string]any{{"labels": "{}", "value": 1}},
 			})
 		}
-		tests[i] = map[string]any{"name": strconv.Itoa(i), "interval": "20s", "input_series": promSeries(samples, base), "promql_expr_test": exprs}
+		tests[i] = map[string]any{"name": strconv.Itoa(i), "interval": "20s", "input_series": promSeries(samples, base, 20*time.Second), "promql_expr_test": exprs}
 	}
 	file, err := yaml.Marshal(map[string]any{"evaluation_interval": "1m", "tests": tests})
 	require.NoError(t, err)
@@ -393,8 +393,8 @@ func TestWindowSignalsMatchPromQL(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 }
 
-// promSeries returns samples as input of promtool, 20 seconds apart from base.
-func promSeries(samples []sample, base time.Time) []map[string]string {
+// promSeries returns samples as input of promtool, interval apart from base.
+func promSeries(samples []sample, base time.Time, interval time.Duration) []map[string]string {
 	values := map[string][]string{}
 	for _, s := range samples {
 		var labels []string
@@ -403,7 +403,7 @@ func promSeries(samples []sample, base time.Time) []map[string]string {
 		}
 		slices.Sort(labels)
 		key := s.metric + "{" + strings.Join(labels, ",") + "}"
-		i := int(s.at.Sub(base) / (20 * time.Second))
+		i := int(s.at.Sub(base) / interval)
 		for len(values[key]) < i {
 			values[key] = append(values[key], "_")
 		}

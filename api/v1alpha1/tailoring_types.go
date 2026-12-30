@@ -35,7 +35,7 @@ const (
 )
 
 // WriteBackType defines the type of GitOps write-back strategy.
-// +kubebuilder:validation:Enum=raw;helm;kustomize
+// +kubebuilder:validation:Enum=raw;helm;kustomize;flux-helmrelease;flux-kustomization
 type WriteBackType string
 
 const (
@@ -45,6 +45,12 @@ const (
 	WriteBackTypeHelm WriteBackType = "helm"
 	// WriteBackTypeKustomize writes to Kustomize patches.
 	WriteBackTypeKustomize WriteBackType = "kustomize"
+	// WriteBackTypeFluxHelmRelease writes to the values of a Flux HelmRelease:
+	// those in its manifest, or in the manifest of a ConfigMap it uses.
+	WriteBackTypeFluxHelmRelease WriteBackType = "flux-helmrelease"
+	// WriteBackTypeFluxKustomization writes to spec.patches of a Flux
+	// Kustomization.
+	WriteBackTypeFluxKustomization WriteBackType = "flux-kustomization"
 )
 
 // TargetRef identifies the workload to optimize.
@@ -91,6 +97,11 @@ type TargetRef struct {
 }
 
 // WriteBackConfig defines how to write recommendations back to Git.
+// +kubebuilder:validation:XValidation:rule="!has(self.flux) || self.type in ['flux-helmrelease', 'flux-kustomization']",message="flux is only for the types flux-helmrelease and flux-kustomization"
+// +kubebuilder:validation:XValidation:rule="!has(self.flux) || !has(self.flux.valuesConfigMap) || self.type == 'flux-helmrelease'",message="flux.valuesConfigMap is only for the type flux-helmrelease"
+// +kubebuilder:validation:XValidation:rule="!has(self.containers) || self.type in ['helm', 'flux-helmrelease']",message="containers is only for the types helm and flux-helmrelease"
+// +kubebuilder:validation:XValidation:rule="!has(self.containers) || !has(self.helmValuePath)",message="set either helmValuePath or containers, not both"
+// +kubebuilder:validation:XValidation:rule="self.type != 'flux-helmrelease' || has(self.containers) || has(self.helmValuePath)",message="flux-helmrelease needs helmValuePath or containers"
 type WriteBackConfig struct {
 	// Repository is the Git repository URL (e.g., "github.com/org/repo").
 	// +kubebuilder:validation:Required
@@ -104,15 +115,33 @@ type WriteBackConfig struct {
 	// +kubebuilder:validation:Required
 	Path string `json:"path"`
 
-	// Type is the write-back strategy type (raw, helm, kustomize).
+	// Type is the write-back strategy type (raw, helm, kustomize,
+	// flux-helmrelease, flux-kustomization).
 	// +kubebuilder:validation:Required
 	Type WriteBackType `json:"type"`
 
 	// HelmValuePath is the path within values.yaml to the resource settings.
-	// Only used when Type is "helm". Example: "resources" or "deployment.resources".
+	// Only used when Type is "helm" or "flux-helmrelease", where it starts below
+	// spec.values. Example: "resources" or "deployment.resources".
 	// [name=x] selects an item of a list: "nodeSets[name=data].resources".
+	// It has the values of one container; use Containers for several.
 	// +optional
 	HelmValuePath string `json:"helmValuePath,omitempty"`
+
+	// Containers has the value path of each container, for a chart whose pods
+	// run several. Only used when Type is "helm" or "flux-helmrelease", instead
+	// of HelmValuePath.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	Containers []ContainerValuePath `json:"containers,omitempty"`
+
+	// Flux selects what to change in a file with resources of Flux.
+	// Only used when Type is "flux-helmrelease" or "flux-kustomization".
+	// +optional
+	Flux *FluxWriteBack `json:"flux,omitempty"`
 
 	// IncludeInitContainers also writes the recommendations for native sidecars,
 	// which are init containers with restartPolicy Always. Without it they are
@@ -120,6 +149,49 @@ type WriteBackConfig struct {
 	// because their usage is not measured per run yet.
 	// +optional
 	IncludeInitContainers bool `json:"includeInitContainers,omitempty"`
+}
+
+// ContainerValuePath says where Helm values have the resources of a container.
+type ContainerValuePath struct {
+	// Name is the name of the container.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+
+	// ValuePath is the path of its resources, written like helmValuePath.
+	// +kubebuilder:validation:MinLength=1
+	ValuePath string `json:"valuePath"`
+}
+
+// FluxWriteBack selects what to change in a file with resources of Flux.
+type FluxWriteBack struct {
+	// Name is the name of the HelmRelease or Kustomization. It is needed when
+	// the file has several.
+	// +optional
+	Name string `json:"name,omitempty"`
+
+	// Namespace is the namespace of the HelmRelease or Kustomization. It is
+	// needed when the file has several with the same name.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+
+	// ValuesConfigMap is the ConfigMap in the file that has the values, if the
+	// HelmRelease gets them with valuesFrom. Without it, spec.values of the
+	// HelmRelease is changed.
+	// +optional
+	ValuesConfigMap *FluxValuesConfigMap `json:"valuesConfigMap,omitempty"`
+}
+
+// FluxValuesConfigMap is a ConfigMap with Helm values.
+type FluxValuesConfigMap struct {
+	// Name is the name of the ConfigMap.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Key is the key with the values.
+	// +kubebuilder:default="values.yaml"
+	// +optional
+	Key string `json:"key,omitempty"`
 }
 
 // ResourceRequirements defines CPU and memory requirements.

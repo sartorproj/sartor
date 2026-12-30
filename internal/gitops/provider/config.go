@@ -55,5 +55,5 @@ func (e *SecretError) Unwrap() error { return e.Err }
 
 // NotSupportedError returns the error for a provider type Sartor cannot use yet.
 func NotSupportedError(providerType string) error {
-	return fmt.Errorf("git provider %q %w (only %s)", providerType, ErrNotSupported, TypeGitHub)
+	return fmt.Errorf("git provider %q %w (only %s and %s)", providerType, ErrNotSupported, TypeGitHub, TypeGitLab)
 }

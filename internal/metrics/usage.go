@@ -81,6 +81,9 @@ const UsageRateWindow = 5 * time.Minute
 type NullablePoint struct {
 	Timestamp int64    `json:"timestamp"`
 	Value     *float64 `json:"value"`
+	// Gap is set between the runs of a job. Without it, a job has no value
+	// because samples are missing during a run. Only jobs have gaps.
+	Gap bool `json:"gap,omitempty"`
 }
 
 // UsageSeries is a container's usage over time, aggregated over the pods of
@@ -89,6 +92,9 @@ type NullablePoint struct {
 type UsageSeries struct {
 	Aggregation string
 	Step        time.Duration
+	// RateWindow is the window of the CPU rate. It is 0 for the rate between two
+	// samples.
+	RateWindow time.Duration
 	// Points is null at steps where no pod has samples. CPU is in cores,
 	// memory in MiB.
 	Points []NullablePoint
@@ -96,6 +102,36 @@ type UsageSeries struct {
 	// when requested.
 	PodCount []TimeSeriesPoint
 	Reason   string
+}
+
+// MarkGaps sets Gap of the points between the runs of a job. resumed has the
+// steps in which pods have samples, with the number of those pods that also have
+// one in an earlier step: they were running since then, so they count as pods
+// where their samples are missing.
+func (s *UsageSeries) MarkGaps(resumed map[int64]float64) {
+	running := 0.0
+	for i := len(s.Points) - 1; i >= 0; i-- {
+		p := &s.Points[i]
+		n, sampled := resumed[p.Timestamp]
+		if sampled || p.Value != nil {
+			running = n
+		}
+		if p.Value != nil {
+			continue
+		}
+		p.Gap = running == 0
+		if len(s.PodCount) > 0 {
+			s.PodCount[i].Value = max(s.PodCount[i].Value, running)
+		}
+	}
+}
+
+// RunSampling returns how often GetUsageSeries looks at the pods of a job between
+// two of its points, and how old a sample may be then. A run can fall between two
+// points, so a point is the highest value since the point before.
+func RunSampling(step time.Duration) (every, recent time.Duration) {
+	every = max(step/100, 15*time.Second).Round(time.Second)
+	return every, max(every, time.Minute)
 }
 
 // ValidAggregation reports whether agg is an aggregation of GetUsageSeries.

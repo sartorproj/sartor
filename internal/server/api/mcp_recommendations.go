@@ -275,7 +275,7 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 	case t.Spec.Paused:
 		return skipPaused, "spec.paused is true: recommendations are calculated but never written to Git"
 	case t.Status.Ignored:
-		return skipIgnored, "status.ignored is true: the last pull request was closed with the sartor-ignore label"
+		return skipIgnored, "status.ignored is true: the last " + controller.PullRequestWording(&t.Status).Name + " was closed with the sartor-ignore label"
 	case !t.Status.TargetFound:
 		return skipTargetNotFound, "status.targetFound is false: the target workload was not found by the last reconciliation"
 	}
@@ -296,12 +296,18 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 		return skipTargetUnknown, "the spec was edited after the last analysis, which does not say which workload it is of; it can be applied after the next successful analysis"
 	}
 	if c := controller.OtherTargetPullRequest(t); c != nil {
-		return skipOtherTargetPR, fmt.Sprintf("pull request #%d for %s is still open; merge or close it, so that the values for %s get their own",
-			c.PRNumber, c.Target, t.TargetIdentity())
+		return skipOtherTargetPR, fmt.Sprintf("%s for %s is still open; merge or close it, so that the values for %s get their own",
+			provider.WordingFor(c.Provider).Numbered(c.PRNumber), c.Target, t.TargetIdentity())
 	}
-	if t.Spec.WriteBack.Type == autoscalingv1alpha1.WriteBackTypeHelm && a.Explanation == nil {
-		return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
-			"whose values spec.writeBack.helmValuePath holds; wait for the next analysis"
+	if a.Explanation == nil {
+		switch wb := t.Spec.WriteBack; {
+		case wb.HelmValuePath != "" && (wb.Type == autoscalingv1alpha1.WriteBackTypeHelm || wb.Type == autoscalingv1alpha1.WriteBackTypeFluxHelmRelease):
+			return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
+				"whose values spec.writeBack.helmValuePath holds; wait for the next analysis"
+		case wb.Type == autoscalingv1alpha1.WriteBackTypeFluxKustomization:
+			return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
+				"which ones the patches change; wait for the next analysis"
+		}
 	}
 	return "", ""
 }
@@ -823,10 +829,10 @@ func (h *Handler) applyOne(ctx context.Context, r *controller.TailoringReconcile
 		item.PullRequest.Number, item.PullRequest.URL = result.PR.Number, result.PR.URL
 		item.PullRequest.State = string(autoscalingv1alpha1.PRStateOpen)
 		if result.PR.Warning != "" {
-			warnings = append(warnings, "the pull request was opened, but Sartor "+result.PR.Warning)
+			warnings = append(warnings, "the "+provider.WordingFor(w.request.Provider).Name+" was opened, but Sartor "+result.PR.Warning)
 		}
 	}
-	if text := controller.ShortfallText(result); text != "" {
+	if text := controller.ShortfallText(result, w.request.Provider); text != "" {
 		warnings = append(warnings, strings.TrimPrefix(text, ". "))
 	}
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {

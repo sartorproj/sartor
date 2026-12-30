@@ -18,7 +18,6 @@ package prometheus
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"math"
 	"net/http"
@@ -33,6 +32,7 @@ import (
 	"github.com/prometheus/common/model"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sartorproj/sartor/internal/httptransport"
 	"github.com/sartorproj/sartor/internal/redact"
 )
 
@@ -59,6 +59,8 @@ type Config struct {
 	// GETOnly sends every query as GET instead of trying POST first.
 	GETOnly bool
 }
+
+var transports = httptransport.New(http.ProxyFromEnvironment)
 
 // Client provides methods to query Prometheus for container metrics.
 type Client struct {
@@ -140,12 +142,7 @@ func NewClient(cfg Config) (*Client, error) {
 
 	rt := cfg.Transport
 	if rt == nil {
-		rt = &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: cfg.InsecureSkipVerify,
-			},
-		}
+		rt = transports.Get(cfg.InsecureSkipVerify)
 	}
 	if cfg.Username != "" {
 		rt = &basicAuthRoundTripper{
@@ -507,7 +504,8 @@ func usageSeriesRange(now time.Time, window time.Duration) promv1.Range {
 // GetUsageSeries queries a container's usage over time across all pods of
 // the workload, aggregated with agg (max, avg or sum) at about 200 steps.
 // CPU uses a 5m rate window. With podCount, the number of pods with samples
-// at each step is returned as well.
+// at each step is returned as well. For pods that run to completion, see
+// runSeriesQueries.
 func (c *Client) GetUsageSeries(
 	ctx context.Context,
 	namespace string,
@@ -531,15 +529,21 @@ func (c *Client) GetUsageSeries(
 	if err := ValidateQueryTarget(namespace, workload, containerName); err != nil {
 		return nil, err
 	}
-	sel, err := c.newSelector(ctx, namespace, workload)
+	r := usageSeriesRange(c.now(), window)
+	var usageQ, countQ, resumedQ string
+	var err error
+	if workload.RunsToCompletion() {
+		usageQ, countQ, resumedQ, err = c.runSeriesQueries(ctx, namespace, workload, containerName, resourceType, agg, window, r.Step)
+	} else {
+		var sel podSelector
+		if sel, err = c.newSelector(ctx, namespace, workload); err != nil {
+			return nil, err
+		}
+		usageQ, countQ, err = usageSeriesQueries(sel, containerName, resourceType, agg)
+	}
 	if err != nil {
 		return nil, err
 	}
-	usageQ, countQ, err := usageSeriesQueries(sel, containerName, resourceType, agg)
-	if err != nil {
-		return nil, err
-	}
-	r := usageSeriesRange(time.Now(), window)
 
 	scale := 1.0
 	if resourceType == ResourceTypeMemory {
@@ -557,6 +561,9 @@ func (c *Client) GetUsageSeries(
 	}
 
 	out := &UsageSeries{Aggregation: agg, Step: r.Step, Points: []NullablePoint{}}
+	if !workload.RunsToCompletion() {
+		out.RateWindow = UsageRateWindow
+	}
 	if podCount {
 		out.PodCount = []TimeSeriesPoint{}
 	}
@@ -576,6 +583,13 @@ func (c *Client) GetUsageSeries(
 		if podCount {
 			out.PodCount = append(out.PodCount, TimeSeriesPoint{Timestamp: ts, Value: counts[ts]})
 		}
+	}
+	if resumedQ != "" && len(usage) < len(out.Points) {
+		resumed, err := c.rangeValues(ctx, resumedQ, r)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query when the runs were interrupted: %w", err)
+		}
+		out.MarkGaps(resumed)
 	}
 	return out, nil
 }

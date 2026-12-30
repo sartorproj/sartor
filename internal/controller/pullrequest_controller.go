@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -228,8 +227,16 @@ func (r *PullRequestReconciler) fetchPullRequest(
 	}
 	// Numbers are per repository: after an edit of spec.writeBack.repository
 	// the same number can be somebody else's pull request.
-	if url != "" && !strings.EqualFold(pr.URL, url) {
+	same, err := provider.SamePullRequest(ctx, gitProvider, url, pr)
+	if err != nil {
+		return nil, "", err
+	}
+	if !same {
 		return nil, "", fmt.Errorf("#%d in %s is %s: %w", number, repository, pr.URL, provider.ErrNotFound)
+	}
+	if url != "" {
+		// Its record would not be found under the address after a rename.
+		pr.URL = url
 	}
 	return pr, gitProvider.Name(), nil
 }
@@ -292,6 +299,12 @@ func applyPullRequest(s *autoscalingv1alpha1.TailoringStatus, pr *provider.PullR
 	s.PRState = autoscalingv1alpha1.PRState(pr.State)
 	s.Ignored = isIgnored(pr)
 	s.MergedAt = mergeTime(pr)
+	record := func(status metav1.ConditionStatus, reason, message string) {
+		if pr.Warning != "" {
+			message += ". Sartor " + pr.Warning
+		}
+		setPRMerged(s, status, reason, message)
+	}
 
 	switch {
 	case pr.State == provider.StateMerged:
@@ -299,16 +312,16 @@ func applyPullRequest(s *autoscalingv1alpha1.TailoringStatus, pr *provider.PullR
 		if s.MergedAt != nil {
 			message += " at " + s.MergedAt.UTC().Format(time.RFC3339)
 		}
-		setPRMerged(s, metav1.ConditionTrue, ReasonPullRequestMerged, message)
+		record(metav1.ConditionTrue, ReasonPullRequestMerged, message)
 	case s.Ignored:
-		setPRMerged(s, metav1.ConditionFalse, ReasonIgnored, fmt.Sprintf(
-			"%s was closed with the %s label: nothing is written to Git until the label is removed or the pull request is reopened",
-			name, SartorIgnoreLabel))
+		record(metav1.ConditionFalse, ReasonIgnored, fmt.Sprintf(
+			"%s was closed with the %s label: nothing is written to Git until the label is removed or the %s is reopened",
+			name, SartorIgnoreLabel, PullRequestWording(s).Name))
 	case pr.State == provider.StateClosed:
-		setPRMerged(s, metav1.ConditionFalse, ReasonPullRequestClosed,
+		record(metav1.ConditionFalse, ReasonPullRequestClosed,
 			name+" was closed without merging: a new one can be opened after the cooldown")
 	default:
-		setPRMerged(s, metav1.ConditionFalse, ReasonPullRequestOpen, name+" is open")
+		record(metav1.ConditionFalse, ReasonPullRequestOpen, name+" is open")
 	}
 }
 
@@ -334,11 +347,21 @@ func setPRMerged(s *autoscalingv1alpha1.TailoringStatus, status metav1.Condition
 	})
 }
 
-func pullRequestName(s *autoscalingv1alpha1.TailoringStatus) string {
-	if s.PRUrl != "" {
-		return "Pull request " + s.PRUrl
+// PullRequestWording returns how the provider of the current pull request
+// calls it.
+func PullRequestWording(s *autoscalingv1alpha1.TailoringStatus) provider.Wording {
+	if c := findChange(s.Changes, s.PRNumber, s.PRUrl); c != nil {
+		return provider.WordingFor(c.Provider)
 	}
-	return fmt.Sprintf("Pull request #%d", s.PRNumber)
+	return provider.WordingFor("")
+}
+
+func pullRequestName(s *autoscalingv1alpha1.TailoringStatus) string {
+	wording := PullRequestWording(s)
+	if s.PRUrl != "" {
+		return provider.Sentence(wording.Name) + " " + s.PRUrl
+	}
+	return provider.Sentence(wording.Numbered(s.PRNumber))
 }
 
 // patchStatus applies mutate to the Tailoring's status and sends only what it

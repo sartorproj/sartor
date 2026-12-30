@@ -8,7 +8,7 @@ Before installing Sartor, ensure you have:
 
 - **Kubernetes Cluster** (v1.11.3 or later)
 - **Prometheus** with container metrics exposed
-- **GitHub repository** access (only needed for Git write-back)
+- **GitHub or GitLab repository** access (only needed for Git write-back)
 - **kubectl** configured to access your cluster
 
 ## Installation
@@ -58,6 +58,8 @@ kubectl create secret generic github-token \
   --from-literal=token=YOUR_GITHUB_TOKEN \
   -n sartor-system
 ```
+
+For GitLab, use a token with the scope `api` and set `type: gitlab` in the Atelier below; see [GitLab](configuration.md#gitlab) for the role it needs, self-hosted instances and private certificates.
 
 ### Step 2: Create Atelier
 
@@ -117,7 +119,7 @@ Apply it:
 kubectl apply -f tailoring.yaml
 ```
 
-Pull requests are only opened when the controller runs with `--enable-git-writeback` (chart value `controller.gitWriteback.enabled`). Without it, recommendations are only written to the Tailoring status.
+Pull requests (merge requests on GitLab) are only opened when the controller runs with `--enable-git-writeback` (chart value `controller.gitWriteback.enabled`). Without it, recommendations are only written to the Tailoring status.
 
 ## Verification
 
@@ -140,8 +142,8 @@ kubectl get tailoring my-app -n production -o jsonpath='{.status.prState} {.stat
 ## Next Steps
 
 - Learn about [Intent Profiles](intent-profiles.md)
-- Configure [GitOps Integration](gitops-integration.md)
-- Set up [ArgoCD](argocd-setup.md)
+- Choose the [write-back type](configuration.md#writebackconfig) for your files
+- Let [Flux or Argo CD pick up merges at once](gitops-webhooks.md)
 - Explore the [API Reference](api-reference.md)
 
 ## Troubleshooting

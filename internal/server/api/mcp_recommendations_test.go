@@ -673,6 +673,44 @@ func TestMCP_ApplyRecommendations_SkipsIneligible(t *testing.T) {
 	assert.Equal(t, int32(1), env.writes.Load(), "only the status of the written Tailoring is updated")
 }
 
+// TestMCP_ApplyRecommendations_Flux: the tool writes the types for Flux too, but
+// not when it is unknown which containers the workload has.
+func TestMCP_ApplyRecommendations_Flux(t *testing.T) {
+	const release = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: web}\nspec:\n  values:\n    resources: {requests: {cpu: 500m}}\n"
+	const kustomization = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: apps}\nspec: {}\n"
+	for name, tt := range map[string]struct {
+		wb         autoscalingv1alpha1.WriteBackConfig
+		file       string
+		noAnalysis bool
+		wantReason string
+	}{
+		"HelmRelease": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxHelmRelease, HelmValuePath: "resources"}, file: release},
+		"HelmRelease, unknown containers": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxHelmRelease, HelmValuePath: "resources"},
+			file: release, noAnalysis: true, wantReason: skipNoRecommendation},
+		"HelmRelease, unknown containers with their paths": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxHelmRelease,
+			Containers: []autoscalingv1alpha1.ContainerValuePath{{Name: "app", ValuePath: "resources"}}}, file: release, noAnalysis: true},
+		"Kustomization": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxKustomization}, file: kustomization},
+		"Kustomization, unknown containers": {wb: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeFluxKustomization},
+			file: kustomization, noAnalysis: true, wantReason: skipNoRecommendation},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tl := recTailoring(recClusterA, "web")
+			wb := &tl.Spec.WriteBack
+			wb.Type, wb.HelmValuePath, wb.Containers = tt.wb.Type, tt.wb.HelmValuePath, tt.wb.Containers
+			if tt.noAnalysis {
+				tl.Status.LastAnalysis.Explanation = nil
+			}
+			env := newRecEnv(t, recAtelier(), recSecret(), tl)
+			env.git.SetFile("main", wb.Path, tt.file)
+			s := &recSession{t: t, cs: connectMCPWithWrites(t, env.h, env.writeOptions())}
+			got := s.apply(map[string]any{"cluster": recClusterA, "dryRun": false, "confirm": true})
+			require.Len(t, got.Workloads, 1)
+			assert.Equal(t, tt.wantReason, got.Workloads[0].Reason, got.Workloads[0].Message)
+			assert.Len(t, env.git.PullRequests(), map[bool]int{true: 1}[tt.wantReason == ""])
+		})
+	}
+}
+
 // TestMCP_ApplyRecommendations_HelmNeedsOneContainer: the last analysis only
 // has values for containers with a recommendation, but a Helm write-back must
 // also count the ones without, and the dry run must already report the refusal.

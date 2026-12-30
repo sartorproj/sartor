@@ -20,7 +20,6 @@ package opencost
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sartorproj/sartor/internal/httptransport"
 	"github.com/sartorproj/sartor/internal/redact"
 )
 
@@ -51,6 +51,8 @@ type Client struct {
 	baseURL    string
 }
 
+var transports = httptransport.New(nil)
+
 // NewClient creates a new OpenCost client.
 func NewClient(cfg Config) (*Client, error) {
 	if cfg.URL == "" {
@@ -62,15 +64,9 @@ func NewClient(cfg Config) (*Client, error) {
 		timeout = 30 * time.Second
 	}
 
-	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: cfg.InsecureSkipVerify,
-		},
-	}
-
 	return &Client{
 		httpClient: &http.Client{
-			Transport: transport,
+			Transport: transports.Get(cfg.InsecureSkipVerify),
 			Timeout:   timeout,
 		},
 		baseURL: cfg.URL,

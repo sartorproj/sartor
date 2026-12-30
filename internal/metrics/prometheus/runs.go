@@ -438,6 +438,64 @@ func runSignalQueries(sel runSelector) []string {
 	}
 }
 
+// findOwners makes sel match the pods by name when kube-state-metrics knows no
+// Job of the workload in the window.
+func (c *Client) findOwners(ctx context.Context, sel *runSelector, now time.Time) error {
+	if c.config.OwnerJoinOnly {
+		return nil
+	}
+	created := fmt.Sprintf(`count(%s)`, sel.ofJobs(fmt.Sprintf(`last_over_time(kube_job_created{%s}[%s])`, sel.jobMatchers(), sel.window)))
+	known, err := c.instantVector(ctx, created, now)
+	if err != nil {
+		return fmt.Errorf("failed to query the Jobs: %w", err)
+	}
+	sel.ownerJoin = len(known) > 0
+	return nil
+}
+
+// runGapLookback is how long the samples of a pod can be missing until its run
+// is taken for two.
+const runGapLookback = 24 * time.Hour
+
+// runSeriesQueries is usageSeriesQueries for pods that end, see
+// metrics.RunSampling. The pods are aggregated first, so that runs that follow
+// each other don't add up. resumed is for metrics.UsageSeries.MarkGaps.
+func (c *Client) runSeriesQueries(
+	ctx context.Context, namespace string, w Workload, containerName, resourceType, agg string, window, step time.Duration,
+) (usage, podCount, resumed string, err error) {
+	sel, err := c.newRunSelector(namespace, w, window)
+	if err != nil {
+		return "", "", "", err
+	}
+	if err := c.findOwners(ctx, &sel, c.now()); err != nil {
+		return "", "", "", err
+	}
+	// The owners are looked up at every sample, near the pod's own samples.
+	sel.window = formatDuration(UsageRateWindow)
+
+	every, recent := metrics.RunSampling(step)
+	container := sel.matchers("container=" + promString(containerName))
+	series := fmt.Sprintf(`container_memory_working_set_bytes{%s}`, container)
+	expr := fmt.Sprintf(`max_over_time(%s[%s])`, series, formatDuration(recent))
+	if resourceType == ResourceTypeCPU {
+		// Like highestCPU, but irate() alone goes on for minutes after a pod ended.
+		series = fmt.Sprintf(`container_cpu_usage_seconds_total{%s}`, container)
+		expr = fmt.Sprintf(`irate(%s[%s]) and last_over_time(%s[%s])`, series, sel.window, series, formatDuration(recent))
+	}
+	perPod := func(expr string) string { return "max by (namespace, pod) (" + sel.scope(expr) + ")" }
+	highest := func(f string) string {
+		return fmt.Sprintf(`max_over_time((%s(%s))[%s:%s])`, f, perPod(expr), formatDuration(step), formatDuration(every))
+	}
+	usage, podCount = highest(agg), highest("count")
+
+	// A pod can be deleted before the step it ended in is over.
+	sel.window = formatDuration(max(step, UsageRateWindow))
+	sampled := perPod(fmt.Sprintf(`last_over_time(%s[%s])`, series, formatDuration(step)))
+	resumed = fmt.Sprintf(`count(%s and on (namespace, pod) last_over_time(%s[%s] offset %s)) or count(%s) * 0`,
+		sampled, series, formatDuration(runGapLookback), formatDuration(step), sampled)
+	return usage, podCount, resumed, nil
+}
+
 // GetRunSignals implements metrics.RunReader.
 func (c *Client) GetRunSignals(ctx context.Context, namespace string, w Workload, window time.Duration) (map[string]metrics.SafetySignals, error) {
 	sel, err := c.newRunSelector(namespace, w, window)
@@ -445,13 +503,8 @@ func (c *Client) GetRunSignals(ctx context.Context, namespace string, w Workload
 		return nil, err
 	}
 	now := c.now()
-	if !c.config.OwnerJoinOnly {
-		created := fmt.Sprintf(`count(%s)`, sel.ofJobs(fmt.Sprintf(`last_over_time(kube_job_created{%s}[%s])`, sel.jobMatchers(), sel.window)))
-		known, err := c.instantVector(ctx, created, now)
-		if err != nil {
-			return nil, fmt.Errorf("failed to query the Jobs: %w", err)
-		}
-		sel.ownerJoin = len(known) > 0
+	if err := c.findOwners(ctx, &sel, now); err != nil {
+		return nil, err
 	}
 	values := map[string]map[string]float64{}
 	for _, query := range runSignalQueries(sel) {

@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
 func TestGeneratePRDescription_ThrottlingWarning(t *testing.T) {
@@ -28,12 +30,13 @@ func TestGeneratePRDescription_ThrottlingWarning(t *testing.T) {
 
 	body := GeneratePRDescriptionDetailed(nil, PRDescriptionOptions{Undetected: []string{"api", "proxy"}})
 	assert.Contains(t, body, "> [!WARNING]\n> **CPU throttling was not detected due to lack of signal** for containers `api`, `proxy`: ")
-	assert.Equal(t, GeneratePRDescriptionDetailed(nil, PRDescriptionOptions{}), WithThrottlingWarning(body, nil))
+	assert.Equal(t, GeneratePRDescriptionDetailed(nil, PRDescriptionOptions{}), WithThrottlingWarning(body, nil, ""))
 }
 
 func TestWithThrottlingWarning(t *testing.T) {
 	const top, bottom = "### Summary\n\nReviewed by a person\n\n", "### Changes\n\nmore\n"
-	api, both := throttlingWarning([]string{"api"}), throttlingWarning([]string{"api", "proxy"})
+	github := provider.WordingFor(provider.TypeGitHub)
+	api, both := throttlingWarning([]string{"api"}, github), throttlingWarning([]string{"api", "proxy"}, github)
 	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
 	tests := []struct {
 		name, body string
@@ -53,9 +56,20 @@ func TestWithThrottlingWarning(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := WithThrottlingWarning(tt.body, tt.containers)
+			got := WithThrottlingWarning(tt.body, tt.containers, "")
 			assert.Equal(t, tt.want, got)
-			assert.Equal(t, got, WithThrottlingWarning(got, tt.containers), "a second time changes nothing")
+			assert.Equal(t, got, WithThrottlingWarning(got, tt.containers, ""), "a second time changes nothing")
 		})
 	}
+}
+
+func TestGeneratePRDescription_GitLab(t *testing.T) {
+	opts := PRDescriptionOptions{Undetected: []string{"api"}, Intent: "Balanced", TargetName: "api"}
+	github := GeneratePRDescriptionDetailed(nil, opts)
+	opts.Provider = provider.TypeGitLab
+	gitlab := GeneratePRDescriptionDetailed(nil, opts)
+
+	assert.Regexp(t, `(?i)merge request|\bMR\b`, gitlab)
+	assert.NotRegexp(t, `(?i)pull request|\bPRs?\b`, gitlab)
+	assert.NotRegexp(t, `(?i)merge request|\bMRs?\b`, github)
 }
