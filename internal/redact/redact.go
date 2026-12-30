@@ -18,9 +18,11 @@ limitations under the License.
 package redact
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -104,8 +106,137 @@ func Text(message string) string {
 		}
 		return clean + raw[len(address):]
 	})
+	return Tokens(message)
+}
+
+// Tokens returns message without what looks like a token of GitHub or GitLab
+// or the value of an Authorization header, and without secrets, which are
+// removed whatever they look like. All other text stays.
+func Tokens(message string, secrets ...string) string {
+	message = removeSecrets(message, secrets)
 	message = tokenRE.ReplaceAllString(message, placeholder)
 	return authHeaderRE.ReplaceAllString(message, "$1 "+placeholder)
+}
+
+// minEncodedSecret is the length from which the base64 form of a secret is
+// long enough not to match ordinary text.
+const minEncodedSecret = 8
+
+// removeSecrets removes the secrets as they are, in base64, also as part of a
+// longer value such as a whole header, and both with characters escaped for a
+// URL, JSON or HTML. It ignores the case.
+func removeSecrets(message string, secrets []string) string {
+	plain, offsets := unescape(message)
+	plain = lowerASCII(plain)
+	remove := make([]bool, len(plain))
+	mark := func(form string, isBase64 bool) {
+		form = lowerASCII(form)
+		for from := 0; ; {
+			i := strings.Index(plain[from:], form)
+			if i < 0 {
+				return
+			}
+			start, end := from+i, from+i+len(form)
+			from = end
+			if isBase64 {
+				for start > 0 && isBase64Char(plain[start-1]) {
+					start--
+				}
+				for end < len(plain) && isBase64Char(plain[end]) {
+					end++
+				}
+				for end < len(plain) && plain[end] == '=' {
+					end++
+				}
+				from = end
+			}
+			for j := start; j < end; j++ {
+				remove[j] = true
+			}
+		}
+	}
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		unescaped, _ := unescape(secret)
+		mark(unescaped, false)
+		if len(secret) < minEncodedSecret {
+			continue
+		}
+		for _, encoding := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+			// What comes before the secret shifts it by 0 to 2 bytes. The
+			// characters that also depend on what is around it are left out.
+			for before := range 3 {
+				encoded := encoding.EncodeToString(append(make([]byte, before), secret...))
+				end := len(encoded)
+				if (before+len(secret))%3 != 0 {
+					end--
+				}
+				mark(encoded[(before*8+5)/6:end], true)
+			}
+		}
+	}
+	var out strings.Builder
+	for i := range remove {
+		switch {
+		case !remove[i]:
+			out.WriteString(message[offsets[i]:offsets[i+1]])
+		case i == 0 || !remove[i-1]:
+			out.WriteString(placeholder)
+		}
+	}
+	return out.String()
+}
+
+// escapeRE matches a character that is escaped for a URL, JSON or HTML, also
+// more than once.
+var escapeRE = regexp.MustCompile(`(?i)%(?:25)*([0-9a-f]{2})|\\+u00([0-9a-f]{2})|\\+(/)|&#x0*([0-9a-f]{1,2});|&#0*([0-9]{1,3});`)
+
+// unescape returns message without escapes, and where each of its bytes starts
+// in message, followed by the length of message.
+func unescape(message string) (string, []int) {
+	plain, offsets := make([]byte, 0, len(message)), make([]int, 0, len(message)+1)
+	next := 0
+	copyUntil := func(end int) {
+		for ; next < end; next++ {
+			plain, offsets = append(plain, message[next]), append(offsets, next)
+		}
+	}
+	for _, m := range escapeRE.FindAllStringSubmatchIndex(message, -1) {
+		for group, base := range map[int]int{1: 16, 2: 16, 3: 0, 4: 16, 5: 10} {
+			start, end := m[2*group], m[2*group+1]
+			if start < 0 {
+				continue
+			}
+			c := uint64(message[start])
+			if base != 0 {
+				var err error
+				if c, err = strconv.ParseUint(message[start:end], base, 8); err != nil {
+					continue
+				}
+			}
+			copyUntil(m[0])
+			plain, offsets, next = append(plain, byte(c)), append(offsets, m[0]), m[1]
+		}
+	}
+	copyUntil(len(message))
+	return string(plain), append(offsets, len(message))
+}
+
+func isBase64Char(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("+/-_", c) >= 0
+}
+
+// lowerASCII keeps the length of s, unlike strings.ToLower.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 func redactQuery(raw string) string {

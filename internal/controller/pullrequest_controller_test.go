@@ -22,11 +22,15 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -35,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
@@ -471,4 +476,65 @@ func TestRecordWriteBack_PullRequestFields(t *testing.T) {
 		assert.NotNil(t, tl.Status.MergedAt)
 		assert.Nil(t, tl.Status.LastPRUpdateTime)
 	})
+}
+
+// TestGitHubErrorsHaveNoToken: the reason of a failure is reported without the
+// token, both of a write-back and of a pull request check.
+func TestGitHubErrorsHaveNoToken(t *testing.T) {
+	for name, tt := range map[string]struct {
+		status  int
+		headers map[string]string
+		reason  string
+		logged  string
+	}{
+		"refused":      {status: http.StatusForbidden, reason: ReasonPullRequestCheckFailed},
+		"not found":    {status: http.StatusNotFound, reason: ReasonPullRequestNotFound, logged: "Pull request not found"},
+		"rate limited": {status: http.StatusForbidden, headers: map[string]string{"Retry-After": "60", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1"}, reason: ReasonRateLimited, logged: "rate limit reached"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tt.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tt.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": "no access with " + strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
+			}))
+			defer server.Close()
+			f := newPRFixture(t, func(tl *autoscalingv1alpha1.Tailoring) { tl.Spec.WriteBack.Repository = "acme/gitops" })
+			f.atelier.Spec.GitProvider.BaseURL = server.URL
+			stored := &autoscalingv1alpha1.Atelier{}
+			require.NoError(t, f.client.Get(t.Context(), client.ObjectKeyFromObject(f.atelier), stored))
+			stored.Spec.GitProvider.BaseURL = server.URL
+			require.NoError(t, f.client.Update(t.Context(), stored))
+			f.reconciler.NewGitProvider, f.tracker.NewGitProvider = nil, nil
+
+			var logs strings.Builder
+			logger := funcr.New(func(_, args string) { logs.WriteString(args + "\n") }, funcr.Options{})
+			written := wbTailoring("150m")
+			written.Spec.WriteBack.Repository = "acme/gitops"
+			f.reconciler.reconcileGitOps(t.Context(), written, f.atelier, wbLive(), logger)
+			assert.Equal(t, reasonWriteBackFailed, reason(written, ConditionTypeReady))
+			assert.Contains(t, logs.String(), "Git write-back failed")
+			for _, condition := range []string{ConditionTypeReady, ConditionTypePRCreated} {
+				assert.Contains(t, meta.FindStatusCondition(written.Status.Conditions, condition).Message, "no access with REDACTED")
+			}
+
+			_, err := f.tracker.Reconcile(log.IntoContext(t.Context(), logger), ctrl.Request{NamespacedName: f.key})
+			if err != nil {
+				logger.Error(err, "Reconciler error")
+			}
+			checked := f.stored(t)
+			c := requirePRMerged(t, checked, metav1.ConditionUnknown, tt.reason)
+			if tt.reason == ReasonPullRequestCheckFailed {
+				assert.Contains(t, c.Message, "no access with REDACTED")
+			}
+			assert.Contains(t, logs.String(), tt.logged)
+
+			for where, value := range map[string]any{"write-back": written, "check": checked, "log": logs.String()} {
+				text, err := json.Marshal(value)
+				require.NoError(t, err)
+				assert.NotContains(t, string(text), "ghp_test", where)
+			}
+		})
+	}
 }

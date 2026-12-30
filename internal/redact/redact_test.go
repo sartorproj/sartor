@@ -16,9 +16,13 @@ limitations under the License.
 package redact
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -122,5 +126,45 @@ func TestText(t *testing.T) {
 		}
 		assert.Equal(t, want, Text(message))
 		assert.Equal(t, want, Text(want), "a clean message stays as it is")
+	}
+}
+
+func TestTokens(t *testing.T) {
+	const secret = "v1.Example/Token+0123_456-789"
+	base64Of := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	urlBase64Of := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	var hexURL, hexJSON, hexHTML string
+	for _, c := range []byte(secret) {
+		hexURL += fmt.Sprintf("%%%02X", c)
+		hexJSON += fmt.Sprintf("\\u%04x", c)
+		hexHTML += fmt.Sprintf("&#x%x;", c)
+	}
+	for name, form := range map[string]string{
+		"as it is": secret, "lower case": strings.ToLower(secret),
+		"query": url.QueryEscape(secret), "path": url.PathEscape(secret), "query, twice": url.QueryEscape(url.QueryEscape(secret)),
+		"URL": hexURL, "JSON": hexJSON, "JSON, twice": strings.ReplaceAll(hexJSON, `\`, `\\`), "HTML": hexHTML, "HTML entities": html.EscapeString(secret), "escaped slashes": strings.ReplaceAll(secret, "/", `\/`), "in a row": secret + secret,
+		"base64": base64Of(secret), "base64 with a line end": base64Of(secret + "\n"), "base64 for URLs": urlBase64Of(secret),
+		"header in base64": base64Of("Bearer " + secret), "header in base64 for URLs": urlBase64Of("Authorization: Bearer " + secret + " x"),
+		"user in base64": base64Of("x:" + secret), "escaped base64": url.QueryEscape(base64Of("xy:" + secret)),
+	} {
+		assert.Equal(t, `403 refused "REDACTED": see https://git.example.com/a?ref=main#b`,
+			Tokens(`403 refused "`+form+`": see https://git.example.com/a?ref=main#b`, "other", secret), name)
+	}
+	for _, message := range []string{
+		"", "100% of ÄÖ 日本 \xff\xfe &#999; &#x; %zz %25 \\u00zz \\/ \\u0041 %41 İ", `GET https://git.example.com/a?ref=main: 422 Validation Failed [{Resource:Label Field:name Code:invalid Message:}]`,
+		`parsing "x": invalid`, "path/to/values-0123_456.yaml",
+	} {
+		assert.Equal(t, message, Tokens(message, secret, ""))
+		assert.Equal(t, message, Tokens(message))
+	}
+	assert.Equal(t, "REDACTED and dG9rMQ", Tokens("tok1 and dG9rMQ", "tok1"), "short secrets are only removed as they are")
+	assert.Equal(t, "a REDACTED b REDACTED", Tokens("a pass%41word b pass%2541word", "pass%41word"))
+	assert.Equal(t, "Bearer REDACTED", Tokens("Bearer 0123456789abcdefghij"))
+}
+
+func BenchmarkTokens(b *testing.B) {
+	secret, message := strings.Repeat("0123456789", 50), strings.Repeat("the server is not available ", 100)
+	for b.Loop() {
+		Tokens(message, secret)
 	}
 }

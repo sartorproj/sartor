@@ -43,6 +43,7 @@ type appTokenSource struct {
 	baseURL        string
 	httpClient     *http.Client
 	now            func() time.Time
+	sent           *credentials
 }
 
 func newAppTokenSource(cfg Config, httpClient *http.Client) (*appTokenSource, error) {
@@ -57,6 +58,7 @@ func newAppTokenSource(cfg Config, httpClient *http.Client) (*appTokenSource, er
 		baseURL:        cfg.BaseURL,
 		httpClient:     httpClient,
 		now:            time.Now,
+		sent:           &credentials{},
 	}, nil
 }
 
@@ -107,6 +109,7 @@ func (s *appTokenSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.sent.add(jwt)
 	client, err := newGitHubClient(s.httpClient, s.baseURL, github.WithAuthToken(jwt))
 	if err != nil {
 		return nil, err
@@ -115,6 +118,7 @@ func (s *appTokenSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GitHub App installation token: %w", err)
 	}
+	s.sent.add(tok.GetToken())
 	return &oauth2.Token{
 		AccessToken: tok.GetToken(),
 		Expiry:      tok.GetExpiresAt().Time,
