@@ -162,21 +162,22 @@ func main() {
 	zapOptions.BindFlags(flag.CommandLine)
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOptions)))
-
-	options, err := f.options()
-	if err != nil {
-		setupLog.Error(err, "invalid flags")
-		os.Exit(1)
-	}
-	cfg, err := ctrl.GetConfig()
-	if err != nil {
-		setupLog.Error(err, "unable to get kubeconfig")
-		os.Exit(1)
-	}
-	if err := run(ctrl.SetupSignalHandler(), cfg, f, options); err != nil {
+	if err := start(ctrl.SetupSignalHandler(), &f); err != nil {
 		setupLog.Error(err, "the agent stopped")
 		os.Exit(1)
 	}
+}
+
+func start(ctx context.Context, f *flags) error {
+	options, err := f.options()
+	if err != nil {
+		return err
+	}
+	cfg, err := ctrl.GetConfig()
+	if err != nil {
+		return fmt.Errorf("unable to get kubeconfig: %w", err)
+	}
+	return run(ctx, cfg, *f, options)
 }
 
 func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error {

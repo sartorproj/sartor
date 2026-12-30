@@ -363,10 +363,12 @@ func (a *Agent) register(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		a.identity.nextKey = key
-		if err := a.options.Identity.save(ctx, a.identity); err != nil {
+		next := *a.identity
+		next.nextKey = key
+		if err := a.options.Identity.save(ctx, &next); err != nil {
 			return err
 		}
+		*a.identity = next
 	}
 	request, err := pki.NewRequest(a.identity.nextKey)
 	if err != nil {

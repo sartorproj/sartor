@@ -187,6 +187,14 @@ func (s *server) connected(name string) bool {
 	return s.cluster(name).State(time.Now()) == clusters.StateConnected
 }
 
+// reconnected returns a function that is true once a later connection than the one
+// from now is there.
+func (s *server) reconnected(name string) func() bool {
+	s.t.Helper()
+	before := s.cluster(name).ConnectedAt
+	return func() bool { return s.connected(name) && !s.cluster(name).ConnectedAt.Equal(*before) }
+}
+
 func (s *server) objects(name string) (out []string) {
 	s.t.Helper()
 	require.NoError(s.t, s.db.Query(s.t.Context(), func(rows pgx.Rows) error {
@@ -465,9 +473,9 @@ func TestAgent_ExpiredCertificate(t *testing.T) {
 	s.waitFor("web=1")
 	p.stop()
 	c.putToken(s.token("shop", false))
-	before := c.secret().Data["tls.crt"]
+	before, again := c.secret().Data["tls.crt"], s.reconnected("shop")
 	p = c.run(c.options(r, r.grpc), testTiming)
-	eventually(t, func() bool { return s.connected("shop") }, "a connection")
+	eventually(t, again, "a connection")
 	p.stop()
 	assert.Equal(t, before, c.secret().Data["tls.crt"])
 
@@ -477,20 +485,9 @@ func TestAgent_ExpiredCertificate(t *testing.T) {
 	expired := *i.certificate
 	expired.NotAfter = time.Now().Add(-time.Hour)
 	p.agent.identity.certificate = &expired
-	_ = p.agent.attempt(ignoreDone(t, func() bool { return !assert.ObjectsAreEqual(before, c.secret().Data["tls.crt"]) }))
-	assert.Contains(t, c.logs.String(), "Registered the cluster")
-}
-
-// ignoreDone returns a context that ends when done is true.
-func ignoreDone(t *testing.T, done func() bool) context.Context {
-	ctx, cancel := context.WithCancel(t.Context())
-	go func() {
-		defer cancel()
-		for !done() && ctx.Err() == nil {
-			time.Sleep(10 * time.Millisecond)
-		}
-	}()
-	return ctx
+	require.NoError(t, p.agent.register(t.Context()))
+	assert.NotEqual(t, before, c.secret().Data["tls.crt"])
+	assert.True(t, p.agent.identity.valid(time.Now()))
 }
 
 func TestAgent_CopiedCluster(t *testing.T) {
@@ -741,6 +738,14 @@ func TestAgent_Queries(t *testing.T) {
 	assert.Contains(t, s.cluster("shop").Capabilities, agentlink.CapabilityPromQL)
 
 	ask := &http.Client{Transport: r.hub.Transport("shop", false)}
+	// The database has the connection slightly before the hub can use it.
+	eventually(t, func() bool {
+		resp, err := ask.PostForm(agents.MetricsURL+"/api/v1/query", url.Values{"query": {"up"}})
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return !errors.Is(err, agents.ErrNotConnected)
+	}, "ready for queries")
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Go(func() {
