@@ -41,6 +41,7 @@ There is no flag for it, since the arguments of a process are visible to others.
 **Saving.** One replica at a time copies the Tailorings to the database, every 5 minutes. What is in the status is always shown, also when it wasn't copied yet. Entries older than 400 days are deleted once a day.
 
 **When the database is away** after the start, the server stays ready, and connects again by itself:
+
 | | Meanwhile |
 |---|---|
 | Keys from the Secret | Work |
