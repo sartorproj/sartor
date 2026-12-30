@@ -59,6 +59,8 @@ The server checks the Secret every 30 seconds, so keys can be added, replaced an
 | `metricsSource.message` | Why the last connection check failed: the message of the `MetricsSourceConnected` condition without users, passwords and URL query strings. Absent when connected and until the first check |
 | `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel`, `prometheus-names` or `signoz` |
 | `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
+| `gitProviderType`, `gitProviderConnected` | `spec.gitProvider.type`, and whether the last connection check succeeded; `false` until the first check |
+| `gitProviderReason`, `gitProviderMessage` | Why Git is not connected, or what needs attention although it is, such as `TokenExpiresSoon`: the reason and the message of the `GitProviderConnected` condition, without credentials and URL query strings. Absent when connected without anything to report, until the first check, and after a change of the spec until the next check |
 | `fluxEnabled` | `spec.flux.enabled` |
 
 `targetKinds` lists the [target kinds](target-kinds.md#configuration) besides Deployment, StatefulSet and DaemonSet, from `status.targetKinds` of the Atelier.

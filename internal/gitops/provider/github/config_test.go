@@ -63,8 +63,8 @@ func TestNewFromConfig(t *testing.T) {
 		{name: "empty", wantErr: "GitHub authentication requires a token, or appId, installationId and privateKey"},
 		{name: "blank token", secret: map[string][]byte{"token": []byte("\n")}, wantErr: "requires a token"},
 		{name: "incomplete app", secret: map[string][]byte{"appId": []byte("12")}, wantErr: "requires a token"},
-		{name: "invalid app ID", secret: map[string][]byte{"appId": []byte("x")}, wantErr: "invalid appId"},
-		{name: "invalid installation ID", secret: map[string][]byte{"token": []byte("t"), "installationId": []byte("x")}, wantErr: "invalid installationId"},
+		{name: "invalid app ID", secret: map[string][]byte{"appId": []byte("x")}, wantErr: "invalid appId: expected a number"},
+		{name: "invalid installation ID", secret: map[string][]byte{"token": []byte("t"), "installationId": []byte("x")}, wantErr: "invalid installationId: expected a number"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

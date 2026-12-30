@@ -183,13 +183,19 @@ type AtelierSummary struct {
 	PrometheusConnected  bool   `json:"prometheusConnected"`
 	GitProviderType      string `json:"gitProviderType"`
 	GitProviderConnected bool   `json:"gitProviderConnected"`
-	ArgoCDEnabled        bool   `json:"argoCDEnabled"`
-	ArgoCDConnected      bool   `json:"argoCDConnected"`
-	FluxEnabled          bool   `json:"fluxEnabled"`
-	OpenCostEnabled      bool   `json:"openCostEnabled"`
-	OpenCostConnected    bool   `json:"openCostConnected"`
-	OpenCostURL          string `json:"openCostUrl,omitempty"`
-	ManagedTailorings    int    `json:"managedTailorings"`
+	// GitProviderReason and GitProviderMessage tell why the Git provider is not
+	// connected, or what needs attention although it is, such as a token that
+	// expires soon. They hold no credentials and are absent when there is
+	// nothing to tell.
+	GitProviderReason  string `json:"gitProviderReason,omitempty"`
+	GitProviderMessage string `json:"gitProviderMessage,omitempty"`
+	ArgoCDEnabled      bool   `json:"argoCDEnabled"`
+	ArgoCDConnected    bool   `json:"argoCDConnected"`
+	FluxEnabled        bool   `json:"fluxEnabled"`
+	OpenCostEnabled    bool   `json:"openCostEnabled"`
+	OpenCostConnected  bool   `json:"openCostConnected"`
+	OpenCostURL        string `json:"openCostUrl,omitempty"`
+	ManagedTailorings  int    `json:"managedTailorings"`
 	// TargetKinds are the kinds that Tailorings can target besides Deployment,
 	// StatefulSet and DaemonSet, with their state in the cluster.
 	TargetKinds []autoscalingv1alpha1.TargetKindStatus `json:"targetKinds,omitempty"`
@@ -230,6 +236,24 @@ func metricsSourceSummary(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSum
 		out.Message = failureMessage(atelier, controller.ConditionTypePrometheusConnected)
 	}
 	return out
+}
+
+// gitProviderNotice returns the reason and the message of the Atelier's
+// GitProviderConnected condition, without credentials. They are empty when all
+// is well, and when the condition does not describe the current spec or
+// contradicts the rest of the status.
+func gitProviderNotice(atelier *autoscalingv1alpha1.Atelier) (reason, message string) {
+	c := meta.FindStatusCondition(atelier.Status.Conditions, controller.ConditionTypeGitProviderConnected)
+	if c == nil || c.Reason == controller.ReasonConnected ||
+		(c.Status == metav1.ConditionTrue) != atelier.Status.GitProviderConnected {
+		return "", ""
+	}
+	// Older controllers do not set the generation.
+	if c.ObservedGeneration != 0 && c.ObservedGeneration != atelier.Generation {
+		return "", ""
+	}
+	// They do not remove credentials from the message either.
+	return c.Reason, redact.Text(c.Message)
 }
 
 // failureMessage returns the message of a failed condition of the Atelier,
@@ -557,6 +581,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 		TargetKinds:          atelier.Status.TargetKinds,
 		BatchMode:            atelier.Spec.BatchMode,
 	}
+	summary.GitProviderReason, summary.GitProviderMessage = gitProviderNotice(&atelier)
 	if atelier.Spec.OpenCost != nil {
 		summary.OpenCostURL = redact.URL(atelier.Spec.OpenCost.URL)
 	}

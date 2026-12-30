@@ -97,3 +97,30 @@ func TestError(t *testing.T) {
 	assert.Equal(t, other, Error(other))
 	assert.NoError(t, Error(nil))
 }
+
+func TestText(t *testing.T) {
+	const token = "0123456789abcdefghij"
+	for message, want := range map[string]string{
+		"": "",
+		"Git provider connection successful, but the token expires on 2030-01-02: replace it in the Secret before then": "",
+		"the GitLab token is invalid, expired or revoked: 401 Unauthorized":                                             "",
+		"basic authentication is not supported":                                                                         "",
+		`Get "https://git.example.com:8443/api/v4/user": dial tcp 192.0.2.1:8443: i/o timeout`:                          "",
+		"GitLab at https://git.example.com redirects to https://login.example.com, which is not followed":               "",
+		"GET https://user:secret@git.example.com/repos?per_page=1: 401 Bad credentials []":                              "GET https://git.example.com/repos: 401 Bad credentials []",
+		`Get "https://secret@git.example.com/#secret": EOF`:                                                             `Get "https://git.example.com/": EOF`,
+		"see HTTPS://user:secret@git.example.com, or (http://user:12/secret@git.example.com).":                          "see https://git.example.com, or (REDACTED).",
+		`invalid base url: parse "https://user:secret/@git.example.com": invalid port ":secret" after host`:             "invalid base url",
+		`failed to parse Location header "https://git.example.com?a=secret": parse "https://\nsecret": invalid`:         `failed to parse Location header "https://git.example.com"`,
+		`invalid appId: strconv.ParseInt: parsing "secret": invalid syntax`:                                             "invalid appId",
+		"denied: ghp_" + token + ", github_pat_" + token + " and glpat-" + token + ".01.abc":                            "denied: REDACTED, REDACTED and REDACTED",
+		"denied: Authorization: Bearer " + token + "==":                                                                 "denied: Authorization: Bearer REDACTED",
+		"denied: eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxIn0.c2ln-_":                                                           "denied: REDACTED",
+	} {
+		if want == "" {
+			want = message
+		}
+		assert.Equal(t, want, Text(message))
+		assert.Equal(t, want, Text(want), "a clean message stays as it is")
+	}
+}

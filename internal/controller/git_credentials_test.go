@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,15 +130,21 @@ func TestGitProviderCondition(t *testing.T) {
 			soon.TokenExpiresAt.UTC().Format(time.DateOnly) + ": replace it in the Secret before then"},
 		{"failed", provider.Connection{}, assert.AnError, metav1.ConditionFalse, "ConnectionFailed",
 			"Failed to connect to Git provider: " + assert.AnError.Error()},
+		{"credentials", provider.Connection{}, errors.New(`Get "https://user:secret@git.example.com/api?token=secret": EOF`), metav1.ConditionFalse,
+			"ConnectionFailed", `Failed to connect to Git provider: Get "https://git.example.com/api": EOF`},
+		// A condition longer than 32 KiB would fail the update of the status.
+		{"long", provider.Connection{}, errors.New(strings.Repeat("é", 40000)), metav1.ConditionFalse, "ConnectionFailed",
+			"Failed to connect to Git provider: " + strings.Repeat("é", 1965) + "..."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			atelier := &autoscalingv1alpha1.Atelier{}
+			atelier := &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Generation: 3}}
 			(&AtelierReconciler{}).updateGitProviderStatus(atelier, tt.connection, tt.err)
 			assert.Equal(t, tt.err == nil, atelier.Status.GitProviderConnected)
 			c := meta.FindStatusCondition(atelier.Status.Conditions, ConditionTypeGitProviderConnected)
 			require.NotNil(t, c)
 			assert.Equal(t, []string{string(tt.status), tt.reason, tt.message}, []string{string(c.Status), c.Reason, c.Message})
+			assert.Equal(t, int64(3), c.ObservedGeneration)
 		})
 	}
 }

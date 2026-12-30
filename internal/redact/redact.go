@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 // Package redact removes credentials from the URLs of backends and from the
-// errors about them.
+// errors and messages about them.
 package redact
 
 import (
@@ -79,6 +79,33 @@ func RepoURL(raw string) string {
 		return raw
 	}
 	return raw[at+1:]
+}
+
+var (
+	messageURLRE = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>` + "`" + `]*`)
+	// Errors of net/url and strconv quote what they could not parse, and the
+	// error of net/url then quotes part of it once more.
+	parserErrorRE = regexp.MustCompile(`(?s):? *(?:strconv\.\w+: )?\bpars(?:e|ing) ".*`)
+	tokenRE       = regexp.MustCompile(`\b(?:gh[a-z]_|github_pat_|glpat-|gloas-|gldt-|glcbt-|glsoat-)[\w.-]+` +
+		`|\beyJ[\w-]+\.[\w-]+\.[\w-]*`)
+	authHeaderRE = regexp.MustCompile(`(?i)\b(bearer|basic) [\w.~+/=-]{16,}`)
+)
+
+// Text returns message, such as the text of an error, without what may be a
+// credential: users, passwords, queries and fragments of URLs, values that
+// could not be parsed, tokens of GitHub and GitLab, and Authorization headers.
+func Text(message string) string {
+	message = parserErrorRE.ReplaceAllString(message, "")
+	message = messageURLRE.ReplaceAllStringFunc(message, func(raw string) string {
+		address := strings.TrimRight(raw, ".,:;)")
+		clean, _, _ := strings.Cut(URL(address), "?")
+		if clean == "" {
+			clean = placeholder
+		}
+		return clean + raw[len(address):]
+	})
+	message = tokenRE.ReplaceAllString(message, placeholder)
+	return authHeaderRE.ReplaceAllString(message, "$1 "+placeholder)
 }
 
 func redactQuery(raw string) string {

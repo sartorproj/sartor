@@ -70,7 +70,8 @@ func parseID(secret map[string][]byte, key string) (int64, error) {
 	}
 	id, err := strconv.ParseInt(strings.TrimSpace(string(v)), 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("invalid %s: %w", key, err)
+		// The error of strconv would quote the value.
+		return 0, fmt.Errorf("invalid %s: expected a number", key)
 	}
 	return id, nil
 }
