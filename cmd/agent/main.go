@@ -1,0 +1,269 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// The agent connects the cluster it runs in to a Sartor server.
+package main
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/agent"
+	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/query"
+	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/oom"
+	"github.com/sartorproj/sartor/internal/pki"
+	"github.com/sartorproj/sartor/internal/secretref"
+	"github.com/sartorproj/sartor/internal/targetkind"
+)
+
+var (
+	scheme   = runtime.NewScheme()
+	setupLog = ctrl.Log.WithName("setup")
+)
+
+func init() {
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(autoscalingv1alpha1.AddToScheme(scheme))
+}
+
+// flags are the settings of the agent.
+type flags struct {
+	servers, caHash, tokenFile, serverCAFile string
+	identitySecret, targetKinds              string
+	prometheusURL, prometheusCredentials     string
+	prometheusInsecure, oomPatching          bool
+	metricsAddr, probeAddr                   string
+	metricsSecure                            bool
+}
+
+func (f *flags) bind(fs *flag.FlagSet) {
+	fs.StringVar(&f.servers, "server", "",
+		"The addresses of the server, separated by commas and in the order they are tried: "+
+			"grpcs://host:port for a direct connection, wss://host for one through a proxy that ends TLS.")
+	fs.StringVar(&f.caHash, "server-ca-hash", "", "The hash of the server's certificate authority (sha256:...), "+
+		"as \"server agent-ca hash\" prints it. It is only used to register the cluster.")
+	fs.StringVar(&f.tokenFile, "token-file", "/var/run/secrets/sartor-agent/token",
+		"The file with the bootstrap token. It is only used to register the cluster and may be missing afterwards.")
+	fs.StringVar(&f.serverCAFile, "server-ca-file", "",
+		"A PEM file with the authorities for the certificate of a wss:// address, instead of those of the system.")
+	fs.StringVar(&f.identitySecret, "identity-secret", "sartor-agent-identity",
+		"The Secret in the namespace of the agent where it keeps its certificate and key.")
+	fs.StringVar(&f.targetKinds, targetkind.ConfigFlag, "", targetkind.ConfigFlagUsage)
+	fs.StringVar(&f.prometheusURL, "prometheus-url", "",
+		"The address of a Prometheus-compatible API that the server queries through the agent. "+
+			"Empty if the server reaches it itself.")
+	fs.StringVar(&f.prometheusCredentials, "prometheus-credentials-dir", "",
+		"A directory with the files username and password, or token, for --prometheus-url. They never leave the cluster.")
+	fs.BoolVar(&f.prometheusInsecure, "prometheus-insecure-skip-verify", false,
+		"Don't verify the certificate of --prometheus-url.")
+	fs.BoolVar(&f.oomPatching, "enable-oom-patching", false,
+		"If set, watch pods for OOMKilled containers and raise the memory limit of workloads "+
+			"targeted by a non-paused Tailoring. The agent decides this itself, never the server. "+
+			"Requires update/patch on deployments, statefulsets and daemonsets.")
+	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
+		"The address the metrics endpoint binds to, or 0 to turn it off.")
+	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,
+		"Serve the metrics with HTTPS, and only to those who may read them.")
+	fs.StringVar(&f.probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+}
+
+// pin is empty when the hash is, because a registered cluster doesn't need it.
+func (f *flags) pin() (string, error) {
+	if f.caHash == "" {
+		return "", nil
+	}
+	return pki.ParsePin(f.caHash)
+}
+
+// options checks the flags. What depends on the cluster is still missing.
+func (f *flags) options() (agent.Options, error) {
+	var o agent.Options
+	var err error
+	if o.Servers, err = agent.ParseServers(f.servers); err != nil {
+		return o, fmt.Errorf("--server: %w", err)
+	}
+	if o.Pin, err = f.pin(); err != nil {
+		return o, fmt.Errorf("--server-ca-hash: %w", err)
+	}
+	if f.serverCAFile != "" {
+		data, err := os.ReadFile(f.serverCAFile)
+		if err != nil {
+			return o, fmt.Errorf("--server-ca-file: %w", err)
+		}
+		o.OuterCAs = x509.NewCertPool()
+		if !o.OuterCAs.AppendCertsFromPEM(data) {
+			return o, fmt.Errorf("--server-ca-file: %s has no certificates", f.serverCAFile)
+		}
+	}
+	if f.identitySecret == "" {
+		return o, errors.New("--identity-secret is empty")
+	}
+	kinds, err := targetkind.Load(f.targetKinds)
+	if err != nil {
+		return o, fmt.Errorf("--%s: %w", targetkind.ConfigFlag, err)
+	}
+	o.Collectors = collect.All(kinds)
+	if f.prometheusURL != "" {
+		o.Queries, err = query.New(f.prometheusURL, f.prometheusCredentials, f.prometheusInsecure, ctrl.Log.WithName("query"))
+		if err != nil {
+			return o, fmt.Errorf("--prometheus-url: %w", err)
+		}
+	}
+	o.TokenFile, o.OOMPatching = f.tokenFile, f.oomPatching
+	o.Version, o.Log = version, ctrl.Log.WithName("agent")
+	return o, nil
+}
+
+func main() {
+	var f flags
+	f.bind(flag.CommandLine)
+	var zapOptions zap.Options
+	zapOptions.BindFlags(flag.CommandLine)
+	flag.Parse()
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOptions)))
+
+	options, err := f.options()
+	if err != nil {
+		setupLog.Error(err, "invalid flags")
+		os.Exit(1)
+	}
+	cfg, err := ctrl.GetConfig()
+	if err != nil {
+		setupLog.Error(err, "unable to get kubeconfig")
+		os.Exit(1)
+	}
+	if err := run(ctrl.SetupSignalHandler(), cfg, f, options); err != nil {
+		setupLog.Error(err, "the agent stopped")
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error {
+	namespace := secretref.ResolveControllerNamespace()
+	if namespace == "" {
+		return errors.New("the namespace of the agent is unknown, set " + secretref.PodNamespaceEnv)
+	}
+	metricsOptions := metricsserver.Options{BindAddress: f.metricsAddr, SecureServing: f.metricsSecure}
+	if f.metricsSecure {
+		metricsOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
+	}
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme: scheme, Metrics: metricsOptions, HealthProbeBindAddress: f.probeAddr,
+		// Two agents for one cluster would take the connection from each other.
+		LeaderElection: true, LeaderElectionID: "agent.sartorproj.io", LeaderElectionNamespace: namespace,
+		LeaderElectionReleaseOnCancel: true,
+	})
+	if err != nil {
+		return err
+	}
+	// It has no cache: the agent reads one Secret, and is not allowed to list them.
+	direct, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+	disco, err := discovery.NewDiscoveryClientForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	if err := describeCluster(ctx, direct, disco, &o); err != nil {
+		return err
+	}
+	if o.Instance, err = os.Hostname(); err != nil {
+		return err
+	}
+	o.Identity = agent.SecretStore{
+		Client: direct, Name: types.NamespacedName{Namespace: namespace, Name: f.identitySecret},
+	}
+	o.Status = agent.Tailorings{Client: direct}
+
+	runner := collect.NewRunner(dyn, disco, ctrl.Log.WithName("collect"))
+	err = mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		runner.Run(ctx, o.Collectors)
+		return nil
+	}))
+	if err != nil {
+		return err
+	}
+	if err := mgr.Add(agent.New(o)); err != nil {
+		return err
+	}
+	if o.OOMPatching {
+		setupLog.Info("OOM patching enabled; only workloads with a non-paused Tailoring are patched")
+		oomController := &controller.OOMController{
+			Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			Interceptor: oom.NewInterceptor(mgr.GetClient(), oom.InterceptorConfig{
+				MemoryIncreasePercent: oom.DefaultMemoryIncrease, Enabled: true,
+			}),
+		}
+		if err := oomController.SetupWithManager(mgr); err != nil {
+			return err
+		}
+	}
+	// A connection that is refused is no reason to restart the agent.
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return err
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		return err
+	}
+	setupLog.Info("Starting the agent", "version", version, "kubernetesVersion", o.KubernetesVersion)
+	return mgr.Start(ctx)
+}
+
+// describeCluster finds out what doesn't change while the agent runs.
+func describeCluster(ctx context.Context, c client.Client, d discovery.ServerVersionInterface, o *agent.Options) error {
+	// No two clusters have the same one, and it stays when the agent is
+	// installed again.
+	var system corev1.Namespace
+	if err := c.Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &system); err != nil {
+		return fmt.Errorf("reading the namespace %s for its UID: %w", metav1.NamespaceSystem, err)
+	}
+	o.ClusterUID = string(system.UID)
+	v, err := d.ServerVersion()
+	if err != nil {
+		return fmt.Errorf("reading the version of Kubernetes: %w", err)
+	}
+	o.KubernetesVersion = v.GitVersion
+	return nil
+}

@@ -1,0 +1,14 @@
+# The agent, which connects a cluster to a Sartor server elsewhere. See
+# docs/agent.md for the values to set.
+namespace: sartor-agent
+resources:
+- ../crd
+- namespace.yaml
+- rbac.yaml
+- agent.yaml
+# Uncomment this together with --enable-oom-patching.
+#- oom_role.yaml
+images:
+- name: agent
+  newName: ghcr.io/sartorproj/sartor-agent
+  newTag: main
