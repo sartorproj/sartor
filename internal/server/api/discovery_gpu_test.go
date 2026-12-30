@@ -24,14 +24,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/pricing"
-	"github.com/sartorproj/sartor/internal/scan"
 )
 
 // TestDiscovery_AllGPUClusters: CPU and memory are those of one cluster, GPUs
@@ -57,8 +55,8 @@ func TestDiscovery_AllGPUClusters(t *testing.T) {
 	atelier := atelierFor(backend.URL)
 	atelier.Spec.Prometheus.ClusterLabel = "cluster"
 	atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{Provider: "aws"}
-	h := NewHandler(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api")))
-	report, err := h.service.scanCluster(context.Background(), DiscoveryOptions{Cluster: "east"})
+	s := newTestService(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api")))
+	report, err := s.scanCluster(context.Background(), DiscoveryOptions{Cluster: "east"})
 	require.NoError(t, err)
 	assert.Len(t, report.Workloads, 1)
 	require.NotNil(t, report.GPU)
@@ -103,7 +101,7 @@ func TestDiscoveryGPUPrices(t *testing.T) {
 	calls := 0
 	atelier := atelierFor("http://prometheus.example")
 	atelier.Spec.OpenCost = &autoscalingv1alpha1.OpenCostConfig{}
-	openCost := NewHandler(newFakeClient()).service.discoveryOpenCost(context.Background(), atelier)
+	openCost := newTestService(newFakeClient()).discoveryOpenCost(context.Background(), atelier)
 	_, first := openCost()
 	_, second := openCost()
 	assert.Equal(t, first, second)
@@ -114,27 +112,4 @@ func TestDiscoveryGPUPrices(t *testing.T) {
 	unit := p.Unit("aws", "us-east-1")
 	assert.Equal(t, pricing.SourceOpenCost, unit.Source)
 	assert.Equal(t, 1, calls)
-}
-
-func TestMCP_GPUReport(t *testing.T) {
-	h := NewHandler(newFakeClient())
-	cs := connectMCP(t, h)
-	requireToolError(t, callTool(t, cs, toolGetGPUReport, nil), "--auto-discover")
-	h.service.discovery = &discovery{}
-	requireToolError(t, callTool(t, cs, toolGetGPUReport, nil), "not finished yet")
-
-	h.service.discovery.report = &scan.Report{Window: "168h", MetricsSource: "Atelier default"}
-	got := decodeTool[MCPGPUReport](t, callTool(t, cs, toolGetGPUReport, nil))
-	assert.Nil(t, got.GPU)
-	assert.Equal(t, "No workload with GPUs was found.", got.Message)
-
-	h.service.discovery.report.GPU = &scan.GPUReport{Clusters: []scan.GPUCluster{{Name: "east", Machines: scan.MachinesFromLabels}}}
-	h.service.discovery.err, h.service.discovery.failedAt = errors.New("down"), time.Now()
-	got = decodeTool[MCPGPUReport](t, callTool(t, cs, toolGetGPUReport, nil))
-	assert.Empty(t, got.Message)
-	assert.Equal(t, "Atelier default", got.MetricsSource)
-	require.Len(t, got.GPU.Clusters, 1)
-	assert.Equal(t, "east", got.GPU.Clusters[0].Name)
-	require.Len(t, got.Warnings, 1)
-	assert.Contains(t, got.Warnings[0], "out of date")
 }

@@ -18,7 +18,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -41,7 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/scan"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // usageBackend answers every query with little usage of a container app, or
@@ -115,18 +114,9 @@ func discoveryDeployment(namespace, name string) *appsv1.Deployment {
 	}
 }
 
-func getDiscoveryReport(t *testing.T, h *Handler) (int, scan.Report, string) {
-	t.Helper()
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/discovery/report", nil))
-	var resp struct {
-		Data  scan.Report
-		Error string
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	return rec.Code, resp.Data, resp.Error
+// newTestService returns a service that reads from c.
+func newTestService(c client.Client) *Service {
+	return New(Options{Store: store.Kubernetes{Client: c}, Cluster: c})
 }
 
 func TestDiscovery_Report(t *testing.T) {
@@ -136,20 +126,18 @@ func TestDiscovery_Report(t *testing.T) {
 	atelier.Name = "default"
 	atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{Provider: "aws", Region: "eu-west-1"}
 	atelier.Spec.SafetyRails = &autoscalingv1alpha1.SafetyRailsConfig{MinCPU: ptr.To(resource.MustParse("1500m"))}
-	h := NewHandler(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api"), discoveryDeployment("other", "example-web")))
+	s := newTestService(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api"), discoveryDeployment("other", "example-web")))
 
-	status, _, msg := getDiscoveryReport(t, h)
-	assert.Equal(t, http.StatusNotFound, status)
-	assert.Contains(t, msg, "--auto-discover")
+	_, err := s.discoveryReport()
+	require.ErrorIs(t, err, errDiscoveryOff)
 
-	h.service.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour, Namespaces: []string{"apps"}}}
-	status, _, msg = getDiscoveryReport(t, h)
-	assert.Equal(t, http.StatusServiceUnavailable, status)
-	assert.Contains(t, msg, "not finished yet")
+	s.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour, Namespaces: []string{"apps"}}}
+	_, err = s.discoveryReport()
+	require.ErrorContains(t, err, "not finished yet")
 
-	require.NoError(t, h.service.discover(context.Background()))
-	status, report, _ := getDiscoveryReport(t, h)
-	require.Equal(t, http.StatusOK, status)
+	require.NoError(t, s.discover(context.Background()))
+	report, err := s.discoveryReport()
+	require.NoError(t, err)
 	assert.Equal(t, "Atelier default", report.MetricsSource)
 	assert.Equal(t, "168h", report.Window)
 	require.Len(t, report.Workloads, 1, "other is not in the namespaces")
@@ -163,41 +151,40 @@ func TestDiscovery_Report(t *testing.T) {
 	assert.Empty(t, report.Warnings)
 
 	down.Store(true)
-	require.Error(t, h.service.discover(context.Background()))
-	status, stale, _ := getDiscoveryReport(t, h)
-	require.Equal(t, http.StatusOK, status, "a failed scan keeps the last report")
+	require.Error(t, s.discover(context.Background()))
+	stale, err := s.discoveryReport()
+	require.NoError(t, err, "a failed scan keeps the last report")
 	assert.Equal(t, report.Totals, stale.Totals)
 	require.Len(t, stale.Warnings, 1)
 	assert.Contains(t, stale.Warnings[0], "out of date")
 
 	down.Store(false)
-	require.NoError(t, h.service.discover(context.Background()))
-	_, report, _ = getDiscoveryReport(t, h)
+	require.NoError(t, s.discover(context.Background()))
+	report, err = s.discoveryReport()
+	require.NoError(t, err)
 	assert.Empty(t, report.Warnings)
 }
 
 func TestDiscovery_ScanFails(t *testing.T) {
 	var down atomic.Bool
 	down.Store(true)
-	h := NewHandler(readOnlyClient(t, atelierFor(usageBackend(t, &down, nil).URL)))
-	h.service.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
-	require.Error(t, h.service.discover(context.Background()))
-	status, _, msg := getDiscoveryReport(t, h)
-	assert.Equal(t, http.StatusServiceUnavailable, status)
-	assert.Contains(t, msg, "metrics source of the Atelier")
+	s := newTestService(readOnlyClient(t, atelierFor(usageBackend(t, &down, nil).URL)))
+	s.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
+	require.Error(t, s.discover(context.Background()))
+	_, err := s.discoveryReport()
+	require.ErrorContains(t, err, "metrics source of the Atelier")
 
-	h = NewHandler(readOnlyClient(t))
-	h.service.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
-	require.Error(t, h.service.discover(context.Background()))
-	status, _, msg = getDiscoveryReport(t, h)
-	assert.Equal(t, http.StatusServiceUnavailable, status)
-	assert.Contains(t, msg, "there is no Atelier")
+	s = newTestService(readOnlyClient(t))
+	s.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
+	require.Error(t, s.discover(context.Background()))
+	_, err = s.discoveryReport()
+	require.ErrorContains(t, err, "there is no Atelier")
 }
 
 func TestDiscovery_NoPricing(t *testing.T) {
 	var down atomic.Bool
 	atelier := atelierFor(usageBackend(t, &down, nil).URL)
-	report, err := NewHandler(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api"))).service.
+	report, err := newTestService(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api"))).
 		scanCluster(context.Background(), DiscoveryOptions{})
 	require.NoError(t, err)
 	assert.Nil(t, report.Totals.Cost, "the server never guesses a provider")
@@ -209,12 +196,12 @@ func TestDiscovery_ClusterLabel(t *testing.T) {
 	queries := make(chan string, 100)
 	atelier := atelierFor(usageBackend(t, &down, queries).URL)
 	atelier.Spec.Prometheus.ClusterLabel = "cluster"
-	h := NewHandler(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api")))
+	s := newTestService(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api")))
 
-	_, err := h.service.scanCluster(context.Background(), DiscoveryOptions{})
+	_, err := s.scanCluster(context.Background(), DiscoveryOptions{})
 	require.ErrorContains(t, err, "--auto-discover-cluster")
 
-	report, err := h.service.scanCluster(context.Background(), DiscoveryOptions{Cluster: "east"})
+	report, err := s.scanCluster(context.Background(), DiscoveryOptions{Cluster: "east"})
 	require.NoError(t, err)
 	assert.Equal(t, "east", report.Cluster)
 	assert.Len(t, report.Workloads, 1)
@@ -241,9 +228,9 @@ func TestDiscovery_WaitsForOpenCost(t *testing.T) {
 	atelier := atelierFor("http://prometheus.example:9090")
 	atelier.Spec.OpenCost = &autoscalingv1alpha1.OpenCostConfig{Enabled: true, URL: openCost.URL}
 	atelier.Spec.Pricing = &autoscalingv1alpha1.PricingConfig{Source: "opencost"}
-	h := NewHandler(newFakeClient())
-	h.service.openCostPrices.wait = time.Millisecond
-	p := discoveryPrices(atelier, h.service.discoveryOpenCost(context.Background(), atelier))
+	s := newTestService(newFakeClient())
+	s.openCostPrices.wait = time.Millisecond
+	p := discoveryPrices(atelier, s.discoveryOpenCost(context.Background(), atelier))
 	assert.True(t, p.Priced())
 	assert.Equal(t, "opencost", p.Source)
 	assert.Empty(t, p.Note)
@@ -251,12 +238,12 @@ func TestDiscovery_WaitsForOpenCost(t *testing.T) {
 
 func TestStartDiscovery(t *testing.T) {
 	var down atomic.Bool
-	h := NewHandler(readOnlyClient(t, atelierFor(usageBackend(t, &down, nil).URL), discoveryDeployment("apps", "example-api")))
+	s := newTestService(readOnlyClient(t, atelierFor(usageBackend(t, &down, nil).URL), discoveryDeployment("apps", "example-api")))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h.StartDiscovery(ctx, DiscoveryOptions{Interval: 50 * time.Millisecond})
+	s.StartDiscovery(ctx, DiscoveryOptions{Interval: 50 * time.Millisecond})
 	generated := func() time.Time {
-		report, err := h.service.discovery.last()
+		report, err := s.discovery.last()
 		if err != nil {
 			return time.Time{}
 		}
@@ -265,4 +252,44 @@ func TestStartDiscovery(t *testing.T) {
 	require.Eventually(t, func() bool { return !generated().IsZero() }, 10*time.Second, 10*time.Millisecond)
 	first := generated()
 	require.Eventually(t, func() bool { return generated().After(first) }, 10*time.Second, 50*time.Millisecond, "the scan repeats")
+}
+
+// TestDiscovery_ClickHouse checks a scan with a cluster attribute and a
+// credentials Secret, which is only readable from the controller namespace.
+func TestDiscovery_ClickHouse(t *testing.T) {
+	var queries atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, r.ParseMultipartForm(1<<20))
+		user, _, _ := r.BasicAuth()
+		assert.Equal(t, "reader", user)
+		query := r.FormValue("query")
+		if r.FormValue("param_workload") != "example-api" {
+			return // The connection check.
+		}
+		queries.Add(1)
+		assert.Equal(t, "east", r.FormValue("param_cluster"))
+		if strings.Contains(query, "cpu_p95") {
+			_, _ = fmt.Fprint(w, `{"container":"app","cpu_p95":0.1,"cpu_p99":0.1,"mem_p95":100000000,"mem_p99":100000000,"oldest_sample":1}`)
+		}
+	}))
+	defer srv.Close()
+	atelier := clickHouseAtelier(autoscalingv1alpha1.ClickHouseConfig{
+		URL: srv.URL, ClusterAttribute: "k8s.cluster.name", SecretRef: &corev1.SecretReference{Name: "creds"},
+	})
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "sartor"}, Data: map[string][]byte{"username": []byte("reader")}}
+	s := newTestService(readOnlyClient(t, atelier, secret, discoveryDeployment("apps", "example-api")))
+	s.ControllerNamespace = "sartor"
+
+	_, err := s.scanCluster(t.Context(), DiscoveryOptions{})
+	require.ErrorContains(t, err, "--auto-discover-cluster: a target cluster is required when the Atelier sets metricsSource.clickhouse.clusterAttribute")
+	assert.Zero(t, queries.Load())
+
+	report, err := s.scanCluster(t.Context(), DiscoveryOptions{Cluster: "east"})
+	require.NoError(t, err)
+	assert.Equal(t, "east", report.Cluster)
+	assert.Equal(t, "Atelier default", report.MetricsSource)
+	require.Len(t, report.Workloads, 1, report.Skipped)
+	assert.Equal(t, autoscalingv1alpha1.ProvisioningOver, report.Workloads[0].Provisioning)
+	assert.Positive(t, report.Workloads[0].CPUCores)
+	assert.Positive(t, queries.Load())
 }

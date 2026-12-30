@@ -58,12 +58,12 @@ func kafkaTailoring(name, component, deployment, container string) *autoscalingv
 func TestContainerQuery_OtherKinds(t *testing.T) {
 	retargeted := kafkaTailoring("retargeted", "cruise-control", "old", "cruise-control")
 	retargeted.Spec.Target.Name = "other"
-	h := NewHandler(readOnlyClient(t,
+	s := newTestService(readOnlyClient(t,
 		kafkaTailoring("eo", "entity-operator", "bus-entity-operator", "topic-operator"),
 		kafkaTailoring("cc", "cruise-control", "bus-cruise-control", "cruise-control"),
 		kafkaTailoring("same-1", "one", "bus-one", "shared"), kafkaTailoring("same-2", "two", "bus-two", "shared"), retargeted,
 	))
-	h.SetTargetKinds(targetKinds(t, ""))
+	s.TargetKinds = targetKinds(t, "")
 	const base = "namespace=apps&kind=Kafka&name=bus&containerName="
 	for _, tt := range []struct{ query, want, err string }{
 		{base + "topic-operator", "bus-entity-operator", ""},
@@ -82,7 +82,11 @@ func TestContainerQuery_OtherKinds(t *testing.T) {
 	} {
 		query, err := url.ParseQuery(tt.query + "&resourceType=cpu")
 		require.NoError(t, err)
-		q, err := h.service.containerQuery(t.Context(), containerRequestOf(query), time.Hour)
+		q, err := s.containerQuery(t.Context(), containerRequest{
+			namespace: query.Get("namespace"), kind: query.Get("kind"), name: query.Get("name"),
+			component: query.Get("component"), cluster: query.Get("cluster"),
+			containerName: query.Get("containerName"), resourceType: query.Get("resourceType"),
+		}, time.Hour)
 		if tt.err != "" {
 			assert.ErrorContains(t, err, tt.err, tt.query)
 			continue
@@ -251,7 +255,11 @@ func TestComponents_AreApart(t *testing.T) {
 		components[s.Name] = s.TargetComponent
 	}
 	assert.Equal(t, map[string]string{"eo": "entity-operator", "cc": "cruise-control"}, components)
+}
 
+func TestManagedWorkloads_ComponentsAreApart(t *testing.T) {
+	eo := kafkaTailoring("eo", "entity-operator", "bus-entity-operator", "topic-operator")
+	cc := kafkaTailoring("cc", "cruise-control", "bus-cruise-control", "cruise-control")
 	targets, _ := managedWorkloads([]*autoscalingv1alpha1.Tailoring{eo, cc}, "")
 	names := make([]string, 0, len(targets))
 	for _, w := range targets {

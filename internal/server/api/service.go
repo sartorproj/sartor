@@ -17,6 +17,7 @@ limitations under the License.
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,6 +45,8 @@ type Options struct {
 	// TargetKinds are the kinds that are known besides Deployment, StatefulSet
 	// and DaemonSet. Nil means none.
 	TargetKinds *targetkind.Registry
+	// ForecastTimeout bounds one forecast.
+	ForecastTimeout time.Duration
 }
 
 // Service answers what the REST API and MCP have in common, without knowing
@@ -51,22 +54,21 @@ type Options struct {
 type Service struct {
 	Options
 	// forecastSlots bounds the number of concurrent forecast fits.
-	forecastSlots   chan struct{}
-	forecastTimeout time.Duration
-	fleet           *fleetCache
-	openCostPrices  *openCostPriceCache
+	forecastSlots  chan struct{}
+	fleet          *fleetCache
+	openCostPrices *openCostPriceCache
 	// discovery is nil unless StartDiscovery was called.
 	discovery *discovery
 }
 
 // New creates a Service.
 func New(o Options) *Service {
+	o.ForecastTimeout = cmp.Or(o.ForecastTimeout, defaultForecastTimeout)
 	return &Service{
-		Options:         o,
-		forecastSlots:   make(chan struct{}, maxConcurrentForecasts),
-		forecastTimeout: defaultForecastTimeout,
-		fleet:           newFleetCache(),
-		openCostPrices:  newOpenCostPriceCache(),
+		Options:        o,
+		forecastSlots:  make(chan struct{}, maxConcurrentForecasts),
+		fleet:          newFleetCache(),
+		openCostPrices: newOpenCostPriceCache(),
 	}
 }
 

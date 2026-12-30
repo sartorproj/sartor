@@ -247,7 +247,7 @@ func TestFleetReport_Recommended(t *testing.T) {
 			return s, nil
 		}}
 		get := func(raw string) *FleetReport {
-			r, err := newFleetCache().report(t.Context(), source, "a", "", items, mustFleetQuery(t, raw))
+			r, err := newFleetCache().report(t.Context(), source, "a", "", items, newFleetQuery(t, raw))
 			require.NoError(t, err)
 			return r
 		}

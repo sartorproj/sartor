@@ -250,14 +250,16 @@ func TestDeletedTarget_DoesNotCount(t *testing.T) {
 			assert.Nil(t, w.Replicas)
 		}
 	}
+}
 
-	list, err := env.h.service.listTailorings(context.Background(), "")
-	require.NoError(t, err)
-	items := make([]*autoscalingv1alpha1.Tailoring, len(list))
-	for i := range list {
-		items[i] = &list[i]
-	}
-	managed, excluded := managedWorkloads(items, "cluster")
+func TestManagedWorkloads_WithoutDeletedTargets(t *testing.T) {
+	web, deleted, pending := fleetTailoring("web", "app"), fleetTailoring("deleted", "app"), fleetTailoring("pending")
+	observed(&web)
+	observed(&deleted)
+	gone(&deleted)
+	pending.Status = autoscalingv1alpha1.TailoringStatus{}
+	gone(&pending)
+	managed, excluded := managedWorkloads([]*autoscalingv1alpha1.Tailoring{&web, &deleted, &pending}, "")
 	require.Len(t, managed, 1)
 	assert.Equal(t, "web", managed[0].Name)
 	assert.Equal(t, FleetExcluded{NotAnalyzed: 1, TargetNotFound: 1}, excluded)
@@ -294,7 +296,7 @@ func TestVerifiedSavings_StayWithTheirTarget(t *testing.T) {
 	total(t, &moved)
 
 	events := func(query string) []FleetEvent {
-		return fleetChanges([]autoscalingv1alpha1.Tailoring{moved}, mustFleetQuery(t, query), merged.Add(-time.Hour), nil).Events
+		return fleetChanges([]autoscalingv1alpha1.Tailoring{moved}, newFleetQuery(t, query), merged.Add(-time.Hour), nil).Events
 	}
 	assert.Len(t, events("cluster=east"), 1, "listed in the cluster it was made in")
 	assert.Empty(t, events("cluster=west"))

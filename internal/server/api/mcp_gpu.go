@@ -60,6 +60,10 @@ func (h *Handler) mcpGetGPUReport(context.Context, *mcp.CallToolRequest, gpuRepo
 	if err != nil {
 		return nil, nil, err
 	}
+	return nil, gpuReportOf(report), nil
+}
+
+func gpuReportOf(report *scan.Report) MCPGPUReport {
 	out := MCPGPUReport{
 		GeneratedAt: report.GeneratedAt, Window: report.Window, MetricsSource: report.MetricsSource,
 		Warnings: report.Warnings, GPU: report.GPU,
@@ -67,5 +71,5 @@ func (h *Handler) mcpGetGPUReport(context.Context, *mcp.CallToolRequest, gpuRepo
 	if out.GPU == nil {
 		out.Message = "No workload with GPUs was found."
 	}
-	return nil, out, nil
+	return out
 }

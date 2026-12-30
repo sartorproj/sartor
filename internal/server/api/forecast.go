@@ -63,7 +63,7 @@ func (s *Service) forecast(
 		return nil, &InvalidError{message: fmt.Sprintf("window (%s) must not be shorter than horizon (%s)", q.window, horizon)}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, s.forecastTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.ForecastTimeout)
 	defer cancel()
 	fail := func(err error) error {
 		if ctx.Err() != nil {

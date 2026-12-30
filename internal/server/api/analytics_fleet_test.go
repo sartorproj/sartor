@@ -17,12 +17,14 @@ limitations under the License.
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -84,6 +86,33 @@ func mustFleetQuery(t *testing.T, raw string) fleetQuery {
 	r := httptest.NewRequest(http.MethodGet, "/?"+raw, nil)
 	q, err := parseFleetQuery(r.URL.Query())
 	require.NoError(t, err)
+	return q
+}
+
+// newFleetQuery reads the parameters of GetFleet without checking them.
+func newFleetQuery(t *testing.T, raw string) fleetQuery {
+	t.Helper()
+	values, err := url.ParseQuery(raw)
+	require.NoError(t, err)
+	set := func(name string) map[string]bool {
+		var out map[string]bool
+		for _, v := range values[name] {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[v] = true
+		}
+		return out
+	}
+	q := fleetQuery{
+		scope: cmp.Or(values.Get("scope"), fleetScopeManaged), window: fleetWindows[0],
+		clusters: set("cluster"), namespaces: set("namespace"),
+	}
+	for _, w := range fleetWindows {
+		if hours(w.length) == values.Get("window") {
+			q.window = w
+		}
+	}
 	return q
 }
 
@@ -180,7 +209,7 @@ func TestManagedWorkloads(t *testing.T) {
 	got, _ = managedWorkloads(nil, "")
 	assert.NotNil(t, workloadRefs(got), "nil would mean every workload")
 
-	q := mustFleetQuery(t, "cluster=east&namespace=tools")
+	q := newFleetQuery(t, "cluster=east&namespace=tools")
 	assert.True(t, q.matches(items[6].TargetIdentity()))
 	assert.False(t, q.matches(items[0].TargetIdentity()))
 }
@@ -201,7 +230,7 @@ func TestFleetReport(t *testing.T) {
 		items := []autoscalingv1alpha1.Tailoring{fleetTailoring("example-api", "app"), fleetTailoring("example-new")}
 		cache := newFleetCache()
 		get := func(raw string) *FleetReport {
-			report, err := cache.report(t.Context(), source, "a", "", items, mustFleetQuery(t, raw))
+			report, err := cache.report(t.Context(), source, "a", "", items, newFleetQuery(t, raw))
 			require.NoError(t, err)
 			return report
 		}
@@ -252,7 +281,7 @@ func TestFleetReport(t *testing.T) {
 		assert.Len(t, get("window=720h").Timestamps, 180)
 		assert.Len(t, queries, 31)
 		queries = nil
-		_, err := cache.report(t.Context(), source, "b", "", items, mustFleetQuery(t, ""))
+		_, err := cache.report(t.Context(), source, "b", "", items, newFleetQuery(t, ""))
 		require.NoError(t, err)
 		assert.Len(t, queries, 8)
 		queries = nil
@@ -273,7 +302,7 @@ func TestFleetReport(t *testing.T) {
 
 func TestFleetReport_NotSupported(t *testing.T) {
 	report, err := newFleetCache().report(t.Context(), &metricstest.Source{}, "a", "",
-		[]autoscalingv1alpha1.Tailoring{fleetTailoring("example-api", "app")}, mustFleetQuery(t, ""))
+		[]autoscalingv1alpha1.Tailoring{fleetTailoring("example-api", "app")}, newFleetQuery(t, ""))
 	require.NoError(t, err)
 	data, err := json.Marshal(report)
 	require.NoError(t, err)
@@ -293,18 +322,19 @@ func TestFleetReport_Partial(t *testing.T) {
 			assert.NoError(t, ctx.Err(), "the request does not cancel the reading")
 			return constantFleet(q, time.Time{}), nil
 		}}
+		const answerTimeout = 12 * time.Second
 		cache := newFleetCache()
 		get := func() *FleetReport {
-			ctx, cancel := context.WithTimeout(t.Context(), fleetAnswerTimeout)
+			ctx, cancel := context.WithTimeout(t.Context(), answerTimeout)
 			defer cancel()
-			r, err := cache.report(ctx, source, "a", "", nil, mustFleetQuery(t, "scope=all"))
+			r, err := cache.report(ctx, source, "a", "", nil, newFleetQuery(t, "scope=all"))
 			require.NoError(t, err)
 			return r
 		}
 
 		start := time.Now()
 		r := get()
-		assert.Equal(t, fleetAnswerTimeout, time.Since(start))
+		assert.Equal(t, answerTimeout, time.Since(start))
 		assert.True(t, r.Partial)
 		assert.Empty(t, r.DataFrom, "older data may still come")
 		assert.Nil(t, r.CPU.Requested[0])
@@ -341,9 +371,10 @@ func TestFleetReport_Errors(t *testing.T) {
 			}
 			return s, nil
 		}}
+		const answerTimeout = 12 * time.Second
 		cache := newFleetCache()
 		get := func() *FleetReport {
-			r, err := cache.report(t.Context(), source, "a", "", nil, mustFleetQuery(t, "scope=all"))
+			r, err := cache.report(t.Context(), source, "a", "", nil, newFleetQuery(t, "scope=all"))
 			require.NoError(t, err)
 			return r
 		}

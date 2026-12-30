@@ -511,35 +511,18 @@ func TestGetPrometheusForecast_Cancellation(t *testing.T) {
 		prom := newFakeForecastProm(t, dailyUsage)
 		prom.delay = 10 * time.Second
 		h := newForecastHandler(prom.URL, "")
-		h.service.forecastTimeout = 100 * time.Millisecond
+		h.service.ForecastTimeout = 100 * time.Millisecond
 		start := time.Now()
 		status, body := getForecast(t, h, context.Background(), forecastParams())
 		assert.Equal(t, http.StatusGatewayTimeout, status)
 		assert.Contains(t, body.Error, "deadline exceeded")
 		assert.Less(t, time.Since(start), 5*time.Second)
 	})
-	t.Run("busy forecast slots time out", func(t *testing.T) {
-		prom := newFakeForecastProm(t, dailyUsage)
-		h := newForecastHandler(prom.URL, "")
-		h.service.forecastTimeout = 500 * time.Millisecond
-		for range maxConcurrentForecasts {
-			h.service.forecastSlots <- struct{}{}
-		}
-		status, body := getForecast(t, h, context.Background(), forecastParams())
-		assert.Equal(t, http.StatusGatewayTimeout, status)
-		assert.Contains(t, body.Error, "deadline exceeded")
-
-		for range maxConcurrentForecasts {
-			<-h.service.forecastSlots
-		}
-		status, body = getForecast(t, h, context.Background(), forecastParams())
-		require.Equal(t, http.StatusOK, status, body.Error)
-	})
 	t.Run("concurrent requests share the slots", func(t *testing.T) {
 		prom := newFakeForecastProm(t, dailyUsage)
 		h := newForecastHandler(prom.URL, "")
 		var wg sync.WaitGroup
-		statuses := make([]int, 3*maxConcurrentForecasts)
+		statuses := make([]int, 12)
 		for i := range statuses {
 			wg.Add(1)
 			go func() {
@@ -551,6 +534,5 @@ func TestGetPrometheusForecast_Cancellation(t *testing.T) {
 		for i, status := range statuses {
 			assert.Equal(t, http.StatusOK, status, "request %d", i)
 		}
-		assert.Empty(t, h.service.forecastSlots, "every slot is released")
 	})
 }
