@@ -329,6 +329,9 @@ func TestRuns_CronJob(t *testing.T) {
 func TestUsageSeries_Runs(t *testing.T) {
 	s := newSimulation(t)
 	cronJobRuns(s)
+	s.job(simulatedJob{"report-28000011", "CronJob", "report", 18 * h, 24 * h, "complete", 23 * h,
+		[]simulatedPod{{name: "report-28000011-ppppp", start: 18 * h, end: 19 * h, cores: 0.2, mib: 30}}})
+	s.usage(simulatedPod{name: "report-28000011-ppppp", start: 22 * h, end: 23 * h, cores: 0.2, mib: 30})
 	c := s.client(Config{})
 	w := Workload{Kind: "CronJob", Name: "report", Pods: metrics.PodsByJob}
 	// at returns the point that covers what happened at a time.
@@ -338,6 +341,9 @@ func TestUsageSeries_Runs(t *testing.T) {
 			return -1, series.PodCount[i].Value
 		}
 		return *series.Points[i].Value, series.PodCount[i].Value
+	}
+	gap := func(series *UsageSeries, when time.Duration) bool {
+		return series.Points[slices.IndexFunc(series.Points, func(p NullablePoint) bool { return p.Timestamp >= int64(when.Seconds()) })].Gap
 	}
 	get := func(resource, agg string) *UsageSeries {
 		series, err := c.GetUsageSeries(t.Context(), "apps", w, "app", resource, agg, 24*h, true)
@@ -366,15 +372,20 @@ func TestUsageSeries_Runs(t *testing.T) {
 		name             string
 		when             time.Duration
 		value, pods, sum float64
+		gap              bool
 	}{
 		{name: "the Job was deleted soon", when: 10*h + 30*time.Second, value: 0.5, pods: 1, sum: 0.5},
-		{name: "between two runs", when: 17 * h, value: -1, sum: -1},
+		{name: "before the first run", when: 2*h + 30*m, value: -1, sum: -1, gap: true},
+		{name: "a single sample", when: 11*h + 10*time.Second, value: -1, sum: -1, gap: true},
+		{name: "between two runs", when: 17 * h, value: -1, sum: -1, gap: true},
+		{name: "without samples during a run", when: 21 * h, value: -1, pods: 1, sum: -1},
 		{name: "two retries, one after the other", when: 13*h + 2*m, value: 0.3, pods: 1, sum: 0.3},
 		{name: "runs that overlap", when: 15*h + 8*m, value: 0.6, pods: 4, sum: 1.3},
 	} {
 		value, pods := at(cpu, tt.when)
 		assert.InDelta(t, tt.value, value, 0.001, tt.name)
 		assert.InDelta(t, tt.pods, pods, 0, tt.name)
+		assert.Equal(t, tt.gap, gap(cpu, tt.when), tt.name)
 		value, _ = at(get(ResourceTypeCPU, AggregationSum), tt.when)
 		assert.InDelta(t, tt.sum, value, 0.001, tt.name)
 	}
