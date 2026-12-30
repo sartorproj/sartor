@@ -137,7 +137,7 @@ func verifiedRequests(
 	}
 	type container struct {
 		target autoscalingv1alpha1.TargetIdentity
-		name   string
+		Name   string
 	}
 	type history struct {
 		steps []step
@@ -184,7 +184,7 @@ func verifiedRequests(
 	// was verified there stays.
 	analyzed := changeTarget(t, &autoscalingv1alpha1.ChangeRecord{})
 	for c, h := range containers {
-		if live := liveResources(t, c.name); live != nil && c.target == analyzed {
+		if live := liveResources(t, c.Name); live != nil && c.target == analyzed {
 			moveTo(h, effectiveRequest(*live, request, milli))
 		}
 		for _, s := range h.steps {
@@ -216,9 +216,9 @@ func liveResources(t *autoscalingv1alpha1.Tailoring, container string) *autoscal
 	return nil
 }
 
-// buildVerifiedSavingsReport lists the merged changes of all Tailorings and
+// BuildVerifiedSavings lists the merged changes of all Tailorings and
 // sums the verified ones.
-func buildVerifiedSavingsReport(items []autoscalingv1alpha1.Tailoring, prices SavingsPricing) VerifiedSavingsReport {
+func BuildVerifiedSavings(items []autoscalingv1alpha1.Tailoring, prices SavingsPricing) VerifiedSavingsReport {
 	report := VerifiedSavingsReport{Changes: []VerifiedChange{}}
 	for i := range items {
 		t := &items[i]

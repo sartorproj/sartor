@@ -68,7 +68,7 @@ func (h *Handler) ListArgoCDApps(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// Get Atelier for ArgoCD configuration
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -113,7 +113,7 @@ func (h *Handler) GetArgoCDApp(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -158,7 +158,7 @@ func (h *Handler) SyncArgoCDApp(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -217,7 +217,7 @@ func (h *Handler) RefreshArgoCDApp(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -263,7 +263,7 @@ func (h *Handler) DetectArgoCDApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

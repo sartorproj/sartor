@@ -30,73 +30,73 @@ const maxTimeSeriesWindow = 31 * 24 * time.Hour
 // bytesPerMiB converts memory usage to the MiB returned by the API.
 const bytesPerMiB = 1024 * 1024
 
-// containerRequest names a container and a window as a client does. Kind and
+// ContainerRequest names a container and a window as a client does. Kind and
 // Window can be empty.
-type containerRequest struct {
-	namespace, kind, name, component, cluster string
-	containerName, resourceType, window       string
+type ContainerRequest struct {
+	Namespace, Kind, Name, Component, Cluster string
+	ContainerName, ResourceType, Window       string
 }
 
-// containerQuery identifies the container usage queried by the Prometheus
+// ContainerQuery identifies the container usage queried by the Prometheus
 // time series endpoints.
-type containerQuery struct {
-	namespace     string
-	workload      metrics.Workload
-	containerName string
-	resourceType  string
-	window        time.Duration
+type ContainerQuery struct {
+	Namespace     string
+	Workload      metrics.Workload
+	ContainerName string
+	ResourceType  string
+	Window        time.Duration
 }
 
 // newContainerQuery validates a request. The window defaults to defaultWindow.
 // found replaces the workload that name and kind select, if given. Every error
 // is a client error.
-func newContainerQuery(req containerRequest, defaultWindow time.Duration, found *metrics.Workload) (containerQuery, error) {
-	kind := req.kind
+func newContainerQuery(req ContainerRequest, defaultWindow time.Duration, found *metrics.Workload) (ContainerQuery, error) {
+	kind := req.Kind
 	if kind == "" {
 		kind = metrics.KindDeployment
 	}
-	q := containerQuery{
-		namespace:     req.namespace,
-		workload:      metrics.Workload{Kind: kind, Name: req.name, Cluster: req.cluster},
-		containerName: req.containerName,
-		resourceType:  req.resourceType,
-		window:        defaultWindow,
+	q := ContainerQuery{
+		Namespace:     req.Namespace,
+		Workload:      metrics.Workload{Kind: kind, Name: req.Name, Cluster: req.Cluster},
+		ContainerName: req.ContainerName,
+		ResourceType:  req.ResourceType,
+		Window:        defaultWindow,
 	}
 	if found != nil {
-		q.workload = *found
+		q.Workload = *found
 	}
 
-	if q.namespace == "" || req.name == "" || q.containerName == "" || q.resourceType == "" {
+	if q.Namespace == "" || req.Name == "" || q.ContainerName == "" || q.ResourceType == "" {
 		return q, fmt.Errorf("missing required parameters: namespace, name (or podNamePrefix), containerName, resourceType")
 	}
-	if _, err := metrics.PodNameRegex(q.workload); err != nil {
+	if _, err := metrics.PodNameRegex(q.Workload); err != nil {
 		return q, err
 	}
-	if err := metrics.ValidateQueryTarget(q.namespace, q.workload, q.containerName); err != nil {
+	if err := metrics.ValidateQueryTarget(q.Namespace, q.Workload, q.ContainerName); err != nil {
 		return q, err
 	}
-	if q.resourceType != metrics.ResourceTypeCPU && q.resourceType != metrics.ResourceTypeMemory {
+	if q.ResourceType != metrics.ResourceTypeCPU && q.ResourceType != metrics.ResourceTypeMemory {
 		return q, fmt.Errorf("resourceType must be cpu or memory")
 	}
 
-	if req.window != "" {
+	if req.Window != "" {
 		var err error
-		q.window, err = time.ParseDuration(req.window)
+		q.Window, err = time.ParseDuration(req.Window)
 		if err != nil {
 			return q, fmt.Errorf("invalid window duration: %v", err)
 		}
-		if q.window <= 0 || q.window > maxTimeSeriesWindow {
+		if q.Window <= 0 || q.Window > maxTimeSeriesWindow {
 			return q, fmt.Errorf("window must be between 0 and %s", maxTimeSeriesWindow)
 		}
 	}
 	return q, nil
 }
 
-// usageSeriesOptions are the GetPrometheusMetrics parameters that select the
+// UsageSeriesOptions are the GetPrometheusMetrics parameters that select the
 // aggregated response. Unset, the legacy response is returned.
-type usageSeriesOptions struct {
-	aggregation string
-	podCount    bool
+type UsageSeriesOptions struct {
+	Aggregation string
+	PodCount    bool
 }
 
 // UsageSeriesResponse is the data returned by GetPrometheusMetrics when
@@ -115,21 +115,21 @@ type UsageSeriesResponse struct {
 	Reason       string                    `json:"reason,omitempty"`
 }
 
-// usageSeries queries the usage of a container aggregated across the pods of
+// UsageSeries queries the usage of a container aggregated across the pods of
 // its workload, as returned by GetPrometheusMetrics with aggregation set.
-func (s *Service) usageSeries(ctx context.Context, q containerQuery, opts usageSeriesOptions) (UsageSeriesResponse, error) {
-	promClient, err := s.prometheusClientFor(ctx, q.workload.Cluster)
+func (s *Service) UsageSeries(ctx context.Context, q ContainerQuery, opts UsageSeriesOptions) (UsageSeriesResponse, error) {
+	promClient, err := s.MetricsSourceFor(ctx, q.Workload.Cluster)
 	if err != nil {
 		return UsageSeriesResponse{}, err
 	}
-	series, err := promClient.GetUsageSeries(ctx, q.namespace, q.workload, q.containerName, q.resourceType,
-		opts.aggregation, q.window, opts.podCount)
+	series, err := promClient.GetUsageSeries(ctx, q.Namespace, q.Workload, q.ContainerName, q.ResourceType,
+		opts.Aggregation, q.Window, opts.PodCount)
 	if err != nil {
 		return UsageSeriesResponse{}, internalError("Failed to get time series metrics: %v", err)
 	}
 	resp := UsageSeriesResponse{
 		Aggregation:  series.Aggregation,
-		ResourceType: q.resourceType,
+		ResourceType: q.ResourceType,
 		Unit:         "cores",
 		StepSeconds:  int64(series.Step / time.Second),
 		Points:       series.Points,
@@ -137,7 +137,7 @@ func (s *Service) usageSeries(ctx context.Context, q containerQuery, opts usageS
 		Reason:       series.Reason,
 	}
 	switch {
-	case q.resourceType == metrics.ResourceTypeMemory:
+	case q.ResourceType == metrics.ResourceTypeMemory:
 		resp.Unit = "MiB"
 	case series.RateWindow > 0:
 		resp.RateWindow = series.RateWindow.String()

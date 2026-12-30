@@ -80,14 +80,14 @@ func (h *Handler) GetOpenCostAllocations(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -162,14 +162,14 @@ func (h *Handler) GetOpenCostSummary(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -213,14 +213,14 @@ func (h *Handler) GetOpenCostNamespaceCosts(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -279,14 +279,14 @@ func (h *Handler) GetOpenCostControllerCosts(w http.ResponseWriter, r *http.Requ
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -353,14 +353,14 @@ func (h *Handler) CheckOpenCostHealth(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: true, Data: openCostStatus(false, false, err)})
 		return
@@ -394,14 +394,14 @@ func (h *Handler) GetOpenCostResourceAnalytics(w http.ResponseWriter, r *http.Re
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -426,14 +426,14 @@ func (h *Handler) GetOpenCostCostAnalytics(w http.ResponseWriter, r *http.Reques
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -458,14 +458,14 @@ func (h *Handler) GetOpenCostClusterSummary(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -498,14 +498,14 @@ func (h *Handler) GetOpenCostNamespaceBreakdown(w http.ResponseWriter, r *http.R
 	namespace := parts[0]
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -530,14 +530,14 @@ func (h *Handler) GetOpenCostMetrics(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	// Create OpenCost client
-	ocClient, err := h.service.createOpenCostClient(atelier)
+	ocClient, err := h.service.OpenCost(atelier)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

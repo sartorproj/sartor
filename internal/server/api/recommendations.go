@@ -32,11 +32,11 @@ import (
 	"github.com/sartorproj/sartor/internal/store"
 )
 
-// recommendationFilter is a validated recommendationFilterInput. Empty
+// RecommendationFilter is a validated recommendationFilterInput. Empty
 // patterns and a nil selector match everything.
-type recommendationFilter struct {
-	cluster, namespace, workload string
-	selector                     labels.Selector
+type RecommendationFilter struct {
+	Cluster, Namespace, Workload string
+	Selector                     labels.Selector
 }
 
 // matchesAll reports whether a glob pattern is empty or only made of *.
@@ -44,28 +44,28 @@ func matchesAll(pattern string) bool {
 	return strings.Trim(pattern, "*") == ""
 }
 
-// selective reports whether the filter can exclude any Tailoring; a filter
+// Selective reports whether the filter can exclude any Tailoring; a filter
 // whose patterns are empty or "*" selects everything.
-func (f recommendationFilter) selective() bool {
-	return !matchesAll(f.cluster) || !matchesAll(f.namespace) || !matchesAll(f.workload) ||
-		(f.selector != nil && !f.selector.Empty())
+func (f RecommendationFilter) Selective() bool {
+	return !matchesAll(f.Cluster) || !matchesAll(f.Namespace) || !matchesAll(f.Workload) ||
+		(f.Selector != nil && !f.Selector.Empty())
 }
 
-func (f recommendationFilter) matches(t *autoscalingv1alpha1.Tailoring) bool {
+func (f RecommendationFilter) matches(t *autoscalingv1alpha1.Tailoring) bool {
 	match := func(pattern, value string) bool {
 		ok, _ := path.Match(pattern, value)
 		return pattern == "" || ok
 	}
-	return match(f.cluster, t.Spec.Target.Cluster) &&
-		match(f.namespace, t.TargetNamespace()) &&
-		match(f.workload, t.Spec.Target.Name) &&
-		(f.selector == nil || f.selector.Matches(labels.Set(t.Labels)))
+	return match(f.Cluster, t.Spec.Target.Cluster) &&
+		match(f.Namespace, t.TargetNamespace()) &&
+		match(f.Workload, t.Spec.Target.Name) &&
+		(f.Selector == nil || f.Selector.Matches(labels.Set(t.Labels)))
 }
 
 // listMatchingTailorings returns the Tailorings that match f, sorted by
 // cluster, target namespace, target name and Tailoring namespace and name.
-func (s *Service) listMatchingTailorings(ctx context.Context, f recommendationFilter) ([]autoscalingv1alpha1.Tailoring, error) {
-	items, err := s.Store.Tailorings(ctx, store.Filter{Labels: f.selector})
+func (s *Service) listMatchingTailorings(ctx context.Context, f RecommendationFilter) ([]autoscalingv1alpha1.Tailoring, error) {
+	items, err := s.Store.Tailorings(ctx, store.Filter{Labels: f.Selector})
 	if err != nil {
 		return nil, fmt.Errorf("listing Tailorings: %w", err)
 	}
@@ -94,22 +94,22 @@ const maxReasonLength = 400
 func recommendationReason(t *autoscalingv1alpha1.Tailoring) string {
 	a := t.Status.LastAnalysis
 	if a == nil || a.Explanation == nil {
-		return buildExplanationResponse(t).Reason
+		return ExplanationOf(t).Reason
 	}
 	e := a.Explanation
 	parts := []string{fmt.Sprintf("%s strategy over %s", cmp.Or(e.Strategy, "unknown"), a.AnalysisWindow.Duration)}
 	for _, c := range e.Containers {
 		for _, r := range []struct {
-			name string
+			Name string
 			exp  autoscalingv1alpha1.ResourceExplanation
 		}{{"cpu", c.CPU}, {"memory", c.Memory}} {
 			switch {
 			case r.exp.Reason != "":
-				parts = append(parts, fmt.Sprintf("%s %s: %s", c.Name, r.name, r.exp.Reason))
+				parts = append(parts, fmt.Sprintf("%s %s: %s", c.Name, r.Name, r.exp.Reason))
 			case len(r.exp.Request.Steps) > 0:
-				parts = append(parts, fmt.Sprintf("%s %s request from %s", c.Name, r.name, strings.ToLower(r.exp.Request.Steps[0].Label)))
+				parts = append(parts, fmt.Sprintf("%s %s request from %s", c.Name, r.Name, strings.ToLower(r.exp.Request.Steps[0].Label)))
 			case r.exp.Request.Reason != "":
-				parts = append(parts, fmt.Sprintf("%s %s: %s", c.Name, r.name, r.exp.Request.Reason))
+				parts = append(parts, fmt.Sprintf("%s %s: %s", c.Name, r.Name, r.exp.Request.Reason))
 			}
 		}
 	}
@@ -127,14 +127,14 @@ func recommendationReason(t *autoscalingv1alpha1.Tailoring) string {
 	return reason
 }
 
-// MCPTailoringRef names a Tailoring.
-type MCPTailoringRef struct {
+// TailoringRef names a Tailoring.
+type TailoringRef struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 }
 
-// MCPTarget is the workload a Tailoring right-sizes.
-type MCPTarget struct {
+// Target is the workload a Tailoring right-sizes.
+type Target struct {
 	// Group is the API group of the kind, unless that is apps.
 	Group     string `json:"group,omitempty"`
 	Kind      string `json:"kind"`
@@ -145,16 +145,16 @@ type MCPTarget struct {
 	Cluster   string `json:"cluster,omitempty"`
 }
 
-func refsOf(t *autoscalingv1alpha1.Tailoring) (MCPTailoringRef, MCPTarget) {
-	return MCPTailoringRef{Namespace: t.Namespace, Name: t.Name}, MCPTarget{
+func refsOf(t *autoscalingv1alpha1.Tailoring) (TailoringRef, Target) {
+	return TailoringRef{Namespace: t.Namespace, Name: t.Name}, Target{
 		Group: targetGroup(t), Kind: t.Spec.Target.Kind, Name: t.Spec.Target.Name, Namespace: t.TargetNamespace(),
 		Component: t.Spec.Target.Component, Cluster: t.Spec.Target.Cluster,
 	}
 }
 
-// MCPEstimatedSaving is the request change of one workload: (current -
+// EstimatedSaving is the request change of one workload: (current -
 // recommended requests) x replicas, positive when requests go down.
-type MCPEstimatedSaving struct {
+type EstimatedSaving struct {
 	Replicas *int32 `json:"replicas,omitempty"`
 	// PodSecondsPerDay is set instead for pods that run to completion. The
 	// saving counts only the time they run.
@@ -166,10 +166,10 @@ type MCPEstimatedSaving struct {
 	Unavailable string `json:"unavailable,omitempty"`
 }
 
-func estimateSaving(t *autoscalingv1alpha1.Tailoring) MCPEstimatedSaving {
+func estimateSaving(t *autoscalingv1alpha1.Tailoring) EstimatedSaving {
 	ts, reason := evaluateSavings(t)
 	row := buildWorkloadRow(t, ts, reason, SavingsPricing{})
-	out := MCPEstimatedSaving{Replicas: row.Replicas, PodSecondsPerDay: row.PodSecondsPerDay, Unavailable: reason}
+	out := EstimatedSaving{Replicas: row.Replicas, PodSecondsPerDay: row.PodSecondsPerDay, Unavailable: reason}
 	if row.CPU != nil {
 		out.CPUCores = &row.CPU.NetCores
 	}
@@ -179,8 +179,8 @@ func estimateSaving(t *autoscalingv1alpha1.Tailoring) MCPEstimatedSaving {
 	return out
 }
 
-// MCPPullRequest is the write-back pull request recorded in a Tailoring's status.
-type MCPPullRequest struct {
+// PullRequest is the write-back pull request recorded in a Tailoring's status.
+type PullRequest struct {
 	// Provider is the type of the Git provider, such as github or gitlab.
 	Provider string `json:"provider,omitempty"`
 	Number   int    `json:"number,omitempty"`
@@ -189,79 +189,79 @@ type MCPPullRequest struct {
 	Branch   string `json:"branch,omitempty"`
 }
 
-func pullRequestOf(t *autoscalingv1alpha1.Tailoring) *MCPPullRequest {
+func pullRequestOf(t *autoscalingv1alpha1.Tailoring) *PullRequest {
 	s := t.Status
 	if s.PRNumber == 0 && s.PRUrl == "" {
 		return nil
 	}
-	return &MCPPullRequest{Provider: engine.PullRequestProvider(&s), Number: s.PRNumber, URL: s.PRUrl, State: string(s.PRState), Branch: s.BranchName}
+	return &PullRequest{Provider: engine.PullRequestProvider(&s), Number: s.PRNumber, URL: s.PRUrl, State: string(s.PRState), Branch: s.BranchName}
 }
 
-// MCPRecommendation is one workload of the list_recommendations result.
-type MCPRecommendation struct {
-	Cluster    string                  `json:"cluster"`
-	Tailoring  MCPTailoringRef         `json:"tailoring"`
-	Target     MCPTarget               `json:"target"`
-	AnalyzedAt *metav1.Time            `json:"analyzedAt,omitempty"`
-	Containers []MCPContainerResources `json:"containers"`
+// Recommendation is one workload of the list_recommendations result.
+type Recommendation struct {
+	Cluster    string               `json:"cluster"`
+	Tailoring  TailoringRef         `json:"tailoring"`
+	Target     Target               `json:"target"`
+	AnalyzedAt *metav1.Time         `json:"analyzedAt,omitempty"`
+	Containers []ContainerResources `json:"containers"`
 	// EstimatedSaving is computed from the recommended values, before the
 	// safety rails apply_recommendations enforces.
-	EstimatedSaving MCPEstimatedSaving `json:"estimatedSaving"`
-	Reason          string             `json:"reason"`
+	EstimatedSaving EstimatedSaving `json:"estimatedSaving"`
+	Reason          string          `json:"reason"`
 	// Confidence is unset for analyses made before it was introduced. The
 	// controller lowers nothing while it is low; apply_recommendations does.
-	Confidence *MCPConfidence `json:"confidence,omitempty"`
+	Confidence *Confidence `json:"confidence,omitempty"`
 	// Policy is the recommendation policy the analysis applied.
 	Policy *autoscalingv1alpha1.AppliedPolicy `json:"policy,omitempty"`
 	// LimitRange holds the namespace's LimitRange constraints.
 	LimitRange *autoscalingv1alpha1.LimitRangeConstraints `json:"limitRange,omitempty"`
 	// Applicable is false when the state of the Tailoring blocks the
 	// write-back; NotApplicableReason and NotApplicableMessage say why.
-	Applicable           bool            `json:"applicable"`
-	NotApplicableReason  string          `json:"notApplicableReason,omitempty"`
-	NotApplicableMessage string          `json:"notApplicableMessage,omitempty"`
-	PullRequest          *MCPPullRequest `json:"pullRequest,omitempty"`
+	Applicable           bool         `json:"applicable"`
+	NotApplicableReason  string       `json:"notApplicableReason,omitempty"`
+	NotApplicableMessage string       `json:"notApplicableMessage,omitempty"`
+	PullRequest          *PullRequest `json:"pullRequest,omitempty"`
 }
 
-// MCPConfidence tells how far the measured usage represents the workload.
-type MCPConfidence struct {
+// Confidence tells how far the measured usage represents the workload.
+type Confidence struct {
 	Score int32 `json:"score"`
 	// Level is high, medium or low.
 	Level   string                                 `json:"level"`
 	Reasons []autoscalingv1alpha1.ConfidenceReason `json:"reasons,omitempty"`
 }
 
-func confidenceOf(t *autoscalingv1alpha1.Tailoring) *MCPConfidence {
+func confidenceOf(t *autoscalingv1alpha1.Tailoring) *Confidence {
 	if t.Status.LastAnalysis == nil || t.Status.LastAnalysis.Confidence == nil {
 		return nil
 	}
 	c := t.Status.LastAnalysis.Confidence
-	return &MCPConfidence{Score: c.Score, Level: string(c.Level), Reasons: c.Reasons}
+	return &Confidence{Score: c.Score, Level: string(c.Level), Reasons: c.Reasons}
 }
 
-// MCPRecommendationList is the list_recommendations result.
-type MCPRecommendationList struct {
+// RecommendationList is the list_recommendations result.
+type RecommendationList struct {
 	Total      int  `json:"total"`
 	Offset     int  `json:"offset"`
 	Limit      int  `json:"limit"`
 	NextOffset *int `json:"nextOffset"`
 	// ApplyEnabled tells whether apply_recommendations is available.
-	ApplyEnabled    bool                `json:"applyEnabled"`
-	Recommendations []MCPRecommendation `json:"recommendations"`
+	ApplyEnabled    bool             `json:"applyEnabled"`
+	Recommendations []Recommendation `json:"recommendations"`
 }
 
-// recommendations returns up to limit of the recommendations that match f,
+// Recommendations returns up to limit of the recommendations that match f,
 // after the first offset ones.
-func (s *Service) recommendations(ctx context.Context, f recommendationFilter, offset, limit int) (MCPRecommendationList, error) {
+func (s *Service) Recommendations(ctx context.Context, f RecommendationFilter, offset, limit int) (RecommendationList, error) {
 	items, err := s.listMatchingTailorings(ctx, f)
 	if err != nil {
-		return MCPRecommendationList{}, err
+		return RecommendationList{}, err
 	}
 	start := min(offset, len(items))
 	end := min(start+limit, len(items))
-	out := MCPRecommendationList{
+	out := RecommendationList{
 		Total: len(items), Offset: offset, Limit: limit,
-		Recommendations: make([]MCPRecommendation, 0, end-start),
+		Recommendations: make([]Recommendation, 0, end-start),
 	}
 	if end < len(items) {
 		out.NextOffset = &end
@@ -269,9 +269,9 @@ func (s *Service) recommendations(ctx context.Context, f recommendationFilter, o
 	for i := start; i < end; i++ {
 		t := &items[i]
 		ref, target := refsOf(t)
-		rec := MCPRecommendation{
+		rec := Recommendation{
 			Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target,
-			Containers:      []MCPContainerResources{},
+			Containers:      []ContainerResources{},
 			EstimatedSaving: estimateSaving(t),
 			Reason:          recommendationReason(t),
 			Confidence:      confidenceOf(t),
@@ -288,7 +288,7 @@ func (s *Service) recommendations(ctx context.Context, f recommendationFilter, o
 				}
 			}
 			for _, c := range a.Containers {
-				rec.Containers = append(rec.Containers, MCPContainerResources{
+				rec.Containers = append(rec.Containers, ContainerResources{
 					Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
 					Guards: explained[c.Name].Guards, Warnings: explained[c.Name].Warnings,
 				})
@@ -301,9 +301,9 @@ func (s *Service) recommendations(ctx context.Context, f recommendationFilter, o
 	return out, nil
 }
 
-// MCPContainerResources are the current and recommended values of one
+// ContainerResources are the current and recommended values of one
 // container of a Tailoring's last analysis.
-type MCPContainerResources struct {
+type ContainerResources struct {
 	Name string `json:"name"`
 	// Role is Init or Sidecar for an init container.
 	Role        autoscalingv1alpha1.ContainerRole        `json:"role,omitempty"`

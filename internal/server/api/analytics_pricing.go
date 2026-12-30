@@ -27,13 +27,13 @@ import (
 // SavingsPricing echoes the prices used for the cost figures.
 type SavingsPricing = pricing.Prices
 
-// addDefaultPrices sets the prices the request did not give from spec.pricing
+// AddDefaultPrices sets the prices the request did not give from spec.pricing
 // of the Atelier. Without an Atelier or without spec.pricing it changes nothing.
-func (s *Service) addDefaultPrices(ctx context.Context, p *SavingsPricing) {
+func (s *Service) AddDefaultPrices(ctx context.Context, p *SavingsPricing) {
 	if p.CPUPricePerCoreHour != nil && p.MemPricePerGiBHour != nil {
 		return
 	}
-	atelier, err := s.getAtelier(ctx)
+	atelier, err := s.Atelier(ctx)
 	var notFound *NotFoundError
 	switch {
 	case errors.As(err, &notFound):

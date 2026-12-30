@@ -204,14 +204,14 @@ func TestMCP_OtherKinds(t *testing.T) {
 		}),
 	}
 	list := newRecEnv(t, objs...).connect(t).list(map[string]any{})
-	got := map[string]MCPRecommendation{}
+	got := map[string]Recommendation{}
 	for _, r := range list.Recommendations {
 		got[r.Target.Name] = r
 	}
 	require.Len(t, got, 3)
-	assert.Equal(t, skipOwnerTargeted, got["generated"].NotApplicableReason)
+	assert.Equal(t, SkipOwnerTargeted, got["generated"].NotApplicableReason)
 	assert.Contains(t, got["generated"].NotApplicableMessage, "Tailoring apps/bus targets Kafka bus")
-	assert.Equal(t, skipOverridden, got["overridden"].NotApplicableReason)
+	assert.Equal(t, SkipOverridden, got["overridden"].NotApplicableReason)
 	assert.Equal(t, "kafka.strimzi.io", got["pool"].Target.Group)
 	assert.Equal(t, "cruise-control", got["pool"].Target.Component)
 	assert.Empty(t, got["generated"].Target.Group)

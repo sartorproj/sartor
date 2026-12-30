@@ -81,13 +81,13 @@ func TestOtherTarget_IsNeverShownOrApplied(t *testing.T) {
 			recs := s.list(nil).Recommendations
 			require.Len(t, recs, 1)
 			assert.False(t, recs[0].Applicable)
-			assert.Equal(t, skipTargetChanged, recs[0].NotApplicableReason)
+			assert.Equal(t, SkipTargetChanged, recs[0].NotApplicableReason)
 			assert.Contains(t, recs[0].NotApplicableMessage, "Deployment example-namespace/web in example-cluster-a")
 			assert.Empty(t, recs[0].Containers)
-			assert.Equal(t, excludedNoAnalysis, recs[0].EstimatedSaving.Unavailable)
+			assert.Equal(t, ExcludedNoAnalysis, recs[0].EstimatedSaving.Unavailable)
 
 			got := s.apply(map[string]any{"namespace": "*", "dryRun": false, "confirm": true})
-			assert.Equal(t, map[string]int{skipTargetChanged: 1}, got.SkippedByReason)
+			assert.Equal(t, map[string]int{SkipTargetChanged: 1}, got.SkippedByReason)
 			env.requireNoWrites(t)
 
 			detail := decodeTool[MCPTailoringDetail](t, callTool(t, s.session(), "get_tailoring", map[string]any{"namespace": recNamespace, "name": tl.Name}))
@@ -127,12 +127,12 @@ func TestTargetUnknown_BlocksOnlyApplying(t *testing.T) {
 		assert.NotEmpty(t, r.Containers, r.Target.Name)
 		assert.Empty(t, r.EstimatedSaving.Unavailable, r.Target.Name)
 	}
-	assert.Equal(t, map[string]string{"as-analyzed": "", "edited": skipTargetUnknown, "older": ""}, reasons)
+	assert.Equal(t, map[string]string{"as-analyzed": "", "edited": SkipTargetUnknown, "older": ""}, reasons)
 	assert.Equal(t, 3, getJSON[SavingsReport](t, env.h, "/api/v1/analytics/savings").Tailorings.Included, "an upgrade empties nothing")
 
 	got := s.apply(map[string]any{"namespace": "*", "dryRun": false, "confirm": true})
 	assert.Equal(t, 2, got.Applied)
-	assert.Equal(t, map[string]int{skipTargetUnknown: 1}, got.SkippedByReason)
+	assert.Equal(t, map[string]int{SkipTargetUnknown: 1}, got.SkippedByReason)
 }
 
 func TestApply_OpenPullRequestOfAnotherTarget(t *testing.T) {
@@ -172,9 +172,9 @@ func TestApply_OpenPullRequestOfAnotherTarget(t *testing.T) {
 	})
 	require.NoError(t, env.client.Status().Update(ctx, tl))
 	got = s.apply(write)
-	assert.Equal(t, map[string]int{skipOtherTargetPR: 1}, got.SkippedByReason)
+	assert.Equal(t, map[string]int{SkipOtherTargetPR: 1}, got.SkippedByReason)
 	assert.Contains(t, got.Workloads[0].Message, "for Deployment example-namespace/old in example-cluster-a is still open")
-	assert.Equal(t, skipOtherTargetPR, s.list(nil).Recommendations[0].NotApplicableReason)
+	assert.Equal(t, SkipOtherTargetPR, s.list(nil).Recommendations[0].NotApplicableReason)
 	assert.Equal(t, commits, env.git.Commits())
 
 	// Closed, but the record was not updated because tracking was off.
@@ -245,7 +245,7 @@ func TestDeletedTarget_DoesNotCount(t *testing.T) {
 	assert.Equal(t, want, workloads.Tailorings)
 	for _, w := range workloads.Workloads {
 		if w.WorkloadName == "deleted" {
-			assert.Equal(t, excludedTargetNotFound, *w.ExcludedReason)
+			assert.Equal(t, ExcludedTargetNotFound, *w.ExcludedReason)
 			assert.Nil(t, w.Replicas)
 		}
 	}

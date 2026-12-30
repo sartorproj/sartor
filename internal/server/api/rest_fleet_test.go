@@ -33,7 +33,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 )
 
-func mustFleetQuery(t *testing.T, raw string) fleetQuery {
+func mustFleetQuery(t *testing.T, raw string) FleetQuery {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "/?"+raw, nil)
 	q, err := parseFleetQuery(r.URL.Query())
@@ -43,14 +43,14 @@ func mustFleetQuery(t *testing.T, raw string) fleetQuery {
 
 func TestParseFleetQuery(t *testing.T) {
 	q := mustFleetQuery(t, "")
-	assert.Equal(t, fleetScopeManaged, q.scope)
-	assert.Equal(t, fleetWindow{168 * time.Hour, time.Hour}, q.window)
-	assert.Nil(t, q.clusters)
+	assert.Equal(t, FleetScopeManaged, q.Scope)
+	assert.Equal(t, FleetWindow{168 * time.Hour, time.Hour}, q.Window)
+	assert.Nil(t, q.Clusters)
 	q = mustFleetQuery(t, "scope=all&window=720h&cluster=east,west&namespace=apps&namespace=tools&unknown=1")
-	assert.Equal(t, fleetScopeAll, q.scope)
-	assert.Equal(t, fleetWindow{720 * time.Hour, 4 * time.Hour}, q.window)
-	assert.Equal(t, map[string]bool{"east": true, "west": true}, q.clusters)
-	assert.Equal(t, map[string]bool{"apps": true, "tools": true}, q.namespaces)
+	assert.Equal(t, FleetScopeAll, q.Scope)
+	assert.Equal(t, FleetWindow{720 * time.Hour, 4 * time.Hour}, q.Window)
+	assert.Equal(t, map[string]bool{"east": true, "west": true}, q.Clusters)
+	assert.Equal(t, map[string]bool{"apps": true, "tools": true}, q.Namespaces)
 
 	for raw, want := range map[string]string{
 		"window=24h":              "must be 168h, 336h or 720h",

@@ -27,10 +27,10 @@ import (
 // Directions of a workload's recommended request change: over-provisioned
 // workloads get lower requests, under-provisioned ones higher requests.
 const (
-	directionOver      = "over"
-	directionUnder     = "under"
-	directionUnchanged = "unchanged"
-	directionMixed     = "mixed"
+	DirectionOver      = "over"
+	DirectionUnder     = "under"
+	DirectionUnchanged = "unchanged"
+	DirectionMixed     = "mixed"
 )
 
 // Autoscaler kinds of a workload. An HPA owned by a KEDA ScaledObject counts
@@ -44,8 +44,8 @@ const (
 )
 
 var (
-	workloadDirections = []string{directionOver, directionUnder, directionUnchanged, directionMixed}
-	autoscalerFilters  = []string{autoscalerHPA, autoscalerKEDA, autoscalerVPA, autoscalerNone}
+	Directions        = []string{DirectionOver, DirectionUnder, DirectionUnchanged, DirectionMixed}
+	AutoscalerFilters = []string{autoscalerHPA, autoscalerKEDA, autoscalerVPA, autoscalerNone}
 )
 
 // WorkloadCPU is the CPU request change of one workload in cores.
@@ -165,13 +165,13 @@ func autoscalerSummary(status *autoscalingv1alpha1.TailoringStatus) ([]string, i
 func workloadDirection(netMilli, netBytes float64) string {
 	switch {
 	case netMilli > 0 && netBytes < 0, netMilli < 0 && netBytes > 0:
-		return directionMixed
+		return DirectionMixed
 	case netMilli > 0 || netBytes > 0:
-		return directionOver
+		return DirectionOver
 	case netMilli < 0 || netBytes < 0:
-		return directionUnder
+		return DirectionUnder
 	default:
-		return directionUnchanged
+		return DirectionUnchanged
 	}
 }
 
@@ -192,11 +192,11 @@ func buildWorkloadRow(t *autoscalingv1alpha1.Tailoring, ts tailoringSavings, rea
 		AutoscalerKinds:     kinds,
 		AutoscalerConflicts: conflicts,
 	}
-	if a := t.Status.LastAnalysis; a != nil && a.Replicas != nil && *a.Replicas >= 0 && reason != excludedTargetNotFound {
+	if a := t.Status.LastAnalysis; a != nil && a.Replicas != nil && *a.Replicas >= 0 && reason != ExcludedTargetNotFound {
 		replicas := *a.Replicas
 		row.Replicas = &replicas
 	}
-	if a := t.Status.LastAnalysis; a != nil && a.PodSecondsPerDay != nil && reason != excludedTargetNotFound {
+	if a := t.Status.LastAnalysis; a != nil && a.PodSecondsPerDay != nil && reason != ExcludedTargetNotFound {
 		seconds := *a.PodSecondsPerDay
 		row.PodSecondsPerDay = &seconds
 	}
@@ -234,21 +234,21 @@ func buildWorkloadRow(t *autoscalingv1alpha1.Tailoring, ts tailoringSavings, rea
 	return row
 }
 
-// workloadSortKey is a sort parameter value: a text or a numeric row field.
-type workloadSortKey struct {
-	name   string
+// WorkloadSortKey is a sort parameter value: a text or a numeric row field.
+type WorkloadSortKey struct {
+	Name   string
 	text   func(*WorkloadSavings) string
 	number func(*WorkloadSavings) *float64
-	// needsPrice keys are only valid with a price parameter.
-	needsPrice bool
+	// NeedsPrice keys are only valid with a price parameter.
+	NeedsPrice bool
 }
 
-func textSortKey(name string, f func(*WorkloadSavings) string) workloadSortKey {
-	return workloadSortKey{name: name, text: f}
+func textSortKey(name string, f func(*WorkloadSavings) string) WorkloadSortKey {
+	return WorkloadSortKey{Name: name, text: f}
 }
 
-func cpuSortKey(name string, f func(*WorkloadCPU) *float64) workloadSortKey {
-	return workloadSortKey{name: "cpu." + name, number: func(w *WorkloadSavings) *float64 {
+func cpuSortKey(name string, f func(*WorkloadCPU) *float64) WorkloadSortKey {
+	return WorkloadSortKey{Name: "cpu." + name, number: func(w *WorkloadSavings) *float64 {
 		if w.CPU == nil {
 			return nil
 		}
@@ -256,8 +256,8 @@ func cpuSortKey(name string, f func(*WorkloadCPU) *float64) workloadSortKey {
 	}}
 }
 
-func memorySortKey(name string, f func(*WorkloadMemory) *float64) workloadSortKey {
-	return workloadSortKey{name: "memory." + name, number: func(w *WorkloadSavings) *float64 {
+func memorySortKey(name string, f func(*WorkloadMemory) *float64) WorkloadSortKey {
+	return WorkloadSortKey{Name: "memory." + name, number: func(w *WorkloadSavings) *float64 {
 		if w.Memory == nil {
 			return nil
 		}
@@ -265,8 +265,8 @@ func memorySortKey(name string, f func(*WorkloadMemory) *float64) workloadSortKe
 	}}
 }
 
-func costSortKey(name string, f func(*CostSavings) float64) workloadSortKey {
-	return workloadSortKey{name: "cost." + name, needsPrice: true, number: func(w *WorkloadSavings) *float64 {
+func costSortKey(name string, f func(*CostSavings) float64) WorkloadSortKey {
+	return WorkloadSortKey{Name: "cost." + name, NeedsPrice: true, number: func(w *WorkloadSavings) *float64 {
 		if w.Cost == nil {
 			return nil
 		}
@@ -275,15 +275,15 @@ func costSortKey(name string, f func(*CostSavings) float64) workloadSortKey {
 	}}
 }
 
-// workloadSortKeyList lists the sort keys in the order of the row fields.
-var workloadSortKeyList = []workloadSortKey{
+// WorkloadSortKeys lists the sort keys in the order of the row fields.
+var WorkloadSortKeys = []WorkloadSortKey{
 	textSortKey("cluster", func(w *WorkloadSavings) string { return w.Cluster }),
 	textSortKey("namespace", func(w *WorkloadSavings) string { return w.Namespace }),
 	textSortKey("tailoring", func(w *WorkloadSavings) string { return w.Tailoring }),
 	textSortKey("workloadKind", func(w *WorkloadSavings) string { return w.WorkloadKind }),
 	textSortKey("workloadName", func(w *WorkloadSavings) string { return w.WorkloadName }),
 	textSortKey("workloadNamespace", func(w *WorkloadSavings) string { return w.WorkloadNamespace }),
-	{name: "replicas", number: func(w *WorkloadSavings) *float64 {
+	{Name: "replicas", number: func(w *WorkloadSavings) *float64 {
 		if w.Replicas == nil {
 			return nil
 		}
@@ -312,23 +312,23 @@ var workloadSortKeyList = []workloadSortKey{
 	costSortKey("reclaimablePerMonth", func(c *CostSavings) float64 { return c.ReclaimablePerMonth }),
 	costSortKey("increasePerMonth", func(c *CostSavings) float64 { return c.IncreasePerMonth }),
 	costSortKey("netPerMonth", func(c *CostSavings) float64 { return c.NetPerMonth }),
-	{name: "autoscalerConflicts", number: func(w *WorkloadSavings) *float64 {
+	{Name: "autoscalerConflicts", number: func(w *WorkloadSavings) *float64 {
 		v := float64(w.AutoscalerConflicts)
 		return &v
 	}},
 }
 
-func lookupWorkloadSortKey(name string) (workloadSortKey, bool) {
-	i := slices.IndexFunc(workloadSortKeyList, func(k workloadSortKey) bool { return strings.EqualFold(k.name, name) })
+func LookupWorkloadSortKey(name string) (WorkloadSortKey, bool) {
+	i := slices.IndexFunc(WorkloadSortKeys, func(k WorkloadSortKey) bool { return strings.EqualFold(k.Name, name) })
 	if i < 0 {
-		return workloadSortKey{}, false
+		return WorkloadSortKey{}, false
 	}
-	return workloadSortKeyList[i], true
+	return WorkloadSortKeys[i], true
 }
 
 // compareWorkloads orders rows by key, nulls last in either order, then by
 // cluster, workload namespace, Tailoring namespace and Tailoring name.
-func compareWorkloads(a, b *WorkloadSavings, key workloadSortKey, desc bool) int {
+func compareWorkloads(a, b *WorkloadSavings, key WorkloadSortKey, desc bool) int {
 	var c int
 	if key.text != nil {
 		c = strings.Compare(key.text(a), key.text(b))
@@ -357,54 +357,54 @@ func compareWorkloads(a, b *WorkloadSavings, key workloadSortKey, desc bool) int
 	)
 }
 
-// workloadQuery holds the parsed parameters of GetWorkloadSavings. A nil
+// WorkloadQuery holds the parsed parameters of GetWorkloadSavings. A nil
 // set or pointer does not filter.
-type workloadQuery struct {
-	clusters, namespaces, kinds, directions, autoscalers map[string]bool
-	conflicts, included                                  *bool
-	search                                               string
-	sort                                                 workloadSortKey
-	desc                                                 bool
-	limit, offset                                        int
-	pricing                                              SavingsPricing
+type WorkloadQuery struct {
+	Clusters, Namespaces, Kinds, Directions, Autoscalers map[string]bool
+	Conflicts, Included                                  *bool
+	Search                                               string
+	Sort                                                 WorkloadSortKey
+	Desc                                                 bool
+	Limit, Offset                                        int
+	Pricing                                              SavingsPricing
 }
 
 // matches tells whether a row passes every filter of the query.
-func (q *workloadQuery) matches(w *WorkloadSavings) bool {
+func (q *WorkloadQuery) matches(w *WorkloadSavings) bool {
 	switch {
-	case q.clusters != nil && !q.clusters[w.Cluster],
-		q.namespaces != nil && !q.namespaces[w.WorkloadNamespace],
-		q.kinds != nil && !q.kinds[strings.ToLower(w.WorkloadKind)],
-		q.directions != nil && (w.Direction == nil || !q.directions[*w.Direction]),
-		q.conflicts != nil && (w.AutoscalerConflicts > 0) != *q.conflicts,
-		q.included != nil && w.Included != *q.included:
+	case q.Clusters != nil && !q.Clusters[w.Cluster],
+		q.Namespaces != nil && !q.Namespaces[w.WorkloadNamespace],
+		q.Kinds != nil && !q.Kinds[strings.ToLower(w.WorkloadKind)],
+		q.Directions != nil && (w.Direction == nil || !q.Directions[*w.Direction]),
+		q.Conflicts != nil && (w.AutoscalerConflicts > 0) != *q.Conflicts,
+		q.Included != nil && w.Included != *q.Included:
 		return false
 	}
-	if q.autoscalers != nil {
-		ok := len(w.AutoscalerKinds) == 0 && q.autoscalers[autoscalerNone]
+	if q.Autoscalers != nil {
+		ok := len(w.AutoscalerKinds) == 0 && q.Autoscalers[autoscalerNone]
 		for _, k := range w.AutoscalerKinds {
-			ok = ok || q.autoscalers[k]
+			ok = ok || q.Autoscalers[k]
 		}
 		if !ok {
 			return false
 		}
 	}
-	return q.search == "" ||
-		strings.Contains(strings.ToLower(w.Tailoring), q.search) ||
-		strings.Contains(strings.ToLower(w.WorkloadName), q.search)
+	return q.Search == "" ||
+		strings.Contains(strings.ToLower(w.Tailoring), q.Search) ||
+		strings.Contains(strings.ToLower(w.WorkloadName), q.Search)
 }
 
-// buildWorkloadSavingsReport builds one row per Tailoring, keeps the rows
+// BuildWorkloadSavings builds one row per Tailoring, keeps the rows
 // that match the query, sorts them and returns the requested page with the
 // totals of all matching rows.
-func buildWorkloadSavingsReport(items []autoscalingv1alpha1.Tailoring, q workloadQuery) WorkloadSavingsReport {
+func BuildWorkloadSavings(items []autoscalingv1alpha1.Tailoring, q WorkloadQuery) WorkloadSavingsReport {
 	var acc savingsAccumulator
 	var counts SavingsCounts
 	rows := make([]WorkloadSavings, 0, len(items))
 	for i := range items {
 		t := &items[i]
 		ts, reason := evaluateSavings(t)
-		row := buildWorkloadRow(t, ts, reason, q.pricing)
+		row := buildWorkloadRow(t, ts, reason, q.Pricing)
 		if !q.matches(&row) {
 			continue
 		}
@@ -414,29 +414,29 @@ func buildWorkloadSavingsReport(items []autoscalingv1alpha1.Tailoring, q workloa
 		}
 		rows = append(rows, row)
 	}
-	slices.SortStableFunc(rows, func(a, b WorkloadSavings) int { return compareWorkloads(&a, &b, q.sort, q.desc) })
+	slices.SortStableFunc(rows, func(a, b WorkloadSavings) int { return compareWorkloads(&a, &b, q.Sort, q.Desc) })
 
 	total := len(rows)
-	start := min(q.offset, total)
-	end := start + min(q.limit, total-start)
+	start := min(q.Offset, total)
+	end := start + min(q.Limit, total-start)
 	report := WorkloadSavingsReport{
 		Workloads:  rows[start:end],
 		Total:      total,
-		Offset:     q.offset,
-		Limit:      q.limit,
-		Sort:       q.sort.name,
+		Offset:     q.Offset,
+		Limit:      q.Limit,
+		Sort:       q.Sort.Name,
 		Order:      "asc",
-		Totals:     acc.amounts(q.pricing),
+		Totals:     acc.amounts(q.Pricing),
 		Tailorings: counts,
 	}
-	if q.desc {
+	if q.Desc {
 		report.Order = "desc"
 	}
 	if end < total {
 		report.NextOffset = &end
 	}
-	if q.pricing.Priced() || q.pricing.Note != "" {
-		report.Pricing = &q.pricing
+	if q.Pricing.Priced() || q.Pricing.Note != "" {
+		report.Pricing = &q.Pricing
 	}
 	return report
 }

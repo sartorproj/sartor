@@ -126,7 +126,7 @@ func main() {
 	handler := &swapHandler{}
 	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP}
 	if access.mcpAllowWrites {
-		options.mcpWrites = &api.MCPWriteOptions{
+		options.mcpWrites = &api.ApplyOptions{
 			ControllerNamespace: controllerNamespace, WorkloadSource: workloadSource, TargetKinds: targetKinds,
 		}
 	}
@@ -186,7 +186,7 @@ type handlerOptions struct {
 	corsOrigins []string
 	enableMCP   bool
 	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
-	mcpWrites *api.MCPWriteOptions
+	mcpWrites *api.ApplyOptions
 }
 
 // logMCP says at startup who can use the MCP server. mcpAuth is the deprecated

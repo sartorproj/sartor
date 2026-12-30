@@ -154,7 +154,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		status := http.StatusInternalServerError
 		var notFound *NotFoundError

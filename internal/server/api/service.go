@@ -72,8 +72,8 @@ func New(o Options) *Service {
 	}
 }
 
-// getAtelier retrieves the Atelier resource.
-func (s *Service) getAtelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, error) {
+// Atelier retrieves the Atelier resource.
+func (s *Service) Atelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, error) {
 	atelier, err := s.Store.Atelier(ctx)
 	if errors.Is(err, store.ErrNoAtelier) {
 		return nil, &NotFoundError{message: "No Atelier found"}
@@ -81,30 +81,30 @@ func (s *Service) getAtelier(ctx context.Context) (*autoscalingv1alpha1.Atelier,
 	return atelier, err
 }
 
-// createPrometheusClient creates a client of the Atelier's metrics backend.
-func (s *Service) createPrometheusClient(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (metrics.Source, error) {
+// MetricsSource creates a client of the Atelier's metrics backend.
+func (s *Service) MetricsSource(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (metrics.Source, error) {
 	return factory.New(ctx, s.Cluster, atelier, s.ControllerNamespace, factory.Options{AllowAnySecretNamespace: true})
 }
 
-// prometheusClientFor returns a client of the Atelier's metrics backend after
+// MetricsSourceFor returns a client of the Atelier's metrics backend after
 // checking that cluster suits its cluster label or attribute.
-func (s *Service) prometheusClientFor(ctx context.Context, cluster string) (metrics.Source, error) {
-	atelier, err := s.getAtelier(ctx)
+func (s *Service) MetricsSourceFor(ctx context.Context, cluster string) (metrics.Source, error) {
+	atelier, err := s.Atelier(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := factory.ValidateCluster(atelier, cluster); err != nil {
 		return nil, &InvalidError{message: err.Error()}
 	}
-	promClient, err := s.createPrometheusClient(ctx, atelier)
+	promClient, err := s.MetricsSource(ctx, atelier)
 	if err != nil {
 		return nil, internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err)
 	}
 	return promClient, nil
 }
 
-// createOpenCostClient creates an OpenCost client from Atelier configuration.
-func (s *Service) createOpenCostClient(atelier *autoscalingv1alpha1.Atelier) (*opencost.Client, error) {
+// OpenCost creates an OpenCost client from Atelier configuration.
+func (s *Service) OpenCost(atelier *autoscalingv1alpha1.Atelier) (*opencost.Client, error) {
 	if atelier.Spec.OpenCost == nil || !atelier.Spec.OpenCost.Enabled {
 		return nil, fmt.Errorf("OpenCost integration is not enabled")
 	}

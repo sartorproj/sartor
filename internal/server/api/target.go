@@ -44,10 +44,10 @@ func hideOtherTarget(t *autoscalingv1alpha1.Tailoring) {
 	}
 }
 
-// targetGone reports whether the last analysis did not find the workload. It
+// TargetGone reports whether the last analysis did not find the workload. It
 // goes by the condition, because status.targetFound is also false before the
 // first analysis.
-func targetGone(t *autoscalingv1alpha1.Tailoring) bool {
+func TargetGone(t *autoscalingv1alpha1.Tailoring) bool {
 	return meta.IsStatusConditionFalse(t.Status.Conditions, engine.ConditionTypeTargetFound)
 }
 

@@ -42,7 +42,7 @@ func workloadReport(t *testing.T, items []autoscalingv1alpha1.Tailoring, rawQuer
 	require.NoError(t, err)
 	q, err := parseWorkloadQuery(values, prices)
 	require.NoError(t, err)
-	return buildWorkloadSavingsReport(items, q)
+	return BuildWorkloadSavings(items, q)
 }
 
 func rowNames(rows []WorkloadSavings) []string {
@@ -160,7 +160,7 @@ func TestWorkloadSavings_AddUpToSavingsReport(t *testing.T) {
 	cpuPrice, memPrice := 0.04, 0.005
 	pricing := SavingsPricing{CPUPricePerCoreHour: &cpuPrice, MemPricePerGiBHour: &memPrice}
 	items := sumDataset()
-	report := buildSavingsReport(items, pricing)
+	report := BuildSavings(items, pricing)
 	all := workloadReport(t, items, "limit=500&cpuPricePerCoreHour=0.04&memPricePerGiBHour=0.005")
 
 	require.Equal(t, len(items), all.Total)
@@ -694,7 +694,7 @@ func TestWorkloadSavings_ExtremeValuesStayEncodable(t *testing.T) {
 		} {
 			assert.False(t, math.IsInf(v, 0) || math.IsNaN(v), "value %v", v)
 		}
-		assert.Equal(t, directionUnchanged, *w.Direction, "the max and min containers cancel out")
+		assert.Equal(t, DirectionUnchanged, *w.Direction, "the max and min containers cancel out")
 	}
 	_, err := json.Marshal(r)
 	require.NoError(t, err)

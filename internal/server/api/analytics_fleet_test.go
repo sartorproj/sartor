@@ -78,7 +78,7 @@ func constantFleet(q metrics.FleetQuery, dataFrom time.Time) *metrics.FleetSerie
 }
 
 // newFleetQuery reads the parameters of GetFleet without checking them.
-func newFleetQuery(t *testing.T, raw string) fleetQuery {
+func newFleetQuery(t *testing.T, raw string) FleetQuery {
 	t.Helper()
 	values, err := url.ParseQuery(raw)
 	require.NoError(t, err)
@@ -92,13 +92,13 @@ func newFleetQuery(t *testing.T, raw string) fleetQuery {
 		}
 		return out
 	}
-	q := fleetQuery{
-		scope: cmp.Or(values.Get("scope"), fleetScopeManaged), window: fleetWindows[0],
-		clusters: set("cluster"), namespaces: set("namespace"),
+	q := FleetQuery{
+		Scope: cmp.Or(values.Get("scope"), FleetScopeManaged), Window: FleetWindows[0],
+		Clusters: set("cluster"), Namespaces: set("namespace"),
 	}
-	for _, w := range fleetWindows {
-		if hours(w.length) == values.Get("window") {
-			q.window = w
+	for _, w := range FleetWindows {
+		if Hours(w.Length) == values.Get("window") {
+			q.Window = w
 		}
 	}
 	return q
@@ -106,13 +106,13 @@ func newFleetQuery(t *testing.T, raw string) fleetQuery {
 
 func TestFleetWindows(t *testing.T) {
 	now := time.Date(2026, 12, 28, 13, 38, 7, 5, time.UTC)
-	for _, w := range fleetWindows {
+	for _, w := range FleetWindows {
 		start, end := w.timeRange(now)
-		q := metrics.FleetQuery{Start: start, End: end, Step: w.step}
+		q := metrics.FleetQuery{Start: start, End: end, Step: w.Step}
 		require.NoError(t, q.Validate())
-		assert.Len(t, q.Steps(), int(w.length/w.step))
+		assert.Len(t, q.Steps(), int(w.Length/w.Step))
 		assert.LessOrEqual(t, len(q.Steps()), 180)
-		assert.Less(t, now.Sub(end), w.step)
+		assert.Less(t, now.Sub(end), w.Step)
 
 		// The days cover every step once, and only the newest one changes
 		// with the time of day.

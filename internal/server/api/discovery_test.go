@@ -128,15 +128,15 @@ func TestDiscovery_Report(t *testing.T) {
 	atelier.Spec.SafetyRails = &autoscalingv1alpha1.SafetyRailsConfig{MinCPU: ptr.To(resource.MustParse("1500m"))}
 	s := newTestService(readOnlyClient(t, atelier, discoveryDeployment("apps", "example-api"), discoveryDeployment("other", "example-web")))
 
-	_, err := s.discoveryReport()
-	require.ErrorIs(t, err, errDiscoveryOff)
+	_, err := s.DiscoveryReport()
+	require.ErrorIs(t, err, ErrDiscoveryOff)
 
 	s.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour, Namespaces: []string{"apps"}}}
-	_, err = s.discoveryReport()
+	_, err = s.DiscoveryReport()
 	require.ErrorContains(t, err, "not finished yet")
 
 	require.NoError(t, s.discover(context.Background()))
-	report, err := s.discoveryReport()
+	report, err := s.DiscoveryReport()
 	require.NoError(t, err)
 	assert.Equal(t, "Atelier default", report.MetricsSource)
 	assert.Equal(t, "168h", report.Window)
@@ -152,7 +152,7 @@ func TestDiscovery_Report(t *testing.T) {
 
 	down.Store(true)
 	require.Error(t, s.discover(context.Background()))
-	stale, err := s.discoveryReport()
+	stale, err := s.DiscoveryReport()
 	require.NoError(t, err, "a failed scan keeps the last report")
 	assert.Equal(t, report.Totals, stale.Totals)
 	require.Len(t, stale.Warnings, 1)
@@ -160,7 +160,7 @@ func TestDiscovery_Report(t *testing.T) {
 
 	down.Store(false)
 	require.NoError(t, s.discover(context.Background()))
-	report, err = s.discoveryReport()
+	report, err = s.DiscoveryReport()
 	require.NoError(t, err)
 	assert.Empty(t, report.Warnings)
 }
@@ -171,13 +171,13 @@ func TestDiscovery_ScanFails(t *testing.T) {
 	s := newTestService(readOnlyClient(t, atelierFor(usageBackend(t, &down, nil).URL)))
 	s.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
 	require.Error(t, s.discover(context.Background()))
-	_, err := s.discoveryReport()
+	_, err := s.DiscoveryReport()
 	require.ErrorContains(t, err, "metrics source of the Atelier")
 
 	s = newTestService(readOnlyClient(t))
 	s.discovery = &discovery{opts: DiscoveryOptions{Interval: time.Hour}}
 	require.Error(t, s.discover(context.Background()))
-	_, err = s.discoveryReport()
+	_, err = s.DiscoveryReport()
 	require.ErrorContains(t, err, "there is no Atelier")
 }
 

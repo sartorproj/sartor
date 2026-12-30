@@ -30,7 +30,7 @@ import (
 
 func TestAddDefaultPrices_UnreadableAtelier(t *testing.T) {
 	var p SavingsPricing
-	newTestService(failingListClient()).addDefaultPrices(context.Background(), &p)
+	newTestService(failingListClient()).AddDefaultPrices(context.Background(), &p)
 	assert.False(t, p.Priced())
 	assert.Contains(t, p.Note, "the Atelier cannot be read: list failed")
 }

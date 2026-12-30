@@ -99,9 +99,9 @@ type TailoringSummary struct {
 	ProfileFitSummary
 }
 
-// listTailorings lists the Tailorings in namespace, or in all namespaces when
+// Tailorings lists the Tailorings in namespace, or in all namespaces when
 // namespace is empty.
-func (s *Service) listTailorings(ctx context.Context, namespace string) ([]autoscalingv1alpha1.Tailoring, error) {
+func (s *Service) Tailorings(ctx context.Context, namespace string) ([]autoscalingv1alpha1.Tailoring, error) {
 	tailorings, err := s.Store.Tailorings(ctx, store.Filter{Namespace: namespace})
 	if err != nil {
 		return nil, err
@@ -112,8 +112,8 @@ func (s *Service) listTailorings(ctx context.Context, namespace string) ([]autos
 	return tailorings, nil
 }
 
-// tailoring returns one Tailoring.
-func (s *Service) tailoring(ctx context.Context, namespace, name string) (*autoscalingv1alpha1.Tailoring, error) {
+// Tailoring returns one Tailoring.
+func (s *Service) Tailoring(ctx context.Context, namespace, name string) (*autoscalingv1alpha1.Tailoring, error) {
 	t, err := s.Store.Tailoring(ctx, types.NamespacedName{Namespace: namespace, Name: name})
 	if err != nil {
 		return nil, err
@@ -122,8 +122,8 @@ func (s *Service) tailoring(ctx context.Context, namespace, name string) (*autos
 	return t, nil
 }
 
-// summarizeTailoring returns the TailoringSummary of t.
-func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
+// SummaryOf returns the TailoringSummary of t.
+func SummaryOf(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 	summary := TailoringSummary{
 		Name:       t.Name,
 		Namespace:  t.Namespace,
@@ -139,7 +139,7 @@ func summarizeTailoring(t *autoscalingv1alpha1.Tailoring) TailoringSummary {
 		GitOps:      t.Status.GitOps,
 		GitProvider: engine.PullRequestProvider(&t.Status),
 	}
-	if !targetGone(t) {
+	if !TargetGone(t) {
 		summary.Provisioning = string(t.Status.Provisioning)
 	}
 	summary.ProfileFitSummary = profileFitSummary(t.Status.ProfileRecommendation)
@@ -232,7 +232,7 @@ type ExplanationResponse struct {
 	Reason     string                                     `json:"reason,omitempty"`
 }
 
-func buildExplanationResponse(t *autoscalingv1alpha1.Tailoring) ExplanationResponse {
+func ExplanationOf(t *autoscalingv1alpha1.Tailoring) ExplanationResponse {
 	out := ExplanationResponse{Namespace: t.Namespace, Name: t.Name, Containers: []autoscalingv1alpha1.ContainerExplanation{}}
 	last := t.Status.LastAnalysis
 	switch {

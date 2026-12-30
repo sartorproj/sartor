@@ -75,17 +75,17 @@ func TestContainerQuery_OtherKinds(t *testing.T) {
 	} {
 		query, err := url.ParseQuery(tt.query + "&resourceType=cpu")
 		require.NoError(t, err)
-		q, err := s.containerQuery(t.Context(), containerRequest{
-			namespace: query.Get("namespace"), kind: query.Get("kind"), name: query.Get("name"),
-			component: query.Get("component"), cluster: query.Get("cluster"),
-			containerName: query.Get("containerName"), resourceType: query.Get("resourceType"),
+		q, err := s.ContainerQuery(t.Context(), ContainerRequest{
+			Namespace: query.Get("namespace"), Kind: query.Get("kind"), Name: query.Get("name"),
+			Component: query.Get("component"), Cluster: query.Get("cluster"),
+			ContainerName: query.Get("containerName"), ResourceType: query.Get("resourceType"),
 		}, time.Hour)
 		if tt.err != "" {
 			assert.ErrorContains(t, err, tt.err, tt.query)
 			continue
 		}
 		require.NoError(t, err, tt.query)
-		assert.Equal(t, metrics.Workload{Kind: "Deployment", Name: tt.want}, q.workload, tt.query)
+		assert.Equal(t, metrics.Workload{Kind: "Deployment", Name: tt.want}, q.Workload, tt.query)
 	}
 }
 

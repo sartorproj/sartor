@@ -71,15 +71,15 @@ func TestWorkloadDirection(t *testing.T) {
 		cpu, mem float64
 		want     string
 	}{
-		{0, 0, directionUnchanged},
-		{1, 0, directionOver},
-		{0, 1, directionOver},
-		{1, 1, directionOver},
-		{-1, 0, directionUnder},
-		{0, -1, directionUnder},
-		{-1, -1, directionUnder},
-		{1, -1, directionMixed},
-		{-1, 1, directionMixed},
+		{0, 0, DirectionUnchanged},
+		{1, 0, DirectionOver},
+		{0, 1, DirectionOver},
+		{1, 1, DirectionOver},
+		{-1, 0, DirectionUnder},
+		{0, -1, DirectionUnder},
+		{-1, -1, DirectionUnder},
+		{1, -1, DirectionMixed},
+		{-1, 1, DirectionMixed},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, workloadDirection(tt.cpu, tt.mem), "cpu %v, memory %v", tt.cpu, tt.mem)
@@ -104,32 +104,32 @@ func TestBuildWorkloadRow(t *testing.T) {
 		item autoscalingv1alpha1.Tailoring
 		want want
 	}{
-		{name: "no last analysis", item: notAnalyzed("example-namespace", "example-app"), want: want{excluded: excludedNoAnalysis}},
+		{name: "no last analysis", item: notAnalyzed("example-namespace", "example-app"), want: want{excluded: ExcludedNoAnalysis}},
 		{
 			name: "no replica count",
 			item: analyzed("example-namespace", "example-app", "", nil, ctr("app", "1", "1Gi", "500m", "512Mi")),
-			want: want{excluded: excludedNoReplicas},
+			want: want{excluded: ExcludedNoReplicas},
 		},
 		{
 			name: "negative replicas",
 			item: analyzed("example-namespace", "example-app", "", replicas(-3), ctr("app", "1", "1Gi", "500m", "512Mi")),
-			want: want{excluded: excludedNoReplicas},
+			want: want{excluded: ExcludedNoReplicas},
 		},
 		{
 			name: "no containers",
 			item: analyzed("example-namespace", "example-app", "", replicas(2)),
-			want: want{excluded: excludedNoCurrentRequest, replicas: replicas(2)},
+			want: want{excluded: ExcludedNoCurrentRequest, replicas: replicas(2)},
 		},
 		{
 			name: "no recommendation",
 			item: analyzed("example-namespace", "example-app", "", replicas(2), ctr("app", "1", "1Gi", "", "")),
-			want: want{excluded: excludedNoCurrentRequest, replicas: replicas(2)},
+			want: want{excluded: ExcludedNoCurrentRequest, replicas: replicas(2)},
 		},
 		{
 			name: "zero replicas: zero totals, null percentages, direction from the per-pod change",
 			item: analyzed("example-namespace", "example-app", "", replicas(0), ctr("app", "1", "1Gi", "500m", "512Mi")),
 			want: want{
-				replicas: replicas(0), direction: directionOver,
+				replicas: replicas(0), direction: DirectionOver,
 				cpuCurPod: 1, cpuRecPod: 0.5, memCurPod: 1, memRecPod: 0.5,
 			},
 		},
@@ -137,7 +137,7 @@ func TestBuildWorkloadRow(t *testing.T) {
 			name: "CPU recommendation only: memory keeps its current request",
 			item: analyzed("example-namespace", "example-app", "", replicas(2), ctr("app", "1", "1Gi", "250m", "")),
 			want: want{
-				replicas: replicas(2), direction: directionOver,
+				replicas: replicas(2), direction: DirectionOver,
 				cpuCurPod: 1, cpuRecPod: 0.25, cpuCur: 2, cpuRec: 0.5, cpuNet: 1.5, cpuReclaim: 1.5, cpuPercent: ptrFloat(75),
 				memCurPod: 1, memRecPod: 1, memCur: 2, memRec: 2, memPercent: ptrFloat(0),
 			},
@@ -146,7 +146,7 @@ func TestBuildWorkloadRow(t *testing.T) {
 			name: "memory recommendation only, no CPU request at all",
 			item: analyzed("example-namespace", "example-app", "", replicas(4), ctr("app", "", "1Gi", "", "1536Mi")),
 			want: want{
-				replicas: replicas(4), direction: directionUnder,
+				replicas: replicas(4), direction: DirectionUnder,
 				memCurPod: 1, memRecPod: 1.5, memCur: 4, memRec: 6, memNet: -2, memIncreased: 2, memPercent: ptrFloat(-50),
 			},
 		},
@@ -154,7 +154,7 @@ func TestBuildWorkloadRow(t *testing.T) {
 			name: "zero current requests: null percentages",
 			item: analyzed("example-namespace", "example-app", "", replicas(2), ctr("app", "0", "0", "500m", "512Mi")),
 			want: want{
-				replicas: replicas(2), direction: directionUnder,
+				replicas: replicas(2), direction: DirectionUnder,
 				cpuRecPod: 0.5, cpuRec: 1, cpuNet: -1, cpuIncrease: 1,
 				memRecPod: 0.5, memRec: 1, memNet: -1, memIncreased: 1,
 			},
@@ -166,7 +166,7 @@ func TestBuildWorkloadRow(t *testing.T) {
 				ctr("sidecar", "500m", "1Gi", "", ""),
 			),
 			want: want{
-				replicas: replicas(2), direction: directionMixed,
+				replicas: replicas(2), direction: DirectionMixed,
 				cpuCurPod: 1.5, cpuRecPod: 1, cpuCur: 3, cpuRec: 2, cpuNet: 1, cpuReclaim: 1, cpuPercent: ptrFloat(100.0 / 3),
 				memCurPod: 2, memRecPod: 3, memCur: 4, memRec: 6, memNet: -2, memIncreased: 2, memPercent: ptrFloat(-50),
 			},
@@ -178,7 +178,7 @@ func TestBuildWorkloadRow(t *testing.T) {
 				ctr("sidecar", "500m", "1Gi", "1", "1Gi"),
 			),
 			want: want{
-				replicas: replicas(1), direction: directionUnchanged,
+				replicas: replicas(1), direction: DirectionUnchanged,
 				cpuCurPod: 1.5, cpuRecPod: 1.5, cpuCur: 1.5, cpuRec: 1.5, cpuReclaim: 0.5, cpuIncrease: 0.5, cpuPercent: ptrFloat(0),
 				memCurPod: 2, memRecPod: 2, memCur: 2, memRec: 2, memPercent: ptrFloat(0),
 			},

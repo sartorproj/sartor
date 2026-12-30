@@ -89,44 +89,44 @@ func validatePattern(name, pattern string) error {
 	return nil
 }
 
-func parseRecommendationFilter(in recommendationFilterInput) (recommendationFilter, error) {
+func parseRecommendationFilter(in recommendationFilterInput) (RecommendationFilter, error) {
 	if err := checkLengths(map[string]string{paramCluster: in.Cluster, paramNamespace: in.Namespace, paramWorkload: in.Workload}); err != nil {
-		return recommendationFilter{}, err
+		return RecommendationFilter{}, err
 	}
 	if len(in.LabelSelector) > maxLabelSelectorLength {
-		return recommendationFilter{}, fmt.Errorf("labelSelector is longer than %d characters", maxLabelSelectorLength)
+		return RecommendationFilter{}, fmt.Errorf("labelSelector is longer than %d characters", maxLabelSelectorLength)
 	}
-	f := recommendationFilter{cluster: in.Cluster, namespace: in.Namespace, workload: in.Workload}
-	if f.cluster != "" {
-		if strings.ContainsFunc(f.cluster, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }) {
-			return recommendationFilter{}, fmt.Errorf("invalid cluster %q: must not contain spaces or control characters", f.cluster)
+	f := RecommendationFilter{Cluster: in.Cluster, Namespace: in.Namespace, Workload: in.Workload}
+	if f.Cluster != "" {
+		if strings.ContainsFunc(f.Cluster, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }) {
+			return RecommendationFilter{}, fmt.Errorf("invalid cluster %q: must not contain spaces or control characters", f.Cluster)
 		}
-		if err := validatePattern(paramCluster, f.cluster); err != nil {
-			return recommendationFilter{}, err
-		}
-	}
-	if f.namespace != "" {
-		if !namespacePatternChars.MatchString(f.namespace) {
-			return recommendationFilter{}, fmt.Errorf("invalid namespace %q: must be a namespace name or a glob pattern of one", f.namespace)
-		}
-		if err := validatePattern(paramNamespace, f.namespace); err != nil {
-			return recommendationFilter{}, err
+		if err := validatePattern(paramCluster, f.Cluster); err != nil {
+			return RecommendationFilter{}, err
 		}
 	}
-	if f.workload != "" {
-		if !workloadPatternChars.MatchString(f.workload) {
-			return recommendationFilter{}, fmt.Errorf("invalid workload %q: must be a Kubernetes object name or a glob pattern of one", f.workload)
+	if f.Namespace != "" {
+		if !namespacePatternChars.MatchString(f.Namespace) {
+			return RecommendationFilter{}, fmt.Errorf("invalid namespace %q: must be a namespace name or a glob pattern of one", f.Namespace)
 		}
-		if err := validatePattern(paramWorkload, f.workload); err != nil {
-			return recommendationFilter{}, err
+		if err := validatePattern(paramNamespace, f.Namespace); err != nil {
+			return RecommendationFilter{}, err
+		}
+	}
+	if f.Workload != "" {
+		if !workloadPatternChars.MatchString(f.Workload) {
+			return RecommendationFilter{}, fmt.Errorf("invalid workload %q: must be a Kubernetes object name or a glob pattern of one", f.Workload)
+		}
+		if err := validatePattern(paramWorkload, f.Workload); err != nil {
+			return RecommendationFilter{}, err
 		}
 	}
 	if strings.TrimSpace(in.LabelSelector) != "" {
 		sel, err := labels.Parse(in.LabelSelector)
 		if err != nil {
-			return recommendationFilter{}, fmt.Errorf("invalid labelSelector: %v", err)
+			return RecommendationFilter{}, fmt.Errorf("invalid labelSelector: %v", err)
 		}
-		f.selector = sel
+		f.Selector = sel
 	}
 	return f, nil
 }
@@ -146,7 +146,7 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 		}
 		ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 		defer cancel()
-		out, err := h.service.recommendations(ctx, f, in.Offset, limit)
+		out, err := h.service.Recommendations(ctx, f, in.Offset, limit)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -155,13 +155,13 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 	}
 }
 
-func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandlerFor[applyRecommendationsInput, any] {
+func (h *Handler) mcpApplyRecommendations(writes *ApplyOptions) mcp.ToolHandlerFor[applyRecommendationsInput, any] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in applyRecommendationsInput) (*mcp.CallToolResult, any, error) {
 		f, err := parseRecommendationFilter(in.recommendationFilterInput)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !f.selective() && in.Namespace != allNamespaces {
+		if !f.Selective() && in.Namespace != allNamespaces {
 			return nil, nil, errors.New("refusing to apply without a filter: set cluster, namespace, workload or labelSelector " +
 				"(a pattern of only * matches everything and does not count), or set namespace to exactly \"*\" to apply " +
 				"in every namespace")
@@ -175,7 +175,7 @@ func (h *Handler) mcpApplyRecommendations(writes *MCPWriteOptions) mcp.ToolHandl
 		ctx, cancel := context.WithTimeout(ctx, mcpApplyTimeout)
 		defer cancel()
 		logger := log.FromContext(ctx).WithName("mcp").WithValues("tool", toolApplyRecommendations)
-		out, err := h.service.apply(ctx, writes, f, in.Offset, write, logger)
+		out, err := h.service.Apply(ctx, writes, f, in.Offset, write, logger)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -207,5 +207,5 @@ func moreWorkloadsMessage(nextOffset *int) string {
 		return ""
 	}
 	return fmt.Sprintf(" One call changes at most %d workloads and more matching workloads were not examined: "+
-		"call again with offset=%d.", maxApplyWorkloads, *nextOffset)
+		"call again with offset=%d.", MaxApplyWorkloads, *nextOffset)
 }

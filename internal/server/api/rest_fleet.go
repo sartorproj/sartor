@@ -54,7 +54,7 @@ func (h *Handler) GetFleet(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), fleetAnswerTimeout)
 	defer cancel()
-	report, err := h.service.fleetReport(ctx, q)
+	report, err := h.service.Fleet(ctx, q)
 	if err != nil {
 		status := statusOf(err)
 		var nf *NotFoundError
@@ -67,30 +67,30 @@ func (h *Handler) GetFleet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: report})
 }
 
-func parseFleetQuery(query url.Values) (fleetQuery, error) {
-	q := fleetQuery{scope: fleetScopeManaged, window: fleetWindows[0]}
+func parseFleetQuery(query url.Values) (FleetQuery, error) {
+	q := FleetQuery{Scope: FleetScopeManaged, Window: FleetWindows[0]}
 	if raw, ok, err := singleParam(query, "scope"); err != nil {
 		return q, err
 	} else if ok && raw != "" {
-		if raw != fleetScopeManaged && raw != fleetScopeAll {
+		if raw != FleetScopeManaged && raw != FleetScopeAll {
 			return q, fmt.Errorf("invalid scope %q: must be managed or all", raw)
 		}
-		q.scope = raw
+		q.Scope = raw
 	}
 	if raw, ok, err := singleParam(query, "window"); err != nil {
 		return q, err
 	} else if ok && raw != "" {
-		i := slices.IndexFunc(fleetWindows, func(w fleetWindow) bool { return hours(w.length) == raw })
+		i := slices.IndexFunc(FleetWindows, func(w FleetWindow) bool { return Hours(w.Length) == raw })
 		if i < 0 {
 			return q, fmt.Errorf("invalid window %q: must be 168h, 336h or 720h", raw)
 		}
-		q.window = fleetWindows[i]
+		q.Window = FleetWindows[i]
 	}
 	var err error
-	if q.clusters, err = setParam(query, "cluster", func(v string) (string, bool) { return v, true }, ""); err != nil {
+	if q.Clusters, err = setParam(query, "cluster", func(v string) (string, bool) { return v, true }, ""); err != nil {
 		return q, err
 	}
-	q.namespaces, err = setParam(query, "namespace", func(v string) (string, bool) {
+	q.Namespaces, err = setParam(query, "namespace", func(v string) (string, bool) {
 		return v, len(validation.IsDNS1123Label(v)) == 0
 	}, "a Kubernetes namespace name")
 	return q, err

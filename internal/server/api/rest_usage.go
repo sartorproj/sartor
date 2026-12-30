@@ -55,13 +55,13 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get Atelier
-	atelier, err := h.service.getAtelier(ctx)
+	atelier, err := h.service.Atelier(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	promClient, err := h.service.createPrometheusClient(ctx, atelier)
+	promClient, err := h.service.MetricsSource(ctx, atelier)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to create %s client: %v", factory.DisplayName(atelier), err))
 		return
@@ -85,16 +85,16 @@ func (h *Handler) GetMetrics(w http.ResponseWriter, r *http.Request) {
 
 // containerRequestOf reads the query parameters shared by the Prometheus time
 // series endpoints. podNamePrefix is the legacy name of name.
-func containerRequestOf(query url.Values) containerRequest {
-	return containerRequest{
-		namespace:     query.Get("namespace"),
-		kind:          query.Get("kind"),
-		name:          cmp.Or(query.Get("name"), query.Get("podNamePrefix")),
-		component:     query.Get("component"),
-		cluster:       query.Get("cluster"),
-		containerName: query.Get("containerName"),
-		resourceType:  query.Get("resourceType"),
-		window:        query.Get("window"),
+func containerRequestOf(query url.Values) ContainerRequest {
+	return ContainerRequest{
+		Namespace:     query.Get("namespace"),
+		Kind:          query.Get("kind"),
+		Name:          cmp.Or(query.Get("name"), query.Get("podNamePrefix")),
+		Component:     query.Get("component"),
+		Cluster:       query.Get("cluster"),
+		ContainerName: query.Get("containerName"),
+		ResourceType:  query.Get("resourceType"),
+		Window:        query.Get("window"),
 	}
 }
 
@@ -102,22 +102,22 @@ func containerRequestOf(query url.Values) containerRequest {
 // pod count series.
 const includePodCount = "podCount"
 
-func parseUsageSeriesOptions(query url.Values) (*usageSeriesOptions, error) {
+func parseUsageSeriesOptions(query url.Values) (*UsageSeriesOptions, error) {
 	if !query.Has("aggregation") && !query.Has("include") {
 		return nil, nil
 	}
-	opts := &usageSeriesOptions{aggregation: query.Get("aggregation")}
-	if opts.aggregation == "" {
-		opts.aggregation = metrics.AggregationMax
+	opts := &UsageSeriesOptions{Aggregation: query.Get("aggregation")}
+	if opts.Aggregation == "" {
+		opts.Aggregation = metrics.AggregationMax
 	}
-	if !metrics.ValidAggregation(opts.aggregation) {
+	if !metrics.ValidAggregation(opts.Aggregation) {
 		return nil, fmt.Errorf("aggregation must be max, avg or sum")
 	}
 	for _, values := range query["include"] {
 		for v := range strings.SplitSeq(values, ",") {
 			switch strings.TrimSpace(v) {
 			case includePodCount:
-				opts.podCount = true
+				opts.PodCount = true
 			case "":
 			default:
 				return nil, fmt.Errorf("include must be %s", includePodCount)
@@ -129,7 +129,7 @@ func parseUsageSeriesOptions(query url.Values) (*usageSeriesOptions, error) {
 
 // GetPrometheusMetrics returns time series metrics for a specific container.
 // Query parameters: namespace, name (or legacy podNamePrefix), kind
-// (default Deployment), component (see Service.containerQuery), containerName,
+// (default Deployment), component (see Service.ContainerQuery), containerName,
 // resourceType (cpu or memory), window and cluster (required when the Atelier
 // sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute).
 //
@@ -140,7 +140,7 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	q, err := h.service.containerQuery(ctx, containerRequestOf(r.URL.Query()), time.Hour)
+	q, err := h.service.ContainerQuery(ctx, containerRequestOf(r.URL.Query()), time.Hour)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -152,7 +152,7 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if opts != nil {
-		resp, err := h.service.usageSeries(ctx, q, *opts)
+		resp, err := h.service.UsageSeries(ctx, q, *opts)
 		if err != nil {
 			writeError(w, statusOf(err), err.Error())
 			return
@@ -161,13 +161,13 @@ func (h *Handler) GetPrometheusMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	promClient, err := h.service.prometheusClientFor(ctx, q.workload.Cluster)
+	promClient, err := h.service.MetricsSourceFor(ctx, q.Workload.Cluster)
 	if err != nil {
 		writeError(w, statusOf(err), err.Error())
 		return
 	}
 
-	points, err := promClient.GetTimeSeriesMetrics(ctx, q.namespace, q.workload, q.containerName, q.resourceType, q.window)
+	points, err := promClient.GetTimeSeriesMetrics(ctx, q.Namespace, q.Workload, q.ContainerName, q.ResourceType, q.Window)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to get time series metrics: %v", err))
 		return
@@ -197,7 +197,7 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	q, err := h.service.containerQuery(r.Context(), containerRequestOf(r.URL.Query()), defaultForecastWindow)
+	q, err := h.service.ContainerQuery(r.Context(), containerRequestOf(r.URL.Query()), defaultForecastWindow)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -207,7 +207,7 @@ func (h *Handler) GetPrometheusForecast(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	data, err := h.service.forecast(r.Context(), q, cfg, horizon, confidence)
+	data, err := h.service.Forecast(r.Context(), q, cfg, horizon, confidence)
 	if err != nil {
 		writeError(w, statusOf(err), err.Error())
 		return

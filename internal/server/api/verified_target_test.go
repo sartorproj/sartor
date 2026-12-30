@@ -32,11 +32,11 @@ func TestVerifiedSavings_StayWithTheirTarget(t *testing.T) {
 	tl.Spec.Target.Cluster = "east"
 	tl.Status.Changes = []autoscalingv1alpha1.ChangeRecord{verifiedChange(1, merged)}
 	observed(&tl)
-	before := buildVerifiedSavingsReport([]autoscalingv1alpha1.Tailoring{tl}, SavingsPricing{})
+	before := BuildVerifiedSavings([]autoscalingv1alpha1.Tailoring{tl}, SavingsPricing{})
 	require.Positive(t, before.Totals.CPUCores)
 	total := func(t *testing.T, tl *autoscalingv1alpha1.Tailoring) {
 		t.Helper()
-		got := buildVerifiedSavingsReport([]autoscalingv1alpha1.Tailoring{*tl}, SavingsPricing{})
+		got := BuildVerifiedSavings([]autoscalingv1alpha1.Tailoring{*tl}, SavingsPricing{})
 		assert.InDelta(t, before.Totals.CPUCores, got.Totals.CPUCores, 1e-9)
 		assert.Equal(t, "east", got.Changes[0].Cluster)
 	}

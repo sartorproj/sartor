@@ -54,13 +54,13 @@ type ForecastResponse struct {
 	FallbackReason string `json:"fallbackReason,omitempty"`
 }
 
-// forecast forecasts the usage of a container. A history that cannot be
+// Forecast forecasts the usage of a container. A history that cannot be
 // forecast is not an error: the answer says why.
-func (s *Service) forecast(
-	ctx context.Context, q containerQuery, cfg strategy.ForecastConfig, horizon time.Duration, confidence float64,
+func (s *Service) Forecast(
+	ctx context.Context, q ContainerQuery, cfg strategy.ForecastConfig, horizon time.Duration, confidence float64,
 ) (*ForecastResponse, error) {
-	if q.window < horizon {
-		return nil, &InvalidError{message: fmt.Sprintf("window (%s) must not be shorter than horizon (%s)", q.window, horizon)}
+	if q.Window < horizon {
+		return nil, &InvalidError{message: fmt.Sprintf("window (%s) must not be shorter than horizon (%s)", q.Window, horizon)}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, s.ForecastTimeout)
@@ -72,27 +72,27 @@ func (s *Service) forecast(
 		return err
 	}
 
-	atelier, err := s.getAtelier(ctx)
+	atelier, err := s.Atelier(ctx)
 	if err != nil {
 		return nil, fail(err)
 	}
-	if err := factory.ValidateCluster(atelier, q.workload.Cluster); err != nil {
+	if err := factory.ValidateCluster(atelier, q.Workload.Cluster); err != nil {
 		return nil, &InvalidError{message: err.Error()}
 	}
-	promClient, err := s.createPrometheusClient(ctx, atelier)
+	promClient, err := s.MetricsSource(ctx, atelier)
 	if err != nil {
 		return nil, fail(internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err))
 	}
 
 	arima := strategy.NewARIMAStrategy(strategy.DefaultARIMASampleInterval)
-	step := arima.HistoryStep(q.window)
-	histories, err := promClient.GetContainerHistory(ctx, q.namespace, q.workload, q.window, step)
+	step := arima.HistoryStep(q.Window)
+	histories, err := promClient.GetContainerHistory(ctx, q.Namespace, q.Workload, q.Window, step)
 	if err != nil {
 		return nil, fail(internalError("Failed to get usage history: %v", err))
 	}
-	history, scale := histories[q.containerName].CPU, 1.0
-	if q.resourceType == metrics.ResourceTypeMemory {
-		history, scale = histories[q.containerName].Memory, 1.0/bytesPerMiB
+	history, scale := histories[q.ContainerName].CPU, 1.0
+	if q.ResourceType == metrics.ResourceTypeMemory {
+		history, scale = histories[q.ContainerName].Memory, 1.0/bytesPerMiB
 	}
 
 	data := &ForecastResponse{

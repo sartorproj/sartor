@@ -244,7 +244,7 @@ func TestAPIKeySecret_Watch(t *testing.T) {
 // runs.
 func TestSwapHandler_Use(t *testing.T) {
 	apiHandler := api.NewHandler(fake.NewClientBuilder().WithScheme(scheme).Build())
-	writes := &api.MCPWriteOptions{ControllerNamespace: "sartor-system"}
+	writes := &api.ApplyOptions{ControllerNamespace: "sartor-system"}
 	h := &swapHandler{}
 	srv := httptest.NewServer(h)
 	defer srv.Close()

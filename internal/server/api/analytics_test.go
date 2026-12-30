@@ -205,7 +205,7 @@ func TestBuildSavingsReport_Totals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := buildSavingsReport(tt.items, SavingsPricing{})
+			r := BuildSavings(tt.items, SavingsPricing{})
 			assert.Equal(t, tt.want.counts, r.Tailorings)
 			assert.InDelta(t, tt.want.cpuReclaim, r.Totals.CPU.ReclaimableCores, delta)
 			assert.InDelta(t, tt.want.cpuIncrease, r.Totals.CPU.IncreaseCores, delta)
@@ -299,7 +299,7 @@ func TestBuildSavingsReport_RequestedTotals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := buildSavingsReport(tt.items, SavingsPricing{})
+			r := BuildSavings(tt.items, SavingsPricing{})
 			assert.InDelta(t, tt.want.cpuTotal, r.Totals.CPU.TotalRequestedCores, delta)
 			assert.InDelta(t, tt.want.memTotal, r.Totals.Memory.TotalRequestedGiB, delta)
 			for _, p := range []struct {
@@ -330,7 +330,7 @@ func TestBuildSavingsReport_Groups(t *testing.T) {
 		notAnalyzed("example-namespace", "pending"),
 	}
 
-	r := buildSavingsReport(items, SavingsPricing{})
+	r := BuildSavings(items, SavingsPricing{})
 
 	type group struct {
 		cluster, namespace string
@@ -386,7 +386,7 @@ func TestBuildSavingsReport_Pricing(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := buildSavingsReport(items, tt.pricing)
+			r := BuildSavings(items, tt.pricing)
 			require.NotNil(t, r.Pricing)
 			assert.Equal(t, tt.pricing, *r.Pricing)
 			for _, a := range []SavingsAmounts{r.Totals, r.ByCluster[0].SavingsAmounts, r.ByNamespace[0].SavingsAmounts} {
@@ -413,7 +413,7 @@ func TestBuildSavingsReport_ExtremeValuesStayEncodable(t *testing.T) {
 		))
 	}
 
-	r := buildSavingsReport(items, SavingsPricing{CPUPricePerCoreHour: &price, MemPricePerGiBHour: &price})
+	r := BuildSavings(items, SavingsPricing{CPUPricePerCoreHour: &price, MemPricePerGiBHour: &price})
 
 	require.NotNil(t, r.Totals.Cost)
 	for _, v := range []float64{
@@ -445,7 +445,7 @@ func TestBuildTopGainsReport(t *testing.T) {
 	}
 
 	t.Run("ranking", func(t *testing.T) {
-		r := buildTopGainsReport(items, 20)
+		r := BuildTopGains(items, 20)
 		assert.Equal(t, 20, r.Limit)
 		assert.Equal(t, SavingsCounts{Total: 5, Included: 3, SkippedNoAnalysis: 1, SkippedNoReplicas: 1}, r.Tailorings)
 
@@ -486,7 +486,7 @@ func TestBuildTopGainsReport(t *testing.T) {
 	})
 
 	t.Run("limit", func(t *testing.T) {
-		r := buildTopGainsReport(items, 1)
+		r := BuildTopGains(items, 1)
 		assert.Len(t, r.ByCPU, 1)
 		assert.Len(t, r.ByMemory, 1)
 		assert.Equal(t, "c-app", r.ByCPU[0].Tailoring)
@@ -494,14 +494,14 @@ func TestBuildTopGainsReport(t *testing.T) {
 
 	t.Run("missing memory request leaves the memory saving unset", func(t *testing.T) {
 		only := []autoscalingv1alpha1.Tailoring{analyzed("example-namespace", "my-app", "", replicas(1), ctr("app", "1", "", "500m", "64Mi"))}
-		r := buildTopGainsReport(only, 20)
+		r := BuildTopGains(only, 20)
 		require.Len(t, r.ByCPU, 1)
 		assert.Nil(t, r.ByCPU[0].MemorySavingGiB)
 		assert.Empty(t, r.ByMemory)
 	})
 
 	t.Run("zero tailorings", func(t *testing.T) {
-		r := buildTopGainsReport(nil, 20)
+		r := BuildTopGains(nil, 20)
 		assert.NotNil(t, r.ByCPU)
 		assert.NotNil(t, r.ByMemory)
 		assert.Empty(t, r.ByCPU)
@@ -537,9 +537,9 @@ func TestSavings_Runs(t *testing.T) {
 	assert.Empty(t, reason)
 	assert.Zero(t, *ts.containers[0].cpuMilli)
 	_, reason = evaluateSavings(&unknown)
-	assert.Equal(t, excludedNoReplicas, reason)
+	assert.Equal(t, ExcludedNoReplicas, reason)
 
-	gains := buildTopGainsReport([]autoscalingv1alpha1.Tailoring{job, suspended}, 10).ByCPU
+	gains := BuildTopGains([]autoscalingv1alpha1.Tailoring{job, suspended}, 10).ByCPU
 	require.Len(t, gains, 1)
 	assert.EqualValues(t, quarterDay, *gains[0].PodSecondsPerDay)
 	assert.Zero(t, gains[0].Replicas)

@@ -151,7 +151,7 @@ type TopGainsReport struct {
 // Tailoring. cpuMilli (millicores) and memBytes are (current - recommended)
 // x replicas, nil when either request is missing or invalid.
 type containerSaving struct {
-	tailoring *autoscalingv1alpha1.Tailoring
+	Tailoring *autoscalingv1alpha1.Tailoring
 	rec       *autoscalingv1alpha1.ContainerRecommendation
 	cpuMilli  *float64
 	memBytes  *float64
@@ -163,7 +163,7 @@ type containerSaving struct {
 // perPod sums are the same for one pod: the current requests, and the net
 // change (current - recommended) of the containers with both requests.
 type tailoringSavings struct {
-	tailoring                                  *autoscalingv1alpha1.Tailoring
+	Tailoring                                  *autoscalingv1alpha1.Tailoring
 	containers                                 []containerSaving
 	requestedMilli, requestedBytes             float64
 	perPodRequestedMilli, perPodRequestedBytes float64
@@ -172,10 +172,10 @@ type tailoringSavings struct {
 
 // Reasons a Tailoring is excluded from the savings, checked in this order.
 const (
-	excludedNoAnalysis       = "noAnalysis"
-	excludedTargetNotFound   = "targetNotFound"
-	excludedNoReplicas       = "noReplicas"
-	excludedNoCurrentRequest = "noCurrentRequest"
+	ExcludedNoAnalysis       = "noAnalysis"
+	ExcludedTargetNotFound   = "targetNotFound"
+	ExcludedNoReplicas       = "noReplicas"
+	ExcludedNoCurrentRequest = "noCurrentRequest"
 )
 
 // evaluateSavings computes the container savings of a Tailoring that has a
@@ -186,23 +186,23 @@ func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string
 	analysis := t.Status.LastAnalysis
 	switch {
 	case analysis == nil:
-		return tailoringSavings{}, excludedNoAnalysis
-	case targetGone(t):
-		return tailoringSavings{}, excludedTargetNotFound
+		return tailoringSavings{}, ExcludedNoAnalysis
+	case TargetGone(t):
+		return tailoringSavings{}, ExcludedTargetNotFound
 	}
 	count := savings.Pods(analysis.Replicas, analysis.PodSecondsPerDay)
 	if count == nil {
-		return tailoringSavings{}, excludedNoReplicas
+		return tailoringSavings{}, ExcludedNoReplicas
 	}
 	pods := *count
-	ts := tailoringSavings{tailoring: t}
+	ts := tailoringSavings{Tailoring: t}
 	for j := range analysis.Containers {
 		c := &analysis.Containers[j]
 		if !t.WritesRole(c.Role) {
 			continue
 		}
 		s := containerSaving{
-			tailoring: t,
+			Tailoring: t,
 			rec:       c,
 			cpuMilli:  savings.RequestDelta(cpuRequest(c.Current), cpuRequest(c.Recommended), true, pods),
 			memBytes:  savings.RequestDelta(memoryRequest(c.Current), memoryRequest(c.Recommended), false, pods),
@@ -226,7 +226,7 @@ func evaluateSavings(t *autoscalingv1alpha1.Tailoring) (tailoringSavings, string
 		}
 	}
 	if len(ts.containers) == 0 {
-		return tailoringSavings{}, excludedNoCurrentRequest
+		return tailoringSavings{}, ExcludedNoCurrentRequest
 	}
 	return ts, ""
 }
@@ -238,13 +238,13 @@ func (c *SavingsCounts) add(reason string) {
 	switch reason {
 	case "":
 		c.Included++
-	case excludedNoAnalysis:
+	case ExcludedNoAnalysis:
 		c.SkippedNoAnalysis++
-	case excludedTargetNotFound:
+	case ExcludedTargetNotFound:
 		c.SkippedTargetNotFound++
-	case excludedNoReplicas:
+	case ExcludedNoReplicas:
 		c.SkippedNoReplicas++
-	case excludedNoCurrentRequest:
+	case ExcludedNoCurrentRequest:
 		c.SkippedNoCurrentRequest++
 	}
 }
@@ -354,18 +354,18 @@ func percentOf(part, total float64) *float64 {
 	return &v
 }
 
-// buildSavingsReport aggregates the savings of all Tailorings in total, per
+// BuildSavings aggregates the savings of all Tailorings in total, per
 // cluster and per workload namespace.
-func buildSavingsReport(items []autoscalingv1alpha1.Tailoring, prices SavingsPricing) SavingsReport {
+func BuildSavings(items []autoscalingv1alpha1.Tailoring, prices SavingsPricing) SavingsReport {
 	included, counts := collectSavings(items)
 
-	type nsKey struct{ cluster, namespace string }
+	type nsKey struct{ Cluster, Namespace string }
 	var total savingsAccumulator
 	clusters := map[string]*savingsAccumulator{}
 	namespaces := map[nsKey]*savingsAccumulator{}
 	for _, ts := range included {
-		cluster := ts.tailoring.Spec.Target.Cluster
-		key := nsKey{cluster, ts.tailoring.TargetNamespace()}
+		cluster := ts.Tailoring.Spec.Target.Cluster
+		key := nsKey{cluster, ts.Tailoring.TargetNamespace()}
 		if clusters[cluster] == nil {
 			clusters[cluster] = &savingsAccumulator{}
 		}
@@ -393,7 +393,7 @@ func buildSavingsReport(items []autoscalingv1alpha1.Tailoring, prices SavingsPri
 	}
 	for key, acc := range namespaces {
 		report.ByNamespace = append(report.ByNamespace, SavingsGroup{
-			Cluster: key.cluster, Namespace: key.namespace, Tailorings: acc.tailorings, SavingsAmounts: acc.amounts(prices),
+			Cluster: key.Cluster, Namespace: key.Namespace, Tailorings: acc.tailorings, SavingsAmounts: acc.amounts(prices),
 		})
 	}
 	sort.Slice(report.ByCluster, func(i, j int) bool { return report.ByCluster[i].Cluster < report.ByCluster[j].Cluster })
@@ -407,9 +407,9 @@ func buildSavingsReport(items []autoscalingv1alpha1.Tailoring, prices SavingsPri
 	return report
 }
 
-// buildTopGainsReport ranks the containers by reclaimable CPU and by
+// BuildTopGains ranks the containers by reclaimable CPU and by
 // reclaimable memory; containers without a reclaimable amount are left out.
-func buildTopGainsReport(items []autoscalingv1alpha1.Tailoring, limit int) TopGainsReport {
+func BuildTopGains(items []autoscalingv1alpha1.Tailoring, limit int) TopGainsReport {
 	included, counts := collectSavings(items)
 	var byCPU, byMemory []containerSaving
 	for _, ts := range included {
@@ -438,8 +438,8 @@ func rankGains(gains []containerSaving, value func(containerSaving) float64, lim
 		if va, vb := value(a), value(b); va != vb {
 			return va > vb
 		}
-		ka := [4]string{a.tailoring.Spec.Target.Cluster, a.tailoring.Namespace, a.tailoring.Name, a.rec.Name}
-		kb := [4]string{b.tailoring.Spec.Target.Cluster, b.tailoring.Namespace, b.tailoring.Name, b.rec.Name}
+		ka := [4]string{a.Tailoring.Spec.Target.Cluster, a.Tailoring.Namespace, a.Tailoring.Name, a.rec.Name}
+		kb := [4]string{b.Tailoring.Spec.Target.Cluster, b.Tailoring.Namespace, b.Tailoring.Name, b.rec.Name}
 		for k := range ka {
 			if ka[k] != kb[k] {
 				return ka[k] < kb[k]
@@ -452,7 +452,7 @@ func rankGains(gains []containerSaving, value func(containerSaving) float64, lim
 	}
 	out := make([]ContainerGain, 0, len(gains))
 	for _, c := range gains {
-		t := c.tailoring
+		t := c.Tailoring
 		g := ContainerGain{
 			Cluster:             t.Spec.Target.Cluster,
 			Namespace:           t.Namespace,
@@ -481,15 +481,15 @@ func rankGains(gains []containerSaving, value func(containerSaving) float64, lim
 	return out
 }
 
-// savingsReport lists all Tailorings and aggregates their savings. Prices that
+// Savings lists all Tailorings and aggregates their savings. Prices that
 // are not given come from the Atelier.
-func (s *Service) savingsReport(ctx context.Context, prices SavingsPricing) (SavingsReport, error) {
+func (s *Service) Savings(ctx context.Context, prices SavingsPricing) (SavingsReport, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	items, err := s.listTailorings(ctx, "")
+	items, err := s.Tailorings(ctx, "")
 	if err != nil {
 		return SavingsReport{}, err
 	}
-	s.addDefaultPrices(ctx, &prices)
-	return buildSavingsReport(items, prices), nil
+	s.AddDefaultPrices(ctx, &prices)
+	return BuildSavings(items, prices), nil
 }

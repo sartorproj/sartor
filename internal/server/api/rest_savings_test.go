@@ -337,7 +337,7 @@ func TestGetVerifiedSavings(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.GetVerifiedSavings(w, httptest.NewRequest(http.MethodPost, "/api/v1/analytics/verified-savings", nil))
 	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	raw, err := json.Marshal(buildVerifiedSavingsReport(nil, SavingsPricing{}))
+	raw, err := json.Marshal(BuildVerifiedSavings(nil, SavingsPricing{}))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"totals":{"cpuCores":0,"memoryGiB":0},"counts":{"awaitingRollout":0,"observing":0,"verified":0,"regressed":0,"inconclusive":0},"changes":[]}`, string(raw))
 }

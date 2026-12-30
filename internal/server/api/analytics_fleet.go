@@ -33,24 +33,24 @@ import (
 )
 
 const (
-	fleetScopeManaged = "managed"
-	fleetScopeAll     = "all"
+	FleetScopeManaged = "managed"
+	FleetScopeAll     = "all"
 
 	fleetDay = 24 * time.Hour
 )
 
-// fleetWindow is a supported window. Its step divides a day, so that the
+// FleetWindow is a supported window. Its step divides a day, so that the
 // window can be read in parts of a day.
-type fleetWindow struct{ length, step time.Duration }
+type FleetWindow struct{ Length, Step time.Duration }
 
-// fleetWindows are the supported windows, the default first.
-var fleetWindows = []fleetWindow{
+// FleetWindows are the supported windows, the default first.
+var FleetWindows = []FleetWindow{
 	{168 * time.Hour, time.Hour},
 	{336 * time.Hour, 2 * time.Hour},
 	{720 * time.Hour, 4 * time.Hour},
 }
 
-func hours(d time.Duration) string { return fmt.Sprintf("%dh", int(d/time.Hour)) }
+func Hours(d time.Duration) string { return fmt.Sprintf("%dh", int(d/time.Hour)) }
 
 // FleetReport is the data returned by GetFleet.
 type FleetReport struct {
@@ -123,41 +123,41 @@ type FleetError struct {
 	Message string `json:"message"`
 }
 
-// fleetQuery is the parsed query string of GetFleet.
-type fleetQuery struct {
-	scope                string
-	window               fleetWindow
-	clusters, namespaces map[string]bool
+// FleetQuery is the parsed query string of GetFleet.
+type FleetQuery struct {
+	Scope                string
+	Window               FleetWindow
+	Clusters, Namespaces map[string]bool
 }
 
 // matches reports whether the workload passes the filters.
-func (q fleetQuery) matches(target autoscalingv1alpha1.TargetIdentity) bool {
-	return (q.clusters == nil || q.clusters[target.Cluster]) &&
-		(q.namespaces == nil || q.namespaces[target.Namespace])
+func (q FleetQuery) matches(target autoscalingv1alpha1.TargetIdentity) bool {
+	return (q.Clusters == nil || q.Clusters[target.Cluster]) &&
+		(q.Namespaces == nil || q.Namespaces[target.Namespace])
 }
 
 // timeRange returns the first and last step of the window up to now.
-func (w fleetWindow) timeRange(now time.Time) (start, end time.Time) {
-	end = now.UTC().Truncate(w.step)
-	return end.Add(w.step - w.length), end
+func (w FleetWindow) timeRange(now time.Time) (start, end time.Time) {
+	end = now.UTC().Truncate(w.Step)
+	return end.Add(w.Step - w.Length), end
 }
 
-func (s *Service) fleetReport(ctx context.Context, q fleetQuery) (*FleetReport, error) {
-	atelier, err := s.getAtelier(ctx)
+func (s *Service) Fleet(ctx context.Context, q FleetQuery) (*FleetReport, error) {
+	atelier, err := s.Atelier(ctx)
 	if err != nil {
 		return nil, err
 	}
 	clusterLabel := factory.ClusterLabel(atelier)
-	if clusterLabel == "" && len(q.clusters) > 0 {
+	if clusterLabel == "" && len(q.Clusters) > 0 {
 		return nil, &InvalidError{
 			message: "cluster needs an Atelier that sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute",
 		}
 	}
-	items, err := s.listTailorings(ctx, "")
+	items, err := s.Tailorings(ctx, "")
 	if err != nil {
 		return nil, internalError("Failed to list Tailorings: %v", err)
 	}
-	source, err := s.createPrometheusClient(ctx, atelier)
+	source, err := s.MetricsSource(ctx, atelier)
 	if err != nil {
 		return nil, internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err)
 	}
@@ -202,7 +202,7 @@ func workloadRefs(workloads []managedWorkload) []metrics.WorkloadRef {
 // Tailorings with the same target are one workload.
 func managedWorkloads(items []*autoscalingv1alpha1.Tailoring, clusterLabel string) ([]managedWorkload, FleetExcluded) {
 	type target struct {
-		namespace string
+		Namespace string
 		metrics.Workload
 	}
 	byTarget := map[target]*managedWorkload{}
@@ -213,17 +213,17 @@ func managedWorkloads(items []*autoscalingv1alpha1.Tailoring, clusterLabel strin
 			excluded.NotAnalyzed++
 			continue
 		}
-		if targetGone(t) {
+		if TargetGone(t) {
 			excluded.TargetNotFound++
 			continue
 		}
-		if !validFleetTarget(key.namespace, key.Workload, clusterLabel, t.Status.LastAnalysis.Containers) {
+		if !validFleetTarget(key.Namespace, key.Workload, clusterLabel, t.Status.LastAnalysis.Containers) {
 			excluded.InvalidTarget++
 			continue
 		}
 		w := byTarget[key]
 		if w == nil {
-			w = &managedWorkload{WorkloadRef: metrics.WorkloadRef{Namespace: key.namespace, Workload: key.Workload}}
+			w = &managedWorkload{WorkloadRef: metrics.WorkloadRef{Namespace: key.Namespace, Workload: key.Workload}}
 			byTarget[key] = w
 		}
 		for _, c := range t.Status.LastAnalysis.Containers {
@@ -264,7 +264,7 @@ func validFleetTarget(namespace string, w metrics.Workload, clusterLabel string,
 // is done, and adds what the Tailorings recorded.
 func (c *fleetCache) report(
 	ctx context.Context, source metrics.Source, sourceKey, clusterLabel string,
-	items []autoscalingv1alpha1.Tailoring, q fleetQuery,
+	items []autoscalingv1alpha1.Tailoring, q FleetQuery,
 ) (*FleetReport, error) {
 	matching := make([]*autoscalingv1alpha1.Tailoring, 0, len(items))
 	for i := range items {
@@ -274,9 +274,9 @@ func (c *fleetCache) report(
 	}
 	workloads, excluded := managedWorkloads(matching, clusterLabel)
 	now := time.Now()
-	start, end := q.window.timeRange(now)
+	start, end := q.Window.timeRange(now)
 	report := &FleetReport{
-		Scope: q.scope, Workloads: len(workloads), Window: hours(q.window.length), Step: hours(q.window.step),
+		Scope: q.Scope, Workloads: len(workloads), Window: Hours(q.Window.Length), Step: Hours(q.Window.Step),
 		Timestamps: []int64{},
 	}
 	if excluded != (FleetExcluded{}) {
@@ -290,20 +290,20 @@ func (c *fleetCache) report(
 	report.Supported = true
 
 	base := metrics.FleetQuery{
-		Clusters: slices.Sorted(maps.Keys(q.clusters)), Namespaces: slices.Sorted(maps.Keys(q.namespaces)),
-		Start: start, End: end, Step: q.window.step,
+		Clusters: slices.Sorted(maps.Keys(q.Clusters)), Namespaces: slices.Sorted(maps.Keys(q.Namespaces)),
+		Start: start, End: end, Step: q.Window.Step,
 	}
 	report.Timestamps = base.Steps()
 	report.FleetChanges = fleetChanges(items, q, start, report.Timestamps)
 	total := newFleetTotal(report.Timestamps)
-	if q.scope == fleetScopeAll || len(workloads) > 0 {
+	if q.Scope == FleetScopeAll || len(workloads) > 0 {
 		get := func(day metrics.FleetQuery) *fleetPart {
 			finished := !now.Before(day.Start.Add(fleetDay))
 			return c.get(fleetKey(sourceKey, day), finished, func(ctx context.Context) (*metrics.FleetSeries, error) {
 				return reader.GetFleetSeries(ctx, day)
 			})
 		}
-		if q.scope == fleetScopeManaged {
+		if q.Scope == FleetScopeManaged {
 			base.Workloads = workloadRefs(workloads)
 		}
 		days := fleetDays(base)
@@ -315,7 +315,7 @@ func (c *fleetCache) report(
 		recommendations := make([]dayRecommendation, len(days))
 		for i, day := range days {
 			recommendations[i] = recommendationOn(day.Start, workloads)
-			if refs := recommendations[i].counterpart(q.scope); len(refs) > 0 {
+			if refs := recommendations[i].counterpart(q.Scope); len(refs) > 0 {
 				day.Workloads, day.RequestedOnly, day.CountWithoutLimit = refs, true, false
 				recommendations[i].part = get(day)
 			}
@@ -329,8 +329,8 @@ func (c *fleetCache) report(
 			if parts[i].ready() {
 				total.add(parts[i].series)
 			}
-			report.Partial = report.Partial || !parts[i].ready() || !recommendations[i].ready(q.scope)
-			total.addRecommendation(days[i].Steps(), recommendations[i], q.scope)
+			report.Partial = report.Partial || !parts[i].ready() || !recommendations[i].ready(q.Scope)
+			total.addRecommendation(days[i].Steps(), recommendations[i], q.Scope)
 		}
 	}
 

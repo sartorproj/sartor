@@ -47,7 +47,7 @@ func (h *Handler) ListTailorings(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	items, err := h.service.listTailorings(ctx, r.URL.Query().Get("namespace"))
+	items, err := h.service.Tailorings(ctx, r.URL.Query().Get("namespace"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -55,7 +55,7 @@ func (h *Handler) ListTailorings(w http.ResponseWriter, r *http.Request) {
 
 	summaries := make([]TailoringSummary, 0, len(items))
 	for i := range items {
-		summaries = append(summaries, summarizeTailoring(&items[i]))
+		summaries = append(summaries, SummaryOf(&items[i]))
 	}
 
 	writeJSON(w, http.StatusOK, Response{
@@ -83,7 +83,7 @@ func (h *Handler) GetTailoring(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	tailoring, err := h.service.tailoring(ctx, namespace, name)
+	tailoring, err := h.service.Tailoring(ctx, namespace, name)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -91,7 +91,7 @@ func (h *Handler) GetTailoring(w http.ResponseWriter, r *http.Request) {
 
 	var data any = tailoring
 	if explanation {
-		data = buildExplanationResponse(tailoring)
+		data = ExplanationOf(tailoring)
 	}
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
@@ -107,7 +107,7 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 	stats := DashboardStats{}
 
 	// Count Tailorings
-	tailorings, err := h.service.listTailorings(ctx, "")
+	tailorings, err := h.service.Tailorings(ctx, "")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -120,7 +120,7 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 		} else {
 			stats.ActiveTailorings++
 		}
-		if t.Status.Provisioning == autoscalingv1alpha1.ProvisioningUnder && !targetGone(&t) {
+		if t.Status.Provisioning == autoscalingv1alpha1.ProvisioningUnder && !TargetGone(&t) {
 			stats.UnderProvisioned++
 		}
 	}
@@ -167,7 +167,7 @@ func (h *Handler) GetRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace, name := parts[0], parts[1]
 
-	tailoring, err := h.service.tailoring(ctx, namespace, name)
+	tailoring, err := h.service.Tailoring(ctx, namespace, name)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return

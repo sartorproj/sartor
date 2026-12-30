@@ -120,7 +120,7 @@ func (s *FleetSavings) addCost(p SavingsPricing) {
 
 // fleetChanges returns the changes of workloads that match q merged since start, and the savings at
 // each of timestamps.
-func fleetChanges(items []autoscalingv1alpha1.Tailoring, q fleetQuery, start time.Time, timestamps []int64) FleetChanges {
+func fleetChanges(items []autoscalingv1alpha1.Tailoring, q FleetQuery, start time.Time, timestamps []int64) FleetChanges {
 	type merge struct {
 		at    time.Time
 		event FleetEvent
@@ -297,7 +297,7 @@ func (r dayRecommendation) counterpart(scope string) []metrics.WorkloadRef {
 	switch {
 	case len(r.recorded) == 0:
 		return nil
-	case scope == fleetScopeAll:
+	case scope == FleetScopeAll:
 		return r.recorded
 	default:
 		return r.others
@@ -315,7 +315,7 @@ func (t *fleetTotal) addRecommendation(steps []int64, r dayRecommendation, scope
 		return
 	}
 	for _, x := range []struct {
-		name        string
+		Name        string
 		total       *resourceTotal
 		recommended float64
 		counterpart func(*metrics.FleetSeries) []*float64
@@ -332,10 +332,10 @@ func (t *fleetTotal) addRecommendation(steps []int64, r dayRecommendation, scope
 				continue
 			}
 			i := slices.IndexFunc(r.part.series.Errors, func(e metrics.FleetSeriesError) bool {
-				return e.Resource == x.name && e.Series == metrics.FleetRequested
+				return e.Resource == x.Name && e.Series == metrics.FleetRequested
 			})
 			if i >= 0 {
-				t.addError(x.name, fleetRecommended, r.part.series.Errors[i].Err)
+				t.addError(x.Name, fleetRecommended, r.part.series.Errors[i].Err)
 				continue
 			}
 			counterpart = x.counterpart(r.part.series)
@@ -348,13 +348,13 @@ func (t *fleetTotal) addRecommendation(steps []int64, r dayRecommendation, scope
 			requested, other := x.total.Requested[at], 0.0
 			if i < len(counterpart) && counterpart[i] != nil {
 				other = *counterpart[i]
-			} else if requested == nil && (counterpart != nil || scope == fleetScopeAll) {
+			} else if requested == nil && (counterpart != nil || scope == FleetScopeAll) {
 				// There is no data at all. With data, workloads that are not
 				// in it had no pods.
 				continue
 			}
 			v := x.recommended + other
-			if scope == fleetScopeAll {
+			if scope == FleetScopeAll {
 				if requested == nil {
 					continue
 				}

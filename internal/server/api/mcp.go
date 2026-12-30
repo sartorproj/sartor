@@ -73,7 +73,7 @@ has approved that exact plan.`
 // Streamable HTTP transport so that any replica can answer any request.
 // version is reported to clients on initialize. The server is read-only
 // unless writes is set, which adds apply_recommendations.
-func (h *Handler) MCPHandler(version string, writes *MCPWriteOptions) http.Handler {
+func (h *Handler) MCPHandler(version string, writes *ApplyOptions) http.Handler {
 	server := h.newMCPServer(version, writes)
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -87,7 +87,7 @@ func (h *Handler) MCPHandler(version string, writes *MCPWriteOptions) http.Handl
 	})
 }
 
-func (h *Handler) newMCPServer(version string, writes *MCPWriteOptions) *mcp.Server {
+func (h *Handler) newMCPServer(version string, writes *ApplyOptions) *mcp.Server {
 	instructions := mcpInstructions + mcpReadOnlyInstructions
 	if writes != nil {
 		instructions = mcpInstructions + mcpWriteInstructions
@@ -263,8 +263,8 @@ type MCPTailoringItem struct {
 	// Replicas is the replica count seen by the last analysis.
 	Replicas *int32 `json:"replicas,omitempty"`
 	// PodSecondsPerDay is set instead for pods that run to completion.
-	PodSecondsPerDay *int64                  `json:"podSecondsPerDay,omitempty"`
-	Containers       []MCPContainerResources `json:"containers"`
+	PodSecondsPerDay *int64               `json:"podSecondsPerDay,omitempty"`
+	Containers       []ContainerResources `json:"containers"`
 }
 
 // MCPTailoringList is the list_tailorings result.
@@ -281,7 +281,7 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 	defer cancel()
-	items, err := h.service.listTailorings(ctx, in.Namespace)
+	items, err := h.service.Tailorings(ctx, in.Namespace)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing Tailorings: %w", err)
 	}
@@ -289,12 +289,12 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 	for i := range items {
 		t := &items[i]
 		item := MCPTailoringItem{
-			TailoringSummary: summarizeTailoring(t),
+			TailoringSummary: SummaryOf(t),
 			TargetNamespace:  t.TargetNamespace(),
 			TargetCluster:    t.Spec.Target.Cluster,
 			Mode:             "active",
 			WriteBackType:    string(t.Spec.WriteBack.Type),
-			Containers:       []MCPContainerResources{},
+			Containers:       []ContainerResources{},
 		}
 		if t.Spec.Paused {
 			item.Mode = "paused"
@@ -302,7 +302,7 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 		if a := t.Status.LastAnalysis; a != nil {
 			item.Replicas, item.PodSecondsPerDay = a.Replicas, a.PodSecondsPerDay
 			for _, c := range a.Containers {
-				item.Containers = append(item.Containers, MCPContainerResources{
+				item.Containers = append(item.Containers, ContainerResources{
 					Name: c.Name, Role: c.Role, Current: c.Current, Recommended: c.Recommended,
 				})
 			}
@@ -344,7 +344,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 	defer cancel()
-	t, err := h.service.tailoring(ctx, in.Namespace, in.Name)
+	t, err := h.service.Tailoring(ctx, in.Namespace, in.Name)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil, fmt.Errorf("no Tailoring %s/%s found; use %s to see the existing Tailorings",
@@ -352,7 +352,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 		}
 		return nil, nil, fmt.Errorf("reading Tailoring %s/%s: %w", in.Namespace, in.Name, err)
 	}
-	explanation := buildExplanationResponse(t)
+	explanation := ExplanationOf(t)
 	status := *t.Status.DeepCopy()
 	if status.LastAnalysis != nil {
 		status.LastAnalysis.Explanation = nil
@@ -417,7 +417,7 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpMetricsTimeout)
 	defer cancel()
-	q, err := h.service.containerQuery(ctx, containerRequestOf(query), time.Hour)
+	q, err := h.service.ContainerQuery(ctx, containerRequestOf(query), time.Hour)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -425,7 +425,7 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	if err != nil {
 		return nil, nil, err
 	}
-	series, err := h.service.usageSeries(ctx, q, *opts)
+	series, err := h.service.UsageSeries(ctx, q, *opts)
 	if err != nil {
 		var nf *NotFoundError
 		if errors.As(err, &nf) {
@@ -434,12 +434,12 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 		return nil, nil, err
 	}
 	return nil, MCPWorkloadMetrics{
-		Namespace:           q.namespace,
-		Workload:            q.workload.Name,
-		Kind:                q.workload.Kind,
-		Container:           q.containerName,
-		Cluster:             q.workload.Cluster,
-		Window:              q.window.String(),
+		Namespace:           q.Namespace,
+		Workload:            q.Workload.Name,
+		Kind:                q.Workload.Kind,
+		Container:           q.ContainerName,
+		Cluster:             q.Workload.Cluster,
+		Window:              q.Window.String(),
 		UsageSeriesResponse: series,
 	}, nil
 }
@@ -461,7 +461,7 @@ func (h *Handler) mcpGetSavingsSummary(ctx context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return nil, nil, err
 	}
-	report, err := h.service.savingsReport(ctx, pricing)
+	report, err := h.service.Savings(ctx, pricing)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing Tailorings: %w", err)
 	}

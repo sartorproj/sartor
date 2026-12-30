@@ -35,44 +35,44 @@ import (
 )
 
 const (
-	// maxApplyWorkloads bounds the workloads one apply_recommendations call
+	// MaxApplyWorkloads bounds the workloads one apply_recommendations call
 	// may change, so that the Git calls fit in mcpApplyTimeout; the call
 	// stops there and returns nextOffset.
-	maxApplyWorkloads = 20
-	// maxListedSkips bounds the skipped workloads apply_recommendations
+	MaxApplyWorkloads = 20
+	// MaxListedSkips bounds the skipped workloads apply_recommendations
 	// lists; skippedByReason counts all of them.
-	maxListedSkips = 50
+	MaxListedSkips = 50
 )
 
 // Why a workload's recommendation is not applied.
 const (
-	skipNoRecommendation = "noRecommendation"
-	skipPaused           = "paused"
-	skipIgnored          = "ignored"
-	skipTargetNotFound   = "targetNotFound"
-	skipPodsDisagree     = "podsDisagree"
-	skipInvalidWriteBack = "invalidWriteBack"
-	skipNoChange         = "noChange"
-	skipRanShort         = "ranShort"
-	skipTargetChanged    = "targetChanged"
-	skipTargetUnknown    = "targetUnknown"
-	skipOtherTargetPR    = "otherTargetPullRequest"
-	skipOwnerTargeted    = "ownerTargeted"
-	skipOverridden       = "resourcesOverridden"
-	skipImmutable        = "targetImmutable"
+	SkipNoRecommendation = "noRecommendation"
+	SkipPaused           = "paused"
+	SkipIgnored          = "ignored"
+	SkipTargetNotFound   = "targetNotFound"
+	SkipPodsDisagree     = "podsDisagree"
+	SkipInvalidWriteBack = "invalidWriteBack"
+	SkipNoChange         = "noChange"
+	SkipRanShort         = "ranShort"
+	SkipTargetChanged    = "targetChanged"
+	SkipTargetUnknown    = "targetUnknown"
+	SkipOtherTargetPR    = "otherTargetPullRequest"
+	SkipOwnerTargeted    = "ownerTargeted"
+	SkipOverridden       = "resourcesOverridden"
+	SkipImmutable        = "targetImmutable"
 )
 
 // Results of one workload of apply_recommendations.
 const (
-	applyPlanned = "planned"
-	applyApplied = "applied"
-	applySkipped = "skipped"
-	applyFailed  = "failed"
+	ResultPlanned = "planned"
+	ResultApplied = "applied"
+	ResultSkipped = "skipped"
+	ResultFailed  = "failed"
 )
 
-// MCPWriteOptions enables apply_recommendations, which writes
+// ApplyOptions enables apply_recommendations, which writes
 // recommendations to Git through the controller's write-back.
-type MCPWriteOptions struct {
+type ApplyOptions struct {
 	// ControllerNamespace is the only namespace the Git credentials Secret
 	// referenced by the Atelier is read from.
 	ControllerNamespace string
@@ -86,7 +86,7 @@ type MCPWriteOptions struct {
 	NewGitProvider engine.GitProviderFactory
 }
 
-func (o *MCPWriteOptions) engine(s *Service) *engine.Engine {
+func (o *ApplyOptions) engine(s *Service) *engine.Engine {
 	return &engine.Engine{
 		Store:               s.Store,
 		Cluster:             s.Cluster,
@@ -103,52 +103,52 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 	a := t.Status.LastAnalysis
 	switch {
 	case t.TargetChanged():
-		return skipTargetChanged, fmt.Sprintf("the last analysis is of %s, and the Tailoring now targets %s: wait for the analysis of that workload",
+		return SkipTargetChanged, fmt.Sprintf("the last analysis is of %s, and the Tailoring now targets %s: wait for the analysis of that workload",
 			t.Status.ObservedTarget, t.TargetIdentity())
 	case a == nil || len(a.Containers) == 0:
-		return skipNoRecommendation, "no recommendation yet: the Tailoring has not been analyzed, or no container had usage samples"
+		return SkipNoRecommendation, "no recommendation yet: the Tailoring has not been analyzed, or no container had usage samples"
 	case t.Spec.Paused:
-		return skipPaused, "spec.paused is true: recommendations are calculated but never written to Git"
+		return SkipPaused, "spec.paused is true: recommendations are calculated but never written to Git"
 	case t.Status.Ignored:
-		return skipIgnored, "status.ignored is true: the last " + engine.PullRequestWording(&t.Status).Name + " was closed with the sartor-ignore label"
+		return SkipIgnored, "status.ignored is true: the last " + engine.PullRequestWording(&t.Status).Name + " was closed with the sartor-ignore label"
 	case !t.Status.TargetFound:
-		return skipTargetNotFound, "status.targetFound is false: the target workload was not found by the last reconciliation"
+		return SkipTargetNotFound, "status.targetFound is false: the target workload was not found by the last reconciliation"
 	}
 	if c := meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypeReady); c != nil {
 		switch c.Reason {
 		case engine.ReasonPodsDisagree:
-			return skipPodsDisagree, "the workload's pods report different requests or limits (for example during a rollout); " +
+			return SkipPodsDisagree, "the workload's pods report different requests or limits (for example during a rollout); " +
 				"the controller writes nothing until the next analysis"
 		case engine.ReasonOwnerTargeted:
-			return skipOwnerTargeted, c.Message
+			return SkipOwnerTargeted, c.Message
 		case engine.ReasonResourcesOverridden:
-			return skipOverridden, c.Message
+			return SkipOverridden, c.Message
 		case engine.ReasonTargetImmutable:
-			return skipImmutable, c.Message
+			return SkipImmutable, c.Message
 		}
 	}
 	if engine.AnalysisTargetUnknown(t) {
-		return skipTargetUnknown, "the spec was edited after the last analysis, which does not say which workload it is of; it can be applied after the next successful analysis"
+		return SkipTargetUnknown, "the spec was edited after the last analysis, which does not say which workload it is of; it can be applied after the next successful analysis"
 	}
 	if c := engine.OtherTargetPullRequest(t); c != nil {
-		return skipOtherTargetPR, fmt.Sprintf("%s for %s is still open; merge or close it, so that the values for %s get their own",
+		return SkipOtherTargetPR, fmt.Sprintf("%s for %s is still open; merge or close it, so that the values for %s get their own",
 			provider.WordingFor(c.Provider).Numbered(c.PRNumber), c.Target, t.TargetIdentity())
 	}
 	if a.Explanation == nil {
 		switch wb := t.Spec.WriteBack; {
 		case wb.HelmValuePath != "" && (wb.Type == autoscalingv1alpha1.WriteBackTypeHelm || wb.Type == autoscalingv1alpha1.WriteBackTypeFluxHelmRelease):
-			return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
+			return SkipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
 				"whose values spec.writeBack.helmValuePath holds; wait for the next analysis"
 		case wb.Type == autoscalingv1alpha1.WriteBackTypeFluxKustomization:
-			return skipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
+			return SkipNoRecommendation, "the last analysis did not record every container of the workload, so it is not known " +
 				"which ones the patches change; wait for the next analysis"
 		}
 	}
 	return "", ""
 }
 
-// MCPResourceChange is one value apply_recommendations writes.
-type MCPResourceChange struct {
+// ResourceChange is one value apply_recommendations writes.
+type ResourceChange struct {
 	Container string `json:"container"`
 	// Field is requests or limits.
 	Field string `json:"field"`
@@ -159,42 +159,42 @@ type MCPResourceChange struct {
 	To   string `json:"to"`
 }
 
-// MCPApplyItem is one workload of the apply_recommendations result.
-type MCPApplyItem struct {
-	Cluster   string          `json:"cluster"`
-	Tailoring MCPTailoringRef `json:"tailoring"`
-	Target    MCPTarget       `json:"target"`
+// ApplyItem is one workload of the apply_recommendations result.
+type ApplyItem struct {
+	Cluster   string       `json:"cluster"`
+	Tailoring TailoringRef `json:"tailoring"`
+	Target    Target       `json:"target"`
 	// Result is planned (dry run), applied, skipped or failed.
 	Result string `json:"result"`
 	// Reason is the skip reason, such as paused or noChange.
 	Reason string `json:"reason,omitempty"`
 	// Message explains a skip or a failure.
-	Message string              `json:"message,omitempty"`
-	Changes []MCPResourceChange `json:"changes,omitempty"`
+	Message string           `json:"message,omitempty"`
+	Changes []ResourceChange `json:"changes,omitempty"`
 	// Confidence is unset when the workload is skipped for its state.
-	Confidence *MCPConfidence `json:"confidence,omitempty"`
+	Confidence *Confidence `json:"confidence,omitempty"`
 	// Notes lists per container what the LimitRange changed in the plan.
 	Notes map[string][]string `json:"notes,omitempty"`
 	// Outcome is the write-back outcome: Created (new pull request), Updated
 	// (commit added to the open pull request) or Unchanged (Git already has
 	// the values).
-	Outcome     string          `json:"outcome,omitempty"`
-	CommitSHA   string          `json:"commitSha,omitempty"`
-	PullRequest *MCPPullRequest `json:"pullRequest,omitempty"`
+	Outcome     string       `json:"outcome,omitempty"`
+	CommitSHA   string       `json:"commitSha,omitempty"`
+	PullRequest *PullRequest `json:"pullRequest,omitempty"`
 	// Warning reports a problem after a successful write, such as labels that
 	// could not be added or a status that could not be recorded.
 	Warning string `json:"warning,omitempty"`
 }
 
-// MCPApplyResult is the apply_recommendations result.
-type MCPApplyResult struct {
+// ApplyResult is the apply_recommendations result.
+type ApplyResult struct {
 	// DryRun is true when nothing was written.
 	DryRun  bool   `json:"dryRun"`
 	Message string `json:"message"`
 	// Matched is the number of Tailorings that match the filters.
 	Matched int `json:"matched"`
 	Offset  int `json:"offset"`
-	// NextOffset is set when this call stopped after maxApplyWorkloads
+	// NextOffset is set when this call stopped after MaxApplyWorkloads
 	// planned workloads; the following matching workloads were not examined.
 	NextOffset *int `json:"nextOffset,omitempty"`
 	// Planned is the number of workloads with values to write.
@@ -207,14 +207,14 @@ type MCPApplyResult struct {
 	SkippedByReason map[string]int `json:"skippedByReason"`
 	// Workloads lists the planned, applied and failed workloads and at most
 	// 50 skipped ones.
-	Workloads []MCPApplyItem `json:"workloads"`
+	Workloads []ApplyItem `json:"workloads"`
 	// UnlistedSkipped is the number of skipped workloads not listed.
 	UnlistedSkipped int `json:"unlistedSkipped,omitempty"`
 }
 
 // plannedWrite is a workload apply_recommendations writes back.
 type plannedWrite struct {
-	tailoring *autoscalingv1alpha1.Tailoring
+	Tailoring *autoscalingv1alpha1.Tailoring
 	request   writeback.Request
 	item      int
 }
@@ -227,13 +227,13 @@ func quantityOrEmpty(q *resource.Quantity) string {
 }
 
 // planChanges lists the values of plan that differ from live.
-func planChanges(plan writeback.Plan, live map[string]autoscalingv1alpha1.ResourceRequirements) []MCPResourceChange {
-	var changes []MCPResourceChange
+func planChanges(plan writeback.Plan, live map[string]autoscalingv1alpha1.ResourceRequirements) []ResourceChange {
+	var changes []ResourceChange
 	add := func(container, field, res string, from, to *resource.Quantity) {
 		if to == nil || (from != nil && from.Cmp(*to) == 0) {
 			return
 		}
-		changes = append(changes, MCPResourceChange{Container: container, Field: field, Resource: res, From: quantityOrEmpty(from), To: to.String()})
+		changes = append(changes, ResourceChange{Container: container, Field: field, Resource: res, From: quantityOrEmpty(from), To: to.String()})
 	}
 	for _, u := range plan.Updates {
 		cur := live[u.ContainerName]
@@ -274,48 +274,48 @@ func liveFromAnalysis(t *autoscalingv1alpha1.Tailoring) map[string]autoscalingv1
 	return live
 }
 
-// apply plans the write-back of the recommendations that match f, after the
+// Apply plans the write-back of the recommendations that match f, after the
 // first offset ones, and with write also writes them to Git. It stops after
-// maxApplyWorkloads workloads that change.
-func (s *Service) apply(
-	ctx context.Context, writes *MCPWriteOptions, f recommendationFilter, offset int, write bool, logger logr.Logger,
-) (MCPApplyResult, error) {
+// MaxApplyWorkloads workloads that change.
+func (s *Service) Apply(
+	ctx context.Context, writes *ApplyOptions, f RecommendationFilter, offset int, write bool, logger logr.Logger,
+) (ApplyResult, error) {
 	items, err := s.listMatchingTailorings(ctx, f)
 	if err != nil {
-		return MCPApplyResult{}, err
+		return ApplyResult{}, err
 	}
-	atelier, err := s.getAtelier(ctx)
+	atelier, err := s.Atelier(ctx)
 	if err != nil {
 		var nf *NotFoundError
 		if errors.As(err, &nf) {
-			return MCPApplyResult{}, errors.New("no Atelier found: the write-back settings are read from the Atelier")
+			return ApplyResult{}, errors.New("no Atelier found: the write-back settings are read from the Atelier")
 		}
-		return MCPApplyResult{}, fmt.Errorf("reading the Atelier: %w", err)
+		return ApplyResult{}, fmt.Errorf("reading the Atelier: %w", err)
 	}
 
 	r := writes.engine(s)
-	out := MCPApplyResult{
-		Matched: len(items), Offset: offset, SkippedByReason: map[string]int{}, Workloads: []MCPApplyItem{},
+	out := ApplyResult{
+		Matched: len(items), Offset: offset, SkippedByReason: map[string]int{}, Workloads: []ApplyItem{},
 	}
 	var planned []plannedWrite
-	skip := func(item MCPApplyItem, reason, message string) {
+	skip := func(item ApplyItem, reason, message string) {
 		out.Skipped++
 		out.SkippedByReason[reason]++
-		if out.Skipped > maxListedSkips {
+		if out.Skipped > MaxListedSkips {
 			out.UnlistedSkipped++
 			return
 		}
-		item.Result, item.Reason, item.Message = applySkipped, reason, message
+		item.Result, item.Reason, item.Message = ResultSkipped, reason, message
 		out.Workloads = append(out.Workloads, item)
 	}
 	for i := min(offset, len(items)); i < len(items); i++ {
-		if len(planned) == maxApplyWorkloads {
+		if len(planned) == MaxApplyWorkloads {
 			out.NextOffset = &i
 			break
 		}
 		t := &items[i]
 		ref, target := refsOf(t)
-		item := MCPApplyItem{Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target}
+		item := ApplyItem{Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target}
 		if code, msg := applyBlocker(t); code != "" {
 			skip(item, code, msg)
 			continue
@@ -323,7 +323,7 @@ func (s *Service) apply(
 		live := liveFromAnalysis(t)
 		req, plan, err := r.PrepareWriteBack(ctx, t, atelier, live, logger)
 		if err != nil {
-			skip(item, skipInvalidWriteBack, err.Error())
+			skip(item, SkipInvalidWriteBack, err.Error())
 			continue
 		}
 		item.Changes, item.Confidence = planChanges(plan, live), confidenceOf(t)
@@ -337,15 +337,15 @@ func (s *Service) apply(
 			item.Notes[name] = []string{"not written: " + why}
 		}
 		if len(plan.Updates) == 0 && len(plan.Skipped) > 0 {
-			skip(item, skipRanShort, "the containers ran short of cpu or memory, and a safety rail or LimitRange would lower their values (see notes)")
+			skip(item, SkipRanShort, "the containers ran short of cpu or memory, and a safety rail or LimitRange would lower their values (see notes)")
 			continue
 		}
 		if len(item.Changes) == 0 {
-			skip(item, skipNoChange, "after the safety rails and maxChangePercent, the values equal the current ones")
+			skip(item, SkipNoChange, "after the safety rails and maxChangePercent, the values equal the current ones")
 			continue
 		}
-		item.Result = applyPlanned
-		planned = append(planned, plannedWrite{tailoring: t, request: req, item: len(out.Workloads)})
+		item.Result = ResultPlanned
+		planned = append(planned, plannedWrite{Tailoring: t, request: req, item: len(out.Workloads)})
 		out.Workloads = append(out.Workloads, item)
 	}
 	out.Planned = len(planned)
@@ -356,14 +356,14 @@ func (s *Service) apply(
 
 	gitProvider, err := r.GitProvider(ctx, atelier)
 	if err != nil {
-		return MCPApplyResult{}, fmt.Errorf("nothing was changed: %w", err)
+		return ApplyResult{}, fmt.Errorf("nothing was changed: %w", err)
 	}
 	for _, p := range planned {
 		item := &out.Workloads[p.item]
 		s.applyOne(ctx, r, gitProvider, p, item)
-		logger.Info("Applied recommendation", "tailoring", p.tailoring.Namespace+"/"+p.tailoring.Name,
-			"cluster", p.tailoring.Spec.Target.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)
-		if item.Result == applyApplied {
+		logger.Info("Applied recommendation", "tailoring", p.Tailoring.Namespace+"/"+p.Tailoring.Name,
+			"cluster", p.Tailoring.Spec.Target.Cluster, "result", item.Result, "outcome", item.Outcome, "message", item.Message)
+		if item.Result == ResultApplied {
 			out.Applied++
 		} else {
 			out.Failed++
@@ -374,28 +374,28 @@ func (s *Service) apply(
 
 // applyOne writes one planned workload back to Git and records the result
 // in the Tailoring status, like the controller does.
-func (s *Service) applyOne(ctx context.Context, r *engine.Engine, p provider.Provider, w plannedWrite, item *MCPApplyItem) {
+func (s *Service) applyOne(ctx context.Context, r *engine.Engine, p provider.Provider, w plannedWrite, item *ApplyItem) {
 	if err := ctx.Err(); err != nil {
-		item.Result, item.Message = applyFailed, fmt.Sprintf("not attempted: %v", err)
+		item.Result, item.Message = ResultFailed, fmt.Sprintf("not attempted: %v", err)
 		return
 	}
-	key := client.ObjectKeyFromObject(w.tailoring)
+	key := client.ObjectKeyFromObject(w.Tailoring)
 	current, err := s.Store.Tailoring(ctx, key)
 	if err != nil {
-		item.Result, item.Message = applyFailed, fmt.Sprintf("nothing was written: reading the Tailoring: %v", err)
+		item.Result, item.Message = ResultFailed, fmt.Sprintf("nothing was written: reading the Tailoring: %v", err)
 		return
 	}
-	if current.UID != w.tailoring.UID || current.Generation != w.tailoring.Generation {
-		item.Result, item.Message = applyFailed, "nothing was written: the Tailoring was edited after the plan was made; call again"
+	if current.UID != w.Tailoring.UID || current.Generation != w.Tailoring.Generation {
+		item.Result, item.Message = ResultFailed, "nothing was written: the Tailoring was edited after the plan was made; call again"
 		return
 	}
 	result, err := writeback.Apply(ctx, p, w.request)
 	if err != nil {
-		item.Result, item.Message = applyFailed, err.Error()
+		item.Result, item.Message = ResultFailed, err.Error()
 		return
 	}
-	item.Result, item.Outcome, item.CommitSHA = applyApplied, string(result.Outcome), result.CommitSHA
-	item.PullRequest = &MCPPullRequest{Provider: w.request.Provider, Branch: w.request.Branch}
+	item.Result, item.Outcome, item.CommitSHA = ResultApplied, string(result.Outcome), result.CommitSHA
+	item.PullRequest = &PullRequest{Provider: w.request.Provider, Branch: w.request.Branch}
 	var warnings []string
 	if result.PR != nil {
 		item.PullRequest.Number, item.PullRequest.URL = result.PR.Number, result.PR.URL

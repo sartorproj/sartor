@@ -136,7 +136,7 @@ func (s *Service) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 	var src metrics.Source
 	var prices pricing.Prices
 
-	atelier, err := s.getAtelier(ctx)
+	atelier, err := s.Atelier(ctx)
 	var notFound *NotFoundError
 	switch {
 	case errors.As(err, &notFound):
@@ -156,7 +156,7 @@ func (s *Service) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 		if err := factory.ValidateCluster(atelier, opts.Cluster); err != nil {
 			return nil, fmt.Errorf("--auto-discover-cluster: %w", err)
 		}
-		if src, err = s.createPrometheusClient(ctx, atelier); err != nil {
+		if src, err = s.MetricsSource(ctx, atelier); err != nil {
 			return nil, fmt.Errorf("metrics source of the Atelier: %w", err)
 		}
 		if err := src.CheckConnection(ctx); err != nil {
@@ -179,7 +179,7 @@ func (s *Service) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 // computed them.
 func (s *Service) discoveryOpenCost(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) func() (pricing.UnitPrice, error) {
 	return sync.OnceValues(func() (pricing.UnitPrice, error) {
-		c, err := s.createOpenCostClient(atelier)
+		c, err := s.OpenCost(atelier)
 		if err != nil {
 			return pricing.UnitPrice{}, err
 		}
@@ -225,12 +225,12 @@ func discoveryGPUPrices(cfg *autoscalingv1alpha1.PricingConfig, openCost func() 
 	return p, append(unused, unknown...)
 }
 
-var errDiscoveryOff = errors.New("discovery is off; start the server with --auto-discover")
+var ErrDiscoveryOff = errors.New("discovery is off; start the server with --auto-discover")
 
-// discoveryReport returns the report of the last scan, or errDiscoveryOff.
-func (s *Service) discoveryReport() (*scan.Report, error) {
+// DiscoveryReport returns the report of the last scan, or ErrDiscoveryOff.
+func (s *Service) DiscoveryReport() (*scan.Report, error) {
 	if s.discovery == nil {
-		return nil, errDiscoveryOff
+		return nil, ErrDiscoveryOff
 	}
 	return s.discovery.last()
 }

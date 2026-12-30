@@ -28,19 +28,19 @@ import (
 	"github.com/sartorproj/sartor/internal/workload"
 )
 
-// containerQuery is newContainerQuery, but also takes kinds with a target
+// ContainerQuery is newContainerQuery, but also takes kinds with a target
 // kind definition. Which pods belong to those is only known from the status of a
 // Tailoring that targets the workload, so they are the pods it was analyzed with.
 // component is needed when the container name doesn't tell which component of the
 // workload is meant.
-func (s *Service) containerQuery(ctx context.Context, req containerRequest, defaultWindow time.Duration) (containerQuery, error) {
-	kind, name := req.kind, req.name
+func (s *Service) ContainerQuery(ctx context.Context, req ContainerRequest, defaultWindow time.Duration) (ContainerQuery, error) {
+	kind, name := req.Kind, req.Name
 	if kind == "" || targetkind.Builtin(kind) || name == "" {
 		return newContainerQuery(req, defaultWindow, nil)
 	}
-	items, err := s.listTailorings(ctx, "")
+	items, err := s.Tailorings(ctx, "")
 	if err != nil {
-		return containerQuery{}, err
+		return ContainerQuery{}, err
 	}
 	// analyzed have the container in their last analysis, others don't. unknown
 	// says why the pods of a Tailoring are not known.
@@ -49,11 +49,11 @@ func (s *Service) containerQuery(ctx context.Context, req containerRequest, defa
 	for i := range items {
 		t := &items[i]
 		target := t.TargetIdentity()
-		inAnalysis := hasContainer(t.Status.LastAnalysis, req.containerName)
-		if target.Kind != kind || target.Name != name || target.Namespace != req.namespace || target.Cluster != req.cluster {
+		inAnalysis := hasContainer(t.Status.LastAnalysis, req.ContainerName)
+		if target.Kind != kind || target.Name != name || target.Namespace != req.Namespace || target.Cluster != req.Cluster {
 			continue
 		}
-		if component := req.component; component != "" && component != target.Component {
+		if component := req.Component; component != "" && component != target.Component {
 			continue
 		}
 		w, err := s.analyzedPods(t)
@@ -74,22 +74,22 @@ func (s *Service) containerQuery(ctx context.Context, req containerRequest, defa
 	switch {
 	case len(analyzed) > 0:
 		if slices.ContainsFunc(analyzed, func(w metrics.Workload) bool { return w != analyzed[0] }) {
-			return containerQuery{}, fmt.Errorf("several components of %s %s can have this container: set component", kind, name)
+			return ContainerQuery{}, fmt.Errorf("several components of %s %s can have this container: set component", kind, name)
 		}
 		return newContainerQuery(req, defaultWindow, &analyzed[0])
 	case unknown != nil:
-		return containerQuery{}, unknown
+		return ContainerQuery{}, unknown
 	case s.TargetKinds == nil || len(s.TargetKinds.LookupKind(kind)) == 0:
-		return containerQuery{}, fmt.Errorf("unsupported workload kind %q: it has no target kind definition, or its preset is turned off", kind)
+		return ContainerQuery{}, fmt.Errorf("unsupported workload kind %q: it has no target kind definition, or its preset is turned off", kind)
 	}
 	which := ""
-	if component := req.component; component != "" {
+	if component := req.Component; component != "" {
 		which += fmt.Sprintf(" with component %q", component)
 	}
-	if cluster := req.cluster; cluster != "" {
+	if cluster := req.Cluster; cluster != "" {
 		which += fmt.Sprintf(" in cluster %q", cluster)
 	}
-	return containerQuery{}, fmt.Errorf("the pods of %s %s are not known: no Tailoring targets it%s", kind, name, which)
+	return ContainerQuery{}, fmt.Errorf("the pods of %s %s are not known: no Tailoring targets it%s", kind, name, which)
 }
 
 // analyzedPods returns the workload whose pods the analysis of t reads.

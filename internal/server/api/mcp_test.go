@@ -90,7 +90,7 @@ func connectMCP(t *testing.T, h *Handler) *mcp.ClientSession {
 
 // connectMCPWithWrites connects an in-memory MCP client to the MCP server of
 // h with the given write options.
-func connectMCPWithWrites(t *testing.T, h *Handler, writes *MCPWriteOptions) *mcp.ClientSession {
+func connectMCPWithWrites(t *testing.T, h *Handler, writes *ApplyOptions) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()

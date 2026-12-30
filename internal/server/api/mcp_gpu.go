@@ -56,7 +56,7 @@ func (h *Handler) addGPUReportTool(server *mcp.Server) {
 }
 
 func (h *Handler) mcpGetGPUReport(context.Context, *mcp.CallToolRequest, gpuReportInput) (*mcp.CallToolResult, any, error) {
-	report, err := h.service.discoveryReport()
+	report, err := h.service.DiscoveryReport()
 	if err != nil {
 		return nil, nil, err
 	}

@@ -29,7 +29,7 @@ import (
 
 func TestSummarizeTailoring_GitOps(t *testing.T) {
 	summary := func(tl *autoscalingv1alpha1.Tailoring) map[string]any {
-		data, err := json.Marshal(summarizeTailoring(tl))
+		data, err := json.Marshal(SummaryOf(tl))
 		require.NoError(t, err)
 		var out map[string]any
 		require.NoError(t, json.Unmarshal(data, &out))

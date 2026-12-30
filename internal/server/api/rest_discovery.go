@@ -28,8 +28,8 @@ func (h *Handler) GetDiscoveryReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	report, err := h.service.discoveryReport()
-	if errors.Is(err, errDiscoveryOff) {
+	report, err := h.service.DiscoveryReport()
+	if errors.Is(err, ErrDiscoveryOff) {
 		writeError(w, http.StatusNotFound, "Discovery is off; start the server with --auto-discover")
 		return
 	}
