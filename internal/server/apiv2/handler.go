@@ -171,6 +171,9 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	if h.Agents == nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "agents", Reason: "Agents in other clusters can't connect, because the server has no certificate authority for them"})
 	}
+	if _, err := h.Service.Discovery(); err != nil {
+		info.Missing = append(info.Missing, MissingFeature{Feature: "discovery", Reason: "Workloads without a Tailoring aren't looked for: " + err.Error()})
+	}
 	return info, nil
 }
 

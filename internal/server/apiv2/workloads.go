@@ -185,19 +185,14 @@ func (h *handler) ListWorkloads(ctx context.Context, r ListWorkloadsRequestObjec
 		matching = append(matching, *w.tailoring)
 	}
 	order := value(p.Order, Asc)
-	slices.SortFunc(rows, func(a, b workloadRow) int { return a.place.compare(b.place, order) })
+	page, next, err := pageOf(rows, size, query, last,
+		func(r workloadRow) workloadPlace { return r.place }, func(a, b workloadPlace) int { return a.compare(b, order) })
+	if err != nil {
+		return nil, err
+	}
 	report := service.BuildSavings(matching, prices)
-	list := ListWorkloads200JSONResponse{Items: []Workload{}, Total: len(rows), Totals: report.Totals, Pricing: report.Pricing}
-	if last != nil {
-		rows = slices.DeleteFunc(rows, func(r workloadRow) bool { return r.place.compare(*last, order) <= 0 })
-	}
-	if len(rows) > size {
-		rows = rows[:size]
-		if list.NextPageToken, err = encodePageToken(query, rows[size-1].place); err != nil {
-			return nil, err
-		}
-	}
-	for _, row := range rows {
+	list := ListWorkloads200JSONResponse{Items: []Workload{}, Total: len(rows), Totals: report.Totals, Pricing: report.Pricing, NextPageToken: next}
+	for _, row := range page {
 		list.Items = append(list.Items, workloadOf(row.managed, row.savings))
 	}
 	return list, nil

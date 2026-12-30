@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -79,6 +80,7 @@ func record(t *testing.T, db *database.DB, objs ...client.Object) {
 func fakeClient(objs ...client.Object) client.Client {
 	scheme := runtime.NewScheme()
 	_ = autoscalingv1alpha1.AddToScheme(scheme)
+	_ = clientgoscheme.AddToScheme(scheme)
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 }
 
@@ -99,7 +101,9 @@ func (brokenClient) List(context.Context, client.ObjectList, ...client.ListOptio
 type tester struct {
 	*testing.T
 	http.Handler
-	spec *openapi3.T
+	spec    *openapi3.T
+	service *service.Service
+	k8s     client.Client
 	// answered are the operations that succeeded.
 	answered map[string]bool
 }
@@ -114,7 +118,7 @@ func newTesterFor(t *testing.T, o Options, c client.Client) *tester {
 	if o.Database != nil {
 		keys.Database = apikey.NewStore(o.Database)
 	}
-	return &tester{T: t, Handler: auth.Middleware(keys, New(o)), spec: strictSpec(t), answered: map[string]bool{}}
+	return &tester{T: t, Handler: auth.Middleware(keys, New(o)), spec: strictSpec(t), service: o.Service, k8s: c, answered: map[string]bool{}}
 }
 
 // strictSpec is the specification with nothing allowed that it doesn't mention.
@@ -317,6 +321,14 @@ func point(days int, milli int64) autoscalingv1alpha1.RecommendationPoint {
 // prometheus answers everything with a value for each step.
 func prometheus(t *testing.T) *autoscalingv1alpha1.Atelier {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			usage := "0.5"
+			if r.FormValue("query") == "vector(1)" {
+				usage = "1"
+			}
+			_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"container":"app"},"value":[0,%q]}]}}`, usage)
+			return
+		}
 		start, step, end := 0.0, 1.0, 0.0
 		_, _ = fmt.Sscan(r.FormValue("start"), &start)
 		_, _ = fmt.Sscan(r.FormValue("step"), &step)

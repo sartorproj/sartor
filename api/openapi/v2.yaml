@@ -35,6 +35,8 @@ tags:
   - name: workloads
   - name: changes
   - name: analytics
+  - name: discovery
+  - name: settings
 
 paths:
   /server-info:
@@ -385,6 +387,182 @@ paths:
               schema: {$ref: "#/components/schemas/Fleet"}
         default: {$ref: "#/components/responses/Problem"}
 
+  /discovery:
+    get:
+      operationId: getDiscovery
+      tags: [discovery]
+      summary: What is known about all workloads of each cluster, also those without a Tailoring
+      description: |
+        The result of the last scan of each cluster. A scan reads the workloads and
+        their usage, and changes nothing.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+      responses:
+        "200":
+          description: The scans, sorted by cluster
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Discovery"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /discovery/workloads:
+    get:
+      operationId: listDiscoveredWorkloads
+      tags: [discovery]
+      summary: The workloads that the last scans analyzed
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/NamespaceFilter"
+        - $ref: "#/components/parameters/KindFilter"
+        - name: search
+          in: query
+          description: Part of the name of the workload, in upper or lower case.
+          schema: {type: string, maxLength: 253}
+        - name: managed
+          in: query
+          description: Whether the workload has a Tailoring.
+          schema: {type: boolean}
+        - name: sort
+          in: query
+          description: |
+            `workload` sorts by cluster, namespace, kind, name and component. The
+            others sort by the saving; workloads without one come last.
+          schema:
+            type: string
+            enum: [workload, cpu, memory, cost]
+            default: workload
+            x-go-type: WorkloadSort
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+            x-go-type: SortOrder
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the workloads
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DiscoveredWorkloadList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /discovery/skipped:
+    get:
+      operationId: listSkippedWorkloads
+      tags: [discovery]
+      summary: The workloads that the last scans could not analyze, and why
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/NamespaceFilter"
+        - $ref: "#/components/parameters/KindFilter"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of them, sorted by cluster, namespace, kind, name and component
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SkippedWorkloadList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /fit-profiles:
+    get:
+      operationId: listFitProfiles
+      tags: [settings]
+      summary: The Fit Profiles
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - name: namespace
+          in: query
+          description: Only Fit Profiles in this namespace. Can be repeated.
+          schema:
+            type: array
+            items: {type: string}
+      responses:
+        "200":
+          description: All of them, sorted by cluster, namespace and name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/FitProfileList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}:
+    get:
+      operationId: getFitProfile
+      tags: [settings]
+      summary: One Fit Profile
+      parameters:
+        - $ref: "#/components/parameters/ClusterPath"
+        - name: namespace
+          in: path
+          required: true
+          description: The namespace of the Fit Profile.
+          schema: {type: string}
+        - name: name
+          in: path
+          required: true
+          description: The name of the Fit Profile.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The Fit Profile
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/FitProfile"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /strategies:
+    get:
+      operationId: listStrategies
+      tags: [settings]
+      summary: The strategies that a Fit Profile can choose, with their parameters
+      responses:
+        "200":
+          description: All of them, sorted by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/StrategyList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /strategies/{name}:
+    get:
+      operationId: getStrategy
+      tags: [settings]
+      summary: One strategy
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: The name of the strategy.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The strategy
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Strategy"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /settings:
+    get:
+      operationId: getSettings
+      tags: [settings]
+      summary: The settings that apply to all clusters
+      description: |
+        What the Atelier says, and whether Sartor reaches what is connected with it.
+        It never has credentials. Without an Atelier the answer is `404` with the
+        code `atelier_not_found`.
+      responses:
+        "200":
+          description: The settings
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Settings"}
+        default: {$ref: "#/components/responses/Problem"}
+
 components:
   securitySchemes:
     bearer:
@@ -529,7 +707,7 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory` or `agents`."
+          description: "`apiKeys`, `longHistory`, `agents` or `discovery`."
         reason: {type: string}
     Caller:
       type: object
@@ -1474,3 +1652,308 @@ components:
     Series:
       type: array
       items: {type: number, nullable: true, description: Null without data.}
+
+    Discovery:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ClusterDiscovery"}
+    ClusterDiscovery:
+      type: object
+      description: All but `cluster`, `state`, `message` and `failedAt` are absent until a scan has finished.
+      required: [cluster, state]
+      properties:
+        cluster: {type: string}
+        state: {$ref: "#/components/schemas/DiscoveryState"}
+        message:
+          type: string
+          description: Why there is no scan, or why the last one failed.
+        failedAt:
+          type: string
+          format: date-time
+          description: When the last scan failed. Absent when it didn't. The rest is then from the scan before.
+        generatedAt: {type: string, format: date-time}
+        window: {type: string, description: "How much usage was analyzed, such as `168h`."}
+        comparisonWindow:
+          type: string
+          description: The longer window that the confidence compares the usage with.
+        partial:
+          type: boolean
+          description: True when workloads are missing because the time ran out or a query failed.
+        metricsSource: {type: string, description: Where the usage was read from.}
+        totals: {$ref: "#/components/schemas/DiscoveryTotals"}
+        pricing: {$ref: "#/components/schemas/Pricing"}
+        warnings:
+          type: array
+          description: Problems that affect the whole scan.
+          items: {type: string}
+        gpu:
+          type: object
+          description: |
+            The use of GPUs, as in `gpu` of the report of the API v1. The metrics can
+            cover other clusters too, so it is absent for keys that are limited to
+            clusters.
+          additionalProperties: true
+          x-go-type: scan.GPUReport
+          x-go-type-import: {path: github.com/sartorproj/sartor/internal/scan}
+    DiscoveryState:
+      type: string
+      description: |
+        `off` when the cluster isn't scanned, `pending` until the first scan has
+        finished, `failed` when none ever finished, and `ready` when there is a result.
+      enum: ["off", pending, failed, ready]
+      x-enum-varnames: [DiscoveryOff, DiscoveryPending, DiscoveryFailed, DiscoveryReady]
+    DiscoveryTotals:
+      type: object
+      description: |
+        The sums of the analyzed workloads. Requests that would go down although the
+        confidence is low are in `lowConfidence` only.
+      required: [workloads, analyzed, underProvisioned, protected, signalsUnknown, cpuCores, memoryGiB, requestedCpuCores, requestedMemoryGiB, lowConfidence]
+      x-go-type: scan.Totals
+      x-go-type-import: &scan {path: github.com/sartorproj/sartor/internal/scan}
+      properties:
+        workloads: {type: integer, description: How many workloads were found.}
+        analyzed: {type: integer}
+        underProvisioned: {type: integer, description: How many have too little.}
+        protected: {type: integer, description: "How many of those were OOM-killed or throttled."}
+        signalsUnknown: {type: integer, description: Of how many it isn't known whether they were.}
+        cpuCores: {type: number, description: What the requests would shrink by. Negative when they grow.}
+        memoryGiB: {type: number}
+        requestedCpuCores: {type: number}
+        requestedMemoryGiB: {type: number}
+        cost: {$ref: "#/components/schemas/Cost"}
+        lowConfidence:
+          type: object
+          required: [workloads, cpuCores, memoryGiB]
+          properties:
+            workloads: {type: integer}
+            cpuCores: {type: number}
+            memoryGiB: {type: number}
+            cost: {$ref: "#/components/schemas/Cost"}
+    DiscoveredWorkload:
+      type: object
+      required: [cluster, namespace, group, kind, name, replicas, containers, provisioning, protected, savings, notes]
+      properties:
+        cluster: {type: string}
+        namespace: {type: string}
+        group: {type: string, description: The API group of the kind. Empty for the core group.}
+        kind: {type: string}
+        name: {type: string}
+        component: {type: string, description: "The part of the workload, for kinds with several."}
+        tailoring: {$ref: "#/components/schemas/TailoringRef"}
+        replicas: {type: integer, format: int32, description: 0 for pods that run to completion.}
+        podSecondsPerDay:
+          type: integer
+          format: int64
+          description: How long pods that run to completion ran per day. The savings count only this time.
+        containers:
+          type: array
+          description: The current and recommended resources of one pod.
+          items: {$ref: "#/components/schemas/ContainerRecommendation"}
+        provisioning: {type: string, description: "`ok`, `overProvisioned`, `underProvisioned` or `unknown`."}
+        reason: {type: string, description: Why the workload has too little.}
+        message: {type: string}
+        protected:
+          type: boolean
+          description: Whether a container was OOM-killed or throttled. Then nothing goes down.
+        signals:
+          type: array
+          items: {$ref: "#/components/schemas/ContainerSignals"}
+        confidence: {$ref: "#/components/schemas/Confidence"}
+        savings: {$ref: "#/components/schemas/DiscoverySavings"}
+        notes:
+          type: array
+          items: {type: string}
+    DiscoverySavings:
+      type: object
+      description: For all replicas. Positive when the requests go down, negative when they go up.
+      required: [cpuCores, memoryGiB, requestedCpuCores, requestedMemoryGiB]
+      x-go-type: scan.Savings
+      x-go-type-import: *scan
+      properties:
+        cpuCores: {type: number}
+        memoryGiB: {type: number}
+        requestedCpuCores: {type: number}
+        requestedMemoryGiB: {type: number}
+        cost: {$ref: "#/components/schemas/Cost"}
+    DiscoveredWorkloadList:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/DiscoveredWorkload"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+        total: {type: integer, description: How many workloads there are on all pages.}
+    SkippedWorkload:
+      type: object
+      required: [workload, reason]
+      properties:
+        workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+        reason:
+          type: string
+          description: "`noMetrics`, `scaledToZero`, `suspended`, `timeout`, `noPermission`, `notSupported` or `failed`."
+        message: {type: string}
+    SkippedWorkloadList:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/SkippedWorkload"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+        total: {type: integer, description: How many there are on all pages.}
+
+    FitProfileList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/FitProfile"}
+    FitProfile:
+      type: object
+      required: [cluster, namespace, name, strategy, priority, workloads]
+      properties:
+        cluster: {type: string}
+        namespace: {type: string}
+        name: {type: string}
+        createdAt: {type: string, format: date-time}
+        strategy: {type: string}
+        displayName: {type: string}
+        description: {type: string}
+        priority: {type: integer, format: int32}
+        labels:
+          type: object
+          description: The labels in its `spec`.
+          additionalProperties: {type: string}
+        parameters:
+          type: object
+          description: The parameters of the strategy. `parametersSchema` of the strategy describes them.
+          additionalProperties: true
+        safetyRails: {$ref: "#/components/schemas/SafetyRails"}
+        workloads:
+          type: integer
+          description: How many workloads use it, of those that the caller can see.
+        validation:
+          type: object
+          description: Absent until it was checked.
+          required: [strategyValid, parametersValid, checkedAt]
+          x-go-type-name: FitProfileValidation
+          properties:
+            strategyValid: {type: boolean}
+            parametersValid: {type: boolean}
+            message: {type: string, description: What is wrong.}
+            checkedAt: {type: string, format: date-time}
+    SafetyRails:
+      type: object
+      description: The requests that recommendations stay between, as Kubernetes quantities.
+      x-go-type: autoscalingv1alpha1.SafetyRailsConfig
+      x-go-type-import: *types
+      properties:
+        minCPU: {type: string}
+        minMemory: {type: string}
+        maxCPU: {type: string}
+        maxMemory: {type: string}
+    StrategyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Strategy"}
+    Strategy:
+      type: object
+      required: [name, displayName, description, parametersSchema, exampleParameters]
+      properties:
+        name: {type: string, description: What a Fit Profile has in `spec.strategy`.}
+        displayName: {type: string}
+        description: {type: string}
+        parametersSchema:
+          type: object
+          description: The parameters by name, with their type, default and meaning.
+          additionalProperties: true
+        exampleParameters:
+          type: object
+          additionalProperties: true
+    Settings:
+      type: object
+      required: [name, metricsSource, gitProvider, argoCD, flux, openCost]
+      properties:
+        name: {type: string, description: The name of the Atelier.}
+        metricsSource:
+          type: object
+          required: [type, url, connected]
+          x-go-type: service.MetricsSourceSummary
+          x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
+          properties:
+            type: {type: string, description: "`prometheus` or `clickhouse`."}
+            url: {type: string, description: Without credentials.}
+            connected: {type: boolean}
+            message: {type: string, description: Why the last check of the connection failed.}
+            preset: {type: string, description: The queries that are used with ClickHouse.}
+        gitProvider:
+          type: object
+          required: [type, connected]
+          x-go-type-name: GitProviderSettings
+          properties:
+            type: {type: string, description: "Such as `github` or `gitlab`."}
+            connected: {type: boolean}
+            reason: {type: string}
+            message:
+              type: string
+              description: Why it isn't connected, or what needs attention although it is.
+        argoCD: {$ref: "#/components/schemas/Integration"}
+        flux: {$ref: "#/components/schemas/Integration"}
+        openCost: {$ref: "#/components/schemas/Integration"}
+        analysisWindow: {type: string, description: "How much usage is analyzed by default, such as `168h`."}
+        safetyRails: {$ref: "#/components/schemas/SafetyRails"}
+        recommendationPolicy:
+          type: object
+          description: The defaults for limits and memory, as in `spec.recommendationPolicy` of the Atelier.
+          additionalProperties: true
+          x-go-type: autoscalingv1alpha1.RecommendationPolicy
+          x-go-type-import: *types
+        pullRequests:
+          type: object
+          description: As in `spec.prSettings` of the Atelier.
+          x-go-type: autoscalingv1alpha1.PRSettingsConfig
+          x-go-type-import: *types
+          properties:
+            cooldownPeriod: {type: string}
+            minChangePercent: {type: integer, format: int32}
+            baseBranch: {type: string}
+            branchPrefix: {type: string}
+            labels:
+              type: array
+              items: {type: string}
+        targetKinds:
+          type: array
+          description: |
+            The kinds besides Deployment, StatefulSet and DaemonSet that can have a
+            Tailoring, and whether the cluster Sartor runs in has them. Absent for a
+            caller who can't see that cluster.
+          items:
+            type: object
+            required: [definition, group, kind, state]
+            x-go-type: autoscalingv1alpha1.TargetKindStatus
+            x-go-type-import: *types
+            properties:
+              definition: {type: string}
+              preset: {type: boolean}
+              group: {type: string}
+              kind: {type: string}
+              version: {type: string}
+              state: {type: string}
+              message: {type: string}
+    Integration:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: {type: boolean}
+        connected:
+          type: boolean
+          description: Whether the last check succeeded. Absent when it isn't enabled or never checked.
+        url: {type: string, description: Without credentials.}

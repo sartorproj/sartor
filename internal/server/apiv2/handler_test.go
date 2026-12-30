@@ -36,7 +36,8 @@ import (
 
 // TestSpecification asks for everything once with as much in it as possible.
 func TestSpecification(t *testing.T) {
-	c := newTester(t, Options{}, full(), prometheus(t), analyzed("east", "shop", "cart", "2"), tailoring("east", "shop", "new"))
+	c := newTester(t, Options{}, full(), atelier(prometheus(t)), balanced(), deployment("apps", "web"), deployment("apps", "gone"),
+		analyzed("east", "shop", "cart", "2"), tailoring("east", "shop", "new"))
 
 	rec := c.send(http.MethodGet, "/openapi.yaml")
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -49,7 +50,7 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 3)
+	assert.Len(t, info.Missing, 4)
 	assert.Equal(t, Caller{Role: "admin"}, info.Caller)
 
 	var clusters ClusterList
@@ -134,6 +135,49 @@ func TestSpecification(t *testing.T) {
 		require.Len(t, fleet.Events, 1)
 		assert.Equal(t, home, fleet.Events[0].Cluster)
 	}
+
+	c.scan()
+	var discovery Discovery
+	c.get("/discovery", &discovery)
+	require.Len(t, discovery.Items, 2)
+	assert.Equal(t, ClusterDiscovery{Cluster: "east", State: DiscoveryOff, Message: ptr.To("Only the cluster that Sartor runs in is scanned")}, discovery.Items[0])
+	assert.Equal(t, DiscoveryReady, discovery.Items[1].State)
+	assert.Equal(t, 2, discovery.Items[1].Totals.Workloads)
+	assert.NotNil(t, discovery.Items[1].Totals.Cost)
+	var found DiscoveredWorkloadList
+	c.get("/discovery/workloads", &found)
+	require.Len(t, found.Items, 2)
+	assert.Equal(t, "gone", found.Items[0].Name)
+	assert.Nil(t, found.Items[0].Tailoring)
+	assert.Equal(t, &service.TailoringRef{Namespace: "apps", Name: "web"}, found.Items[1].Tailoring)
+	assert.NotNil(t, found.Items[0].Confidence)
+	var skipped SkippedWorkloadList
+	c.get("/discovery/skipped", &skipped)
+	assert.Empty(t, skipped.Items)
+
+	var profiles FitProfileList
+	c.get("/fit-profiles", &profiles)
+	require.Len(t, profiles.Items, 1)
+	assert.Equal(t, 1, profiles.Items[0].Workloads)
+	var profile FitProfile
+	c.get("/clusters/home/namespaces/apps/fit-profiles/balanced", &profile)
+	assert.Equal(t, profiles.Items[0], profile)
+	assert.Equal(t, map[string]any{"requestsBufferPercent": 20.0}, *profile.Parameters)
+	assert.True(t, profile.Validation.StrategyValid)
+	var strategies StrategyList
+	c.get("/strategies", &strategies)
+	require.NotEmpty(t, strategies.Items)
+	var strategy Strategy
+	c.get("/strategies/"+strategies.Items[0].Name, &strategy)
+	assert.Equal(t, strategies.Items[0], strategy)
+	assert.NotEmpty(t, strategy.ParametersSchema)
+	var settings Settings
+	c.get("/settings", &settings)
+	assert.Equal(t, "default", settings.Name)
+	assert.Equal(t, ptr.To("http://opencost.example"), settings.OpenCost.URL)
+	assert.Equal(t, ptr.To(false), settings.OpenCost.Connected)
+	assert.Nil(t, settings.ArgoCD.Connected)
+	require.NotNil(t, settings.TargetKinds)
 
 	for path, item := range c.spec.Paths.Map() {
 		assert.True(t, c.answered[item.Get.OperationID], "%s was never asked for", path)

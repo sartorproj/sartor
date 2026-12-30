@@ -19,6 +19,11 @@ All are `GET`, below `/api/v2`:
 | `…/metrics`, `…/forecast` | Usage of a container, measured and expected |
 | `/changes` | Pull requests of all workloads, the newest first |
 | `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The same analytics as in the API v1, for all or some clusters and namespaces |
+| `/discovery` | The last scan of each cluster, which also covers workloads without a Tailoring: totals, prices, warnings and GPUs |
+| `/discovery/workloads`, `/discovery/skipped` | The workloads of the scans, and those that could not be analyzed |
+| `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
+| `/strategies`, `/strategies/{name}` | Strategies and their parameters |
+| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials |
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
@@ -33,6 +38,8 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" \
 - **Kinds** are written as in Kubernetes: `Deployment`. If several API groups have the kind, add the group: `Kafka.kafka.strimzi.io`. If several components of a workload have a Tailoring, choose one with `?component=`. When a request could mean several workloads, the answer is `400` with the code `ambiguous_workload` and the `choices`.
 - **Several Tailorings for one workload** count as one. The oldest is shown, and `otherTailorings` names the others.
 - **Lists** have at most `pageSize` items (default 50, at most 200). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
+- **Scans** need `--auto-discover` and cover only the cluster the server runs in. The `state` of the others is `off`. After a failed scan the last result stays, and `failedAt` is set.
+- **Keys for some clusters** can read `/strategies` and `/settings`, which are the same for all clusters. They don't see the GPUs in `/discovery`, because the metrics can cover other clusters, and `targetKinds` in `/settings` only if they are for the cluster the server runs in.
 - **Unknown parameters and values** are refused with `400`, so a typing error doesn't look like an answer.
 - **Missing fields** mean that something is unknown or doesn't apply, never that it is zero.
 - **Keys** are sent in `Authorization: Bearer` or `X-API-Key`, not in the URL.

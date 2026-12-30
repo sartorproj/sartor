@@ -25,6 +25,8 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -207,4 +209,21 @@ func decodePageToken[T any](token *PageToken, query string) (*T, error) {
 		return nil, refuse("pageToken is of a list with other parameters")
 	}
 	return &decoded.Last, nil
+}
+
+// pageOf sorts rows and returns those after last, at most size, with the token
+// of the next page.
+func pageOf[R, P any](rows []R, size int, query string, last *P, place func(R) P, compare func(a, b P) int) ([]R, *string, error) {
+	slices.SortFunc(rows, func(a, b R) int { return compare(place(a), place(b)) })
+	start := 0
+	if last != nil {
+		start = sort.Search(len(rows), func(i int) bool { return compare(place(rows[i]), *last) > 0 })
+	}
+	rows = rows[start:]
+	if len(rows) <= size {
+		return rows, nil, nil
+	}
+	rows = rows[:size]
+	next, err := encodePageToken(query, place(rows[size-1]))
+	return rows, next, err
 }

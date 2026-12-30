@@ -235,6 +235,30 @@ func (s *Service) DiscoveryReport() (*scan.Report, error) {
 	return s.discovery.last()
 }
 
+// Discovery is what the scans of a cluster found.
+type Discovery struct {
+	// Report is that of the last scan that finished, or nil.
+	Report *scan.Report
+	// Error tells why the last scan failed, without credentials.
+	Error string
+	// FailedAt is when it failed. It is zero when it didn't.
+	FailedAt time.Time
+}
+
+// Discovery returns the state of the scans, or ErrDiscoveryOff.
+func (s *Service) Discovery() (Discovery, error) {
+	d := s.discovery
+	if d == nil {
+		return Discovery{}, ErrDiscoveryOff
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.err == nil {
+		return Discovery{Report: d.report}, nil
+	}
+	return Discovery{Report: d.report, Error: withoutCredentials(d.err.Error()), FailedAt: d.failedAt}, nil
+}
+
 // last returns the last report, with a warning when a later scan failed.
 func (d *discovery) last() (*scan.Report, error) {
 	d.mu.Lock()

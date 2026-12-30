@@ -20,15 +20,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
-	"strings"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/redact"
 	"github.com/sartorproj/sartor/internal/service"
 )
@@ -38,7 +32,7 @@ import (
 type AtelierSummary struct {
 	Name string `json:"name"`
 	// MetricsSource is the metrics backend in use.
-	MetricsSource MetricsSourceSummary `json:"metricsSource"`
+	MetricsSource service.MetricsSourceSummary `json:"metricsSource"`
 	// PrometheusURL and PrometheusConnected describe spec.prometheus.
 	// PrometheusConnected is false when Prometheus is not the backend.
 	PrometheusURL        string `json:"prometheusUrl"`
@@ -64,92 +58,6 @@ type AtelierSummary struct {
 	BatchMode   bool                                   `json:"batchMode"`
 }
 
-// MetricsSourceSummary is a summary of the Atelier's metrics backend.
-type MetricsSourceSummary struct {
-	// Type is prometheus or clickhouse.
-	Type      string `json:"type"`
-	URL       string `json:"url"`
-	Connected bool   `json:"connected"`
-	// Message tells why the last connection check failed, without
-	// credentials. It is absent when connected and before the first check.
-	Message string `json:"message,omitempty"`
-	// Preset is the set of built-in queries of a clickhouse backend.
-	Preset string `json:"preset,omitempty"`
-}
-
-// metricsSourceSummary summarizes the metrics backend of an Atelier.
-func metricsSourceSummary(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSummary {
-	t := atelier.Spec.MetricsSourceType()
-	// Until its first check the status describes the previous backend.
-	checked := atelier.Status.MetricsSourceType == t
-	out := MetricsSourceSummary{Type: string(t), Connected: checked && atelier.Status.MetricsSourceConnected}
-	if t == autoscalingv1alpha1.MetricsSourceClickHouse {
-		if checked && !out.Connected {
-			out.Message = failureMessage(atelier, engine.ConditionTypeMetricsSourceConnected)
-		}
-		if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil {
-			out.URL, out.Preset = redact.URL(ch.URL), string(ch.Preset)
-		}
-		return out
-	}
-	out.URL, out.Connected = redact.URL(atelier.Spec.Prometheus.URL), atelier.Status.PrometheusConnected
-	if !out.Connected {
-		// Controllers that do not know metricsSource set it too.
-		out.Message = failureMessage(atelier, engine.ConditionTypePrometheusConnected)
-	}
-	return out
-}
-
-// gitProviderNotice returns the reason and the message of the Atelier's
-// GitProviderConnected condition, without credentials. They are empty when all
-// is well, and when the condition does not describe the current spec or
-// contradicts the rest of the status.
-func gitProviderNotice(atelier *autoscalingv1alpha1.Atelier) (reason, message string) {
-	c := meta.FindStatusCondition(atelier.Status.Conditions, engine.ConditionTypeGitProviderConnected)
-	if c == nil || c.Reason == engine.ReasonConnected ||
-		(c.Status == metav1.ConditionTrue) != atelier.Status.GitProviderConnected {
-		return "", ""
-	}
-	// Older controllers do not set the generation.
-	if c.ObservedGeneration != 0 && c.ObservedGeneration != atelier.Generation {
-		return "", ""
-	}
-	// They do not remove credentials from the message either.
-	return c.Reason, redact.Text(c.Message)
-}
-
-// failureMessage returns the message of a failed condition of the Atelier,
-// without credentials.
-func failureMessage(atelier *autoscalingv1alpha1.Atelier, conditionType string) string {
-	c := meta.FindStatusCondition(atelier.Status.Conditions, conditionType)
-	if c == nil || c.Status != metav1.ConditionFalse {
-		return ""
-	}
-	return withoutCredentials(c.Message)
-}
-
-var (
-	urlUserRE  = regexp.MustCompile(`(://)[^\s"/?#]*@`)
-	urlQueryRE = regexp.MustCompile(`(://[^\s"?#]*)[?#][^\s"]*`)
-	// ClickHouse starts these errors with the name of the user.
-	clickHouseUserRE = regexp.MustCompile(`(DB::Exception: ).*?: (Authentication failed|Not enough privileges)`)
-	invalidURLRE     = regexp.MustCompile(`invalid (Prometheus|ClickHouse) URL: `)
-)
-
-// withoutCredentials removes what may be a credential from an error of the
-// metrics backend: users, passwords and query strings of URLs, and the name of
-// the ClickHouse user.
-func withoutCredentials(message string) string {
-	// The parser's error may quote any part of the URL, such as a piece of a
-	// password. Only the messages about what a URL must be are ours.
-	if at := invalidURLRE.FindStringIndex(message); at != nil && !strings.HasPrefix(message[at[1]:], "must ") {
-		return strings.TrimSuffix(message[:at[1]], ": ")
-	}
-	message = urlUserRE.ReplaceAllString(message, "$1")
-	message = urlQueryRE.ReplaceAllString(message, "$1")
-	return clickHouseUserRE.ReplaceAllString(message, "$1$2")
-}
-
 // GetAtelier returns the Atelier configuration.
 func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -168,7 +76,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 
 	summary := AtelierSummary{
 		Name:                 atelier.Name,
-		MetricsSource:        metricsSourceSummary(atelier),
+		MetricsSource:        service.MetricsSourceSummaryOf(atelier),
 		PrometheusURL:        redact.URL(atelier.Spec.Prometheus.URL),
 		PrometheusConnected:  atelier.Status.PrometheusConnected,
 		GitProviderType:      string(atelier.Spec.GitProvider.Type),
@@ -182,7 +90,7 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 		TargetKinds:          atelier.Status.TargetKinds,
 		BatchMode:            atelier.Spec.BatchMode,
 	}
-	summary.GitProviderReason, summary.GitProviderMessage = gitProviderNotice(atelier)
+	summary.GitProviderReason, summary.GitProviderMessage = service.GitProviderNotice(atelier)
 	if atelier.Spec.OpenCost != nil {
 		summary.OpenCostURL = redact.URL(atelier.Spec.OpenCost.URL)
 	}
