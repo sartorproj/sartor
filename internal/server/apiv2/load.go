@@ -1,0 +1,228 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package apiv2
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/service"
+)
+
+// tailorings returns all Tailorings. The clusters in them have a name: that of
+// Sartor's own for those that name none.
+func (h *handler) tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+	items, err := h.Service.Tailorings(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("listing Tailorings: %w", err)
+	}
+	for i := range items {
+		h.nameCluster(&items[i])
+	}
+	return items, nil
+}
+
+func (h *handler) nameCluster(t *autoscalingv1alpha1.Tailoring) {
+	t.Spec.Target.Cluster = cmp.Or(t.Spec.Target.Cluster, h.Cluster)
+	name := func(i *autoscalingv1alpha1.TargetIdentity) {
+		if i != nil {
+			i.Cluster = cmp.Or(i.Cluster, h.Cluster)
+		}
+	}
+	name(t.Status.ObservedTarget)
+	for i := range t.Status.Changes {
+		name(t.Status.Changes[i].Target)
+	}
+}
+
+// selection is what the filters of the analytics select.
+type selection struct {
+	clusters, namespaces []string
+}
+
+func (s selection) matches(w history.Workload) bool {
+	return (len(s.clusters) == 0 || slices.Contains(s.clusters, w.Cluster)) &&
+		(len(s.namespaces) == 0 || slices.Contains(s.namespaces, w.Namespace))
+}
+
+// selected returns the Tailorings whose workloads are selected, only with the
+// changes of workloads that are. They differ when a Tailoring had another
+// target before.
+func (h *handler) selected(ctx context.Context, clusters, namespaces *[]string) ([]autoscalingv1alpha1.Tailoring, error) {
+	allowed, err := clustersOf(ctx, clusters)
+	if err != nil {
+		return nil, err
+	}
+	items, err := h.tailorings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s := selection{clusters: allowed, namespaces: value(namespaces, nil)}
+	items = slices.DeleteFunc(items, func(t autoscalingv1alpha1.Tailoring) bool { return !s.matches(h.identity(&t)) })
+	for i := range items {
+		t := &items[i]
+		changes := history.ChangesOf(t, h.Cluster)
+		kept := make([]autoscalingv1alpha1.ChangeRecord, 0, len(changes))
+		for _, c := range changes {
+			if s.matches(c.Workload) {
+				kept = append(kept, c.Record)
+			}
+		}
+		t.Status.Changes = kept
+	}
+	return items, nil
+}
+
+func (h *handler) identity(t *autoscalingv1alpha1.Tailoring) history.Workload {
+	return history.In(h.Cluster, t.TargetIdentity())
+}
+
+func identityOf(w history.Workload) WorkloadIdentity {
+	return WorkloadIdentity{
+		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: optional(w.Component),
+	}
+}
+
+func compareIdentities(a, b history.Workload) int {
+	return cmp.Or(
+		strings.Compare(a.Cluster, b.Cluster), strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Kind, b.Kind),
+		strings.Compare(a.Name, b.Name), strings.Compare(a.Component, b.Component), strings.Compare(a.Group, b.Group),
+	)
+}
+
+// managed is a workload with a Tailoring.
+type managed struct {
+	history.Workload
+	tailoring *autoscalingv1alpha1.Tailoring
+	// others are further Tailorings of it.
+	others []service.TailoringRef
+}
+
+// workloadsOf returns the workloads of the Tailorings. When a workload has
+// several, the oldest counts.
+func (h *handler) workloadsOf(items []autoscalingv1alpha1.Tailoring) []managed {
+	byAge := make([]*autoscalingv1alpha1.Tailoring, 0, len(items))
+	for i := range items {
+		byAge = append(byAge, &items[i])
+	}
+	slices.SortFunc(byAge, func(a, b *autoscalingv1alpha1.Tailoring) int {
+		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time),
+			strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
+	})
+	workloads := make([]managed, 0, len(items))
+	index := map[history.Workload]int{}
+	for _, t := range byAge {
+		w := h.identity(t)
+		if i, ok := index[w]; ok {
+			workloads[i].others = append(workloads[i].others, refOf(t))
+			continue
+		}
+		index[w] = len(workloads)
+		workloads = append(workloads, managed{Workload: w, tailoring: t})
+	}
+	return workloads
+}
+
+func refOf(t *autoscalingv1alpha1.Tailoring) service.TailoringRef {
+	return service.TailoringRef{Namespace: t.Namespace, Name: t.Name}
+}
+
+// path is the path of a workload with its component.
+type path struct {
+	cluster, namespace, kind, name string
+	component                      *string
+}
+
+func (p path) matches(w history.Workload) bool {
+	return p.cluster == w.Cluster && p.namespace == w.Namespace && p.name == w.Name && parseKind(p.kind).matches(w) &&
+		(p.component == nil || *p.component == w.Component)
+}
+
+func (p path) allowed(ctx context.Context) error {
+	_, err := clustersOf(ctx, &[]string{p.cluster})
+	return err
+}
+
+func (p path) String() string {
+	return fmt.Sprintf("%s %s/%s in the cluster %q", p.kind, p.namespace, p.name, p.cluster)
+}
+
+// one returns which of the workloads is at p. It is false when none is.
+func (p path) one(workloads []history.Workload) (history.Workload, bool, error) {
+	matching := slices.DeleteFunc(slices.Clone(workloads), func(w history.Workload) bool { return !p.matches(w) })
+	slices.SortFunc(matching, compareIdentities)
+	matching = slices.Compact(matching)
+	switch len(matching) {
+	case 0:
+		return history.Workload{}, false, nil
+	case 1:
+		return matching[0], true, nil
+	}
+	detail, choice := "Several components of it are sized. Choose one with component", func(w history.Workload) string { return w.Component }
+	if slices.ContainsFunc(matching, func(w history.Workload) bool { return w.Group != matching[0].Group }) {
+		detail, choice = "Several API groups have this kind. Add the group to it", func(w history.Workload) string { return w.Kind + "." + w.Group }
+	}
+	choices := make([]string, 0, len(matching))
+	for _, w := range matching {
+		choices = append(choices, choice(w))
+	}
+	slices.Sort(choices)
+	return history.Workload{}, false, &auth.Problem{
+		Status: http.StatusBadRequest, Code: auth.CodeAmbiguousWorkload, Detail: detail, Choices: slices.Compact(choices),
+	}
+}
+
+// workloadAt returns the workload with a Tailoring at p.
+func (h *handler) workloadAt(ctx context.Context, p path) (managed, error) {
+	if err := p.allowed(ctx); err != nil {
+		return managed{}, err
+	}
+	items, err := h.tailorings(ctx)
+	if err != nil {
+		return managed{}, err
+	}
+	workloads := h.workloadsOf(items)
+	found, ok, err := p.one(identities(workloads))
+	switch {
+	case err != nil:
+		return managed{}, err
+	case !ok:
+		return managed{}, notFound("There is no Tailoring for " + p.String())
+	}
+	return workloads[slices.IndexFunc(workloads, func(m managed) bool { return m.Workload == found })], nil
+}
+
+func identities(workloads []managed) []history.Workload {
+	out := make([]history.Workload, 0, len(workloads))
+	for _, w := range workloads {
+		out = append(out, w.Workload)
+	}
+	return out
+}
+
+func utc(t time.Time) *time.Time {
+	t = t.UTC()
+	return &t
+}

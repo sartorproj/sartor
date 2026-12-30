@@ -7,11 +7,13 @@
 **/*_test.go
 
 # Re-include data embedded with go:embed
+!api/openapi/v2.yaml
 !internal/pricing/prices.json
 !internal/pricing/gpu_machines.json
 !internal/gpu/models.json
 !internal/metrics/clickhouse/queries/**/*.sql
 !internal/targetkind/presets/*.yaml
+!internal/database/migrations/*.sql
 
 # Re-include Go module files
 !go.mod

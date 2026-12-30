@@ -28,12 +28,13 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Generate manifests
-        run: make manifests generate
+        run: make manifests generate generate-api
 
       - name: Check for changes
         run: |
           git diff --exit-code config/
           git diff --exit-code api/
+          git diff --exit-code internal/server/apiv2/
 
   lint:
     name: Lint
@@ -59,6 +60,20 @@ jobs:
     name: Test
     needs: [manifests, lint]
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+      # The oldest version that is supported.
+      postgres-15:
+        image: postgres:15
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,6 +104,8 @@ jobs:
           SARTOR_REQUIRE_CLICKHOUSE: "1"
           SARTOR_REQUIRE_PROMTOOL: "1"
           SARTOR_REQUIRE_KUSTOMIZE: "1"
+          SARTOR_REQUIRE_POSTGRES: "1"
+          SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
         run: |
           export KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.x --bin-dir "$PWD/bin" -p path)"
           # The tests of one package also run code of others, such as those of the
@@ -97,6 +114,12 @@ jobs:
           # Every package reports every block, so add up the counts of each block.
           awk 'NR == 1 { print; next } { hits[$1 " " $2] += $3 } END { for (block in hits) print block, hits[block] }' \
             "$RUNNER_TEMP/profile.out" > coverage.out
+
+      - name: Test with PostgreSQL 15
+        env:
+          SARTOR_REQUIRE_POSTGRES: "1"
+          SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5433/postgres?sslmode=disable
+        run: go test ./internal/apikey ./internal/database/... ./internal/history ./internal/jobs ./internal/server/... ./cmd/server
 
       - name: Check coverage threshold
         run: |

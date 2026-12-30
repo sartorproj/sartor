@@ -1,0 +1,203 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package apiv2
+
+import (
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/server/auth"
+)
+
+func TestHistoryInTheDatabase(t *testing.T) {
+	db := databasetest.New(t)
+	// Saved before the status lost its oldest entries, and before two of the
+	// workloads were deleted.
+	before := full()
+	before.Status.RecommendationHistory = append([]autoscalingv1alpha1.RecommendationPoint{point(200, 900)}, before.Status.RecommendationHistory...)
+	earlier := &before.Status.RecommendationHistory[2]
+	earlier.Time, earlier.CPURequestMilli = metav1.NewTime(earlier.Time.UTC().Truncate(24*time.Hour)), ptr.To[int64](999)
+	before.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(3, "open", 1), change(1, "open", 3), change(0, "merged", 100)}
+	deleted := analyzed("east", "shop", "cart", "1")
+	deleted.Status.RecommendationHistory = []autoscalingv1alpha1.RecommendationPoint{point(5, 100)}
+	deleted.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(10, "merged", 2)}
+	record(t, db, before, deleted)
+
+	c := newTester(t, Options{Database: db}, full())
+	var info ServerInfo
+	c.get("/server-info", &info)
+	assert.Equal(t, DatabaseReady, info.Database)
+	assert.Empty(t, info.Missing)
+
+	var past History
+	c.get(webPath+"/history", &past)
+	require.Len(t, past.Items, 3)
+	assert.Equal(t, int64(900), *past.Items[0].CPURequestMilli)
+	assert.Equal(t, int64(250), *past.Items[2].CPURequestMilli, "the status is newer")
+	const cart = "/clusters/east/namespaces/shop/workloads/Deployment"
+	c.get(cart+"/cart/history", &past)
+	assert.Len(t, past.Items, 1, "it is kept after the workload")
+	c.get(cart+".apps/cart/history?component=", &past)
+	assert.Len(t, past.Items, 1)
+	c.problem(cart+"/none/history", http.StatusNotFound, auth.CodeNotFound)
+	c.problem(cart+"/cart", http.StatusNotFound, auth.CodeNotFound)
+
+	for query, want := range map[string][]int{
+		"":                          {3, 2, 10, 1, 0},
+		"?state=open":               {3}, // 1 is closed by now
+		"?state=closed":             {1},
+		"?state=merged":             {2, 10, 0},
+		"?cluster=east":             {10},
+		"?namespace=apps&name=web":  {3, 2, 1, 0},
+		"?kind=StatefulSet":         nil,
+		"?kind=Deployment.apps":     {3, 2, 10, 1, 0},
+		"?name=x%27%20OR%201%3D1--": nil,
+	} {
+		var changes ChangeList
+		c.get("/changes"+query, &changes)
+		got := numbers(changes.Items)
+		assert.ElementsMatch(t, want, got, query)
+		for i := 1; i < len(changes.Items); i++ {
+			assert.False(t, changes.Items[i].CreatedAt.After(changes.Items[i-1].CreatedAt), query)
+		}
+		var paged []int
+		separator := "?"
+		if query != "" {
+			separator = "&"
+		}
+		for next := ptr.To(""); next != nil; next = changes.NextPageToken {
+			token := ""
+			if *next != "" {
+				token = "&pageToken=" + *next
+			}
+			c.get("/changes"+query+separator+"pageSize=1"+token, &changes)
+			paged = append(paged, numbers(changes.Items)...)
+		}
+		assert.Equal(t, got, paged, query)
+	}
+}
+
+func TestDatabaseAway(t *testing.T) {
+	proxy := databasetest.NewProxy(t, databasetest.URL(t))
+	db := databasetest.Connect(t, proxy.URL)
+	c := newTester(t, Options{Database: db}, full())
+	proxy.Cut()
+	// The middleware needs the database for the keys, so without it only the
+	// handler is asked.
+	c.Handler = New(Options{Service: serviceFor(full()), Cluster: home, Database: db})
+	var info ServerInfo
+	c.get("/server-info", &info)
+	assert.Equal(t, DatabaseUnavailable, info.Database)
+	for _, path := range []string{"/changes", webPath + "/history", "/clusters/a/namespaces/b/workloads/Deployment/c/history"} {
+		c.problem(path, http.StatusServiceUnavailable, auth.CodeDatabaseUnavailable)
+	}
+	var w WorkloadDetail
+	c.get(webPath, &w)
+	proxy.Restore()
+	var changes ChangeList
+	require.Eventually(t, func() bool { return c.send(http.MethodGet, "/changes").Code == http.StatusOK }, 10*time.Second, 10*time.Millisecond)
+	c.get("/changes", &changes)
+
+	never, err := database.Open(proxy.URL)
+	require.NoError(t, err)
+	defer never.Close()
+	c.Handler = New(Options{Service: serviceFor(full()), Cluster: home, Database: never})
+	c.get("/server-info", &info)
+	assert.Equal(t, DatabaseUnavailable, info.Database)
+	c.problem("/changes", http.StatusServiceUnavailable, auth.CodeDatabaseUnavailable)
+}
+
+func TestLimitedKey(t *testing.T) {
+	db := databasetest.New(t)
+	moved := full()
+	moved.Name, moved.Spec.Target.Cluster, moved.Spec.Target.Name = "moved", "east", "moved"
+	for i := range moved.Status.Changes {
+		moved.Status.Changes[i].Target = moved.Status.ObservedTarget
+	}
+	hidden := full()
+	secret := analyzed("secret", "apps", "x", "250m")
+	secret.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(20, "merged", 1)}
+	east := analyzed("east", "shop", "cart", "2")
+	east.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(10, "merged", 2)}
+	record(t, db, hidden, secret, east, moved)
+	token, _, err := apikey.NewStore(db).Create(t.Context(), apikey.Key{Name: "east", Role: apikey.Viewer, Clusters: []string{"east", "empty"}, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
+	require.NoError(t, err)
+	c := newTester(t, Options{Database: db}, hidden, secret, east, moved, prometheus(t))
+	key := []string{"Authorization", "Bearer " + token}
+	c.problem("/clusters", http.StatusUnauthorized, auth.CodeKeyRequired)
+
+	var info ServerInfo
+	c.get("/server-info", &info, key...)
+	assert.Equal(t, Caller{Role: "viewer", Authenticated: true, Clusters: &[]string{"east", "empty"}}, info.Caller)
+	var clusters ClusterList
+	c.get("/clusters", &clusters, key...)
+	require.Len(t, clusters.Items, 1)
+	assert.Equal(t, "east", clusters.Items[0].Name)
+	var list WorkloadList
+	c.get("/workloads", &list, key...)
+	assert.Equal(t, []string{"east/apps/moved", "east/shop/cart"}, names(list.Items))
+	var changes ChangeList
+	c.get("/changes", &changes, key...)
+	assert.Equal(t, []int{10}, numbers(changes.Items), "not those of the former target in another cluster")
+	var savings Savings
+	c.get("/analytics/savings", &savings, key...)
+	assert.Len(t, savings.ByCluster, 1)
+	var gains TopGains
+	c.get("/analytics/top-gains", &gains, key...)
+	for _, g := range gains.ByCPU {
+		assert.Equal(t, "east", g.Cluster)
+	}
+	var verified VerifiedSavings
+	c.get("/analytics/verified-savings", &verified, key...)
+	assert.Zero(t, verified.Counts.Verified)
+
+	// The answer is the same whether the cluster exists or not.
+	details := map[string]bool{}
+	for _, cluster := range []string{"secret", "nowhere"} {
+		base := "/clusters/" + cluster
+		for _, path := range []string{
+			base, base + "/namespaces/apps/workloads/Deployment/x", base + "/namespaces/apps/workloads/Deployment/x/history",
+			base + "/namespaces/apps/workloads/Deployment/x/recommendation", "/workloads?cluster=east&cluster=" + cluster, "/changes?cluster=" + cluster,
+			base + "/namespaces/apps/workloads/Deployment/x/metrics?container=app&resource=cpu", "/analytics/fleet?cluster=" + cluster,
+			base + "/namespaces/apps/workloads/Deployment/x/forecast?container=app&resource=cpu", "/analytics/savings?cluster=" + cluster,
+			"/analytics/top-gains?cluster=" + cluster, "/analytics/verified-savings?cluster=" + cluster,
+		} {
+			details[c.problem(path, http.StatusForbidden, auth.CodeForbidden, key...).Detail] = true
+		}
+	}
+	assert.Len(t, details, 2)
+	c.problem("/clusters/empty", http.StatusNotFound, auth.CodeNotFound, key...)
+	// Without a cluster label the metrics are not of these clusters.
+	var fleet Fleet
+	c.get("/analytics/fleet", &fleet, key...)
+	assert.Zero(t, fleet.Workloads)
+	assert.Equal(t, 1, fleet.Excluded.InvalidTarget)
+	require.Len(t, fleet.Events, 1, "only what was merged in its clusters")
+	assert.Equal(t, "east", fleet.Events[0].Cluster)
+	c.problem("/analytics/fleet?scope=all", http.StatusBadRequest, auth.CodeInvalidParameter, key...)
+}

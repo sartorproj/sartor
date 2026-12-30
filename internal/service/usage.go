@@ -47,10 +47,10 @@ type ContainerQuery struct {
 	Window        time.Duration
 }
 
-// newContainerQuery validates a request. The window defaults to defaultWindow.
+// NewContainerQuery validates a request. The window defaults to defaultWindow.
 // found replaces the workload that name and kind select, if given. Every error
 // is a client error.
-func newContainerQuery(req ContainerRequest, defaultWindow time.Duration, found *metrics.Workload) (ContainerQuery, error) {
+func NewContainerQuery(req ContainerRequest, defaultWindow time.Duration, found *metrics.Workload) (ContainerQuery, error) {
 	kind := req.Kind
 	if kind == "" {
 		kind = metrics.KindDeployment

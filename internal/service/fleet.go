@@ -17,6 +17,7 @@ limitations under the License.
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -128,12 +129,20 @@ type FleetQuery struct {
 	Scope                string
 	Window               FleetWindow
 	Clusters, Namespaces map[string]bool
+	// OwnCluster is the name of the cluster Sartor runs in. With it, workloads
+	// without a cluster are in this one, and Clusters can have it although the
+	// Atelier sets no cluster label or attribute.
+	OwnCluster string
 }
 
 // matches reports whether the workload passes the filters.
 func (q FleetQuery) matches(target autoscalingv1alpha1.TargetIdentity) bool {
-	return (q.Clusters == nil || q.Clusters[target.Cluster]) &&
+	return (q.Clusters == nil || q.Clusters[q.cluster(target)]) &&
 		(q.Namespaces == nil || q.Namespaces[target.Namespace])
+}
+
+func (q FleetQuery) cluster(target autoscalingv1alpha1.TargetIdentity) string {
+	return cmp.Or(target.Cluster, q.OwnCluster)
 }
 
 // timeRange returns the first and last step of the window up to now.
@@ -148,7 +157,8 @@ func (s *Service) Fleet(ctx context.Context, q FleetQuery) (*FleetReport, error)
 		return nil, err
 	}
 	clusterLabel := factory.ClusterLabel(atelier)
-	if clusterLabel == "" && len(q.Clusters) > 0 {
+	oneCluster := clusterLabel == "" && q.OwnCluster != "" && (q.Clusters[q.OwnCluster] || q.Scope == FleetScopeManaged)
+	if clusterLabel == "" && len(q.Clusters) > 0 && !oneCluster {
 		return nil, &InvalidError{
 			message: "cluster needs an Atelier that sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute",
 		}
@@ -290,8 +300,10 @@ func (c *fleetCache) report(
 	report.Supported = true
 
 	base := metrics.FleetQuery{
-		Clusters: slices.Sorted(maps.Keys(q.Clusters)), Namespaces: slices.Sorted(maps.Keys(q.Namespaces)),
-		Start: start, End: end, Step: q.Window.Step,
+		Namespaces: slices.Sorted(maps.Keys(q.Namespaces)), Start: start, End: end, Step: q.Window.Step,
+	}
+	if clusterLabel != "" {
+		base.Clusters = slices.Sorted(maps.Keys(q.Clusters))
 	}
 	report.Timestamps = base.Steps()
 	report.FleetChanges = fleetChanges(items, q, start, report.Timestamps)

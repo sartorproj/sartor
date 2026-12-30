@@ -1,0 +1,62 @@
+# API v2
+
+The API v2 reads what Sartor knows about the workloads of one or several clusters. It works with and without a [database](database.md). The [API v1](api-reference.md) stays as it is.
+
+The reference is the OpenAPI document, which every server also serves at `/api/v2/openapi.yaml`: [`api/openapi/v2.yaml`](../api/openapi/v2.yaml).
+
+## Endpoints
+
+All are `GET`, below `/api/v2`:
+
+| Path | Returns |
+|------|---------|
+| `/server-info` | Version, state of the database, role and clusters of the caller, and what isn't available and why |
+| `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads and the time of the last analysis |
+| `/workloads` | Workloads with a Tailoring, their health, savings and last pull request. Filtered, sorted and in pages, with totals of everything that matches |
+| `…/workloads/{kind}/{name}` | One workload, with its conditions and autoscalers |
+| `…/recommendation` | Current and recommended requests and limits, and how they were calculated |
+| `…/history` | One recommendation for each day |
+| `…/metrics`, `…/forecast` | Usage of a container, measured and expected |
+| `/changes` | Pull requests of all workloads, the newest first |
+| `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The same analytics as in the API v1, for all or some clusters and namespaces |
+
+`…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
+
+```bash
+curl -H "Authorization: Bearer $SARTOR_API_KEY" \
+  "http://localhost:8080/api/v2/workloads?namespace=apps&sort=cpu&order=desc&pageSize=10"
+```
+
+## Conventions
+
+- **Clusters** always have a name. A Tailoring without `spec.target.cluster` is about a workload in the cluster the server runs in, which is called `local` or what `--cluster-name` says. Encode special characters in paths, such as `/` as `%2F`.
+- **Kinds** are written as in Kubernetes: `Deployment`. If several API groups have the kind, add the group: `Kafka.kafka.strimzi.io`. If several components of a workload have a Tailoring, choose one with `?component=`. When a request could mean several workloads, the answer is `400` with the code `ambiguous_workload` and the `choices`.
+- **Several Tailorings for one workload** count as one. The oldest is shown, and `otherTailorings` names the others.
+- **Lists** have at most `pageSize` items (default 50, at most 200). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
+- **Unknown parameters and values** are refused with `400`, so a typing error doesn't look like an answer.
+- **Missing fields** mean that something is unknown or doesn't apply, never that it is zero.
+- **Keys** are sent in `Authorization: Bearer` or `X-API-Key`, not in the URL.
+
+## Errors
+
+Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)). `code` stays the same between versions; `detail` is for people.
+
+```json
+{"title": "Bad Request", "status": 400, "code": "invalid_parameter", "detail": "sort: \"name\" is not one of its values"}
+```
+
+| Status | `code` |
+|--------|--------|
+| 400 | `invalid_parameter`, `invalid_page_token`, `ambiguous_workload` |
+| 401 | `api_key_required`, `api_key_invalid` (unknown, expired or revoked) |
+| 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not |
+| 404 | `not_found`, `atelier_not_found` |
+| 405 | `method_not_allowed` |
+| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis |
+| 500 | `internal_error`, also when the metrics backend fails |
+| 503 | `database_unavailable` |
+| 504 | `timeout` |
+
+## Without a database
+
+Everything works. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.

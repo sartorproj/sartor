@@ -148,7 +148,7 @@ func fleetChanges(items []autoscalingv1alpha1.Tailoring, q FleetQuery, start tim
 			e := FleetEvent{
 				Time: c.MergedAt.UTC().Format(time.RFC3339), Type: fleetEventMerged,
 				Provider: c.Provider, Number: c.PRNumber, URL: c.PRUrl,
-				Cluster: target.Cluster, Namespace: t.Namespace, Tailoring: t.Name,
+				Cluster: q.cluster(target), Namespace: t.Namespace, Tailoring: t.Name,
 				Verification: verificationPhase(c), RolledOutAt: timeText(c.RolledOutAt),
 			}
 			e.CPUCores, e.MemoryGiB = changeSize(c)

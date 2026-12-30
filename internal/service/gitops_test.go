@@ -39,7 +39,7 @@ func TestSummarizeTailoring_GitOps(t *testing.T) {
 	got := summary(tl)
 	assert.NotContains(t, got, "gitOps", "not checked")
 	assert.NotContains(t, got, "gitProvider")
-	assert.Nil(t, pullRequestOf(tl))
+	assert.Nil(t, PullRequestOf(tl))
 
 	tl.Status.GitOps = &autoscalingv1alpha1.GitOpsStatus{Owners: []autoscalingv1alpha1.GitOpsOwner{}}
 	tl.Status.PRNumber, tl.Status.PRUrl = 12, "https://gitlab.example/shop/deploy/-/merge_requests/12"
@@ -50,7 +50,7 @@ func TestSummarizeTailoring_GitOps(t *testing.T) {
 	got = summary(tl)
 	assert.Equal(t, map[string]any{"owners": []any{}}, got["gitOps"], "checked, none found")
 	assert.Equal(t, "gitlab", got["gitProvider"])
-	assert.Equal(t, "gitlab", pullRequestOf(tl).Provider)
+	assert.Equal(t, "gitlab", PullRequestOf(tl).Provider)
 
 	tl.Status.Changes = nil
 	assert.NotContains(t, summary(tl), "gitProvider", "not known")

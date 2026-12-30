@@ -49,6 +49,10 @@ func NewHandler(c client.Client) *Handler {
 	}
 }
 
+// Service returns what the handler gets its answers from. The API v2 shares it,
+// with its caches and limits.
+func (h *Handler) Service() *service.Service { return h.service }
+
 // SetControllerNamespace sets the namespace Sartor runs in. Without it, a
 // ClickHouse metrics source with a secretRef is refused.
 func (h *Handler) SetControllerNamespace(namespace string) {
