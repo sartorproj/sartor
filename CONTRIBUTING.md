@@ -112,21 +112,27 @@ Then create a Pull Request on GitHub.
 
 ```
 sartor/
-├── api/              # CRD definitions
+├── api/              # CRD definitions, and the OpenAPI document of the API v2
 ├── cmd/              # Entry points (controller, server, sartor CLI)
 ├── internal/         # Private packages
+│   ├── apikey/       # API keys in the database
 │   ├── controller/   # Kubernetes controllers: when to analyze, and the results in status
+│   ├── database/     # Connection to PostgreSQL and its tables
 │   ├── engine/       # Analysis of one workload and write-back of its recommendation
 │   ├── gitops/       # Git operations
+│   ├── history/      # Recommendations and pull requests in the database
+│   ├── jobs/         # Work that one server at a time does
 │   ├── metrics/      # Clients of the metrics backends
 │   ├── recommender/  # Resource recommendation logic
-│   ├── server/       # REST API and MCP: parse requests and word the answers
+│   ├── server/       # REST APIs (api: v1, apiv2) and MCP: parse requests and word the answers
 │   ├── service/      # What the REST API and MCP have in common
 │   └── store/        # Reads and writes Tailorings and the settings they are analyzed with
 └── docs/             # Documentation
 ```
 
 `engine`, `service` and `store` don't import `controller` or `server`, and `server` doesn't import `controller`.
+
+The types and routes of the API v2 are generated: change `api/openapi/v2.yaml`, run `make generate-api`, and commit both. Within v2, only add to it. A migration in `internal/database/migrations` that was released never changes; add a new one that the previous version can work with.
 
 ### Naming Conventions
 

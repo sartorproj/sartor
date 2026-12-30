@@ -97,6 +97,17 @@ The tests only call paths under that project and never change its default branch
 
 The tests of `flux-kustomization` write-back in `internal/gitops/writer` also build the changed patches with `kustomize`, to show that the workload gets the values. `make kustomize` downloads it to `bin/kustomize`; `kustomize` from `PATH` works too. Without it this part is skipped, and `SARTOR_REQUIRE_KUSTOMIZE=1` makes the tests fail instead.
 
+### PostgreSQL
+
+The tests of everything that uses the database need a PostgreSQL server, from version 15. Give them a user that can create databases; each test creates its own and drops it at the end:
+
+```bash
+docker run --rm -d -p 5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18
+SARTOR_TEST_DATABASE_URL='postgres://postgres@localhost:5432/postgres?sslmode=disable' go test ./...
+```
+
+Without `SARTOR_TEST_DATABASE_URL` they are skipped, and `SARTOR_REQUIRE_POSTGRES=1` makes them fail instead. CI runs them with version 15 and 18.
+
 ### Target Kind Presets
 
 The tests in `internal/targetkind` compare the presets with the operators' own CRDs. `make upstream-crds` downloads the releases pinned in `hack/crds/sources.json` to `bin/crds`; without them these tests are skipped, and `SARTOR_REQUIRE_UPSTREAM_CRDS=1` makes them fail instead. `TestCluster` also needs envtest: it creates the resources in `testdata/samples.yaml` on an API server with those CRDs.
