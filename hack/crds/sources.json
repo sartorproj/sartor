@@ -52,6 +52,30 @@
     ]
   },
   {
+    "preset": "flux-helm",
+    "repository": "fluxcd/helm-controller",
+    "ref": "v1.7.3",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "path": "config/crd/bases/helm.toolkit.fluxcd.io_helmreleases.yaml",
+        "sha256": "6e2893d6de50837122a683d2b39de5db0f09f4a40176df3c206c66f2e1a68df1"
+      }
+    ]
+  },
+  {
+    "preset": "flux-kustomize",
+    "repository": "fluxcd/kustomize-controller",
+    "ref": "v1.10.3",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "path": "config/crd/bases/kustomize.toolkit.fluxcd.io_kustomizations.yaml",
+        "sha256": "dec77e391bff9307e47898d2d7448c5083a49b85700f6f870c7849449e11aad0"
+      }
+    ]
+  },
+  {
     "preset": "keda",
     "repository": "kedacore/keda",
     "ref": "v2.21.2",

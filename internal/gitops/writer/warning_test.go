@@ -73,3 +73,9 @@ func TestGeneratePRDescription_GitLab(t *testing.T) {
 	assert.NotRegexp(t, `(?i)pull request|\bPRs?\b`, gitlab)
 	assert.NotRegexp(t, `(?i)merge request|\bMRs?\b`, github)
 }
+
+func TestGeneratePRDescriptionDetailed_GitOps(t *testing.T) {
+	assert.NotContains(t, GeneratePRDescriptionDetailed(nil, PRDescriptionOptions{}), "[!WARNING]")
+	assert.Contains(t, GeneratePRDescriptionDetailed(nil, PRDescriptionOptions{GitOps: []string{"It is suspended.", "Two tools apply it."}}),
+		"> [!WARNING]\n> **A merge may not change the workload:**\n> - It is suspended.\n> - Two tools apply it.\n\n")
+}

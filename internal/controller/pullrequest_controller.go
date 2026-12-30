@@ -350,10 +350,7 @@ func setPRMerged(s *autoscalingv1alpha1.TailoringStatus, status metav1.Condition
 // PullRequestWording returns how the provider of the current pull request
 // calls it.
 func PullRequestWording(s *autoscalingv1alpha1.TailoringStatus) provider.Wording {
-	if c := findChange(s.Changes, s.PRNumber, s.PRUrl); c != nil {
-		return provider.WordingFor(c.Provider)
-	}
-	return provider.WordingFor("")
+	return provider.WordingFor(PullRequestProvider(s))
 }
 
 func pullRequestName(s *autoscalingv1alpha1.TailoringStatus) string {

@@ -249,9 +249,18 @@ func TestEnvtest_EveryPresetKind(t *testing.T) {
 		}},
 	}, nil)
 
+	atelier := &autoscalingv1alpha1.Atelier{}
+	require.NoError(t, k.client.Get(t.Context(), client.ObjectKey{Name: "default"}, atelier))
+	atelier.Spec.Flux = &autoscalingv1alpha1.FluxConfig{Enabled: true}
+	require.NoError(t, k.client.Update(t.Context(), atelier))
+
 	want := map[client.ObjectKey]string{} // the reason, or "" for an analysis
+	releases := map[client.ObjectKey]string{}
 	kinds := map[string]bool{}
 	for i, obj := range k.samples(t) {
+		release := fmt.Sprintf("release-%d", i)
+		obj.SetLabels(map[string]string{"helm.toolkit.fluxcd.io/name": release, "helm.toolkit.fluxcd.io/namespace": k.key.Namespace})
+		require.NoError(t, k.client.Update(t.Context(), obj))
 		d := k.registry.Lookup(obj.GroupVersionKind().GroupKind())
 		kinds[d.GroupKind().String()] = true
 		target := autoscalingv1alpha1.TargetRef{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Name: obj.GetName()}
@@ -267,7 +276,7 @@ func TestEnvtest_EveryPresetKind(t *testing.T) {
 				target.Component = v.Name
 			}
 			key := k.tailoring(t, fmt.Sprintf("%s-%d-%d", strings.ToLower(obj.GetKind()), i, j), target)
-			want[key] = ""
+			want[key], releases[key] = "", release
 		}
 	}
 	assert.Len(t, kinds, len(k.registry.Definitions()))
@@ -307,13 +316,17 @@ func TestEnvtest_EveryPresetKind(t *testing.T) {
 			assert.NotEqual(t, "added", c.Name, "%s can't set it", key.Name)
 		}
 		assert.Nil(t, condition(tl, ConditionTypeOwnedByResource))
+		assert.Equal(t, &autoscalingv1alpha1.GitOpsStatus{
+			Owners: []autoscalingv1alpha1.GitOpsOwner{{Tool: "flux", Kind: "HelmRelease", Namespace: k.key.Namespace, Name: releases[key]}},
+			Note: "Sartor needs the permission to get helmreleases.helm.toolkit.fluxcd.io to tell whether the Flux HelmRelease " +
+				k.key.Namespace + "/" + releases[key] + " is suspended.",
+		}, tl.Status.GitOps, key.Name)
 	}
 	time.Sleep(2 * time.Second)
 	for key, version := range versions {
 		assert.Equal(t, version, k.get(t, key).ResourceVersion, "%s was analyzed more than once", key.Name)
 	}
 
-	atelier := &autoscalingv1alpha1.Atelier{}
 	require.NoError(t, k.client.Get(t.Context(), client.ObjectKey{Name: "default"}, atelier))
 	assert.Len(t, atelier.Status.TargetKinds, len(k.registry.Definitions())+1)
 	for _, s := range atelier.Status.TargetKinds {

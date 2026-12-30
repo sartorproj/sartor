@@ -194,7 +194,7 @@ flowchart TB
 1. **Metrics Collection**: Controller queries Prometheus for CPU/memory usage patterns
 2. **Analysis**: Recommendation engine calculates optimal resources using configured strategy
 3. **PR Creation**: Changes are proposed via Git pull requests, or merge requests on GitLab (raw YAML, Helm, Kustomize, or Flux)
-4. **GitOps Sync**: After PR merge, Argo CD or Flux applies the change to the cluster, at once with a [webhook](docs/gitops-webhooks.md)
+4. **GitOps Sync**: After PR merge, Argo CD or Flux applies the change to the cluster, at once with a [webhook](docs/gitops-webhooks.md). Each Tailoring shows [which of them deploys the workload](docs/configuration.md#who-deploys-a-workload)
 5. **OOM Protection** (opt-in, `--enable-oom-patching`): Controller watches for OOMKilled pods and raises the memory limit of workloads that have a non-paused Tailoring
 
 ### Controller Behaviour

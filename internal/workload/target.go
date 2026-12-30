@@ -86,6 +86,8 @@ type Target struct {
 	// refuses to change its pod template.
 	Once bool
 
+	// object is the metadata of the resource; nil without a definition.
+	object metav1.Object
 	// scaled are the objects an autoscaler of the target can refer to.
 	scaled []metricsapi.Workload
 }
@@ -229,6 +231,7 @@ func (r Reader) resolveComponent(ctx context.Context, t *Target, obj *unstructur
 		return nil, fmt.Errorf("%w: %s %s/%s has no pods of its own", ErrNotFound, t.ID.Kind, t.ID.Namespace, t.ID.Name)
 	}
 	v := &views[i]
+	t.object = obj
 
 	t.scaled = []metricsapi.Workload{{Kind: t.ID.Kind, Name: t.ID.Name}}
 	generated, err := r.podSource(ctx, t, obj, v)
@@ -379,7 +382,7 @@ func (r Reader) template(ctx context.Context, ns string, ref *targetkind.Templat
 	if !targetkind.Builtin(ref.Kind) {
 		return nil, fmt.Errorf("%w: its pod template is in a %s, which is not supported", ErrInvalidTarget, ref.Kind)
 	}
-	pod, _, err := r.getPodSpec(ctx, ns, metricsapi.Workload{Kind: ref.Kind, Name: ref.Name})
+	_, pod, _, err := r.getPodSpec(ctx, ns, metricsapi.Workload{Kind: ref.Kind, Name: ref.Name})
 	if apierrors.IsNotFound(err) {
 		return nil, fmt.Errorf("%w: its pod template is in %s %s/%s, which does not exist", ErrNotFound, ref.Kind, ns, ref.Name)
 	}
@@ -566,7 +569,7 @@ func (r Reader) ReadTarget(ctx context.Context, src metricsapi.Source, t *Target
 		return r.Read(ctx, src, t.ID.Namespace, t.Metrics, logger)
 	}
 	view := &analysis.WorkloadView{
-		Current: containerResources(t.Containers), Containers: t.Containers, InitContainers: t.InitContainers,
+		Object: t.object, Current: containerResources(t.Containers), Containers: t.Containers, InitContainers: t.InitContainers,
 		MemorySettings: t.MemorySettings, Replicas: t.Replicas, RollingOut: t.RollingOut, Disagreeing: t.Disagreeing,
 		NoNewRuns:   t.Suspended || t.Once,
 		VPAPolicies: map[string][]scaling.VPAPolicy{},

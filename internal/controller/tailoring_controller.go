@@ -118,6 +118,10 @@ type TailoringReconciler struct {
 	// are not used with WorkloadSourceMetrics.
 	TargetKinds *targetkind.Registry
 
+	// OOMPatching is true when Sartor also raises memory limits in the cluster
+	// (--enable-oom-patching).
+	OOMPatching bool
+
 	// APIReader reads autoscalers without the cache; defaults to the client.
 	APIReader client.Reader
 
@@ -221,6 +225,7 @@ func (r *TailoringReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	currentResources := view.Current
 	ownerTargeted := r.checkOwner(ctx, tailoring, logger)
 	r.setWorkloadStatus(tailoring, view)
+	r.setGitOpsStatus(ctx, tailoring, atelier, target, view)
 
 	profile := r.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
 	if target.LastRuns() > 0 {

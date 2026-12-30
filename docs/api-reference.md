@@ -59,6 +59,7 @@ The server checks the Secret every 30 seconds, so keys can be added, replaced an
 | `metricsSource.message` | Why the last connection check failed: the message of the `MetricsSourceConnected` condition without users, passwords and URL query strings. Absent when connected and until the first check |
 | `metricsSource.preset` | Built-in queries of a `clickhouse` backend: `otel`, `prometheus-names` or `signoz` |
 | `prometheusUrl`, `prometheusConnected` | `spec.prometheus.url` and its connection status. `prometheusConnected` is `false` when Prometheus is not the backend |
+| `fluxEnabled` | `spec.flux.enabled` |
 
 `targetKinds` lists the [target kinds](target-kinds.md#configuration) besides Deployment, StatefulSet and DaemonSet, from `status.targetKinds` of the Atelier.
 
@@ -72,6 +73,8 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 |-------|-------------|
 | `targetGroup`, `targetComponent` | API group of the target unless it is `apps`, and its component, for [target kinds](target-kinds.md); otherwise absent |
 | `readyCondition` | Status of the `Ready` condition (`True`, `False`, or empty) |
+| `gitProvider` | Type of the Git provider that the last pull or merge request is on, such as `github`; absent without one and when it is not known |
+| `gitOps` | `status.gitOps`: the GitOps tools that deploy the workload (`owners`, `[]` when none was found), `warnings` and `note`; see [Who deploys a workload](configuration.md#who-deploys-a-workload). Absent before the first analysis and when it was not checked |
 | `notReadyReason`, `notReadyMessage` | Why `readyCondition` is not `True`: the reason and message of the condition that explains it. Absent when it is `True` and before the first analysis attempt. When several conditions are `False`, the first of these is used, because an analysis stops there and the later ones are left from an earlier analysis: no Atelier (`AtelierNotFound`), missing target (`TargetNotFound`), a target that can't be used (`InvalidTarget`, `TargetForbidden`), failed analysis (the reasons of `analyzedReason`), and what stopped the write-back (`PodsDisagree`, `WriteBackFailed`, `PullRequestForOtherTarget`, `OwnerTargeted`, `TargetImmutable`, `ResourcesOverridden`) |
 | `analyzedCondition` | Status of the `Analyzed` condition; absent before the first analysis attempt |
 | `analyzedReason` | Reason of the `Analyzed` condition, for example `AnalysisComplete`, `FitProfileFallback`, `InvalidAnalysisWindow`, `MetricsQueryError` or `NoMetrics` |
@@ -102,6 +105,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `status.lastAnalysis.podSecondsPerDay` | Instead of `replicas` for [jobs](target-kinds.md#savings): how long all pods together ran per day, on average over the analysis window. `0` when no other run is expected; unset when unknown. The analytics endpoints use `podSecondsPerDay / 86400`, the average number of running pods, wherever they multiply by the replicas. |
 | `status.lastAnalysis.runs` | For [jobs](target-kinds.md#which-runs-count), the runs the recommendation is based on: `considered`, of which `complete`, `withoutSamples`, `failed` and `unfinished`, and the start of the oldest one (`from`). |
 | `TargetFound` condition, `status.targetFound` | Whether the last analysis attempt found the target workload. `False` with reason `TargetNotFound` when it was deleted or renamed, when it could not be read, or, in metrics-only mode (`--workload-source=metrics`), when it has no Pending or Running pods or no kube-state-metrics series. A deleted or recreated target is noticed at the next scheduled analysis (`status.nextAnalysisTime`). While it is `False`, the workload is left out of the savings totals, the number of under-provisioned workloads and the fleet view. |
+| `status.gitOps` | Which GitOps tools deploy the workload; see [Who deploys a workload](configuration.md#who-deploys-a-workload). |
 | `status.podSource` | What creates the pods of a [target kind](target-kinds.md) with a definition: `kind`, `names`, and `through` (`ReplicaSet`, `Job` or `Itself`) when it is no Deployment, StatefulSet or DaemonSet. Unset otherwise. |
 | `OwnedByResource` condition | `True` when a resource with a target kind definition [generated the target](target-kinds.md#generated-workloads), or takes its pod template from it; the message names it. Absent otherwise. |
 | `status.observedTarget` | The workload that the last analysis and the rest of the status describe; see [Changing the target](#changing-the-target). |
