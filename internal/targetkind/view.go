@@ -184,7 +184,7 @@ func (c *Component) views(obj *unstructured.Unstructured, pods bool) ([]Componen
 		}
 		return []ComponentView{*v}, nil
 	}
-	items, err := c.ForEach.list(obj.Object, nil)
+	items, err := c.ForEach.list(obj.Object)
 	if err != nil {
 		return nil, err
 	}
@@ -305,9 +305,14 @@ func (c *Component) containers(obj *unstructured.Unstructured, at listItem) ([]C
 	return out, nil
 }
 
+const initContainers = "initContainers"
+
+// podContainers are the fields of a PodSpec with containers.
+var podContainers = []string{"containers", initContainers}
+
 func podSpecContainers(p Path, base Place, spec map[string]any) ([]ContainerView, error) {
 	var out []ContainerView
-	for _, field := range []string{"containers", "initContainers"} {
+	for _, field := range podContainers {
 		raw := spec[field]
 		if raw == nil {
 			continue
@@ -328,7 +333,7 @@ func podSpecContainers(p Path, base Place, spec map[string]any) ([]ContainerView
 			if v.Name == "" {
 				return nil, fmt.Errorf("%s.%s: item %d has no name", p, field, i)
 			}
-			if field == "initContainers" {
+			if field == initContainers {
 				v.Sidecar = ptr.Deref(v.RestartPolicy, "") == corev1.ContainerRestartPolicyAlways
 				v.Init = !v.Sidecar
 			}

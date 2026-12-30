@@ -253,7 +253,7 @@ func (r *Registry) Intermediate(kind string) (Intermediate, bool) {
 // PodSpecs returns the specs of the pods that an object of the kind creates; nil
 // when the definition doesn't say where they are.
 func (i Intermediate) PodSpecs(obj *unstructured.Unstructured) ([]corev1.PodSpec, error) {
-	pods, err := i.Pods.list(obj.Object, nil)
+	pods, err := i.Pods.list(obj.Object)
 	if err != nil {
 		return nil, err
 	}

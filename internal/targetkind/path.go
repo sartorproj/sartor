@@ -167,8 +167,8 @@ func (p Path) object(root, item map[string]any) (map[string]any, error) {
 	return typed[map[string]any](p, root, item, "an object")
 }
 
-func (p Path) list(root, item map[string]any) ([]any, error) {
-	return typed[[]any](p, root, item, "a list")
+func (p Path) list(root map[string]any) ([]any, error) {
+	return typed[[]any](p, root, nil, "a list")
 }
 
 // typed returns the value at the path, or the zero value when it is absent.

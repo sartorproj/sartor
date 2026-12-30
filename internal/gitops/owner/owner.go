@@ -51,9 +51,9 @@ const (
 	argoCDInstance   = "argocd.argoproj.io/instance"
 )
 
-// fluxKinds are the resources of Flux that apply others. A HelmRelease comes
+// FluxKinds are the resources of Flux that apply others. A HelmRelease comes
 // first: when a workload has the labels of both, it is the direct owner.
-var fluxKinds = []targetkind.Object{
+var FluxKinds = []targetkind.Object{
 	{Group: groupHelm, Kind: kindHelmRelease, Resource: "helmreleases", Versions: []string{"v2", "v2beta2", "v2beta1"}},
 	{Group: groupKustomize, Kind: kindKustomization, Resource: "kustomizations", Versions: []string{"v1", "v1beta2"}},
 }
@@ -82,7 +82,7 @@ func Detect(gk schema.GroupKind, obj metav1.Object) []autoscalingv1alpha1.GitOps
 }
 
 func detectFlux(labels map[string]string) *autoscalingv1alpha1.GitOpsOwner {
-	for _, k := range fluxKinds {
+	for _, k := range FluxKinds {
 		name, namespace := labels[k.Group+"/name"], labels[k.Group+"/namespace"]
 		if name != "" && namespace != "" {
 			return &autoscalingv1alpha1.GitOpsOwner{Tool: autoscalingv1alpha1.GitOpsToolFlux, Kind: k.Kind, Namespace: namespace, Name: name}
@@ -311,8 +311,8 @@ func (c *check) checkApplier(ctx context.Context, obj *unstructured.Unstructured
 
 // get reads a resource of Flux, or returns nil and says why in the note.
 func (c *check) get(ctx context.Context, o autoscalingv1alpha1.GitOpsOwner) *unstructured.Unstructured {
-	i := slices.IndexFunc(fluxKinds, func(k targetkind.Object) bool { return k.Kind == o.Kind })
-	k := fluxKinds[i]
+	i := slices.IndexFunc(FluxKinds, func(k targetkind.Object) bool { return k.Kind == o.Kind })
+	k := FluxKinds[i]
 	obj, err := k.Read(ctx, c.Flux, types.NamespacedName{Namespace: o.Namespace, Name: o.Name})
 	switch {
 	case err == nil:

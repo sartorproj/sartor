@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -189,6 +190,23 @@ func Parse(r Runtime, value, source string) Result {
 		}
 	}
 	return Result{Caps: d.effective(), Warnings: d.warnings}
+}
+
+// Relevant returns the part of a setting for Parse that Parse reads. The rest can
+// be anything, also secret.
+func Relevant(r Runtime, value string) string {
+	value = strings.TrimSpace(value)
+	switch {
+	case r == JVM && jvmSize.MatchString(value):
+		return value
+	case r == JVM:
+		return strings.Join(slices.DeleteFunc(tokens([]string{value}), func(t string) bool {
+			return !strings.HasPrefix(t, "-Xmx") && !strings.HasPrefix(t, "-XX:MaxHeapSize=")
+		}), " ")
+	case r == PostgreSQL && len(value) <= 64:
+		return value
+	}
+	return ""
 }
 
 type detector struct {

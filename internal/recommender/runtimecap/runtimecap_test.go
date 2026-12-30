@@ -17,6 +17,7 @@ limitations under the License.
 package runtimecap
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -316,6 +317,26 @@ func TestParse(t *testing.T) {
 		}
 		if bytes != tt.bytes {
 			t.Errorf("%s %q: %d bytes, want %d", tt.runtime, tt.value, bytes, tt.bytes)
+		}
+	}
+}
+
+func TestRelevant(t *testing.T) {
+	for _, tt := range []struct {
+		runtime     Runtime
+		value, want string
+	}{
+		{JVM, " 2g ", "2g"},
+		{JVM, "-Dpassword=x -Xms1g '-Xmx2g' -XX:MaxHeapSize=3g -Xmx$MAX", "-Xmx2g -XX:MaxHeapSize=3g -Xmx$MAX"},
+		{JVM, "password", ""},
+		{PostgreSQL, "1GB", "1GB"},
+		{PostgreSQL, "25 percent", "25 percent"},
+		{PostgreSQL, strings.Repeat("x", 65), ""},
+		{Go, "1GiB", ""},
+	} {
+		assert.Equal(t, tt.want, Relevant(tt.runtime, tt.value))
+		if len(tt.value) <= 64 {
+			assert.Equal(t, Parse(tt.runtime, tt.value, "x"), Parse(tt.runtime, Relevant(tt.runtime, tt.value), "x"))
 		}
 	}
 }
