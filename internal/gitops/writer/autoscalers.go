@@ -502,13 +502,13 @@ func adjustScaledObject(f *yamlFile, spec *yaml.Node, name string, before, after
 			continue
 		}
 		next := int64(math.Max(1, math.Round(value*oldReq/newReq)))
-		newValue := strconv.FormatInt(next, 10)
-		if newValue == scalarValue(valueNode) {
+		oldValue, newValue := scalarValue(valueNode), strconv.FormatInt(next, 10)
+		if newValue == oldValue {
 			continue
 		}
 		f.setScalar(meta, "value", newValue)
 		note.Adjusted = true
-		note.Details = append(note.Details, fmt.Sprintf("%s: Utilization %s%% -> %s%%", label, scalarValue(valueNode), newValue))
+		note.Details = append(note.Details, fmt.Sprintf("%s: Utilization %s%% -> %s%%", label, oldValue, newValue))
 	}
 	note.KeepsScalingPoint = tracked > 0 && untracked == 0
 	if len(note.Details) == 0 {
