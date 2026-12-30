@@ -324,6 +324,28 @@ func TestRuns_CronJob(t *testing.T) {
 	assert.InDelta(t, 2, *app.CPULimit, 0)
 }
 
+// Every run is over before the next whole minute.
+func TestRuns_PodSecondsOfShortRuns(t *testing.T) {
+	s := newSimulation(t)
+	for i := range 120 {
+		start := 24*h + time.Duration(i)*m + 5*time.Second
+		name := fmt.Sprintf("report-%d", 28000000+i)
+		s.job(simulatedJob{name, "CronJob", "report", start, start + 5*m, "complete", start + 45*time.Second,
+			[]simulatedPod{{name: name + "-bbbbb", start: start, end: start + 45*time.Second, cores: 0.1, mib: 10}}})
+	}
+	w := Workload{Kind: "CronJob", Name: "report", Pods: metrics.PodsByJob}
+	for name, sel := range map[string]bool{"owners": true, "names": false} {
+		got, err := s.client(Config{}).newRunSelector("apps", w, 2*h)
+		require.NoError(t, err)
+		got.ownerJoin = sel
+		result := s.eval(got.podSecondsQuery(), []time.Duration{s.now})
+		require.Len(t, result[0], 1, name)
+		seconds, err := strconv.ParseFloat(result[0][0].value, 64)
+		require.NoError(t, err)
+		assert.InEpsilon(t, 120*45, seconds, 0.05, name)
+	}
+}
+
 // Without kube-state-metrics only the names of the pods tell the runs apart.
 func TestRuns_PodNames(t *testing.T) {
 	s := newSimulation(t)

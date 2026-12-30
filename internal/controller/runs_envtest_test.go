@@ -84,7 +84,7 @@ func (k *kindsEnv) runMetrics(r *http.Request, containers, value string) (result
 		}
 		result = append(result, map[string]any{"metric": metric, "value": []any{1234567890.0, value}})
 	}
-	if strings.HasPrefix(q, "60 * sum(") {
+	if strings.HasPrefix(q, "47 * sum(") {
 		add("604800") // One pod on average in the default window of a week.
 		return result, true
 	}

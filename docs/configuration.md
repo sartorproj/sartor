@@ -205,9 +205,9 @@ metricsSource:
 | `restarts` | `container`, `restarts`, `oom_kills`, `oom_events` (counted by the kernel), `last_oom` (unix seconds), `oom_memory` (bytes), `terminations` (1 when the reason of a termination is known) | Restarts and OOM kills |
 | `podSamples` | `pod`, `series`, `metric` (`pod_created`, or `replicaset_created` for a ReplicaSet of the Deployment, with `pod` empty), `t`, `v` (creation time in unix seconds; 0 when unknown, NaN where the series ended) | Samples `podHistory` is calculated from |
 | `podHistory` | `last_rollout`, `oldest_pod` (unix seconds), `pods`, `short_lived_pods`; NULL when unknown | Rollouts and pod lifetimes for the confidence |
-| `runJobs` | `job`, `created` (unix seconds), `state` (`Succeeded`, `Failed`, `Unfinished`, or anything else when unknown); no row when the Jobs are not known | Runs of [jobs](target-kinds.md#jobs) |
+| `runJobs` | `job`, `created` (unix seconds; before the window for a Job that is older), `state` (`Succeeded`, `Failed`, `Unfinished`, or anything else when unknown); no row when the Jobs are not known | Runs of [jobs](target-kinds.md#jobs) |
 | `runPods` | `pod`, `owner_kind` (`Job`; empty when unknown), `owner` (name), `created` (unix seconds; 0 when unknown) | Which run the pods belong to |
-| `runUsage` | `pod`, `container`, `first_sample`, `last_sample` (unix seconds), `samples` (how many), `cpu` (highest rate between two samples, cores), `mem` (highest, bytes) | Usage of the runs, and how long they took |
+| `runUsage` | `pod`, `container`, `first_sample`, `last_sample` (unix seconds), `samples` (how many), `cpu` (highest, cores), `mem` (highest, bytes) | Usage of the runs, and how long they took |
 | `terminationSamples` | `pod`, `container`, `metric` (`oom_killed` with 1 or 0, `terminated` for another reason, `memory_limit` or `memory_request`), `t`, `v` | Samples `runOOMKills` is calculated from |
 | `runOOMKills` | `container`, `oom_kills`, `last_oom` (unix seconds), `oom_memory` (bytes), `known` (1 when the reasons are reported) | OOM kills of containers that are not started again |
 | `workloadState` | `metric`, `labels` (a map), `value`: the latest values as series of kube-state-metrics, such as `kube_pod_container_resource_requests` | `--workload-source=metrics` |

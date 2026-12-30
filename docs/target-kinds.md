@@ -127,7 +127,7 @@ A container is measured when it is scraped: once for its memory, and twice for i
 
 ### Savings
 
-A job requests its resources only while its pods run, so its savings count only that time: `status.lastAnalysis.podSecondsPerDay` is how long all its pods together ran per day, on average over the analysis window. A CronJob whose pod runs for one hour a day saves 1/24 of what a Deployment with one replica would. For a job that is newer than the analysis window the average is too low, and so are the savings.
+A job requests its resources only while its pods run, so its savings count only that time: `status.lastAnalysis.podSecondsPerDay` is how long all its pods together ran per day, on average over the analysis window. A CronJob whose pod runs for one hour a day saves 1/24 of what a Deployment with one replica would. For a job that is newer than the analysis window the average is too low, and so are the savings. With ClickHouse the first seconds of a pod, before it is measured, are missing too.
 
 A suspended CronJob, a ScaledJob with the annotation `autoscaling.keda.sh/paused: "true"` and a Job of its own save nothing. A suspended CronJob or ScaledJob still gets a pull request, so that its values are right when it is resumed.
 

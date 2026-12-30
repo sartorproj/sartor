@@ -131,7 +131,7 @@ func TestAnalyze_RunConfidence(t *testing.T) {
 		message string
 	}{
 		{"two", metricsapi.RunHistory{Runs: succeeded(2)}, healthy(), autoscalingv1alpha1.ConfidenceLow,
-			[]string{autoscalingv1alpha1.ConfidenceFewRuns}, "Only 2 runs in the last 7 days could be measured until it succeeded. A longer analysis window has more runs."},
+			[]string{autoscalingv1alpha1.ConfidenceFewRuns}, "Only 2 runs in the last 7 days could be measured until they succeeded. A longer analysis window has more runs."},
 		{"three", metricsapi.RunHistory{Runs: succeeded(3)}, healthy(), autoscalingv1alpha1.ConfidenceMedium, []string{autoscalingv1alpha1.ConfidenceFewRuns}, ""},
 		{"started before the window", metricsapi.RunHistory{Runs: old}, healthy(), autoscalingv1alpha1.ConfidenceLow,
 			[]string{autoscalingv1alpha1.ConfidenceFewRuns}, "No run in the last 7 days"},

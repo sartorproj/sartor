@@ -1,14 +1,17 @@
 -- Usage of every container of the workload's pods in the whole window, also of
--- pods that ran for a short time. cpu is the highest rate between two samples:
--- a rate over a fixed window would be too low for a pod that ran for less. It is
--- NULL with one sample.
+-- pods that ran for a short time. cpu is the highest value the kubelet reports,
+-- or else the highest rate between two samples: a rate over a fixed window would
+-- be too low for a pod that ran for less, and is NULL with one sample. The rate
+-- comes second, because a collector can give a counter the time at which it
+-- asked for it instead of when it was measured. That is several seconds off,
+-- which matters between two samples.
 SELECT
     pod,
     container,
     minOrNullIf(t, metric = 'memory_bytes') AS first_sample,
     maxOrNullIf(t, metric = 'memory_bytes') AS last_sample,
     uniqExactIf(t, metric = 'memory_bytes') AS samples,
-    coalesce(maxOrNullIf(rate, metric = 'cpu_seconds'), maxOrNullIf(v, metric = 'cpu_cores')) AS cpu,
+    coalesce(maxOrNullIf(v, metric = 'cpu_cores'), maxOrNullIf(rate, metric = 'cpu_seconds')) AS cpu,
     maxOrNullIf(v, metric = 'memory_bytes') AS mem
 FROM (
     SELECT

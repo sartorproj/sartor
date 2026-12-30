@@ -19,6 +19,7 @@ package clickhouse
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -181,6 +182,8 @@ func TestRuns_CronJob(t *testing.T) {
 			return n.job(testJob{name, "CronJob", "report", age, kept, state, pods}, true)
 		}
 		for _, samples := range [][]sample{
+			// Kept from before the window, so it isn't a run without samples.
+			cron(28000000, 40*h, 30*h, metrics.RunSucceeded, runPod{name: "aaaaa", runs: 3 * m, cores: 5, mib: 999}),
 			cron(28000001, 22*h, h, metrics.RunSucceeded, runPod{name: "bbbbb", runs: 3 * m, cores: 3, mib: 900}),
 			// Deleted soon after it ended.
 			cron(28000002, 15*h, 3*m, metrics.RunSucceeded, runPod{name: "ccccc", start: time.Second, runs: 2 * m, cores: 0.5, mib: 100}),
@@ -238,6 +241,24 @@ func TestRuns_CronJob(t *testing.T) {
 		assert.InDelta(t, 200*mib, *app.OOMKillMemory, 0)
 		assert.WithinDuration(t, testNow.Add(-12*h+2*m), *app.LastOOMKill, 30*time.Second)
 	})
+}
+
+// The kubelet's own rate is right when the times of the counter are not.
+func TestRuns_KubeletCPU(t *testing.T) {
+	database := newDatabase(t, schemaOf(PresetOTel))
+	n := namings[slices.IndexFunc(namings, func(n naming) bool { return n.preset == PresetOTel })]
+	samples := n.job(testJob{"report-28000001", "CronJob", "report", 5 * time.Hour, time.Hour, metrics.RunSucceeded,
+		[]runPod{{name: "report-28000001-bbbbb", runs: 5 * time.Minute, cores: 1.9, mib: 100}}}, true)
+	for _, s := range slices.Clone(samples) {
+		if s.metric == n.cpu {
+			s.metric, s.value, s.temporality = "container.cpu.usage", 1, 0
+			samples = append(samples, s)
+		}
+	}
+	insert(t, database, samples)
+	got, err := newTestClient(t, Config{Database: database, Preset: n.preset}).GetRuns(t.Context(), "apps", report, 24*time.Hour, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"report-28000001 Succeeded 1 1 100"}, describeRuns(got.Runs))
 }
 
 func TestRuns_PodNames(t *testing.T) {

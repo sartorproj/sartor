@@ -116,10 +116,15 @@ func highestMemory(matchers string, over time.Duration) string {
 	return fmt.Sprintf(`max by (namespace, pod, container) (max_over_time(container_memory_working_set_bytes{%s}[%s]))`, matchers, formatDuration(over))
 }
 
-// cpuStep returns the resolution at which neighbouring samples are looked for.
-func cpuStep(over, shortest time.Duration, points int) time.Duration {
+// sampleStep returns the resolution at which every sample is looked for.
+func sampleStep(over, shortest time.Duration, points int) time.Duration {
 	return max(over/time.Duration(points), shortest).Round(time.Second)
 }
+
+// podSecondsStep is how often it is counted which pods run. Jobs start at whole
+// minutes, and a step that divides the time between two starts would see every
+// run at the same age, or never.
+const podSecondsStep = 47 * time.Second
 
 // podSecondsQuery returns how many seconds the pods ran in the window. Without
 // kube-state-metrics that is the time with fresh samples.
@@ -128,7 +133,8 @@ func (s runSelector) podSecondsQuery() string {
 	if !s.ownerJoin {
 		running = fmt.Sprintf(`time() - timestamp(container_memory_working_set_bytes{%s}) < 60`, s.matchers(containerMatchers...))
 	}
-	return fmt.Sprintf(`60 * sum(%s)`, s.scope(fmt.Sprintf(`count_over_time((max by (namespace, pod) (%s))[%s:1m])`, running, s.window)))
+	return fmt.Sprintf(`%d * sum(%s)`, int(podSecondsStep.Seconds()),
+		s.scope(fmt.Sprintf(`count_over_time((max by (namespace, pod) (%s))[%s:%s])`, running, s.window, formatDuration(podSecondsStep))))
 }
 
 var containerMatchers = []string{`container!=""`, `container!="POD"`}
@@ -290,7 +296,7 @@ func (c *Client) podsOfJobs(ctx context.Context, sel runSelector, jobs []metrics
 	usage := strings.Join(append([]string{pods}, containerMatchers...), ", ")
 
 	records := podRecords{}
-	if err := c.addUsage(ctx, records.of, highestMemory(usage, over), highestCPU(usage, over, cpuStep(over, 15*time.Second, 40000)), now); err != nil {
+	if err := c.addUsage(ctx, records.of, highestMemory(usage, over), highestCPU(usage, over, sampleStep(over, 15*time.Second, 40000)), now); err != nil {
 		return nil, err
 	}
 	owners, err := c.instantVector(ctx, fmt.Sprintf(`max by (pod, owner_kind, owner_name) (max_over_time(kube_pod_owner{%s}[%s]))`, pods, formatDuration(over)), now)
@@ -327,10 +333,11 @@ func (c *Client) podsOfJobs(ctx context.Context, sel runSelector, jobs []metrics
 func (c *Client) podsByName(ctx context.Context, sel runSelector, now time.Time, window time.Duration) ([]metrics.PodRecord, error) {
 	records := podRecords{}
 	pods := sel.matchers(containerMatchers...)
-	if err := c.addUsage(ctx, records.of, highestMemory(pods, window), highestCPU(pods, window, cpuStep(window, 15*time.Second, 10000)), now); err != nil {
+	if err := c.addUsage(ctx, records.of, highestMemory(pods, window), highestCPU(pods, window, sampleStep(window, 15*time.Second, 10000)), now); err != nil {
 		return nil, err
 	}
-	first, err := c.instantVector(ctx, fmt.Sprintf(`min by (pod) (min_over_time(timestamp(container_memory_working_set_bytes{%s})[%s:1m]))`, pods, sel.window), now)
+	first, err := c.instantVector(ctx, fmt.Sprintf(`min by (pod) (min_over_time(timestamp(container_memory_working_set_bytes{%s})[%s:%s]))`,
+		pods, sel.window, formatDuration(sampleStep(window, 15*time.Second, 40000))), now)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +389,7 @@ func (c *Client) highest(ctx context.Context, sel runSelector, now time.Time, wi
 	m := sel.matchers(containerMatchers...)
 	byContainer := func(expr string) string { return "max by (container) (" + sel.scope(expr) + ")" }
 	return c.addUsage(ctx, func(*model.Sample) *metrics.PodRecord { return total },
-		byContainer(highestMemory(m, window)), byContainer(highestCPU(m, window, cpuStep(window, time.Minute, 10000))), now)
+		byContainer(highestMemory(m, window)), byContainer(highestCPU(m, window, sampleStep(window, time.Minute, 10000))), now)
 }
 
 // runSignalQueries is safetyQueries for pods that end. Their counters start at

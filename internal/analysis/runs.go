@@ -143,9 +143,12 @@ func (r *runState) fewRuns(in *Input) *autoscalingv1alpha1.ConfidenceReason {
 	if r.complete < minRuns {
 		impact = 60
 	}
-	message := fmt.Sprintf("Only %s in the last %s could be measured until it succeeded.", countRuns(r.complete), spanText(in.Window))
-	if r.complete == 0 {
+	message := fmt.Sprintf("Only %s in the last %s could be measured until they succeeded.", countRuns(r.complete), spanText(in.Window))
+	switch r.complete {
+	case 0:
 		message = fmt.Sprintf("No run in the last %s could be measured until it succeeded.", spanText(in.Window))
+	case 1:
+		message = strings.Replace(message, "they succeeded", "it succeeded", 1)
 	}
 	if in.LastRuns > int(r.summary.Considered) {
 		message += " A longer analysis window has more runs."
