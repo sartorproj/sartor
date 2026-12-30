@@ -25,9 +25,17 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 )
 
-// maxStartupSpread bounds the window over which first analyses (new
-// Tailorings, or overdue ones after a controller start) are spread.
-const maxStartupSpread = 10 * time.Minute
+const (
+	// DefaultRequeueInterval is the retry interval after a failed reconciliation.
+	DefaultRequeueInterval = 5 * time.Minute
+	// DefaultAnalysisInterval is the default minimum time between analyses of
+	// an unchanged Tailoring (--analysis-interval).
+	DefaultAnalysisInterval = 6 * time.Hour
+
+	// maxStartupSpread bounds the window over which first analyses (new
+	// Tailorings, or overdue ones after a controller start) are spread.
+	maxStartupSpread = 10 * time.Minute
+)
 
 // spreadOffset returns the Tailoring's stable offset in [0, 1), used to spread
 // analyses of many Tailorings over time instead of querying all at once.

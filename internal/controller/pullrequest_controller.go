@@ -20,14 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -43,23 +40,10 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
-// Reasons of the PRMerged condition; ReasonIgnored is the fourth outcome.
 const (
-	// ReasonPullRequestOpen means the pull request awaits review.
-	ReasonPullRequestOpen = "PullRequestOpen"
-	// ReasonPullRequestMerged means the pull request was merged.
-	ReasonPullRequestMerged = "PullRequestMerged"
-	// ReasonPullRequestClosed means the pull request was closed without merging.
-	ReasonPullRequestClosed = "PullRequestClosed"
-	// ReasonPullRequestNotFound means the provider does not return the pull request.
-	ReasonPullRequestNotFound = "PullRequestNotFound"
-	// ReasonRateLimited means the provider's rate limit is reached.
-	ReasonRateLimited = "RateLimited"
-	// ReasonPullRequestCheckFailed means the last check failed for another reason.
-	ReasonPullRequestCheckFailed = "PullRequestCheckFailed"
-)
+	// PRCheckInterval is the interval to check PR status.
+	PRCheckInterval = 5 * time.Minute
 
-const (
 	// MinPRCheckInterval is the shortest accepted --pr-check-interval.
 	MinPRCheckInterval = time.Minute
 
@@ -200,15 +184,6 @@ func (r *PullRequestReconciler) handleEarlierCheckError(ctx context.Context, err
 	return ctrl.Result{}, err
 }
 
-// needsPullRequestCheck reports whether the Tailoring has a pull request whose
-// state can still change or whose merge is not recorded yet. Paused Tailorings
-// never touch Git.
-func needsPullRequestCheck(t *autoscalingv1alpha1.Tailoring) bool {
-	s := &t.Status
-	return t.DeletionTimestamp.IsZero() && !t.Spec.Paused && s.PRNumber != 0 &&
-		(s.PRState != autoscalingv1alpha1.PRStateMerged || needsMergeRecord(s) || len(openEarlierChanges(s)) > 0)
-}
-
 // fetchPullRequest asks the provider for a pull request of the Tailoring and
 // also returns the provider's name.
 func (r *PullRequestReconciler) fetchPullRequest(
@@ -291,74 +266,6 @@ func (r *PullRequestReconciler) handleCheckError(ctx context.Context, t *autosca
 		return ctrl.Result{}, errors.Join(err, record(ReasonPullRequestCheckFailed,
 			fmt.Sprintf("%s could not be checked; the last known state is kept: %v", name, err)))
 	}
-}
-
-// applyPullRequest copies the provider's view of the pull request to the status.
-func applyPullRequest(s *autoscalingv1alpha1.TailoringStatus, pr *provider.PullRequest) {
-	name := pullRequestName(s)
-	s.PRState = autoscalingv1alpha1.PRState(pr.State)
-	s.Ignored = isIgnored(pr)
-	s.MergedAt = mergeTime(pr)
-	record := func(status metav1.ConditionStatus, reason, message string) {
-		if pr.Warning != "" {
-			message += ". Sartor " + pr.Warning
-		}
-		setPRMerged(s, status, reason, message)
-	}
-
-	switch {
-	case pr.State == provider.StateMerged:
-		message := name + " was merged"
-		if s.MergedAt != nil {
-			message += " at " + s.MergedAt.UTC().Format(time.RFC3339)
-		}
-		record(metav1.ConditionTrue, ReasonPullRequestMerged, message)
-	case s.Ignored:
-		record(metav1.ConditionFalse, ReasonIgnored, fmt.Sprintf(
-			"%s was closed with the %s label: nothing is written to Git until the label is removed or the %s is reopened",
-			name, SartorIgnoreLabel, PullRequestWording(s).Name))
-	case pr.State == provider.StateClosed:
-		record(metav1.ConditionFalse, ReasonPullRequestClosed,
-			name+" was closed without merging: a new one can be opened after the cooldown")
-	default:
-		record(metav1.ConditionFalse, ReasonPullRequestOpen, name+" is open")
-	}
-}
-
-// isIgnored reports whether the pull request was rejected for good. The label
-// has no effect while the pull request is open or once it is merged.
-func isIgnored(pr *provider.PullRequest) bool {
-	return pr.State == provider.StateClosed && slices.Contains(pr.Labels, SartorIgnoreLabel)
-}
-
-// setCheckFailure explains a failed check without changing what is known about
-// the pull request: the condition keeps its status, or is Unknown.
-func setCheckFailure(s *autoscalingv1alpha1.TailoringStatus, reason, message string) {
-	status := metav1.ConditionUnknown
-	if c := meta.FindStatusCondition(s.Conditions, ConditionTypePRMerged); c != nil {
-		status = c.Status
-	}
-	setPRMerged(s, status, reason, message)
-}
-
-func setPRMerged(s *autoscalingv1alpha1.TailoringStatus, status metav1.ConditionStatus, reason, message string) {
-	meta.SetStatusCondition(&s.Conditions, metav1.Condition{
-		Type: ConditionTypePRMerged, Status: status, Reason: reason, Message: message,
-	})
-}
-
-// PullRequestWording returns how the provider of the current pull request
-// calls it.
-func PullRequestWording(s *autoscalingv1alpha1.TailoringStatus) provider.Wording {
-	return provider.WordingFor(PullRequestProvider(s))
-}
-
-func pullRequestName(s *autoscalingv1alpha1.TailoringStatus) string {
-	wording := PullRequestWording(s)
-	if s.PRUrl != "" {
-		return provider.Sentence(wording.Name) + " " + s.PRUrl
-	}
-	return provider.Sentence(wording.Numbered(s.PRNumber))
 }
 
 // patchStatus applies mutate to the Tailoring's status and sends only what it

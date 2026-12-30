@@ -63,12 +63,3 @@ func (e *Engine) setGitOpsStatus(
 		}
 	}
 }
-
-// PullRequestProvider returns the type of the Git provider that the pull
-// request in a status is on; empty when it is not known.
-func PullRequestProvider(s *autoscalingv1alpha1.TailoringStatus) string {
-	if c := findChange(s.Changes, s.PRNumber, s.PRUrl); c != nil {
-		return c.Provider
-	}
-	return ""
-}

@@ -17,12 +17,20 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"fmt"
 	"time"
 
+	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/targetkind"
+	"github.com/sartorproj/sartor/internal/workload"
 )
 
 // Engine analyzes Tailorings and writes the results back to Git. It does not
@@ -82,4 +90,104 @@ func (e *Engine) clock() time.Time {
 		return e.Now()
 	}
 	return time.Now()
+}
+
+// checkStatusWritable returns an error when the API server refuses status
+// updates because of an unreadable analysisWindow in the spec, as Kubernetes
+// before 1.33 does. Without a saved status every retry would analyze again,
+// and open another pull request after the last one was closed.
+func (e *Engine) checkStatusWritable(ctx context.Context, tailoring *autoscalingv1alpha1.Tailoring) error {
+	if tailoring.Spec.AnalysisWindow == nil {
+		return nil
+	}
+	if _, err := tailoring.Spec.AnalysisWindow.Parse(); err == nil {
+		return nil
+	}
+	if err := e.Status().Update(ctx, tailoring.DeepCopy(), client.DryRunAll); apierrors.IsInvalid(err) {
+		return err
+	}
+	return nil
+}
+
+// getAtelier retrieves the Atelier configuration.
+func (e *Engine) getAtelier(ctx context.Context) (*autoscalingv1alpha1.Atelier, error) {
+	atelierList := &autoscalingv1alpha1.AtelierList{}
+	if err := e.List(ctx, atelierList); err != nil {
+		return nil, fmt.Errorf("failed to list Ateliers: %w", err)
+	}
+
+	if len(atelierList.Items) == 0 {
+		return nil, fmt.Errorf("no Atelier found")
+	}
+
+	// Use the first Atelier (single Atelier per cluster)
+	return &atelierList.Items[0], nil
+}
+
+// analysisInput resolves the settings of the analysis of tailoring.
+// windowFallback says which analysis window could not be read, if any.
+func (e *Engine) analysisInput(
+	atelier *autoscalingv1alpha1.Atelier,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	target *workload.Target,
+	view *analysis.WorkloadView,
+	profile resolvedFitProfile,
+) (input analysis.Input, windowFallback string) {
+	window, windowFallback := analysis.ConfiguredWindow(tailoring, atelier)
+	safetyRails := SafetyRails(atelier)
+	applySafetyRailsOverride(&safetyRails, profile.safetyRails)
+	if target.Definition != nil {
+		safetyRails.RequireCPU()
+	}
+
+	return analysis.Input{
+		Namespace:           tailoring.TargetNamespace(),
+		Workload:            target.Metrics,
+		View:                *view,
+		Window:              window,
+		ExcludeContainers:   tailoring.Spec.ExcludeContainers,
+		Containers:          target.SizedContainers(),
+		LastRuns:            target.LastRuns(),
+		WriteBackType:       tailoring.Spec.WriteBack.Type,
+		Strategy:            profile.strategy,
+		Parameters:          profile.params,
+		EnablePeakDetection: profile.enablePeakDetection,
+		EnableNormalization: profile.enableNormalization,
+		Policy:              recommendationPolicy(atelier, tailoring),
+		SafetyRails:         safetyRails,
+		MinChangePercent:    MinChangePercent(atelier),
+		Profile:             profileOptions(tailoring, profile),
+		Now:                 e.clock,
+	}, windowFallback
+}
+
+// updateStatusAndRequeue persists the status after an analysis and schedules
+// the next one. The status write itself does not trigger a reconcile because
+// the controller only reacts to generation (spec) changes.
+func (e *Engine) updateStatusAndRequeue(
+	ctx context.Context,
+	tailoring, read *autoscalingv1alpha1.Tailoring,
+	logger logr.Logger,
+) (ctrl.Result, error) {
+	if err := e.saveAnalysis(ctx, tailoring, read); err != nil {
+		logger.Error(err, "Failed to update status")
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: max(e.analysisDueIn(tailoring), time.Second)}, nil
+}
+
+// handleReconcileError records a failed analysis and retries with exponential
+// backoff (persisted in the status, so restarts and spec edits keep it).
+func (e *Engine) handleReconcileError(
+	ctx context.Context,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	logger logr.Logger,
+	conditionType, reason, message string,
+) (ctrl.Result, error) {
+	e.setCondition(tailoring, conditionType, metav1.ConditionFalse, reason, message)
+	wait := e.scheduleRetry(tailoring)
+	if updateErr := e.Status().Update(ctx, tailoring); updateErr != nil {
+		logger.Error(updateErr, "Failed to update status")
+	}
+	return ctrl.Result{RequeueAfter: wait}, nil
 }

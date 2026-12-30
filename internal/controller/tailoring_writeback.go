@@ -44,6 +44,9 @@ import (
 )
 
 const (
+	// SartorIgnoreLabel is the label that indicates the PR should be ignored.
+	SartorIgnoreLabel = "sartor-ignore"
+
 	reasonWriteBackFailed = "WriteBackFailed"
 
 	// ReasonIgnored is the reason of the Ready and PRMerged conditions of a

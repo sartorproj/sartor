@@ -35,10 +35,6 @@ const (
 
 	// serviceAccountNamespaceFile holds the pod's namespace when running in-cluster.
 	serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-
-	// ReasonSecretNamespaceNotAllowed is the condition reason used when a
-	// secretRef points outside the controller namespace.
-	ReasonSecretNamespaceNotAllowed = "SecretNamespaceNotAllowed"
 )
 
 // SecretNamespaceError reports a secretRef the controller refuses to read.

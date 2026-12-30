@@ -22,15 +22,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/pattern"
+	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
 // ReasonRecommendedProfileApplied is set on the FitProfileResolved condition
@@ -122,4 +126,107 @@ func (e *Engine) matchingFitProfile(ctx context.Context, t *autoscalingv1alpha1.
 // appliedProfileText describes the settings auto mode used.
 func appliedProfileText(rec *autoscalingv1alpha1.ProfileRecommendation) string {
 	return fmt.Sprintf("the %s strategy recommended for its usage pattern %s (confidence %d%%)", rec.Strategy, rec.Pattern, rec.Confidence)
+}
+
+// resolvedFitProfile is the strategy configuration an analysis uses.
+type resolvedFitProfile struct {
+	// ref is the FitProfile as namespace/name.
+	ref                 string
+	strategy            string
+	params              map[string]interface{}
+	enablePeakDetection bool
+	enableNormalization bool
+	safetyRails         *autoscalingv1alpha1.SafetyRailsConfig
+	// fallback explains why the FitProfile could not be used as configured;
+	// empty when it was.
+	fallback string
+}
+
+// resolveFitProfile resolves the FitProfile reference and extracts its
+// configuration. A missing FitProfile falls back to the percentile strategy
+// with default parameters, invalid parameters to default parameters, and an
+// unknown strategy to the percentile strategy; fallback records why.
+func (e *Engine) resolveFitProfile(
+	ctx context.Context,
+	tailoring *autoscalingv1alpha1.Tailoring,
+	registry *strategy.StrategyRegistry,
+	logger logr.Logger,
+) resolvedFitProfile {
+	key := types.NamespacedName{Name: tailoring.Spec.FitProfileRef.Name, Namespace: tailoring.Spec.FitProfileRef.Namespace}
+	if key.Namespace == "" {
+		key.Namespace = tailoring.Namespace
+	}
+	res := resolvedFitProfile{
+		ref:      key.String(),
+		strategy: strategy.StrategyNamePercentile,
+		params:   map[string]interface{}{},
+	}
+
+	fitProfile := &autoscalingv1alpha1.FitProfile{}
+	if err := e.Get(ctx, key, fitProfile); err != nil {
+		logger.Error(err, "Failed to get FitProfile, falling back to the percentile strategy", "fitProfile", res.ref)
+		if apierrors.IsNotFound(err) {
+			res.fallback = fmt.Sprintf("FitProfile %s not found; using the percentile strategy with default parameters", res.ref)
+		} else {
+			res.fallback = fmt.Sprintf("FitProfile %s could not be read (%v); using the percentile strategy with default parameters", res.ref, err)
+		}
+		return res
+	}
+	res.safetyRails = fitProfile.Spec.SafetyRailsOverride
+
+	var fallbacks []string
+	if fitProfile.Spec.Parameters != nil && fitProfile.Spec.Parameters.Raw != nil {
+		var params map[string]interface{}
+		if err := json.Unmarshal(fitProfile.Spec.Parameters.Raw, &params); err != nil {
+			logger.Error(err, "Failed to parse FitProfile parameters, using default parameters", "fitProfile", res.ref)
+			fallbacks = append(fallbacks, fmt.Sprintf("FitProfile %s has invalid parameters (%v); using default parameters", res.ref, err))
+		} else if params != nil {
+			res.params = params
+		}
+	}
+
+	if _, ok := registry.Get(fitProfile.Spec.Strategy); ok {
+		res.strategy = fitProfile.Spec.Strategy
+	} else {
+		logger.Info("FitProfile references an unknown strategy, falling back to the percentile strategy",
+			"fitProfile", res.ref, "strategy", fitProfile.Spec.Strategy)
+		fallbacks = append(fallbacks, fmt.Sprintf("FitProfile %s references unknown strategy %q; using the percentile strategy", res.ref, fitProfile.Spec.Strategy))
+	}
+	res.fallback = strings.Join(fallbacks, "; ")
+
+	// Extract enable flags from parameters (for DSP strategy)
+	if enablePeak, ok := res.params["enablePeakDetection"].(bool); ok {
+		res.enablePeakDetection = enablePeak
+	}
+	if enableNorm, ok := res.params["enableNormalization"].(bool); ok {
+		res.enableNormalization = enableNorm
+	}
+	return res
+}
+
+// sizeRuns replaces the settings that don't fit pods that run to completion: a
+// forecast needs usage over time, and each run has only a peak.
+func (p *resolvedFitProfile) sizeRuns(kind string) {
+	if p.strategy == strategy.StrategyNamePercentile {
+		return
+	}
+	params := map[string]interface{}{}
+	if v, ok := p.params[analysis.ParamMaxChangePercent]; ok {
+		params[analysis.ParamMaxChangePercent] = v
+	}
+	text := fmt.Sprintf("the pods of a %s run to completion, so they are sized from the highest usage of the last runs and not with the %s strategy", kind, p.strategy)
+	if p.fallback != "" {
+		text = p.fallback + "; " + text
+	}
+	p.strategy, p.params, p.fallback = strategy.StrategyNamePercentile, params, text
+}
+
+// setFitProfileCondition records whether the FitProfile was used as configured.
+func (e *Engine) setFitProfileCondition(tailoring *autoscalingv1alpha1.Tailoring, profile resolvedFitProfile) {
+	if profile.fallback != "" {
+		e.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionFalse, ReasonFitProfileFallback, profile.fallback)
+		return
+	}
+	e.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionTrue, "FitProfileResolved",
+		fmt.Sprintf("Using FitProfile %s with the %s strategy", profile.ref, profile.strategy))
 }
