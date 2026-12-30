@@ -26,6 +26,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/provider/factory"
+	"github.com/sartorproj/sartor/internal/secretref"
 )
 
 // GitProviderFactory creates the Git provider selected by the config's type.
@@ -64,7 +65,7 @@ func newGitProvider(
 // Atelier. The provider validates its content.
 //
 // The Secret is fetched with a single GET and only from controllerNamespace
-// (see getCredentialSecret): the controller is granted "get" on Secrets in its
+// (see secretref.Get): the controller is granted "get" on Secrets in its
 // own namespace and nothing else, so a secretRef elsewhere is rejected before
 // any API call.
 func loadGitProviderConfig(
@@ -78,9 +79,9 @@ func loadGitProviderConfig(
 		return provider.Config{}, fmt.Errorf("gitProvider.secretRef.name is required")
 	}
 
-	secret, err := getCredentialSecret(ctx, reader, controllerNamespace, gp.SecretRef)
+	secret, err := secretref.Get(ctx, reader, controllerNamespace, gp.SecretRef)
 	if err != nil {
-		if IsSecretNamespaceError(err) {
+		if secretref.IsNamespaceError(err) {
 			return provider.Config{}, err
 		}
 		return provider.Config{}, fmt.Errorf("failed to get Git provider secret %s/%s: %w", controllerNamespace, gp.SecretRef.Name, err)

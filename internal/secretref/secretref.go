@@ -23,6 +23,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,6 +34,25 @@ import (
 // PodNamespaceEnv is the environment variable (set from the downward API)
 // holding the controller's namespace.
 const PodNamespaceEnv = "POD_NAMESPACE"
+
+// serviceAccountNamespaceFile holds the pod's namespace when running in-cluster.
+const serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// ResolveControllerNamespace returns the namespace the controller runs in:
+// $POD_NAMESPACE, else the in-cluster service account namespace file, else "".
+func ResolveControllerNamespace() string {
+	return resolveControllerNamespace(os.Getenv, os.ReadFile)
+}
+
+func resolveControllerNamespace(getenv func(string) string, readFile func(string) ([]byte, error)) string {
+	if ns := strings.TrimSpace(getenv(PodNamespaceEnv)); ns != "" {
+		return ns
+	}
+	if data, err := readFile(serviceAccountNamespaceFile); err == nil {
+		return strings.TrimSpace(string(data))
+	}
+	return ""
+}
 
 // NamespaceError reports a secretRef the controller refuses to read.
 type NamespaceError struct {

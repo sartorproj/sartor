@@ -40,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/redact"
+	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -210,7 +211,7 @@ func validateSecretRefs(atelier *autoscalingv1alpha1.Atelier, controllerNamespac
 		if ref == nil || ref.Name == "" {
 			continue
 		}
-		if _, err := secretKeyFor(controllerNamespace, *ref); err != nil {
+		if _, err := secretref.Key(controllerNamespace, *ref); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -225,7 +226,7 @@ func (r *AtelierReconciler) updateMetricsSourceStatus(atelier *autoscalingv1alph
 	status, reason, message := metav1.ConditionTrue, ReasonConnected, name+" connection successful"
 	switch {
 	case err == nil:
-	case IsSecretNamespaceError(err):
+	case secretref.IsNamespaceError(err):
 		status, reason, message = metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error()
 	default:
 		status, reason, message = metav1.ConditionFalse, "ConnectionFailed", fmt.Sprintf("Failed to connect to %s: %v", name, err)
@@ -274,7 +275,7 @@ func (r *AtelierReconciler) updateGitProviderStatus(atelier *autoscalingv1alpha1
 
 	status, reason, message := metav1.ConditionTrue, ReasonConnected, "Git provider connection successful"
 	switch expiry := connection.TokenExpiresAt; {
-	case IsSecretNamespaceError(err):
+	case secretref.IsNamespaceError(err):
 		status, reason, message = metav1.ConditionFalse, ReasonSecretNamespaceNotAllowed, err.Error()
 	case err != nil:
 		status, reason = metav1.ConditionFalse, "ConnectionFailed"
@@ -326,7 +327,7 @@ func (r *AtelierReconciler) checkArgoCDConnection(ctx context.Context, atelier *
 		cfg.ServerURL = atelier.Spec.ArgoCD.ServerURL
 
 		if atelier.Spec.ArgoCD.SecretRef != nil {
-			secret, err := getCredentialSecret(ctx, r.Client, r.ControllerNamespace, *atelier.Spec.ArgoCD.SecretRef)
+			secret, err := secretref.Get(ctx, r.Client, r.ControllerNamespace, *atelier.Spec.ArgoCD.SecretRef)
 			if err != nil {
 				logger.Error(err, "Failed to get ArgoCD secret")
 				return false

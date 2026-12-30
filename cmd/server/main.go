@@ -37,6 +37,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/controller"
+	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -108,7 +109,7 @@ func main() {
 		setupLog.Error(err, "invalid --workload-source")
 		os.Exit(1)
 	}
-	controllerNamespace := controller.ResolveControllerNamespace()
+	controllerNamespace := secretref.ResolveControllerNamespace()
 
 	origins := api.ParseOrigins(corsAllowedOrigins)
 	if enableCORS && len(origins) == 0 {

@@ -24,6 +24,7 @@ import (
 	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/recommender"
+	"github.com/sartorproj/sartor/internal/secretref"
 )
 
 // metricsSourceFailure returns the reason and message of the Analyzed
@@ -37,7 +38,7 @@ func metricsSourceFailure(atelier *autoscalingv1alpha1.Atelier, err error) (reas
 		return prefix + "ClientError", err.Error()
 	}
 	reason = prefix + "ConfigError"
-	if IsSecretNamespaceError(err) {
+	if secretref.IsNamespaceError(err) {
 		reason = ReasonSecretNamespaceNotAllowed
 	}
 	return reason, fmt.Sprintf("failed to get %s secret: %v", factory.DisplayName(atelier), err)

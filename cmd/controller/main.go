@@ -44,6 +44,7 @@ import (
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/oom"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
+	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/targetkind"
 	// +kubebuilder:scaffold:imports
 )
@@ -152,9 +153,9 @@ func main() {
 		targetKinds = nil
 	}
 
-	controllerNamespace := controller.ResolveControllerNamespace()
+	controllerNamespace := secretref.ResolveControllerNamespace()
 	if controllerNamespace == "" {
-		setupLog.Info("Controller namespace is unknown; credential Secrets cannot be read. Set " + controller.PodNamespaceEnv)
+		setupLog.Info("Controller namespace is unknown; credential Secrets cannot be read. Set " + secretref.PodNamespaceEnv)
 	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
