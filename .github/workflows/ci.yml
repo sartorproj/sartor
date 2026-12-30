@@ -28,13 +28,26 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Generate manifests
-        run: make manifests generate generate-api
+        run: make manifests generate generate-api generate-proto
 
       - name: Check for changes
         run: |
           git diff --exit-code config/
           git diff --exit-code api/
           git diff --exit-code internal/server/apiv2/
+
+      # Agents and servers of different versions talk to each other.
+      - name: Check the protocol of the agent
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          make lint-proto
+          git fetch --depth=1 origin "$BASE"
+          if git cat-file -e "$BASE:buf.yaml" 2>/dev/null; then
+            make breaking-proto PROTO_AGAINST=".git#ref=$BASE"
+          else
+            echo "The base has no protocol to compare with."
+          fi
 
   lint:
     name: Lint
