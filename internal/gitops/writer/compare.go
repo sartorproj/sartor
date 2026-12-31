@@ -62,21 +62,71 @@ type Subject struct {
 	// Into is the namespace that a HelmRelease, a Kustomization or an Application puts its
 	// resources in.
 	Into string
+	// Selected means that the target of a patch says what it is for. Then a field can be a regular
+	// expression, and an empty one stands for everything.
+	Selected bool
+	// Placed are the namespaces of other manifests in the file with the same kind and name. It is
+	// only set when Namespace is empty.
+	Placed []string
 }
 
-func subjectOf(n *yaml.Node) *Subject {
+func (c *comparison) subjectOf(n *yaml.Node) *Subject {
 	s := &Subject{EditedObject: EditedObject{Kind: scalarAt(n, "kind"), Name: scalarAt(n, "metadata", "name"), Namespace: scalarAt(n, "metadata", "namespace")}}
 	if s.Kind == "" {
 		return nil
+	}
+	if s.Namespace == "" {
+		s.Placed = c.placed[s.EditedObject]
 	}
 	for _, ref := range []string{"targetRef", "scaleTargetRef"} {
 		if name := scalarAt(n, "spec", ref, "name"); name != "" {
 			s.Scales = &EditedObject{Kind: cmp.Or(scalarAt(n, "spec", ref, "kind"), "Deployment"), Name: name}
 		}
 	}
-	s.Into = cmp.Or(scalarAt(n, "spec", "targetNamespace"), scalarAt(n, "spec", "destination", "namespace"))
+	switch s.Kind {
+	case "HelmRelease", kindKustomization:
+		s.Into = scalarAt(n, "spec", "targetNamespace")
+	case "Application":
+		s.Into = scalarAt(n, "spec", "destination", "namespace")
+	}
 	return s
 }
+
+// selected returns what the target of a patch selects. The patch itself can have any name then.
+func selected(target *yaml.Node) *Subject {
+	field := func(key string) string {
+		pattern := scalarAt(target, key)
+		if text := strings.ReplaceAll(pattern, `\`, ""); regexp.QuoteMeta(text) == pattern {
+			return text
+		}
+		return pattern
+	}
+	return &Subject{EditedObject: EditedObject{Kind: field("kind"), Name: field("name"), Namespace: field("namespace")}, Selected: true}
+}
+
+// placedIn returns the namespaces of the manifests in docs, by their kind and name.
+func placedIn(docs []*yaml.Node) map[EditedObject][]string {
+	out := map[EditedObject][]string{}
+	add := func(n *yaml.Node) {
+		if o := objectOf(n); o != nil && o.Namespace != "" {
+			key := EditedObject{Kind: o.Kind, Name: o.Name}
+			out[key] = append(out[key], o.Namespace)
+		}
+	}
+	for _, d := range docs {
+		add(d)
+		if root := followed(d); root != nil && root.Kind == yaml.MappingNode && isList(scalarAt(root, "kind")) {
+			if list := followed(findKey(root, "items")); list != nil && list.Kind == yaml.SequenceNode {
+				for _, item := range list.Content {
+					add(item)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func isList(kind string) bool { return strings.HasSuffix(kind, "List") }
 
 const (
 	maxCompared      = 1_000_000
@@ -96,11 +146,11 @@ func Compare(before, after []byte) ([]Edit, error) {
 		}
 		docs[i] = f.docs
 	}
-	c := &comparison{}
+	c := &comparison{placed: placedIn(docs[1])}
 	all, clear := pairDocuments(docs[0], docs[1])
 	for _, d := range all {
 		doc := cmpNode(d.after, d.before)
-		c.object, c.document, c.outer = objectOf(doc), 0, subjectOf(doc)
+		c.object, c.document, c.outer = objectOf(doc), 0, c.subjectOf(doc)
 		c.kind = scalarAt(doc, "kind")
 		if !clear {
 			c.document = d.number
@@ -118,6 +168,7 @@ type comparison struct {
 	// kind is that of the document, also when it has no name.
 	kind         string
 	outer, inner *Subject
+	placed       map[EditedObject][]string
 	edits        []Edit
 	seen         int
 }
@@ -344,12 +395,20 @@ func (c *comparison) sequences(path string, a, b *yaml.Node, depth int) error {
 	return nil
 }
 
-// within returns what an item of a list is for, if it is a resource of a List.
+// within returns what an item of a list is for, if it is a resource of a List or a patch with a
+// target.
 func (c *comparison) within(path string, item *yaml.Node) *Subject {
-	if path != "items" || !strings.HasSuffix(c.kind, "List") {
-		return nil
+	switch {
+	case path == "items" && isList(c.kind):
+		return c.subjectOf(item)
+	case c.kind == kindKustomization && (path == "spec.patches" || path == "spec.patchesJson6902"):
+		if item = followed(item); item != nil && item.Kind == yaml.MappingNode {
+			if target := followed(findKey(item, "target")); target != nil && target.Kind == yaml.MappingNode {
+				return selected(target)
+			}
+		}
 	}
-	return subjectOf(item)
+	return nil
 }
 
 // items returns the items of a list by what identifies them, or nil when that isn't possible.
@@ -499,7 +558,10 @@ func (c *comparison) texts(path string, a, b []*yaml.Node, depth int) error {
 		}
 		around := c.inner
 		if around == nil && c.kind == kindKustomization {
-			c.inner = subjectOf(cmpNode(d.after, d.before))
+			c.inner = c.subjectOf(cmpNode(d.after, d.before))
+			if c.inner != nil {
+				c.inner.Placed = nil // The patch can be for one of them.
+			}
 		}
 		err := c.compare(at, d.before, d.after, depth+1)
 		if c.inner = around; err != nil {

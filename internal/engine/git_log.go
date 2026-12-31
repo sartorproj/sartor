@@ -240,6 +240,12 @@ func (e *Engine) closeLow(
 	}
 }
 
+// NotClosed tells whether the open pull request was too low and could not be closed.
+func NotClosed(status *autoscalingv1alpha1.TailoringStatus) bool {
+	check := meta.FindStatusCondition(status.Conditions, ConditionTypePRNeedsCheck)
+	return check != nil && strings.HasPrefix(check.Message, notToMerge)
+}
+
 // withdrawWarning removes what CloseLow has written into the description of the open pull request
 // when its values aren't too low any more. It returns what is wrong when that didn't work.
 func (e *Engine) withdrawWarning(

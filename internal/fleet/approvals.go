@@ -276,7 +276,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	case p.known.err != nil:
 		return gate{}, p.known.err
 	}
-	if len(p.known.edits) == 0 {
+	if p.needless() {
 		return p.nothingToWrite(ctx, content)
 	}
 	content.FileChanges = p.known.edits
@@ -292,6 +292,14 @@ func (p *proposal) changed(content approval.Content) string {
 		return "The policies or the override of the workload changed"
 	}
 	return p.last.Content.Moved(content)
+}
+
+// needless tells whether there is nothing to approve: Git has all values already, or only the open
+// pull request hasn't, which is about to be closed. When it couldn't be closed before, it needs them.
+func (p *proposal) needless() bool {
+	return !slices.ContainsFunc(p.known.edits, func(e writeback.FileEdit) bool {
+		return !e.OpenPullRequest || engine.NotClosed(&p.t.Status)
+	})
 }
 
 // nothingToWrite gives up because nobody has to approve what doesn't change anything.
@@ -365,7 +373,7 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 		return gate{unknown: unknown}, nil
 	case p.known.err != nil && (p.last.State != approval.Pending || p.closeLow == 0 && !gitAway(p.known.err)):
 		return gate{}, p.known.err
-	case p.known.err == nil && len(p.known.edits) == 0 && p.last.State == approval.Pending:
+	case p.known.err == nil && p.needless() && p.last.State == approval.Pending:
 		return p.nothingToWrite(ctx, p.last.Content)
 	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.edits) != nil:
 		content := p.last.Content
