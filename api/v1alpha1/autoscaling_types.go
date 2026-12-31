@@ -47,7 +47,10 @@ const (
 type AutoscalingPolicy struct {
 	// UtilizationTargets is keep (the default) to keep the Utilization targets
 	// of the HorizontalPodAutoscaler or ScaledObject, or convert to replace
-	// them with the amount they stand for. This version only shows what convert
+	// them with the amount they stand for, so that a lower request doesn't make
+	// the workload scale earlier. The cpu request then doesn't go below that
+	// amount, so convert can also recommend more than keep, mostly for nearly
+	// idle workloads. This version only shows what convert
 	// would do, in status.scaling.conversion: it changes neither the
 	// recommendation nor what is written to Git.
 	// +optional
@@ -69,7 +72,8 @@ type TargetConversionState string
 const (
 	// TargetConverted means that the recommendation includes the conversion.
 	TargetConverted TargetConversionState = "converted"
-	// TargetConvertible means that converting would allow a lower request.
+	// TargetConvertible means that converting would allow a lower request than
+	// the current one. It can still be higher than the recommendation.
 	TargetConvertible TargetConversionState = "convertible"
 	// TargetNotConvertible means that the target stays, see the reason.
 	TargetNotConvertible TargetConversionState = "notConvertible"
@@ -96,7 +100,7 @@ type TargetConversion struct {
 	Targets []ConversionTarget `json:"targets"`
 
 	// Containers are the values the containers would get for the resources
-	// with convertible targets.
+	// with convertible targets. They can be higher than the recommendation.
 	// +listType=atomic
 	// +optional
 	Containers []ConversionContainer `json:"containers,omitempty"`

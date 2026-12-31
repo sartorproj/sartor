@@ -92,7 +92,10 @@ spec:
                     description: |-
                       UtilizationTargets is keep (the default) to keep the Utilization targets
                       of the HorizontalPodAutoscaler or ScaledObject, or convert to replace
-                      them with the amount they stand for. This version only shows what convert
+                      them with the amount they stand for, so that a lower request doesn't make
+                      the workload scale earlier. The cpu request then doesn't go below that
+                      amount, so convert can also recommend more than keep, mostly for nearly
+                      idle workloads. This version only shows what convert
                       would do, in status.scaling.conversion: it changes neither the
                       recommendation nor what is written to Git.
                     enum:
@@ -2897,7 +2900,7 @@ spec:
                       containers:
                         description: |-
                           Containers are the values the containers would get for the resources
-                          with convertible targets.
+                          with convertible targets. They can be higher than the recommendation.
                         items:
                           description: ConversionContainer has the values of a container
                             after a conversion.

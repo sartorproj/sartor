@@ -156,9 +156,11 @@ func (e *Engine) setScalingPointCondition(
 	current map[string]autoscalingv1alpha1.ResourceRequirements,
 	keptBy map[string]bool,
 ) {
-	hasHPA := false
-	for _, a := range t.Status.Autoscalers {
-		hasHPA = hasHPA || a.Kind == autoscalingv1alpha1.AutoscalerKindHPA
+	hasHPA, fixed := false, true
+	for i := range t.Status.Autoscalers {
+		if a := &t.Status.Autoscalers[i]; a.Kind == autoscalingv1alpha1.AutoscalerKindHPA {
+			hasHPA, fixed = true, fixed && writeback.FixedReplicas(a)
+		}
 	}
 	if !hasHPA {
 		meta.RemoveStatusCondition(&t.Status.Conditions, ConditionTypeScalingPointShifted)
@@ -183,6 +185,10 @@ func (e *Engine) setScalingPointCondition(
 	moves := writeback.AlignedShift(aligned, updates, cur)
 	if len(shifted) == 0 {
 		switch {
+		case fixed:
+			e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionFalse, "ScalingPointKept",
+				"The minimum and maximum number of replicas are the same, so the targets of the HPA have no effect")
+			return
 		case len(aligned) > 0 && moves != "":
 			e.setCondition(t, ConditionTypeScalingPointShifted, metav1.ConditionTrue, "SizedForUtilizationTarget", sized+". "+moves)
 			return

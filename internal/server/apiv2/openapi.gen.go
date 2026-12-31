@@ -628,7 +628,11 @@ type AutoscalerFilter string
 type Autoscaling struct {
 	// Containers The values that the containers would get with the conversion, only for the
 	// resources whose targets are `convertible`. The recommendation has those
-	// without it.
+	// without it. These can be higher, because the cpu request then doesn't go
+	// below the usage at which pods are added. They are also at most
+	// `maxChangePercent` away from the current values where they are sized from
+	// usage. The recommendation for a percentage target isn't limited like that,
+	// only what is written to Git.
 	Containers *[]autoscalingv1alpha1.ConversionContainer `json:"containers,omitempty"`
 
 	// CPURequestFloor `scalingPoint` keeps the cpu request at or above the usage at which pods are
@@ -641,7 +645,8 @@ type Autoscaling struct {
 	Message *string `json:"message,omitempty"`
 
 	// Savings What the workload would save with the conversion, for all replicas
-	// together. It replaces `savings` of the workload and isn't added to it.
+	// together. It replaces `savings` of the workload and isn't added to it. It
+	// can be less than that: the conversion is for not scaling earlier.
 	// All containers that count there count here: those in `containers` with
 	// the values from there, the others with their recommendation. Negative
 	// when the requests go up in total. Absent when nothing is `convertible`,
@@ -651,13 +656,16 @@ type Autoscaling struct {
 
 	// UtilizationTargets `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
 	// `convert` replaces them with the amount they stand for, so that lower requests
-	// don't change when the workload scales. This version only shows what `convert`
+	// don't make the workload scale earlier. The cpu request then doesn't go below
+	// that amount, so `convert` can also recommend more than `keep`, mostly for
+	// nearly idle workloads. This version only shows what `convert`
 	// would do: it changes neither the recommendation nor what is written to Git.
 	UtilizationTargets UtilizationTargetMode `json:"utilizationTargets"`
 }
 
 // AutoscalingSavings What the workload would save with the conversion, for all replicas
-// together. It replaces `savings` of the workload and isn't added to it.
+// together. It replaces `savings` of the workload and isn't added to it. It
+// can be less than that: the conversion is for not scaling earlier.
 // All containers that count there count here: those in `containers` with
 // the values from there, the others with their recommendation. Negative
 // when the requests go up in total. Absent when nothing is `convertible`,
@@ -711,7 +719,8 @@ type AutoscalingTarget struct {
 	RequestBase *string                   `json:"requestBase,omitempty"`
 	Resource    AutoscalingTargetResource `json:"resource"`
 
-	// State `convertible` when converting would allow a lower request, `notConvertible`
+	// State `convertible` when converting would allow a lower request than the current
+	// one, which can still be higher than the recommendation, `notConvertible`
 	// or `waiting` with a `reason`, `fixed` when it is a fixed value already, and
 	// `converted` when the recommendation includes the conversion. This version
 	// doesn't return `converted`, because it doesn't change autoscalers.
@@ -728,7 +737,8 @@ type AutoscalerRef struct {
 // AutoscalingTargetResource defines model for AutoscalingTarget.Resource.
 type AutoscalingTargetResource string
 
-// AutoscalingTargetState `convertible` when converting would allow a lower request, `notConvertible`
+// AutoscalingTargetState `convertible` when converting would allow a lower request than the current
+// one, which can still be higher than the recommendation, `notConvertible`
 // or `waiting` with a `reason`, `fixed` when it is a fixed value already, and
 // `converted` when the recommendation includes the conversion. This version
 // doesn't return `converted`, because it doesn't change autoscalers.
@@ -1842,7 +1852,9 @@ type UsageSeries = service.UsageSeriesResponse
 
 // UtilizationTargetMode `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
 // `convert` replaces them with the amount they stand for, so that lower requests
-// don't change when the workload scales. This version only shows what `convert`
+// don't make the workload scale earlier. The cpu request then doesn't go below
+// that amount, so `convert` can also recommend more than `keep`, mostly for
+// nearly idle workloads. This version only shows what `convert`
 // would do: it changes neither the recommendation nor what is written to Git.
 type UtilizationTargetMode = autoscalingv1alpha1.UtilizationTargetMode
 
@@ -2143,8 +2155,8 @@ type WorkloadIdentity struct {
 
 // WorkloadList defines model for WorkloadList.
 type WorkloadList struct {
-	// ConvertedTotals What `totals` would be with every `convertible` target converted. Only with
-	// the filter `convertible=true`.
+	// ConvertedTotals What `totals` would be with every `convertible` target converted, which can
+	// be less. Only with the filter `convertible=true`.
 	ConvertedTotals *Amounts   `json:"convertedTotals,omitempty"`
 	Items           []Workload `json:"items"`
 

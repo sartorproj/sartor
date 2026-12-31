@@ -176,6 +176,28 @@ func TestConversion_CPU(t *testing.T) {
 	assert.Equal(t, "500m", recommended(conv)["app cpu request"], "sized like a workload that nothing scales: at most halved at once")
 }
 
+// TestConversion_CanBeHigherThanTheRecommendation: a nearly idle workload is
+// sized below the usage at which it scales now, a converted one isn't.
+func TestConversion_CanBeHigherThanTheRecommendation(t *testing.T) {
+	idle := app()
+	idle.cpuUsage = "100m"
+	src, in := scaledWorkload([]scaling.Metric{measured(percent("cpu", 60), "1")}, idle)
+	src.GetScalingSignalsFunc = func(context.Context, string, metricsapi.Workload, time.Duration) (*metricsapi.ScalingSignals, error) {
+		return &metricsapi.ScalingSignals{
+			Containers: map[string]metricsapi.UsageSignals{"app": {CPU: metricsapi.UsageStats{TotalMedian: ptr.To(0.3618)}}},
+			Replicas:   metricsapi.ReplicaHistory{Median: ptr.To(3.0)},
+		}, nil
+	}
+	conv, res := convertedOf(t, src, in)
+	assert.Equal(t, "201m", res.Recommendations[0].Requests.CPU.String(), "maxChangePercent doesn't limit it")
+	assert.Equal(t, autoscalingv1alpha1.TargetConvertible, conv.Targets[0].State, conv.Targets[0].Message)
+	assert.Equal(t, "600m", recommended(conv)["app cpu request"])
+
+	in.Conversion.CPURequestFloor = autoscalingv1alpha1.CPURequestFloorUsage
+	conv, _ = convertedOf(t, src, in)
+	assert.Equal(t, "500m", recommended(conv)["app cpu request"], "sized from usage, so maxChangePercent limits it")
+}
+
 func TestConversion_Memory(t *testing.T) {
 	src, in := scaledWorkload([]scaling.Metric{measured(percent("memory", 70), "1Gi")}, app())
 	conv, _ := convertedOf(t, src, in)
@@ -258,6 +280,16 @@ func TestConversion_FixedTarget(t *testing.T) {
 	in.View.Autoscalers[0].MinReplicas = ptr.To(int32(10))
 	_, res = convertedOf(t, src, in)
 	assert.Equal(t, -1, res.Recommendations[0].Limits.Memory.Cmp(*q("800Mi")), "nothing scales with fixed replicas")
+}
+
+// TestConversion_FixedTargetRaisesMemoryRequest: the request follows the limit,
+// which has to leave room up to the target.
+func TestConversion_FixedTargetRaisesMemoryRequest(t *testing.T) {
+	cart := scaledContainer{name: "app", cpuRequest: "100m", memoryRequest: "1Gi", memoryLimit: "2Gi", cpuUsage: "50m", memUsage: "384Mi"}
+	src, in := scaledWorkload([]scaling.Metric{fixed("memory", "1400Mi")}, cart)
+	_, res := convertedOf(t, src, in)
+	assert.Equal(t, "1680Mi", res.Recommendations[0].Limits.Memory.String())
+	assert.Equal(t, "1680Mi", res.Recommendations[0].Requests.Memory.String())
 }
 
 func TestConversion_Containers(t *testing.T) {

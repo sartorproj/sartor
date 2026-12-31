@@ -167,6 +167,13 @@ func TestAutoscalingSection(t *testing.T) {
 			notWant: []string{"scaling point shifts"},
 		},
 		{
+			name: "HPA with a fixed number of replicas",
+			req: Request{Path: "a.yaml", Updates: cpuUpdate("300m"), Autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{{
+				Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "api", UtilizationResources: []string{"cpu"},
+				MinReplicas: ptr.To(int32(3)), MaxReplicas: ptr.To(int32(3)),
+			}}},
+		},
+		{
 			name: "recommended VPA bounds for a VPA outside the file",
 			req: Request{Path: "values.yaml", Updates: cpuUpdate("300m"),
 				VPABounds: map[string]map[string]writer.VPABounds{"api": {"api": {MaxAllowed: &writer.ResourceValues{CPU: q("1")}}}},
