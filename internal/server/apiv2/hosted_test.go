@@ -51,11 +51,15 @@ const hostedSecret = "an-invented-signing-secret"
 // hosted receives what incident.io and PagerDuty send.
 type hosted struct{ *tester }
 
-func hostedTester(t *testing.T, db *database.DB) hosted {
+// hostedTester has both receivers, except those that are off.
+func hostedTester(t *testing.T, db *database.DB, off ...string) hosted {
 	t.Helper()
 	settings := map[string]string{
 		"SARTOR_INCIDENTIO_SIGNING_SECRET": "whsec_" + base64.StdEncoding.EncodeToString([]byte(hostedSecret)),
 		"SARTOR_INCIDENTIO_CLUSTER":        "east", "SARTOR_INCIDENTIO_CLUSTER_LABEL": "Zone cluster", "SARTOR_PAGERDUTY_SIGNING_SECRET": hostedSecret,
+	}
+	for _, name := range off {
+		delete(settings, name)
 	}
 	set := integration.Load([]integration.Provider{incidentio.Provider, pagerduty.Provider},
 		func(name string) (string, bool) { v, ok := settings[name]; return v, ok }, integration.Deps{})
@@ -265,10 +269,60 @@ func TestHosted_Credentials(t *testing.T) {
 	}
 	assert.Equal(t, before, contents(t, db), "nothing of it was stored")
 
-	// The same deliveries with the right signature are stored.
-	require.Equal(t, http.StatusAccepted, h.incidentIO("FORGED-I", "public_alert.alert_created_v1", hostedAlert("FORGED-I", "firing", "east")).Code)
-	require.Equal(t, http.StatusAccepted, h.pagerDuty("forged-p", "FORGED-P").Code)
-	after := contents(t, db)
-	assert.NotEqual(t, before["alerts"], after["alerts"])
-	assert.NotEqual(t, before["incidents"], after["incidents"])
+	// Up to that size, they are accepted.
+	for receiver, body := range bodies {
+		body += strings.Repeat(" ", maxDelivery-len(body))
+		assert.Equal(t, http.StatusAccepted, h.postRaw(receiver, body, "", signed(receiver, body, false)...).Code, receiver)
+	}
+	assert.NotEqual(t, before["alerts"], contents(t, db)["alerts"])
+	assert.NotEqual(t, before["incidents"], contents(t, db)["incidents"])
+}
+
+// The settings of a receiver say which cluster a signal is from. Without them, a
+// limited key sees no signals.
+func TestHosted_TurnedOff(t *testing.T) {
+	db := databasetest.New(t)
+	h := hostedTester(t, db)
+	_, err := db.Exec(t.Context(), "INSERT INTO clusters (name) VALUES ('east')")
+	require.NoError(t, err)
+	_, err = db.Exec(t.Context(), `INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component)
+		SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters`)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusAccepted, h.incidentIO("A1", "public_alert.alert_created_v1", hostedAlert("A1", "firing", "east")).Code)
+	require.Equal(t, http.StatusAccepted, h.pagerDuty("p1", "P1").Code)
+
+	all := newKey(t, db, access.Viewer)
+	limited := map[string][]string{
+		"cluster":   keyFor(t, db, apikey.Key{Role: access.Viewer, Clusters: []string{"east"}}),
+		"namespace": keyFor(t, db, apikey.Key{Role: access.Viewer, Clusters: []string{"east"}, Namespaces: []string{"shop"}}),
+	}
+	signals := func(h hosted, name string, want int, key []string) {
+		t.Helper()
+		var list AlertList
+		h.get("/alerts", &list, key...)
+		require.Len(t, list.Items, 1, name)
+		assert.Equal(t, want, list.Items[0].SignalCount, name)
+		var detail AlertDetail
+		h.get("/alerts/"+list.Items[0].ID, &detail, key...)
+		assert.Equal(t, want, detail.SignalCount, name)
+		assert.Len(t, detail.Signals, want, name)
+	}
+	for name, key := range limited {
+		signals(h, name, 1, key)
+	}
+
+	for receiver, secret := range map[string]string{"incidentio": "SARTOR_INCIDENTIO_SIGNING_SECRET", "pagerduty": "SARTOR_PAGERDUTY_SIGNING_SECRET"} {
+		// PagerDuty has no alerts yet, but the rule is the same for all receivers.
+		_, err := db.Exec(t.Context(), "UPDATE alerts SET receiver = $1", receiver)
+		require.NoError(t, err)
+		off := hostedTester(t, db, secret)
+		for name, key := range limited {
+			signals(off, receiver+" "+name, 0, key)
+			off.problem("/incidents", http.StatusForbidden, auth.CodeForbidden, key...)
+		}
+		signals(off, receiver+" all", 1, all)
+		var incidents IncidentList
+		off.get("/incidents", &incidents, all...)
+		assert.Equal(t, 1, incidents.Total, receiver)
+	}
 }

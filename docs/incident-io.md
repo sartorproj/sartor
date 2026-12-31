@@ -66,6 +66,7 @@ Without a key everything else works, but an alert or an incident whose end never
 - **Up to 64 attributes** of an alert are kept, first those that say what it is about. With 64 or more and none that names the cluster, API keys for some clusters or namespaces don't see the signal in the alert, and it isn't matched again later.
 - **Severity** comes from the attribute `Severity`, or else `Priority`. `Critical`, `Major`, `High`, `SEV0`, `SEV1`, `P0` and `P1` are `critical`. `Warning`, `Medium`, `Minor`, `SEV2`, `SEV3`, `P2` and `P3` are `warning`. `Low`, `Info`, `SEV4`, `SEV5`, `P4` and `P5` are `info`. Everything else is `unknown`.
 - **Together.** Alerts with the same title about the same workload are one alert in Sartor. When one fires again within 30 minutes after its end, it is the same alert with a higher `generation`.
+- **Without the receiver.** When it isn't set up any more, its alerts stay. API keys for some clusters or namespaces see no signals in them and `signalCount` is 0, because the settings say which cluster a signal is from.
 
 ## Incidents
 
