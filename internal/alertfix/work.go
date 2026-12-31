@@ -144,7 +144,7 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 		if err != nil {
 			return err
 		}
-		if c != nil && (c.Record.MergedAt != nil || c.Phase() == history.Ignored || c.Phase() == history.Proposed && a.row.proposal.Asked != nil) {
+		if c != nil && (c.Record.MergedAt != nil && carries(&c.Record, a.row.proposal.After) || c.Phase() == history.Ignored || c.Phase() == history.Proposed && a.row.proposal.Asked != nil) {
 			return nil // What became of it is read from the change.
 		}
 	}
@@ -340,7 +340,9 @@ func (f *Fixer) goOn(ctx context.Context, a *alert) (time.Duration, error) {
 			return 0, err
 		}
 		if c != nil {
-			if c.Phase() != history.Proposed && c.Phase() != history.Withdrawn {
+			switch phase := c.Phase(); {
+			case phase == history.Proposed, phase == history.Withdrawn:
+			case phase == history.Closed, phase == history.Ignored, carries(&c.Record, p.After):
 				return 0, f.settle(ctx, a.id, a.row.version, func(r *row) { r.proposal.Asked = nil })
 			}
 			if w := c.WaitingFor; w != nil && w.Until != nil && a.now.Before(*w.Until) {

@@ -448,3 +448,10 @@ func memory(v *autoscalingv1alpha1.ResourceValues) *resource.Quantity {
 	}
 	return v.Memory
 }
+
+func cpu(v *autoscalingv1alpha1.ResourceValues) *resource.Quantity {
+	if v == nil {
+		return nil
+	}
+	return v.CPU
+}

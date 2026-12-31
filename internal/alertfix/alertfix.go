@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -184,6 +185,9 @@ const (
 	// sendTimeout is how long one try can take, with the wait for an analysis.
 	sendTimeout = 3 * time.Minute
 
+	// near is how far apart two values are that are the same to people.
+	near = 0.05
+
 	placeSQL = "md5(concat_ws('|', a.cluster_id, a.namespace, a.api_group, a.kind, a.name))"
 )
 
@@ -272,7 +276,11 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 		x.State, x.Reason, x.Message, x.Change = state, reason, message, c.ID
 		return true
 	}
-	switch c.Phase() {
+	phase := c.Phase()
+	if phase != history.Proposed && phase != history.Ignored && !carries(&c.Record, r.proposal.After) {
+		return false
+	}
+	switch phase {
 	case history.Proposed:
 		if c.WaitingFor == nil {
 			return link(AlreadyOpen, "Waiting", "Sartor is writing the change to Git")
@@ -295,6 +303,31 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 	var text string
 	x.Outcome, text = outcomeOf(&c.Record, r.proposal.After)
 	return link(NotPossible, "FixMerged", text)
+}
+
+// carries tells whether a change still has what the fix raises. The normal analysis writes to
+// the same pull request, and can want less. What isn't in the change was in Git before.
+func carries(c *autoscalingv1alpha1.ChangeRecord, after []autoscalingv1alpha1.ContainerResourcesRecord) bool {
+	found := false
+	for _, want := range after {
+		i := slices.IndexFunc(c.Written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool { return w.Name == want.Name })
+		if i < 0 {
+			continue
+		}
+		has := c.Written[i]
+		for _, p := range [][2]*resource.Quantity{
+			{memory(want.Limits), memory(has.Limits)}, {memory(want.Requests), memory(has.Requests)}, {cpu(want.Limits), cpu(has.Limits)}, {cpu(want.Requests), cpu(has.Requests)},
+		} {
+			if p[0] == nil || p[1] == nil {
+				continue
+			}
+			if p[1].AsApproximateFloat64() < p[0].AsApproximateFloat64()*(1-near) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
 
 // outcomeOf says whether a change that was merged has helped the containers that got more.
@@ -349,7 +382,7 @@ func alike(x, y *proposal) bool {
 	if len(x.After) != len(y.After) || len(x.Before) != len(y.Before) || (x.Target == nil) != (y.Target == nil) || x.Target != nil && *x.Target != *y.Target {
 		return false
 	}
-	near := func(a, b *resource.Quantity, most float64) bool {
+	alikeTo := func(a, b *resource.Quantity, most float64) bool {
 		if a == nil || b == nil {
 			return a == b
 		}
@@ -369,14 +402,14 @@ func alike(x, y *proposal) bool {
 				if w == nil {
 					w = &autoscalingv1alpha1.ResourceValues{}
 				}
-				if !near(v.CPU, w.CPU, most) || !near(v.Memory, w.Memory, most) {
+				if !alikeTo(v.CPU, w.CPU, most) || !alikeTo(v.Memory, w.Memory, most) {
 					return false
 				}
 			}
 		}
 		return true
 	}
-	return same(x.Before, y.Before, 0) && same(x.After, y.After, 0.05)
+	return same(x.Before, y.Before, 0) && same(x.After, y.After, near)
 }
 
 // asNoRaise returns why nothing is raised, or nil when err is about something else.

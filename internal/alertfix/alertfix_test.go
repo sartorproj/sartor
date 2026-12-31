@@ -645,6 +645,32 @@ func TestFix_GitAway(t *testing.T) {
 	}
 }
 
+// TestFix_EarlierChange has one of the normal analysis that Git never answered for. The fix
+// has to wait for that, and isn't that change.
+func TestFix_EarlierChange(t *testing.T) {
+	var git *faulty
+	w := newWorld(t, func(w *world) { git = &faulty{Provider: w.git}; w.provider = git })
+	x := w.ready()
+	git.set(&net.OpError{Op: "dial", Err: errors.New("connection refused")})
+	w.analyze()
+	require.Equal(t, []string{"sartor"}, w.texts("SELECT requested_by->>'name' FROM change_proposals"))
+
+	_, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.ErrorIs(t, err, ErrBusy)
+	waiting := w.fix()
+	assert.Equal(t, Pending, waiting.State)
+	assert.Empty(t, waiting.Change)
+	assert.Contains(t, waiting.Message, "somebody asked for this fix")
+
+	git.set(nil)
+	w.exec("UPDATE jobs SET run_at = now()")
+	done := w.again()
+	assert.Equal(t, AlreadyOpen, done.State, done.Message)
+	require.Len(t, w.git.PullRequests(), 1)
+	assert.Equal(t, []string{"somebody"}, w.texts("SELECT requested_by->>'name' FROM changes"))
+	assert.Contains(t, limitOf(w.file(branch)), "memory: 615Mi")
+}
+
 // TestFix_OpenPullRequest has one of the normal analysis, which wants less cpu.
 func TestFix_OpenPullRequest(t *testing.T) {
 	w := newWorld(t, func(w *world) { w.signals["oom_kills"], w.signals["oom_events"] = 0, 0 })
@@ -669,6 +695,37 @@ func TestFix_OpenPullRequest(t *testing.T) {
 	assert.Equal(t, w.git.PullRequests()[0].URL, c.Record.PRUrl)
 	assert.Equal(t, 1, w.number("SELECT count(*) FROM changes"))
 	assert.Equal(t, AlreadyOpen, w.fix().State)
+
+	// The normal analysis has replaced it with less since.
+	w.exec(`UPDATE changes SET record = jsonb_set(record, '{written,0,limits,memory}', '"520Mi"')`)
+	assert.Equal(t, Ready, w.fix().State)
+}
+
+func TestCarries(t *testing.T) {
+	values := func(memory, cpu string) []autoscalingv1alpha1.ContainerResourcesRecord {
+		l := &autoscalingv1alpha1.ResourceValues{}
+		if memory != "" {
+			l.Memory = new(resource.MustParse(memory))
+		}
+		if cpu != "" {
+			l.CPU = new(resource.MustParse(cpu))
+		}
+		return []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Limits: l}}}
+	}
+	for _, tt := range []struct {
+		written, after []autoscalingv1alpha1.ContainerResourcesRecord
+		want           bool
+	}{
+		{values("615Mi", ""), values("615Mi", ""), true},
+		{values("1Gi", "1"), values("615Mi", ""), true},
+		{values("600Mi", ""), values("615Mi", ""), true},
+		{values("520Mi", ""), values("615Mi", ""), false},
+		{values("", "1"), values("615Mi", "1"), true},
+		{values("", "1"), values("615Mi", ""), false},
+		{nil, values("615Mi", ""), false},
+	} {
+		assert.Equal(t, tt.want, carries(&autoscalingv1alpha1.ChangeRecord{Written: tt.written}, tt.after), "%+v", tt)
+	}
 }
 
 // TestFix_AlreadyInGit has somebody who gave it more, and that isn't live yet.

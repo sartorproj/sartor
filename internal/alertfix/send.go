@@ -282,7 +282,7 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 			r.state, r.reason, r.message, r.version, r.proposal.Asked = Blocked, refused.Reason, refused.Message, "", nil
 		})
 	case written != nil && written.Wait != nil:
-		message := "Git refused the change: " + written.Wait.Message
+		message := "Sartor can't write the change to Git: " + written.Wait.Message
 		err = &NotPossibleError{message}
 		keep(func(r *row) {
 			r.state, r.reason, r.message, r.version, r.proposal.Asked = Blocked, "GitRefused", message, "", nil

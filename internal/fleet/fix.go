@@ -35,6 +35,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
@@ -226,7 +227,8 @@ func (f *Fleet) writeFix(
 		out.Change, err = f.changeOf(ctx, x, out.Result, err)
 	case out.Wait != nil:
 		p, failed := history.ProposalOf(ctx, f.DB, history.JobRef{Kind: analysisKind, Key: keyOf(home.ID, x.Key)})
-		if p != nil {
+		// While Git doesn't say what became of an earlier change, that one stays instead.
+		if by := actor.From(ctx); p != nil && p.RequestedBy != nil && p.RequestedBy.Kind == by.Kind && p.RequestedBy.ID == by.ID {
 			out.Change = p.ID
 		}
 		err = errors.Join(err, failed)
