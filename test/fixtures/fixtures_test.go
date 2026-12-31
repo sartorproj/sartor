@@ -56,9 +56,14 @@ var tokens = map[string]*regexp.Regexp{
 	"model provider key":      regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{32,}`),
 }
 
-// known are values that look real and aren't.
+// refused is a test with values that a similar check has to refuse.
+const refused = "internal/integration/integrationtest/suite_test.go"
+
+// known are values that look real and aren't. With the path of a file before
+// the value, it is only known in that file.
 var known = map[string]string{
 	"whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw": "the example in the specification of Standard Webhooks",
+	"whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3": "0123456789abcdef01234567",
 
 	"onsi.github.io":     "documentation of the test framework",
 	"github.company.com": "stands for a self-managed server",
@@ -72,6 +77,10 @@ var known = map[string]string{
 	"ret@github.com":           "a password with an @",
 	"s3cret@gitlab.com":        "a password",
 	"x-oauth-basic@gitlab.com": "a password",
+
+	refused + ":acme":                  "an example of a real account",
+	refused + ":acme.io":               "an example of a real host",
+	refused + ":somebody@acme" + ".io": "an example of a real address",
 }
 
 var (
@@ -98,13 +107,14 @@ var owners = []string{
 
 // publicHosts belong to products and documentation, not to a user of them.
 var publicHosts = []string{
-	"akuity.io", "apache.org", "azure.com", "clickhouse.com", "datadoghq.com", "datadoghq.eu", "github.com",
+	"akuity.io", "apache.org", "azure.com", "clickhouse.com", "cloud.google.com", "datadoghq.com", "datadoghq.eu", "github.com",
 	"githubusercontent.com", "gitlab.com", "googleapis.com",
 	"incident.io", "k8s.io", "kubernetes.io", "microsoft.com", "opentelemetry.io", "pagerduty.com", "prometheus.io", "sartorproj.io", "slack.com",
 	"standardwebhooks.com",
 }
 
-var publicTenants = []string{"api", "app", "docs", "events", "hooks", "status", "www"}
+// publicTenants also has the regions of Datadog.
+var publicTenants = []string{"ap1", "ap2", "api", "app", "docs", "events", "hooks", "status", "us3", "us5", "www"}
 
 func reserved(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
@@ -132,8 +142,10 @@ func public(host string) bool {
 func problems(name, content string) []string {
 	var found []string
 	add := func(at int, what, value string) {
-		if _, ok := known[value]; ok {
-			return
+		for _, key := range []string{value, name + ":" + value} {
+			if _, ok := known[key]; ok {
+				return
+			}
 		}
 		// The value itself stays out of the log: it may be a secret.
 		found = append(found, fmt.Sprintf("%s:%d: %s (%d characters, starts with %.4q)", name, 1+strings.Count(content[:at], "\n"), what, len(value), value))
@@ -166,7 +178,7 @@ func problems(name, content string) []string {
 		}
 	}
 	for _, m := range slackIDs.FindAllStringIndex(content, -1) {
-		if id := content[m[0]:m[1]]; !invented.MatchString(id) {
+		if id := content[m[0]:m[1]]; !invented.MatchString(id) && !strings.Contains(id, "0123456789") {
 			add(m[0], "Slack ID", id)
 		}
 	}
@@ -318,13 +330,14 @@ func TestProblems(t *testing.T) {
 	}
 
 	for name, content := range map[string]string{
+		"counted up":            quoted("channel", "C"+"0123456789"),
 		"stand-ins":             "gh" + "p_test " + "xo" + "xb-example",
 		"repeated characters":   "gh" + "p_" + strings.Repeat("ab", 18),
 		"invented credential":   "xo" + "xb-1234567890-EXAMPLE" + random(24),
 		"commit":                `"sha": "` + hex(40) + `"`,
 		"example domains":       "https://api.example.com/ https://git.example/ dev@example.org",
 		"cluster addresses":     "http://prometheus:9090 http://prometheus.monitoring.svc:9090 http://10.0.0.1:8080 http://[::1]/",
-		"public API":            "https://api.pagerduty.com/incidents and app.datadoghq.com",
+		"public API":            "https://api.pagerduty.com/incidents and app.datadoghq.com and us5.datadoghq.com",
 		"example account":       "https://example-team.slack.com/archives/C000000001",
 		"repository":            "git@github.com:example/repo.git",
 		"label of a Kubernetes": "app.kubernetes.io/name: example",
@@ -332,6 +345,12 @@ func TestProblems(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { assert.Empty(t, problems("file.txt", content)) })
 	}
+
+	for _, content := range []string{"see acme.pager" + "duty.com", "https" + "://acme" + ".io/x", "somebody@acme" + ".io"} {
+		assert.Empty(t, problems(refused, content))
+		assert.Len(t, problems("file.txt", content), 1, "only known in the other file")
+	}
+	assert.Len(t, problems(refused, "https"+"://other-acme"+".io/x"), 1, "nothing else is known there")
 
 	const incident = `{"event": {"agent": {"summary": "%s"}, "data": {"title": "Disk full", "assignees": [{"name": "%s"}]}}}`
 	assert.Len(t, problems("a.json", fmt.Sprintf(incident, "Jane"+" Doe", "John"+" Doe")), 2, "names below agent and assignees")
