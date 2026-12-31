@@ -164,7 +164,7 @@ func (c *calls) result(r *agentv1.CommandResult) {
 	}
 	delete(c.commands, r.GetId())
 	if r.GetError() != "" {
-		done <- errors.New(clean(r.GetError()))
+		done <- &RefusedError{clean(r.GetError())}
 		return
 	}
 	done <- nil

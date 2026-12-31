@@ -68,6 +68,11 @@ type Agents interface {
 	SendStatus(ctx context.Context, cluster string, result *agentv1.TailoringStatus) error
 	// Secure is for clusters with agentlink.CapabilityMark, before a write to Git.
 	Secure(ctx context.Context, cluster string) error
+	// The others are for clusters with agentlink.CapabilityApply. They return an *agents.RefusedError
+	// when the agent says no.
+	ApplyChange(ctx context.Context, cluster string, m *agentv1.ApplyChange) error
+	UndoChange(ctx context.Context, cluster string, m *agentv1.UndoChange) error
+	SetBrake(ctx context.Context, cluster string, m *agentv1.SetBrake) error
 }
 
 // Options configure a Fleet.
@@ -163,6 +168,8 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).Run(ctx, f.selection()) })
 	running.Go(func() { f.repeat(ctx, "let Tailorings take over from deleted ones", syncEvery, f.handOver) })
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
+	running.Go(func() { f.repeat(ctx, "follow what the agents apply", sendEvery, newFollower(f).follow) })
+	running.Go(func() { f.repeat(ctx, "tell the agents what to undo, pause or stop", sendEvery, f.sendOrders) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
 	running.Go(func() { f.repeat(ctx, "find out whether analyses are late", checkEvery, f.checkLate) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
@@ -310,10 +317,10 @@ func (f *Fleet) ready(ctx context.Context) ([]int64, error) {
 		return nil, err
 	}
 	here := f.queryable()
-	marking := f.Agents.Connected(agentlink.CapabilityMark)
+	marking, applying := f.Agents.Connected(agentlink.CapabilityMark), f.Agents.Connected(agentlink.CapabilityApply)
 	var ids []int64
 	for _, p := range places {
-		if f.WriteToGit && p.CanMark && !slices.Contains(marking, p.Name) {
+		if f.WriteToGit && (p.CanMark && !slices.Contains(marking, p.Name) || p.CanApply && !slices.Contains(applying, p.Name)) {
 			continue
 		}
 		// An agent that can't answer queries would never be ready, so the analysis
@@ -431,7 +438,7 @@ func (f *Fleet) prepare(
 	run.results = results
 	var git *gitLog
 	if f.WriteToGit {
-		git = &gitLog{fleet: f, results: results, job: history.JobRef{Kind: analysisKind, Key: keyOf(home.ID, key)}, home: home.Name}
+		git = &gitLog{fleet: f, run: run, results: results, job: history.JobRef{Kind: analysisKind, Key: keyOf(home.ID, key)}, home: home.Name}
 		run.git = git
 	}
 	results.record = f.recorder(home.Name, git)
@@ -465,6 +472,7 @@ func (f *Fleet) prepare(
 			return others, run.interrupted.note(ctx, err)
 		},
 	}
+	run.engine.Overlay = run.overlay
 	run.engine.Decide = func(
 		ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
 	) (*engine.Decided, error) {
@@ -477,11 +485,11 @@ func (f *Fleet) prepare(
 			before := t.DeepCopy()
 			git.pause = f.pauseOf(atelier)
 			git.again = func(ctx context.Context) (*engine.Decided, error) {
-				decided, _, err := f.decide(ctx, results, run.objects(), home.Name, before, atelier, object)
+				decided, _, err := f.decide(ctx, results, run.objects(), home.Name, before, atelier, object, git)
 				return decided, err
 			}
 		}
-		decided, rules, err := f.decide(ctx, results, run.objects(), home.Name, t, atelier, object)
+		decided, rules, err := f.decide(ctx, results, run.objects(), home.Name, t, atelier, object, git)
 		if git != nil {
 			git.rules = rules
 		}
@@ -515,6 +523,7 @@ func (f *Fleet) prepare(
 		}
 		run.engine.EnableGitWriteBack, run.engine.NewGitProvider, run.engine.Secrets = true, f.NewGitProvider, f.Kubernetes
 		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
+		run.engine.SendToAgent = git.sendToAgent
 		if lease != nil {
 			if err := git.findUnfinished(ctx, t); err != nil {
 				return nil, nil, err

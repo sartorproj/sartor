@@ -78,12 +78,14 @@ func (f *agentFlags) bind(fs *flag.FlagSet) {
 		})
 	fs.BoolVar(&f.analysis, "enable-analysis", false,
 		"Analyze the Tailorings of the clusters with an agent, and keep the results in the database. "+
-			"It writes nothing to Git without --enable-git-writeback. It needs --agent-ca-dir. "+
+			"It only recommends without --enable-git-writeback. It needs --agent-ca-dir. "+
 			"No controller may analyze the Tailorings of these clusters too.")
 	fs.DurationVar(&f.interval, "analysis-interval", engine.DefaultAnalysisInterval,
 		"The minimum time between two analyses of a Tailoring. Only used with --enable-analysis.")
 	fs.BoolVar(&f.writeToGit, "enable-git-writeback", false,
-		"Open pull requests with the recommendations for the clusters with an agent. It needs --enable-analysis. "+
+		"Allow changes in the clusters with an agent, of any kind: pull requests with the recommendations, and also "+
+			"changes that the agent applies without Git where a policy says so. Those need this flag too, but no Git "+
+			"provider. It needs --enable-analysis. "+
 			"Nothing is written for a workload while a pull request that a controller opened for it is open.")
 	fs.DurationVar(&f.checkInterval, "pr-check-interval", engine.PRCheckInterval,
 		"How often the state of an open pull request is checked. At least 1m. Only used with --enable-analysis.")

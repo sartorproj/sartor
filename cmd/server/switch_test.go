@@ -220,7 +220,7 @@ func TestSwitchToServer(t *testing.T) {
 			} {
 				refused := got.call(applyTool, arguments)
 				assert.True(t, refused.IsError)
-				assert.Contains(t, refused.Content[0].(*mcp.TextContent).Text, "doesn't write to Git")
+				assert.Contains(t, refused.Content[0].(*mcp.TextContent).Text, "also those that an agent applies without Git")
 			}
 		}
 

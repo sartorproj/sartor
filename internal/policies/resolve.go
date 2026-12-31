@@ -94,6 +94,14 @@ const (
 	BlockControllerRunning  = "controllerRunning"
 	BlockNoTailoring        = "noTailoring"
 	BlockSignInRequired     = "signInRequired"
+	// These are only for what the agent applies.
+	BlockNoApprover       = "noApprover"
+	BlockAgentCannotApply = "agentCannotApply"
+	BlockKindNotSupported = "kindNotSupported"
+	BlockKubernetesTooOld = "kubernetesTooOld"
+	BlockRequesterUnknown = "requesterUnknown"
+	BlockChangesPaused    = "changesPaused"
+	BlockChangesStopped   = "changesStopped"
 )
 
 // IgnoredMessage explains BlockIgnored.
@@ -121,6 +129,9 @@ type Input struct {
 	// Policies are all of them. Resolve finds those that apply.
 	Policies []Policy
 	Atelier  *autoscalingv1alpha1.Atelier
+	// PullRequestOpen is true while one of the workload is open. It is finished first, so the
+	// agent applies nothing until then.
+	PullRequestOpen bool
 }
 
 // Result is how a workload is sized, and what Sartor may do with it.
@@ -136,6 +147,9 @@ type Result struct {
 	// WriteBack is nil when nobody says where the resources are in Git.
 	WriteBack       *WriteBack
 	WriteBackSource *Source
+	// Agent is true when the agent of the cluster applies the next change, and false when it gets
+	// a pull request.
+	Agent bool
 }
 
 // layer is one source of settings.
@@ -163,6 +177,7 @@ func pointer[T any](name string, of func(*Settings) *T) field {
 // fields are all settings by name.
 var fields = []field{
 	pointer("analysisWindow", func(s *Settings) *string { return s.AnalysisWindow }),
+	pointer(settingApplyWith, func(s *Settings) *ApplyWith { return s.ApplyWith }),
 	pointer("autoscaling.cpuRequestFloor", func(s *Settings) *autoscalingv1alpha1.CPURequestFloor {
 		return s.Autoscaling.CPURequestFloor
 	}),
@@ -231,9 +246,24 @@ func Resolve(in Input) Result {
 		}
 		r.Settings = addSetting(r.Settings, f.name, values)
 	}
+	r.Agent = r.appliesWithAgent() && !in.PullRequestOpen
 	conflicts := r.resolveGuardrails(in)
 	r.resolveWrites(in, conflicts)
 	return r
+}
+
+// ApplyWith is how the next change gets to the workload.
+func (r *Result) ApplyWith() ApplyWith {
+	if r.Agent {
+		return ApplyWithAgent
+	}
+	return ApplyWithPullRequest
+}
+
+// appliesWithAgent tells whether the setting is agent and no guardrail forbids it.
+func (r *Result) appliesWithAgent() bool {
+	chosen := slices.ContainsFunc(r.Settings, func(s Setting) bool { return s.Name == settingApplyWith && s.Value.Value == ApplyWithAgent })
+	return chosen && !slices.ContainsFunc(r.Policies, func(p Policy) bool { only := p.guardrails().PullRequestOnly; return only != nil && *only })
 }
 
 func addSetting(settings []Setting, name string, values []Value) []Setting {
@@ -323,6 +353,7 @@ func defaults() Settings {
 		FitProfileMinConfidence: new(int32(autoscalingv1alpha1.DefaultFitProfileMinConfidence)),
 		AnalysisWindow:          new(fmt.Sprintf("%dd", analysis.DefaultWindow/day)),
 		MinChangePercent:        new(int32(analysis.DefaultMinChangePercent)),
+		ApplyWith:               new(ApplyWithPullRequest),
 		CooldownPeriod:          new(fmt.Sprintf("%dd", DefaultCooldown/day)),
 		Autoscaling:             Autoscaling{UtilizationTargets: new(autoscalingv1alpha1.UtilizationTargetsKeep)},
 		RecommendationPolicy: RecommendationPolicy{
@@ -377,11 +408,13 @@ func unless(v bool) int {
 
 const (
 	railMaxChange             = "maxChangePercent"
+	railAllowSelf             = "approval.allowSelf"
 	settingStrategyParameters = "strategyParameters"
+	settingApplyWith          = "applyWith"
 )
 
 var rails = []rail{
-	approvalRail("approval.allowSelf", func(a *ApprovalRule) any {
+	approvalRail(railAllowSelf, func(a *ApprovalRule) any {
 		if !a.Required {
 			return nil
 		}
@@ -409,7 +442,16 @@ var rails = []rail{
 	quantityRail("maxMemory", -1, func(g Guardrails) *resource.Quantity { return g.MaxMemory }),
 	quantityRail("minCPU", 1, func(g Guardrails) *resource.Quantity { return g.MinCPU }),
 	quantityRail("minMemory", 1, func(g Guardrails) *resource.Quantity { return g.MinMemory }),
+	{"pullRequestOnly", func(g Guardrails) any {
+		if g.PullRequestOnly != nil {
+			return *g.PullRequestOnly
+		}
+		return nil
+	}, func(a, b any) int { return unless(b.(bool)) - unless(a.(bool)) }},
 }
+
+// agentGuardrails always apply to what the agent applies. ApprovalFor does the same.
+var agentGuardrails = Guardrails{Approval: &ApprovalRule{Required: true, ExpiresAfter: DefaultApprovalTime}}
 
 // base returns the limits that applied before there were policies: those of the
 // Fit Profile, and then those of the Atelier.
@@ -445,6 +487,9 @@ func (r *Result) resolveGuardrails(in Input) (conflicts []string) {
 				}
 				values = append(values, Value{v, source})
 			}
+		}
+		if v := rail.of(agentGuardrails); r.Agent && v != nil && (rail.name != railAllowSelf || values == nil) {
+			values = append(values, Value{v, Source{Type: FromDefault}})
 		}
 		// The Fit Profile replaces the limit of the Atelier, also with a less
 		// strict one.
@@ -597,7 +642,7 @@ func (r *Result) resolveWrites(in Input, conflicts []string) {
 	if len(conflicts) > 0 {
 		block(BlockGuardrailConflict, nil, "No value fits all guardrails: %s", strings.Join(conflicts, "; "))
 	}
-	if r.WriteBack == nil {
+	if r.WriteBack == nil && !r.Agent {
 		block(BlockNoFile, nil, "Neither a Tailoring nor an override says where the resources of the workload are in Git")
 	}
 }

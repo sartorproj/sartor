@@ -135,6 +135,12 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		logger.Error(err, "Failed to read target workload")
 		return nil, e.targetFailure(t, err)
 	}
+	if e.Overlay != nil {
+		if err := e.Overlay(ctx, t, view); err != nil {
+			logger.Error(err, "Failed to read what the agent has applied")
+			return nil, notRead(ctx, "AppliedUnreadable", "what the agent has applied can't be read", err)
+		}
+	}
 	t.Status.TargetFound = true
 	t.Status.PodSource = target.PodSource()
 	e.setCondition(t, ConditionTypeTargetFound, metav1.ConditionTrue, "TargetFound", targetFoundMessage(target))
@@ -147,10 +153,7 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		decided, err := e.Decide(ctx, t, atelier, view.Object)
 		if err != nil {
 			logger.Error(err, "Failed to read the policies")
-			if ctx.Err() != nil {
-				return nil, &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, "the metrics backend took all the time there is for an analysis"}
-			}
-			return nil, &failure{ConditionTypeAnalyzed, "PoliciesUnreadable", fmt.Sprintf("the policies can't be read: %v", err)}
+			return nil, notRead(ctx, "PoliciesUnreadable", "the policies can't be read", err)
 		}
 		e.ApplyDecided(t, decided)
 		atelier = decided.Atelier
@@ -159,6 +162,15 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	e.setWorkloadStatus(t, view)
 	e.setGitOpsStatus(ctx, t, atelier, target, view)
 	return &collected{atelier: atelier, metrics: source, target: target, view: view, ownerTargeted: ownerTargeted}, nil
+}
+
+// notRead is why something in the database can't be read, which is only a matter of time after a
+// metrics backend that is too slow.
+func notRead(ctx context.Context, reason, message string, err error) *failure {
+	if ctx.Err() != nil {
+		return &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, "the metrics backend took all the time there is for an analysis"}
+	}
+	return &failure{ConditionTypeAnalyzed, reason, fmt.Sprintf("%s: %v", message, err)}
 }
 
 // analyzed is an analysis with the settings it was made with.

@@ -150,6 +150,69 @@ paths:
               schema: {$ref: "#/components/schemas/ClusterRegistration"}
         default: {$ref: "#/components/responses/Problem"}
 
+  /clusters/{cluster}/applying:
+    parameters:
+      - $ref: "#/components/parameters/ClusterPath"
+    get:
+      operationId: getApplying
+      tags: [clusters]
+      summary: What the agent of a cluster applies, and what holds it up
+      description: |
+        Only for changes that the agent applies without Git. Callers that are limited to some
+        namespaces only see these.
+      responses:
+        "200":
+          description: The state of the cluster
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Applying"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/brake:
+    parameters:
+      - $ref: "#/components/parameters/ClusterPath"
+      - name: namespace
+        in: query
+        description: Only this namespace. Without it, everything in the cluster.
+        schema: {type: string}
+    put:
+      operationId: setBrake
+      tags: [clusters]
+      summary: Pause or stop all changes that the agent applies
+      description: |
+        Needs the role `operator`, `approver` or `admin` there. After a `pause`, no pod is changed
+        until it ends. A `stop` also lets new pods start with the values of their workload. Running
+        pods keep what they have. A stop can't become a pause, which is answered with `409` and
+        `changes_stopped`. When the agent is away, it is told as soon as
+        it is back. It works without the server too, with `kubectl`, and then only somebody in the
+        cluster can end it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/BrakeInput"}
+      responses:
+        "200":
+          description: The state of the cluster
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Applying"}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      operationId: endBrake
+      tags: [clusters]
+      summary: Let the changes go on after a pause or stop
+      description: |
+        Needs the role `admin` there. It also ends a pause that the agent began by itself, but not
+        a stop that somebody made in the cluster.
+      responses:
+        "200":
+          description: The state of the cluster
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Applying"}
+        default: {$ref: "#/components/responses/Problem"}
+
   /workloads:
     get:
       operationId: listWorkloads
@@ -443,7 +506,7 @@ paths:
     get:
       operationId: listChanges
       tags: [changes]
-      summary: The pull and merge requests that Sartor opened
+      summary: The pull and merge requests that Sartor opened, and the changes that agents apply
       description: |
         With a database Sartor keeps them for 400 days, also after the workload or
         its Tailoring was deleted. Without one it keeps the last ones of each
@@ -451,7 +514,8 @@ paths:
 
         Changes without a pull request are only in the list when `phase` asks for
         them. A change keeps its id when its pull request is opened. One that
-        only updates an open pull request is gone once that is done.
+        only updates an open pull request is gone once that is done. For one that the
+        agent applies, the same is true until the agent has it.
       parameters:
         - $ref: "#/components/parameters/ClusterFilter"
         - name: namespace
@@ -469,6 +533,7 @@ paths:
         - $ref: "#/components/parameters/ComponentQuery"
         - name: state
           in: query
+          description: Only pull requests in this state.
           schema: {$ref: "#/components/schemas/ChangeState"}
         - name: approval
           in: query
@@ -489,8 +554,8 @@ paths:
             type: array
             items:
               type: string
-              enum: [all, proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn, rejected]
-              x-enum-varnames: [AnyPhase, OnlyProposed, OnlyOpened, OnlyMerged, OnlyRolledOut, OnlyVerified, OnlyRegressed, OnlyInconclusive, OnlyClosed, OnlyIgnored, OnlyWithdrawn, OnlyRejected]
+              enum: [all, proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn, rejected, applying, undone, superseded, failed]
+              x-enum-varnames: [AnyPhase, OnlyProposed, OnlyOpened, OnlyMerged, OnlyRolledOut, OnlyVerified, OnlyRegressed, OnlyInconclusive, OnlyClosed, OnlyIgnored, OnlyWithdrawn, OnlyRejected, OnlyApplying, OnlyUndone, OnlySuperseded, OnlyFailed]
         - name: since
           in: query
           description: Only changes created at this time or later.
@@ -543,6 +608,9 @@ paths:
         - `already_decided`: Somebody else was faster.
         - `approval_ended`: The change doesn't wait for a decision, for example because the
           request expired.
+        - `requester_unknown`: Nobody knows who asked for a change that the agent would apply, so it
+          could be you. `requesterUnknown` is true then. Somebody has to ask again, signed in or with
+          a personal token.
 
         Sartor checks everything again when it uses the approval. It ends when something
         changed, when it expires, or when the one who gave it can't approve there any more.
@@ -581,6 +649,55 @@ paths:
       responses:
         "200":
           description: The rejected change
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Change"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /changes/{change}/undo:
+    post:
+      operationId: undoChange
+      tags: [changes]
+      summary: Undo a change that the agent applies
+      description: |
+        Needs the role `operator`, `approver` or `admin` for the workload, and no approval. New
+        pods get the values of their workload again, and running ones what they had before, as far
+        as that is possible without a restart. When the agent is away, it does that as soon as it
+        is back. `409` and `not_applied` means that there is nothing to undo, for example
+        because it was a pull request. To undo the changes of many workloads, call it for each.
+      parameters:
+        - $ref: "#/components/parameters/ChangePath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ChangeUndoInput"}
+      responses:
+        "200":
+          description: The change, which the agent undoes soon
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Change"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /changes/{change}/pull-request:
+    post:
+      operationId: openPullRequest
+      tags: [changes]
+      summary: Open a pull request with the values of a change that the agent applied
+      description: |
+        Needs the role `operator` or `admin` for the workload. The pull request writes what new pods
+        have now to the file of the workload, and Git has the values once it is merged. Until
+        then, Sartor doesn't ask for other changes without Git. If a policy requires an approval for
+        pull requests too, the answer is a change that waits for it. `409` and
+        `pull_request_refused` says why there is none, for example because the change was
+        undone, or because another pull request for the workload is open. With `502`, the Git provider
+        has refused it or can't be reached.
+      parameters:
+        - $ref: "#/components/parameters/ChangePath"
+      responses:
+        "200":
+          description: The change that has the pull request
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Change"}
@@ -1785,7 +1902,8 @@ components:
             `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`, `too_many_exports`,
             `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
             `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`, `change_differs`,
-            `already_decided`, `approval_ended`, `own_request` or `approvals_unavailable`. There can be others.
+            `already_decided`, `approval_ended`, `own_request`, `approvals_unavailable`, `requester_unknown`,
+            `not_applied`, `changes_stopped` or `pull_request_refused`. There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -2942,8 +3060,8 @@ components:
         notApplicableReason:
           type: string
           description: |
-            Such as `paused`, or `recommendOnly` when the server analyzes the cluster and
-            doesn't write to Git. What stopped the last analysis from writing is also
+            Such as `paused`, or `recommendOnly` when the server analyzes the cluster and was
+            started without the flag that allows changes. What stopped the last analysis from writing is also
             here: `optedOut`, `guardrailConflict`, `namespaceUnknown`, `superseded` or
             `controllerPullRequest`.
         notApplicableMessage: {type: string}
@@ -3158,9 +3276,14 @@ components:
           `ignored` when it has the label `sartor-ignore`, so there won't be another.
         - `withdrawn`: The change was given up before there was a pull request.
         - `rejected`: Somebody decided against it. `message` has their reason.
+        - `applying`: The agent of the cluster has the change, and not all pods have the values.
+          `applied` says how far it is. For such a change this takes the place of `opened` and `merged`.
+        - `undone`: Somebody undid it, or Sartor because the workload got worse.
+        - `superseded`: The workload has other values of its own by now, or another change came after it.
+        - `failed`: The agent refused it or doesn't go on. `applied` says why.
 
-        There can be others, for example between `proposed` and `opened`.
-      enum: [proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn, rejected]
+        There can be others.
+      enum: [proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn, rejected, applying, undone, superseded, failed]
       x-enum-varnames:
         - PhaseProposed
         - PhaseOpened
@@ -3173,6 +3296,10 @@ components:
         - PhaseIgnored
         - PhaseWithdrawn
         - PhaseRejected
+        - PhaseApplying
+        - PhaseUndone
+        - PhaseSuperseded
+        - PhaseFailed
     ChangeWait:
       type: object
       description: What the change waits for, if Sartor can't go on at the moment.
@@ -3183,8 +3310,9 @@ components:
           description: |
             `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`,
             `controllerPullRequest` while one that a controller opened is still
-            open, `approval` while somebody has to decide about it, or `signInRequired` when a
-            policy requires an approval and nobody can sign in. There can be others.
+            open, `approval` while somebody has to decide about it, `signInRequired` when a
+            policy requires an approval and nobody can sign in, `changesPaused`, `changesStopped`, or
+            `earlierChange` while the agent isn't done with the one before. There can be others.
         message: {type: string}
         until:
           type: string
@@ -3194,8 +3322,9 @@ components:
       type: object
       description: |
         A change of the requests and limits of a workload in Git, usually a pull or
-        merge request. `number`, `url` and `state` are absent until that exists.
-      required: [id, workload, phase, createdAt, before, written]
+        merge request. `number`, `url` and `state` are absent until that exists, and always
+        when the agent applies the change without Git.
+      required: [id, workload, phase, applyWith, createdAt, before, written]
       properties:
         id: {type: string}
         workload: {$ref: "#/components/schemas/WorkloadIdentity"}
@@ -3204,6 +3333,8 @@ components:
           description: Absent when the workload has none.
         phase: {$ref: "#/components/schemas/ChangePhase"}
         message: {type: string, description: "Why the change was withdrawn or rejected; absent otherwise."}
+        applyWith: {$ref: "#/components/schemas/ApplyWith"}
+        applied: {$ref: "#/components/schemas/ChangeApplied"}
         waitingFor: {$ref: "#/components/schemas/ChangeWait"}
         approval: {$ref: "#/components/schemas/ChangeApproval"}
         requestedBy: {$ref: "#/components/schemas/AuditActor"}
@@ -3212,7 +3343,10 @@ components:
         url: {type: string}
         state: {$ref: "#/components/schemas/ChangeState"}
         createdAt: {type: string, format: date-time}
-        mergedAt: {type: string, format: date-time}
+        mergedAt:
+          type: string
+          format: date-time
+          description: Without Git, when new pods began to get the values.
         mergeCommit: {type: string}
         rolledOutAt:
           type: string
@@ -3320,9 +3454,123 @@ components:
 
         - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
 
+        - `agent`: The agent of the cluster gives them to new pods, and to running ones without a
+          restart. Git and the workload stay as they are.
+
         There can be others. Show the name of one you don't know, and don't call it a pull request.
-      enum: [pullRequest]
-      x-enum-varnames: [ApplyWithPullRequest]
+      enum: [pullRequest, agent]
+      x-enum-varnames: [ApplyWithPullRequest, ApplyWithAgent]
+    ChangeApplied:
+      type: object
+      description: How far the agent is with the change. Absent for a pull request, and before the agent has it.
+      properties:
+        phase:
+          type: string
+          description: |
+            `Checking` before anything was changed, `First` while one running pod is tried, `Batches`,
+            `Waiting` when the other pods only get the values once they are replaced, `Watching`, `Done`,
+            `Undoing`, `Undone`, `Failed` or `Superseded`. There can be others. Absent when the agent
+            has the change and hasn't reported it yet.
+        reason: {type: string, description: "A word for programs, which says why it is in this phase."}
+        message: {type: string}
+        since: {type: string, format: date-time}
+        wanted: {type: integer, format: int32, description: "How many pods should have the values. Absent when the agent hasn't said it, or has another change by now."}
+        live: {type: integer, format: int32, description: How many of them do.}
+        notices:
+          type: array
+          description: Why some pods don't have the values, and what else is unusual.
+          items: {$ref: "#/components/schemas/AppliedNotice"}
+        undo: {$ref: "#/components/schemas/ChangeUndo"}
+    AppliedNotice:
+      type: object
+      required: [reason, message]
+      properties:
+        reason: {type: string, description: "A word for programs, such as `NodesNotReadable`."}
+        message: {type: string}
+        count: {type: integer, format: int32, description: How many pods it is about.}
+        pods: {type: array, items: {type: string}, description: The names of some of them.}
+    ChangeUndo:
+      type: object
+      description: That somebody wants to have the change undone, or Sartor itself.
+      required: [requestedAt, requestedBy, onlyMore, message]
+      properties:
+        requestedAt: {type: string, format: date-time}
+        requestedBy: {$ref: "#/components/schemas/AuditActor"}
+        onlyMore: {type: boolean, description: True when Sartor itself did it. Running pods only get back what they had more of.}
+        message: {type: string}
+        sentAt: {type: string, format: date-time, description: When the agent was told. Absent before that.}
+        error: {type: string, description: Why the agent didn't do it.}
+    ChangeUndoInput:
+      type: object
+      additionalProperties: false
+      properties:
+        message: {type: string, maxLength: 1000, description: Why.}
+    BrakeLevel:
+      type: string
+      enum: [pause, stop]
+      x-enum-varnames: [BrakePause, BrakeStop]
+    BrakeInput:
+      type: object
+      additionalProperties: false
+      required: [level]
+      properties:
+        level: {$ref: "#/components/schemas/BrakeLevel"}
+        reason: {type: string, maxLength: 1000, description: Shown to everybody.}
+    Brake:
+      type: object
+      description: A pause or stop.
+      required: [level, by, at]
+      properties:
+        namespace: {type: string, description: Absent when it is for the whole cluster.}
+        level: {$ref: "#/components/schemas/BrakeLevel"}
+        reason: {type: string}
+        by: {$ref: "#/components/schemas/AuditActor"}
+        at: {type: string, format: date-time}
+        sentAt: {type: string, format: date-time, description: When the agent was told. Absent before that.}
+        error: {type: string, description: What the agent said against it.}
+    Applying:
+      type: object
+      required: [cluster, canApply, brakes, namespaces]
+      properties:
+        cluster: {type: string}
+        canApply: {type: boolean, description: Whether the agent has everything it needs to apply changes.}
+        brakes:
+          type: array
+          description: The pauses and stops from this server.
+          items: {$ref: "#/components/schemas/Brake"}
+        namespaces:
+          type: array
+          description: Those in which the agent can apply changes, as it reported them last.
+          items: {$ref: "#/components/schemas/ApplyingNamespace"}
+    ApplyingNamespace:
+      type: object
+      required: [name, stopped, stoppedInCluster, paused, pausedByAgent, notices, changes]
+      properties:
+        name: {type: string}
+        stopped: {type: boolean}
+        stoppedInCluster: {type: boolean, description: Whether somebody stopped it in the cluster. Only they can end that.}
+        paused: {type: boolean}
+        pausedByAgent: {type: boolean, description: "Whether the agent did it by itself, because it had to undo several changes."}
+        notices:
+          type: array
+          items: {$ref: "#/components/schemas/AppliedNotice"}
+        changes:
+          type: array
+          description: The last change of each workload.
+          items:
+            type: object
+            required: [id, workload, phase, active, known]
+            x-go-type-name: AppliedChange
+            properties:
+              id: {type: string}
+              workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+              phase: {type: string, description: As in `ChangeApplied`.}
+              active: {type: boolean, description: Whether new pods get other values than those of the workload.}
+              known:
+                type: boolean
+                description: |
+                  Whether this server has the change. It doesn't after its database was restored from an
+                  older backup. Such a change can still be undone.
     ApprovalState:
       type: string
       description: |
@@ -3365,8 +3613,8 @@ components:
         code:
           type: string
           description: |
-            Why `approve` is false: `session_required`, `forbidden` without the role, or
-            `own_request`. There can be others.
+            Why `approve` is false: `session_required`, `forbidden` without the role,
+            `own_request` or `requester_unknown`. There can be others.
         message: {type: string}
     ChangeApprovalInput:
       type: object
@@ -3526,6 +3774,13 @@ components:
         cooldownPeriod:
           type: string
           description: The time between two pull requests for a workload, such as `7d`.
+        applyWith:
+          allOf: [{$ref: "#/components/schemas/ApplyWith"}]
+          description: |
+            How changes get to the workload; `pullRequest` without any. Only a policy can say `agent`, and an override only `pullRequest`.
+            Somebody has to approve each change of an agent, and a policy with `agent` can't have
+            `approval.required: false`. A server where nobody can sign in, or nobody in the scope of the policy can
+            approve, refuses `agent` with `409` and `approvals_unavailable`.
     AutoscalingSettings:
       x-go-type: policies.Autoscaling
       x-go-type-import: *policies
@@ -3578,6 +3833,9 @@ components:
           maximum: 99
           description: How far one change can move a request or limit, up or down, in percent of its value now.
         approval: {$ref: "#/components/schemas/ApprovalRule"}
+        pullRequestOnly:
+          type: boolean
+          description: Whether changes always go through a pull request, whatever `applyWith` says.
     ApprovalRule:
       x-go-type: policies.ApprovalRule
       x-go-type-import: *policies
@@ -3600,8 +3858,8 @@ components:
           type: string
           default: 24h
           description: |
-            How long an approval can be used, such as `24h` or `3d`, from 1 hour to 7 days. Only
-            with `required`. A request without a decision ends after 7 days.
+            How long an approval can be used, such as `24h` or `3d`, from 1 hour to 7 days, and never
+            more than 24 hours for what the agent applies. Only with `required`. A request without a decision ends after 7 days.
     PolicyInput:
       x-go-type: policies.Content
       x-go-type-import: *policies
@@ -3920,8 +4178,8 @@ components:
               mode: {$ref: "#/components/schemas/PolicyMode"}
         writes:
           type: object
-          description: Whether Sartor opens pull requests for the workload.
-          required: [enabled, blockedBy]
+          description: Whether Sartor opens pull requests for the workload, or lets the agent apply changes.
+          required: [enabled, applyWith, blockedBy]
           x-go-type-name: EffectiveWrites
           properties:
             enabled: {type: boolean}
@@ -3943,14 +4201,23 @@ components:
                       `noFile` when Sartor doesn't know the file in Git,
                       `noTailoring` when no policy applies either, so that the
                       workload isn't analyzed,
-                      `writesDisabled` for this server, `ignored` by the label
-                      of the last pull request, `clusterUnavailable`,
+                      `writesDisabled` when this server was started without
+                      `--enable-git-writeback`, which changes without Git need too,
+                      `ignored` by the label of the last pull request, `clusterUnavailable`,
                       `signInRequired` when a policy requires an approval and nobody can sign in,
+                      `noApprover` when nobody can approve what the agent would apply,
+                      `requesterUnknown` when nobody knows who last saved the override of such a workload,
+                      `agentCannotApply`, `kindNotSupported`, `kubernetesTooOld`, `changesPaused`, `changesStopped`,
                       or `controllerRunning` while a controller in a cluster does the
                       analysis, which knows neither policies nor overrides. There
                       can be others.
                   message: {type: string}
                   source: {$ref: "#/components/schemas/SettingSource"}
+            applyWith:
+              allOf: [{$ref: "#/components/schemas/ApplyWith"}]
+              description: |
+                How a change would be applied now. While a pull request is open, it is `pullRequest`,
+                whatever the settings say.
             writeBack: {$ref: "#/components/schemas/WriteBack"}
             writeBackSource: {$ref: "#/components/schemas/SettingSource"}
         settings:
@@ -4114,7 +4381,7 @@ components:
           description: The merged changes, newest first.
           items:
             type: object
-            required: [cluster, namespace, prNumber, phase]
+            required: [cluster, namespace, applyWith, prNumber, phase]
             properties:
               cluster: {type: string}
               namespace: {type: string, description: "The namespace of the Tailoring, or without one that of the workload."}
@@ -4123,7 +4390,9 @@ components:
                 allOf: [{$ref: "#/components/schemas/WorkloadIdentity"}]
                 description: Only without a Tailoring.
               provider: {type: string}
-              prNumber: {type: integer}
+              applyWith: {$ref: "#/components/schemas/ApplyWith"}
+              changeId: {type: string, description: "The `id` of the change, when it is known."}
+              prNumber: {type: integer, description: "0 when the agent applied it."}
               prUrl: {type: string}
               phase: {type: string}
               message: {type: string}
@@ -4166,12 +4435,14 @@ components:
           description: The merged changes, oldest first.
           items:
             type: object
-            required: [time, type, number, cluster, namespace, verification]
+            required: [time, type, applyWith, number, cluster, namespace, verification]
             properties:
               time: {type: string, format: date-time}
               type: {type: string}
+              applyWith: {$ref: "#/components/schemas/ApplyWith"}
+              changeId: {type: string, description: "The `id` of the change, when it is known."}
               provider: {type: string}
-              number: {type: integer}
+              number: {type: integer, description: "0 when the agent applied it."}
               url: {type: string}
               cluster: {type: string}
               namespace: {type: string, description: "The namespace of the Tailoring, or without one that of the workload."}
@@ -4746,7 +5017,16 @@ components:
             - `change.opened`, `change.reopened`, `change.merged`, `change.closed`,
               `change.verified`, `change.regressed` and `change.inconclusive`:
               This happened to a pull or merge request that Sartor opened, or
-              was seen after it was merged.
+              was seen after it was merged. The last three are also for changes that an agent applied.
+            - `change.applying`: The agent of a cluster is about to be asked for a change that somebody
+              approved. The result is `started`, and webhooks don't get it. `details.approvedBy` says who.
+            - `change.accepted`: The agent has the change. `change.applied`: New pods get its values.
+              `change.rolled_out`: All pods have them. `change.failed`: The agent refused it or doesn't go on.
+              `change.superseded`: The workload has other values of its own, or got another change.
+            - `change.undo`: Somebody asked to undo a change, or Sartor did because the workload got worse.
+              `change.undone` follows when it is done.
+            - `changes.pause`, `changes.stop` and `changes.resume`: For all changes of the agent in a cluster, or in
+              the namespace of `object`.
 
             There can be others.
         object: {$ref: "#/components/schemas/AuditObject"}

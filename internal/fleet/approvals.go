@@ -76,7 +76,7 @@ func (g *gitLog) gate(
 		return gate{}, err
 	}
 	p := proposal{
-		gitLog: g, tx: tx, t: t, req: req, terms: policies.ApprovalFor(matching), rules: policies.RulesOf(matching, override),
+		gitLog: g, tx: tx, t: t, req: req, terms: policies.ApprovalFor(matching, req.Agent != nil), rules: policies.RulesOf(matching, override),
 		change:    history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home},
 		minChange: engine.MinChangePercent(atelier), cooldown: engine.Cooldown(atelier),
 	}
@@ -103,7 +103,7 @@ func (g *gitLog) gate(
 		return p.propose(ctx)
 	}
 	if !p.rules.Equal(g.rules) {
-		return gate{}, policiesChanged()
+		return gate{}, g.policiesChanged()
 	}
 	return p.withApproval(ctx)
 }
@@ -150,7 +150,20 @@ func (p *proposal) giveUp(ctx context.Context, stop *engine.NotAllowedError, mes
 	return gate{stop: stop}, history.Withdraw(ctx, p.tx, p.job, message)
 }
 
+// leaveGit withdraws a proposal that was for Git, which doesn't have it, when the agent applies the
+// changes now.
+func (p *proposal) leaveGit(ctx context.Context) error {
+	if !p.agent || p.old == nil || p.old.Held || p.old.Record.Applied != nil {
+		return nil
+	}
+	p.old, p.last = nil, nil
+	return history.Withdraw(ctx, p.tx, p.job, "The agent of the cluster applies the changes now")
+}
+
 func (p *proposal) withApproval(ctx context.Context) (gate, error) {
+	if err := p.leaveGit(ctx); err != nil {
+		return gate{}, err
+	}
 	p.change.Held = true
 	by := actor.From(ctx)
 	if by.Kind == actor.System && by.Origin == "" && p.old != nil && p.old.Held {
@@ -172,8 +185,14 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if err != nil {
 		return gate{}, err
 	}
+	if p.agent && asking.Unknown && !p.approved && !p.terms.AllowSelf {
+		return gate{stop: p.requesterUnknown()}, nil // Others can have asked for it too.
+	}
 	if p.counts(content) {
 		return p.again(ctx, asking)
+	}
+	if p.approved && p.agent && p.old != nil && !p.old.Held {
+		return gate{}, &unconfirmedError{errors.New("the workload or its policies have changed since it was asked")}
 	}
 	if p.approved {
 		const message = "The workload, its pull request or its policies changed after the approval"
@@ -189,8 +208,19 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		return gate{}, err
 	}
 	if rejected != nil {
-		return p.giveUp(ctx, refuse(engine.ReasonRejected, fmt.Sprintf("Recommendations calculated but nothing written to Git: %s rejected about the same values: %s",
-			rejected.DecidedBy.Name, rejected.Comment), p.closeLow), "Somebody has rejected about the same values before")
+		return p.giveUp(ctx, refuse(engine.ReasonRejected, fmt.Sprintf("%s: %s rejected about the same values: %s",
+			nothing(p.agent), rejected.DecidedBy.Name, rejected.Comment), p.closeLow), "Somebody has rejected about the same values before")
+	}
+	if p.agent {
+		// The values that count are only known when the agent is done.
+		applied, err := appliedIn(ctx, p.run.objects(), p.req.Target.Namespace)
+		if err != nil {
+			return gate{}, err
+		}
+		if busy(applied, p.t, "") {
+			return p.giveUp(ctx, refuse(reasonEarlier, nothing(true)+" yet: the agent isn't done with the change before", 0),
+				"The agent isn't done with the change before")
+		}
 	}
 	return p.ask(ctx, content, asking)
 }
@@ -240,6 +270,9 @@ func (p *proposal) ask(ctx context.Context, content approval.Content, asking app
 			return gate{}, err
 		}
 	}
+	if p.agent && asking.Unknown && !p.terms.AllowSelf {
+		return p.giveUp(ctx, p.requesterUnknown(), "Nobody knows who asked for the change")
+	}
 	out, err := p.propose(ctx)
 	if err != nil {
 		return gate{}, err
@@ -255,18 +288,21 @@ func refuse(reason, message string, closeLow int32) *engine.NotAllowedError {
 	return &engine.NotAllowedError{Blocked: engine.Blocked{Reason: reason, Message: message}, CloseLow: closeLow}
 }
 
-func policiesChanged() error {
+func (g *gitLog) policiesChanged() error {
 	return foundError{refuse(engine.ReasonPullRequestFound,
-		"Recommendations calculated but nothing written to Git yet: the policies have just changed. The next analysis takes them into account", 0)}
+		nothing(g.agent)+" yet: the policies have just changed. The next analysis takes them into account", 0)}
 }
 
 // waiting says that the proposal waits for a decision.
 func (g *gitLog) waiting(closeLow int32) *engine.NotAllowedError {
 	reason, wait := engine.ReasonWaitingForApproval, history.WaitApproval
-	message := "Recommendations calculated but nothing written to Git: a policy requires that somebody approves the change first"
+	message := nothing(g.agent) + ": a policy requires that somebody approves the change first"
+	if g.agent {
+		message = nothing(g.agent) + ": somebody has to approve the change first"
+	}
 	if !g.configured() {
 		reason, wait = engine.ReasonSignInRequired, history.WaitSignIn
-		message = "Recommendations calculated but nothing written to Git: a policy requires an approval, and nobody can approve anything, because sign-in is turned off"
+		message = nothing(g.agent) + ": a policy requires an approval, and nobody can approve anything, because sign-in is turned off"
 	}
 	g.wait = &history.Wait{Code: wait, Message: message}
 	return refuse(reason, message, closeLow)
@@ -305,25 +341,34 @@ func (g *gitLog) use(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req 
 		if err != nil {
 			return err
 		}
-		terms := policies.ApprovalFor(matching)
+		terms := policies.ApprovalFor(matching, req.Agent != nil)
 		if terms == nil || !policies.RulesOf(matching, override).Equal(r.Content.Rules) {
-			return policiesChanged()
+			return g.policiesChanged()
 		}
 		now, err := approval.Last(ctx, tx, r.ChangeID)
 		if err != nil {
 			return err
 		}
 		if now == nil || now.ID != r.ID || now.State != approval.Approved && now.State != approval.Used {
-			return foundError{refuse(engine.ReasonPullRequestFound, "Recommendations calculated but nothing written to Git yet: the approval has just ended", 0)}
+			return foundError{refuse(engine.ReasonPullRequestFound, nothing(g.agent)+" yet: the approval has just ended", 0)}
 		}
 		if !g.configured() {
 			stop = g.waiting(0)
 			return nil
 		}
+		if now.TooUnknown() {
+			stop = g.requesterUnknown()
+			return g.endAsked(ctx, tx, now, approval.Unusable{State: approval.Ended, Message: "Nobody knows who asked for the change"})
+		}
 		err = now.Check(ctx, tx, g.fleet.People)
 		var unusable *approval.Unusable
 		if !errors.As(err, &unusable) {
+			g.using = now
 			return cmp.Or(err, now.Use(ctx, tx, g.job))
+		}
+		if g.agent && now.State == approval.Used {
+			stop = &unconfirmedError{unusable}
+			return nil
 		}
 		if now.Open() {
 			if err := now.End(ctx, tx, *unusable); err != nil {
@@ -340,6 +385,16 @@ func (g *gitLog) use(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req 
 		return nil
 	})
 	return cmp.Or(err, stop)
+}
+
+// endAsked ends the request r and its proposal.
+func (g *gitLog) endAsked(ctx context.Context, tx pgx.Tx, r *approval.Request, why approval.Unusable) error {
+	if r.Open() {
+		if err := r.End(ctx, tx, why); err != nil {
+			return err
+		}
+	}
+	return history.Withdraw(ctx, tx, g.job, why.Message)
 }
 
 // closed tells whether the open pull request was closed since Begin.
@@ -374,7 +429,7 @@ func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 	if err != nil {
 		return err
 	}
-	if r != nil {
+	if r != nil && !g.agent {
 		for i, c := range t.Status.Changes {
 			if c.PRNumber != t.Status.PRNumber || c.PRUrl != t.Status.PRUrl {
 				continue
@@ -443,8 +498,8 @@ func (f *Fleet) apply(ctx context.Context, d approval.Due) error {
 	}
 	ctx = actor.Into(ctx, d.RequestedBy)
 	log := f.Log.WithValues("cluster", d.Cluster, "namespace", key.Namespace, "name", key.Name)
-	return f.withAnalysis(ctx, d.Cluster, key, true, func(ctx context.Context, run *analysis, w *service.Writing) error {
-		req, err := w.Prepare(ctx, log)
+	return f.withAnalysis(ctx, d.Cluster, key, writeOptions{write: true}, func(ctx context.Context, run *analysis, w *service.Writing) error {
+		req, err := run.prepareApproved(ctx, w, d.Change, log)
 		if service.Blocks(err) {
 			why := &approval.Unusable{State: approval.Ended, Message: err.Error()}
 			return approval.GiveUp(actor.Into(ctx, actor.From(context.Background())), f.DB, d.Change,

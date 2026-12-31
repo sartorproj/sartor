@@ -34,6 +34,9 @@ const (
 	// Approve is to decide about changes that wait for an approval. Only a person who is
 	// signed in with a browser can, whatever the role is.
 	Approve Action = "approve"
+	// Halt is to undo what the agents apply, and to pause or stop it. It only takes back what
+	// somebody else approved, so everybody can who has more to do with it than to read.
+	Halt Action = "halt"
 	// SignIn is for signing in and out, and for what somebody without any right can know about
 	// the server.
 	SignIn Action = "signIn"
@@ -44,9 +47,9 @@ const (
 // actions has what each role can do.
 var actions = map[Role][]Action{
 	Viewer:   {Read},
-	Operator: {Read, Write},
-	Approver: {Read, Approve},
-	Admin:    {Read, Write, Administer, Approve},
+	Operator: {Read, Write, Halt},
+	Approver: {Read, Approve, Halt},
+	Admin:    {Read, Write, Administer, Approve, Halt},
 }
 
 // May tells whether r can do a.
@@ -101,6 +104,10 @@ var V2 = map[string]Permission{
 	"GetCluster":           {Read, Anywhere},
 	"CreateCluster":        {Administer, Everywhere},
 	"CreateBootstrapToken": {Administer, WholeCluster},
+	// Without a namespace, the last two need the right for the whole cluster.
+	"GetApplying": {Read, Anywhere},
+	"SetBrake":    {Halt, Anywhere},
+	"EndBrake":    {Administer, Anywhere},
 
 	"ListWorkloads":     {Read, Anywhere},
 	"GetWorkload":       {Read, Anywhere},
@@ -112,6 +119,8 @@ var V2 = map[string]Permission{
 	"GetChange":         {Read, Anywhere},
 	"ApproveChange":     {Approve, Anywhere},
 	"RejectChange":      {Approve, Anywhere},
+	"UndoChange":        {Halt, Anywhere},
+	"OpenPullRequest":   {Write, Anywhere},
 	"ListFitProfiles":   {Read, Anywhere},
 	"GetFitProfile":     {Read, Anywhere},
 

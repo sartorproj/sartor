@@ -28,6 +28,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/store"
@@ -85,6 +86,11 @@ type Engine struct {
 	Secrets client.Reader
 	// GitLog is told about writes to Git. Nil for none.
 	GitLog GitLog
+	// SendToAgent lets the agent of the cluster apply a change with this id. The outcome is
+	// writeback.OutcomeSent or OutcomeRefused.
+	SendToAgent func(ctx context.Context, req *writeback.Request, change string) (*writeback.Result, error)
+	// Overlay changes what was read of the target to what new pods get. Nil when that is the same.
+	Overlay func(ctx context.Context, t *autoscalingv1alpha1.Tailoring, view *analysis.WorkloadView) error
 	// ClusterName is the cluster of the target, for the texts and the branch of a
 	// pull request. It is empty when a controller writes to Git.
 	ClusterName string

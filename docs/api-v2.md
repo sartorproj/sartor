@@ -22,8 +22,10 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `…/effective-settings` | The [settings](policies.md#what-wins) of a workload, where each value comes from, and what stops pull requests |
 | `…/override`, `/overrides` | [Overrides](policies.md#overrides). `PUT` creates or changes one, `DELETE` removes it |
 | `POST …/override:preview` | What an override would change |
-| `/changes`, `/changes/{change}` | [Pull requests](agent.md#pull-requests) of all workloads, the newest first, how far each one is, and totals. Filtered by phase, time, cluster and more. With `phase=proposed`, those that wait and why |
+| `/changes`, `/changes/{change}` | [Pull requests](agent.md#pull-requests) and [changes without Git](policies.md#changes-without-git) of all workloads, the newest first, how far each one is, and totals. Filtered by phase, time, cluster and more. With `phase=proposed`, those that wait and why |
 | `POST /changes/{change}/approve`, `…/reject` | Decides about a change that waits for an [approval](policies.md#approvals) |
+| `POST /changes/{change}/undo`, `…/pull-request` | For a change that an agent applied [without Git](policies.md#changes-without-git): undoes it, or opens a pull request with its values |
+| `/clusters/{cluster}/applying`, `/clusters/{cluster}/brake` | What the agent of a cluster applies. `PUT` to `brake` pauses or stops all of that, `DELETE` lets it go on |
 | `/policies`, `/policies/{policy}` | [Policies](policies.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /policies:preview` | What a policy would change |
 | `/policy-presets` | The presets of policies |
@@ -81,12 +83,13 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not. For a namespace that the key isn't for, it is `404`. `own_request`: whoever asked for a change can't approve it. `session_required`: only somebody signed in with a browser can do this. `cross_origin`: a page of another address sent the request. `recovery_key_invalid` |
 | 404 | `not_found`, `atelier_not_found`, `opencost_not_found` |
 | 405 | `method_not_allowed` |
-| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks`, `priority_taken`, `too_many_policies`, `cluster_exists`, `too_many_access_rules`, `too_many_personal_tokens`. `last_admin`: nobody could manage access any more. `change_differs`, `already_decided`, `approval_ended`, `approvals_unavailable`: see [approvals](policies.md#approvals). `agents_required`: no agent can connect to this server |
+| 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks`, `priority_taken`, `too_many_policies`, `cluster_exists`, `too_many_access_rules`, `too_many_personal_tokens`. `last_admin`: nobody could manage access any more. `change_differs`, `already_decided`, `approval_ended`, `approvals_unavailable`: see [approvals](policies.md#approvals). `requester_unknown`, `not_applied`, `changes_stopped`, `pull_request_refused`: see [changes without Git](policies.md#changes-without-git). `agents_required`: no agent can connect to this server |
 | 412 | `revision_mismatch`: what you change isn't the one of the `If-Match` header any more, or exists despite `If-None-Match: *` |
 | 413 | `request_too_large` |
 | 428 | `revision_required`: a policy, an override or an access rule exists, and changing it needs `If-Match` |
 | 429 | `too_many_exports`: this server has two downloads of audit events already. `too_many_attempts`: the recovery key was tried too often |
 | 500 | `internal_error`, also when the metrics backend fails |
+| 502 | `pull_request_refused`: the Git provider refused the pull request with the values of a change, or can't be reached |
 | 501 | `database_required`, `encryption_key_required`, `sign_in_not_configured`: this server isn't set up for it |
 | 503 | `database_unavailable`. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
 | 504 | `timeout` |

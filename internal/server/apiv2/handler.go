@@ -255,7 +255,7 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 		info.Missing = append(info.Missing, MissingFeature{Feature: "agents", Reason: "Agents in other clusters can't connect, because the server has no certificate authority for them"})
 	}
 	if h.Fleet != nil && !h.Fleet.WriteToGit {
-		info.Missing = append(info.Missing, MissingFeature{Feature: "gitWriteback", Reason: "The server only recommends for the clusters with an agent, because it was started without --enable-git-writeback"})
+		info.Missing = append(info.Missing, MissingFeature{Feature: "gitWriteback", Reason: "The server only recommends for the clusters with an agent, because " + service.WritesOff})
 	}
 	if h.Fleet != nil && info.Database == DatabaseReady {
 		// The rest of the answer is worth more than this.

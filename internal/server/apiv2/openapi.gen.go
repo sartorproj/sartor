@@ -100,12 +100,15 @@ func (e APIKeyState) Valid() bool {
 
 // Defines values for ApplyWith.
 const (
+	ApplyWithAgent       ApplyWith = "agent"
 	ApplyWithPullRequest ApplyWith = "pullRequest"
 )
 
 // Valid indicates whether the value is a known member of the ApplyWith enum.
 func (e ApplyWith) Valid() bool {
 	switch e {
+	case ApplyWithAgent:
+		return true
 	case ApplyWithPullRequest:
 		return true
 	default:
@@ -233,9 +236,29 @@ func (e AutoscalingTargetState) Valid() bool {
 	}
 }
 
+// Defines values for BrakeLevel.
+const (
+	BrakePause BrakeLevel = "pause"
+	BrakeStop  BrakeLevel = "stop"
+)
+
+// Valid indicates whether the value is a known member of the BrakeLevel enum.
+func (e BrakeLevel) Valid() bool {
+	switch e {
+	case BrakePause:
+		return true
+	case BrakeStop:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ChangePhase.
 const (
+	PhaseApplying     ChangePhase = "applying"
 	PhaseClosed       ChangePhase = "closed"
+	PhaseFailed       ChangePhase = "failed"
 	PhaseIgnored      ChangePhase = "ignored"
 	PhaseInconclusive ChangePhase = "inconclusive"
 	PhaseMerged       ChangePhase = "merged"
@@ -244,6 +267,8 @@ const (
 	PhaseRegressed    ChangePhase = "regressed"
 	PhaseRejected     ChangePhase = "rejected"
 	PhaseRolledOut    ChangePhase = "rolledOut"
+	PhaseSuperseded   ChangePhase = "superseded"
+	PhaseUndone       ChangePhase = "undone"
 	PhaseVerified     ChangePhase = "verified"
 	PhaseWithdrawn    ChangePhase = "withdrawn"
 )
@@ -251,7 +276,11 @@ const (
 // Valid indicates whether the value is a known member of the ChangePhase enum.
 func (e ChangePhase) Valid() bool {
 	switch e {
+	case PhaseApplying:
+		return true
 	case PhaseClosed:
+		return true
+	case PhaseFailed:
 		return true
 	case PhaseIgnored:
 		return true
@@ -268,6 +297,10 @@ func (e ChangePhase) Valid() bool {
 	case PhaseRejected:
 		return true
 	case PhaseRolledOut:
+		return true
+	case PhaseSuperseded:
+		return true
+	case PhaseUndone:
 		return true
 	case PhaseVerified:
 		return true
@@ -524,7 +557,9 @@ func (e ListChangesParamsApproval) Valid() bool {
 // Defines values for ListChangesParamsPhase.
 const (
 	AnyPhase         ListChangesParamsPhase = "all"
+	OnlyApplying     ListChangesParamsPhase = "applying"
 	OnlyClosed       ListChangesParamsPhase = "closed"
+	OnlyFailed       ListChangesParamsPhase = "failed"
 	OnlyIgnored      ListChangesParamsPhase = "ignored"
 	OnlyInconclusive ListChangesParamsPhase = "inconclusive"
 	OnlyMerged       ListChangesParamsPhase = "merged"
@@ -533,6 +568,8 @@ const (
 	OnlyRegressed    ListChangesParamsPhase = "regressed"
 	OnlyRejected     ListChangesParamsPhase = "rejected"
 	OnlyRolledOut    ListChangesParamsPhase = "rolledOut"
+	OnlySuperseded   ListChangesParamsPhase = "superseded"
+	OnlyUndone       ListChangesParamsPhase = "undone"
 	OnlyVerified     ListChangesParamsPhase = "verified"
 	OnlyWithdrawn    ListChangesParamsPhase = "withdrawn"
 )
@@ -542,7 +579,11 @@ func (e ListChangesParamsPhase) Valid() bool {
 	switch e {
 	case AnyPhase:
 		return true
+	case OnlyApplying:
+		return true
 	case OnlyClosed:
+		return true
+	case OnlyFailed:
 		return true
 	case OnlyIgnored:
 		return true
@@ -559,6 +600,10 @@ func (e ListChangesParamsPhase) Valid() bool {
 	case OnlyRejected:
 		return true
 	case OnlyRolledOut:
+		return true
+	case OnlySuperseded:
+		return true
+	case OnlyUndone:
 		return true
 	case OnlyVerified:
 		return true
@@ -860,12 +905,72 @@ type APIKeyList struct {
 	NextPageToken *string `json:"nextPageToken,omitempty"`
 }
 
+// AppliedNotice defines model for AppliedNotice.
+type AppliedNotice struct {
+	// Count How many pods it is about.
+	Count   *int32 `json:"count,omitempty"`
+	Message string `json:"message"`
+
+	// Pods The names of some of them.
+	Pods *[]string `json:"pods,omitempty"`
+
+	// Reason A word for programs, such as `NodesNotReadable`.
+	Reason string `json:"reason"`
+}
+
 // ApplyWith How the values get to the workload. An approval only counts for the way that was shown.
 //
 // - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
 //
+//   - `agent`: The agent of the cluster gives them to new pods, and to running ones without a
+//     restart. Git and the workload stay as they are.
+//
 // There can be others. Show the name of one you don't know, and don't call it a pull request.
 type ApplyWith string
+
+// Applying defines model for Applying.
+type Applying struct {
+	// Brakes The pauses and stops from this server.
+	Brakes []Brake `json:"brakes"`
+
+	// CanApply Whether the agent has everything it needs to apply changes.
+	CanApply bool   `json:"canApply"`
+	Cluster  string `json:"cluster"`
+
+	// Namespaces Those in which the agent can apply changes, as it reported them last.
+	Namespaces []ApplyingNamespace `json:"namespaces"`
+}
+
+// ApplyingNamespace defines model for ApplyingNamespace.
+type ApplyingNamespace struct {
+	// Changes The last change of each workload.
+	Changes []AppliedChange `json:"changes"`
+	Name    string          `json:"name"`
+	Notices []AppliedNotice `json:"notices"`
+	Paused  bool            `json:"paused"`
+
+	// PausedByAgent Whether the agent did it by itself, because it had to undo several changes.
+	PausedByAgent bool `json:"pausedByAgent"`
+	Stopped       bool `json:"stopped"`
+
+	// StoppedInCluster Whether somebody stopped it in the cluster. Only they can end that.
+	StoppedInCluster bool `json:"stoppedInCluster"`
+}
+
+// AppliedChange defines model for ApplyingNamespace.changes.
+type AppliedChange struct {
+	// Active Whether new pods get other values than those of the workload.
+	Active bool   `json:"active"`
+	ID     string `json:"id"`
+
+	// Known Whether this server has the change. It doesn't after its database was restored from an
+	// older backup. Such a change can still be undone.
+	Known bool `json:"known"`
+
+	// Phase As in `ChangeApplied`.
+	Phase    string           `json:"phase"`
+	Workload WorkloadIdentity `json:"workload"`
+}
 
 // ApprovalDecision defines model for ApprovalDecision.
 type ApprovalDecision struct {
@@ -1061,6 +1166,36 @@ type AutoscalingTargetState string
 // AutoscalingTargetValue One of the two is set.
 type AutoscalingTargetValue = autoscalingv1alpha1.TargetValue
 
+// Brake A pause or stop.
+type Brake struct {
+	At time.Time `json:"at"`
+
+	// By Who did it, as they were called at that time.
+	By AuditActor `json:"by"`
+
+	// Error What the agent said against it.
+	Error *string    `json:"error,omitempty"`
+	Level BrakeLevel `json:"level"`
+
+	// Namespace Absent when it is for the whole cluster.
+	Namespace *string `json:"namespace,omitempty"`
+	Reason    *string `json:"reason,omitempty"`
+
+	// SentAt When the agent was told. Absent before that.
+	SentAt *time.Time `json:"sentAt,omitempty"`
+}
+
+// BrakeInput defines model for BrakeInput.
+type BrakeInput struct {
+	Level BrakeLevel `json:"level"`
+
+	// Reason Shown to everybody.
+	Reason *string `json:"reason,omitempty"`
+}
+
+// BrakeLevel defines model for BrakeLevel.
+type BrakeLevel string
+
 // CPURequestFloor `scalingPoint` keeps the cpu request at or above the usage at which pods are
 // added, but not above the request now. `usage` sizes it from the usage only.
 // For targets that Sartor didn't convert, `scalingPoint` only applies when it is
@@ -1128,8 +1263,22 @@ type CallerSubject struct {
 }
 
 // Change A change of the requests and limits of a workload in Git, usually a pull or
-// merge request. `number`, `url` and `state` are absent until that exists.
+// merge request. `number`, `url` and `state` are absent until that exists, and always
+// when the agent applies the change without Git.
 type Change struct {
+	// Applied How far the agent is with the change. Absent for a pull request, and before the agent has it.
+	Applied *ChangeApplied `json:"applied,omitempty"`
+
+	// ApplyWith How the values get to the workload. An approval only counts for the way that was shown.
+	//
+	// - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
+	//
+	// - `agent`: The agent of the cluster gives them to new pods, and to running ones without a
+	//   restart. Git and the workload stay as they are.
+	//
+	// There can be others. Show the name of one you don't know, and don't call it a pull request.
+	ApplyWith ApplyWith `json:"applyWith"`
+
 	// Approval The approval that a policy requires, or the last one there was. Absent when none was
 	// ever required. New values make a new request, with another digest.
 	Approval *ChangeApproval `json:"approval,omitempty"`
@@ -1149,7 +1298,9 @@ type Change struct {
 	CreatedAt   time.Time        `json:"createdAt"`
 	ID          string           `json:"id"`
 	MergeCommit *string          `json:"mergeCommit,omitempty"`
-	MergedAt    *time.Time       `json:"mergedAt,omitempty"`
+
+	// MergedAt Without Git, when new pods began to get the values.
+	MergedAt *time.Time `json:"mergedAt,omitempty"`
 
 	// Message Why the change was withdrawn or rejected; absent otherwise.
 	Message *string `json:"message,omitempty"`
@@ -1167,8 +1318,13 @@ type Change struct {
 	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
 	// - `withdrawn`: The change was given up before there was a pull request.
 	// - `rejected`: Somebody decided against it. `message` has their reason.
+	// - `applying`: The agent of the cluster has the change, and not all pods have the values.
+	//   `applied` says how far it is. For such a change this takes the place of `opened` and `merged`.
+	// - `undone`: Somebody undid it, or Sartor because the workload got worse.
+	// - `superseded`: The workload has other values of its own by now, or another change came after it.
+	// - `failed`: The agent refused it or doesn't go on. `applied` says why.
 	//
-	// There can be others, for example between `proposed` and `opened`.
+	// There can be others.
 	Phase            ChangePhase `json:"phase"`
 	PodSecondsPerDay *int64      `json:"podSecondsPerDay,omitempty"`
 
@@ -1211,6 +1367,32 @@ type ChangeAutoscaling struct {
 	Targets []AutoscalingTarget `json:"targets"`
 }
 
+// ChangeApplied How far the agent is with the change. Absent for a pull request, and before the agent has it.
+type ChangeApplied struct {
+	// Live How many of them do.
+	Live    *int32  `json:"live,omitempty"`
+	Message *string `json:"message,omitempty"`
+
+	// Notices Why some pods don't have the values, and what else is unusual.
+	Notices *[]AppliedNotice `json:"notices,omitempty"`
+
+	// Phase `Checking` before anything was changed, `First` while one running pod is tried, `Batches`,
+	// `Waiting` when the other pods only get the values once they are replaced, `Watching`, `Done`,
+	// `Undoing`, `Undone`, `Failed` or `Superseded`. There can be others. Absent when the agent
+	// has the change and hasn't reported it yet.
+	Phase *string `json:"phase,omitempty"`
+
+	// Reason A word for programs, which says why it is in this phase.
+	Reason *string    `json:"reason,omitempty"`
+	Since  *time.Time `json:"since,omitempty"`
+
+	// Undo That somebody wants to have the change undone, or Sartor itself.
+	Undo *ChangeUndo `json:"undo,omitempty"`
+
+	// Wanted How many pods should have the values. Absent when the agent hasn't said it, or has another change by now.
+	Wanted *int32 `json:"wanted,omitempty"`
+}
+
 // ChangeApproval The approval that a policy requires, or the last one there was. Absent when none was
 // ever required. New values make a new request, with another digest.
 type ChangeApproval struct {
@@ -1220,6 +1402,9 @@ type ChangeApproval struct {
 	// ApplyWith How the values get to the workload. An approval only counts for the way that was shown.
 	//
 	// - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
+	//
+	// - `agent`: The agent of the cluster gives them to new pods, and to running ones without a
+	//   restart. Git and the workload stay as they are.
 	//
 	// There can be others. Show the name of one you don't know, and don't call it a pull request.
 	ApplyWith ApplyWith `json:"applyWith"`
@@ -1297,6 +1482,19 @@ type ChangeApprovalInput struct {
 
 // ChangeDetail defines model for ChangeDetail.
 type ChangeDetail struct {
+	// Applied How far the agent is with the change. Absent for a pull request, and before the agent has it.
+	Applied *ChangeApplied `json:"applied,omitempty"`
+
+	// ApplyWith How the values get to the workload. An approval only counts for the way that was shown.
+	//
+	// - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
+	//
+	// - `agent`: The agent of the cluster gives them to new pods, and to running ones without a
+	//   restart. Git and the workload stay as they are.
+	//
+	// There can be others. Show the name of one you don't know, and don't call it a pull request.
+	ApplyWith ApplyWith `json:"applyWith"`
+
 	// Approval The approval that a policy requires, or the last one there was. Absent when none was
 	// ever required. New values make a new request, with another digest.
 	Approval *ChangeApproval `json:"approval,omitempty"`
@@ -1322,7 +1520,9 @@ type ChangeDetail struct {
 	Events      []ChangeEvent `json:"events"`
 	ID          string        `json:"id"`
 	MergeCommit *string       `json:"mergeCommit,omitempty"`
-	MergedAt    *time.Time    `json:"mergedAt,omitempty"`
+
+	// MergedAt Without Git, when new pods began to get the values.
+	MergedAt *time.Time `json:"mergedAt,omitempty"`
 
 	// Message Why the change was withdrawn or rejected; absent otherwise.
 	Message *string `json:"message,omitempty"`
@@ -1340,8 +1540,13 @@ type ChangeDetail struct {
 	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
 	// - `withdrawn`: The change was given up before there was a pull request.
 	// - `rejected`: Somebody decided against it. `message` has their reason.
+	// - `applying`: The agent of the cluster has the change, and not all pods have the values.
+	//   `applied` says how far it is. For such a change this takes the place of `opened` and `merged`.
+	// - `undone`: Somebody undid it, or Sartor because the workload got worse.
+	// - `superseded`: The workload has other values of its own by now, or another change came after it.
+	// - `failed`: The agent refused it or doesn't go on. `applied` says why.
 	//
-	// There can be others, for example between `proposed` and `opened`.
+	// There can be others.
 	Phase            ChangePhase `json:"phase"`
 	PodSecondsPerDay *int64      `json:"podSecondsPerDay,omitempty"`
 
@@ -1391,8 +1596,13 @@ type ChangeEvent struct {
 	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
 	// - `withdrawn`: The change was given up before there was a pull request.
 	// - `rejected`: Somebody decided against it. `message` has their reason.
+	// - `applying`: The agent of the cluster has the change, and not all pods have the values.
+	//   `applied` says how far it is. For such a change this takes the place of `opened` and `merged`.
+	// - `undone`: Somebody undid it, or Sartor because the workload got worse.
+	// - `superseded`: The workload has other values of its own by now, or another change came after it.
+	// - `failed`: The agent refused it or doesn't go on. `applied` says why.
 	//
-	// There can be others, for example between `proposed` and `opened`.
+	// There can be others.
 	Phase ChangePhase `json:"phase"`
 	Time  time.Time   `json:"time"`
 }
@@ -1423,8 +1633,13 @@ type ChangeList struct {
 //     `ignored` when it has the label `sartor-ignore`, so there won't be another.
 //   - `withdrawn`: The change was given up before there was a pull request.
 //   - `rejected`: Somebody decided against it. `message` has their reason.
+//   - `applying`: The agent of the cluster has the change, and not all pods have the values.
+//     `applied` says how far it is. For such a change this takes the place of `opened` and `merged`.
+//   - `undone`: Somebody undid it, or Sartor because the workload got worse.
+//   - `superseded`: The workload has other values of its own by now, or another change came after it.
+//   - `failed`: The agent refused it or doesn't go on. `applied` says why.
 //
-// There can be others, for example between `proposed` and `opened`.
+// There can be others.
 type ChangePhase string
 
 // ChangeRejectionInput defines model for ChangeRejectionInput.
@@ -1439,12 +1654,36 @@ type ChangeRejectionInput struct {
 // ChangeState defines model for ChangeState.
 type ChangeState string
 
+// ChangeUndo That somebody wants to have the change undone, or Sartor itself.
+type ChangeUndo struct {
+	// Error Why the agent didn't do it.
+	Error   *string `json:"error,omitempty"`
+	Message string  `json:"message"`
+
+	// OnlyMore True when Sartor itself did it. Running pods only get back what they had more of.
+	OnlyMore    bool      `json:"onlyMore"`
+	RequestedAt time.Time `json:"requestedAt"`
+
+	// RequestedBy Who did it, as they were called at that time.
+	RequestedBy AuditActor `json:"requestedBy"`
+
+	// SentAt When the agent was told. Absent before that.
+	SentAt *time.Time `json:"sentAt,omitempty"`
+}
+
+// ChangeUndoInput defines model for ChangeUndoInput.
+type ChangeUndoInput struct {
+	// Message Why.
+	Message *string `json:"message,omitempty"`
+}
+
 // ChangeWait What the change waits for, if Sartor can't go on at the moment.
 type ChangeWait struct {
 	// Code `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`,
 	// `controllerPullRequest` while one that a controller opened is still
-	// open, `approval` while somebody has to decide about it, or `signInRequired` when a
-	// policy requires an approval and nobody can sign in. There can be others.
+	// open, `approval` while somebody has to decide about it, `signInRequired` when a
+	// policy requires an approval and nobody can sign in, `changesPaused`, `changesStopped`, or
+	// `earlierChange` while the agent isn't done with the one before. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 
@@ -1781,7 +2020,7 @@ type EffectiveSettings struct {
 	Tailoring *TailoringRef    `json:"tailoring,omitempty"`
 	Workload  WorkloadIdentity `json:"workload"`
 
-	// Writes Whether Sartor opens pull requests for the workload.
+	// Writes Whether Sartor opens pull requests for the workload, or lets the agent apply changes.
 	Writes EffectiveWrites `json:"writes"`
 }
 
@@ -1797,8 +2036,12 @@ type AppliedPolicy struct {
 	Priority int32       `json:"priority"`
 }
 
-// EffectiveWrites Whether Sartor opens pull requests for the workload.
+// EffectiveWrites Whether Sartor opens pull requests for the workload, or lets the agent apply changes.
 type EffectiveWrites struct {
+	// ApplyWith How a change would be applied now. While a pull request is open, it is `pullRequest`,
+	// whatever the settings say.
+	ApplyWith ApplyWith `json:"applyWith"`
+
 	// BlockedBy Everything that stops them. Empty when they are enabled.
 	BlockedBy []policies.Block `json:"blockedBy"`
 	Enabled   bool             `json:"enabled"`
@@ -1930,8 +2173,8 @@ type LogoutResult struct {
 type MayDecide struct {
 	Approve bool `json:"approve"`
 
-	// Code Why `approve` is false: `session_required`, `forbidden` without the role, or
-	// `own_request`. There can be others.
+	// Code Why `approve` is false: `session_required`, `forbidden` without the role,
+	// `own_request` or `requester_unknown`. There can be others.
 	Code    *string `json:"code,omitempty"`
 	Message *string `json:"message,omitempty"`
 	Reject  bool    `json:"reject"`
@@ -2242,8 +2485,8 @@ type Recommendation struct {
 	Explanation          *autoscalingv1alpha1.RecommendationExplanation `json:"explanation,omitempty"`
 	NotApplicableMessage *string                                        `json:"notApplicableMessage,omitempty"`
 
-	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster and
-	// doesn't write to Git. What stopped the last analysis from writing is also
+	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster and was
+	// started without the flag that allows changes. What stopped the last analysis from writing is also
 	// here: `optedOut`, `guardrailConflict`, `namespaceUnknown`, `superseded` or
 	// `controllerPullRequest`.
 	NotApplicableReason *string `json:"notApplicableReason,omitempty"`
@@ -3119,7 +3362,9 @@ type ListChangesParams struct {
 
 	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
-	State     *ChangeState    `form:"state,omitempty" json:"state,omitempty"`
+
+	// State Only pull requests in this state.
+	State *ChangeState `form:"state,omitempty" json:"state,omitempty"`
 
 	// Approval Only changes without a pull request whose approval is in this state: those that
 	// wait for a decision, or those that were approved and aren't written yet. It needs no
@@ -3146,6 +3391,18 @@ type ListChangesParamsApproval string
 
 // ListChangesParamsPhase defines parameters for ListChanges.
 type ListChangesParamsPhase string
+
+// EndBrakeParams defines parameters for EndBrake.
+type EndBrakeParams struct {
+	// Namespace Only this namespace. Without it, everything in the cluster.
+	Namespace *string `form:"namespace,omitempty" json:"namespace,omitempty"`
+}
+
+// SetBrakeParams defines parameters for SetBrake.
+type SetBrakeParams struct {
+	// Namespace Only this namespace. Without it, everything in the cluster.
+	Namespace *string `form:"namespace,omitempty" json:"namespace,omitempty"`
+}
 
 // GetWorkloadParams defines parameters for GetWorkload.
 type GetWorkloadParams struct {
@@ -3437,11 +3694,17 @@ type ApproveChangeJSONRequestBody = ChangeApprovalInput
 // RejectChangeJSONRequestBody defines body for RejectChange for application/json ContentType.
 type RejectChangeJSONRequestBody = ChangeRejectionInput
 
+// UndoChangeJSONRequestBody defines body for UndoChange for application/json ContentType.
+type UndoChangeJSONRequestBody = ChangeUndoInput
+
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = NewCluster
 
 // CreateBootstrapTokenJSONRequestBody defines body for CreateBootstrapToken for application/json ContentType.
 type CreateBootstrapTokenJSONRequestBody = NewBootstrapToken
+
+// SetBrakeJSONRequestBody defines body for SetBrake for application/json ContentType.
+type SetBrakeJSONRequestBody = BrakeInput
 
 // PutOverrideJSONRequestBody defines body for PutOverride for application/json ContentType.
 type PutOverrideJSONRequestBody = OverrideInput
@@ -3517,7 +3780,7 @@ type ServerInterface interface {
 	// RevokePersonalToken Revoke one of your personal tokens
 	// (DELETE /auth/tokens/{token})
 	RevokePersonalToken(w http.ResponseWriter, r *http.Request, token string)
-	// ListChanges The pull and merge requests that Sartor opened
+	// ListChanges The pull and merge requests that Sartor opened, and the changes that agents apply
 	// (GET /changes)
 	ListChanges(w http.ResponseWriter, r *http.Request, params ListChangesParams)
 	// GetChange One change, with everything that happened to it
@@ -3526,9 +3789,15 @@ type ServerInterface interface {
 	// ApproveChange Approve a change that waits for it
 	// (POST /changes/{change}/approve)
 	ApproveChange(w http.ResponseWriter, r *http.Request, change ChangePath)
+	// OpenPullRequest Open a pull request with the values of a change that the agent applied
+	// (POST /changes/{change}/pull-request)
+	OpenPullRequest(w http.ResponseWriter, r *http.Request, change ChangePath)
 	// RejectChange Reject a change that waits for an approval
 	// (POST /changes/{change}/reject)
 	RejectChange(w http.ResponseWriter, r *http.Request, change ChangePath)
+	// UndoChange Undo a change that the agent applies
+	// (POST /changes/{change}/undo)
+	UndoChange(w http.ResponseWriter, r *http.Request, change ChangePath)
 	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(w http.ResponseWriter, r *http.Request)
@@ -3538,9 +3807,18 @@ type ServerInterface interface {
 	// GetCluster One cluster
 	// (GET /clusters/{cluster})
 	GetCluster(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
+	// GetApplying What the agent of a cluster applies, and what holds it up
+	// (GET /clusters/{cluster}/applying)
+	GetApplying(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
 	// CreateBootstrapToken Get another bootstrap token for a cluster
 	// (POST /clusters/{cluster}/bootstrap-tokens)
 	CreateBootstrapToken(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
+	// EndBrake Let the changes go on after a pause or stop
+	// (DELETE /clusters/{cluster}/brake)
+	EndBrake(w http.ResponseWriter, r *http.Request, cluster ClusterPath, params EndBrakeParams)
+	// SetBrake Pause or stop all changes that the agent applies
+	// (PUT /clusters/{cluster}/brake)
+	SetBrake(w http.ResponseWriter, r *http.Request, cluster ClusterPath, params SetBrakeParams)
 	// GetFitProfile One Fit Profile
 	// (GET /clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name})
 	GetFitProfile(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace string, name string)
@@ -4825,6 +5103,32 @@ func (siw *ServerInterfaceWrapper) ApproveChange(w http.ResponseWriter, r *http.
 	handler.ServeHTTP(w, r)
 }
 
+// OpenPullRequest operation middleware
+func (siw *ServerInterfaceWrapper) OpenPullRequest(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "change" -------------
+	var change ChangePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "change", r.PathValue("change"), &change, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "change", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.OpenPullRequest(w, r, change)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // RejectChange operation middleware
 func (siw *ServerInterfaceWrapper) RejectChange(w http.ResponseWriter, r *http.Request) {
 
@@ -4842,6 +5146,32 @@ func (siw *ServerInterfaceWrapper) RejectChange(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RejectChange(w, r, change)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UndoChange operation middleware
+func (siw *ServerInterfaceWrapper) UndoChange(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "change" -------------
+	var change ChangePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "change", r.PathValue("change"), &change, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "change", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UndoChange(w, r, change)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4905,6 +5235,32 @@ func (siw *ServerInterfaceWrapper) GetCluster(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// GetApplying operation middleware
+func (siw *ServerInterfaceWrapper) GetApplying(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetApplying(w, r, cluster)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CreateBootstrapToken operation middleware
 func (siw *ServerInterfaceWrapper) CreateBootstrapToken(w http.ResponseWriter, r *http.Request) {
 
@@ -4922,6 +5278,90 @@ func (siw *ServerInterfaceWrapper) CreateBootstrapToken(w http.ResponseWriter, r
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateBootstrapToken(w, r, cluster)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// EndBrake operation middleware
+func (siw *ServerInterfaceWrapper) EndBrake(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params EndBrakeParams
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.EndBrake(w, r, cluster, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetBrake operation middleware
+func (siw *ServerInterfaceWrapper) SetBrake(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SetBrakeParams
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetBrake(w, r, cluster, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7194,6 +7634,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters", wrapper.CreateCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}", wrapper.GetCluster)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters/{cluster}/bootstrap-tokens", wrapper.CreateBootstrapToken)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/applying", wrapper.GetApplying)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/clusters/{cluster}/brake", wrapper.EndBrake)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/clusters/{cluster}/brake", wrapper.SetBrake)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workloads", wrapper.ListWorkloads)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}", wrapper.GetWorkload)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/effective-settings", wrapper.GetEffectiveSettings)
@@ -7209,6 +7652,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes/{change}", wrapper.GetChange)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/changes/{change}/approve", wrapper.ApproveChange)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/changes/{change}/reject", wrapper.RejectChange)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/changes/{change}/undo", wrapper.UndoChange)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/changes/{change}/pull-request", wrapper.OpenPullRequest)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies", wrapper.ListPolicies)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/policies/{policy}", wrapper.DeletePolicy)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies/{policy}", wrapper.GetPolicy)
@@ -8251,6 +8696,45 @@ func (response ApproveChangedefaultApplicationProblemPlusJSONResponse) VisitAppr
 	return err
 }
 
+type OpenPullRequestRequestObject struct {
+	Change ChangePath `json:"change"`
+}
+
+type OpenPullRequestResponseObject interface {
+	VisitOpenPullRequestResponse(w http.ResponseWriter) error
+}
+
+type OpenPullRequest200JSONResponse Change
+
+func (response OpenPullRequest200JSONResponse) VisitOpenPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type OpenPullRequestdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response OpenPullRequestdefaultApplicationProblemPlusJSONResponse) VisitOpenPullRequestResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RejectChangeRequestObject struct {
 	Change ChangePath `json:"change"`
 	Body   *RejectChangeJSONRequestBody
@@ -8280,6 +8764,46 @@ type RejectChangedefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response RejectChangedefaultApplicationProblemPlusJSONResponse) VisitRejectChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoChangeRequestObject struct {
+	Change ChangePath `json:"change"`
+	Body   *UndoChangeJSONRequestBody
+}
+
+type UndoChangeResponseObject interface {
+	VisitUndoChangeResponse(w http.ResponseWriter) error
+}
+
+type UndoChange200JSONResponse Change
+
+func (response UndoChange200JSONResponse) VisitUndoChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoChangedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response UndoChangedefaultApplicationProblemPlusJSONResponse) VisitUndoChangeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -8407,6 +8931,45 @@ func (response GetClusterdefaultApplicationProblemPlusJSONResponse) VisitGetClus
 	return err
 }
 
+type GetApplyingRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+}
+
+type GetApplyingResponseObject interface {
+	VisitGetApplyingResponse(w http.ResponseWriter) error
+}
+
+type GetApplying200JSONResponse Applying
+
+func (response GetApplying200JSONResponse) VisitGetApplyingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetApplyingdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetApplyingdefaultApplicationProblemPlusJSONResponse) VisitGetApplyingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateBootstrapTokenRequestObject struct {
 	Cluster ClusterPath `json:"cluster"`
 	Body    *CreateBootstrapTokenJSONRequestBody
@@ -8436,6 +8999,87 @@ type CreateBootstrapTokendefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response CreateBootstrapTokendefaultApplicationProblemPlusJSONResponse) VisitCreateBootstrapTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type EndBrakeRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Params  EndBrakeParams
+}
+
+type EndBrakeResponseObject interface {
+	VisitEndBrakeResponse(w http.ResponseWriter) error
+}
+
+type EndBrake200JSONResponse Applying
+
+func (response EndBrake200JSONResponse) VisitEndBrakeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type EndBrakedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response EndBrakedefaultApplicationProblemPlusJSONResponse) VisitEndBrakeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetBrakeRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Params  SetBrakeParams
+	Body    *SetBrakeJSONRequestBody
+}
+
+type SetBrakeResponseObject interface {
+	VisitSetBrakeResponse(w http.ResponseWriter) error
+}
+
+type SetBrake200JSONResponse Applying
+
+func (response SetBrake200JSONResponse) VisitSetBrakeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetBrakedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response SetBrakedefaultApplicationProblemPlusJSONResponse) VisitSetBrakeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -10198,7 +10842,7 @@ type StrictServerInterface interface {
 	// RevokePersonalToken Revoke one of your personal tokens
 	// (DELETE /auth/tokens/{token})
 	RevokePersonalToken(ctx context.Context, request RevokePersonalTokenRequestObject) (RevokePersonalTokenResponseObject, error)
-	// ListChanges The pull and merge requests that Sartor opened
+	// ListChanges The pull and merge requests that Sartor opened, and the changes that agents apply
 	// (GET /changes)
 	ListChanges(ctx context.Context, request ListChangesRequestObject) (ListChangesResponseObject, error)
 	// GetChange One change, with everything that happened to it
@@ -10207,9 +10851,15 @@ type StrictServerInterface interface {
 	// ApproveChange Approve a change that waits for it
 	// (POST /changes/{change}/approve)
 	ApproveChange(ctx context.Context, request ApproveChangeRequestObject) (ApproveChangeResponseObject, error)
+	// OpenPullRequest Open a pull request with the values of a change that the agent applied
+	// (POST /changes/{change}/pull-request)
+	OpenPullRequest(ctx context.Context, request OpenPullRequestRequestObject) (OpenPullRequestResponseObject, error)
 	// RejectChange Reject a change that waits for an approval
 	// (POST /changes/{change}/reject)
 	RejectChange(ctx context.Context, request RejectChangeRequestObject) (RejectChangeResponseObject, error)
+	// UndoChange Undo a change that the agent applies
+	// (POST /changes/{change}/undo)
+	UndoChange(ctx context.Context, request UndoChangeRequestObject) (UndoChangeResponseObject, error)
 	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(ctx context.Context, request ListClustersRequestObject) (ListClustersResponseObject, error)
@@ -10219,9 +10869,18 @@ type StrictServerInterface interface {
 	// GetCluster One cluster
 	// (GET /clusters/{cluster})
 	GetCluster(ctx context.Context, request GetClusterRequestObject) (GetClusterResponseObject, error)
+	// GetApplying What the agent of a cluster applies, and what holds it up
+	// (GET /clusters/{cluster}/applying)
+	GetApplying(ctx context.Context, request GetApplyingRequestObject) (GetApplyingResponseObject, error)
 	// CreateBootstrapToken Get another bootstrap token for a cluster
 	// (POST /clusters/{cluster}/bootstrap-tokens)
 	CreateBootstrapToken(ctx context.Context, request CreateBootstrapTokenRequestObject) (CreateBootstrapTokenResponseObject, error)
+	// EndBrake Let the changes go on after a pause or stop
+	// (DELETE /clusters/{cluster}/brake)
+	EndBrake(ctx context.Context, request EndBrakeRequestObject) (EndBrakeResponseObject, error)
+	// SetBrake Pause or stop all changes that the agent applies
+	// (PUT /clusters/{cluster}/brake)
+	SetBrake(ctx context.Context, request SetBrakeRequestObject) (SetBrakeResponseObject, error)
 	// GetFitProfile One Fit Profile
 	// (GET /clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name})
 	GetFitProfile(ctx context.Context, request GetFitProfileRequestObject) (GetFitProfileResponseObject, error)
@@ -10971,6 +11630,32 @@ func (sh *strictHandler) ApproveChange(w http.ResponseWriter, r *http.Request, c
 	}
 }
 
+// OpenPullRequest operation middleware
+func (sh *strictHandler) OpenPullRequest(w http.ResponseWriter, r *http.Request, change ChangePath) {
+	var request OpenPullRequestRequestObject
+
+	request.Change = change
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.OpenPullRequest(ctx, request.(OpenPullRequestRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "OpenPullRequest")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(OpenPullRequestResponseObject); ok {
+		if err := validResponse.VisitOpenPullRequestResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // RejectChange operation middleware
 func (sh *strictHandler) RejectChange(w http.ResponseWriter, r *http.Request, change ChangePath) {
 	var request RejectChangeRequestObject
@@ -10997,6 +11682,39 @@ func (sh *strictHandler) RejectChange(w http.ResponseWriter, r *http.Request, ch
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RejectChangeResponseObject); ok {
 		if err := validResponse.VisitRejectChangeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UndoChange operation middleware
+func (sh *strictHandler) UndoChange(w http.ResponseWriter, r *http.Request, change ChangePath) {
+	var request UndoChangeRequestObject
+
+	request.Change = change
+
+	var body UndoChangeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UndoChange(ctx, request.(UndoChangeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UndoChange")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UndoChangeResponseObject); ok {
+		if err := validResponse.VisitUndoChangeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -11085,6 +11803,32 @@ func (sh *strictHandler) GetCluster(w http.ResponseWriter, r *http.Request, clus
 	}
 }
 
+// GetApplying operation middleware
+func (sh *strictHandler) GetApplying(w http.ResponseWriter, r *http.Request, cluster ClusterPath) {
+	var request GetApplyingRequestObject
+
+	request.Cluster = cluster
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetApplying(ctx, request.(GetApplyingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetApplying")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetApplyingResponseObject); ok {
+		if err := validResponse.VisitGetApplyingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // CreateBootstrapToken operation middleware
 func (sh *strictHandler) CreateBootstrapToken(w http.ResponseWriter, r *http.Request, cluster ClusterPath) {
 	var request CreateBootstrapTokenRequestObject
@@ -11111,6 +11855,67 @@ func (sh *strictHandler) CreateBootstrapToken(w http.ResponseWriter, r *http.Req
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateBootstrapTokenResponseObject); ok {
 		if err := validResponse.VisitCreateBootstrapTokenResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// EndBrake operation middleware
+func (sh *strictHandler) EndBrake(w http.ResponseWriter, r *http.Request, cluster ClusterPath, params EndBrakeParams) {
+	var request EndBrakeRequestObject
+
+	request.Cluster = cluster
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.EndBrake(ctx, request.(EndBrakeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "EndBrake")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(EndBrakeResponseObject); ok {
+		if err := validResponse.VisitEndBrakeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetBrake operation middleware
+func (sh *strictHandler) SetBrake(w http.ResponseWriter, r *http.Request, cluster ClusterPath, params SetBrakeParams) {
+	var request SetBrakeRequestObject
+
+	request.Cluster = cluster
+	request.Params = params
+
+	var body SetBrakeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetBrake(ctx, request.(SetBrakeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetBrake")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetBrakeResponseObject); ok {
+		if err := validResponse.VisitSetBrakeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

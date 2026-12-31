@@ -242,8 +242,11 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 	if a := c.Approval; a != nil && a.State == ApprovalRejected && a.Decision != nil {
 		events[len(events)-1].Actor = a.Decision.By
 	}
+	if a := c.Applied; a != nil && a.Undo != nil && events[len(events)-1].Phase == PhaseUndone {
+		events[len(events)-1].Actor = a.Undo.RequestedBy
+	}
 	return GetChange200JSONResponse{
-		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, Message: c.Message, WaitingFor: c.WaitingFor, Approval: c.Approval, RequestedBy: c.RequestedBy,
+		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, Message: c.Message, ApplyWith: c.ApplyWith, Applied: c.Applied, WaitingFor: c.WaitingFor, Approval: c.Approval, RequestedBy: c.RequestedBy,
 		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
 		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
 		Before: c.Before, Written: c.Written, Autoscaling: c.Autoscaling, Baseline: c.Baseline, BaselineWindow: c.BaselineWindow, Verification: c.Verification, Events: events,
@@ -255,6 +258,10 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 func eventsOf(c history.Change, proposed time.Time, turns []history.Turn) []ChangeEvent {
 	r := c.Record
 	var events []ChangeEvent
+	opened := PhaseOpened
+	if r.Applied != nil {
+		opened = PhaseApplying
+	}
 	if w := c.Withdrawn; c.Proposed || w != nil {
 		events = append(events, ChangeEvent{Time: r.CreatedAt.UTC(), Phase: PhaseProposed})
 		if w != nil {
@@ -264,9 +271,9 @@ func eventsOf(c history.Change, proposed time.Time, turns []history.Turn) []Chan
 		if !proposed.IsZero() {
 			events = append(events, ChangeEvent{Time: proposed.UTC(), Phase: PhaseProposed})
 		}
-		events = append(events, ChangeEvent{Time: r.CreatedAt.UTC(), Phase: PhaseOpened})
+		events = append(events, ChangeEvent{Time: r.CreatedAt.UTC(), Phase: opened})
 	}
-	if r.MergedAt != nil {
+	if r.MergedAt != nil && r.Applied == nil {
 		events = append(events, ChangeEvent{Time: r.MergedAt.UTC(), Phase: ChangePhase(history.Merged)})
 	}
 	if r.RolledOutAt != nil {
@@ -276,6 +283,10 @@ func eventsOf(c history.Change, proposed time.Time, turns []history.Turn) []Chan
 	case history.Verified, history.Regressed, history.Inconclusive:
 		if at := r.Verification.CheckedAt; at != nil {
 			events = append(events, ChangeEvent{Time: at.UTC(), Phase: ChangePhase(phase), Message: optional(r.Verification.Message)})
+		}
+	case history.Undone, history.Superseded, history.Failed:
+		if at := r.Applied.Since; at != nil {
+			events = append(events, ChangeEvent{Time: at.UTC(), Phase: ChangePhase(phase), Message: optional(r.Applied.Message)})
 		}
 	}
 	for _, t := range turns {
@@ -295,7 +306,7 @@ func (h *handler) changeOf(c history.Change) Change {
 	r := c.Record
 	change := Change{
 		ID: c.ID, Workload: identityOf(c.Workload),
-		Phase:    ChangePhase(c.Phase()),
+		Phase: ChangePhase(c.Phase()), ApplyWith: ApplyWithPullRequest,
 		Provider: optional(r.Provider), RequestedBy: c.RequestedBy,
 		CreatedAt: r.CreatedAt.UTC(), MergedAt: timeOf(r.MergedAt), MergeCommit: optional(r.MergeCommitSHA), RolledOutAt: timeOf(r.RolledOutAt),
 		Replicas: r.Replicas, PodSecondsPerDay: r.PodSecondsPerDay,
@@ -307,7 +318,13 @@ func (h *handler) changeOf(c history.Change) Change {
 			Cluster: cmp.Or(c.TailoringCluster, h.Cluster), Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name,
 		}
 	}
-	if !c.Proposed && c.Withdrawn == nil {
+	switch {
+	case r.Applied != nil:
+		change.ApplyWith = ApplyWithAgent
+		if !c.Proposed && c.Withdrawn == nil {
+			change.Applied = appliedOf(r.Applied)
+		}
+	case !c.Proposed && c.Withdrawn == nil:
 		change.Number, change.URL, change.State = &r.PRNumber, optional(r.PRUrl), new(ChangeState(r.State))
 	}
 	if a := r.Autoscaling; a != nil {

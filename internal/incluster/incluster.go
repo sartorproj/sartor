@@ -1,0 +1,246 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package incluster keeps what should happen with the changes that agents apply: which of them
+// are undone, and where all of them are paused or stopped.
+package incluster
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/history"
+)
+
+// Undo is the wish to have a change undone.
+type Undo struct {
+	Change   string
+	Workload history.Workload
+	// UID is that of the workload in the cluster.
+	UID string
+	// OnlyMore is true when Sartor itself wants it. Nothing gets less than it has then.
+	OnlyMore bool
+	Message  string
+	By       actor.Actor
+	At       time.Time
+	// SentAt is when the agent said that it does it, or when Sartor stopped asking.
+	SentAt *time.Time
+	// Error is what the agent said last.
+	Error string
+}
+
+// ErrNoApproval means that nobody approved the change on this server, so it isn't known which
+// workload it is for.
+var ErrNoApproval = errors.New("this server doesn't know the change")
+
+// OrderUndo keeps u. A person who asks after Sartor did gets the whole change undone. Without
+// u.UID, it is that of the workload the change was approved for.
+func OrderUndo(ctx context.Context, tx pgx.Tx, u Undo) error {
+	if u.UID == "" {
+		err := tx.QueryRow(ctx, "SELECT content->'object'->>'uid' FROM approvals WHERE change_id = $1 AND content->'object'->>'uid' <> '' ORDER BY id DESC LIMIT 1", u.Change).Scan(&u.UID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoApproval
+		}
+		if err != nil {
+			return err
+		}
+	}
+	by, err := json.Marshal(u.By)
+	if err != nil {
+		return err
+	}
+	w := u.Workload
+	tag, err := tx.Exec(ctx, `INSERT INTO change_undos AS old (change_id, cluster_id, namespace, kind, name, workload_uid, only_more, message, requested_by)
+		SELECT $1, id, $3, $4, $5, $6, $7, $8, $9::jsonb FROM clusters WHERE name = $2
+		ON CONFLICT (change_id) DO UPDATE SET only_more = false, message = excluded.message, requested_by = excluded.requested_by,
+			requested_at = now(), sent_at = NULL, try_at = now(), error = '' WHERE NOT excluded.only_more`,
+		u.Change, w.Cluster, w.Namespace, w.Kind, w.Name, u.UID, u.OnlyMore, u.Message, string(by))
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	c := history.Change{ID: u.Change, Workload: w}
+	return audit.Record(ctx, tx, audit.Event{Actor: u.By, Action: audit.ChangeUndo, Object: c.Object(), OperationID: u.Change,
+		Details: map[string]any{"message": u.Message, "onlyMore": u.OnlyMore}})
+}
+
+const undoColumns = `u.change_id, c.name, u.namespace, u.kind, u.name, u.workload_uid, u.only_more, u.message, u.requested_by, u.requested_at, u.sent_at, u.error
+	FROM change_undos u JOIN clusters c ON c.id = u.cluster_id WHERE `
+
+func undos(ctx context.Context, db *database.DB, query string, args ...any) (list []Undo, err error) {
+	err = db.Query(ctx, func(rows pgx.Rows) error {
+		u := Undo{Workload: history.Workload{Group: "apps"}}
+		w := &u.Workload
+		if err := rows.Scan(&u.Change, &w.Cluster, &w.Namespace, &w.Kind, &w.Name, &u.UID, &u.OnlyMore, &u.Message, &u.By, &u.At, &u.SentAt, &u.Error); err != nil {
+			return err
+		}
+		list = append(list, u)
+		return nil
+	}, "SELECT "+undoColumns+query, args...)
+	return list, err
+}
+
+// Undos returns those of these changes.
+func Undos(ctx context.Context, db *database.DB, changes []string) (map[string]*Undo, error) {
+	list, err := undos(ctx, db, "u.change_id = ANY($1)", changes)
+	out := make(map[string]*Undo, len(list))
+	for i := range list {
+		out[list[i].Change] = &list[i]
+	}
+	return out, err
+}
+
+const (
+	undoAgain  = 30 * time.Second
+	undoAtOnce = 100
+	// undoRefused is how long an agent is asked again that doesn't have the change. It can't
+	// begin any more after that.
+	undoRefused = 25 * time.Hour
+)
+
+// DueUndos returns those that the agents of these clusters have to be asked for. No other server
+// asks for a while.
+func DueUndos(ctx context.Context, db *database.DB, clusters []string) ([]Undo, error) {
+	var due []string
+	err := db.Query(ctx, func(rows pgx.Rows) error {
+		var id string
+		err := rows.Scan(&id)
+		due = append(due, id)
+		return err
+	}, `UPDATE change_undos SET try_at = now() + $2::interval WHERE change_id IN (
+			SELECT u.change_id FROM change_undos u JOIN clusters c ON c.id = u.cluster_id
+			WHERE c.name = ANY($1) AND u.sent_at IS NULL AND u.try_at <= now() ORDER BY u.requested_at LIMIT $3 FOR UPDATE OF u SKIP LOCKED
+		) RETURNING change_id`, clusters, undoAgain, undoAtOnce)
+	if err != nil || len(due) == 0 {
+		return nil, err
+	}
+	return undos(ctx, db, "u.change_id = ANY($1) ORDER BY u.requested_at", due)
+}
+
+// Sent keeps the answer of the agent to u, "" for yes.
+func (u *Undo) Sent(ctx context.Context, db *database.DB, refused string) error {
+	_, err := db.Exec(ctx, `UPDATE change_undos SET error = $4, sent_at = CASE WHEN $4 = '' OR requested_at < now() - $5::interval THEN now() END
+		WHERE change_id = $1 AND requested_at = $2 AND only_more = $3`, u.Change, u.At, u.OnlyMore, refused, undoRefused)
+	return err
+}
+
+// Level is how much a Brake holds up.
+type Level string
+
+// The levels.
+const (
+	// None is after a pause or stop.
+	None Level = "none"
+	// Pause means that no change begins or goes on.
+	Pause Level = "pause"
+	// Stop means that new pods get the values of their workload too.
+	Stop Level = "stop"
+)
+
+func (l Level) rank() int { return slices.Index([]Level{None, Pause, Stop}, l) }
+
+// Brake holds up all changes in a cluster, or in a namespace of it.
+type Brake struct {
+	Cluster string
+	// Namespace is empty for all of them.
+	Namespace string
+	ID        string
+	Level     Level
+	Reason    string
+	By        actor.Actor
+	At        time.Time
+	// SentAt is when the agent had it, and Error what it said.
+	SentAt *time.Time
+	Error  string
+}
+
+// Brakes returns those of these clusters.
+func Brakes(ctx context.Context, db *database.DB, clusters ...string) (list []Brake, err error) {
+	err = db.Query(ctx, func(rows pgx.Rows) error {
+		var b Brake
+		err := rows.Scan(&b.Cluster, &b.Namespace, &b.ID, &b.Level, &b.Reason, &b.By, &b.At, &b.SentAt, &b.Error)
+		list = append(list, b)
+		return err
+	}, `SELECT c.name, b.namespace, b.id, b.brake, b.reason, b.set_by, b.set_at, b.sent_at, b.error
+		FROM change_brakes b JOIN clusters c ON c.id = b.cluster_id WHERE c.name = ANY($1) ORDER BY c.name, b.namespace`, clusters)
+	return list, err
+}
+
+// For returns the one that counts for a namespace of the cluster that all are of, or nil.
+func For(all []Brake, namespace string) (found *Brake) {
+	for i := range all {
+		b := &all[i]
+		if (b.Namespace == "" || b.Namespace == namespace) && b.Level != None && (found == nil || b.Level.rank() > found.Level.rank()) {
+			found = b
+		}
+	}
+	return found
+}
+
+// ErrStopped means that a stop can't become a pause, because that lets new pods get other values.
+var ErrStopped = errors.New("the changes are stopped, which is more than a pause")
+
+// ErrNoCluster means that there is no such cluster.
+var ErrNoCluster = errors.New("there is no such cluster")
+
+// Set puts b in place of the former one for the same cluster and namespace. b.Level can be None.
+func Set(ctx context.Context, db *database.DB, b Brake) error {
+	by, err := json.Marshal(b.By)
+	if err != nil {
+		return err
+	}
+	return db.InTx(ctx, func(tx pgx.Tx) error {
+		var was Level
+		err := tx.QueryRow(ctx, `SELECT b.brake FROM change_brakes b JOIN clusters c ON c.id = b.cluster_id
+			WHERE c.name = $1 AND b.namespace = $2 FOR UPDATE OF b`, b.Cluster, b.Namespace).Scan(&was)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if was == Stop && b.Level == Pause {
+			return ErrStopped
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO change_brakes AS old (cluster_id, namespace, id, brake, reason, set_by)
+			SELECT id, $2, 'brk_' || replace(gen_random_uuid()::text, '-', ''), $3, $4, $5::jsonb FROM clusters WHERE name = $1
+			ON CONFLICT (cluster_id, namespace) DO UPDATE SET id = excluded.id, brake = excluded.brake, reason = excluded.reason,
+				set_by = excluded.set_by, set_at = now(), sent_at = NULL, error = ''
+			WHERE NOT (old.brake = 'stop' AND excluded.brake = 'pause')`, b.Cluster, b.Namespace, b.Level, b.Reason, string(by))
+		switch {
+		case err != nil:
+			return err
+		case tag.RowsAffected() == 0 && was == "":
+			return ErrNoCluster
+		case tag.RowsAffected() == 0:
+			return ErrStopped
+		}
+		action := map[Level]audit.Action{None: audit.ChangesResume, Pause: audit.ChangesPause, Stop: audit.ChangesStop}[b.Level]
+		return audit.Record(ctx, tx, audit.Event{Actor: b.By, Action: action,
+			Object:  audit.Object{Type: audit.TypeCluster, Cluster: b.Cluster, Namespace: b.Namespace, Name: b.Cluster},
+			Details: map[string]any{"reason": b.Reason}})
+	})
+}
+
+// Sent keeps the answer of the agent to b, "" for yes.
+func (b *Brake) Sent(ctx context.Context, db *database.DB, refused string) error {
+	_, err := db.Exec(ctx, "UPDATE change_brakes SET sent_at = now(), error = $2 WHERE id = $1", b.ID, refused)
+	return err
+}

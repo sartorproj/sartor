@@ -24,6 +24,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/recommender"
 )
 
@@ -54,6 +55,8 @@ type Decided struct {
 	// NeedsApproval is true when somebody has to approve what is written. The GitLog makes sure
 	// of it.
 	NeedsApproval bool
+	// Agent is set when the agent of the cluster applies the changes instead of Git.
+	Agent *writeback.AgentTarget
 	// SupersededBy says which other Tailoring opens the pull requests, or "".
 	SupersededBy string
 }
@@ -70,7 +73,7 @@ type Rails struct {
 	MaxChangePercent *int32
 }
 
-// Blocked is why nothing is written to Git, for the Ready condition.
+// Blocked is why nothing is applied, for the Ready condition.
 type Blocked struct{ Reason, Message string }
 
 // DecideFunc returns what is decided about t. object is its target, or nil when
@@ -98,6 +101,14 @@ func (e *Engine) blocked() *Blocked {
 		return nil
 	}
 	return e.decided.Blocked
+}
+
+// agent returns the workload when its agent applies the changes, or nil.
+func (e *Engine) agent() *writeback.AgentTarget {
+	if e.decided == nil {
+		return nil
+	}
+	return e.decided.Agent
 }
 
 // sizing returns what is used instead of the FitProfile, or nil.

@@ -64,7 +64,12 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `approval.ended` | A request or an approval ended without being used, for example because it expired. `details.message` says why |
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
-| `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
+| `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged, or applied by an agent |
+| `change.applying` | The agent of a cluster is about to be asked for a [change without Git](policies.md#changes-without-git). `details.approvedBy` says who approved it. The result is `started`, and webhooks don't get it |
+| `change.accepted`, `change.applied`, `change.rolled_out` | The agent has the change, new pods get its values, and all pods have them |
+| `change.failed`, `change.superseded` | The agent refused it or doesn't go on, or the workload got other values |
+| `change.undo`, `change.undone` | Somebody asked to undo a change, or Sartor did because the workload got worse, and it is done |
+| `changes.pause`, `changes.stop`, `changes.resume` | All changes of the agent in a cluster or a namespace were paused, stopped, or go on |
 
 - **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.
 - **`changes`** has the `field` and its value `from` and `to`, for updates of policies, overrides, access rules, webhooks and settings. The URL and the secret of a webhook are named without values.

@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -123,11 +124,16 @@ type Writing struct {
 	Save func(ctx context.Context, key types.NamespacedName, change func(*autoscalingv1alpha1.Tailoring)) error
 }
 
-// RecommendOnlyError says that the server analyzes a cluster without writing to Git.
+// WritesOff is why a server that analyzes clusters changes nothing. The name of the flag only
+// speaks of Git.
+const WritesOff = "it was started without --enable-git-writeback. This flag allows all changes: pull requests, and " +
+	"also those that an agent applies without Git, which need no Git provider"
+
+// RecommendOnlyError says that the server analyzes a cluster and may change nothing.
 type RecommendOnlyError struct{ Cluster string }
 
 func (e *RecommendOnlyError) Error() string {
-	return fmt.Sprintf("the server analyzes the Tailorings of the cluster %s and only recommends: it doesn't write to Git, because it was started without --enable-git-writeback", e.Cluster)
+	return fmt.Sprintf("the server analyzes the Tailorings of the cluster %s and only recommends, because "+WritesOff, e.Cluster)
 }
 
 // checkWrites returns a *RecommendOnlyError when nothing can be applied.
@@ -218,6 +224,8 @@ type ApplyItem struct {
 	Target    Target       `json:"target"`
 	// Result is planned (dry run), applied, skipped or failed.
 	Result string `json:"result"`
+	// ApplyWith is agent when the agent of the cluster applies the change without Git.
+	ApplyWith policies.ApplyWith `json:"applyWith,omitempty"`
 	// Reason is the skip reason, such as paused or noChange.
 	Reason string `json:"reason,omitempty"`
 	// Message explains a skip or a failure.
@@ -230,8 +238,8 @@ type ApplyItem struct {
 	// Notes lists per container what the LimitRange changed in the plan.
 	Notes map[string][]string `json:"notes,omitempty"`
 	// Outcome is the write-back outcome: Created (new pull request), Updated
-	// (commit added to the open pull request) or Unchanged (Git already has
-	// the values).
+	// (commit added to the open pull request), Unchanged (Git already has
+	// the values), or Sent (the agent has the change).
 	Outcome     string       `json:"outcome,omitempty"`
 	CommitSHA   string       `json:"commitSha,omitempty"`
 	PullRequest *PullRequest `json:"pullRequest,omitempty"`
@@ -286,6 +294,7 @@ func (e *skipError) Error() string { return e.message }
 // annotations and other Tailorings stop.
 var policyBlocks = []string{
 	"OptedOut", "Paused", "RecommendOnly", "GuardrailConflict", "NamespaceUnknown", engine.ReasonSuperseded, engine.ReasonControllerPullRequest,
+	"AgentCannotApply", "KindNotSupported", "KubernetesTooOld", engine.ReasonRequesterUnknown,
 }
 
 // lastBlocker returns why the last analysis of t wrote nothing.
@@ -346,12 +355,20 @@ func Blocks(err error) bool {
 	return errors.As(err, &skipped) && skipped.code != SkipPodsDisagree && skipped.code != SkipTargetNotFound
 }
 
-func (w *Writing) prepare(ctx context.Context, logger logr.Logger) (req writeback.Request, plan writeback.Plan, err error) {
+// Blocker returns why nothing may be written for the workload now, or nil.
+func (w *Writing) Blocker() error {
 	if w.Blocked != nil {
-		return req, plan, &skipError{blockCode(w.Blocked.Reason), w.Blocked.Message}
+		return &skipError{blockCode(w.Blocked.Reason), w.Blocked.Message}
 	}
 	if code, message := applyBlocker(w.Tailoring); code != "" {
-		return req, plan, &skipError{code, message}
+		return &skipError{code, message}
+	}
+	return nil
+}
+
+func (w *Writing) prepare(ctx context.Context, logger logr.Logger) (req writeback.Request, plan writeback.Plan, err error) {
+	if err := w.Blocker(); err != nil {
+		return req, plan, err
 	}
 	return w.Engine.PrepareWriteBack(ctx, w.Tailoring, w.Atelier, liveFromAnalysis(w.Tailoring), logger)
 }
@@ -469,6 +486,9 @@ func (s *Service) Apply(
 			continue
 		}
 		item.Changes, item.Confidence = planChanges(plan, liveFromAnalysis(w.Tailoring)), confidenceOf(t)
+		if w.request.Agent != nil {
+			item.ApplyWith = policies.ApplyWithAgent
+		}
 		edit := w.request.Autoscaler
 		if edit != nil {
 			item.Autoscaling = edit.Converted
@@ -503,9 +523,11 @@ func (s *Service) Apply(
 		return out, nil
 	}
 
-	gitProvider, err := writes.engine(s, s.Store).GitProvider(ctx, atelier)
-	if err != nil {
-		return ApplyResult{}, fmt.Errorf("nothing was changed: %w", err)
+	var gitProvider provider.Provider
+	if slices.ContainsFunc(planned, func(w plannedWrite) bool { return w.request.Agent == nil }) {
+		if gitProvider, err = writes.engine(s, s.Store).GitProvider(ctx, atelier); err != nil {
+			return ApplyResult{}, fmt.Errorf("nothing was changed: %w", err)
+		}
 	}
 	apply := func(ctx context.Context, w plannedWrite, item *ApplyItem) {
 		if w.store == nil {
@@ -539,6 +561,9 @@ func applyRecorded(
 ) {
 	target := item.Target
 	planned := map[string]any{"tailoring": item.Tailoring, "changes": item.Changes}
+	if item.ApplyWith != "" {
+		planned["applyWith"] = item.ApplyWith
+	}
 	if item.Autoscaling != nil {
 		planned["autoscaling"] = item.Autoscaling
 	}
@@ -572,7 +597,9 @@ func applyRecorded(
 			details[name] = value
 		}
 	}
-	details["pullRequest"] = item.PullRequest
+	if item.PullRequest != nil {
+		details["pullRequest"] = item.PullRequest
+	}
 }
 
 // applyOne writes one planned workload back to Git and records the result
@@ -619,7 +646,7 @@ func (s *Service) applyInFleet(ctx context.Context, w plannedWrite, item *ApplyI
 		if err != nil {
 			return fmt.Errorf("nothing was written: %w", err)
 		}
-		if !slices.Equal(planChanges(plan, liveFromAnalysis(now.Tailoring)), item.Changes) ||
+		if (req.Agent == nil) != (w.request.Agent == nil) || !slices.Equal(planChanges(plan, liveFromAnalysis(now.Tailoring)), item.Changes) ||
 			!equality.Semantic.DeepEqual(req.Autoscaler, w.request.Autoscaler) {
 			return errors.New("nothing was written: there is a new analysis or another policy since the plan was made; call again")
 		}
@@ -646,6 +673,7 @@ func (s *Service) applyInFleet(ctx context.Context, w plannedWrite, item *ApplyI
 // approval.
 var approvalReasons = []string{
 	engine.ReasonWaitingForApproval, engine.ReasonSignInRequired, engine.ReasonRejected, engine.ReasonPullRequestCurrent,
+	engine.ReasonRequesterUnknown, "ChangesPaused", "ChangesStopped", "EarlierChange",
 }
 
 // describe says what was written, and saves it in the status.
@@ -654,7 +682,12 @@ func (item *ApplyItem) describe(
 	save func(func(*autoscalingv1alpha1.Tailoring)) error,
 ) {
 	item.Result, item.Outcome, item.CommitSHA = ResultApplied, string(result.Outcome), result.CommitSHA
-	item.PullRequest = &PullRequest{Provider: req.Provider, Branch: req.Branch}
+	if req.Agent == nil {
+		item.PullRequest = &PullRequest{Provider: req.Provider, Branch: req.Branch}
+	}
+	if result.Outcome == writeback.OutcomeRefused {
+		item.Result, item.Message = ResultFailed, "the agent of the cluster refused the change: "+result.Message
+	}
 	var warnings []string
 	if result.PR != nil {
 		item.PullRequest.Number, item.PullRequest.URL = result.PR.Number, result.PR.URL
@@ -671,7 +704,11 @@ func (item *ApplyItem) describe(
 		engine.RecordPRMessage(current, req, result)
 	})
 	if err != nil {
-		warnings = append(warnings, fmt.Sprintf("written to Git, but the Tailoring status could not be updated: %v", err))
+		done := "written to Git"
+		if req.Agent != nil {
+			done = "sent to the agent of the cluster"
+		}
+		warnings = append(warnings, fmt.Sprintf("%s, but the Tailoring status could not be updated: %v", done, err))
 	}
 	item.Warning = strings.Join(warnings, "; ")
 }

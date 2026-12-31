@@ -25,6 +25,9 @@ import (
 // admission policy looks for nothing else.
 const AppliedResourcesName = "applied"
 
+// PausedByAgent is AppliedResources.PausedBy when the agent paused by itself.
+const PausedByAgent = "agent"
+
 // AppliedPhase is how far a change is that is applied in the cluster.
 type AppliedPhase string
 

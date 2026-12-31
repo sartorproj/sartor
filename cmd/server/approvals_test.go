@@ -54,12 +54,17 @@ type asking struct {
 }
 
 func newAsking(t *testing.T) *asking {
-	s := newSignedIn(t)
+	a := newAskingWith(t)
+	fleettest.NewCluster(t, a.db, "east")
+	return a
+}
+
+func newAskingWith(t *testing.T, more ...func(*handlerOptions)) *asking {
+	s := newSignedIn(t, more...)
 	a := &asking{signedIn: s, alice: s.as(admins)}
 	a.approver = a.member("shop", "approver", "shop")
 	require.Equal(t, http.StatusCreated, a.alice.Send(http.MethodPut, "/api/v2/policies/ask",
 		`{"priority": 5, "guardrails": {"approval": {"required": true}}}`).Code)
-	fleettest.NewCluster(t, s.db, "east")
 	return a
 }
 
@@ -116,7 +121,7 @@ func (a *asking) change(namespace string, by actor.Actor) (id string) {
 		if err != nil {
 			return err
 		}
-		_, err = approval.Ask(ctx, tx, &c, content, asked, *policies.ApprovalFor(matching))
+		_, err = approval.Ask(ctx, tx, &c, content, asked, *policies.ApprovalFor(matching, false))
 		return err
 	}))
 	return id

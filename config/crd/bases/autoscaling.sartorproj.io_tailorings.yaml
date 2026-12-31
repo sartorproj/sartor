@@ -541,6 +541,27 @@ spec:
                     ChangeRecord is one pull or merge request (PR or MR) Sartor opened for the
                     workload: the resources it changes and what became of it.
                   properties:
+                    applied:
+                      description: |-
+                        Applied is set for a change that the agent of the cluster applies without
+                        Git, and nil for a PR or MR. State is open then until new pods get the
+                        values, merged from then on, and closed when they don't get them any more.
+                      properties:
+                        message:
+                          description: Message is for people.
+                          type: string
+                        phase:
+                          description: Phase is empty until the agent has the change.
+                          type: string
+                        reason:
+                          description: Reason is a word for programs. It says why
+                            the change is in this phase.
+                          type: string
+                        since:
+                          description: Since is when the last step was made.
+                          format: date-time
+                          type: string
+                      type: object
                     autoscaling:
                       description: |-
                         Autoscaling holds the scaling targets that the PR or MR converts, in the
@@ -809,6 +830,7 @@ spec:
                       type: integer
                     prNumber:
                       description: PRNumber is the PR number, or the MR iid on GitLab.
+                        It is 0 without one.
                       type: integer
                     prUrl:
                       description: PRUrl is the web URL of the PR or MR.

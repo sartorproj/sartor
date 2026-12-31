@@ -33,6 +33,8 @@ func (r *Result) Decided() (s Settings) {
 		switch v.Name {
 		case "analysisWindow":
 			s.AnalysisWindow = as[string](v)
+		case settingApplyWith:
+			s.ApplyWith = as[ApplyWith](v)
 		case "autoscaling.cpuRequestFloor":
 			s.Autoscaling.CPURequestFloor = as[autoscalingv1alpha1.CPURequestFloor](v)
 		case "autoscaling.utilizationTargets":

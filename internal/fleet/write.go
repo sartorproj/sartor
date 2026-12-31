@@ -124,11 +124,15 @@ func (f *Fleet) CheckWrites(ctx context.Context, cluster string) error {
 func (f *Fleet) withEngine(
 	ctx context.Context, cluster string, key types.NamespacedName, write bool, fn func(context.Context, *service.Writing) error,
 ) error {
-	return f.withAnalysis(ctx, cluster, key, write, func(ctx context.Context, _ *analysis, w *service.Writing) error { return fn(ctx, w) })
+	return f.withAnalysis(ctx, cluster, key, writeOptions{write: write}, func(ctx context.Context, _ *analysis, w *service.Writing) error { return fn(ctx, w) })
 }
 
+// writeOptions are for withAnalysis. Without write, nothing can be written. With toGit, a pull
+// request is meant also when the agent applies the changes otherwise.
+type writeOptions struct{ write, toGit bool }
+
 func (f *Fleet) withAnalysis(
-	ctx context.Context, cluster string, key types.NamespacedName, write bool, fn func(context.Context, *analysis, *service.Writing) error,
+	ctx context.Context, cluster string, key types.NamespacedName, o writeOptions, fn func(context.Context, *analysis, *service.Writing) error,
 ) error {
 	if !f.WriteToGit {
 		return &service.RecommendOnlyError{Cluster: cluster}
@@ -145,8 +149,8 @@ func (f *Fleet) withAnalysis(
 		return ErrController
 	}
 	home := &places[i]
-	if !write {
-		run, w, err := f.writing(ctx, home, key, nil)
+	if !o.write {
+		run, w, err := f.writing(ctx, home, key, nil, o)
 		if err != nil {
 			return err
 		}
@@ -161,7 +165,7 @@ func (f *Fleet) withAnalysis(
 	for {
 		// The one who analyzes a Tailoring is the only one who writes for it.
 		err := jobs.Now(ctx, f.DB, analysisKind, keyOf(home.ID, key), writeTimeout, func(ctx context.Context, lease *jobs.Lease) error {
-			run, w, err := f.writing(ctx, home, key, lease)
+			run, w, err := f.writing(ctx, home, key, lease, o)
 			if err != nil {
 				return err
 			}
@@ -212,11 +216,14 @@ func (f *Fleet) withAnalysis(
 
 // writing returns the last analysis of a Tailoring with what is decided about it now.
 func (f *Fleet) writing(
-	ctx context.Context, home *clusters.Place, key types.NamespacedName, lease *jobs.Lease,
+	ctx context.Context, home *clusters.Place, key types.NamespacedName, lease *jobs.Lease, o writeOptions,
 ) (*analysis, *service.Writing, error) {
 	run, t, err := f.prepare(ctx, home, key, lease)
 	if err != nil {
 		return nil, nil, err
+	}
+	if run.git != nil {
+		run.git.toGit = o.toGit
 	}
 	atelier, err := engine.GetAtelier(ctx, run.results)
 	if err != nil {

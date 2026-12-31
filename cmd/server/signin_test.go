@@ -45,6 +45,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
@@ -66,10 +67,10 @@ type signedIn struct {
 	settings    signintest.Settings
 }
 
-func newSignedIn(t *testing.T) *signedIn {
+func newSignedIn(t *testing.T, more ...func(*handlerOptions)) *signedIn {
 	s := &signedIn{main: signintest.NewProvider(t, "main"), other: signintest.NewProvider(t, "other")}
 	s.settings = signintest.NewSettings(t, s.main, s.other)
-	s.guarded = newGuardedWith(t, &s.settings)
+	s.guarded = newGuardedOn(t, databasetest.New(t), &s.settings, testKeys, more...)
 	return s
 }
 

@@ -150,6 +150,19 @@ func RequestersOf(ctx context.Context, tx pgx.Tx, by actor.Actor, o *policies.Us
 	return r, nil
 }
 
+// UnknownEditor tells whether nobody knows who last edited the override o, which can be nil.
+func UnknownEditor(ctx context.Context, db *database.DB, o *policies.Used) (unknown bool, err error) {
+	if o == nil {
+		return false, nil
+	}
+	err = db.InTx(ctx, func(tx pgx.Tx) error {
+		r, err := RequestersOf(ctx, tx, actor.Actor{Kind: actor.System}, o)
+		unknown = r.Unknown
+		return err
+	})
+	return unknown, err
+}
+
 func (r *Requesters) add(a actor.Actor) {
 	if !slices.ContainsFunc(r.Actors, func(o actor.Actor) bool { return o.Kind == a.Kind && o.ID == a.ID && (a.ID != "" || o.Name == a.Name) }) {
 		r.Actors = append(r.Actors, a)
@@ -171,6 +184,12 @@ func (r Requesters) None() bool { return len(r.Actors) == 0 && !r.Unknown }
 // Include tells whether the person with this id is one of them.
 func (r Requesters) Include(person string) bool {
 	return slices.ContainsFunc(r.Actors, func(a actor.Actor) bool { return a.Kind == actor.Person && a.ID == person })
+}
+
+// TooUnknown tells whether r can't be approved, because the agent would apply it without another
+// look, and whoever approves it can be the one who asked for it.
+func (r *Request) TooUnknown() bool {
+	return r.Content.ApplyWith == WithAgent && r.Unknown && !r.AllowSelf
 }
 
 // Join adds others to those who asked for r, which is pending.
@@ -214,10 +233,14 @@ func (r *Request) details() map[string]any {
 			names = append(names, p.Name)
 		}
 	}
-	return map[string]any{
-		"digest": r.Digest, "applyWith": r.Content.ApplyWith, "repository": r.Content.Repository, "branch": r.Content.BaseBranch, "path": r.Content.Path,
+	details := map[string]any{
+		"digest": r.Digest, "applyWith": r.Content.ApplyWith,
 		"requesters": r.Actors, "requesterUnknown": r.Unknown, "allowSelf": r.AllowSelf, "policies": names,
 	}
+	if r.Content.ApplyWith == WithPullRequest {
+		details["repository"], details["branch"], details["path"] = r.Content.Repository, r.Content.BaseBranch, r.Content.Path
+	}
+	return details
 }
 
 func (r *Request) record(ctx context.Context, tx pgx.Tx, c *history.Change, action audit.Action, details map[string]any) error {
@@ -382,6 +405,9 @@ func Decide(ctx context.Context, db *database.DB, people People, d Decision) err
 		if d.Approve && !r.AllowSelf && r.Include(d.Person) {
 			return ErrOwn
 		}
+		if d.Approve && r.TooUnknown() {
+			return ErrRequesterUnknown
+		}
 		by := actor.From(ctx)
 		details := r.details()
 		if d.Comment != "" {
@@ -477,7 +503,7 @@ type Due struct {
 }
 
 // Claim returns approved changes that nobody has tried to apply for a while, for the clusters
-// with these ids.
+// with these ids. An agent is asked again when nobody saw its answer.
 func Claim(ctx context.Context, db *database.DB, clusters []int64, again time.Duration, limit int) (due []Due, err error) {
 	err = db.Query(ctx, func(rows pgx.Rows) error {
 		var d Due
@@ -489,7 +515,8 @@ func Claim(ctx context.Context, db *database.DB, clusters []int64, again time.Du
 	}, `WITH due AS (
 			SELECT a.id, p.id AS change, p.tailoring_cluster, j.kind, j.key, p.requested_by
 			FROM approvals a JOIN change_proposals p ON p.id = a.change_id JOIN jobs j ON j.id = p.job_id
-			WHERE a.state = 'approved' AND a.try_at <= now() AND a.expires_at > now() AND j.cluster_id = ANY($1)
+			WHERE (a.state = 'approved' OR a.state = 'used' AND a.content->>'applyWith' = 'agent' AND NOT p.held
+					AND NOT EXISTS (SELECT FROM change_undos u WHERE u.change_id = p.id)) AND a.try_at <= now() AND a.expires_at > now() AND j.cluster_id = ANY($1)
 				AND (j.leased_until IS NULL OR j.leased_until <= now())
 			ORDER BY a.decided_at LIMIT $3 FOR UPDATE OF a SKIP LOCKED
 		)

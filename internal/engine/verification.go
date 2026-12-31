@@ -109,13 +109,19 @@ func (e *Engine) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, newer []autos
 		inconclusive("It was opened before Sartor recorded the values it changes.")
 		return
 	}
+	if c.Applied != nil && c.RolledOutAt == nil {
+		awaitAgent(c, newer)
+		return
+	}
 	targets := targetsNotLive(c, view)
 	if a := c.Autoscaling; a != nil && a.LiveAt == nil && targets == "" {
 		a.LiveAt = &metav1.Time{Time: now}
 	}
 	waiting := cmp.Or(notLive(c.Written, view), targets)
 	if waiting == "" {
-		c.RolledOutAt = &metav1.Time{Time: now}
+		if c.Applied == nil {
+			c.RolledOutAt = &metav1.Time{Time: now}
+		}
 		if len(c.Baseline) == 0 {
 			inconclusive("The values are live, but OOM kills and cpu throttling from before the change are unknown.")
 			return
@@ -304,5 +310,8 @@ func (e *Engine) setSavingsVerified(t *autoscalingv1alpha1.Tailoring, c *autosca
 
 // numberedPullRequest names the pull request of c at the start of a sentence.
 func numberedPullRequest(c *autoscalingv1alpha1.ChangeRecord) string {
+	if c.Applied != nil {
+		return "The change of " + c.CreatedAt.UTC().Format("2006-01-02 15:04 UTC")
+	}
 	return provider.Sentence(provider.WordingFor(c.Provider).Numbered(c.PRNumber))
 }

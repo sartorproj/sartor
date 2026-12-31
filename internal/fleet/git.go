@@ -34,6 +34,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -158,6 +159,15 @@ type gitLog struct {
 	askAgain time.Time
 	// resume is when a proposal that waits for a rate limit is tried again.
 	resume time.Time
+
+	// agent is true when the last Begin was for the agent of the cluster and not for Git, and
+	// using is the approval that lets it begin.
+	agent bool
+	using *approval.Request
+	// toGit is that of writeOptions.
+	toGit bool
+	// run is the analysis that this is for.
+	run *analysis
 }
 
 // Begin implements engine.GitLog.
@@ -166,7 +176,9 @@ func (g *gitLog) Begin(
 ) (begun engine.Begun, err error) {
 	g.wait, g.tailoring, g.resume, g.prState = nil, t, time.Time{}, t.Status.PRState
 	g.written, g.undecided, g.correction = false, false, correction
-	if g.unknown != nil && !correction && g.waitFor(g.unknown).Code != history.WaitRefused {
+	g.agent, g.using = req.Agent != nil, nil
+	again := g.agent && g.approved // The agent can be asked for the same change again.
+	if g.unknown != nil && !correction && !again && g.waitFor(g.unknown).Code != history.WaitRefused {
 		return engine.Begun{}, g.unknown // The new proposal can be for another branch.
 	}
 	unavailable, err := g.unavailable(ctx)
@@ -179,6 +191,9 @@ func (g *gitLog) Begin(
 	}
 	if decided.Blocked != nil {
 		return engine.Begun{}, &engine.NotAllowedError{Blocked: *decided.Blocked}
+	}
+	if (decided.Agent != nil) != g.agent {
+		return engine.Begun{}, g.policiesChanged()
 	}
 	var gate gate
 	err = g.results.inTx(ctx, func(tx pgx.Tx) error {
@@ -195,8 +210,11 @@ func (g *gitLog) Begin(
 	if unavailable != "" {
 		g.wait = &history.Wait{Code: history.WaitCluster, Message: unavailable}
 		return engine.Begun{}, &engine.NotAllowedError{Blocked: engine.Blocked{
-			Reason: "ClusterUnavailable", Message: "Recommendations calculated but nothing written to Git: " + unavailable,
+			Reason: "ClusterUnavailable", Message: nothing(g.agent) + ": " + unavailable,
 		}}
+	}
+	if g.agent {
+		return begun, g.beginWithAgent(ctx, t, *req, gate.approval)
 	}
 	until, err := g.pause.Until(ctx)
 	if err != nil {
@@ -291,6 +309,8 @@ func (g *gitLog) waitFor(err error) *history.Wait {
 	switch {
 	case errors.As(err, &paused):
 		return &history.Wait{Code: history.WaitRateLimit, Message: err.Error(), Until: new(paused.Until.UTC())}
+	case errors.As(err, new(*unconfirmedError)):
+		return &history.Wait{Code: history.WaitCluster, Message: err.Error()}
 	case provider.Unavailable(err):
 		return &history.Wait{Code: history.WaitUnavailable, Message: err.Error()}
 	}
@@ -304,6 +324,9 @@ func (g *gitLog) findUnfinished(ctx context.Context, t *autoscalingv1alpha1.Tail
 	p, err := history.ProposalOf(ctx, g.fleet.DB, g.job)
 	if err != nil || p == nil || p.Held {
 		return err
+	}
+	if p.Record.Applied != nil {
+		return g.findSent(ctx, t, p)
 	}
 	atelier, err := engine.GetAtelier(ctx, g.results)
 	if err != nil {
@@ -350,6 +373,9 @@ func (f *Fleet) recorder(cluster string, g *gitLog) func(context.Context, pgx.Tx
 	return func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, analysis bool) error {
 		by := new(actor.From(ctx))
 		err := f.recordHistory(ctx, tx, t, cluster, func(tx pgx.Tx) error { return history.RecordTailoring(ctx, tx, t, cluster, by) })
+		if err == nil {
+			err = f.undoRegressed(ctx, tx, t, cluster)
+		}
 		if err != nil || g == nil {
 			return err
 		}

@@ -109,6 +109,48 @@ There are more limits:
 - During an update from a version without approvals, servers with the old version don't ask for any. Add the policy when all are updated.
 - The groups of a person are those of the last sign-in. When somebody shouldn't approve any more, change the [access rule](database.md#access-rules), or remove them at the identity provider and end their sessions. An approval they gave before still counts until it expires if they keep the role in Sartor.
 
+## Changes without Git
+
+The [agent](agent.md#changes-of-running-pods) of a cluster can give the new values to the pods itself, without a pull request and without a restart. A policy turns that on:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
+  https://sartor.example.com/api/v2/policies/shop -d '{
+    "priority": 200,
+    "scope": {"include": [{"clusters": ["prod-eu"], "namespaces": ["shop"]}]},
+    "settings": {"applyWith": "agent"}
+  }'
+```
+
+It needs all of these, and `writeBack.blockedBy` in `…/effective-settings` says what is missing for a workload:
+
+- An agent with [`--apply-namespaces`](agent.md#changes-of-running-pods) for the namespace, and Kubernetes 1.36 or newer
+- [`--enable-git-writeback`](agent.md#pull-requests) of the server. Despite its name, this flag allows all changes, also those without Git. A Git provider that works isn't needed, and neither is `writeBack`
+- [Sign-in](sign-in.md), and somebody with the role `approver` or `admin` for the namespace. Otherwise the server refuses the policy with `409` and `approvals_unavailable`
+
+**Somebody has to approve each change,** also when no policy says so. A policy with `agent` can't have `approval.required: false`, and an approval counts for at most 24 hours. The rest is as described under [approvals](#approvals), with one more rule: when nobody knows who asked for a change, nobody can approve it, because it could be their own request. That is so when they asked over MCP, or last edited the override, with an API key that no signed-in person created. In the case of the override, the workload has `requesterUnknown` in `blockedBy`. Save the override again while you are signed in or with a [personal token](sign-in.md#personal-tokens), or allow it with the guardrail `"approval": {"required": true, "allowSelf": true}`.
+
+> [!WARNING]
+> Sartor can't notice when somebody uses a key that another person created. The one who created it counts as the one who asked.
+
+**After the approval,** the agent changes one running pod. If that does well for 10 minutes, the others follow, and new pods start with the values. `applied` of the change says how far it is and why some pods don't have them yet. The workload itself stays as it is. So Git and the cluster differ until somebody changes the file, and Argo CD or Flux don't show it.
+
+| To | Do this |
+|----|---------|
+| **Undo a change** | `POST /changes/{change}/undo`, without an approval. New pods get the values of the workload again, and running ones too, as far as that works without a restart |
+| **Pause all changes** | `PUT /clusters/{cluster}/brake` with `{"level": "pause"}`, or with `?namespace=` for one namespace. No pod is changed until it ends |
+| **Stop them** | The same with `{"level": "stop"}`. New pods also get the values of their workload. Running pods keep what they have |
+| **Go on** | `DELETE /clusters/{cluster}/brake`, only as `admin` |
+| **Move the values to Git** | `POST /changes/{change}/pull-request` opens a pull request with what new pods have now. It needs `writeBack`, and an approval if a policy requires one for pull requests |
+
+`operator`, `approver` and `admin` can undo, pause and stop. If the agent is away, it is told when it is back. To stop without the server, [use `kubectl`](agent.md#changes-of-running-pods).
+
+- **Sartor undoes a change by itself** when the workload gets worse after it, for example because of more throttling or restarts. Running pods then only get CPU and memory back, and never lose any.
+- **When the workload gets other values,** for example from Git, those win, and the change is `superseded`.
+- **A pull request that is open** when the policy changes is finished first. The agent gets no change for that workload before it is merged or closed.
+- **Only policies can turn it on.** An override can have `"applyWith": "pullRequest"`, to leave out one workload. The guardrail `"pullRequestOnly": true` keeps it off for everything in its scope, whatever other policies say.
+- **When the policy ends or changes,** pods keep the values of earlier changes. Undo them if you don't want that.
+
 ## Who may write to Git
 
 With `"mode": "recommend"` a policy only allows recommendations, and with `"write"` also pull requests.
@@ -116,7 +158,7 @@ With `"mode": "recommend"` a policy only allows recommendations, and with `"writ
 > [!WARNING]
 > If several policies with a `mode` select a workload, only the one with the highest priority decides. A `recommend` policy doesn't protect a workload from a `write` policy with a higher priority. Give the policies that protect something the highest priorities, or use one of the following.
 
-These always stop pull requests, whatever the policies say:
+These always stop pull requests and changes without Git, whatever the policies say:
 
 - `paused: true` in the Tailoring
 - `"paused": true` in the override

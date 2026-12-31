@@ -69,6 +69,10 @@ func TestStore_Places(t *testing.T) {
 	places, err = s.Places(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, Place{ID: places[1].ID, Name: "west", Label: "west", Source: MetricsAgent, CanQuery: true, ClickHouse: true}, places[1])
+	set("west", "capabilities = ARRAY['"+agentlink.CapabilityApply+"'], kubernetes_version = 'v1.36.2'")
+	places, err = s.Places(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, Place{ID: places[1].ID, Name: "west", Label: "west", Source: MetricsCentral, CanApply: true, Kubernetes: "v1.36.2"}, places[1])
 	require.ErrorIs(t, s.SetMetrics(t.Context(), "none", nil, new("a"), creator), ErrUnknown)
 	require.ErrorContains(t, s.SetMetrics(t.Context(), "east", new(MetricsSource("x")), nil, creator), "must be")
 

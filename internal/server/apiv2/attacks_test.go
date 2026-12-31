@@ -88,6 +88,9 @@ func TestAttack_NoEvent(t *testing.T) {
 		{http.MethodPut, "/webhooks/new", `{"url": "https://example.org"}`},
 		{http.MethodPost, "/webhooks/new/test", ""},
 		{http.MethodDelete, "/webhooks/new", ""},
+		{http.MethodPut, "/clusters/east/brake?namespace=shop", `{"level": "stop"}`},
+		{http.MethodDelete, "/clusters/east/brake?namespace=shop", ""},
+		{http.MethodPost, "/changes/chg_shop/undo", `{}`},
 		{http.MethodGet, "/audit-events:export", ""},
 	} {
 		name := step.method + " " + step.path
@@ -124,8 +127,8 @@ func TestAttack_NoEvent(t *testing.T) {
 	for template, item := range c.spec.Paths.Map() {
 		for method, op := range item.Operations() {
 			// TestAttack_SignIn_NoEvent in cmd/server has those for signing in, and TestApprovals_NoEvent
-			// there those for approvals.
-			if op.OperationID == "approveChange" || op.OperationID == "rejectChange" {
+			// there those for approvals. The events of a pull request are tested in internal/fleet.
+			if slices.Contains([]string{"approveChange", "rejectChange", "openPullRequest"}, op.OperationID) {
 				continue
 			}
 			assert.True(t, method == http.MethodGet || op.Tags[0] == "sign-in" || op.OperationID == "endUserSessions" || tried[op.OperationID], "%s %s isn't tested", method, template)
