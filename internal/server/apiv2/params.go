@@ -117,6 +117,14 @@ func optional[T comparable](v T) *T {
 	return &v
 }
 
+// filled returns nil for an empty list, which leaves it out of the answer.
+func filled[T any](list []T) *[]T {
+	if len(list) == 0 {
+		return nil
+	}
+	return &list
+}
+
 // clustersOf returns the clusters that the caller asks for, or nil for all.
 func clustersOf(ctx context.Context, asked *[]string) ([]string, error) {
 	caller := auth.CallerOf(ctx)

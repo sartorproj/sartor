@@ -1391,6 +1391,28 @@ components:
               x-go-type: autoscalingv1alpha1.ProfileRecommendation
               x-go-type-import: *types
             pricing: {$ref: "#/components/schemas/Pricing"}
+            writeBack: {$ref: "#/components/schemas/WriteBack"}
+            fitProfileMode:
+              type: string
+              description: |
+                `recommend` when `profileRecommendation` is only reported, or `auto` when
+                the workload is sized with it once its confidence is high enough.
+            fitProfileMinConfidence:
+              type: integer
+              format: int32
+              description: The confidence that `auto` needs.
+    WriteBack:
+      type: object
+      description: Where the values are in Git, as in `spec.writeBack` of the Tailoring. The repository is without credentials.
+      required: [type, repository, path]
+      additionalProperties: true
+      x-go-type: autoscalingv1alpha1.WriteBackConfig
+      x-go-type-import: *types
+      properties:
+        type: {type: string}
+        repository: {type: string}
+        branch: {type: string}
+        path: {type: string}
     Condition:
       type: object
       required: [type, status, lastTransitionTime, reason, message]
@@ -1442,6 +1464,15 @@ components:
           type: string
           description: A summary of the explanation.
         confidence: {$ref: "#/components/schemas/Confidence"}
+        usage:
+          type: array
+          description: The usage of each container over `analysisWindow`, or its highest usage in `runs`.
+          items: {$ref: "#/components/schemas/ContainerUsage"}
+        confidenceWindows:
+          type: array
+          description: The usage that the confidence compared, over `analysisWindow` and a longer window.
+          items: {$ref: "#/components/schemas/WindowUsage"}
+        runs: {$ref: "#/components/schemas/Runs"}
         applicable:
           type: boolean
           description: Whether it can be written to Git now.
@@ -1480,6 +1511,45 @@ components:
         warnings:
           type: array
           items: {type: string}
+    ContainerUsage:
+      type: object
+      description: Kubernetes quantities. One that is missing is unknown.
+      required: [name]
+      x-go-type: autoscalingv1alpha1.ContainerWindowUsage
+      x-go-type-import: *types
+      properties:
+        name: {type: string}
+        p95CPU: {type: string}
+        p99CPU: {type: string}
+        p95Memory: {type: string}
+        p99Memory: {type: string}
+    WindowUsage:
+      type: object
+      required: [window]
+      x-go-type: autoscalingv1alpha1.WindowUsage
+      x-go-type-import: *types
+      properties:
+        window: {type: string, description: "Its length, as a Go duration."}
+        dataFrom:
+          type: string
+          format: date-time
+          description: The first sample, of the container whose usage starts last.
+        containers:
+          type: array
+          items: {$ref: "#/components/schemas/ContainerUsage"}
+    Runs:
+      type: object
+      description: The runs that were analyzed, for workloads whose pods end by themselves.
+      required: [considered, complete]
+      x-go-type: autoscalingv1alpha1.RunSummary
+      x-go-type-import: *types
+      properties:
+        considered: {type: integer, format: int32}
+        complete: {type: integer, format: int32, description: How many were measured from their start until they succeeded.}
+        withoutSamples: {type: integer, format: int32}
+        failed: {type: integer, format: int32}
+        unfinished: {type: integer, format: int32}
+        from: {type: string, format: date-time, description: When the oldest started.}
     ContainerResources:
       type: object
       x-go-type: autoscalingv1alpha1.ResourceRequirements
@@ -1634,6 +1704,11 @@ components:
           type: array
           description: The resources that Sartor wrote.
           items: {$ref: "#/components/schemas/NamedResources"}
+        baseline:
+          type: array
+          description: The signals of the containers before the change, to compare with those in `verification`.
+          items: {$ref: "#/components/schemas/ContainerSignals"}
+        baselineWindow: {type: string, description: "The time that `baseline` covers, as a Go duration."}
         verification:
           type: object
           description: What was seen after the rollout, as in `status.changes` of the Tailoring.

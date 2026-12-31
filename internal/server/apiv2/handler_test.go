@@ -85,6 +85,10 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "steady", w.ProfileFit.Pattern)
 	assert.Equal(t, 3, w.PullRequest.Number)
 	assert.Len(t, w.Conditions, 3)
+	assert.Equal(t, "https://git.example/apps", w.WriteBack.Repository, "without credentials")
+	assert.Equal(t, "web.yaml", w.WriteBack.Path)
+	assert.Equal(t, "recommend", *w.FitProfileMode)
+	assert.Equal(t, int32(80), *w.FitProfileMinConfidence)
 
 	var rec2 Recommendation
 	c.get(webPath+"/recommendation", &rec2)
@@ -93,6 +97,10 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "Percentile", *rec2.Strategy)
 	assert.Equal(t, "168h0m0s", *rec2.AnalysisWindow)
 	assert.InDelta(t, 1.5, *rec2.EstimatedSaving.CPUCores, 1e-9)
+	assert.Equal(t, "300m", (*rec2.Usage)[0].P99CPU.String())
+	assert.Equal(t, "400Mi", (*rec2.Usage)[0].P95Memory.String())
+	assert.Equal(t, "300m", (*rec2.ConfidenceWindows)[0].Containers[0].P95CPU.String())
+	assert.Equal(t, int32(3), rec2.Runs.Complete)
 
 	var past History
 	c.get(webPath+"/history", &past)
@@ -115,6 +123,9 @@ func TestSpecification(t *testing.T) {
 	var changes ChangeList
 	c.get("/changes", &changes)
 	assert.Equal(t, []int{3, 2, 1}, numbers(changes.Items))
+	assert.Equal(t, "168h0m0s", *changes.Items[1].BaselineWindow)
+	assert.Equal(t, int32(1), *(*changes.Items[1].Baseline)[0].OOMKills)
+	assert.Nil(t, changes.Items[0].Baseline)
 	assert.Equal(t, home, changes.Items[0].Workload.Cluster)
 
 	var savings Savings
