@@ -51,6 +51,8 @@ type identity struct {
 	nextKey crypto.Signer
 	// tokenID is the public part of the token that registered the agent.
 	tokenID string
+	// mark is what the server's database had last. See SetMark of the protocol.
+	mark string
 	// stored is the content of the Secret when it was last read or written.
 	stored map[string][]byte
 }
@@ -93,6 +95,7 @@ const (
 	secretNextKey     = "next.key"
 	secretTokenID     = "token-id"
 	secretClusterUID  = "cluster-uid"
+	secretMark        = "database-mark"
 )
 
 // SecretStore keeps the identity in a Secret. Client must not have a cache, since
@@ -109,7 +112,7 @@ func (s SecretStore) load(ctx context.Context) (*identity, error) {
 	} else if err != nil {
 		return nil, fmt.Errorf("reading the Secret %s: %w", s.Name, err)
 	}
-	i := &identity{clusterUID: string(secret.Data[secretClusterUID]), tokenID: string(secret.Data[secretTokenID]), stored: secret.Data}
+	i := &identity{clusterUID: string(secret.Data[secretClusterUID]), tokenID: string(secret.Data[secretTokenID]), mark: string(secret.Data[secretMark]), stored: secret.Data}
 	var errs []error
 	read := func(field string, fn func([]byte) error) {
 		if data := secret.Data[field]; len(data) > 0 {
@@ -141,6 +144,9 @@ func (s SecretStore) load(ctx context.Context) (*identity, error) {
 // save fails with errIdentityChanged instead of replacing what it doesn't know.
 func (s SecretStore) save(ctx context.Context, i *identity) error {
 	data := map[string][]byte{secretClusterUID: []byte(i.clusterUID), secretTokenID: []byte(i.tokenID)}
+	if i.mark != "" {
+		data[secretMark] = []byte(i.mark)
+	}
 	for field, key := range map[string]crypto.Signer{secretKey: i.key, secretNextKey: i.nextKey} {
 		if key == nil {
 			continue

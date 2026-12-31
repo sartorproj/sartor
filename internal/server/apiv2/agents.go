@@ -36,9 +36,7 @@ func agentOf(c clusters.Cluster, serverVersion string) *Agent {
 			Source: AgentMetricsSource(clusters.MetricsOf(c.Metrics.Source, c.Capabilities)), Configured: string(c.Metrics.Source),
 			Label: cmp.Or(c.Metrics.Label, c.Name),
 		}
-		if a.Metrics.Source == MetricsFromAgent {
-			a.Metrics.CheckedAt, a.Metrics.Error = utcOf(c.Metrics.CheckedAt), optional(c.Metrics.Error)
-		}
+		a.Metrics.CheckedAt, a.Metrics.Error = utcOf(c.Metrics.CheckedAt), optional(c.Metrics.Error)
 	}
 	minimum, _ := agentlink.TooOld(serverVersion, c.Version)
 	a.MinimumVersion = optional(minimum)

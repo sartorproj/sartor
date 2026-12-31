@@ -195,3 +195,22 @@ func TestApply_ChangedSincePlan(t *testing.T) {
 	require.ErrorContains(t, err, "isn't analyzed yet")
 	require.ErrorContains(t, a.server.withEngine(t.Context(), "gone", client.ObjectKeyFromObject(&key), true, nil), "was removed")
 }
+
+// TestApply_UnknownPullRequest has a pull request of a controller that isn't in its status.
+func TestApply_UnknownPullRequest(t *testing.T) {
+	a := newAsking(t)
+	pr := openedOn(t, a.git, controllerBranch)
+	got := a.apply(true)
+	assert.Equal(t, service.ResultFailed, got.Result)
+	assert.Contains(t, got.Message, "#1")
+	assert.Zero(t, a.git.Commits())
+	assert.Equal(t, pr.Number, a.status(a.east, "api").PRNumber, "it is known from now on")
+
+	plan := a.apply(false)
+	assert.Equal(t, service.ResultPlanned, plan.Result, plan.Message)
+	got = a.apply(true)
+	require.Equal(t, service.ResultApplied, got.Result, got.Message)
+	assert.Equal(t, pr.Number, got.PullRequest.Number)
+	assert.Len(t, a.git.PullRequests(), 1)
+	assert.Equal(t, 1, a.count("changes"))
+}

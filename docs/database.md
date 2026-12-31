@@ -62,6 +62,10 @@ There is no flag for it, since the arguments of a process are visible to others.
 
 **Backup.** Back it up like any other database, and keep [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) somewhere else. After a restore, check the API keys: one that was revoked after the backup is valid again. Recommendations and pull requests that are still in the status of a Tailoring are copied again.
 
+For clusters with an [agent](agent.md), Sartor notices by itself that the database is older than what it did last. Such a cluster has the problem `databaseRestored`. Sartor then compares each of its Tailorings with Git, and writes nothing for one before that. Pull requests that were opened, merged or closed after the backup, also with `sartor-ignore`, are found that way. The problem goes away by itself when everything is compared, which needs `--enable-analysis` and access to Git. Policies, overrides and revoked certificates are those of the backup.
+
+It can't notice this if the agent was reinstalled without its Secret `sartor-agent-identity`, or is older than the server. An agent that registered after the backup needs a new token.
+
 **Going back.** Remove `SARTOR_DATABASE_URL`. The keys in the database stop working then. If there are no keys in the Secret either, the API is open again.
 
 ## API keys

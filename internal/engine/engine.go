@@ -88,6 +88,9 @@ type Engine struct {
 	// ClusterName is the cluster of the target, for the texts and the branch of a
 	// pull request. It is empty when a controller writes to Git.
 	ClusterName string
+	// LikeController leaves the cluster out and uses the branch of a controller, so
+	// that one can go on with the pull requests of a server.
+	LikeController bool
 
 	// Decide returns what the policies of a server decide about the Tailoring. Nil
 	// means that there are none. An engine with it is for one Tailoring only.

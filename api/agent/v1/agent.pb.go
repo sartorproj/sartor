@@ -706,6 +706,7 @@ type ConnectResponse struct {
 	//	*ConnectResponse_CancelQuery
 	//	*ConnectResponse_TailoringStatus
 	//	*ConnectResponse_Reconnect
+	//	*ConnectResponse_SetMark
 	Message       isConnectResponse_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -847,6 +848,15 @@ func (x *ConnectResponse) GetReconnect() *Reconnect {
 	return nil
 }
 
+func (x *ConnectResponse) GetSetMark() *SetMark {
+	if x != nil {
+		if x, ok := x.Message.(*ConnectResponse_SetMark); ok {
+			return x.SetMark
+		}
+	}
+	return nil
+}
+
 type isConnectResponse_Message interface {
 	isConnectResponse_Message()
 }
@@ -895,6 +905,10 @@ type ConnectResponse_Reconnect struct {
 	Reconnect *Reconnect `protobuf:"bytes,11,opt,name=reconnect,proto3,oneof"`
 }
 
+type ConnectResponse_SetMark struct {
+	SetMark *SetMark `protobuf:"bytes,12,opt,name=set_mark,json=setMark,proto3,oneof"`
+}
+
 func (*ConnectResponse_Welcome) isConnectResponse_Message() {}
 
 func (*ConnectResponse_Refused) isConnectResponse_Message() {}
@@ -917,9 +931,13 @@ func (*ConnectResponse_TailoringStatus) isConnectResponse_Message() {}
 
 func (*ConnectResponse_Reconnect) isConnectResponse_Message() {}
 
+func (*ConnectResponse_SetMark) isConnectResponse_Message() {}
+
 type Hello struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Agent         *Agent                 `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Agent *Agent                 `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
+	// mark is that of the last SetMark the agent has stored, or empty.
+	Mark          string `protobuf:"bytes,2,opt,name=mark,proto3" json:"mark,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -959,6 +977,13 @@ func (x *Hello) GetAgent() *Agent {
 		return x.Agent
 	}
 	return nil
+}
+
+func (x *Hello) GetMark() string {
+	if x != nil {
+		return x.Mark
+	}
+	return ""
 }
 
 type Welcome struct {
@@ -2023,6 +2048,61 @@ func (*SnapshotEnd) Descriptor() ([]byte, []int) {
 	return file_v1_agent_proto_rawDescGZIP(), []int{23}
 }
 
+// SetMark gives the agent something to keep that the database of the server has
+// too. A server whose database doesn't know the mark of an agent works with an
+// older copy of it. The agent answers when it has stored the mark.
+type SetMark struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Mark          string                 `protobuf:"bytes,2,opt,name=mark,proto3" json:"mark,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetMark) Reset() {
+	*x = SetMark{}
+	mi := &file_v1_agent_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetMark) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetMark) ProtoMessage() {}
+
+func (x *SetMark) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_agent_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetMark.ProtoReflect.Descriptor instead.
+func (*SetMark) Descriptor() ([]byte, []int) {
+	return file_v1_agent_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *SetMark) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *SetMark) GetMark() string {
+	if x != nil {
+		return x.Mark
+	}
+	return ""
+}
+
 // CertificateRequest asks for a certificate that replaces the one in use.
 type CertificateRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2034,7 +2114,7 @@ type CertificateRequest struct {
 
 func (x *CertificateRequest) Reset() {
 	*x = CertificateRequest{}
-	mi := &file_v1_agent_proto_msgTypes[24]
+	mi := &file_v1_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2046,7 +2126,7 @@ func (x *CertificateRequest) String() string {
 func (*CertificateRequest) ProtoMessage() {}
 
 func (x *CertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[24]
+	mi := &file_v1_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2059,7 +2139,7 @@ func (x *CertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertificateRequest.ProtoReflect.Descriptor instead.
 func (*CertificateRequest) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{24}
+	return file_v1_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *CertificateRequest) GetCertificateRequest() []byte {
@@ -2081,7 +2161,7 @@ type CertificateIssued struct {
 
 func (x *CertificateIssued) Reset() {
 	*x = CertificateIssued{}
-	mi := &file_v1_agent_proto_msgTypes[25]
+	mi := &file_v1_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2093,7 +2173,7 @@ func (x *CertificateIssued) String() string {
 func (*CertificateIssued) ProtoMessage() {}
 
 func (x *CertificateIssued) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[25]
+	mi := &file_v1_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2106,7 +2186,7 @@ func (x *CertificateIssued) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertificateIssued.ProtoReflect.Descriptor instead.
 func (*CertificateIssued) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{25}
+	return file_v1_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *CertificateIssued) GetCertificate() []byte {
@@ -2139,7 +2219,7 @@ type Query struct {
 
 func (x *Query) Reset() {
 	*x = Query{}
-	mi := &file_v1_agent_proto_msgTypes[26]
+	mi := &file_v1_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2151,7 +2231,7 @@ func (x *Query) String() string {
 func (*Query) ProtoMessage() {}
 
 func (x *Query) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[26]
+	mi := &file_v1_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2164,7 +2244,7 @@ func (x *Query) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Query.ProtoReflect.Descriptor instead.
 func (*Query) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{26}
+	return file_v1_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *Query) GetId() uint64 {
@@ -2223,7 +2303,7 @@ type PromQLQuery struct {
 
 func (x *PromQLQuery) Reset() {
 	*x = PromQLQuery{}
-	mi := &file_v1_agent_proto_msgTypes[27]
+	mi := &file_v1_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2235,7 +2315,7 @@ func (x *PromQLQuery) String() string {
 func (*PromQLQuery) ProtoMessage() {}
 
 func (x *PromQLQuery) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[27]
+	mi := &file_v1_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2248,7 +2328,7 @@ func (x *PromQLQuery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromQLQuery.ProtoReflect.Descriptor instead.
 func (*PromQLQuery) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{27}
+	return file_v1_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *PromQLQuery) GetKind() QueryKind {
@@ -2302,7 +2382,7 @@ type CancelQuery struct {
 
 func (x *CancelQuery) Reset() {
 	*x = CancelQuery{}
-	mi := &file_v1_agent_proto_msgTypes[28]
+	mi := &file_v1_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2314,7 +2394,7 @@ func (x *CancelQuery) String() string {
 func (*CancelQuery) ProtoMessage() {}
 
 func (x *CancelQuery) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[28]
+	mi := &file_v1_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2327,7 +2407,7 @@ func (x *CancelQuery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelQuery.ProtoReflect.Descriptor instead.
 func (*CancelQuery) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{28}
+	return file_v1_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *CancelQuery) GetId() uint64 {
@@ -2355,7 +2435,7 @@ type QueryResult struct {
 
 func (x *QueryResult) Reset() {
 	*x = QueryResult{}
-	mi := &file_v1_agent_proto_msgTypes[29]
+	mi := &file_v1_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2367,7 +2447,7 @@ func (x *QueryResult) String() string {
 func (*QueryResult) ProtoMessage() {}
 
 func (x *QueryResult) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[29]
+	mi := &file_v1_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2380,7 +2460,7 @@ func (x *QueryResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryResult.ProtoReflect.Descriptor instead.
 func (*QueryResult) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{29}
+	return file_v1_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *QueryResult) GetId() uint64 {
@@ -2437,15 +2517,19 @@ type TailoringStatus struct {
 	ObservedGeneration int64                  `protobuf:"varint,5,opt,name=observed_generation,json=observedGeneration,proto3" json:"observed_generation,omitempty"`
 	AnalyzedAt         *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=analyzed_at,json=analyzedAt,proto3" json:"analyzed_at,omitempty"`
 	// confidence is how far the values can be trusted, from 0 to 100.
-	Confidence    int32               `protobuf:"varint,7,opt,name=confidence,proto3" json:"confidence,omitempty"`
-	Containers    []*ContainerSummary `protobuf:"bytes,8,rep,name=containers,proto3" json:"containers,omitempty"`
+	Confidence int32               `protobuf:"varint,7,opt,name=confidence,proto3" json:"confidence,omitempty"`
+	Containers []*ContainerSummary `protobuf:"bytes,8,rep,name=containers,proto3" json:"containers,omitempty"`
+	// imported is the mark of the status of a controller that the server has taken
+	// over. While the status still has it, the agent removes the last analysis of
+	// the controller.
+	Imported      string `protobuf:"bytes,9,opt,name=imported,proto3" json:"imported,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TailoringStatus) Reset() {
 	*x = TailoringStatus{}
-	mi := &file_v1_agent_proto_msgTypes[30]
+	mi := &file_v1_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2457,7 +2541,7 @@ func (x *TailoringStatus) String() string {
 func (*TailoringStatus) ProtoMessage() {}
 
 func (x *TailoringStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[30]
+	mi := &file_v1_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2470,7 +2554,7 @@ func (x *TailoringStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TailoringStatus.ProtoReflect.Descriptor instead.
 func (*TailoringStatus) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{30}
+	return file_v1_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *TailoringStatus) GetId() uint64 {
@@ -2529,6 +2613,13 @@ func (x *TailoringStatus) GetContainers() []*ContainerSummary {
 	return nil
 }
 
+func (x *TailoringStatus) GetImported() string {
+	if x != nil {
+		return x.Imported
+	}
+	return ""
+}
+
 // ContainerSummary has the recommended values of a container as Kubernetes
 // quantities. An empty one is not recommended.
 type ContainerSummary struct {
@@ -2544,7 +2635,7 @@ type ContainerSummary struct {
 
 func (x *ContainerSummary) Reset() {
 	*x = ContainerSummary{}
-	mi := &file_v1_agent_proto_msgTypes[31]
+	mi := &file_v1_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2556,7 +2647,7 @@ func (x *ContainerSummary) String() string {
 func (*ContainerSummary) ProtoMessage() {}
 
 func (x *ContainerSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[31]
+	mi := &file_v1_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2569,7 +2660,7 @@ func (x *ContainerSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerSummary.ProtoReflect.Descriptor instead.
 func (*ContainerSummary) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{31}
+	return file_v1_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ContainerSummary) GetName() string {
@@ -2619,7 +2710,7 @@ type CommandResult struct {
 
 func (x *CommandResult) Reset() {
 	*x = CommandResult{}
-	mi := &file_v1_agent_proto_msgTypes[32]
+	mi := &file_v1_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2631,7 +2722,7 @@ func (x *CommandResult) String() string {
 func (*CommandResult) ProtoMessage() {}
 
 func (x *CommandResult) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[32]
+	mi := &file_v1_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2644,7 +2735,7 @@ func (x *CommandResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommandResult.ProtoReflect.Descriptor instead.
 func (*CommandResult) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{32}
+	return file_v1_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *CommandResult) GetId() uint64 {
@@ -2693,7 +2784,7 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\fquery_result\x18\t \x01(\v2\x1c.sartor.agent.v1.QueryResultH\x00R\vqueryResult\x12G\n" +
 	"\x0ecommand_result\x18\n" +
 	" \x01(\v2\x1e.sartor.agent.v1.CommandResultH\x00R\rcommandResultB\t\n" +
-	"\amessage\"\xd3\x05\n" +
+	"\amessage\"\x8a\x06\n" +
 	"\x0fConnectResponse\x124\n" +
 	"\awelcome\x18\x01 \x01(\v2\x18.sartor.agent.v1.WelcomeH\x00R\awelcome\x124\n" +
 	"\arefused\x18\x02 \x01(\v2\x18.sartor.agent.v1.RefusedH\x00R\arefused\x12(\n" +
@@ -2706,10 +2797,12 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\fcancel_query\x18\t \x01(\v2\x1c.sartor.agent.v1.CancelQueryH\x00R\vcancelQuery\x12M\n" +
 	"\x10tailoring_status\x18\n" +
 	" \x01(\v2 .sartor.agent.v1.TailoringStatusH\x00R\x0ftailoringStatus\x12:\n" +
-	"\treconnect\x18\v \x01(\v2\x1a.sartor.agent.v1.ReconnectH\x00R\treconnectB\t\n" +
-	"\amessage\"5\n" +
+	"\treconnect\x18\v \x01(\v2\x1a.sartor.agent.v1.ReconnectH\x00R\treconnect\x125\n" +
+	"\bset_mark\x18\f \x01(\v2\x18.sartor.agent.v1.SetMarkH\x00R\asetMarkB\t\n" +
+	"\amessage\"I\n" +
 	"\x05Hello\x12,\n" +
-	"\x05agent\x18\x01 \x01(\v2\x16.sartor.agent.v1.AgentR\x05agent\"\xd0\x01\n" +
+	"\x05agent\x18\x01 \x01(\v2\x16.sartor.agent.v1.AgentR\x05agent\x12\x12\n" +
+	"\x04mark\x18\x02 \x01(\tR\x04mark\"\xd0\x01\n" +
 	"\aWelcome\x12\x18\n" +
 	"\acluster\x18\x01 \x01(\tR\acluster\x12%\n" +
 	"\x0eserver_version\x18\x02 \x01(\tR\rserverVersion\x12\"\n" +
@@ -2779,7 +2872,10 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\achanged\x18\x01 \x03(\v2\x17.sartor.agent.v1.ObjectR\achanged\x124\n" +
 	"\aremoved\x18\x02 \x03(\v2\x1a.sartor.agent.v1.ObjectKeyR\aremoved\"\x0f\n" +
 	"\rSnapshotBegin\"\r\n" +
-	"\vSnapshotEnd\"E\n" +
+	"\vSnapshotEnd\"-\n" +
+	"\aSetMark\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
+	"\x04mark\x18\x02 \x01(\tR\x04mark\"E\n" +
 	"\x12CertificateRequest\x12/\n" +
 	"\x13certificate_request\x18\x01 \x01(\fR\x12certificateRequest\"K\n" +
 	"\x11CertificateIssued\x12 \n" +
@@ -2805,7 +2901,7 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12\x12\n" +
 	"\x04last\x18\x04 \x01(\bR\x04last\x121\n" +
 	"\x05error\x18\x05 \x01(\x0e2\x1b.sartor.agent.v1.QueryErrorR\x05error\x12\x18\n" +
-	"\amessage\x18\x06 \x01(\tR\amessage\"\xb6\x02\n" +
+	"\amessage\x18\x06 \x01(\tR\amessage\"\xd2\x02\n" +
 	"\x0fTailoringStatus\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x12\n" +
@@ -2819,7 +2915,8 @@ const file_v1_agent_proto_rawDesc = "" +
 	"confidence\x12A\n" +
 	"\n" +
 	"containers\x18\b \x03(\v2!.sartor.agent.v1.ContainerSummaryR\n" +
-	"containers\"\xae\x01\n" +
+	"containers\x12\x1a\n" +
+	"\bimported\x18\t \x01(\tR\bimported\"\xae\x01\n" +
 	"\x10ContainerSummary\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1f\n" +
 	"\vcpu_request\x18\x02 \x01(\tR\n" +
@@ -2879,7 +2976,7 @@ func file_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
+var file_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
 var file_v1_agent_proto_goTypes = []any{
 	(RefusalReason)(0),            // 0: sartor.agent.v1.RefusalReason
 	(CollectorState)(0),           // 1: sartor.agent.v1.CollectorState
@@ -2909,17 +3006,18 @@ var file_v1_agent_proto_goTypes = []any{
 	(*Objects)(nil),               // 25: sartor.agent.v1.Objects
 	(*SnapshotBegin)(nil),         // 26: sartor.agent.v1.SnapshotBegin
 	(*SnapshotEnd)(nil),           // 27: sartor.agent.v1.SnapshotEnd
-	(*CertificateRequest)(nil),    // 28: sartor.agent.v1.CertificateRequest
-	(*CertificateIssued)(nil),     // 29: sartor.agent.v1.CertificateIssued
-	(*Query)(nil),                 // 30: sartor.agent.v1.Query
-	(*PromQLQuery)(nil),           // 31: sartor.agent.v1.PromQLQuery
-	(*CancelQuery)(nil),           // 32: sartor.agent.v1.CancelQuery
-	(*QueryResult)(nil),           // 33: sartor.agent.v1.QueryResult
-	(*TailoringStatus)(nil),       // 34: sartor.agent.v1.TailoringStatus
-	(*ContainerSummary)(nil),      // 35: sartor.agent.v1.ContainerSummary
-	(*CommandResult)(nil),         // 36: sartor.agent.v1.CommandResult
-	(*durationpb.Duration)(nil),   // 37: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 38: google.protobuf.Timestamp
+	(*SetMark)(nil),               // 28: sartor.agent.v1.SetMark
+	(*CertificateRequest)(nil),    // 29: sartor.agent.v1.CertificateRequest
+	(*CertificateIssued)(nil),     // 30: sartor.agent.v1.CertificateIssued
+	(*Query)(nil),                 // 31: sartor.agent.v1.Query
+	(*PromQLQuery)(nil),           // 32: sartor.agent.v1.PromQLQuery
+	(*CancelQuery)(nil),           // 33: sartor.agent.v1.CancelQuery
+	(*QueryResult)(nil),           // 34: sartor.agent.v1.QueryResult
+	(*TailoringStatus)(nil),       // 35: sartor.agent.v1.TailoringStatus
+	(*ContainerSummary)(nil),      // 36: sartor.agent.v1.ContainerSummary
+	(*CommandResult)(nil),         // 37: sartor.agent.v1.CommandResult
+	(*durationpb.Duration)(nil),   // 38: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 39: google.protobuf.Timestamp
 }
 var file_v1_agent_proto_depIdxs = []int32{
 	6,  // 0: sartor.agent.v1.RegisterRequest.agent:type_name -> sartor.agent.v1.Agent
@@ -2929,48 +3027,49 @@ var file_v1_agent_proto_depIdxs = []int32{
 	26, // 4: sartor.agent.v1.ConnectRequest.snapshot_begin:type_name -> sartor.agent.v1.SnapshotBegin
 	25, // 5: sartor.agent.v1.ConnectRequest.objects:type_name -> sartor.agent.v1.Objects
 	27, // 6: sartor.agent.v1.ConnectRequest.snapshot_end:type_name -> sartor.agent.v1.SnapshotEnd
-	28, // 7: sartor.agent.v1.ConnectRequest.certificate_request:type_name -> sartor.agent.v1.CertificateRequest
-	33, // 8: sartor.agent.v1.ConnectRequest.query_result:type_name -> sartor.agent.v1.QueryResult
-	36, // 9: sartor.agent.v1.ConnectRequest.command_result:type_name -> sartor.agent.v1.CommandResult
+	29, // 7: sartor.agent.v1.ConnectRequest.certificate_request:type_name -> sartor.agent.v1.CertificateRequest
+	34, // 8: sartor.agent.v1.ConnectRequest.query_result:type_name -> sartor.agent.v1.QueryResult
+	37, // 9: sartor.agent.v1.ConnectRequest.command_result:type_name -> sartor.agent.v1.CommandResult
 	10, // 10: sartor.agent.v1.ConnectResponse.welcome:type_name -> sartor.agent.v1.Welcome
 	11, // 11: sartor.agent.v1.ConnectResponse.refused:type_name -> sartor.agent.v1.Refused
 	12, // 12: sartor.agent.v1.ConnectResponse.ack:type_name -> sartor.agent.v1.Ack
 	14, // 13: sartor.agent.v1.ConnectResponse.heartbeat_reply:type_name -> sartor.agent.v1.HeartbeatReply
 	15, // 14: sartor.agent.v1.ConnectResponse.resync_request:type_name -> sartor.agent.v1.ResyncRequest
 	16, // 15: sartor.agent.v1.ConnectResponse.settings:type_name -> sartor.agent.v1.Settings
-	29, // 16: sartor.agent.v1.ConnectResponse.certificate_issued:type_name -> sartor.agent.v1.CertificateIssued
-	30, // 17: sartor.agent.v1.ConnectResponse.query:type_name -> sartor.agent.v1.Query
-	32, // 18: sartor.agent.v1.ConnectResponse.cancel_query:type_name -> sartor.agent.v1.CancelQuery
-	34, // 19: sartor.agent.v1.ConnectResponse.tailoring_status:type_name -> sartor.agent.v1.TailoringStatus
+	30, // 16: sartor.agent.v1.ConnectResponse.certificate_issued:type_name -> sartor.agent.v1.CertificateIssued
+	31, // 17: sartor.agent.v1.ConnectResponse.query:type_name -> sartor.agent.v1.Query
+	33, // 18: sartor.agent.v1.ConnectResponse.cancel_query:type_name -> sartor.agent.v1.CancelQuery
+	35, // 19: sartor.agent.v1.ConnectResponse.tailoring_status:type_name -> sartor.agent.v1.TailoringStatus
 	17, // 20: sartor.agent.v1.ConnectResponse.reconnect:type_name -> sartor.agent.v1.Reconnect
-	6,  // 21: sartor.agent.v1.Hello.agent:type_name -> sartor.agent.v1.Agent
-	37, // 22: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
-	0,  // 23: sartor.agent.v1.Refused.reason:type_name -> sartor.agent.v1.RefusalReason
-	37, // 24: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
-	20, // 25: sartor.agent.v1.Report.collectors:type_name -> sartor.agent.v1.Collector
-	19, // 26: sartor.agent.v1.Report.controller:type_name -> sartor.agent.v1.Controller
-	1,  // 27: sartor.agent.v1.Collector.state:type_name -> sartor.agent.v1.CollectorState
-	21, // 28: sartor.agent.v1.Object.key:type_name -> sartor.agent.v1.ObjectKey
-	23, // 29: sartor.agent.v1.Object.memory:type_name -> sartor.agent.v1.ContainerMemory
-	24, // 30: sartor.agent.v1.ContainerMemory.effective:type_name -> sartor.agent.v1.MemoryCap
-	24, // 31: sartor.agent.v1.ContainerMemory.variables:type_name -> sartor.agent.v1.MemoryCap
-	22, // 32: sartor.agent.v1.Objects.changed:type_name -> sartor.agent.v1.Object
-	21, // 33: sartor.agent.v1.Objects.removed:type_name -> sartor.agent.v1.ObjectKey
-	31, // 34: sartor.agent.v1.Query.promql:type_name -> sartor.agent.v1.PromQLQuery
-	37, // 35: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
-	2,  // 36: sartor.agent.v1.PromQLQuery.kind:type_name -> sartor.agent.v1.QueryKind
-	3,  // 37: sartor.agent.v1.QueryResult.error:type_name -> sartor.agent.v1.QueryError
-	38, // 38: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
-	35, // 39: sartor.agent.v1.TailoringStatus.containers:type_name -> sartor.agent.v1.ContainerSummary
-	4,  // 40: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
-	7,  // 41: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
-	5,  // 42: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
-	8,  // 43: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
-	42, // [42:44] is the sub-list for method output_type
-	40, // [40:42] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	28, // 21: sartor.agent.v1.ConnectResponse.set_mark:type_name -> sartor.agent.v1.SetMark
+	6,  // 22: sartor.agent.v1.Hello.agent:type_name -> sartor.agent.v1.Agent
+	38, // 23: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
+	0,  // 24: sartor.agent.v1.Refused.reason:type_name -> sartor.agent.v1.RefusalReason
+	38, // 25: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
+	20, // 26: sartor.agent.v1.Report.collectors:type_name -> sartor.agent.v1.Collector
+	19, // 27: sartor.agent.v1.Report.controller:type_name -> sartor.agent.v1.Controller
+	1,  // 28: sartor.agent.v1.Collector.state:type_name -> sartor.agent.v1.CollectorState
+	21, // 29: sartor.agent.v1.Object.key:type_name -> sartor.agent.v1.ObjectKey
+	23, // 30: sartor.agent.v1.Object.memory:type_name -> sartor.agent.v1.ContainerMemory
+	24, // 31: sartor.agent.v1.ContainerMemory.effective:type_name -> sartor.agent.v1.MemoryCap
+	24, // 32: sartor.agent.v1.ContainerMemory.variables:type_name -> sartor.agent.v1.MemoryCap
+	22, // 33: sartor.agent.v1.Objects.changed:type_name -> sartor.agent.v1.Object
+	21, // 34: sartor.agent.v1.Objects.removed:type_name -> sartor.agent.v1.ObjectKey
+	32, // 35: sartor.agent.v1.Query.promql:type_name -> sartor.agent.v1.PromQLQuery
+	38, // 36: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
+	2,  // 37: sartor.agent.v1.PromQLQuery.kind:type_name -> sartor.agent.v1.QueryKind
+	3,  // 38: sartor.agent.v1.QueryResult.error:type_name -> sartor.agent.v1.QueryError
+	39, // 39: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
+	36, // 40: sartor.agent.v1.TailoringStatus.containers:type_name -> sartor.agent.v1.ContainerSummary
+	4,  // 41: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
+	7,  // 42: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
+	5,  // 43: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
+	8,  // 44: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
+	43, // [43:45] is the sub-list for method output_type
+	41, // [41:43] is the sub-list for method input_type
+	41, // [41:41] is the sub-list for extension type_name
+	41, // [41:41] is the sub-list for extension extendee
+	0,  // [0:41] is the sub-list for field type_name
 }
 
 func init() { file_v1_agent_proto_init() }
@@ -3001,8 +3100,9 @@ func file_v1_agent_proto_init() {
 		(*ConnectResponse_CancelQuery)(nil),
 		(*ConnectResponse_TailoringStatus)(nil),
 		(*ConnectResponse_Reconnect)(nil),
+		(*ConnectResponse_SetMark)(nil),
 	}
-	file_v1_agent_proto_msgTypes[26].OneofWrappers = []any{
+	file_v1_agent_proto_msgTypes[27].OneofWrappers = []any{
 		(*Query_Promql)(nil),
 	}
 	type x struct{}
@@ -3011,7 +3111,7 @@ func file_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_agent_proto_rawDesc), len(file_v1_agent_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   33,
+			NumMessages:   34,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -62,3 +62,8 @@ type ContainerSummary struct {
 	// +optional
 	Limits corev1.ResourceList `json:"limits,omitempty"`
 }
+
+// ConditionTypeHistoryImported tells that a Sartor server has taken over the
+// history and the pull requests of the controller that ran in the cluster before.
+// The last analysis of the controller was removed from the status then.
+const ConditionTypeHistoryImported = "HistoryImported"

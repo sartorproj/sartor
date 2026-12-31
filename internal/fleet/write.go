@@ -140,7 +140,7 @@ func (f *Fleet) withEngine(
 	}
 	home := &places[i]
 	if !write {
-		run, w, err := f.writing(ctx, home, key)
+		run, w, err := f.writing(ctx, home, key, nil)
 		if err != nil {
 			return err
 		}
@@ -148,17 +148,23 @@ func (f *Fleet) withEngine(
 		return fn(ctx, w)
 	}
 
+	if home.LeftoverUnread {
+		return errors.New("what the controller of this cluster has left can't be read yet; try again in a minute")
+	}
 	asked := time.Now()
 	for {
 		// The one who analyzes a Tailoring is the only one who writes for it.
 		err := jobs.Now(ctx, f.DB, analysisKind, keyOf(home.ID, key), writeTimeout, func(ctx context.Context, lease *jobs.Lease) error {
-			run, w, err := f.writing(ctx, home, key)
+			run, w, err := f.writing(ctx, home, key, lease)
 			if err != nil {
 				return err
 			}
-			run.results.inTx = lease.InTx
 			w.Save = run.save
 			err = fn(ctx, w)
+			if found := (foundError{}); errors.As(err, &found) {
+				// The next attempt has to know it.
+				return errors.Join(err, client.IgnoreNotFound(run.results.saveOnce(ctx, w.Tailoring, false)))
+			}
 			if err != nil && run.git.wait != nil {
 				// The next analysis tries it again.
 				err = errors.Join(err, lease.InTx(ctx, func(tx pgx.Tx) error { return history.Settle(ctx, tx, run.git.job, run.git.wait) }))
@@ -183,8 +189,10 @@ func (f *Fleet) withEngine(
 }
 
 // writing returns the last analysis of a Tailoring with what is decided about it now.
-func (f *Fleet) writing(ctx context.Context, home *clusters.Place, key types.NamespacedName) (*analysis, *service.Writing, error) {
-	run, t, err := f.prepare(ctx, home, key)
+func (f *Fleet) writing(
+	ctx context.Context, home *clusters.Place, key types.NamespacedName, lease *jobs.Lease,
+) (*analysis, *service.Writing, error) {
+	run, t, err := f.prepare(ctx, home, key, lease)
 	if err != nil {
 		return nil, nil, err
 	}

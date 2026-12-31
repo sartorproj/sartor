@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -204,6 +205,10 @@ func (e *Engine) recordAnalysis(ctx context.Context, t *autoscalingv1alpha1.Tail
 	identity := t.TargetIdentity()
 	t.Status.ObservedTarget = &identity
 	t.Status.LastAnalysis = a.Analysis
+	// A server was in charge before, and its short form is out of date now.
+	t.Status.Summary = nil
+	meta.RemoveStatusCondition(&t.Status.Conditions, autoscalingv1alpha1.ConditionTypeAgentConnected)
+	meta.RemoveStatusCondition(&t.Status.Conditions, autoscalingv1alpha1.ConditionTypeHistoryImported)
 	t.Status.RecommendationHistory = appendRecommendation(t.Status.RecommendationHistory, a.Analysis, a.Analysis.Timestamp.Time)
 	t.Status.ObservedGeneration = t.Generation
 	t.Status.ConsecutiveFailures = 0

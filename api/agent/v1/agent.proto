@@ -83,11 +83,14 @@ message ConnectResponse {
     CancelQuery cancel_query = 9;
     TailoringStatus tailoring_status = 10;
     Reconnect reconnect = 11;
+    SetMark set_mark = 12;
   }
 }
 
 message Hello {
   Agent agent = 1;
+  // mark is that of the last SetMark the agent has stored, or empty.
+  string mark = 2;
 }
 
 message Welcome {
@@ -272,6 +275,14 @@ message SnapshotBegin {}
 // gone.
 message SnapshotEnd {}
 
+// SetMark gives the agent something to keep that the database of the server has
+// too. A server whose database doesn't know the mark of an agent works with an
+// older copy of it. The agent answers when it has stored the mark.
+message SetMark {
+  uint64 id = 1;
+  string mark = 2;
+}
+
 // CertificateRequest asks for a certificate that replaces the one in use.
 message CertificateRequest {
   // certificate_request is a PKCS #10 request in DER. Only its key counts.
@@ -354,6 +365,10 @@ message TailoringStatus {
   // confidence is how far the values can be trusted, from 0 to 100.
   int32 confidence = 7;
   repeated ContainerSummary containers = 8;
+  // imported is the mark of the status of a controller that the server has taken
+  // over. While the status still has it, the agent removes the last analysis of
+  // the controller.
+  string imported = 9;
 }
 
 // ContainerSummary has the recommended values of a container as Kubernetes

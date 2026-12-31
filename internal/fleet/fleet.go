@@ -63,6 +63,8 @@ type Agents interface {
 	Connected(capability string) []string
 	Transport(cluster string, background bool) http.RoundTripper
 	SendStatus(ctx context.Context, cluster string, result *agentv1.TailoringStatus) error
+	// Secure is for clusters with agentlink.CapabilityMark, before a write to Git.
+	Secure(ctx context.Context, cluster string) error
 }
 
 // Options configure a Fleet.
@@ -187,13 +189,22 @@ func (f *Fleet) interval() time.Duration { return cmp.Or(f.Interval, engine.Defa
 // request that has to be checked. Those to analyze a Tailoring leave out what
 // a controller in its cluster analyzes. They are for the cluster whose agent they
 // need: that of the workload, or without an agent there, that of the Tailoring.
-// A job is due when its Tailoring was edited, and then finds out whether that
-// calls for an analysis.
+// A job is due when its Tailoring was edited or a controller has written its status,
+// and then finds out whether that calls for an analysis.
 func (f *Fleet) syncJobs(ctx context.Context) error {
-	err := f.syncKind(ctx, analysisKind, `
+	_, err := f.DB.Exec(ctx, `UPDATE agents a SET had_controller = true WHERE NOT had_controller AND (
+		EXISTS (SELECT FROM cluster_objects l WHERE l.cluster_id = a.cluster_id AND l.api_group = 'autoscaling.sartorproj.io' AND l.kind = $1)
+		OR EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND p.code = $2))`,
+		agentlink.KindTailoringStatus, clusters.ProblemControllerRunning)
+	if err != nil {
+		return err
+	}
+	err = f.syncKind(ctx, analysisKind, `
 		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
-			encode(o.hash, 'hex') AS version
+			encode(o.hash, 'hex') || COALESCE(' ' || encode(l.hash, 'hex'), '') AS version
 		FROM cluster_objects o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
+			LEFT JOIN cluster_objects l ON l.cluster_id = o.cluster_id AND l.api_group = o.api_group AND l.kind = '`+agentlink.KindTailoringStatus+`'
+				AND l.namespace = o.namespace AND l.name = o.name
 		WHERE o.kind = 'Tailoring' AND o.api_group = 'autoscaling.sartorproj.io'
 			AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
 	if err != nil {
@@ -201,10 +212,14 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 	}
 	// A paused Tailoring has nothing to do with Git.
 	err = f.syncKind(ctx, trackingKind, `
-		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, o.cluster_id, s.pull_request AS version `+tailoringsFrom+`
-			AND s.pull_request <> '' AND NOT COALESCE((o.content->'spec'->>'paused')::boolean, false)
+		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, o.cluster_id,
+			COALESCE(s.pull_request, '') || CASE WHEN `+uncompared+` THEN ' compare' ELSE '' END AS version `+tailoringsFrom+`
+			AND (s.pull_request <> '' OR `+uncompared+`) AND NOT COALESCE((o.content->'spec'->>'paused')::boolean, false)
 			AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
 	if err != nil {
+		return err
+	}
+	if err := f.endRestored(ctx); err != nil {
 		return err
 	}
 	// A Tailoring can be missing for a while, for example without a permission of
@@ -238,15 +253,20 @@ func (f *Fleet) syncKind(ctx context.Context, kind, wanted string) error {
 const keepResults = 30 * 24 * time.Hour
 
 // ready returns the clusters whose Tailorings this server can analyze now: what
-// is in them is known and up to date, and their metrics can be read from here.
+// is in them is known and up to date, their metrics can be read from here, and their
+// agents can be prepared for a write to Git.
 func (f *Fleet) ready(ctx context.Context) ([]int64, error) {
 	places, err := f.Clusters.Places(ctx)
 	if err != nil {
 		return nil, err
 	}
 	here := f.Agents.Connected(agentlink.CapabilityPromQL)
+	marking := f.Agents.Connected(agentlink.CapabilityMark)
 	var ids []int64
 	for _, p := range places {
+		if f.WriteToGit && p.CanMark && !slices.Contains(marking, p.Name) {
+			continue
+		}
 		// An agent that can't answer queries would never be ready, so the analysis
 		// says that.
 		if p.Complete && p.Connected && (p.Source == clusters.MetricsCentral || !p.CanQuery || slices.Contains(here, p.Name)) {
@@ -316,11 +336,14 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 	if err != nil || home == nil {
 		return err
 	}
-	run, t, err := f.prepare(ctx, home, key)
+	if home.LeftoverUnread {
+		lease.RunAgainIn(checkEvery)
+		return nil
+	}
+	run, t, err := f.prepare(ctx, home, key, lease)
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	run.results.inTx = lease.InTx
 	run.results.saving = func(context.Context) (context.Context, error) {
 		// ctx has some time left when that for the analysis is over, and then the
 		// status says so.
@@ -342,8 +365,11 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 	return nil
 }
 
-// prepare returns an engine for the Tailoring key in the cluster home.
-func (f *Fleet) prepare(ctx context.Context, home *clusters.Place, key types.NamespacedName) (*analysis, *autoscalingv1alpha1.Tailoring, error) {
+// prepare returns an engine for the Tailoring key in the cluster home. Without the
+// lease of its job, nothing is saved.
+func (f *Fleet) prepare(
+	ctx context.Context, home *clusters.Place, key types.NamespacedName, lease *jobs.Lease,
+) (*analysis, *autoscalingv1alpha1.Tailoring, error) {
 	run := &analysis{fleet: f, place: *home}
 	own, err := run.open(ctx, home.ID)
 	if err != nil {
@@ -357,6 +383,13 @@ func (f *Fleet) prepare(ctx context.Context, home *clusters.Place, key types.Nam
 		run.git = git
 	}
 	results.record = f.recorder(home.Name, git)
+	results.recordLeft = f.leftRecorder(home.Name)
+	if lease != nil {
+		results.inTx = lease.InTx
+		if err := results.takeOver(ctx, key); err != nil {
+			return nil, nil, err
+		}
+	}
 	t, err := results.Tailoring(ctx, key)
 	if err != nil {
 		return nil, nil, err
@@ -371,6 +404,11 @@ func (f *Fleet) prepare(ctx context.Context, home *clusters.Place, key types.Nam
 		ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
 	) (*engine.Decided, error) {
 		if git != nil {
+			shared, err := f.shared(ctx, home.ID, t, atelier)
+			if err != nil {
+				return nil, run.interrupted.note(ctx, err)
+			}
+			git.shared, run.engine.LikeController = shared, home.HadController && !shared
 			before := t.DeepCopy()
 			git.pause = f.pauseOf(atelier)
 			git.again = func(ctx context.Context) (*engine.Decided, error) {
@@ -399,6 +437,13 @@ func (f *Fleet) prepare(ctx context.Context, home *clusters.Place, key types.Nam
 
 	if git != nil {
 		git.target = run.place.Name
+		agent := run.place
+		if agent.ID == 0 {
+			agent = *home
+		}
+		if agent.CanMark {
+			git.secure = agent.Name
+		}
 		run.engine.EnableGitWriteBack, run.engine.NewGitProvider, run.engine.Secrets = true, f.NewGitProvider, f.Kubernetes
 		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
 	}
@@ -504,37 +549,98 @@ func (w watched) RoundTrip(r *http.Request) (*http.Response, error) {
 	return answer, w.interrupted.note(r.Context(), err)
 }
 
-// checkMetrics asks the metrics backends that this server reaches through agents.
+// checkMetrics finds out for which clusters the usage of the workloads can be read:
+// those with central metrics, and those whose agents are connected to this server.
 func (f *Fleet) checkMetrics(ctx context.Context) error {
 	places, err := f.Clusters.Places(ctx)
 	if err != nil {
 		return err
 	}
 	here := f.Agents.Connected(agentlink.CapabilityPromQL)
+	slots := make(chan struct{}, workers)
 	var checks sync.WaitGroup
 	errs := make([]error, len(places))
 	for i, p := range places {
-		if p.Source != clusters.MetricsAgent || !slices.Contains(here, p.Name) {
+		check := f.checkCentral
+		if p.Source == clusters.MetricsAgent {
+			check = f.checkAgent
+			if p.CanQuery && !slices.Contains(here, p.Name) {
+				continue
+			}
+		} else if due, err := f.Clusters.ClaimMetricsCheck(ctx, p.ID); err != nil || !due {
+			errs[i] = err
 			continue
 		}
 		checks.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, checkEvery/2)
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			limited, cancel := context.WithTimeout(ctx, checkEvery/2)
 			defer cancel()
-			src, err := prometheus.NewClient(prometheus.Config{URL: agents.MetricsURL, Transport: f.Agents.Transport(p.Name, false)})
-			if err == nil {
-				err = src.CheckConnection(ctx)
+			err := check(limited, p)
+			if ctx.Err() != nil || errors.Is(err, agents.ErrNotConnected) {
+				return
 			}
 			problem := ""
 			if err != nil {
 				problem = asText(err.Error())
 			}
-			if !errors.Is(err, agents.ErrNotConnected) {
-				errs[i] = f.Clusters.SetMetricsCheck(context.WithoutCancel(ctx), p.Name, problem)
-			}
+			errs[i] = f.Clusters.SetMetricsCheck(ctx, p.ID, problem)
 		})
 	}
 	checks.Wait()
 	return errors.Join(errs...)
+}
+
+func (f *Fleet) checkAgent(ctx context.Context, p clusters.Place) error {
+	src, _, err := f.metricsOf(ctx, nil, p, false, f.Agents.Transport(p.Name, false))
+	if err != nil {
+		return err
+	}
+	return src.CheckConnection(ctx)
+}
+
+const checkStep = 5 * time.Minute
+
+// checkCentral also finds out whether the metrics have anything of the cluster. They
+// answer without an error when the label is wrong.
+func (f *Fleet) checkCentral(ctx context.Context, p clusters.Place) error {
+	atelier, err := f.Own.Atelier(ctx)
+	if err != nil {
+		return err
+	}
+	src, label, err := f.metricsOf(ctx, atelier, p, false, nil)
+	if err != nil {
+		return err
+	}
+	if err := src.CheckConnection(ctx); err != nil {
+		return err
+	}
+	reader, ok := src.(metrics.FleetReader)
+	if !ok {
+		return nil
+	}
+	end := f.Now().Truncate(checkStep)
+	q := metrics.FleetQuery{Start: end.Add(-2 * checkStep), End: end, Step: checkStep}
+	if label != "" {
+		q.Clusters = []string{label}
+	}
+	series, err := reader.GetFleetSeries(ctx, q)
+	if err != nil {
+		return err
+	}
+	for _, e := range series.Errors {
+		if e.Series == metrics.FleetUsage {
+			return e
+		}
+	}
+	if slices.ContainsFunc(slices.Concat(series.CPU.Usage, series.Memory.Usage), func(v *float64) bool { return v != nil }) {
+		return nil
+	}
+	if label == "" {
+		return errors.New("the central metrics have no usage of containers")
+	}
+	return fmt.Errorf("the central metrics have no usage of containers with the value %q of the label or attribute %s: "+
+		"check the metrics label of the cluster", label, factory.ClusterLabel(atelier))
 }
 
 // asText leaves out what the database can't store.
