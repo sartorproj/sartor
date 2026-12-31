@@ -97,6 +97,10 @@ type Engine struct {
 	Decide  DecideFunc
 	decided *Decided
 
+	// Others returns the Tailorings that write to Git except this one. Nil means
+	// those of the Store.
+	Others func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error)
+
 	// Now returns the current time; defaults to time.Now.
 	Now func() time.Time
 	// Jitter returns the spread offset of a Tailoring in [0, 1); defaults to

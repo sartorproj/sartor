@@ -444,6 +444,10 @@ func (f *Fleet) prepare(
 		Store: results, Cluster: own, WorkloadSource: engine.WorkloadSourceKubernetes, TargetKinds: f.TargetKinds,
 		Metrics: run.source, MetricsCluster: func(string) string { return run.label },
 		AnalysisInterval: f.interval(), ControllerNamespace: f.Namespace, StartedAt: f.started, Now: f.Now, Jitter: f.Jitter,
+		Others: func(ctx context.Context, _ *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+			others, err := f.others(ctx, home.Name, key)
+			return others, run.interrupted.note(ctx, err)
+		},
 	}
 	run.engine.Decide = func(
 		ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,

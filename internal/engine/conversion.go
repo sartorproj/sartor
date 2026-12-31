@@ -20,10 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -169,38 +171,63 @@ func differs(inGit []writer.ScalingTarget, live []autoscalingv1alpha1.Conversion
 	return ""
 }
 
-// sharesTargets returns another workload whose targets are in the same place in
-// Git, or "".
+// sharesTargets returns another workload that gets its targets from the same place
+// in Git but its requests from another one, or "". A fixed target fits only one
+// request.
 func (e *Engine) sharesTargets(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request, autoscaler string,
 ) (string, error) {
-	all, err := e.Store.Tailorings(ctx, store.Filter{})
+	others, err := e.others(ctx, t)
 	if err != nil {
 		return "", err
 	}
-	valuePath := func(r *writeback.Request) string {
-		if r.AutoscalerFile == nil {
-			return ""
-		}
-		return r.AutoscalerFile.HelmValuePath
-	}
-	for i := range all {
-		o := &all[i]
-		if o.Namespace == t.Namespace && o.Name == t.Name && store.ClusterOf(o) == store.ClusterOf(t) {
-			continue
-		}
+	for i := range others {
+		o := &others[i]
 		other, err := buildWriteBackRequest(o, atelier, "")
-		if err != nil || other.Repository != req.Repository || other.BaseBranch != req.BaseBranch ||
-			other.AutoscalerPath() != req.AutoscalerPath() || valuePath(&other) != valuePath(&req) {
+		if err != nil || other.Repository != req.Repository || other.BaseBranch != req.BaseBranch || other.AutoscalerPath() != req.AutoscalerPath() {
 			continue
 		}
-		if valuePath(&req) != "" || o.TargetNamespace() == t.TargetNamespace() && slices.ContainsFunc(o.Status.Autoscalers, func(a autoscalingv1alpha1.DetectedAutoscaler) bool {
-			return a.Name == autoscaler
-		}) {
-			return o.TargetIdentity().String(), nil
+		sameName := o.TargetIdentity().Kind == t.TargetIdentity().Kind && other.Target.Name == req.Target.Name
+		if sameName && samePlace(&other, &req) {
+			continue
+		}
+		shared := sameName || slices.ContainsFunc(o.Status.Autoscalers, func(a autoscalingv1alpha1.DetectedAutoscaler) bool {
+			return a.Name == autoscaler || a.ManagedBy == autoscaler
+		})
+		if path := valuePath(&req); path != "" || valuePath(&other) != "" {
+			shared = path == valuePath(&other) && equality.Semantic.DeepEqual(other.Flux, req.Flux)
+		}
+		if shared {
+			name := o.TargetIdentity().String()
+			if cluster := store.ClusterOf(o); cluster != "" {
+				name += " in cluster " + cluster
+			}
+			return name, nil
 		}
 	}
 	return "", nil
+}
+
+// others returns the Tailorings except t.
+func (e *Engine) others(ctx context.Context, t *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+	if e.Others != nil {
+		return e.Others(ctx, t)
+	}
+	all, err := e.Store.Tailorings(ctx, store.Filter{})
+	return slices.DeleteFunc(all, func(o autoscalingv1alpha1.Tailoring) bool { return o.Namespace == t.Namespace && o.Name == t.Name }), err
+}
+
+func valuePath(r *writeback.Request) string {
+	if r.AutoscalerFile == nil {
+		return ""
+	}
+	return r.AutoscalerFile.HelmValuePath
+}
+
+// samePlace reports whether both have their requests in the same place too.
+func samePlace(a, b *writeback.Request) bool {
+	return a.Path == b.Path && a.Type == b.Type && a.HelmValuePath == b.HelmValuePath &&
+		maps.Equal(a.ContainerPaths, b.ContainerPaths) && equality.Semantic.DeepEqual(a.Flux, b.Flux)
 }
 
 func conversionOf(t *autoscalingv1alpha1.Tailoring) []autoscalingv1alpha1.ConversionTarget {

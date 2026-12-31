@@ -358,7 +358,9 @@ func (c *conversion) begin(ctx context.Context) {
 	if o.UtilizationTargets != autoscalingv1alpha1.UtilizationTargetsConvert {
 		return
 	}
-	convertible := slices.ContainsFunc(c.out.Targets, func(t autoscalingv1alpha1.ConversionTarget) bool { return t.State == autoscalingv1alpha1.TargetConvertible })
+	convertible := slices.ContainsFunc(c.out.Targets, func(t autoscalingv1alpha1.ConversionTarget) bool {
+		return t.State == autoscalingv1alpha1.TargetConvertible
+	})
 	switch {
 	case o.OnlyShown != "":
 		c.out.Message = o.OnlyShown

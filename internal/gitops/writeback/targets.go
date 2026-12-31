@@ -248,8 +248,11 @@ func conversionSection(req Request) string {
 	} else {
 		b.WriteString("- If the requests are applied before the target, there can be more pods than usual for a short time.\n")
 	}
-	if a := req.AutoscalerFile; a != nil && a.HelmValuePath != "" {
+	switch a := req.AutoscalerFile; {
+	case a != nil && a.HelmValuePath != "":
 		fmt.Fprintf(&b, "- Check that no other workload uses `%s` of these Helm values. It would get the same target.\n", a.HelmValuePath)
+	case c.Path != req.Path:
+		b.WriteString("- Check that no other workload, namespace or cluster uses this file with other requests. It would get the same target.\n")
 	}
 	fmt.Fprintf(&b, "- To keep the percentage, set `utilizationTargets` to `keep`, and Sartor takes the target out of this %s. After the merge, do that first and then revert it.\n", name)
 	return b.String()
