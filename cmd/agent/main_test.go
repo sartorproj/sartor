@@ -222,7 +222,7 @@ func TestPermissions(t *testing.T) {
 func TestPermissions_Kargo(t *testing.T) {
 	assert.Equal(t, []rbacv1.PolicyRule{{
 		APIGroups: []string{"kargo.akuity.io"}, Resources: []string{"stages", "promotions"},
-		Verbs: []string{"get", "list", "watch"},
+		Verbs: []string{"list", "watch"},
 	}}, rulesOf(t, "kargo_role.yaml", "ClusterRole"))
 	for _, r := range rulesOf(t, "rbac.yaml", "ClusterRole") {
 		assert.NotContains(t, r.APIGroups, "kargo.akuity.io")
