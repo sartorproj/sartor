@@ -53,13 +53,14 @@ type asking struct {
 	alice, approver *signintest.Browser
 }
 
-func newAsking(t *testing.T) *asking {
-	s := newMCPSignIn(t)
+func newAsking(t *testing.T) *asking { return askingOn(newMCPSignIn(t)) }
+
+func askingOn(s *signedIn) *asking {
 	a := &asking{signedIn: s, alice: s.as(admins)}
 	a.approver = a.member("shop", "approver", "shop")
-	require.Equal(t, http.StatusCreated, a.alice.Send(http.MethodPut, "/api/v2/policies/ask",
+	require.Equal(s, http.StatusCreated, a.alice.Send(http.MethodPut, "/api/v2/policies/ask",
 		`{"priority": 5, "guardrails": {"approval": {"required": true}}}`).Code)
-	fleettest.NewCluster(t, s.db, "east")
+	fleettest.NewCluster(s.T, s.db, "east")
 	return a
 }
 
@@ -317,6 +318,43 @@ func TestApprovals_NoEvent(t *testing.T) {
 	}
 }
 
+// TestApprovals_DatabaseLost loses the database at every message of a decision. It is kept with its
+// event or not at all, and never counted twice.
+func TestApprovals_DatabaseLost(t *testing.T) {
+	for how, state := range map[string]apiv2.ApprovalState{"approve": apiv2.ApprovalApproved, "reject": apiv2.ApprovalRejected} {
+		t.Run(how, func(t *testing.T) {
+			u := newUnsteady(t)
+			a := askingOn(u.signedIn)
+			id := a.change("shop", nobodyAsked)
+			digest := a.read(a.alice, id).Approval.Digest
+			for n := 1; ; n++ {
+				require.Less(t, n, 200)
+				_, err := u.db.Exec(t.Context(), "SELECT 1") // so that there is a connection
+				require.NoError(t, err)
+				u.proxy.CutAt(n)
+				rec := decide(a.approver, id, how, digest)
+				u.proxy.Restore()
+				var kept string
+				require.NoError(t, u.steady.db.Query(t.Context(), scanInto(&kept), "SELECT state FROM approvals"))
+				var events int
+				require.NoError(t, u.steady.db.Query(t.Context(), scanInto(&events), "SELECT count(*) FROM audit_events WHERE action = $1", "approval."+how))
+				if kept == string(apiv2.ApprovalPending) {
+					require.Zero(t, events)
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code, "message %d: %s", n, rec.Body)
+					continue
+				}
+				require.Equal(t, string(state), kept)
+				require.Equal(t, 1, events)
+				if rec.Code == http.StatusConflict { // Only the answer was lost before.
+					require.Equal(t, auth.CodeAlreadyDecided, codeOf(rec))
+					break
+				}
+				require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			}
+		})
+	}
+}
+
 // TestAttack_ApprovalsWithoutSignIn has a server that nobody can sign in to, after one where people could.
 func TestAttack_ApprovalsWithoutSignIn(t *testing.T) {
 	a := newAsking(t)
@@ -387,9 +425,11 @@ func TestApprovals_Everything(t *testing.T) {
 	_, err := a.db.Exec(t.Context(), `UPDATE approvals SET content = content || '{
 		"provider": "gitlab", "branch": "sartor/web", "type": "helm", "helmValuePath": "web.resources", "containerPaths": {"app": "app.resources"},
 		"flux": {"name": "web"}, "autoscalerFile": {"path": "hpa.yaml"}, "alignedResources": ["memory"],
-		"vpaBounds": {"web": {"app": {"MinAllowed": {"CPU": "100m"}, "MaxAllowed": {"CPU": "2"}}}},
+		"vpaBounds": {"web": {"app": {"MinAllowed": {"CPU": "100m"}, "MaxAllowed": {"CPU": "2"}}, "proxy": {"MinAllowed": {"Memory": "1Gi"}}}}, "pullRequest": {"number": 7, "url": "https://example.com/pull/7"},
 		"autoscaler": {"Kind": "HorizontalPodAutoscaler", "Name": "web", "Edits": [
 			{"From": [{"Resource": "cpu", "Utilization": 80}], "To": {"Resource": "cpu", "Value": "700m"}}]},
+		"fileChanges": [{"path": "hpa.yaml", "object": {"kind": "HorizontalPodAutoscaler", "name": "web"}, "field": "spec.x", "from": "80", "to": "700m"},
+			{"path": "web.yaml", "document": 2, "field": "web.resources.limits.cpu", "from": "1", "openPullRequest": true}],
 		"edits": [{"policy": "small", "deleted": true, "at": "2026-01-02T03:04:05Z", "by": {"kind": "person", "id": "usr_1", "name": "Ann"}}]
 	}'`)
 	require.NoError(t, err)
@@ -399,7 +439,7 @@ func TestApprovals_Everything(t *testing.T) {
 	shown := map[string]any{}
 	for _, field := range []string{
 		"provider", "headBranch", "writeBackType", "helmValuePath", "containerPaths", "flux", "autoscalerFile", "alignedResources",
-		"verticalPodAutoscalers", "scalingTargets", "ruleChanges",
+		"verticalPodAutoscalers", "scalingTargets", "ruleChanges", "fileChanges", "pullRequest",
 	} {
 		shown[field] = c.Approval[field]
 	}
@@ -408,8 +448,27 @@ func TestApprovals_Everything(t *testing.T) {
 	assert.JSONEq(t, `{
 		"provider": "gitlab", "headBranch": "sartor/web", "writeBackType": "helm", "helmValuePath": "web.resources", "containerPaths": {"app": "app.resources"},
 		"flux": {"name": "web"}, "autoscalerFile": {"path": "hpa.yaml"}, "alignedResources": ["memory"],
-		"verticalPodAutoscalers": [{"name": "web", "container": "app", "minAllowed": {"cpu": "100m"}, "maxAllowed": {"cpu": "2"}}],
+		"verticalPodAutoscalers": [{"name": "web", "container": "app", "minAllowed": {"cpu": "100m"}, "maxAllowed": {"cpu": "2"}}, {"name": "web", "container": "proxy", "minAllowed": {"memory": "1Gi"}}],
+		"pullRequest": {"number": 7, "url": "https://example.com/pull/7"},
 		"scalingTargets": [{"kind": "HorizontalPodAutoscaler", "name": "web", "resource": "cpu", "from": [{"averageUtilization": 80}], "to": {"averageValue": "700m"}}],
+		"fileChanges": [{"path": "hpa.yaml", "object": {"kind": "HorizontalPodAutoscaler", "name": "web"}, "field": "spec.x", "from": "80", "to": "700m"},
+			{"path": "web.yaml", "document": 2, "field": "web.resources.limits.cpu", "from": "1", "openPullRequest": true}],
 		"ruleChanges": [{"policy": "small", "deleted": true, "at": "2026-01-02T03:04:05Z", "by": {"kind": "person", "id": "usr_1", "name": "Ann"}}]
 	}`, string(got))
+
+	// It is over as soon as its time is, and the event says as much as the change.
+	_, err = a.db.Exec(t.Context(), "UPDATE approvals SET expires_at = now()")
+	require.NoError(t, err)
+	over := a.read(a.approver, id).Approval
+	assert.Equal(t, apiv2.ApprovalExpired, over.State)
+	assert.NotNil(t, over.EndedAt)
+	assert.Nil(t, over.ExpiresAt)
+	assert.Nil(t, over.MayDecide)
+	require.NoError(t, approval.Sweep(t.Context(), a.db))
+	assert.Equal(t, apiv2.ApprovalExpired, a.read(a.approver, id).Approval.State)
+	var details map[string]any
+	require.NoError(t, a.db.Query(t.Context(), scanInto(&details), "SELECT details FROM audit_events WHERE action = 'approval.ended'"))
+	for _, field := range []string{"helmValuePath", "containerPaths", "verticalPodAutoscalers", "scalingTargets", "ruleChanges", "fileChanges"} {
+		assert.Equal(t, shown[field], details[field], field)
+	}
 }

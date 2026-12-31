@@ -103,7 +103,7 @@ func (r Request) InOpen(percent int32) bool {
 	}
 	near := func(is, to *resource.Quantity) bool {
 		return to == nil || is != nil && (is.Cmp(*to) == 0 ||
-			100*math.Abs(to.AsApproximateFloat64()-is.AsApproximateFloat64()) < float64(percent)*is.AsApproximateFloat64())
+			!is.IsZero() && 100*math.Abs(to.AsApproximateFloat64()/is.AsApproximateFloat64()-1)+1e-9 < float64(percent))
 	}
 	for _, u := range r.Updates {
 		i := slices.IndexFunc(r.Change.Written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool { return w.Name == u.ContainerName })

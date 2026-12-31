@@ -50,6 +50,8 @@ const WithPullRequest = "pullRequest"
 type Content struct {
 	Place
 	Values
+	// FileChanges is every value that changes in Git, also those that follow from Values.
+	FileChanges []writeback.FileEdit `json:"fileChanges"`
 	// Rules are what was in force when the values were calculated.
 	Rules policies.Rules `json:"rules"`
 	// Edits are those of policies and of the override that can be the cause.
@@ -200,8 +202,9 @@ func (c Content) Digest() (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-// Fill puts the values of c into req, in place of its own.
+// Fill puts the values of c into req, in place of its own. Nothing else is written then.
 func (c Content) Fill(req writeback.Request) writeback.Request {
+	req.Approved = append([]writeback.FileEdit{}, c.FileChanges...)
 	req.Updates, req.VPABounds, req.Autoscaler, req.AlignedResources = c.Updates, c.VPABounds, c.Autoscaler, c.AlignedResources
 	req.Title, req.Body, req.CommitMessage = c.Texts.Title, c.Texts.Body, c.Texts.CommitMessage
 	// Values that nobody has approved aren't corrected on the way.
@@ -280,7 +283,7 @@ func near(field string, a, b any, percent float64) bool {
 }
 
 func within(a, b, percent float64) bool {
-	return a == b || a != 0 && 100*math.Abs(b-a)/math.Abs(a) < percent
+	return a == b || a != 0 && 100*math.Abs(b-a)/math.Abs(a)+1e-9 < percent
 }
 
 // Unusable is why an approval or a request for one doesn't count any more.

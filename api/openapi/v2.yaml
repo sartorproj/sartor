@@ -4416,7 +4416,7 @@ components:
       description: |
         The approval that a policy requires, or the last one there was. Absent when none was
         ever required. New values make a new request, with another digest.
-      required: [state, digest, applyWith, requesters, requesterUnknown, allowSelf, policies, ruleChanges, requestedAt]
+      required: [state, digest, applyWith, requesters, requesterUnknown, allowSelf, policies, ruleChanges, fileChanges, requestedAt]
       properties:
         state: {$ref: "#/components/schemas/ApprovalState"}
         digest:
@@ -4462,6 +4462,14 @@ components:
             applies and does more than to require an approval, that of the override, and those of the
             last 30 days that were replaced or removed since.
           items: {$ref: "#/components/schemas/RuleChange"}
+        fileChanges:
+          type: array
+          description: |
+            Every value that changes in Git, in all files, also those that follow from the others,
+            such as the bounds of a VerticalPodAutoscaler that would otherwise be in the way. Sartor
+            writes nothing else. When the files change so that it would, it asks again. Comments
+            and formatting aren't in it. Empty when Git has all values already.
+          items: {$ref: "#/components/schemas/FileChange"}
         provider: {type: string, description: "`github` or `gitlab`."}
         headBranch: {type: string, description: The branch that Sartor writes to.}
         writeBackType: {type: string, description: "What the file at `path` is, as `type` of a `WriteBack`."}
@@ -4475,18 +4483,37 @@ components:
           description: The HelmRelease or Kustomization of Flux in the file, as `flux` of a `WriteBack`.
           x-go-type: autoscalingv1alpha1.FluxWriteBack
           x-go-type-import: *types
+          properties: &fluxFields
+            name: {type: string}
+            namespace: {type: string}
+            valuesConfigMap:
+              type: object
+              description: The ConfigMap in the file that has the values, if the HelmRelease gets them with `valuesFrom`.
+              required: [name]
+              properties:
+                name: {type: string}
+                key: {type: string, default: values.yaml}
         autoscalerFile:
           type: object
           description: Where the HPA or ScaledObject is, as `autoscaler` of a `WriteBack`.
           x-go-type: autoscalingv1alpha1.AutoscalerWriteBack
           x-go-type-import: *types
+          properties: &autoscalerFields
+            path: {type: string, description: The file. By default that of the resources.}
+            helmValuePath:
+              type: string
+              description: |
+                Where the Helm values have the list of metrics or triggers, such as
+                `autoscaling.metrics`. Without it, the file has the manifest.
         scalingTargets:
           type: array
           description: The targets of an HPA or ScaledObject that are replaced together with the requests.
           items: {$ref: "#/components/schemas/ScalingTargetEdit"}
         verticalPodAutoscalers:
           type: array
-          description: The bounds of VerticalPodAutoscalers that are written together with the requests.
+          description: |
+            The bounds that Sartor calculated for VerticalPodAutoscalers. `fileChanges` has those that
+            are written, also of other resources.
           items: {$ref: "#/components/schemas/VerticalPodAutoscalerBounds"}
         alignedResources:
           type: array
@@ -4515,6 +4542,39 @@ components:
         deleted: {type: boolean, description: Whether it was removed. Absent when it wasn't.}
         at: {type: string, format: date-time}
         by: {$ref: "#/components/schemas/AuditActor"}
+    FileChange:
+      type: object
+      description: One value that changes in Git.
+      required: [path, field]
+      x-go-type: writeback.FileEdit
+      x-go-type-import: {path: github.com/sartorproj/sartor/internal/gitops/writeback}
+      properties:
+        path: {type: string, description: The file.}
+        object:
+          type: object
+          description: The manifest in the file. Absent for other files, such as Helm values.
+          required: [kind, name]
+          properties:
+            kind: {type: string}
+            name: {type: string}
+            namespace: {type: string}
+        document:
+          type: integer
+          description: Which document of the file it is, from 1. Only set when `object` doesn't say it.
+        field:
+          type: string
+          description: |
+            Where the value is, such as `spec.template.spec.containers[name=app].resources.requests.cpu`.
+            Items of lists have what identifies them, or their number from 0. A key with other
+            characters is in quotes, as in `data["values.yaml"].resources.limits.memory`, which is also
+            a value inside of a text.
+        from: {type: string, description: Absent for a new value.}
+        to: {type: string, description: Absent for a value that is removed.}
+        openPullRequest:
+          type: boolean
+          description: |
+            True for a change that is only made when the open pull request, whose values are too low,
+            can't be closed. Then it gets the change, and its branch has the value `from`.
     ScalingTargetEdit:
       type: object
       required: [kind, name, resource, from, to]
@@ -5071,16 +5131,7 @@ components:
               valuePath: {type: string}
         flux:
           type: object
-          properties:
-            name: {type: string}
-            namespace: {type: string}
-            valuesConfigMap:
-              type: object
-              description: The ConfigMap in the file that has the values, if the HelmRelease gets them with `valuesFrom`.
-              required: [name]
-              properties:
-                name: {type: string}
-                key: {type: string, default: values.yaml}
+          properties: *fluxFields
         includeInitContainers: {type: boolean}
         autoscaler:
           type: object
@@ -5088,13 +5139,7 @@ components:
             Where the HorizontalPodAutoscaler or ScaledObject is, for
             `utilizationTargets: convert`. Without it, it is looked for in the file at
             `path`. For Helm values it is always needed.
-          properties:
-            path: {type: string, description: The file. By default that of the resources.}
-            helmValuePath:
-              type: string
-              description: |
-                Where the Helm values have the list of metrics or triggers, such as
-                `autoscaling.metrics`. Without it, the file has the manifest.
+          properties: *autoscalerFields
     SettingSource:
       x-go-type: policies.Source
       x-go-type-import: *policies

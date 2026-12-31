@@ -183,11 +183,7 @@ func (g *gitLog) Begin(
 	if decided.Blocked != nil {
 		return engine.Begun{}, &engine.NotAllowedError{Blocked: *decided.Blocked}
 	}
-	var gate gate
-	err = g.results.inTx(ctx, func(tx pgx.Tx) error {
-		gate, err = g.gate(ctx, tx, t, req, correction, decided.Atelier)
-		return err
-	})
+	gate, err := g.pass(ctx, t, req, correction, decided.Atelier)
 	if err != nil {
 		return engine.Begun{}, err
 	}
@@ -260,10 +256,7 @@ func (g *gitLog) Read(ctx context.Context, read func() error) error {
 
 // End implements engine.GitLog.
 func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
-	var (
-		found   foundError
-		refused *engine.NotAllowedError
-	)
+	var refused *engine.NotAllowedError
 	if until, ok := g.fleet.pausedUntil(ctx, g.results, g.pause, err); ok {
 		g.wait = &history.Wait{Code: history.WaitRateLimit, Message: err.Error(), Until: new(until.UTC())}
 		g.resume = g.fleet.resumeAt(g.tailoring, until)
@@ -272,7 +265,7 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 	switch {
 	case err == nil:
 		g.written = !g.correction
-	case errors.As(err, &found):
+	case outdated(err):
 		g.undecided = true
 		return g.fleet.Now()
 	case errors.As(err, &refused):

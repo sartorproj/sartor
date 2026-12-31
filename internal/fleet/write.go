@@ -167,7 +167,7 @@ func (f *Fleet) withAnalysis(
 			}
 			w.Save = run.save
 			err = fn(ctx, run, w)
-			if found := (foundError{}); errors.As(err, &found) {
+			if outdated(err) {
 				// The next attempt has to know it. After a conflict, it reads what is newer.
 				lease.RunAgainIn(0)
 				saved := run.results.saveOnce(ctx, w.Tailoring, false)
