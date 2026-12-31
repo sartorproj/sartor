@@ -141,7 +141,7 @@ func (r Reader) detectAutoscalers(
 		out = append(out, detected)
 		if details != nil {
 			details[scaling.DetailsKey(detected.Kind, detected.Name)] = scaling.Details{
-				Metrics: metrics, Paused: pausedByAnnotation(so.GetAnnotations()), Owner: ownerName(&so),
+				Metrics: metrics, Paused: PausedByKEDA(so.GetAnnotations()), Owner: ownerName(&so),
 			}
 		}
 	}
@@ -167,7 +167,8 @@ func ownerName(obj metav1.Object) string {
 	return ""
 }
 
-func pausedByAnnotation(annotations map[string]string) bool {
+// PausedByKEDA tells whether the annotations of a ScaledObject pause it.
+func PausedByKEDA(annotations map[string]string) bool {
 	if _, ok := annotations[annotationKEDAPausedReplicas]; ok {
 		return true
 	}

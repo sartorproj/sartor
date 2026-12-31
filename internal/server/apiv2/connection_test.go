@@ -17,19 +17,26 @@ limitations under the License.
 package apiv2
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
@@ -154,4 +161,44 @@ func TestSettings_AgentsCheck(t *testing.T) {
 	for _, in := range s.Clusters {
 		assert.Equal(t, map[string]string{home: "agent", "west": "central"}[in.Cluster], in.Source)
 	}
+}
+
+// TestSettings_ServerChecksGit has no controller either.
+func TestSettings_ServerChecksGit(t *testing.T) {
+	const token = "hunter2hunter2"
+	var status atomic.Int32
+	status.Store(http.StatusUnauthorized)
+	git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(status.Load()))
+		_, _ = fmt.Fprintf(w, `{"message": %q}`, token)
+	}))
+	t.Cleanup(git.Close)
+	a := atelierOf(newBackend(t), "")
+	a.Spec.GitProvider = autoscalingv1alpha1.GitProviderConfig{
+		Type: autoscalingv1alpha1.GitProviderGitHub, BaseURL: git.URL, SecretRef: corev1.SecretReference{Name: "git"},
+	}
+	a.Status.GitProviderConnected = true
+	c, key := newSourceTester(t, a)
+	require.NoError(t, c.k8s.Create(t.Context(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "sartor", Name: "git"}, Data: map[string][]byte{"token": []byte(token)},
+	}))
+	shown := func() GitProviderSettings {
+		var s Settings
+		c.get("/settings", &s, key...)
+		return s.GitProvider
+	}
+	assert.Equal(t, engine.ReasonWriteBackDisabled, *shown().Reason)
+	c.fleet.WriteToGit, c.fleet.Namespace = true, "sartor"
+	assert.Equal(t, GitProviderSettings{Type: "github"}, shown(), "nobody checked it yet")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var running sync.WaitGroup
+	running.Go(func() { c.fleet.Run(ctx) })
+	t.Cleanup(func() { cancel(); running.Wait() })
+	require.Eventually(t, func() bool { return shown().Connected != nil }, 10*time.Second, 20*time.Millisecond)
+	s := shown()
+	assert.False(t, *s.Connected)
+	assert.Equal(t, engine.ReasonTokenRefused, *s.Reason)
+	assert.NotContains(t, *s.Message, token)
+	assert.WithinDuration(t, time.Now(), *s.CheckedAt, time.Minute)
 }
