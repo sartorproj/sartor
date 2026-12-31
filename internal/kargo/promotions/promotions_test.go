@@ -16,6 +16,7 @@ limitations under the License.
 package promotions_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/kargo"
 	"github.com/sartorproj/sartor/internal/kargo/promotions"
+	"github.com/sartorproj/sartor/internal/targetkind"
 	"github.com/sartorproj/sartor/internal/visible"
 )
 
@@ -120,6 +122,64 @@ status:
 	assert.Empty(t, promotions.Select(stages, visible.Exactly([]string{"hub"}), named("b")), "it exists, but not for them")
 	assert.Empty(t, promotions.Select(stages, visible.Exactly([]string{"east"}), nil), "the stage is in another cluster")
 	assert.Empty(t, promotions.Select(stages, access.In(access.Place{Namespaces: []string{"other"}}), nil), "the stage is in another namespace")
+}
+
+// Workloads are those of operators too, and those that only a Tailoring tells about.
+func TestWorkloads(t *testing.T) {
+	db := databasetest.New(t)
+	kinds, err := targetkind.New(targetkind.Config{})
+	require.NoError(t, err)
+	fleettest.NewCluster(t, db, "hub", deployed("web", "web"), &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster",
+		"metadata": map[string]any{"name": "db", "namespace": "apps", "annotations": map[string]any{
+			"argocd.argoproj.io/tracking-id": "data:postgresql.cnpg.io/Cluster:apps/db",
+		}},
+	}})
+	tailoring := func(name string, status *autoscalingv1alpha1.GitOpsStatus) autoscalingv1alpha1.Tailoring {
+		return autoscalingv1alpha1.Tailoring{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps"},
+			Spec:       autoscalingv1alpha1.TailoringSpec{Target: autoscalingv1alpha1.TargetRef{Cluster: "home", Kind: "Deployment", Name: name}},
+			Status:     autoscalingv1alpha1.TailoringStatus{GitOps: status},
+		}
+	}
+	read := func(kinds *targetkind.Registry) map[string][]kargo.Application {
+		t.Helper()
+		list, err := promotions.Workloads(t.Context(), db, kinds, []autoscalingv1alpha1.Tailoring{
+			tailoring("own", &autoscalingv1alpha1.GitOpsStatus{Owners: []autoscalingv1alpha1.GitOpsOwner{
+				{Tool: autoscalingv1alpha1.GitOpsToolFlux, Name: "flux"}, {Tool: autoscalingv1alpha1.GitOpsToolArgoCD, Namespace: "argocd", Name: "own"},
+			}}),
+			tailoring("unknown", nil),
+		})
+		require.NoError(t, err)
+		out := map[string][]kargo.Application{}
+		for _, w := range list {
+			out[w.Cluster+"/"+w.Kind+"/"+w.Name] = w.Applications
+		}
+		return out
+	}
+	want := map[string][]kargo.Application{"hub/Deployment/web": {{Name: "web"}}, "home/Deployment/own": {{Namespace: "argocd", Name: "own"}}}
+	assert.Equal(t, want, read(nil))
+	want["hub/Cluster/db"] = []kargo.Application{{Name: "data"}}
+	assert.Equal(t, want, read(kinds))
+}
+
+// Without the database, nobody is told that there are no promotions.
+func TestDatabaseFails(t *testing.T) {
+	db := databasetest.New(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := promotions.Stages(ctx, db)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = promotions.List(ctx, db, promotions.Query{Limit: 1})
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = promotions.Workloads(ctx, db, nil, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	tailoring := &autoscalingv1alpha1.Tailoring{
+		Spec:   autoscalingv1alpha1.TailoringSpec{WriteBack: autoscalingv1alpha1.WriteBackConfig{Path: "web.yaml"}},
+		Status: autoscalingv1alpha1.TailoringStatus{GitOps: &autoscalingv1alpha1.GitOpsStatus{Note: "Before."}},
+	}
+	require.ErrorIs(t, promotions.Warn(ctx, db, tailoring, atelier()), context.Canceled)
+	assert.Equal(t, &autoscalingv1alpha1.GitOpsStatus{Note: "Before."}, tailoring.Status.GitOps)
 }
 
 // An Application in several clusters, none of which has Kargo, can be any of them.

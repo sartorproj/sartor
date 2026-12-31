@@ -147,6 +147,7 @@ status: {%s}`, name, day, stage, status)
 	}
 	assert.Equal(t, []string{"cart", "unknown", "web"}, found)
 	c.problem("/promotions?pageToken=x", http.StatusBadRequest, auth.CodeInvalidPageToken, admin...)
+	c.problem("/promotion-stages?pageToken=x", http.StatusBadRequest, auth.CodeInvalidPageToken, admin...)
 }
 
 // A key sees a stage only if it sees its project, its cluster and one of its workloads.
