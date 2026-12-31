@@ -317,15 +317,31 @@ func (s *Store) update(ctx context.Context, tx pgx.Tx, old Webhook, endpoint str
 			return w, err
 		}
 	}
-	return w, audit.Record(ctx, tx, w.event(audit.WebhookUpdate, changed))
+	e := w.event(audit.WebhookUpdate, changed)
+	e.Changes = audit.Compare(old.shown(), w.shown())
+	for _, name := range changed {
+		if name == purposeURL || name == purposeSecret {
+			e.Changes = append(e.Changes, audit.Change{Field: name}) // without its values
+		}
+	}
+	return w, audit.Record(ctx, tx, e)
+}
+
+// shown returns the fields that aren't secret.
+func (w Webhook) shown() map[string]any {
+	fields := map[string]any{"endpoint": w.Endpoint, "enabled": w.Enabled}
+	for name, values := range map[string][]string{"actions": w.Actions, "clusters": w.Clusters} {
+		if values != nil {
+			fields[name] = values
+		}
+	}
+	return fields
 }
 
 func (w Webhook) event(action audit.Action, changed []string) audit.Event {
-	details := map[string]any{"endpoint": w.Endpoint, "enabled": w.Enabled}
-	for name, values := range map[string][]string{"actions": w.Actions, "clusters": w.Clusters, "changed": changed} {
-		if values != nil {
-			details[name] = values
-		}
+	details := w.shown()
+	if changed != nil {
+		details["changed"] = changed
 	}
 	return audit.Event{Action: action, Object: audit.Object{Type: audit.TypeWebhook, Name: w.Name}, Details: details}
 }

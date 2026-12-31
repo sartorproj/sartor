@@ -1089,7 +1089,7 @@ paths:
 
         What happens to pull requests is found by looking at them, so such an
         event can appear some minutes after its `time`. Events are deleted after
-        the time set with `--audit-retention`.
+        the time set with `--audit-retention`, 400 days by default.
       parameters:
         - $ref: "#/components/parameters/AuditFromFilter"
         - $ref: "#/components/parameters/AuditToFilter"
@@ -4065,7 +4065,9 @@ components:
           description: "`api`, `mcp`, `command`, `controller` or `agent`."
         client:
           type: string
-          description: What an MCP client calls itself, with its version. Anybody can choose that name.
+          description: |
+            What an MCP client calls itself, with its version, or else its user agent. Anybody can
+            choose that name.
     AuditObject:
       type: object
       description: What it was done with, as it was called at that time.
@@ -4109,7 +4111,7 @@ components:
               right to. `object.name` is the operation. The same one is
               recorded once a minute, and `details.attempts` counts the others.
             - `audit_log.export`, and `audit_log.prune` for old events that were deleted.
-            - `settings.update`: The server started with other settings.
+            - `settings.update`: The server started with other options than the last one.
             - `cluster.create`, `cluster.update`, `cluster.revoke`, `cluster.remove` and
               `cluster_token.create`: what the command `server clusters` does.
             - `cluster.register`: An agent registered its cluster, or was refused,
@@ -4120,7 +4122,10 @@ components:
             - `policy.create`, `policy.update` and `policy.delete`
             - `override.create`, `override.update` and `override.delete`: the
               override of a workload.
-            - `change.opening`: Sartor is about to write a proposal to Git.
+            - `change.opening`: Sartor is about to write a proposal to Git, and then the
+              result is `started`. If `change.opened` doesn't follow, the change with the id in
+              `object.id` tells why. It is gone when it became a part of a pull request that was
+              open already. Webhooks don't get this event.
             - `change.opened`, `change.reopened`, `change.merged`, `change.closed`,
               `change.verified`, `change.regressed` and `change.inconclusive`:
               This happened to a pull or merge request that Sartor opened, or

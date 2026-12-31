@@ -74,7 +74,7 @@ func TestAudit_Apply(t *testing.T) {
 	assert.Equal(t, audit.Started, started.Result)
 	assert.Equal(t, audit.Succeeded, done.Result)
 	assert.Equal(t, started.OperationID, done.OperationID)
-	assert.Equal(t, actor.Actor{Kind: actor.APIKey, ID: key.ID, Name: "bot", CredentialID: key.ID, Origin: actor.OriginMCP}, done.Actor)
+	assert.Equal(t, actor.Actor{Kind: actor.APIKey, ID: key.ID, Name: "bot", CredentialID: key.ID, Origin: actor.OriginMCP, Client: "test v0"}, done.Actor)
 	assert.Equal(t, recClusterA, done.Object.Cluster)
 	assert.Equal(t, "web", done.Object.Name)
 	assert.NotEmpty(t, done.Details["pullRequest"])

@@ -35,6 +35,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
@@ -86,6 +87,11 @@ func (h *Handler) MCPHandler(version string, writes *service.ApplyOptions) http.
 	if writes != nil {
 		writer = h.newMCPServer(version, writes)
 	}
+	reader.AddReceivingMiddleware(h.recordRefused(writes != nil))
+	reader.AddReceivingMiddleware(nameClient)
+	if writer != reader {
+		writer.AddReceivingMiddleware(nameClient)
+	}
 	streamable := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		if c := auth.CallerOf(r.Context()); c.Authenticated && (c.Scope(access.Write).All() || h.fleet != nil && !c.Scope(access.Write).Nowhere()) {
 			return writer
@@ -101,6 +107,39 @@ func (h *Handler) MCPHandler(version string, writes *service.ApplyOptions) http.
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout))
 		streamable.ServeHTTP(w, r)
 	})
+}
+
+const maxClientName = 200
+
+// nameClient adds to the actor what the client calls itself. Only new clients say that
+// with each request, and all others at least have a user agent.
+func nameClient(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, r mcp.Request) (mcp.Result, error) {
+		by := actor.From(ctx)
+		if named, ok := r.(interface{ ClientInfo() *mcp.Implementation }); ok {
+			if info := named.ClientInfo(); info != nil {
+				by.Client = strings.TrimSpace(info.Name + " " + info.Version)
+			}
+		}
+		if extra := r.GetExtra(); by.Client == "" && extra != nil {
+			by.Client = extra.Header.Get("User-Agent")
+		}
+		by.Client = strings.ToValidUTF8(by.Client[:min(len(by.Client), maxClientName)], "")
+		return next(actor.Into(ctx, by), method, r)
+	}
+}
+
+// recordRefused records calls of the tool that writes by those who don't have it, if others
+// do.
+func (h *Handler) recordRefused(writes bool) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, r mcp.Request) (mcp.Result, error) {
+			if call, ok := r.(*mcp.CallToolRequest); ok && writes && call.Params.Name == toolApplyRecommendations && auth.CallerOf(ctx).Authenticated {
+				h.audit.Refused(ctx, toolApplyRecommendations)
+			}
+			return next(ctx, method, r)
+		}
+	}
 }
 
 func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mcp.Server {

@@ -189,6 +189,8 @@ func TestSend(t *testing.T) {
 	put(t, s, "all", r.URL+"/hook?token=hunter2")
 	big := opened("evt_1")
 	big.Details = map[string]any{"values": slices.Repeat([]string{strings.Repeat("x", 1000)}, 60)}
+	big.Address, big.RequestID, big.OperationID = "192.0.2.99", "req_1", "op_1"
+	big.Changes = []audit.Change{{Field: "mode", From: "a", To: "b"}}
 	emit(t, db, big)
 	require.NoError(t, runOnce(t, NewSender(s, "v1", logr.Discard())))
 
@@ -200,6 +202,7 @@ func TestSend(t *testing.T) {
 	var m message
 	require.NoError(t, json.Unmarshal([]byte(r.bodies[0]), &m))
 	assert.Equal(t, audit.ChangeOpened, m.Type)
+	assert.NotContains(t, r.bodies[0], "192.0.2.99", "where somebody is, is nobody else's business")
 	assert.Equal(t, "a", m.Data.Object.Cluster)
 	assert.Equal(t, m.Timestamp, m.Data.Time)
 
@@ -485,6 +488,14 @@ func TestStore_Put(t *testing.T) {
 		actions = append(actions, string(e.Action))
 	}
 	assert.Equal(t, []string{"webhook.update", "webhook.create"}, actions)
+	assert.Equal(t, []audit.Change{
+		{Field: "actions", From: []any{"argocd.sync", "change.*"}}, {Field: "enabled", From: true, To: false},
+	}, list[0].Changes)
+	_, _, err = s.Put(t.Context(), access.Everything(), "chat", nil, Settings{URL: new("https://hooks.example.com:8443/T0/hunter3"), Secret: new("whsec_" + strings.Repeat("aHVudGVy", 4))})
+	require.NoError(t, err)
+	list, err = audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 1})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []audit.Change{{Field: "url"}, {Field: "secret"}}, list[0].Changes, "without the values")
 
 	require.NoError(t, s.Delete(t.Context(), access.Everything(), "chat"))
 	require.ErrorIs(t, s.Delete(t.Context(), access.Everything(), "chat"), ErrNotFound)

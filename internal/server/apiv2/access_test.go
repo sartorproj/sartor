@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -56,7 +57,7 @@ func TestEveryOperationHasAPermission(t *testing.T) {
 
 func TestAuthorize_UnknownOperation(t *testing.T) {
 	h := newHandler(Options{})
-	_, err := h.authorize(nil, "DropEverything")(t.Context(), nil, nil, nil)
+	_, err := h.authorize(nil, "DropEverything")(t.Context(), nil, httptest.NewRequest(http.MethodPost, "/", nil), nil)
 	require.ErrorContains(t, err, "Nobody may use this")
 }
 

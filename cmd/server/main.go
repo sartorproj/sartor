@@ -106,6 +106,8 @@ func main() {
 	discover.bind(flag.CommandLine)
 	var webhooks webhookFlags
 	webhooks.bind(flag.CommandLine)
+	var auditing auditFlags
+	auditing.bind(flag.CommandLine)
 
 	opts := zap.Options{
 		Development: true,
@@ -162,6 +164,10 @@ func main() {
 		setupLog.Error(err, "invalid webhook settings")
 		os.Exit(1)
 	}
+	if err := auditing.check(); err != nil {
+		setupLog.Error(err, "invalid audit log settings")
+		os.Exit(1)
+	}
 	var db *database.DB
 	var auditLog *audit.Log
 	var webhookStore *webhook.Store
@@ -196,7 +202,11 @@ func main() {
 		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
-			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, recorder.Job(), sender.Job())
+			atStart := func(ctx context.Context) error {
+				return auditing.start(ctx, db, auditLog, setOptions(flag.CommandLine))
+			}
+			kinds := append(auditing.jobs(os.Stdout), recorder.Job(), sender.Job())
+			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
@@ -206,7 +216,9 @@ func main() {
 		close(databaseDone)
 	}
 	handler := &swapHandler{}
-	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName}
+	options := handlerOptions{
+		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName, trustedProxies: auditing.trustedProxies,
+	}
 	if db != nil {
 		options.useDatabase(db, auditLog, webhookStore)
 	}
@@ -321,7 +333,9 @@ type handlerOptions struct {
 	// fleet is nil unless the clusters with an agent are analyzed here.
 	fleet       *fleet.Fleet
 	corsOrigins []string
-	enableMCP   bool
+	// trustedProxies are in front of the server.
+	trustedProxies int
+	enableMCP      bool
 	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
 	mcpWrites *service.ApplyOptions
 }
@@ -402,23 +416,29 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
 	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil}
+	if opts.audit != nil {
+		keys.Refused = opts.audit.Refused
+	}
 	if opts.fleet != nil {
 		keys.ByCluster = mcpPath
 	}
-	return api.WrapHandler(mux, keys, opts.corsOrigins)
+	return api.RequestMiddleware(opts.trustedProxies, api.WrapHandler(mux, keys, opts.corsOrigins))
 }
 
 // useDatabase waits until the database is ready, and then does the jobs until ctx
-// ends. None of them waits for another one. Agents can connect from then on.
+// ends. None of them waits for another one. atStart goes first, and agents can connect after it.
 func useDatabase(
 	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet, log logr.Logger,
-	kinds ...jobs.Kind,
+	atStart func(context.Context) error, kinds ...jobs.Kind,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
+	}
+	if err := atStart(ctx); err != nil && ctx.Err() == nil {
+		log.Error(err, "Could not save the settings of the audit log")
 	}
 	if agents != nil {
 		agents.run(ctx)

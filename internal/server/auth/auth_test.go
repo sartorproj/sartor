@@ -161,7 +161,7 @@ func TestMiddleware_Roles(t *testing.T) {
 		{"viewer reads v2", http.MethodGet, v2Path, viewer, nil, http.StatusOK, "viewer"},
 		{"viewer uses MCP", http.MethodPost, "/mcp", viewer, nil, http.StatusOK, "viewer"},
 		{"viewer syncs", http.MethodPost, sync, viewer, nil, http.StatusForbidden, ""},
-		{"viewer writes v2", http.MethodPut, v2Path, viewer, nil, http.StatusForbidden, ""},
+		{"viewer writes v2, which its handler refuses", http.MethodPut, v2Path, viewer, nil, http.StatusOK, "viewer"},
 		{"operator syncs", http.MethodPost, sync, operator, nil, http.StatusOK, "operator"},
 		{"admin syncs", http.MethodPost, sync, admin, nil, http.StatusOK, "admin"},
 		{"Secret key syncs", http.MethodPost, sync, "secret", nil, http.StatusOK, "admin"},

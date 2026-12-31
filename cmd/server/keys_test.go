@@ -214,7 +214,7 @@ func TestUseDatabase(t *testing.T) {
 	go func() {
 		recorder := history.NewRecorder(tailoringsOf(store.Kubernetes{Client: c}, nil), "home", logr.Discard())
 		sender := webhook.NewSender(webhooks, "test", logr.Discard())
-		done <- useDatabase(ctx, db, auditLog, nil, nil, logr.Discard(), recorder.Job(), sender.Job())
+		done <- useDatabase(ctx, db, auditLog, nil, nil, logr.Discard(), nothingAtStart, recorder.Job(), sender.Job())
 	}()
 	proxy.Restore()
 	ready := func() bool { return do(h, http.MethodGet, "/readyz", nil, "").Code == http.StatusOK }
@@ -270,3 +270,5 @@ func TestAPIV2(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Equal(t, "https://ui.example.com", rec.Header().Get("Access-Control-Allow-Origin"))
 }
+
+func nothingAtStart(context.Context) error { return nil }

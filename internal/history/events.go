@@ -102,15 +102,28 @@ func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error 
 	return nil
 }
 
+func (c *Change) object() audit.Object {
+	w := c.Workload
+	return audit.Object{
+		Type: audit.TypeChange, ID: c.ID, Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
+	}
+}
+
+// tailoringDetail names the Tailoring of c for its events, or is nil without one.
+func (c *Change) tailoringDetail() map[string]string {
+	if c.Tailoring.Name == "" {
+		return nil
+	}
+	return map[string]string{"cluster": c.TailoringCluster, "namespace": c.Tailoring.Namespace, "name": c.Tailoring.Name}
+}
+
 // changeEvents returns what happened between before, which is nil for a new
 // change, and c.
 func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []audit.Event) {
 	r := c.Record
 	details := map[string]any{"number": r.PRNumber}
-	if c.Tailoring.Name != "" {
-		details["tailoring"] = map[string]string{
-			"cluster": c.TailoringCluster, "namespace": c.Tailoring.Namespace, "name": c.Tailoring.Name,
-		}
+	if tailoring := c.tailoringDetail(); tailoring != nil {
+		details["tailoring"] = tailoring
 	}
 	for name, value := range map[string]string{"provider": r.Provider, "url": r.PRUrl, "mergeCommit": r.MergeCommitSHA} {
 		if value != "" {
@@ -130,11 +143,11 @@ func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []
 		}
 		e := audit.Event{
 			Actor: by, Action: action,
-			Object: audit.Object{
-				Type: audit.TypeChange, ID: c.ID, Cluster: c.Workload.Cluster, Namespace: c.Workload.Namespace,
-				Group: c.Workload.Group, Kind: c.Workload.Kind, Name: c.Workload.Name, Component: c.Workload.Component,
-			},
+			Object:  c.object(),
 			Details: map[string]any{},
+		}
+		if action == audit.ChangeOpened && !c.left {
+			e.OperationID = c.ID // as that of change.opening
 		}
 		if at != nil && !at.IsZero() {
 			e.Time = at.Time

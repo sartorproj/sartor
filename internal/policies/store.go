@@ -230,9 +230,11 @@ func (s *Store) Put(ctx context.Context, scope access.Scope, name string, condit
 			return err
 		}
 		if created {
-			differs = nil
+			return audit.Record(ctx, tx, p.event(action, nil))
 		}
-		return audit.Record(ctx, tx, p.event(action, differs))
+		e := p.event(action, differs)
+		e.Changes = audit.Compare(audit.Fields(old.Content), audit.Fields(c))
+		return audit.Record(ctx, tx, e)
 	})
 	if err != nil {
 		return Policy{}, false, err
@@ -454,7 +456,11 @@ func (s *Store) PutOverride(ctx context.Context, w Workload, condition Condition
 		if err := tx.QueryRow(ctx, query, args...).Scan(o.fields()...); err != nil {
 			return err
 		}
-		return audit.Record(ctx, tx, o.event(action, differs))
+		e := o.event(action, differs)
+		if !created {
+			e.Changes = audit.Compare(audit.Fields(old.OverrideContent), audit.Fields(c))
+		}
+		return audit.Record(ctx, tx, e)
 	})
 	if err != nil {
 		return Override{}, false, err

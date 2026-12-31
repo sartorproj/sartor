@@ -215,6 +215,33 @@ func TestGit_DatabaseAway(t *testing.T) {
 	}
 }
 
+// TestGit_WithoutEvent has a database that can't store events. Nothing is written to Git then,
+// because nobody could tell what did it.
+func TestGit_WithoutEvent(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	f.sync(server)
+	f.failing("INSERT", "audit_events", func() {
+		stop := f.analyze(server)
+		f.waitFor(east, "api")
+		stop()
+		assert.Empty(t, git.PullRequests())
+		assert.Zero(t, git.Commits())
+		assert.Empty(t, f.proposals())
+	})
+	// As if it was time for the next analysis.
+	f.exec("DELETE FROM tailoring_status")
+	f.exec("UPDATE jobs SET run_at = now()")
+	f.analyze(server)
+	f.waitForPR(east)
+	assert.Equal(t, []string{"change.opened/succeeded", "change.opening/started"},
+		f.texts("SELECT action || '/' || result FROM audit_events WHERE action LIKE 'change.%' ORDER BY occurred_at DESC"))
+	assert.Len(t, f.texts("SELECT DISTINCT operation_id || (object->>'id') FROM audit_events WHERE action LIKE 'change.%'"), 1, "both are about the same change")
+	assert.Equal(t, f.texts("SELECT id FROM changes"), f.texts("SELECT DISTINCT operation_id FROM audit_events WHERE action LIKE 'change.%'"))
+}
+
 // crashing is a Git provider whose server dies right after it has opened a pull request.
 type crashing struct {
 	*fakegit.Provider
@@ -668,7 +695,7 @@ func TestGit_Verified(t *testing.T) {
 	assert.NotNil(t, f.status(east, "api").Changes[0].RolledOutAt)
 	later.Add(int64(80 * time.Hour))
 	phase(autoscalingv1alpha1.VerificationVerified)
-	assert.Equal(t, []string{"change.merged", "change.opened", "change.verified"}, f.texts("SELECT DISTINCT action FROM audit_events WHERE action LIKE 'change.%' ORDER BY 1"))
+	assert.Equal(t, []string{"change.merged", "change.opened", "change.opening", "change.verified"}, f.texts("SELECT DISTINCT action FROM audit_events WHERE action LIKE 'change.%' ORDER BY 1"))
 	assert.Len(t, git.PullRequests(), 1)
 }
 

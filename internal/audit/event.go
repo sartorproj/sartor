@@ -49,6 +49,10 @@ type Action string
 // What people and programs do has a verb. What Sartor saw happen to a pull
 // request has a participle.
 const (
+	AccessRefused       Action = "access.refused"
+	LogExport           Action = "audit_log.export"
+	LogPrune            Action = "audit_log.prune"
+	SettingsUpdate      Action = "settings.update"
 	APIKeyCreate        Action = "api_key.create"
 	APIKeyRevoke        Action = "api_key.revoke"
 	AccessRuleCreate    Action = "access_rule.create"
@@ -75,6 +79,8 @@ const (
 	// WebhookTest is only sent to the webhook that is tested.
 	WebhookTest Action = "webhook.test"
 
+	// ChangeOpening comes before Git is asked for anything. Webhooks don't get it.
+	ChangeOpening      Action = "change.opening"
 	ChangeOpened       Action = "change.opened"
 	ChangeReopened     Action = "change.reopened"
 	ChangeMerged       Action = "change.merged"
@@ -86,12 +92,13 @@ const (
 
 // Actions has every action. The OpenAPI document describes them.
 var Actions = []Action{
+	AccessRefused, LogExport, LogPrune, SettingsUpdate,
 	APIKeyCreate, APIKeyRevoke, AccessRuleCreate, AccessRuleUpdate, AccessRuleDelete,
 	ClusterCreate, ClusterUpdate, ClusterRevoke, ClusterRemove, ClusterRegister, ClusterTokenCreate,
 	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
 	PolicyCreate, PolicyUpdate, PolicyDelete, OverrideCreate, OverrideUpdate, OverrideDelete,
-	ChangeOpened, ChangeReopened, ChangeMerged, ChangeClosed, ChangeVerified, ChangeRegressed, ChangeInconclusive,
+	ChangeOpening, ChangeOpened, ChangeReopened, ChangeMerged, ChangeClosed, ChangeVerified, ChangeRegressed, ChangeInconclusive,
 }
 
 // anyInGroup follows the name of a group in a pattern.
@@ -121,9 +128,12 @@ const (
 	TypeAccessRule        = "accessRule"
 	TypeAPIKey            = "apiKey"
 	TypeArgoCDApplication = "argocdApplication"
+	TypeAuditLog          = "auditLog"
 	TypeChange            = "change"
 	TypeCluster           = "cluster"
+	TypeOperation         = "operation"
 	TypePolicy            = "policy"
+	TypeSettings          = "settings"
 	TypeWebhook           = "webhook"
 	TypeWorkload          = "workload"
 )
@@ -191,6 +201,29 @@ func Compare(before, after map[string]any) (changes []Change) {
 	return changes
 }
 
+// Fields returns the fields of v, which is an object in JSON, as Compare takes them. Those
+// of an object in it have the name of that and a dot before their own.
+func Fields(v any) map[string]any {
+	encoded, err := json.Marshal(v)
+	var in, out map[string]any
+	if err != nil || json.Unmarshal(encoded, &in) != nil {
+		return nil
+	}
+	out = map[string]any{}
+	addFields(out, "", in)
+	return out
+}
+
+func addFields(out map[string]any, prefix string, in map[string]any) {
+	for name, value := range in {
+		if inner, ok := value.(map[string]any); ok && len(inner) > 0 {
+			addFields(out, prefix+name+".", inner)
+		} else {
+			out[prefix+name] = value
+		}
+	}
+}
+
 const (
 	maxName    = 512
 	maxText    = 2000
@@ -223,7 +256,7 @@ func text(s string, limit int) string {
 // lacks something is better than none.
 func (e *Event) clean() {
 	for _, name := range []*string{
-		&e.Actor.ID, &e.Actor.Name, &e.Actor.CredentialID, &e.Object.ID, &e.Object.Cluster, &e.Object.Namespace,
+		&e.Actor.ID, &e.Actor.Name, &e.Actor.CredentialID, &e.Actor.Client, &e.Object.ID, &e.Object.Cluster, &e.Object.Namespace,
 		&e.Object.Group, &e.Object.Kind, &e.Object.Name, &e.Object.Component,
 	} {
 		*name = text(*name, maxName)

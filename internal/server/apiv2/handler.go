@@ -114,11 +114,16 @@ func (h *handler) routes() http.Handler {
 	}), StdHTTPServerOptions{BaseURL: auth.PathV2, BaseRouter: mux, ErrorHandlerFunc: badRequest})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, route := mux.Handler(r); route == "" {
+		_, route := mux.Handler(r)
+		timeout := answerTimeout
+		switch route {
+		case "":
 			noRoute(mux, w, r)
 			return
+		case exportRoute:
+			timeout = exportTimeout
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), answerTimeout)
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		r = r.WithContext(ctx)
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -163,7 +168,7 @@ func failed(w http.ResponseWriter, r *http.Request, err error) {
 		problem = problemOf(r.Context(), err)
 	}
 	if problem.Status == http.StatusInternalServerError {
-		log.FromContext(r.Context()).WithName("api").Error(err, "request failed", "path", r.URL.Path)
+		log.FromContext(r.Context()).WithName("api").Error(err, "request failed", "path", r.URL.Path, "requestId", audit.RequestOf(r.Context()).ID)
 	}
 	auth.WriteProblem(w, *problem)
 }

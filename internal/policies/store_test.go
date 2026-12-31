@@ -111,6 +111,8 @@ func TestStore_Policies(t *testing.T) {
 	require.Len(t, events, 4)
 	assert.Equal(t, audit.PolicyDelete, events[0].Action)
 	assert.Equal(t, []any{"mode", "priority"}, events[2].Details["changed"])
+	assert.Equal(t, []audit.Change{{Field: "mode", From: "write"}, {Field: "priority", From: 10.0, To: 11.0}}, events[2].Changes)
+	assert.Empty(t, events[3].Changes, "a new one has all of it in the policy")
 }
 
 func TestStore_AtOnce(t *testing.T) {
@@ -181,5 +183,8 @@ func TestStore_Overrides(t *testing.T) {
 	require.ErrorIs(t, err, ErrOverrideNotFound)
 	events, err := audit.NewLog(db, "", logr.Discard()).Events(ctx, audit.Query{Scope: access.Exactly([]string{"east"}), Action: "override.*", Limit: 10})
 	require.NoError(t, err)
-	assert.Len(t, events, 3)
+	require.Len(t, events, 3)
+	assert.Equal(t, []audit.Change{
+		{Field: "writeBack.path", From: "b"}, {Field: "writeBack.repository", From: "a"}, {Field: "writeBack.type", From: "raw"},
+	}, events[1].Changes)
 }

@@ -55,6 +55,9 @@ type Keys struct {
 	// ByCluster is a path besides PathV2 that keys for some clusters or namespaces can
 	// use, because its handler checks where everything is. It can be empty.
 	ByCluster string
+	// Refused is called when somebody with a key lacks the right to change something, with
+	// the name of the operation. It can be nil. PathV2 does the same itself.
+	Refused func(ctx context.Context, operation string)
 }
 
 // Caller is who sent a request.
@@ -139,9 +142,12 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 			return
 		}
 		c, refused := keys.admit(r)
+		c.Actor.Origin = originOf(r)
+		if refused != nil && refused.code == CodeForbidden && !access.Reading(r.Method) && keys.Refused != nil {
+			keys.Refused(WithCaller(r.Context(), c), r.Method+" "+operationV1(r.URL.Path))
+		}
 		switch {
 		case refused == nil:
-			c.Actor.Origin = originOf(r)
 			next.ServeHTTP(w, r.WithContext(WithCaller(r.Context(), c)))
 		case isV2(r):
 			if refused.status == http.StatusUnauthorized {
@@ -156,6 +162,21 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 			writeV1Error(w, status, refused.message)
 		}
 	})
+}
+
+// operationV1 returns the path without the names in it, which anybody can choose.
+func operationV1(path string) string {
+	for _, route := range access.V1 {
+		if path == route || strings.HasSuffix(route, "/") && strings.HasPrefix(path, route) {
+			for _, verb := range []string{"/sync", "/refresh"} {
+				if strings.HasSuffix(path, verb) {
+					return route + verb[1:]
+				}
+			}
+			return route
+		}
+	}
+	return "other"
 }
 
 func originOf(r *http.Request) string {
@@ -193,6 +214,10 @@ func (k Keys) admit(r *http.Request) (Caller, *refusal) {
 			some = "namespaces"
 		}
 		return c, &refusal{http.StatusForbidden, CodeForbidden, "This API key is limited to some " + some + " and can only be used with " + PathV2}
+	}
+	if isV2(r) {
+		// Its handler knows what each operation needs, and records who is refused.
+		return c, nil
 	}
 	needed := actionOf(r)
 	switch can := c.Scope(needed); {

@@ -49,6 +49,7 @@ const (
 	CodeTooManyPolicies     = "too_many_policies"
 	CodeLastAdmin           = "last_admin"
 	CodeTooManyAccessRules  = "too_many_access_rules"
+	CodeTooManyExports      = "too_many_exports"
 	CodeRevisionMismatch    = "revision_mismatch"
 	CodeRevisionRequired    = "revision_required"
 	CodeClusterExists       = "cluster_exists"

@@ -19,6 +19,7 @@ package apiv2
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -35,6 +36,21 @@ func permitted(ctx context.Context) access.Scope {
 // authorize refuses callers who can't use the operation anywhere, and operations that
 // aren't in access.V2.
 func (h *handler) authorize(next StrictHandlerFunc, operation string) StrictHandlerFunc {
+	allowed := h.allowed(next, operation)
+	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		answer, err := allowed(ctx, w, r, request)
+		problem := asProblem(err)
+		if problem != nil && problem.Status == http.StatusForbidden && !access.Reading(r.Method) && auth.CallerOf(ctx).Authenticated {
+			h.Audit.Refused(ctx, operationID(operation))
+		}
+		return answer, err
+	}
+}
+
+// operationID returns the name of an operation that isn't a GET as the specification has it.
+func operationID(operation string) string { return strings.ToLower(operation[:1]) + operation[1:] }
+
+func (h *handler) allowed(next StrictHandlerFunc, operation string) StrictHandlerFunc {
 	needed, known := access.V2[operation]
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		if !known {
@@ -85,10 +101,4 @@ func (h *handler) unavailable(operation string, needed access.Permission) error 
 func needsDatabase(what string) error {
 	return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeDatabaseRequired,
 		Detail: what + " need a PostgreSQL database, and this server has none"}
-}
-
-var notYet = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeInternal, Detail: "This server doesn't have this yet"}
-
-func (h *handler) ExportAuditEvents(context.Context, ExportAuditEventsRequestObject) (ExportAuditEventsResponseObject, error) {
-	return nil, notYet
 }
