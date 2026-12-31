@@ -442,3 +442,43 @@ func TestApply_Adversarial(t *testing.T) {
 		assert.Equal(t, "3380Mi", res["app"].MinimumMemoryLimit.String())
 	})
 }
+
+func TestApply_ScalingTarget(t *testing.T) {
+	floors := map[string]LimitFloor{
+		"cpu":    {Limit: *q("840m"), Target: *q("700m"), Autoscaler: "HorizontalPodAutoscaler web"},
+		"memory": {Limit: *q("960Mi"), Target: *q("800Mi"), Autoscaler: "HorizontalPodAutoscaler web"},
+	}
+	in := Input{Config: Default(), Containers: map[string]ContainerInput{"app": {LimitFloors: floors}}}
+
+	recs := perPod()
+	res := Apply(recs, in)["app"]
+	assert.Equal(t, [4]string{"300m", "none", "960Mi", "960Mi"}, values(recs[0]), "no cpu limit is added, and the memory request follows its limit")
+	g := guardOf(t, res, autoscalingv1alpha1.GuardScalingTarget, "memory")
+	assert.True(t, g.Clamped)
+	assert.Contains(t, g.Message, "HorizontalPodAutoscaler web adds pods at 800Mi")
+	assert.Equal(t, "scalingTargetFloor", lastStep(t, recs[0], strategy.MemoryLimit))
+
+	in.Config.CPULimit, in.Config.CPULimitRatio = autoscalingv1alpha1.CPULimitRatio, resource.MustParse("2")
+	recs = perPod()
+	Apply(recs, in)
+	assert.Equal(t, [4]string{"300m", "840m", "960Mi", "960Mi"}, values(recs[0]), "the cpu request stays")
+
+	in.Config.CPULimitRatio = resource.MustParse("3")
+	recs = perPod()
+	res = Apply(recs, in)["app"]
+	assert.Equal(t, "900m", recs[0].Limits.CPU.String())
+	assert.False(t, guardOf(t, res, autoscalingv1alpha1.GuardScalingTarget, "cpu").Clamped)
+
+	in.Rails.MaxMemory = q("850Mi")
+	recs = perPod()
+	Apply(recs, in)
+	assert.Equal(t, "850Mi", recs[0].Limits.Memory.String(), "a safety rail wins")
+
+	in.Rails.MaxMemory = nil
+	in.LimitRange, _ = Combine([]LimitRangeItem{{Name: "example", Max: autoscalingv1alpha1.ResourceValues{CPU: q("500m"), Memory: q("820Mi")}}})
+	recs = perPod()
+	res = Apply(recs, in)["app"]
+	assert.Equal(t, [4]string{"300m", "500m", "820Mi", "820Mi"}, values(recs[0]), "a LimitRange wins")
+	assert.Contains(t, strings.Join(res.Warnings, " "), "throttled before its autoscaler adds pods")
+	assert.Contains(t, strings.Join(res.Warnings, " "), "OOM-killed")
+}

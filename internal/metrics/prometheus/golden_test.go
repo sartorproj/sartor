@@ -121,6 +121,7 @@ func TestClient_GoldenQueries(t *testing.T) {
 			{"GetScalingSignals", func() error { _, err := c.GetScalingSignals(ctx, "apps", w, window); return err }},
 			{"GetSafetySignals", func() error { _, err := c.GetSafetySignals(ctx, "apps", w, window); return err }},
 			{"GetWindowSignals", func() error { _, err := c.GetWindowSignals(ctx, "apps", w, window, 30*24*time.Hour); return err }},
+			{"GetPodRequests", func() error { _, err := c.GetPodRequests(ctx, "apps", w); return err }},
 			{"GetWorkloadState", func() error {
 				_, err := c.GetWorkloadState(ctx, "apps", w)
 				if !w.ReportsReplicas() {

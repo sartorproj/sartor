@@ -32,11 +32,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/recommender/scaling"
 )
 
 func unstructuredObj(gvk schema.GroupVersionKind, name string, spec map[string]interface{}) *unstructured.Unstructured {
@@ -233,4 +235,83 @@ func TestMetricsVPAPolicies(t *testing.T) {
 	assert.Equal(t, "100m", got[1].MinAllowed.CPU.String())
 	assert.Nil(t, got[1].MaxAllowed)
 	assert.Empty(t, metricsVPAPolicies(metricsapi.VPAInfo{}))
+}
+
+func TestDetectAutoscalers_Details(t *testing.T) {
+	value := resource.MustParse("300Mi")
+	resourceStatus := func(name corev1.ResourceName, percent int32, v string) autoscalingv2.MetricStatus {
+		return autoscalingv2.MetricStatus{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricStatus{
+			Name: name, Current: autoscalingv2.MetricValueStatus{AverageUtilization: &percent, AverageValue: ptr.To(resource.MustParse(v))},
+		}}
+	}
+	byKEDA := hpa("blue", "own-name", "web", map[string]string{labelKEDAScaledObject: "web"},
+		autoscalingv2.MetricSpec{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{
+			Name: corev1.ResourceMemory, Target: autoscalingv2.MetricTarget{Type: autoscalingv2.AverageValueMetricType, AverageValue: &value},
+		}},
+		autoscalingv2.MetricSpec{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{
+			Name: corev1.ResourceCPU, Target: autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: ptr.To(int32(70))},
+		}},
+		autoscalingv2.MetricSpec{Type: autoscalingv2.ContainerResourceMetricSourceType, ContainerResource: &autoscalingv2.ContainerResourceMetricSource{
+			Name: corev1.ResourceCPU, Container: "app", Target: autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: ptr.To(int32(80))},
+		}},
+	)
+	controlledBy := func(kind, name string) []metav1.OwnerReference {
+		return []metav1.OwnerReference{{Kind: kind, Name: name, Controller: ptr.To(true)}}
+	}
+	byKEDA.OwnerReferences = controlledBy("ScaledObject", "web")
+	byKEDA.Spec.Behavior = &autoscalingv2.HorizontalPodAutoscalerBehavior{ScaleUp: &autoscalingv2.HPAScalingRules{Tolerance: ptr.To(resource.MustParse("0.2"))}}
+	byKEDA.Status.CurrentMetrics = []autoscalingv2.MetricStatus{
+		{Type: autoscalingv2.ExternalMetricSourceType}, resourceStatus(corev1.ResourceMemory, 10, "30Mi"), resourceStatus(corev1.ResourceCPU, 40, "400m"),
+	}
+	otherGroup := hpa("blue", "other-group", "web", nil, resourceMetric(corev1.ResourceCPU, autoscalingv2.UtilizationMetricType))
+	otherGroup.Spec.ScaleTargetRef.APIVersion = "example.io/v1"
+	owned := hpa("blue", "owned", "api", nil)
+	owned.OwnerReferences = controlledBy("Example", "api")
+	so := unstructuredObj(gvkScaledObject, "web", map[string]interface{}{
+		"scaleTargetRef": map[string]interface{}{"name": "web"},
+		"triggers":       []interface{}{map[string]interface{}{"type": "cpu", "metadata": map[string]interface{}{"type": "AverageValue", "value": "500m"}}},
+	})
+	so.SetAnnotations(map[string]string{annotationKEDAPaused: "true"})
+	c := fake.NewClientBuilder().WithScheme(autoscalerScheme(t, true)).WithObjects(byKEDA, otherGroup, owned, so).Build()
+
+	details := map[string]scaling.Details{}
+	got := Reader{Reader: c}.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "web"}, logr.Discard(), nil, details)
+	require.Len(t, got, 2, "a workload of another API group isn't the same")
+	require.Len(t, details, 2)
+
+	d := details["HorizontalPodAutoscaler/own-name"]
+	assert.Empty(t, d.Owner, "KEDA owns it, and the ScaledObject counts")
+	assert.InDelta(t, 0.2, d.Tolerance, 1e-9)
+	require.Len(t, d.Metrics, 3)
+	assert.Equal(t, int32(70), d.Metrics[0].Utilization)
+	require.NotNil(t, d.Metrics[0].Current)
+	assert.Equal(t, int32(40), d.Metrics[0].Current.Utilization)
+	assert.Equal(t, "400m", d.Metrics[0].Current.Value.String())
+	assert.Equal(t, "app", d.Metrics[1].Container)
+	assert.Nil(t, d.Metrics[1].Current, "the numbers of the pod aren't those of the container")
+	assert.Equal(t, "300Mi", d.Metrics[2].Value.String())
+
+	d = details["ScaledObject/web"]
+	assert.True(t, d.Paused)
+	require.Len(t, d.Metrics, 1)
+	assert.Equal(t, "500m", d.Metrics[0].Value.String())
+
+	details = map[string]scaling.Details{}
+	Reader{Reader: c}.detectAutoscalers(context.Background(), "blue", "apps", metricsapi.Workload{Kind: "Deployment", Name: "api"}, logr.Discard(), nil, details)
+	assert.Equal(t, "Example/api", details["HorizontalPodAutoscaler/owned"].Owner)
+}
+
+func TestPausedByAnnotation(t *testing.T) {
+	for _, tc := range []struct {
+		annotations map[string]string
+		want        bool
+	}{
+		{nil, false},
+		{map[string]string{"autoscaling.keda.sh/paused": "true"}, true},
+		{map[string]string{"autoscaling.keda.sh/paused": "false"}, false},
+		{map[string]string{"autoscaling.keda.sh/paused-replicas": "0"}, true},
+		{map[string]string{"autoscaling.keda.sh/paused-scale-in": "true"}, false},
+	} {
+		assert.Equal(t, tc.want, pausedByAnnotation(tc.annotations), "%v", tc.annotations)
+	}
 }

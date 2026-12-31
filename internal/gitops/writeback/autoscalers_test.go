@@ -158,7 +158,10 @@ func TestAutoscalingSection(t *testing.T) {
 				Autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{
 					{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "api", UtilizationResources: []string{"cpu"}},
 				}},
-			want:    []string{"The cpu requests are sized so the Utilization target matches the typical per-pod usage"},
+			want: []string{
+				"The cpu requests are sized so the Utilization target matches the typical per-pod usage",
+				"With the higher cpu request, the same percentage stands for more usage, so pods are added later than now.",
+			},
 			notWant: []string{"scaling point shifts"},
 		},
 		{

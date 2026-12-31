@@ -17,12 +17,19 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 )
@@ -156,4 +163,86 @@ func TestMetricsMode_VPASpikyWritesBounds(t *testing.T) {
 	assert.Contains(t, file, "minAllowed:\n          cpu: 120m")
 	body := fx.git.Body(tl.Status.PRNumber)
 	assert.Contains(t, body, "maxAllowed.cpu 300m -> 1200m")
+}
+
+// TestScalingSettingsChangeNoValue: spec.autoscaling only changes what
+// status.scaling.conversion shows, not the recommendation and not what reaches
+// Git, also for a target with a fixed value.
+func TestScalingSettingsChangeNoValue(t *testing.T) {
+	percent := autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: ptrTo(int32(80))}
+	for name, target := range map[string]autoscalingv2.MetricTarget{
+		"percentage":  percent,
+		"fixed value": {Type: autoscalingv2.AverageValueMetricType, AverageValue: q("200m")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := func(policy *autoscalingv1alpha1.AutoscalingPolicy) (status autoscalingv1alpha1.TailoringStatus, file, body string) {
+				backend := goldenBackend(func(b *metricsBackend, _ *workloadSnapshot) {
+					b.signals = signalSamples(
+						map[string]float64{"p50": 0.15, "max": 0.2, "total_median": 0.45},
+						map[string]float64{"p50": 280 * mi, "max": 310 * mi, "total_median": 850 * mi},
+						map[string]float64{"min": 2, "p50": 3, "max": 6},
+					)
+				})
+				server := httptest.NewServer(backend)
+				defer server.Close()
+				scaler := &autoscalingv2.HorizontalPodAutoscaler{
+					ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: wbAppNS},
+					Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+						ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "api"},
+						MinReplicas:    ptrTo(int32(2)), MaxReplicas: 10,
+						Metrics: []autoscalingv2.MetricSpec{{
+							Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricSource{Name: corev1.ResourceCPU, Target: target},
+						}},
+					},
+					Status: autoscalingv2.HorizontalPodAutoscalerStatus{CurrentMetrics: []autoscalingv2.MetricStatus{{
+						Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricStatus{
+							Name: corev1.ResourceCPU, Current: autoscalingv2.MetricValueStatus{AverageUtilization: ptrTo(int32(50)), AverageValue: q("125m")},
+						},
+					}}},
+				}
+				tl := wbTailoring("150m")
+				tl.Status = autoscalingv1alpha1.TailoringStatus{}
+				tl.Spec.Autoscaling = policy
+				f := newWBFixture(t, true, wbAtelier(server.URL, wbControllerNS), tl, scaler,
+					policyDeployment(corev1.PodSpec{Containers: []corev1.Container{container("app", res("250m", "512Mi"), res("1", "1Gi"))}}))
+				f.reconciler.now = func() time.Time { return goldenNow }
+				f.reconciler.jitter = func(*autoscalingv1alpha1.Tailoring) float64 { return 0 }
+				key := client.ObjectKeyFromObject(tl)
+				_, err := f.reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+				require.NoError(t, err)
+				got := &autoscalingv1alpha1.Tailoring{}
+				require.NoError(t, f.client.Get(context.Background(), key, got))
+				require.Equal(t, 1, got.Status.PRNumber, "%+v", got.Status.Conditions)
+				file, _ = f.git.File(got.Status.BranchName, wbValuesPath)
+				return got.Status, file, f.git.Body(got.Status.PRNumber)
+			}
+
+			status, file, body := run(nil)
+			require.NotNil(t, status.Scaling.Conversion)
+			shown := status.Scaling.Conversion
+			assert.Empty(t, shown.Message)
+			if target == percent {
+				assert.Equal(t, autoscalingv1alpha1.TargetConvertible, shown.Targets[0].State, shown.Targets[0].Message)
+				assert.Equal(t, "200m", shown.Containers[0].Recommended.Requests.CPU.String())
+			}
+			assert.NotEqual(t, "200m", status.LastAnalysis.Containers[0].Recommended.Requests.CPU.String())
+
+			for _, p := range []autoscalingv1alpha1.AutoscalingPolicy{
+				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsKeep},
+				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsConvert},
+				{CPURequestFloor: autoscalingv1alpha1.CPURequestFloorScalingPoint},
+				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsConvert, CPURequestFloor: autoscalingv1alpha1.CPURequestFloorUsage},
+			} {
+				s, f, b := run(&p)
+				assert.Equal(t, file, f, "%+v", p)
+				assert.Equal(t, body, b, "%+v", p)
+				assert.Equal(t, status.LastAnalysis.Containers, s.LastAnalysis.Containers, "%+v", p)
+				if p.UtilizationTargets != autoscalingv1alpha1.UtilizationTargetsKeep {
+					assert.Contains(t, s.Scaling.Conversion.Message, "This version only shows", "%+v", p)
+				}
+				s.Scaling.Conversion = shown
+				assert.Equal(t, status.Scaling, s.Scaling, "%+v", p)
+			}
+		})
+	}
 }
