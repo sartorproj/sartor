@@ -193,7 +193,7 @@ func (h *handler) ProposeAlertFix(ctx context.Context, r ProposeAlertFixRequestO
 	case errors.Is(err, alertfix.ErrChanged):
 		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeFixChanged, Detail: "The fix is another one by now. Read the alert again"}
 	case errors.Is(err, alertfix.ErrBusy):
-		return nil, &auth.Problem{Status: http.StatusServiceUnavailable, Code: auth.CodeAgentUnavailable, Detail: "Sartor is still sending the fix to Git. Look at the alert again in a minute"}
+		return nil, &auth.Problem{Status: http.StatusServiceUnavailable, Code: auth.CodeTimeout, Detail: "Sartor is still sending the fix to Git. Look at the alert again in a minute"}
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, notFound("There is no such alert, or this API key can't change its workload")
 	case err != nil:

@@ -21,8 +21,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -31,7 +31,6 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
-	"github.com/sartorproj/sartor/internal/recommender/policy"
 )
 
 // Short is a container that ran short of memory or cpu.
@@ -51,6 +50,10 @@ type Basis struct {
 	Scaling     *autoscalingv1alpha1.ScalingSummary                 `json:"scaling,omitempty"`
 	Autoscalers []autoscalingv1alpha1.DetectedAutoscaler            `json:"autoscalers,omitempty"`
 	Live        map[string]autoscalingv1alpha1.ResourceRequirements `json:"live"`
+	// KilledAt is the memory that containers had when they were killed, and ThrottledAt the
+	// cpu limit at which they were slowed down. Those of which it isn't known are missing.
+	KilledAt    map[string]*resource.Quantity `json:"killedAt,omitempty"`
+	ThrottledAt map[string]*resource.Quantity `json:"throttledAt,omitempty"`
 }
 
 // use makes t have the analysis.
@@ -72,6 +75,7 @@ const (
 	ReasonGuardrailLimit  = "GuardrailLimit"
 	ReasonLimitUnknown    = "LimitUnknown"
 	ReasonNoCPULimit      = "NoCPULimit"
+	ReasonNotOften        = "NotOftenEnough"
 	ReasonNotAnalyzed     = "NotAnalyzed"
 	ReasonExcluded        = "ContainerExcluded"
 	ReasonInvalidGitPlace = "InvalidWriteBack"
@@ -99,7 +103,19 @@ func (e *Engine) AnalyzeForRaise(ctx context.Context, t *autoscalingv1alpha1.Tai
 	if failed != nil {
 		return nil, nil, true, &NoRaise{failed.reason, failed.message}
 	}
-	return &Basis{Analysis: a.Analysis, Scaling: a.Scaling, Autoscalers: t.Status.Autoscalers, Live: c.view.Current}, c.atelier, false, nil
+	basis = &Basis{
+		Analysis: a.Analysis, Scaling: a.Scaling, Autoscalers: t.Status.Autoscalers, Live: c.view.Current,
+		KilledAt: map[string]*resource.Quantity{}, ThrottledAt: map[string]*resource.Quantity{},
+	}
+	for name, s := range a.Signals {
+		if v := s.OOMKillMemory; v != nil && *v > 0 {
+			basis.KilledAt[name] = resource.NewQuantity(int64(*v), resource.BinarySI)
+		}
+		if v := s.CPULimit; v != nil && *v > 0 {
+			basis.ThrottledAt[name] = resource.NewMilliQuantity(int64(math.Round(*v*1000)), resource.DecimalSI)
+		}
+	}
+	return basis, c.atelier, false, nil
 }
 
 // Raised is what is raised for containers that ran short.
@@ -120,7 +136,7 @@ func (e *Engine) PlanRaise(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, basis *Basis, short []Short, why string, logger logr.Logger,
 ) (*Raised, error) {
 	basis.use(t)
-	recommendations, err := e.shortOnly(t, short)
+	recommendations, err := e.shortOnly(t, basis, short)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +152,7 @@ func (e *Engine) PlanRaise(
 	out := &Raised{Notes: plan.Notes}
 	updates := onlyHigher(plan.Updates, basis.Live, short)
 	if len(updates) == 0 {
-		return nil, nothingHigher(recommendations, basis.Live, guard, short)
+		return nil, nothingHigher(recommendations, basis, guard, short)
 	}
 	for _, u := range updates {
 		before, after := changedValues(u, basis.Live[u.ContainerName], short)
@@ -192,7 +208,7 @@ func (e *Engine) raiseBlocked(t *autoscalingv1alpha1.Tailoring) *Blocked {
 
 // shortOnly returns the recommendations of the containers that ran short, only with what
 // they ran short of.
-func (e *Engine) shortOnly(t *autoscalingv1alpha1.Tailoring, short []Short) ([]autoscalingv1alpha1.ContainerRecommendation, error) {
+func (e *Engine) shortOnly(t *autoscalingv1alpha1.Tailoring, basis *Basis, short []Short) ([]autoscalingv1alpha1.ContainerRecommendation, error) {
 	var out []autoscalingv1alpha1.ContainerRecommendation
 	var refused *NoRaise
 	for _, s := range short {
@@ -213,7 +229,7 @@ func (e *Engine) shortOnly(t *autoscalingv1alpha1.Tailoring, short []Short) ([]a
 		now, want := c.Current, c.Recommended
 		c.Recommended = autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{}, Limits: &autoscalingv1alpha1.ResourceValues{}}
 		if s.Memory {
-			if KilledAt(t.Status.LastAnalysis, s.Container) == nil {
+			if basis.KilledAt[s.Container] == nil {
 				refused = &NoRaise{ReasonLimitUnknown, "It isn't known how much memory the container " + s.Container + " had when it was killed, so Sartor can't tell how much more it needs"}
 				if !s.CPU {
 					continue
@@ -226,7 +242,7 @@ func (e *Engine) shortOnly(t *autoscalingv1alpha1.Tailoring, short []Short) ([]a
 			case cpuIn(now.Limits) == nil && !s.Memory:
 				refused = &NoRaise{ReasonNoCPULimit, "The container " + s.Container + " has no CPU limit of its own, so there is none to raise"}
 				continue
-			case ThrottledAt(t.Status.LastAnalysis, s.Container) == nil && !s.Memory:
+			case basis.ThrottledAt[s.Container] == nil && !s.Memory:
 				refused = &NoRaise{ReasonLimitUnknown, "It isn't known at which CPU limit the container " + s.Container + " was slowed down, so Sartor can't tell how much more it needs"}
 				continue
 			}
@@ -281,9 +297,9 @@ func onlyHigher(updates []writer.ResourceUpdate, live map[string]autoscalingv1al
 	return out
 }
 
-func nothingHigher(recommendations []autoscalingv1alpha1.ContainerRecommendation, live map[string]autoscalingv1alpha1.ResourceRequirements, guard writeback.Guard, short []Short) *NoRaise {
+func nothingHigher(recommendations []autoscalingv1alpha1.ContainerRecommendation, basis *Basis, guard writeback.Guard, short []Short) *NoRaise {
 	for _, c := range recommendations {
-		s, now := shortOf(short, c.Name), live[c.Name]
+		s, now := shortOf(short, c.Name), basis.Live[c.Name]
 		for _, v := range []struct {
 			what      string
 			ran       bool
@@ -295,6 +311,9 @@ func nothingHigher(recommendations []autoscalingv1alpha1.ContainerRecommendation
 			if v.ran && v.live != nil && v.max != nil && v.live.Cmp(*v.max) >= 0 {
 				return &NoRaise{ReasonGuardrailLimit, fmt.Sprintf("The container %s has %s of %s already, and the settings allow at most %s", c.Name, v.live, v.what, v.max)}
 			}
+		}
+		if at, limit := basis.ThrottledAt[c.Name], cpuIn(now.Limits); s.CPU && !s.Memory && at != nil && limit != nil && limit.Cmp(*at) <= 0 {
+			return &NoRaise{ReasonNotOften, "The container " + c.Name + " was slowed down around the alert, but not often enough in the whole time that Sartor looks at to need a higher limit"}
 		}
 	}
 	return &NoRaise{ReasonEnoughAlready, "The workload has more now than when it ran short, so Sartor waits for whether that is enough"}
@@ -332,55 +351,6 @@ func shortOf(short []Short, container string) *Short {
 	for i := range short {
 		if short[i].Container == container {
 			return &short[i]
-		}
-	}
-	return nil
-}
-
-// KilledAt returns the memory that a container had when it was killed, or nil if the
-// analysis didn't start from that.
-func KilledAt(a *autoscalingv1alpha1.AnalysisResult, container string) *resource.Quantity {
-	return stepInput(a, container, "memoryAtOOMKill", func(c *autoscalingv1alpha1.ContainerExplanation) []autoscalingv1alpha1.CalculationStep {
-		return slices.Concat(c.Memory.Limit.Steps, c.Memory.Request.Steps)
-	})
-}
-
-// ThrottledAt returns the cpu limit at which a container was slowed down, or nil.
-func ThrottledAt(a *autoscalingv1alpha1.AnalysisResult, container string) *resource.Quantity {
-	if a.Explanation != nil {
-		for _, c := range a.Explanation.Containers {
-			if c.Name == container && slices.ContainsFunc(c.Warnings, func(w string) bool { return strings.Contains(w, policy.LimitNotKnown) }) {
-				return nil
-			}
-		}
-	}
-	return stepInput(a, container, "throttledLimit", func(c *autoscalingv1alpha1.ContainerExplanation) []autoscalingv1alpha1.CalculationStep {
-		return c.CPU.Limit.Steps
-	})
-}
-
-func stepInput(
-	a *autoscalingv1alpha1.AnalysisResult, container, name string, steps func(*autoscalingv1alpha1.ContainerExplanation) []autoscalingv1alpha1.CalculationStep,
-) *resource.Quantity {
-	if a.Explanation == nil {
-		return nil
-	}
-	for i := range a.Explanation.Containers {
-		c := &a.Explanation.Containers[i]
-		if c.Name != container {
-			continue
-		}
-		for _, s := range steps(c) {
-			for _, v := range s.Inputs {
-				n, err := strconv.ParseFloat(v.Value, 64)
-				switch {
-				case v.Name != name || err != nil:
-				case v.Unit == autoscalingv1alpha1.StepUnitBytes:
-					return resource.NewQuantity(int64(n), resource.BinarySI)
-				case v.Unit == autoscalingv1alpha1.StepUnitMillicores:
-					return resource.NewMilliQuantity(int64(n), resource.DecimalSI)
-				}
-			}
 		}
 	}
 	return nil

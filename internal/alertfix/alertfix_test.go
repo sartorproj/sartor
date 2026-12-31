@@ -1,0 +1,774 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package alertfix
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/fleet"
+	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
+	"github.com/sartorproj/sartor/internal/policies"
+	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/store"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
+	"github.com/sartorproj/sartor/internal/visible"
+)
+
+const (
+	shop     = "shop"
+	branch   = "sartor/east_shop_deployment_web"
+	alertID  = "alert"
+	manifest = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+`
+)
+
+// world has a Deployment whose container was killed at 512Mi, an alert about that, and a
+// repository with its file.
+type world struct {
+	*testing.T
+	url    string
+	db     *database.DB
+	agents *fleettest.Agents
+	east   *fleettest.Cluster
+	git    *fakegit.Provider
+	// provider is what the servers use, by default git.
+	provider provider.Provider
+	atelier  *autoscalingv1alpha1.Atelier
+	workload *appsv1.Deployment
+	target   *autoscalingv1alpha1.Tailoring
+
+	mu sync.Mutex
+	// signals are what the metrics say about the container.
+	signals  map[string]float64
+	evidence *troubleshoot.Evidence
+	*Fixer
+}
+
+func newWorld(t *testing.T, change ...func(*world)) *world {
+	t.Helper()
+	url := databasetest.URL(t)
+	killed := time.Now().Add(-2 * time.Minute).UTC()
+	w := &world{
+		T: t, url: url, db: databasetest.Connect(t, url), agents: fleettest.NewAgents(), git: fakegit.New("main", map[string]string{"web.yaml": manifest}),
+		atelier: &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: autoscalingv1alpha1.AtelierSpec{
+			Prometheus:  autoscalingv1alpha1.PrometheusConfig{URL: "http://central.invalid"},
+			GitProvider: autoscalingv1alpha1.GitProviderConfig{Type: autoscalingv1alpha1.GitProviderGitHub, SecretRef: corev1.SecretReference{Name: "git"}},
+			PRSettings:  &autoscalingv1alpha1.PRSettingsConfig{BaseBranch: "main", BranchPrefix: "sartor/"},
+		}},
+		workload: deployment("512Mi", "500m"),
+		target: &autoscalingv1alpha1.Tailoring{
+			ObjectMeta: metav1.ObjectMeta{Namespace: shop, Name: "web", Generation: 1},
+			Spec: autoscalingv1alpha1.TailoringSpec{
+				Target:    autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: "web"},
+				WriteBack: autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeRaw, Repository: "https://github.com/acme/apps", Path: "web.yaml"},
+			},
+		},
+		signals: map[string]float64{
+			"restarts": 1, "termination_reasons": 1, "requests": 1, "oom_kills": 1, "oom_events": 1, "cpu_limit": 0.5, "throttled_percent": 0,
+			"oom_last": float64(killed.Unix()), "oom_memory": 512 << 20,
+		},
+		evidence: outOfMemory(killed),
+	}
+	w.git.ReportCreatedAt = true
+	w.provider = w.git
+	for _, c := range change {
+		c(w)
+	}
+	w.east = fleettest.NewCluster(t, w.db, "east", w.objects()...)
+	metrics := &fleettest.Prometheus{Containers: []string{"app"}, CPU: 0.1, Memory: 400 << 20, Before: w.answer}
+	w.agents.Connect("east", metrics.Start(t))
+	w.exec("INSERT INTO recorders (cluster_id, recording_since) SELECT id, now() - interval '1 day' FROM clusters WHERE name = 'east'")
+	w.exec("UPDATE agents SET capabilities = array_append(capabilities, 'recorder.changes/v1')")
+	w.alert(alertID, time.Minute)
+
+	// The workload is analyzed once without writing anything.
+	w.policy(`{"priority": 1, "mode": "recommend"}`)
+	w.Fixer = w.server(w.db)
+	w.analyze()
+	w.exec("DELETE FROM policies")
+	return w
+}
+
+func deployment(memory, cpu string) *appsv1.Deployment {
+	values := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: shop, Name: "web"},
+		Spec: appsv1.DeploymentSpec{Replicas: new(int32(2)), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "app", Resources: corev1.ResourceRequirements{Requests: values, Limits: values},
+		}}}}},
+	}
+}
+
+func outOfMemory(killed time.Time) *troubleshoot.Evidence {
+	return evidence(troubleshoot.Cause{Kind: troubleshoot.OutOfMemory, Confidence: troubleshoot.Likely, Summary: "It was killed"},
+		troubleshoot.ContainerUsage{Container: "app", LastOOMKill: &killed})
+}
+
+func evidence(cause troubleshoot.Cause, containers ...troubleshoot.ContainerUsage) *troubleshoot.Evidence {
+	ready := troubleshoot.Part{Status: troubleshoot.Ready}
+	e := &troubleshoot.Evidence{Generation: 1, Cause: cause, Usage: troubleshoot.Usage{Part: ready, Containers: containers}}
+	e.Changes.Part, e.Sizing.Part, e.Sartor.Part, e.Promotions.Part = ready, ready, ready, ready
+	return e
+}
+
+func (w *world) objects() []client.Object {
+	return []client.Object{w.target, w.workload, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: shop}}}
+}
+
+func (w *world) answer(rw http.ResponseWriter, query string) bool {
+	if strings.Contains(query, "kube_deployment_spec_replicas") {
+		_, _ = rw.Write([]byte(`{"status": "success", "data": {"resultType": "vector", "result": [{"metric": {"sartor_source": "replicas"}, "value": [0, "2"]}]}}`))
+		return true
+	}
+	if !strings.Contains(query, "sartor_signal") {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	result := []any{}
+	for name, v := range w.signals {
+		if strings.Contains(query, `"`+name+`"`) {
+			result = append(result, map[string]any{
+				"metric": map[string]string{"container": "app", "sartor_signal": name}, "value": []any{0, strconv.FormatFloat(v, 'f', -1, 64)},
+			})
+		}
+	}
+	_ = json.NewEncoder(rw).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": result}})
+	return true
+}
+
+// server returns the fixes of another server.
+func (w *world) server(db *database.DB) *Fixer {
+	w.Helper()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "sartor", Name: "git"}, Data: map[string][]byte{"token": []byte("t")}}
+	kube := fake.NewClientBuilder().WithScheme(fleettest.Scheme(w.T)).WithObjects(w.atelier, secret).Build()
+	f := fleet.New(fleet.Options{
+		WriteToGit: true, NewGitProvider: func(provider.Config) (provider.Provider, error) { return w.provider, nil },
+		DB: db, Clusters: clusters.NewStore(db), Agents: w.agents, Kubernetes: kube, Namespace: "sartor",
+		Own: store.Kubernetes{Client: kube}, Cluster: "server", Log: logr.Discard(),
+		Jitter: func(*autoscalingv1alpha1.Tailoring) float64 { return 0 },
+	})
+	return New(Options{
+		DB: db, Fleet: f, Audit: audit.NewLog(db, "server", logr.Discard()), Log: logr.Discard(),
+		Evidence: func(context.Context, visible.Scope, string) (*troubleshoot.Evidence, bool, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.evidence, true, nil
+		},
+		Prices: func(context.Context) pricing.Prices {
+			return pricing.Prices{Currency: "USD", CPUPricePerCoreHour: new(0.04), MemPricePerGiBHour: new(0.005)}
+		},
+	})
+}
+
+// analyze lets the server analyze the workload once more.
+func (w *world) analyze() {
+	w.Helper()
+	before := w.number("SELECT coalesce(max(revision), 0) FROM tailoring_status")
+	w.exec("UPDATE tailoring_status SET status = (status::jsonb - 'nextAnalysisTime' - 'lastAnalysis')::json")
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'analyze'")
+	ctx, cancel := context.WithCancel(w.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); w.Fleet.Run(ctx) }()
+	require.Eventually(w, func() bool {
+		return w.number("SELECT coalesce(max(revision), 0) FROM tailoring_status") > before &&
+			w.number("SELECT count(*) FROM jobs WHERE kind = 'analyze' AND run_at > now() AND leased_until IS NULL") == 1
+	}, 20*time.Second, 5*time.Millisecond, "no analysis")
+	cancel()
+	<-done
+}
+
+func (w *world) policy(body string) {
+	w.Helper()
+	var c policies.Content
+	require.NoError(w, json.Unmarshal([]byte(body), &c))
+	_, _, err := policies.NewStore(w.db).Put(w.Context(), access.Everything(), "all", policies.Condition{}, c)
+	require.NoError(w, err)
+}
+
+func (w *world) alert(id string, ago time.Duration) {
+	w.Helper()
+	w.exec(`INSERT INTO alerts (id, receiver, group_key, cluster_id, namespace, api_group, kind, name, state, severity, title, opened_at, last_seen_at)
+		SELECT $1, 'alertmanager', sha256($1::text::bytea), id, 'shop', 'apps', 'Deployment', 'web', 'firing', 'critical', 'web is down', now() - $2::interval, now()
+		FROM clusters WHERE name = 'east'`, id, ago)
+	w.exec("INSERT INTO alert_watches (alert_id, seen, place, generation, started_at, wait_until) SELECT id, '', '', generation, opened_at, now() FROM alerts WHERE id = $1", id)
+	w.exec("INSERT INTO alert_evidence (alert_id, kind, generation, status) VALUES ($1, 'usage', 1, 'ready')", id)
+}
+
+func (w *world) exec(sql string, args ...any) {
+	w.Helper()
+	_, err := w.db.Exec(w.Context(), sql, args...)
+	require.NoError(w, err, sql)
+}
+
+func (w *world) number(sql string, args ...any) (n int) {
+	w.Helper()
+	require.NoError(w, w.db.Query(w.Context(), func(rows pgx.Rows) error { return rows.Scan(&n) }, sql, args...))
+	return n
+}
+
+func (w *world) texts(sql string) (list []string) {
+	w.Helper()
+	require.NoError(w, w.db.Query(w.Context(), func(rows pgx.Rows) error {
+		var text string
+		err := rows.Scan(&text)
+		list = append(list, text)
+		return err
+	}, sql))
+	return list
+}
+
+// work lets the servers work until nothing is due.
+func (w *world) work(servers ...*Fixer) {
+	w.Helper()
+	if len(servers) == 0 {
+		servers = []*Fixer{w.Fixer}
+	}
+	require.NoError(w, servers[0].look(w.Context()))
+	ctx, cancel := context.WithCancel(w.Context())
+	var running sync.WaitGroup
+	for _, f := range servers {
+		running.Go(func() {
+			p := f.Pool()
+			p.Poll = 5 * time.Millisecond
+			jobs.NewRunner(f.DB, logr.Discard()).RunPool(ctx, p)
+		})
+	}
+	require.Eventually(w, func() bool {
+		return w.number("SELECT count(*) FROM jobs WHERE kind = $1 AND (run_at <= now() OR leased_until IS NOT NULL)", jobKind) == 0
+	}, 20*time.Second, 5*time.Millisecond, "the jobs are left")
+	cancel()
+	running.Wait()
+}
+
+// again works the fix out once more.
+func (w *world) again(servers ...*Fixer) *Fix {
+	w.Helper()
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = $1", jobKind)
+	w.work(servers...)
+	return w.fix()
+}
+
+func (w *world) fix() *Fix {
+	w.Helper()
+	x, err := w.Fix(w.Context(), alertID)
+	require.NoError(w, err)
+	require.NotNil(w, x)
+	return x
+}
+
+func (w *world) ready() *Fix {
+	w.Helper()
+	x := w.again()
+	require.Equal(w, Ready, x.State, "%s: %s", x.Reason, x.Message)
+	require.NotEmpty(w, x.Version)
+	return x
+}
+
+func (w *world) propose(f *Fixer, who, version string) (*history.Change, error) {
+	return f.Propose(actor.Into(w.Context(), actor.Actor{Kind: actor.APIKey, ID: who, Name: who}), alertID, version)
+}
+
+func (w *world) file(branch string) string {
+	w.Helper()
+	content, ok := w.git.File(branch, "web.yaml")
+	require.True(w, ok, branch)
+	return content
+}
+
+func limitOf(content string) string {
+	_, limits, _ := strings.Cut(content, "limits:")
+	return limits
+}
+
+func TestFix_OutOfMemory(t *testing.T) {
+	w := newWorld(t)
+	assert.Equal(t, Pending, w.fix().State)
+	x := w.ready()
+	assert.Equal(t, "OOMKilled", x.Reason)
+	require.Len(t, x.After, 1)
+	assert.Equal(t, "512Mi", x.Before[0].Limits.Memory.String())
+	assert.Equal(t, "615Mi", x.After[0].Limits.Memory.String())
+	assert.Nil(t, x.After[0].Limits.CPU, "it ran short of memory only")
+	assert.Equal(t, &Target{Repository: "acme/apps", Branch: "main", Path: "web.yaml"}, x.Target)
+	for _, text := range []string{"was killed", "512Mi", "20% more", "615Mi", "can't show how much it needs", "cost"} {
+		assert.Contains(t, x.Message, text)
+	}
+	require.NotNil(t, x.Cost)
+	assert.Zero(t, w.git.Commits(), "nobody asked for it")
+	assert.Zero(t, w.number("SELECT count(*) FROM changes"))
+	assert.Equal(t, x.Version, w.again().Version, "nothing has changed")
+
+	_, err := w.propose(w.Fixer, "somebody", "another")
+	require.ErrorIs(t, err, ErrChanged)
+	assert.Zero(t, w.git.Commits())
+
+	c, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.NoError(t, err)
+	prs := w.git.PullRequests()
+	require.Len(t, prs, 1)
+	assert.Equal(t, prs[0].URL, c.Record.PRUrl)
+	content := w.file(branch)
+	assert.Contains(t, limitOf(content), "memory: 615Mi")
+	assert.Equal(t, 2, strings.Count(content, "cpu: 500m"), "nothing is lowered:\n%s", content)
+	body := w.git.Body(1)
+	assert.Contains(t, body, "because of an alert")
+	assert.Contains(t, body, "615Mi")
+	assert.Equal(t, []string{"somebody"}, w.texts("SELECT requested_by->>'name' FROM changes"))
+	require.Eventually(t, func() bool {
+		return len(w.texts("SELECT id FROM audit_events WHERE action = 'fix.propose' AND actor->>'name' = 'somebody' AND details->>'change' = '"+c.ID+"'")) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	open := w.fix()
+	assert.Equal(t, AlreadyOpen, open.State)
+	assert.Equal(t, c.ID, open.Change)
+	twice, err := w.propose(w.Fixer, "another", open.Version)
+	require.NoError(t, err)
+	assert.Equal(t, c.ID, twice.ID)
+	assert.Equal(t, 1, w.git.Commits())
+	assert.Equal(t, AlreadyOpen, w.again().State)
+}
+
+func TestFix_Throttling(t *testing.T) {
+	w := newWorld(t, func(w *world) {
+		w.signals["oom_kills"], w.signals["oom_events"], w.signals["throttled_percent"] = 0, 0, 60
+		w.evidence = evidence(troubleshoot.Cause{Kind: troubleshoot.CPUThrottling, Confidence: troubleshoot.Possible},
+			troubleshoot.ContainerUsage{Container: "app", Throttled: new(60.0)})
+	})
+	x := w.ready()
+	assert.Equal(t, "CPUThrottled", x.Reason)
+	assert.Equal(t, "750m", x.After[0].Limits.CPU.String())
+	assert.Nil(t, x.After[0].Limits.Memory)
+	assert.Nil(t, x.After[0].Requests)
+	assert.Zero(t, x.Cost.Difference)
+	assert.Contains(t, x.Message, "60%")
+	_, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.NoError(t, err)
+	content := w.file(branch)
+	assert.Contains(t, limitOf(content), "cpu: 750m")
+	assert.Equal(t, 2, strings.Count(content, "memory: 512Mi"))
+}
+
+func TestFix_Blocked(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(*world)
+		// later is after the first analysis.
+		later  func(*world)
+		state  State
+		reason string
+	}{
+		"not in Git":    {change: func(w *world) { w.target.Spec.WriteBack.Repository, w.target.Spec.WriteBack.Path = "", "" }, state: Blocked},
+		"paused":        {change: func(w *world) { w.target.Spec.Paused = true }, state: Blocked, reason: "Paused"},
+		"opted out":     {change: func(w *world) { w.workload.Annotations = map[string]string{policies.AnnotationWriteBack: "disabled"} }, state: Blocked},
+		"only a policy": {later: func(w *world) { w.policy(`{"priority": 1, "mode": "recommend"}`) }, state: Blocked},
+		"excluded":      {change: func(w *world) { w.target.Spec.ExcludeContainers = []string{"app"} }, state: NotPossible, reason: engine.ReasonExcluded},
+		"the most allowed": {
+			later: func(w *world) { w.policy(`{"priority": 1, "guardrails": {"maxMemory": "512Mi"}}`) }, state: NotPossible, reason: engine.ReasonGuardrailLimit,
+		},
+		"has more already": {
+			later: func(w *world) { w.workload = deployment("1Gi", "500m"); w.east.Send(w.T, w.objects()...) }, state: NotPossible, reason: engine.ReasonEnoughAlready,
+		},
+		"more than any node has": {later: func(w *world) {
+			node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "a"}, Status: corev1.NodeStatus{
+				Allocatable: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("600Mi"), corev1.ResourceCPU: resource.MustParse("4")},
+				Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			}}
+			api := collecttest.New(w.T)
+			api.Nodes(node)
+			w.east.SendNodes(w.T, api, time.Now())
+		}, state: NotPossible, reason: "NodeTooSmall"},
+		"the kill is unknown": {later: func(w *world) { delete(w.signals, "oom_memory") }, state: NotPossible, reason: engine.ReasonLimitUnknown},
+		"the alert is over": {later: func(w *world) {
+			w.exec("UPDATE alerts SET state = 'resolved', ended_at = now() - interval '25 hours'")
+		}, state: NotPossible, reason: "AlertOver"},
+		"no Tailoring": {later: func(w *world) { w.east.Send(w.T, w.workload) }, state: NotPossible, reason: engine.ReasonNotAnalyzed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var change []func(*world)
+			if tt.change != nil {
+				change = append(change, tt.change)
+			}
+			w := newWorld(t, change...)
+			if tt.later != nil {
+				tt.later(w)
+			}
+			x := w.again()
+			assert.Equal(t, tt.state, x.State, "%s: %s", x.Reason, x.Message)
+			if tt.reason != "" {
+				assert.Equal(t, tt.reason, x.Reason, x.Message)
+			}
+			assert.NotEmpty(t, x.Message)
+			t.Log(x.Reason, x.Message)
+			_, err := w.propose(w.Fixer, "somebody", x.Version)
+			var not *NotPossibleError
+			require.ErrorAs(t, err, &not)
+			assert.Zero(t, w.git.Commits())
+			assert.Zero(t, w.number("SELECT count(*) FROM changes"))
+		})
+	}
+}
+
+func TestFix_AlertEnded(t *testing.T) {
+	w := newWorld(t)
+	x := w.ready()
+	w.exec("UPDATE alerts SET state = 'resolved', ended_at = now()")
+	assert.Equal(t, Ready, w.fix().State, "the next kill comes")
+	_, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.NoError(t, err)
+
+	// It starts again: what was found out about the last time doesn't count.
+	w.exec("UPDATE alerts SET state = 'firing', ended_at = NULL, generation = 2")
+	assert.Equal(t, Pending, w.fix().State)
+	_, err = w.propose(w.Fixer, "somebody", x.Version)
+	require.ErrorIs(t, err, ErrChanged)
+}
+
+func TestFix_MaxChange(t *testing.T) {
+	w := newWorld(t)
+	w.policy(`{"priority": 1, "guardrails": {"maxChangePercent": 10}}`)
+	x := w.ready()
+	assert.Equal(t, "563Mi", x.After[0].Limits.Memory.String())
+	assert.Contains(t, x.Message, "may not be enough")
+}
+
+// TestFix_ChangedMeanwhile has a fix that somebody has read, and then something changes.
+func TestFix_ChangedMeanwhile(t *testing.T) {
+	for name, change := range map[string]func(*world){
+		"the workload": func(w *world) { w.workload = deployment("600Mi", "500m"); w.east.Send(w.T, w.objects()...) },
+		"the settings": func(w *world) { w.policy(`{"priority": 1, "guardrails": {"maxChangePercent": 10}}`) },
+		"the recommendation": func(w *world) {
+			w.mu.Lock()
+			w.signals["oom_memory"] = 800 << 20
+			w.mu.Unlock()
+			w.policy(`{"priority": 1, "mode": "recommend"}`)
+			w.analyze()
+			w.exec("DELETE FROM policies")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			x := w.ready()
+			change(w)
+			_, err := w.propose(w.Fixer, "somebody", x.Version)
+			require.ErrorIs(t, err, ErrChanged)
+			assert.Zero(t, w.git.Commits())
+			w.work()
+			now := w.fix()
+			require.Equal(t, Ready, now.State, now.Message)
+			assert.NotEqual(t, x.Version, now.Version)
+			_, err = w.propose(w.Fixer, "somebody", now.Version)
+			require.NoError(t, err)
+			assert.Len(t, w.git.PullRequests(), 1)
+		})
+	}
+}
+
+// TestFix_AtOnce has several people on two servers who ask for the same fix.
+func TestFix_AtOnce(t *testing.T) {
+	w := newWorld(t)
+	other := w.server(databasetest.Connect(t, w.url))
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = $1", jobKind)
+	w.work(w.Fixer, other)
+	x := w.fix()
+	require.Equal(t, Ready, x.State, x.Message)
+	type result struct {
+		change *history.Change
+		err    error
+	}
+	results := make(chan result, 6)
+	for i, f := range []*Fixer{w.Fixer, other, w.Fixer, other, w.Fixer, other} {
+		go func() {
+			c, err := w.propose(f, "person "+strconv.Itoa(i), x.Version)
+			results <- result{c, err}
+		}()
+	}
+	ids := map[string]bool{}
+	for range 6 {
+		r := <-results
+		if assert.NoError(t, r.err) {
+			ids[r.change.ID] = true
+		}
+	}
+	assert.Len(t, ids, 1)
+	assert.Len(t, w.git.PullRequests(), 1)
+	assert.Equal(t, 1, w.git.Commits())
+	assert.Equal(t, 1, w.number("SELECT count(*) FROM changes"))
+}
+
+// faulty is a Git server that is away.
+type faulty struct {
+	*fakegit.Provider
+	mu  sync.Mutex
+	err error
+}
+
+func (p *faulty) set(err error) { p.mu.Lock(); defer p.mu.Unlock(); p.err = err }
+func (p *faulty) get() error    { p.mu.Lock(); defer p.mu.Unlock(); return p.err }
+
+func (p *faulty) FindOpenPullRequest(ctx context.Context, repository, head, base string) (*provider.PullRequest, error) {
+	if err := p.get(); err != nil {
+		return nil, err
+	}
+	return p.Provider.FindOpenPullRequest(ctx, repository, head, base)
+}
+
+func (p *faulty) GetPullRequestByBranch(ctx context.Context, repository, branch string) (*provider.PullRequest, error) {
+	if err := p.get(); err != nil {
+		return nil, err
+	}
+	return p.Provider.GetPullRequestByBranch(ctx, repository, branch)
+}
+
+func (p *faulty) GetFileContent(ctx context.Context, repository, path, ref string) ([]byte, error) {
+	if err := p.get(); err != nil {
+		return nil, err
+	}
+	return p.Provider.GetFileContent(ctx, repository, path, ref)
+}
+
+func TestFix_GitAway(t *testing.T) {
+	for name, away := range map[string]error{
+		"away":       &net.OpError{Op: "dial", Err: errors.New("connection refused")},
+		"rate limit": &provider.RateLimitError{ResetAt: time.Now().Add(20 * time.Minute), Err: errors.New("too many requests")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var git *faulty
+			w := newWorld(t, func(w *world) { git = &faulty{Provider: w.git}; w.provider = git })
+			x := w.ready()
+			git.set(away)
+			c, err := w.propose(w.Fixer, "somebody", x.Version)
+			require.NoError(t, err)
+			assert.Equal(t, history.Proposed, c.Phase())
+			require.NotNil(t, c.WaitingFor)
+			waiting := w.fix()
+			assert.Equal(t, AlreadyOpen, waiting.State)
+			assert.Equal(t, "Waiting", waiting.Reason)
+			assert.Equal(t, c.ID, waiting.Change)
+			assert.Contains(t, waiting.Message, "tries it again")
+
+			w.again()
+			assert.Empty(t, w.git.PullRequests())
+			git.set(nil)
+			w.exec("UPDATE change_proposals SET waiting_for = jsonb_set(waiting_for, '{until}', to_jsonb(now())) WHERE waiting_for ? 'until'")
+			w.exec("UPDATE git_provider_state SET paused_until = now()")
+			w.exec("UPDATE jobs SET run_at = now()")
+			done := w.again()
+			assert.Equal(t, AlreadyOpen, done.State, done.Message)
+			require.Len(t, w.git.PullRequests(), 1, done.Message)
+			assert.Equal(t, "OOMKilled", done.Reason)
+			assert.Equal(t, []string{"somebody"}, w.texts("SELECT requested_by->>'name' FROM changes"))
+			assert.Contains(t, limitOf(w.file(branch)), "memory: 615Mi")
+		})
+	}
+}
+
+// TestFix_OpenPullRequest has one of the normal analysis, which wants less cpu.
+func TestFix_OpenPullRequest(t *testing.T) {
+	w := newWorld(t, func(w *world) { w.signals["oom_kills"], w.signals["oom_events"] = 0, 0 })
+	w.analyze()
+	require.Len(t, w.git.PullRequests(), 1)
+
+	before := w.file(branch)
+	require.NotContains(t, before, "cpu: 500m", "it lowers the cpu")
+	w.mu.Lock()
+	w.signals["oom_kills"], w.signals["oom_events"] = 1, 1
+	w.mu.Unlock()
+
+	x := w.ready()
+	c, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.NoError(t, err)
+	require.Len(t, w.git.PullRequests(), 1, "there is only one for a workload")
+	after := w.file(branch)
+	assert.Contains(t, limitOf(after), "memory: 615Mi")
+	cpu := func(content string) string { return content[strings.Index(content, "cpu:"):][:12] }
+	assert.Equal(t, cpu(before), cpu(after), "the rest of it stays")
+	assert.Contains(t, w.git.Body(1), "because of an alert")
+	assert.Equal(t, w.git.PullRequests()[0].URL, c.Record.PRUrl)
+	assert.Equal(t, 1, w.number("SELECT count(*) FROM changes"))
+	assert.Equal(t, AlreadyOpen, w.fix().State)
+}
+
+// TestFix_AlreadyInGit has somebody who gave it more, and that isn't live yet.
+func TestFix_AlreadyInGit(t *testing.T) {
+	w := newWorld(t)
+	x := w.ready()
+	w.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 2Gi"))
+	_, err := w.propose(w.Fixer, "somebody", x.Version)
+	var not *NotPossibleError
+	require.ErrorAs(t, err, &not)
+	assert.Equal(t, "AlreadyInGit", w.fix().Reason)
+	assert.Zero(t, w.git.Commits())
+	assert.Zero(t, w.number("SELECT count(*) FROM changes"))
+}
+
+func TestFix_Closed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		labels []string
+		state  State
+	}{
+		"closed":  {nil, Ready},
+		"ignored": {[]string{engine.SartorIgnoreLabel}, Blocked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			_, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+			require.NoError(t, err)
+			w.git.SetPRState(1, provider.StateClosed, false, tt.labels...)
+			w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+			w.track("closed")
+			x := w.fix()
+			assert.Equal(t, tt.state, x.State, x.Message)
+			if tt.state != Ready {
+				return
+			}
+			_, err = w.propose(w.Fixer, "somebody", x.Version)
+			require.NoError(t, err)
+			assert.Len(t, slices.DeleteFunc(w.git.PullRequests(), func(p provider.PullRequest) bool { return p.State != provider.StateOpen }), 1)
+		})
+	}
+}
+
+// track lets the server look at the pull request until it has this state.
+func (w *world) track(state string) {
+	w.Helper()
+	ctx, cancel := context.WithCancel(w.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); w.Fleet.Run(ctx) }()
+	require.Eventually(w, func() bool {
+		return w.number("SELECT count(*) FROM tailoring_status WHERE status->>'prState' = '"+state+"'") == 1
+	}, 20*time.Second, 5*time.Millisecond, "nobody noticed")
+	cancel()
+	<-done
+}
+
+func TestFix_Merged(t *testing.T) {
+	w := newWorld(t)
+	c, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+	require.NoError(t, err)
+	w.git.MergePR(1, time.Now(), "abc")
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+	w.track("merged")
+	for _, x := range []*Fix{w.fix(), w.again()} {
+		assert.Equal(t, NotPossible, x.State)
+		assert.Equal(t, "FixMerged", x.Reason)
+		assert.Equal(t, Waiting, x.Outcome)
+		assert.Equal(t, c.ID, x.Change)
+	}
+}
+
+func TestFix_AgentAway(t *testing.T) {
+	w := newWorld(t)
+	x := w.ready()
+	w.agents.Disconnect("east")
+	assert.Equal(t, Ready, w.fix().State, "what was worked out before still counts")
+	_, err := w.propose(w.Fixer, "somebody", x.Version)
+	t.Log(err)
+	assert.LessOrEqual(t, len(w.git.PullRequests()), 1)
+	assert.NotEqual(t, "Sending", w.fix().Reason, "nobody is stuck")
+}
+
+func TestFix_NoWorkload(t *testing.T) {
+	w := newWorld(t)
+	w.exec("UPDATE alerts SET name = '', kind = '', api_group = ''")
+	x := w.fix()
+	assert.Equal(t, NotPossible, x.State)
+	assert.Equal(t, "NoWorkload", x.Reason)
+	none, err := w.Fix(t.Context(), "none")
+	require.NoError(t, err)
+	assert.Nil(t, none)
+}
+
+func TestOutcome(t *testing.T) {
+	after := []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
+		Limits: &autoscalingv1alpha1.ResourceValues{Memory: resource.NewQuantity(1<<30, resource.BinarySI)},
+	}}}
+	signals := func(name string, kills int32) []autoscalingv1alpha1.ContainerSignals {
+		return []autoscalingv1alpha1.ContainerSignals{{Name: name, OOMKills: &kills}}
+	}
+	for name, tt := range map[string]struct {
+		v    *autoscalingv1alpha1.ChangeVerification
+		want Outcome
+	}{
+		"not known yet":    {nil, Waiting},
+		"not live":         {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationAwaitingRollout}, Waiting},
+		"observed":         {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationObserving}, Waiting},
+		"killed again":     {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, After: signals("app", 1)}, DidNotHelp},
+		"another one died": {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, After: signals("other", 1)}, Helped},
+		"verified":         {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, After: signals("app", 0)}, Helped},
+		"worse":            {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationRegressed}, DidNotHelp},
+		"another phase":    {&autoscalingv1alpha1.ChangeVerification{Phase: "Skipped"}, Unclear},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, text := outcomeOf(&autoscalingv1alpha1.ChangeRecord{Verification: tt.v}, after)
+			assert.Equal(t, tt.want, got)
+			assert.NotEmpty(t, text)
+		})
+	}
+}

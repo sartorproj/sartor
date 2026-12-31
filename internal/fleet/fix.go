@@ -120,6 +120,9 @@ func (f *Fleet) AnalyzeFix(ctx context.Context, x FixFor) (fix *Fix, unavailable
 	if err != nil {
 		return nil, false, err
 	}
+	if i := slices.IndexFunc(x.Short, func(s engine.Short) bool { return !slices.Contains(t.Spec.ExcludeContainers, s.Container) }); i < 0 && len(x.Short) > 0 {
+		return nil, false, &engine.NoRaise{Reason: engine.ReasonExcluded, Message: "The container " + x.Short[0].Container + " is excluded, so Sartor doesn't change it"}
+	}
 	run.engine.GitLog = nil
 	object, err := run.target(ctx, t)
 	if err != nil {

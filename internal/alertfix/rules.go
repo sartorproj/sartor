@@ -39,7 +39,8 @@ const (
 	// before is how long before the start other changes speak against more resources.
 	before = 2 * time.Hour
 	// Kills from killedBefore before the start to killedAfter after it belong to the alert.
-	killedBefore = 30 * time.Minute
+	// An older one is only a hint in the evidence too.
+	killedBefore = 10 * time.Minute
 	killedAfter  = time.Hour
 	// late is how inexact clocks are.
 	late = 15 * time.Second
@@ -126,6 +127,8 @@ func noShortage(e *troubleshoot.Evidence) error {
 			return no("UsageUnknown", "Sartor can't tell whether the workload ran short of memory or CPU: %s", cmp.Or(e.Usage.Message, "its usage isn't known"))
 		}
 		return no("CauseUnknown", "Nothing shows that the workload ran short of memory or CPU")
+	case troubleshoot.OutOfMemory:
+		return no("CauseUnclear", "A container was killed for its memory, but so long before the alert that something else can be the cause")
 	default:
 		return no("OtherCause", "More memory or CPU isn't known to help: %s", c.Summary)
 	}
@@ -143,6 +146,9 @@ func shortOf(a *alert, e *troubleshoot.Evidence, changes []clusterchanges.Change
 	s := &shortage{}
 	switch e.Cause.Kind {
 	case troubleshoot.OutOfMemory:
+		if e.Cause.Confidence != troubleshoot.Likely {
+			return nil
+		}
 		s.reason = "OOMKilled"
 		killed := func(name string, at *time.Time) {
 			if at == nil || name == "" || at.Before(a.started.Add(-killedBefore)) || at.After(a.started.Add(killedAfter)) {
@@ -356,7 +362,7 @@ func ago(at, until time.Time) string {
 
 // explain says where the values come from, by how much they are higher, and why that is
 // enough, or may not be. The parts are for people to read.
-func explain(s *shortage, a *autoscalingv1alpha1.AnalysisResult, r *engine.Raised) []string {
+func explain(s *shortage, b *engine.Basis, r *engine.Raised) []string {
 	var out []string
 	for i := range r.After {
 		after, was := &r.After[i], &r.Before[i]
@@ -365,10 +371,10 @@ func explain(s *shortage, a *autoscalingv1alpha1.AnalysisResult, r *engine.Raise
 				continue
 			}
 			if !c.killed.IsZero() {
-				out = append(out, explainMemory(&c, a, was, after)...)
+				out = append(out, explainMemory(&c, b, was, after)...)
 			}
 			if c.throttled > 0 {
-				out = append(out, explainCPU(&c, a, after)...)
+				out = append(out, explainCPU(&c, b, after)...)
 			}
 		}
 		out = append(out, r.Notes[after.Name]...)
@@ -376,8 +382,8 @@ func explain(s *shortage, a *autoscalingv1alpha1.AnalysisResult, r *engine.Raise
 	return out
 }
 
-func explainMemory(c *ran, a *autoscalingv1alpha1.AnalysisResult, was, after *autoscalingv1alpha1.ContainerResourcesRecord) []string {
-	at := engine.KilledAt(a, c.container)
+func explainMemory(c *ran, b *engine.Basis, was, after *autoscalingv1alpha1.ContainerResourcesRecord) []string {
+	at := b.KilledAt[c.container]
 	text := "The container " + c.container + " was killed around " + c.killed.UTC().Format("2006-01-02 15:04 UTC") + ", because it needed more memory than it was allowed"
 	if at != nil {
 		text += " (" + at.String() + ")"
@@ -398,15 +404,15 @@ func explainMemory(c *ran, a *autoscalingv1alpha1.AnalysisResult, was, after *au
 	if c.patched != nil && was.Limits != nil && was.Limits.Memory != nil {
 		out = append(out, "The agent has raised the limit in the cluster already. The fix makes Git agree with that, so that the next deployment doesn't take it back")
 	}
-	if want := recommended(a, c.container); want != nil && memory(want.Limits) != nil && what == "memory limit" && memory(want.Limits).Cmp(*to) > 0 {
+	if want := recommended(b.Analysis, c.container); want != nil && memory(want.Limits) != nil && what == "memory limit" && memory(want.Limits).Cmp(*to) > 0 {
 		return append(out, "Sartor recommends "+memory(want.Limits).String()+", but the settings limit how far one change can go, so this may not be enough")
 	}
 	return append(out, "Its usage can't show how much it needs, because it was stopped before it could use more. The value is based on what it had when it was killed. "+
 		"If that isn't enough either, it is killed again, and Sartor proposes more")
 }
 
-func explainCPU(c *ran, a *autoscalingv1alpha1.AnalysisResult, after *autoscalingv1alpha1.ContainerResourcesRecord) []string {
-	at := engine.ThrottledAt(a, c.container)
+func explainCPU(c *ran, b *engine.Basis, after *autoscalingv1alpha1.ContainerResourcesRecord) []string {
+	at := b.ThrottledAt[c.container]
 	text := fmt.Sprintf("The container %s was slowed down in %.0f%% of the time around the alert", c.container, c.throttled)
 	if at != nil {
 		text += ", at a CPU limit of " + at.String()
@@ -421,7 +427,7 @@ func explainCPU(c *ran, a *autoscalingv1alpha1.AnalysisResult, after *autoscalin
 		more += fmt.Sprintf(", which is %.0f%% more", (to.AsApproximateFloat64()/at.AsApproximateFloat64()-1)*100)
 	}
 	out = append(out, more+". The CPU request stays the same")
-	if want := recommended(a, c.container); want != nil && want.Limits != nil && want.Limits.CPU != nil && want.Limits.CPU.Cmp(*to) > 0 {
+	if want := recommended(b.Analysis, c.container); want != nil && want.Limits != nil && want.Limits.CPU != nil && want.Limits.CPU.Cmp(*to) > 0 {
 		return append(out, "Sartor recommends "+want.Limits.CPU.String()+", but the settings limit how far one change can go, so this may not be enough")
 	}
 	return append(out, "That leaves room for the peaks that the limit cut off. If it is still slowed down, Sartor proposes more")

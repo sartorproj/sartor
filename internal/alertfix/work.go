@@ -234,7 +234,7 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 		}
 		return nil, unavailable, err
 	}
-	parts := explain(s, fix.Basis.Analysis, fix.Raised)
+	parts := explain(s, fix.Basis, fix.Raised)
 	cost, text := f.costOf(ctx, fix)
 	parts = append(parts, text)
 	r = &row{state: Ready, reason: s.reason, message: strings.Join(parts, ". "), proposal: proposal{
