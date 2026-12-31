@@ -104,6 +104,10 @@ func TestCause(t *testing.T) {
 			w.change(clusterchanges.Config, 15*time.Minute, "", "", `[{"path": "data.timeout", "withheld": true}]`)
 			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "Unhealthy", "Readiness probe failed", "[]")
 		}, Likely, Settings, "(data.timeout) 5 minutes before the alert", ""},
+		"what fixed it": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 9*time.Minute+30*time.Second, "", "", image)
+		}, Unknown, "", "Sartor found nothing", "Likely"},
 		"a change long before": {func(w *world) {
 			w.signals(quiet())
 			w.change(clusterchanges.Spec, 100*time.Minute, "", "", image)
@@ -247,7 +251,7 @@ func TestUsage(t *testing.T) {
 	require.Len(t, memory, 4)
 	assert.Nil(t, memory[2].Value, "the time without samples isn't without usage")
 	facts := w.content(firstMessage).Facts
-	assert.Contains(t, facts, integration.Fact{Label: "Memory", Value: "at most 120 MiB in app, with a limit of 128 MiB"})
+	assert.Contains(t, facts, integration.Fact{Label: "Memory", Value: "up to 120 MiB measured in app, with a limit of 128 MiB"})
 	assert.Equal(t, Ready, e.Sizing.Status)
 
 	// A source that is away later doesn't take back what it said.
@@ -257,6 +261,23 @@ func TestUsage(t *testing.T) {
 	w.exec("UPDATE jobs SET run_at = now()")
 	w.collect()
 	assert.Equal(t, Ready, w.evidence("a").Usage.Status)
+}
+
+// TestUsage_Early has metrics that haven't counted the restarts of the last minutes.
+func TestUsage_Early(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.signals(quiet())
+	w.alert("a", time.Minute)
+	w.look()
+	w.collect()
+	w.look()
+	usage := w.evidence("a").Usage
+	assert.Equal(t, Partial, usage.Status)
+	assert.Contains(t, usage.Message, "Restarts and OOM kills since the alert aren't counted yet")
+	require.Len(t, usage.Containers, 1)
+	assert.Nil(t, usage.Containers[0].Restarts)
+	assert.Nil(t, usage.Containers[0].OOMKills)
 }
 
 func TestSartorChanges(t *testing.T) {

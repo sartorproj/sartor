@@ -140,7 +140,7 @@ func memoryOf(e *Evidence) string {
 	if name == "" {
 		return ""
 	}
-	text := fmt.Sprintf("at most %.0f MiB in %s", most/(1<<20), name)
+	text := fmt.Sprintf("up to %.0f MiB measured in %s", most/(1<<20), name)
 	for _, c := range e.Sizing.Containers {
 		if l := c.Current.Limits; c.Container == name && l != nil && l.Memory != nil {
 			text += fmt.Sprintf(", with a limit of %.0f MiB", l.Memory.AsApproximateFloat64()/(1<<20))
@@ -150,16 +150,17 @@ func memoryOf(e *Evidence) string {
 }
 
 func restartsOf(e *Evidence) string {
-	n, known := 0, false
+	n := 0
 	for _, c := range e.Usage.Containers {
 		if c.Restarts != nil {
-			n, known = n+int(*c.Restarts), true
+			n += int(*c.Restarts)
 		}
 	}
-	if !known {
+	// The metrics miss those of pods that are gone soon, so none isn't worth a line.
+	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d from %s to %s", n, e.Usage.From.UTC().Format("15:04"), e.Usage.Until.UTC().Format("15:04 UTC"))
+	return fmt.Sprintf("at least %d from %s to %s", n, e.Usage.From.UTC().Format("15:04"), e.Usage.Until.UTC().Format("15:04 UTC"))
 }
 
 // changeLines are the nearest changes, what changed before what failed.

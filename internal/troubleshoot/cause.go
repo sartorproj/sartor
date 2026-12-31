@@ -73,7 +73,8 @@ const (
 	// near is how long before the start a change is close enough to matter.
 	near = 30 * time.Minute
 	// late is how much later than the start a change can be, because no clock is exact.
-	late = time.Minute
+	// More than that, and what people do about the alert would look like its cause.
+	late = 15 * time.Second
 	// throttled is the share of time from which on throttling is worth a mention.
 	throttled = 25.0
 )
@@ -258,7 +259,7 @@ func (r *rules) failed() *Cause {
 		reasons = append(reasons, text)
 	}
 	if restarts > 0 {
-		reasons = append(reasons, "Containers were restarted "+times(int(restarts))+" around the alert")
+		reasons = append(reasons, "Containers were restarted at least "+times(int(restarts))+" around the alert")
 	}
 	t := r.trigger
 	if t == nil {

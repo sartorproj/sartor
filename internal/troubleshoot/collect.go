@@ -60,6 +60,8 @@ const (
 	around = time.Hour
 	// maxAge is how long ago an alert can have begun for its usage to be asked for.
 	maxAge = 7 * 24 * time.Hour
+	// countedAfter is how long after a restart the metrics have surely counted it.
+	countedAfter = 6 * time.Minute
 	// deployed is how far back changes of Sartor count. Their effect can come late.
 	deployed = 24 * time.Hour
 
@@ -433,14 +435,21 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 			missing = append(missing, "Restarts, OOM kills and throttling couldn't be read")
 			break
 		}
-		unknown := len(all) == 0
+		unknown, early := len(all) == 0, false
 		for name, s := range all {
 			c := container(name)
 			c.Throttled, c.Restarts, c.OOMKills, c.LastOOMKill = s.ThrottledPercent, s.Restarts, s.OOMKills, s.LastOOMKill
+			if a.now.Sub(a.started) < countedAfter {
+				c.Restarts, early = notZero(c.Restarts, early)
+				c.OOMKills, early = notZero(c.OOMKills, early)
+			}
 			unknown = unknown || s.Restarts == nil || s.OOMKills == nil || s.ThrottledPercent == nil
 		}
 		if unknown {
 			missing = append(missing, "The metrics don't have all of restarts, OOM kills and throttling")
+		}
+		if early {
+			missing = append(missing, "Restarts and OOM kills since the alert aren't counted yet")
 		}
 	}
 	for _, c := range containers {
@@ -451,6 +460,14 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 		u.Status, u.Message = Partial, strings.Join(missing, ". ")
 	}
 	return nil
+}
+
+// notZero forgets that there was none.
+func notZero(n *int32, forgot bool) (*int32, bool) {
+	if n != nil && *n == 0 {
+		return nil, true
+	}
+	return n, forgot
 }
 
 // failed says why there is no usage.
