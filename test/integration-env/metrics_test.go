@@ -320,14 +320,22 @@ type recordedChange struct {
 func (s *sartor) explained(t *testing.T, a alert, changed time.Time) string {
 	t.Helper()
 	var e evidence
-	eventually(t, a.Title+" has a likely cause and logs", 3*time.Minute, func(ctx context.Context) error {
+	read := func(ctx context.Context) error {
 		e = evidence{}
-		err := s.request(ctx, http.MethodGet, "/api/v2/alerts/"+a.ID+"/evidence", &e)
-		if err == nil && (e.Cause.Confidence != "likely" || e.Cause.Change == "" || e.Logs.Status != "ready") {
+		return s.request(ctx, http.MethodGet, "/api/v2/alerts/"+a.ID+"/evidence", &e)
+	}
+	eventually(t, a.Title+" has a cause and logs", 3*time.Minute, func(ctx context.Context) error {
+		err := read(ctx)
+		if err == nil && (e.Cause.Change == "" || e.Logs.Status != "ready") {
 			err = fmt.Errorf("the evidence is %+v", e)
 		}
 		return err
 	})
+	// The rest of the story is worth a look even if this is wrong.
+	for end := time.Now().Add(30 * time.Second); e.Cause.Confidence != "likely" && time.Now().Before(end); time.Sleep(2 * time.Second) {
+		require.NoError(t, read(t.Context()))
+	}
+	assert.Equal(t, "likely", e.Cause.Confidence, "the cause is %+v", e.Cause)
 	assert.Positive(t, e.Logs.Lines)
 	i := slices.IndexFunc(e.Changes.Items, func(c recordedChange) bool { return c.ID == e.Cause.Change })
 	require.GreaterOrEqual(t, i, 0, "the change is among %+v", e.Changes.Items)
@@ -342,7 +350,9 @@ func (s *sartor) explained(t *testing.T, a alert, changed time.Time) string {
 		}
 	}
 	assert.Equal(t, map[string]string{"64Mi": "24Mi"}, limit, "%+v", change.Fields)
-	return e.Cause.Summary
+	word := map[string]string{"likely": "Likely", "possible": "Possible"}[e.Cause.Confidence]
+	require.NotEmpty(t, word, "the cause is %+v", e.Cause)
+	return word + " cause: " + e.Cause.Summary
 }
 
 // alert returns the messages about an alert, and what was said in their threads.
@@ -366,7 +376,7 @@ func (f *fakeChat) told(t *testing.T, a alert, cause string) {
 	t.Helper()
 	eventually(t, "people know the cause of "+a.Title, time.Minute, func(context.Context) error {
 		for _, r := range f.about(a.Title) {
-			if r.channel == chatChannel && r.thread == "" && strings.Contains(r.body, "Likely cause: ") && strings.Contains(r.body, cause) {
+			if r.channel == chatChannel && r.thread == "" && strings.Contains(r.body, cause) {
 				return nil
 			}
 		}

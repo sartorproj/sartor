@@ -284,7 +284,8 @@ func testPromotions(t *testing.T, c client.Client) {
 	replaced := gitOps("example-kargo-replaced")
 	if assert.Len(t, replaced.Warnings, 1) {
 		assert.Equal(t, v1alpha1.GitOpsOtherWriter, replaced.Warnings[0].Reason)
-		assert.Contains(t, replaced.Warnings[0].Message, kargoProject+"/replaced")
+		assert.Contains(t, replaced.Warnings[0].Message, "A stage of Kargo also replaces this file")
+		assert.NotContains(t, replaced.Warnings[0].Message, kargoProject, "not everybody who reads it may see the stage")
 	}
 	image := gitOps("example-kargo")
 	assert.Empty(t, image.Warnings, "a new image does no harm")
