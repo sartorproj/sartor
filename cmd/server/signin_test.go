@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,6 +46,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
@@ -495,7 +497,7 @@ func TestAttack_PersonalTokens(t *testing.T) {
 // TestAttack_CrossSite sends every request that isn't only read as a page of somebody else would.
 func TestAttack_CrossSite(t *testing.T) {
 	s := newSignedIn(t)
-	s.settings.Write(t, "recovery-key", strings.Repeat("r", 32))
+	s.settings.Write(t, "recovery-key", signintest.RandomKey("recovery"))
 	alice := s.as(admins)
 	foreign := [][]string{
 		{"Sec-Fetch-Site", ""},
@@ -522,7 +524,7 @@ func TestAttack_CrossSite(t *testing.T) {
 		tried++
 		for _, headers := range foreign {
 			for _, kind := range []string{"application/json", "text/plain", "application/x-www-form-urlencoded"} {
-				rec := alice.Send(r.method, r.path, `{"key": "`+strings.Repeat("r", 32)+`"}`,
+				rec := alice.Send(r.method, r.path, `{"key": "`+signintest.RandomKey("recovery")+`"}`,
 					append(slices.Clone(headers), "Content-Type", kind)...)
 				assert.Equal(t, http.StatusForbidden, rec.Code, "%s %s %v", r.method, r.path, headers)
 				assert.Equal(t, auth.CodeCrossOrigin, codeOf(rec))
@@ -548,9 +550,9 @@ func TestAttack_CrossSite(t *testing.T) {
 // promotions as somebody who signed in and has no rights, and as admins.
 func TestAttack_AlertsWithoutRights(t *testing.T) {
 	s := newSignedIn(t)
-	s.settings.Write(t, "recovery-key", strings.Repeat("r", 32))
+	s.settings.Write(t, "recovery-key", signintest.RandomKey("recovery"))
 	carol, admin, recovered := s.as(map[string]any{"sub": "carol"}), s.as(admins), signintest.NewBrowser(s)
-	rec := recovered.Send(http.MethodPost, "/api/v2/auth/recovery", `{"key": "`+strings.Repeat("r", 32)+`"}`)
+	rec := recovered.Send(http.MethodPost, "/api/v2/auth/recovery", `{"key": "`+signintest.RandomKey("recovery")+`"}`)
 	require.Equal(t, http.StatusNoContent, rec.Code)
 	carolToken, adminToken := bearer(s.token(carol, "write").Token), bearer(s.token(admin, "write").Token)
 	before := len(s.events(audit.Query{}))
@@ -1009,7 +1011,7 @@ func TestAttack_Scripts(t *testing.T) {
 // TestAttack_RecoveryKey guesses the key, and uses it after it was removed.
 func TestAttack_RecoveryKey(t *testing.T) {
 	s := newSignedIn(t)
-	right := strings.Repeat("k", 40)
+	right := signintest.RandomKey("recovery")
 	b := signintest.NewBrowser(s)
 	try := func(key string) *httptest.ResponseRecorder {
 		return b.Send(http.MethodPost, "/api/v2/auth/recovery", fmt.Sprintf(`{"key": %q}`, key))
@@ -1028,28 +1030,48 @@ func TestAttack_RecoveryKey(t *testing.T) {
 	rec := b.Send(http.MethodPost, "/api/v2/auth/tokens", `{"name": "x"}`)
 	assert.Equal(t, auth.CodeSessionRequired, codeOf(rec))
 
-	for range 4 {
-		assert.Equal(t, auth.CodeRecoveryKeyInvalid, codeOf(try(right[:39]+"x")))
+	wrong := right[:39] + "x"
+	for range 5 {
+		assert.Equal(t, auth.CodeRecoveryKeyInvalid, codeOf(try(wrong)))
 	}
-	other := newGuardedOn(t, s.db, &s.settings, testKeys)
-	b2 := signintest.NewBrowser(other)
-	rec = b2.Send(http.MethodPost, "/api/v2/auth/recovery", fmt.Sprintf(`{"key": %q}`, right))
-	assert.Equal(t, http.StatusTooManyRequests, rec.Code, "also at another server, and also with the right key")
+	b2 := signintest.NewBrowser(newGuardedOn(t, s.db, &s.settings, testKeys))
+	rec = b2.Send(http.MethodPost, "/api/v2/auth/recovery", fmt.Sprintf(`{"key": %q}`, wrong))
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code, "also at another server")
+	assert.Equal(t, http.StatusTooManyRequests, try(right+"x").Code)
 	assert.NotNil(t, s.session(b).Caller)
-	_, err := s.db.Exec(t.Context(), "UPDATE recovery_attempts SET at = now() - interval '2 minutes'")
-	require.NoError(t, err)
+	attempts := func() (n int) {
+		require.NoError(t, s.db.Query(t.Context(), scanInto(&n), "SELECT count(*) FROM recovery_attempts"))
+		return n
+	}
+	for range 7 {
+		require.Equal(t, http.StatusNoContent, try(right).Code, "the right key always works")
+	}
+	assert.Equal(t, 5, attempts(), "only wrong keys count, up to the limit")
+	for _, at := range []string{"now() - interval '61 seconds'", "now() + interval '1 hour'"} {
+		_, err := s.db.Exec(t.Context(), "DELETE FROM recovery_attempts WHERE at > now()")
+		require.NoError(t, err)
+		_, err = s.db.Exec(t.Context(), "UPDATE recovery_attempts SET at = "+at)
+		require.NoError(t, err)
+		assert.Equal(t, auth.CodeRecoveryKeyInvalid, codeOf(try(wrong)), at)
+		assert.Equal(t, http.StatusNoContent, try(right).Code, at)
+	}
 
-	s.settings.Write(t, "recovery-key", strings.Repeat("n", 40))
+	s.settings.Write(t, "recovery-key", signintest.RandomKey("another"))
 	assert.Nil(t, s.session(b).Caller, "the session ends with a new key")
-	require.Equal(t, http.StatusNoContent, try(strings.Repeat("n", 40)).Code)
+	require.Equal(t, http.StatusNoContent, try(signintest.RandomKey("another")).Code)
 	s.settings.Remove(t, "recovery-key")
 	assert.Nil(t, s.session(b).Caller, "and without one")
 	assert.Equal(t, http.StatusNotFound, try(right).Code)
-	s.settings.Write(t, "recovery-key", "short")
-	assert.NotEqual(t, http.StatusNoContent, try("short").Code)
+	for _, weak := range []string{"short", strings.Repeat("k", 40), strings.Repeat("a1", 20), "change-me-before-you-use-this-key-please"} {
+		s.settings.Write(t, "recovery-key", weak)
+		rec := try(weak)
+		assert.Equal(t, http.StatusNotFound, rec.Code, weak)
+		assert.NotContains(t, rec.Body.String(), s.settings.Dir)
+		assert.False(t, s.session(b).SignIn.Recovery)
+	}
 
 	recovered := s.events(audit.Query{Action: string(audit.SessionRecover)})
-	require.Len(t, recovered, 2)
+	require.Len(t, recovered, 11)
 	assert.Equal(t, actor.Recovery, recovered[0].Actor.Kind)
 }
 
@@ -1114,7 +1136,7 @@ func TestSignIn_NoSecrets(t *testing.T) {
 // tokens can change either.
 func TestAttack_SignIn_NoEvent(t *testing.T) {
 	s := newSignedIn(t)
-	s.settings.Write(t, "recovery-key", strings.Repeat("r", 32))
+	s.settings.Write(t, "recovery-key", signintest.RandomKey("recovery"))
 	alice, bob := s.as(admins), s.as(map[string]any{"sub": "bob"})
 	id := *s.session(bob).Caller.Subject.ID
 	token := s.token(alice, "read").PersonalToken.ID
@@ -1133,7 +1155,7 @@ func TestAttack_SignIn_NoEvent(t *testing.T) {
 		{"createPersonalToken", http.MethodPost, "/auth/tokens", `{"name": "new"}`},
 		{"revokePersonalToken", http.MethodDelete, "/auth/tokens/" + token, ""},
 		{"endUserSessions", http.MethodDelete, "/users/" + id + "/sessions", ""},
-		{"recover", http.MethodPost, "/auth/recovery", `{"key": "` + strings.Repeat("r", 32) + `"}`},
+		{"recover", http.MethodPost, "/auth/recovery", `{"key": "` + signintest.RandomKey("recovery") + `"}`},
 		{"logout", http.MethodPost, "/auth/logout", ""},
 	} {
 		tried[step.operation] = true
@@ -1186,4 +1208,46 @@ func TestSignIn_CreatedBy(t *testing.T) {
 	var owner string
 	require.NoError(t, s.db.Query(t.Context(), scanInto(&owner), "SELECT user_id FROM personal_tokens"))
 	assert.Equal(t, id, owner)
+}
+
+// TestAttack_Cookies_Secure looks at every cookie that the server sets or removes. Only a server that people
+// open on their own computer sends one without HTTPS, and no other address can be set without it.
+func TestAttack_Cookies_Secure(t *testing.T) {
+	const local = "http://localhost:8080"
+	for address, secure := range map[string]bool{signintest.PublicURL: true, local: false} {
+		t.Run(address, func(t *testing.T) {
+			main := signintest.NewProvider(t, "main")
+			settings := signintest.NewSettings(t, main)
+			settings.WriteFile(t, strings.Replace(signintest.Config(main), signintest.PublicURL, address, 1))
+			key := signintest.RandomKey("recovery")
+			settings.Write(t, "recovery-key", key)
+			b := signintest.NewBrowser(newGuardedWith(t, &settings))
+			check := func(step string, rec *httptest.ResponseRecorder) {
+				t.Helper()
+				require.Less(t, rec.Code, 400, "%s: %s", step, rec.Body)
+				require.NotEmpty(t, rec.Result().Cookies(), step)
+				for _, c := range rec.Result().Cookies() {
+					assert.Equal(t, secure, c.Secure, "%s: %s", step, c.Name)
+					assert.Equal(t, secure, strings.HasPrefix(c.Name, "__Host-"), "%s: %s", step, c.Name)
+					assert.True(t, c.HttpOnly && c.SameSite == http.SameSiteLaxMode && c.Domain == "", "%s: %s", step, c.Name)
+				}
+			}
+			start := func() string {
+				rec := b.Send(http.MethodGet, "/api/v2/auth/login/main", "")
+				check("start", rec)
+				return strings.TrimPrefix(main.SignIn(t, rec.Header().Get("Location"), admins), address)
+			}
+			check("finish", b.Send(http.MethodGet, start(), "", "Sec-Fetch-Site", "cross-site"))
+			check("refused", b.Send(http.MethodGet, start()+"&error=access_denied", "", "Sec-Fetch-Site", "cross-site"))
+			check("log out", b.Send(http.MethodPost, "/api/v2/auth/logout", ""))
+			check("recover", b.Send(http.MethodPost, "/api/v2/auth/recovery", `{"key": "`+key+`"}`))
+		})
+	}
+	settings := signintest.NewSettings(t, signintest.NewProvider(t, "main"))
+	content := signintest.Config(signintest.NewProvider(t, "main"))
+	for _, address := range []string{"http://sartor.example.com", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://192.0.2.1", "//localhost"} {
+		settings.WriteFile(t, strings.Replace(content, signintest.PublicURL, address, 1))
+		_, err := (&signInFlags{config: settings.File, secrets: settings.Dir}).start(databasetest.New(t), nil, logr.Discard())
+		assert.ErrorContains(t, err, "publicURL", address)
+	}
 }

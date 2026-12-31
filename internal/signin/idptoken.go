@@ -190,7 +190,7 @@ func (s *Service) bearer(ctx context.Context, current *state, p *provider, subje
 	err := s.db.Query(ctx, func(rows pgx.Rows) error {
 		return rows.Scan(append(who.fields(), &absent, &ended)...)
 	}, "SELECT "+personColumns+`, coalesce(u.last_sign_in_at < now() - $4::interval, true),
-			$5::timestamptz <= coalesce(greatest(u.credentials_not_before, (SELECT ended_at FROM sign_in)), '-infinity')
+			`+endedSince("$5")+`
 		FROM users u WHERE u.provider = $1 AND u.issuer = $2 AND u.subject = $3 AND u.deleted_at IS NULL`,
 		p.ID, p.Issuer, subject, time.Duration(current.PersonalTokens.MaxAbsence), token.IssuedAt)
 	if err != nil {
@@ -211,7 +211,13 @@ func (s *Service) bearer(ctx context.Context, current *state, p *provider, subje
 	case ended:
 		return nil, unusable("the sessions of its owner were ended after it was issued. Get a new one")
 	}
+	i.issued = token.IssuedAt
 	return i, nil
+}
+
+// endedSince is the condition that a token of the person u from the time issued was ended since.
+func endedSince(issued string) string {
+	return "(" + issued + "::timestamptz <= coalesce(greatest(u.credentials_not_before, (SELECT ended_at FROM sign_in)), '-infinity'))"
 }
 
 // keyCache has the keys of an identity provider. Whoever has a token with a known key never waits.

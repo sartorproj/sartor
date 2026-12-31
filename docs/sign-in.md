@@ -72,7 +72,8 @@ EOF
 - Changes of the rules count at once. Changes of the groups count from the next sign-in, also for older sessions and personal tokens of the person.
 - People are known by the issuer and the subject, never by a name or an email. `GET /users` lists who has signed in, with the `id` for a rule.
 - `caller.noAccess` in `/server-info` and `/auth/session` says why somebody has no rights: `no_matching_rule`, `no_groups` when the provider sent none, or `too_many_groups` when it left them out or sent more than 1000.
-- Someone with the role `admin` can end all sessions and personal tokens of a person with `DELETE /users/{user}/sessions`. The person can sign in again. To keep them out, remove them at the identity provider.
+- Someone with the role `admin` can end all sessions and personal tokens of a person with `DELETE /users/{user}/sessions`. The person can sign in again. To keep them out, remove them at the identity provider first. The same goes for somebody who has left a group and should lose its rights at once: change the group there first, and then end the sessions.
+- A request that is still running when its session or personal token ends can't change anything in Sartor any more, and gets `401`. A write to Git or a cluster that has begun by then is finished.
 
 ## People and groups over SCIM
 
@@ -153,7 +154,7 @@ Send it as `Authorization: Bearer sartor_pat_…`. It works with the API v2 and 
 ## API keys and proxies
 
 - A request can have only one credential. A session together with an API key is refused with `400` and `several_credentials`.
-- **A proxy in front of the UI must not add an API key.** Otherwise everybody would be the same caller, so the server refuses such requests of browsers. Remove `X-API-Key` and `X-Sartor-Max-Role` from the proxy.
+- **A proxy in front of the UI must not add an API key.** Otherwise everybody would be the same caller. The server refuses an API key in every request that a browser marks with `Sec-Fetch-Site`, except from pages of other addresses in `--cors-allowed-origins`. It can't tell a request from outside of a browser from one with a key of its own, so remove `X-API-Key` and `X-Sartor-Max-Role` from the proxy.
 - **The [key of the UI](database.md#the-key-of-the-ui)** isn't needed any more. Remove it from the proxy when you turn sign-in on, and stop repeating `server keys setup`. Then delete its Secret and revoke it with `server keys setup --revoke`. Sessions and other keys stay. To turn sign-in off again, run `server keys setup --secret` before.
 - The proxy must keep the `Cookie`, `Set-Cookie`, `Origin` and `Sec-Fetch-Site` headers. For the address in audit events, set [`--trusted-proxies`](webhooks.md#audit-events).
 - Sessions work only with the API v2, not with MCP or the API v1.
@@ -161,7 +162,31 @@ Send it as `Authorization: Bearer sartor_pat_…`. It works with the API v2 and 
 
 ## When nobody can sign in as admin
 
-Put a file `recovery-key` with at least 32 random characters in the directory with the secrets. `POST /auth/recovery` with that key then begins a session with the role `admin` for an hour. Remove the file afterwards, which also ends these sessions. The key can be tried five times a minute, on all servers together.
+Make a random key, and put it as the file `recovery-key` in the directory with the secrets:
+
+```bash
+openssl rand -hex 32 > recovery-key
+```
+
+The server refuses a key with fewer than 32 characters or one that obviously isn't random. While the file is there, this begins a session with the role `admin` for an hour:
+
+```bash
+curl --fail-with-body -c cookies.txt -H "Origin: https://sartor.example.com" -H "Content-Type: application/json" \
+  https://sartor.example.com/api/v2/auth/recovery --data @- <<EOF
+{"key": "$(cat recovery-key)"}
+EOF
+```
+
+Requests that change something need the same `Origin`, as from a page of Sartor. For example, this gives a group the role `admin`:
+
+```bash
+curl --fail-with-body -b cookies.txt -H "Origin: https://sartor.example.com" -H "Content-Type: application/json" \
+  -X PUT https://sartor.example.com/api/v2/access-rules/admins --data @- <<EOF
+{"role": "admin", "subject": {"type": "group", "provider": "main", "id": "platform-team"}}
+EOF
+```
+
+Remove the file `recovery-key` afterwards, which also ends these sessions, and delete `cookies.txt`. The right key always works. After five wrong ones within a minute, on all servers together, others get `429`.
 
 ## Audit events
 
@@ -169,7 +194,7 @@ Signing in and out, refused attempts, personal tokens and the recovery key are i
 
 ## After a restore
 
-After the database was restored from a backup, run `server sessions end-all`, because the backup can have sessions that were ended since.
+After the database was restored from a backup, run `server sessions end-all`, because the backup can have sessions that were ended since. The server doesn't do it once more for the same restore.
 
 If a cluster has an [agent](agent.md), the server can also do it itself. Before each write to Git, the agent gets a mark that the database has signed. The server ends all sessions and personal tokens when an agent has such a mark that the database doesn't know, and that is newer than all it knows of this cluster. Nothing else that an agent sends can end a session. It works once for each restore, and only if Sartor wrote to Git for that cluster after the backup. So don't rely on it, and run the command.
 

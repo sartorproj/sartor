@@ -395,3 +395,44 @@ func TestSCIM_NoSecrets(t *testing.T) {
 		assert.NotContains(t, logs, secret[len(secret)/3:], name)
 	}
 }
+
+// TestAttack_IDPToken_EndedMeanwhile begins a request with a token of the identity provider, ends all of its
+// owner, and then sends the rest. Nothing is created.
+func TestAttack_IDPToken_EndedMeanwhile(t *testing.T) {
+	s := newMCPSignIn(t)
+	admin := s.as(admins)
+	for how, end := range map[string]func(id string){
+		"end the person": func(id string) {
+			require.Equal(t, http.StatusNoContent, admin.Send(http.MethodDelete, "/api/v2/users/"+id+"/sessions", "").Code)
+		},
+		"end all": func(string) {
+			_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System}, false)
+			require.NoError(t, err)
+			admin = s.as(admins)
+		},
+		"disabled": func(id string) {
+			_, err := s.db.Exec(t.Context(), "UPDATE users SET active = false WHERE id = $1", id)
+			require.NoError(t, err)
+		},
+		"deleted": func(id string) {
+			_, err := s.db.Exec(t.Context(), "UPDATE users SET deleted_at = now() WHERE id = $1", id)
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			sub := strings.ReplaceAll(how, " ", "-")
+			b := s.as(map[string]any{"sub": sub, "groups": []string{signintest.AdminGroup}})
+			id := *s.session(b).Caller.Subject.ID
+			token := bearer(s.main.AccessToken(map[string]any{"sub": sub, "iat": time.Now().Unix()}))
+			rec := slowly(s, http.MethodPut, "/api/v2/policies/late", `{"priority": 7}`, token, func() { end(id) })
+			assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body)
+			assert.Equal(t, auth.CodeIDPTokenInvalid, codeOf(rec))
+			assert.Equal(t, http.StatusNotFound, admin.Send(http.MethodGet, "/api/v2/policies/late", "").Code)
+		})
+	}
+
+	b := s.as(map[string]any{"sub": "bob", "groups": []string{signintest.AdminGroup}})
+	token := bearer(s.main.AccessToken(map[string]any{"sub": "bob", "iat": time.Now().Unix() + 1}))
+	path := "/api/v2/users/" + *s.session(b).Caller.Subject.ID + "/sessions"
+	assert.Equal(t, http.StatusNoContent, do(s, http.MethodDelete, path, token, "").Code, "one's own")
+}
