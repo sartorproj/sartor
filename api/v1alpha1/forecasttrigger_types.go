@@ -31,7 +31,8 @@ const (
 )
 
 // ForecastTrigger records what Sartor did about that trigger. It is only set
-// while a server writes it, and goes away when the mode stops being write.
+// while a server writes it. When the mode stops being write, it goes away once
+// Git no longer has the trigger.
 type ForecastTrigger struct {
 	// ScaledObject is the one that has the trigger.
 	// +optional
@@ -42,7 +43,8 @@ type ForecastTrigger struct {
 	// State is proposed, inGit or removed.
 	// +optional
 	State ForecastTriggerState `json:"state,omitempty"`
-	// PRNumber and PRUrl are of the pull request while it is proposed.
+	// PRNumber and PRUrl are of the pull request that proposes it, or without a
+	// state, of the one that takes it out.
 	// +optional
 	PRNumber int `json:"prNumber,omitempty"`
 	// +optional
@@ -51,8 +53,8 @@ type ForecastTrigger struct {
 	// wrote, so it can tell it from one somebody else wrote.
 	// +optional
 	FallbackReplicas *int32 `json:"fallbackReplicas,omitempty"`
-	// ReplacedFallbackReplicas is the number before that, which Git has until
-	// the pull request is merged.
+	// ReplacedFallbackReplicas is the number that Git has until the pull
+	// request that changes the fallback or takes it out is merged.
 	// +optional
 	ReplacedFallbackReplicas *int32 `json:"replacedFallbackReplicas,omitempty"`
 	// Reason and Message say why the trigger isn't there, or isn't touched.

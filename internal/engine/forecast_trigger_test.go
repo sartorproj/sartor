@@ -568,7 +568,7 @@ func TestForecastTriggerStep_AddWithTheSameFile(t *testing.T) {
 		assert.Contains(t, content, "metrics-api")
 		assert.NotContains(t, content, "fallback:")
 	})
-	t.Run("the old one leaves their fallback to them", func(t *testing.T) {
+	t.Run("the old one takes their fallback out", func(t *testing.T) {
 		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
 		e, tl, c := triggerEngine(t, p, nil, addWish())
 		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
@@ -583,8 +583,9 @@ func TestForecastTriggerStep_AddWithTheSameFile(t *testing.T) {
 			return []autoscalingv1alpha1.Tailoring{*other}, nil
 		}
 		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
-		assert.Empty(t, p.PullRequests())
-		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Contains(t, content, "metrics-api")
+		assert.NotContains(t, content, "fallback:", "the other one can be off or paused")
 	})
 }
 
@@ -657,6 +658,148 @@ func inBase(t *testing.T, wish *TriggerWish) (*gfake.Provider, *Engine, *autosca
 	return p, e, tl, c
 }
 
+// closePR closes the pull request of tl at a time.
+func closePR(p *gfake.Provider, tl *autoscalingv1alpha1.Tailoring, at time.Time, merged bool) {
+	p.SetPRState(tl.Status.PRNumber, "closed", merged)
+	p.DeleteBranch(tl.Status.BranchName)
+	tl.Status.PRState = autoscalingv1alpha1.PRStateClosed
+	if merged {
+		tl.Status.PRState = autoscalingv1alpha1.PRStateMerged
+	}
+	tl.Status.LastPRUpdateTime = &metav1.Time{Time: at}
+}
+
+// An update of KEDA was taken back, and the trigger is in Git with the fallback.
+func TestForecastTriggerStep_Downgrade(t *testing.T) {
+	downgraded := func(t *testing.T) (*gfake.Provider, *Engine, *autoscalingv1alpha1.Tailoring, *collected, *TriggerWish) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		wish.NoFallback, wish.DropFallback, wish.FallbackProblem = true, true, "KEDA 2.16.1 is too old"
+		return p, e, tl, c, wish
+	}
+	onlyFallback := func(t *testing.T, p *gfake.Provider, tl *autoscalingv1alpha1.Tailoring) string {
+		t.Helper()
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Contains(t, content, "metrics-api")
+		assert.NotContains(t, content, "fallback:")
+		return content
+	}
+	t.Run("many analyses, then merged and updated again", func(t *testing.T) {
+		p, e, tl, c, wish := downgraded(t)
+		for range 5 {
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			onlyFallback(t, p, tl)
+			assert.Equal(t, 1, p.Commits())
+			assert.Empty(t, tl.Status.ForecastTrigger.Reason)
+		}
+		p.SetFile("main", triggerPath, onlyFallback(t, p, tl))
+		closePR(p, tl, e.Now(), true)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
+		assert.Nil(t, tl.Status.ForecastTrigger.ReplacedFallbackReplicas)
+		*wish = *addWish()
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Contains(t, content, "fallback:")
+	})
+	t.Run("closed each time", func(t *testing.T) {
+		p, e, tl, c, _ := downgraded(t)
+		start := e.Now()
+		for i := range 13 { // Three days, with an analysis every 6 hours.
+			now := start.Add(time.Duration(i) * 6 * time.Hour)
+			e.Now = func() time.Time { return now }
+			e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+			assert.Len(t, p.PullRequests(), 1+i/4)
+			if tl.Status.PRState == autoscalingv1alpha1.PRStateOpen {
+				onlyFallback(t, p, tl)
+				closePR(p, tl, now, false)
+			} else {
+				assert.Equal(t, "PullRequestClosed", tl.Status.ForecastTrigger.Reason)
+				assert.Contains(t, tl.Status.ForecastTrigger.Message, "a day after")
+			}
+		}
+	})
+	t.Run("another pull request was closed", func(t *testing.T) {
+		p, e, tl, c, wish := downgraded(t)
+		old := *wish
+		*wish = *addWish()
+		wish.MinReplicas = 3
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		closePR(p, tl, e.Now(), false)
+		*wish = old
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Len(t, p.PullRequests(), 2, "it was about something else")
+		onlyFallback(t, p, tl)
+	})
+	t.Run("the agent has no address", func(t *testing.T) {
+		p, e, tl, c, wish := downgraded(t)
+		wish.Want, wish.URL = TriggerKeep, ""
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Contains(t, onlyFallback(t, p, tl), addWish().URL)
+	})
+	for name, stop := range map[string]func(*autoscalingv1alpha1.Tailoring, *TriggerWish){
+		"off":     func(_ *autoscalingv1alpha1.Tailoring, w *TriggerWish) { w.Want = TriggerRemove },
+		"paused":  func(t *autoscalingv1alpha1.Tailoring, _ *TriggerWish) { t.Spec.Paused = true },
+		"ignored": func(t *autoscalingv1alpha1.Tailoring, _ *TriggerWish) { t.Status.Ignored = true },
+	} {
+		t.Run("in another cluster, and the one that wrote the fallback is "+name, func(t *testing.T) {
+			p, e, west, c, old := downgraded(t)
+			east := west.DeepCopy()
+			east.Spec.Target.Cluster = "west"
+			west.Status.ForecastTrigger = nil
+			theirs := addWish()
+			theirs.Address = "http://sartor-forecast.agent.svc:8082"
+			stop(east, theirs)
+			e.Others = func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+				return []autoscalingv1alpha1.Tailoring{*east}, nil
+			}
+			e.ForecastTrigger = func(_ context.Context, t *autoscalingv1alpha1.Tailoring, _ autoscalingv1alpha1.ForecastMode) (*TriggerWish, error) {
+				if t.Spec.Target.Cluster == "west" {
+					return theirs, nil
+				}
+				return old, nil
+			}
+			for range 3 {
+				e.forecastTriggerStep(t.Context(), west, c, logr.Discard())
+				onlyFallback(t, p, west)
+			}
+			assert.Equal(t, 1, p.Commits())
+		})
+	}
+}
+
+// Two clusters have the trigger, and a second namespace gets the same file. One takes it
+// out, and the other one is analyzed after the merge.
+func TestForecastTriggerStep_TakenOutForAnother(t *testing.T) {
+	p, e, east, c := inBase(t, addWish())
+	west, staging := east.DeepCopy(), east.DeepCopy()
+	west.Spec.Target.Cluster = "west"
+	staging.Namespace, staging.Spec.Target.Namespace, staging.Status.ForecastTrigger = "staging", "staging", nil
+	list := []*autoscalingv1alpha1.Tailoring{east, west, staging}
+	e.Others = func(_ context.Context, t *autoscalingv1alpha1.Tailoring) (out []autoscalingv1alpha1.Tailoring, _ error) {
+		for _, o := range list {
+			if o.TargetIdentity() != t.TargetIdentity() {
+				out = append(out, *o)
+			}
+		}
+		return out, nil
+	}
+	e.forecastTriggerStep(t.Context(), east, c, logr.Discard())
+	content, _ := p.File(east.Status.BranchName, triggerPath)
+	require.Equal(t, triggeredFile, content)
+	p.SetFile("main", triggerPath, content)
+	closePR(p, east, e.Now(), true)
+	for _, one := range []*autoscalingv1alpha1.Tailoring{west, east} {
+		e.forecastTriggerStep(t.Context(), one, c, logr.Discard())
+		assert.Equal(t, writer.ReasonSharedFile, one.Status.ForecastTrigger.Reason)
+	}
+	list = list[:2]
+	e.forecastTriggerStep(t.Context(), west, c, logr.Discard())
+	content, _ = p.File(west.Status.BranchName, triggerPath)
+	assert.Contains(t, content, "metrics-api", "it comes back by itself")
+	assert.Contains(t, content, "fallback:")
+}
+
 func TestForecastTriggerStep_InTheBaseBranch(t *testing.T) {
 	t.Run("kept without an address", func(t *testing.T) {
 		wish := addWish()
@@ -696,7 +839,13 @@ func TestForecastTriggerStep_InTheBaseBranch(t *testing.T) {
 		assert.Contains(t, p.PullRequests()[0].Title, "take the forecast trigger out")
 		content, _ := p.File(tl.Status.BranchName, triggerPath)
 		assert.Equal(t, triggeredFile, content)
-		assert.Nil(t, tl.Status.ForecastTrigger)
+		require.NotNil(t, tl.Status.ForecastTrigger)
+		assert.Empty(t, tl.Status.ForecastTrigger.State)
+		assert.Equal(t, tl.Status.PRNumber, tl.Status.ForecastTrigger.PRNumber)
+		commits := p.Commits()
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Equal(t, commits, p.Commits())
+		assert.Empty(t, tl.Status.ForecastTrigger.Reason, "it is on its way")
 
 		p.SetPRState(tl.Status.PRNumber, "closed", false)
 		p.DeleteBranch(tl.Status.BranchName)
@@ -708,7 +857,35 @@ func TestForecastTriggerStep_InTheBaseBranch(t *testing.T) {
 		later := e.Now().Add(365 * 24 * time.Hour)
 		e.Now = func() time.Time { return later }
 		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
-		assert.Len(t, p.PullRequests(), 2)
+		require.Len(t, p.PullRequests(), 2)
+		content, _ = p.File(tl.Status.BranchName, triggerPath)
+		p.SetFile("main", triggerPath, content)
+		closePR(p, tl, later, true)
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Nil(t, tl.Status.ForecastTrigger, "it is gone")
+	})
+	t.Run("turned off after another pull request was closed", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		tl.Status.PRNumber, tl.Status.PRState = 99, autoscalingv1alpha1.PRStateClosed
+		tl.Status.LastPRUpdateTime = &metav1.Time{Time: e.Now()}
+		*wish = TriggerWish{Want: TriggerRemove, ScaledObject: "api"}
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Len(t, p.PullRequests(), 1)
+	})
+	t.Run("turned off and closed, then another minReplicaCount", func(t *testing.T) {
+		wish := addWish()
+		p, e, tl, c := inBase(t, wish)
+		*wish = TriggerWish{Want: TriggerRemove, ScaledObject: "api", MinReplicas: 2}
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		closePR(p, tl, e.Now(), false)
+		wish.MinReplicas = 4
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		later := e.Now().Add(8 * 24 * time.Hour)
+		e.Now = func() time.Time { return later }
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Equal(t, triggeredFile, content)
 	})
 	t.Run("the open pull request is older", func(t *testing.T) {
 		for _, want := range []TriggerWant{TriggerAdd, TriggerRemove} {
@@ -760,6 +937,8 @@ func TestForecastTriggerStep_OutOfTheOpenPullRequest(t *testing.T) {
 		e.Now = func() time.Time { return later }
 		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
 		assert.Len(t, p.PullRequests(), 2, "after the cooldown")
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		assert.Contains(t, content, "fallback:")
 	})
 }
 

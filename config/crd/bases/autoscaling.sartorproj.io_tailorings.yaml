@@ -1154,8 +1154,9 @@ spec:
                   message:
                     type: string
                   prNumber:
-                    description: PRNumber and PRUrl are of the pull request while
-                      it is proposed.
+                    description: |-
+                      PRNumber and PRUrl are of the pull request that proposes it, or without a
+                      state, of the one that takes it out.
                     type: integer
                   prUrl:
                     type: string
@@ -1165,8 +1166,8 @@ spec:
                     type: string
                   replacedFallbackReplicas:
                     description: |-
-                      ReplacedFallbackReplicas is the number before that, which Git has until
-                      the pull request is merged.
+                      ReplacedFallbackReplicas is the number that Git has until the pull
+                      request that changes the fallback or takes it out is merged.
                     format: int32
                     type: integer
                   scaledObject:

@@ -106,6 +106,10 @@ const ReasonKedaTooOld = "KedaTooOld"
 // triggerReadWithin is how long KEDA may take to read a trigger for the first time.
 const triggerReadWithin = 10 * time.Minute
 
+// urgentWait is how long Sartor waits after somebody closed a change that can't wait for
+// the cooldown.
+const urgentWait = 24 * time.Hour
+
 // followTrigger notes what came of the trigger in c, a merged change. newer are the
 // changes after c.
 func (e *Engine) followTrigger(
@@ -258,7 +262,7 @@ func (e *Engine) forecastTriggerStep(
 		e.removeTrigger(ctx, t, c, req, wish, rec, &others, base, open, hasOpen, setReason, logger)
 		return
 	}
-	e.keepTrigger(ctx, t, c, req, wish, rec, base, open, hasOpen, setReason, logger)
+	e.keepTrigger(ctx, t, c, req, wish, rec, &others, base, open, hasOpen, setReason, logger)
 	if others.problem != "" {
 		setReason(writer.ReasonSharedFile, others.problem)
 	}
@@ -420,6 +424,9 @@ func (e *Engine) handRemoved(
 	if wish.Want == TriggerRemove || base.Found || open.Found {
 		return false
 	}
+	if others.foreign && rec.State != autoscalingv1alpha1.ForecastTriggerRemoved {
+		return false // Sartor takes it out itself then, maybe for another cluster.
+	}
 	explain := func() bool {
 		message := "The trigger was taken out of Git. Sartor doesn't add it " +
 			"again until autoscaling.forecast goes through off or show and back to write"
@@ -444,7 +451,7 @@ func (e *Engine) handRemoved(
 	case rec.State == autoscalingv1alpha1.ForecastTriggerInGit:
 		return removed()
 	case rec.State == autoscalingv1alpha1.ForecastTriggerProposed && rec.PRNumber != 0:
-		if e.closedLately(t, c, rec, setReason) {
+		if e.closedLately(t, c, rec, false, setReason) {
 			return true
 		}
 		// A merged one that the cluster had too was taken out since then.
@@ -457,22 +464,30 @@ func (e *Engine) handRemoved(
 }
 
 // closedLately reports whether the pull request with the last change of the trigger was
-// closed, and the cooldown isn't over.
+// closed, and the cooldown isn't over. An urgent change comes back after at most a day.
 func (e *Engine) closedLately(
-	t *autoscalingv1alpha1.Tailoring, c *collected, rec *autoscalingv1alpha1.ForecastTrigger,
+	t *autoscalingv1alpha1.Tailoring, c *collected, rec *autoscalingv1alpha1.ForecastTrigger, urgent bool,
 	setReason func(reason, message string),
 ) bool {
-	if rec.State != autoscalingv1alpha1.ForecastTriggerProposed || rec.PRNumber == 0 || t.Status.PRNumber != rec.PRNumber ||
+	if rec.PRNumber == 0 || t.Status.PRNumber != rec.PRNumber ||
 		t.Status.PRState != autoscalingv1alpha1.PRStateClosed || e.checkCooldownPeriod(t, c.atelier) {
 		return false
 	}
-	setReason("PullRequestClosed", fmt.Sprintf(
-		"%s was closed without merging. Sartor proposes the change of the trigger again after the cooldown",
-		PullRequestWording(&t.Status).Numbered(rec.PRNumber)))
+	when := "after the cooldown"
+	if urgent {
+		if last := t.Status.LastPRUpdateTime; last == nil || e.Clock().Sub(last.Time) >= urgentWait {
+			return false
+		}
+		when = "a day after the last one, or after the cooldown if that is shorter, because KEDA before 2.17 " +
+			"scales to the fallback when the agent doesn't answer once"
+	}
+	setReason("PullRequestClosed", fmt.Sprintf("%s was closed without merging. Sartor proposes the change of the trigger again %s",
+		PullRequestWording(&t.Status).Numbered(rec.PRNumber), when))
 	return true
 }
 
-// removeTrigger takes the trigger out. When it is gone, the record goes too.
+// removeTrigger takes the trigger out. When it is gone from the base branch, the record
+// goes too. Until then it knows Sartor's fallback, and which pull request takes it out.
 func (e *Engine) removeTrigger(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, req writeback.Request,
 	wish *TriggerWish, rec *autoscalingv1alpha1.ForecastTrigger, others *sameFile,
@@ -481,6 +496,7 @@ func (e *Engine) removeTrigger(
 	change := func(state writer.TriggerState) writer.TriggerChange {
 		return writer.TriggerChange{RemoveFallback: ownFallback(rec, state) || others.wrote(state)}
 	}
+	ours := rec.State == "" && rec.PRNumber != 0 && rec.PRNumber == t.Status.PRNumber
 	switch {
 	case wish.TooOld:
 		setReason(ReasonKedaTooOld, wish.Because)
@@ -489,15 +505,17 @@ func (e *Engine) removeTrigger(
 	}
 	switch {
 	case hasOpen && open.Found:
-		e.writeTrigger(ctx, t, c, req, wish, change(open), open, true, setReason, logger)
+		if e.writeTrigger(ctx, t, c, req, wish, change(open), open, true, setReason, logger) && !base.Found && wish.Because == "" {
+			t.Status.ForecastTrigger = nil
+		}
 	case base.Found && hasOpen && wish.Because != "":
 		// The reason says it already. The open one is the one that takes it out, or an older one.
+	case base.Found && hasOpen && ours:
+		setReason("", "")
 	case base.Found && hasOpen:
 		setReason("OpenPullRequest", "The open "+PullRequestWording(&t.Status).Name+" doesn't have the trigger, "+
 			"so taking it out of the base branch would not work through it. Sartor does it after it is merged or closed")
-	case base.Found && !wish.TooOld && t.Status.PRState == autoscalingv1alpha1.PRStateClosed && !e.checkCooldownPeriod(t, c.atelier):
-		setReason("PullRequestClosed", "The last "+PullRequestWording(&t.Status).Name+" was closed without merging. "+
-			"Sartor proposes taking the trigger out after the cooldown")
+	case base.Found && ours && e.closedLately(t, c, rec, wish.TooOld, setReason):
 	case base.Found:
 		e.writeTrigger(ctx, t, c, req, wish, change(base), base, false, setReason, logger)
 	default:
@@ -509,9 +527,13 @@ func (e *Engine) removeTrigger(
 // fallback Sartor wrote. With Keep it never adds one where there never was one.
 func (e *Engine) keepTrigger(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, req writeback.Request,
-	wish *TriggerWish, rec *autoscalingv1alpha1.ForecastTrigger,
+	wish *TriggerWish, rec *autoscalingv1alpha1.ForecastTrigger, others *sameFile,
 	base, open writer.TriggerState, hasOpen bool, setReason func(reason, message string), logger logr.Logger,
 ) {
+	if wish.URL == "" && wish.DropFallback {
+		// Without an answer, an old KEDA scales to the fallback, so that has to go now.
+		wish.URL = cmp.Or(open.URL, base.URL)
+	}
 	if wish.Want == TriggerKeep && wish.URL == "" {
 		// The agent has no address (yet): leave Git alone, only follow it.
 		switch {
@@ -550,13 +572,15 @@ func (e *Engine) keepTrigger(
 		setReason(ReasonKedaTooOld, wish.FallbackProblem)
 		return
 	}
-	change, needed := desiredChange(req, wish, rec, state)
+	change, needed := desiredChange(req, wish, rec, others, state)
 	if !needed {
 		e.recordFromState(t, wish, rec, state, onOpen)
 		return
 	}
-	// A fallback that an old KEDA scales to can't wait.
-	if !change.RemoveFallback && e.closedLately(t, c, rec, setReason) {
+	// A fallback that an old KEDA scales to can't wait long, and not because of a pull
+	// request that was about something else.
+	urgent := change.RemoveFallback
+	if (!urgent || rec.FallbackReplicas == nil) && e.closedLately(t, c, rec, urgent, setReason) {
 		return
 	}
 	e.writeTrigger(ctx, t, c, req, wish, change, state, onOpen, setReason, logger)
@@ -567,17 +591,19 @@ func (e *Engine) keepTrigger(
 // or memory and KEDA is new enough. Somebody else's fallback, and one that was taken
 // out, stay.
 func desiredChange(
-	req writeback.Request, wish *TriggerWish, rec *autoscalingv1alpha1.ForecastTrigger, state writer.TriggerState,
+	req writeback.Request, wish *TriggerWish, rec *autoscalingv1alpha1.ForecastTrigger, others *sameFile,
+	state writer.TriggerState,
 ) (writer.TriggerChange, bool) {
 	change := writer.TriggerChange{URL: wish.URL}
 	ours := ownFallback(rec, state)
 	if !req.TriggerPlace(autoscalingv1alpha1.AutoscalerKindScaledObject, wish.ScaledObject).IsHelmValues() {
 		switch {
-		case ours && (!state.Only || wish.DropFallback):
+		case ours && !state.Only, wish.DropFallback && (ours || others.wrote(state)):
+			// The one that wrote it can be paused or off, and leave it there.
 			change.RemoveFallback = true
 		case ours && *state.Fallback != fallbackPods(wish):
 			change.Fallback = new(fallbackPods(wish))
-		case !state.HasFallback && state.Only && rec.FallbackReplicas == nil && !wish.NoFallback:
+		case !state.HasFallback && state.Only && (!state.Found || rec.FallbackReplicas == nil) && !wish.NoFallback:
 			change.Fallback = new(fallbackPods(wish))
 		}
 	}
@@ -615,18 +641,21 @@ func (e *Engine) recordFromState(
 		}
 	case state.Fallback != nil:
 		rec.FallbackReplicas, rec.ReplacedFallbackReplicas = nil, nil // Somebody else's fallback.
+	case !onOpen:
+		rec.ReplacedFallbackReplicas = nil
 	}
 	rec.Reason, rec.Message = "", ""
 }
 
-// writeTrigger writes the change through writeToGit and records the outcome.
+// writeTrigger writes the change through writeToGit, records the outcome, and reports
+// whether that worked.
 // state is what Git has, and onOpen says that the change goes into the open pull
 // request.
 func (e *Engine) writeTrigger(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, req writeback.Request,
 	wish *TriggerWish, change writer.TriggerChange, state writer.TriggerState, onOpen bool,
 	setReason func(reason, message string), logger logr.Logger,
-) {
+) (ok bool) {
 	edit := triggerEdit(req, wish, change, state)
 	req.Trigger = edit
 	result, err := e.applyTriggerToGit(ctx, t, c.atelier, req, onOpen)
@@ -642,7 +671,7 @@ func (e *Engine) writeTrigger(
 			logger.Error(err, "Could not write the forecast trigger to Git")
 			setReason("WriteFailed", err.Error())
 		}
-		return
+		return false
 	}
 	switch result.Outcome {
 	case writeback.OutcomeCreated:
@@ -653,12 +682,18 @@ func (e *Engine) writeTrigger(
 		}
 	}
 	if wish.Want == TriggerRemove {
-		if rec := t.Status.ForecastTrigger; wish.Because != "" {
-			*rec = autoscalingv1alpha1.ForecastTrigger{ScaledObject: rec.ScaledObject, Reason: rec.Reason, Message: rec.Message}
-		} else {
+		rec := t.Status.ForecastTrigger
+		rec.State, rec.URL, rec.PRNumber, rec.PRUrl = "", "", 0, ""
+		if wish.Because == "" {
+			rec.Reason, rec.Message = "", ""
+		}
+		switch {
+		case result.PR != nil:
+			rec.PRNumber, rec.PRUrl = result.PR.Number, result.PR.URL
+		case wish.Because == "":
 			t.Status.ForecastTrigger = nil
 		}
-		return
+		return true
 	}
 	rec := e.triggerRecord(t, wish)
 	if change.Fallback != nil && rec.ReplacedFallbackReplicas == nil && ownFallback(rec, state) {
@@ -667,7 +702,10 @@ func (e *Engine) writeTrigger(
 	rec.URL = wish.URL
 	switch {
 	case change.RemoveFallback:
-		rec.FallbackReplicas, rec.ReplacedFallbackReplicas = nil, nil
+		if result.PR != nil && rec.ReplacedFallbackReplicas == nil {
+			rec.ReplacedFallbackReplicas = state.Fallback // The base branch still has it.
+		}
+		rec.FallbackReplicas = nil
 	case change.Fallback != nil:
 		rec.FallbackReplicas = change.Fallback
 	}
@@ -687,6 +725,7 @@ func (e *Engine) writeTrigger(
 	}
 	rec.Reason, rec.Message = "", ""
 	logger.Info("Wrote the forecast trigger to Git", "outcome", result.Outcome, "scaledObject", wish.ScaledObject)
+	return true
 }
 
 // applyTriggerToGit is writeback.ApplyTrigger through writeToGit, like
