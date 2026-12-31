@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -77,30 +78,48 @@ func AgentBlocks(place *clusters.Place, w policies.Workload) (blocks []policies.
 // RequesterUnknown is the block of a workload whose policies or override somebody unknown edited, or
 // nil. matching and o are those in force.
 func (f *Fleet) RequesterUnknown(ctx context.Context, w policies.Workload, matching []policies.Policy, o *policies.Override) (*policies.Block, error) {
-	e, err := approval.UnknownEdit(ctx, f.DB, w, matching, o)
-	if err != nil || e == nil {
+	unknown, err := approval.UnknownEdits(ctx, f.DB, w, matching, o)
+	if err != nil || len(unknown) == 0 {
 		return nil, err
 	}
-	what, did, way := "The override of the workload", "last saved", wayOut
-	if e.Policy != "" {
-		what = "The policy " + e.Policy
+	return &policies.Block{Code: policies.BlockRequesterUnknown, Message: unknownText(unknown)}, nil
+}
+
+// unknownText says which edits nobody knows the author of, and what to do about it.
+func unknownText(edits []policies.Edit) string {
+	const most = 50 // A message can't have any length.
+	removed := false
+	var list []string
+	for _, e := range edits {
+		what, did := "the override of the workload", "saved"
+		if e.Policy != "" {
+			what = "the policy " + e.Policy
+		}
+		if e.Deleted {
+			did, removed = "removed", true
+		}
+		list = append(list, fmt.Sprintf("%s (%s on %s)", what, did, e.At.Format(time.DateOnly)))
 	}
-	if e.Deleted {
-		did, way = "removed", wayOut+". You can remove it then"
+	if more := len(list) - most; more > 0 {
+		list = append(list[:most], fmt.Sprintf("%d more", more))
 	}
-	return &policies.Block{Code: policies.BlockRequesterUnknown, Message: fmt.Sprintf("%s was %s with a key on %s, and nobody knows who that was, "+
-		"so nobody can be kept from approving their own change. %s", what, did, e.At.Format(time.DateOnly), way)}, nil
+	names := list[0]
+	if n := len(list) - 1; n > 0 {
+		names = strings.Join(list[:n], ", ") + " and " + list[n]
+	}
+	way := "Save each of them again, signed in or with a personal token. It can stay as it is"
+	if removed {
+		way += ". What was removed can be removed again after that"
+	}
+	return fmt.Sprintf("Nobody knows who last changed %s, because that was done with a key. So nobody can be kept from approving their own change. "+
+		"%s. Or let a policy allow people to approve what they asked for. A pipeline that saves policies or overrides needs a personal token too", names, way)
 }
 
 // requesterUnknown is why nobody can approve a change that somebody unknown asked for.
 func (g *gitLog) requesterUnknown() *engine.NotAllowedError {
 	return refuse(engine.ReasonRequesterUnknown, nothing(g.agent)+": nobody knows who asked for the change, so nobody can be kept from approving their own. "+
-		"Ask again signed in, with a personal token, or with a key that a signed-in person created. The policies and the override of the workload "+
-		"have to be saved that way too", 0)
+		"Ask again signed in or with a personal token. The policies and the override of the workload have to be saved that way too", 0)
 }
-
-const wayOut = "Save it again signed in, with a personal token, or with a key that a signed-in person created, " +
-	"or let a policy allow people to approve what they asked for"
 
 // forAgent puts into d what an agent needs to apply the changes of w, whose object is nil if it
 // isn't known. It returns what keeps it from that.

@@ -56,3 +56,6 @@ CREATE TABLE seen_brakes (
     PRIMARY KEY (cluster_id, namespace)
 );
 CREATE INDEX cluster_objects_applied ON cluster_objects (cluster_id, namespace) WHERE kind = 'AppliedResources';
+
+-- The next edit of a policy by somebody known, after somebody unknown replaced or removed this version.
+ALTER TABLE former_rules ADD COLUMN taken_over jsonb;

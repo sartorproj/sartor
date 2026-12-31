@@ -136,10 +136,14 @@ It needs all of these, and `writeBack.blockedBy` in `…/effective-settings` say
 - [`--enable-git-writeback`](agent.md#pull-requests) of the server. Despite its name, this flag allows all changes, also those without Git. A Git provider that works isn't needed, and neither is `writeBack`
 - [Sign-in](sign-in.md), and somebody with the role `approver` or `admin` for the namespace. Otherwise the server refuses the policy with `409` and `approvals_unavailable`
 
-**Somebody has to approve each change,** also when no policy says so. A policy with `agent` can't have `approval.required: false`, and an approval counts for at most 24 hours. The rest is as described under [approvals](#approvals), with one more rule: when nobody knows who asked for a change, nobody can approve it, because it could be their own request. That is so when they asked over MCP, or last saved or removed the override or a policy that applies, with an API key that no signed-in person created. In the case of the override or a policy, the workload has `requesterUnknown` in `blockedBy`, and its message names it. Save it again while you are signed in or with a [personal token](sign-in.md#personal-tokens), or allow it with the guardrail `"approval": {"required": true, "allowSelf": true}`.
+**Somebody has to approve each change,** also when no policy says so. A policy with `agent` can't have `approval.required: false`, and an approval counts for at most 24 hours. The rest is as described under [approvals](#approvals), with one more rule: when nobody knows who asked for a change, nobody can approve it, because it could be their own request. That is so when they asked over MCP with an API key, or used one to save or remove the override or a policy that applies or did so before. In the case of the override or a policy, the workload has `requesterUnknown` in `blockedBy`, and its message names all of them:
 
-> [!WARNING]
-> Sartor can't notice when somebody uses a key that another person created. The one who created it counts as the one who asked.
+- **Save each of them again,** while you are signed in or with a [personal token](sign-in.md#personal-tokens). It can stay as it is. You then count as the one who changed it, so somebody else has to approve what comes of it. Look at it before you do that.
+- **For a policy that doesn't apply to the workload any more,** because a key turned it off or changed its scope, this helps too, and so does removing it. When a key has removed something, save it once more. You can remove it again after that.
+- **A pipeline that saves policies or overrides** needs a personal token. With an API key, each change of their content blocks the workloads again. Sending the same content with a key doesn't.
+- **Or allow it** with the guardrail `"approval": {"required": true, "allowSelf": true}`.
+
+After an update from a version without approvals, this is so for everything that was last saved with a key. Only changes without Git wait for it.
 
 **After the approval,** the agent changes one running pod. If that does well for 10 minutes, the others follow, and new pods start with the values. `applied` of the change says how far it is and why some pods don't have them yet. The workload itself stays as it is. So Git and the cluster differ until somebody changes the file, and Argo CD or Flux don't show it.
 
@@ -204,6 +208,6 @@ The Tailoring decides about `writeBack` and the strategy, so an override of a wo
 
 ## Changing what exists
 
-`PUT` replaces everything. To change a policy or an override, send the `ETag` you got with it as `If-Match`. Without it the answer is `428`, and with an old one `412`, so nobody overwrites what somebody else has just saved. `If-None-Match: *` only creates. Putting the same content again changes nothing.
+`PUT` replaces everything. To change a policy or an override, send the `ETag` you got with it as `If-Match`. Without it the answer is `428`, and with an old one `412`, so nobody overwrites what somebody else has just saved. `If-None-Match: *` only creates. Putting the same content again changes nothing. There is one exception: if it was last saved with an API key, and you are signed in or use a personal token, you count as the one who saved it from then on, and it has a new `ETag`.
 
 Each change is in the [audit events](webhooks.md#audit-events), with who made it.

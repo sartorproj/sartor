@@ -18,6 +18,7 @@ package policies
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -48,9 +49,38 @@ func (c *Content) sizes() bool {
 	return c.Mode != "" || c.Preset != "" || !reflect.ValueOf(c.Settings).IsZero() || !reflect.ValueOf(rails).IsZero()
 }
 
+// PersonBehind returns the person that what a does counts for: a itself, or who created its API key.
+// It returns nil if nobody knows.
+func PersonBehind(ctx context.Context, tx pgx.Tx, a actor.Actor) (*actor.Actor, error) {
+	if a.Kind == actor.APIKey && a.ID != "" {
+		var creator actor.Actor
+		err := tx.QueryRow(ctx, "SELECT created_by FROM api_keys WHERE id = $1", a.ID).Scan(&creator)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		a = creator
+	}
+	if a.Kind != actor.Person || a.ID == "" {
+		return nil, nil
+	}
+	return &a, nil
+}
+
+// answersFor tells whether who saves something now, as it is, has to be recorded for it: when it is
+// known who that is, and not who saved it last.
+func answersFor(ctx context.Context, tx pgx.Tx, last *Revision) (bool, error) {
+	if who, err := PersonBehind(ctx, tx, last.UpdatedBy); err != nil || who != nil {
+		return false, err
+	}
+	who, err := PersonBehind(ctx, tx, actor.From(ctx))
+	return who != nil, err
+}
+
 // EditsOf returns the edits that can be the cause of a change of w: the last one of each policy in
 // matching that does more than to require an approval, that of the override o, which can be nil,
-// and what was replaced or removed not long ago. tx is that of Locked.
+// and what was replaced or removed not long ago. When nobody knows who replaced or removed a policy,
+// it also has the next edit of the policy by somebody known, whatever that one was for.
+// tx is that of Locked.
 func EditsOf(ctx context.Context, tx pgx.Tx, w Workload, matching []Policy, o *Override) ([]Edit, error) {
 	edits := []Edit{}
 	add := func(e Edit) {
@@ -67,7 +97,7 @@ func EditsOf(ctx context.Context, tx pgx.Tx, w Workload, matching []Policy, o *O
 	if o != nil {
 		add(Edit{At: o.Revision.UpdatedAt, By: o.Revision.UpdatedBy})
 	}
-	rows, err := tx.Query(ctx, `SELECT policy, scope, edited_at, edited_by, replaced_at, replaced_by, deleted FROM former_rules
+	rows, err := tx.Query(ctx, `SELECT policy, scope, edited_at, edited_by, replaced_at, replaced_by, deleted, taken_over FROM former_rules
 		WHERE replaced_at > now() - $2::interval AND (workload IS NULL OR workload = $1) ORDER BY id DESC`, w, editsCount)
 	if err != nil {
 		return nil, err
@@ -76,13 +106,17 @@ func EditsOf(ctx context.Context, tx pgx.Tx, w Workload, matching []Policy, o *O
 	for rows.Next() {
 		var scope *Scope
 		var before, after Edit
-		if err := rows.Scan(&before.Policy, &scope, &before.At, &before.By, &after.At, &after.By, &after.Deleted); err != nil {
+		var next *Edit
+		if err := rows.Scan(&before.Policy, &scope, &before.At, &before.By, &after.At, &after.By, &after.Deleted, &next); err != nil {
 			return nil, err
 		}
 		if scope != nil && !scope.Matches(w) {
 			continue
 		}
 		after.Policy = before.Policy
+		if next != nil {
+			add(*next)
+		}
 		add(after)
 		add(before)
 	}
@@ -91,21 +125,54 @@ func EditsOf(ctx context.Context, tx pgx.Tx, w Workload, matching []Policy, o *O
 
 // keepFormer remembers who edited a policy or an override that is replaced or deleted in tx, and
 // who does that. It is a policy when scope isn't nil.
-func keepFormer(ctx context.Context, tx pgx.Tx, policy string, scope *Scope, w *Workload, was Revision, deleted bool) error {
+func keepFormer(ctx context.Context, tx pgx.Tx, scope *Scope, w *Workload, was Revision, now Edit) error {
 	if _, err := tx.Exec(ctx, "DELETE FROM former_rules WHERE replaced_at <= now() - $1::interval", editsCount); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO former_rules (policy, scope, workload, edited_at, edited_by, replaced_by, deleted)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`, policy, scope, w, was.UpdatedAt, was.UpdatedBy, actor.From(ctx), deleted)
+	_, err := tx.Exec(ctx, `INSERT INTO former_rules (policy, scope, workload, edited_at, edited_by, replaced_at, replaced_by, deleted)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, now.Policy, scope, w, was.UpdatedAt, was.UpdatedBy, now.At, now.By, now.Deleted)
 	if err != nil {
 		return fmt.Errorf("keeping who changed it: %w", err)
 	}
 	return nil
 }
 
-func (p *Policy) keepFormer(ctx context.Context, tx pgx.Tx, deleted bool) error {
+// keepFormer is that of a policy, which now replaces or deletes.
+func (p *Policy) keepFormer(ctx context.Context, tx pgx.Tx, now Edit) error {
 	if !p.Enabled || !p.sizes() {
 		return nil
 	}
-	return keepFormer(ctx, tx, p.Name, &p.Scope, nil, p.Revision, deleted)
+	return keepFormer(ctx, tx, &p.Scope, nil, p.Revision, now)
+}
+
+// takeOver makes now, if it is known who that is, the one that counts for former versions of the
+// policy that were replaced or removed by somebody unknown. The policy doesn't have to be for the
+// same workloads any more, so keepFormer alone wouldn't tell.
+func takeOver(ctx context.Context, tx pgx.Tx, now Edit) error {
+	if who, err := PersonBehind(ctx, tx, now.By); err != nil || who == nil {
+		return err
+	}
+	type former struct {
+		ID int64
+		By actor.Actor
+	}
+	rows, err := tx.Query(ctx, "SELECT id, replaced_by FROM former_rules WHERE policy = $1 AND scope IS NOT NULL AND taken_over IS NULL", now.Policy)
+	if err != nil {
+		return err
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[former])
+	if err != nil {
+		return err
+	}
+	for _, f := range list {
+		if who, err := PersonBehind(ctx, tx, f.By); err != nil {
+			return err
+		} else if who != nil {
+			continue
+		}
+		if _, err := tx.Exec(ctx, "UPDATE former_rules SET taken_over = $2 WHERE id = $1", f.ID, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }

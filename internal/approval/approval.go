@@ -17,10 +17,12 @@ limitations under the License.
 package approval
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -138,15 +140,12 @@ func RequestersOf(ctx context.Context, tx pgx.Tx, by actor.Actor, edits []polici
 			continue
 		}
 		r.add(a)
-		creator := actor.Actor{}
-		if a.Kind == actor.APIKey && a.ID != "" {
-			err := tx.QueryRow(ctx, "SELECT created_by FROM api_keys WHERE id = $1", a.ID).Scan(&creator)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return r, err
-			}
+		creator, err := policies.PersonBehind(ctx, tx, a)
+		if err != nil {
+			return r, err
 		}
-		if creator.Kind == actor.Person && creator.ID != "" {
-			r.add(creator)
+		if creator != nil {
+			r.add(*creator)
 		} else {
 			r.Unknown = true
 		}
@@ -166,13 +165,14 @@ func AgentRequestersOf(ctx context.Context, tx pgx.Tx, by actor.Actor, edits []p
 	if err != nil {
 		return all, err
 	}
-	unknown, err := unknownEdit(ctx, tx, edits)
-	all.Unknown = asking.Unknown || unknown != nil
+	unknown, err := unknownEdits(ctx, tx, edits)
+	all.Unknown = asking.Unknown || len(unknown) > 0
 	return all, err
 }
 
-// unknownEdit returns an edit of somebody unknown that nobody known has replaced since, or nil.
-func unknownEdit(ctx context.Context, tx pgx.Tx, edits []policies.Edit) (*policies.Edit, error) {
+// unknownEdits returns the last edit of each policy, and of the override, that somebody unknown edited
+// and nobody known has edited since.
+func unknownEdits(ctx context.Context, tx pgx.Tx, edits []policies.Edit) ([]policies.Edit, error) {
 	known := map[string]time.Time{} // by policy
 	var unknown []policies.Edit
 	for _, e := range edits {
@@ -186,25 +186,24 @@ func unknownEdit(ctx context.Context, tx pgx.Tx, edits []policies.Edit) (*polici
 			known[e.Policy] = e.At
 		}
 	}
-	for _, e := range unknown {
-		if !known[e.Policy].After(e.At) {
-			return &e, nil
-		}
-	}
-	return nil, nil
+	slices.SortStableFunc(unknown, func(a, b policies.Edit) int {
+		return cmp.Or(strings.Compare(a.Policy, b.Policy), b.At.Compare(a.At))
+	})
+	unknown = slices.CompactFunc(unknown, func(a, b policies.Edit) bool { return a.Policy == b.Policy })
+	return slices.DeleteFunc(unknown, func(e policies.Edit) bool { return known[e.Policy].After(e.At) }), nil
 }
 
-// UnknownEdit returns an edit because of which an agent can't change w, as nobody knows who made it,
-// or nil. matching and o are the policies and the override of w; o can be nil.
-func UnknownEdit(
+// UnknownEdits returns the edits because of which an agent can't change w, as nobody knows who made
+// them, at most one of each policy and of the override. matching and o are those of w; o can be nil.
+func UnknownEdits(
 	ctx context.Context, db *database.DB, w policies.Workload, matching []policies.Policy, o *policies.Override,
-) (unknown *policies.Edit, err error) {
+) (unknown []policies.Edit, err error) {
 	err = db.InTx(ctx, func(tx pgx.Tx) error {
 		edits, err := policies.EditsOf(ctx, tx, w, matching, o)
 		if err != nil {
 			return err
 		}
-		unknown, err = unknownEdit(ctx, tx, edits)
+		unknown, err = unknownEdits(ctx, tx, edits)
 		return err
 	})
 	return unknown, err

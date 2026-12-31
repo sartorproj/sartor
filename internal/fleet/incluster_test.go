@@ -482,15 +482,13 @@ func TestAttack_InClusterApproveOwn(t *testing.T) {
 	}
 	t.Run("with an override of a key", func(t *testing.T) {
 		a := newApplying(t, withAgent)
-		a.override(`{"settings": {"minChangePercent": 1}}`)
-		_, err := a.db.Exec(t.Context(), "UPDATE workload_overrides SET updated_by = $1, revision = revision + 1", actor.Actor{Kind: actor.APIKey, ID: "gone", Name: "ci"})
-		require.NoError(t, err)
+		a.saveOverride(ci)
 		s := a.analyzeNow()
 		assert.Equal(t, engine.ReasonRequesterUnknown, readyCondition(t, s).Reason)
-		assert.Contains(t, readyCondition(t, s).Message, "Save it again signed in")
+		assert.Contains(t, readyCondition(t, s).Message, "Save each of them again")
 		assert.Zero(t, a.count("approvals"))
 
-		a.overrideAgain(ann)
+		a.saveOverride(person(ann))
 		a.analyzeNow()
 		require.ErrorIs(t, a.decide(ann, a.request(), true), approval.ErrOwn)
 		require.NoError(t, a.decide(bob, a.request(), true))
@@ -506,12 +504,6 @@ func TestAttack_InClusterApproveOwn(t *testing.T) {
 		a.apply()
 		assert.Len(t, a.sent(), 1)
 	})
-}
-
-func (a *applying) overrideAgain(who string) {
-	a.t.Helper()
-	_, err := a.db.Exec(a.t.Context(), "UPDATE workload_overrides SET updated_by = $1, revision = revision + 1", person(who))
-	require.NoError(a.t, err)
 }
 
 // TestInCluster_Lost loses a message or its answer.

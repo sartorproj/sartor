@@ -350,7 +350,9 @@ paths:
       summary: Create or replace the override of a workload
       description: |
         Needs the role `operator`. What is left out isn't set any more. Sending the
-        same again changes nothing. The override wins over policies but not over
+        same again changes nothing, unless it was last saved with an API key and a
+        person sends it, signed in or with a personal token: then it is theirs, with
+        a new `ETag`. The override wins over policies but not over
         what the Tailoring sets, and guardrails still apply.
 
         To change one that exists, send its `ETag` as `If-Match`. Without it the
@@ -765,7 +767,9 @@ paths:
       summary: Create or replace a policy
       description: |
         Needs the role `admin`. What is left out isn't set any more. Sending the
-        same again changes nothing. Workloads get the new settings with their next
+        same again changes nothing, unless it was last saved with an API key and a
+        person sends it, signed in or with a personal token: then it is theirs, with
+        a new `ETag`. Workloads get the new settings with their next
         analysis, which starts within a few minutes.
 
         To change one that exists, send its `ETag` as `If-Match`. Without it the
@@ -5308,7 +5312,8 @@ components:
                       `ignored` by the label of the last pull request, `clusterUnavailable`,
                       `signInRequired` when a policy requires an approval and nobody can sign in,
                       `noApprover` when nobody can approve what the agent would apply,
-                      `requesterUnknown` when nobody knows who last saved or removed the override or a policy of such a workload,
+                      `requesterUnknown` when nobody knows who last saved or removed the override or policies of such a workload
+                      (the message names all of them, and each has to be saved again, signed in or with a personal token),
                       `agentCannotApply`, `kindNotSupported`, `kubernetesTooOld`, `changesPaused`, `changesStopped`,
                       or `controllerRunning` while a controller in a cluster does the
                       analysis, which knows neither policies nor overrides. There
