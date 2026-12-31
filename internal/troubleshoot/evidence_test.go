@@ -183,7 +183,7 @@ func TestCause(t *testing.T) {
 
 func TestCovered_Gaps(t *testing.T) {
 	at := time.Now()
-	var gaps []clusterchanges.Gap
+	gaps := make([]clusterchanges.Gap, 0, 5)
 	for i := range 5 {
 		from, to := at.Add(-time.Duration(2*i+1)*time.Hour), at.Add(-time.Duration(2*i)*time.Hour)
 		gaps = append(gaps, clusterchanges.Gap{From: &from, To: &to, Reason: clusterchanges.AgentAway})
