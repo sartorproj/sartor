@@ -78,6 +78,14 @@ type Placer interface {
 	DefaultCluster() (cluster, setting string)
 }
 
+// Locator is for receivers that find the cluster of an alert in its labels. Alerts whose
+// cluster or workload isn't known are then matched again when more is known, and not only
+// when the service sends them again.
+type Locator interface {
+	// ClusterOf returns the cluster that a signal with these labels has, or "".
+	ClusterOf(labels map[string]string) string
+}
+
 // Options configure Alerts.
 type Options struct {
 	DB           *database.DB
@@ -96,6 +104,9 @@ type Alerts struct {
 	doors map[string]*door
 	// started is when this server did. Nothing is missing before it had time to come.
 	started time.Time
+	// placedWith is what was known when all alerts were last matched. Only PlaceJob,
+	// which never runs twice at a time, uses it.
+	placedWith string
 }
 
 // New returns the alerts in a database.

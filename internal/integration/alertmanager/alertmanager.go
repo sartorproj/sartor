@@ -105,6 +105,11 @@ func (*instance) Repeats() bool { return true }
 // DefaultCluster is that of alerts without the label. See alerts.Placer.
 func (i *instance) DefaultCluster() (cluster, setting string) { return i.cluster, varCluster }
 
+// ClusterOf implements alerts.Locator.
+func (i *instance) ClusterOf(labels map[string]string) string {
+	return first(labels[i.clusterLabel], i.cluster)
+}
+
 // Verify implements integration.Receiver.
 func (i *instance) Verify(h http.Header, _ []byte, _ time.Time) error { return i.VerifyHeaders(h) }
 
@@ -193,7 +198,7 @@ func (i *instance) signal(a alert, groupKey string) (integration.Signal, bool) {
 		Severity: severityOf(a.Labels["severity"]), Labels: a.Labels, StartsAt: known(a.StartsAt), SourceURL: secure(a.GeneratorURL),
 		Title:       first(a.Annotations["summary"], a.Annotations["title"], a.Labels["alertname"], "Alert without a name"),
 		Description: first(a.Annotations["description"], a.Annotations["message"]),
-		Cluster:     first(a.Labels[i.clusterLabel], i.cluster),
+		Cluster:     i.ClusterOf(a.Labels),
 	}
 	switch a.Status {
 	case "firing":

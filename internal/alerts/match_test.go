@@ -16,11 +16,13 @@ limitations under the License.
 package alerts
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -30,6 +32,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/targetkind"
+	"github.com/sartorproj/sartor/internal/visible"
 )
 
 func TestSubjectOf(t *testing.T) {
@@ -205,49 +208,134 @@ func TestMatch_DefaultCluster(t *testing.T) {
 	assert.Equal(t, "west", f.list()[0].Cluster, "the alert knows better")
 }
 
-// A cluster can be added, or its agent connected, after the first alerts.
+// A cluster can be added, or its agent connected, after the first alerts. Nobody may read
+// then that something is over that still fires.
 func TestMatch_KnownLater(t *testing.T) {
+	about := func(deployment string) map[string]string {
+		return labels("cluster", "east", "namespace", "shop", "deployment", deployment)
+	}
+	for name, again := range map[string]func(*fixture, string){
+		"sent again": func(f *fixture, body string) { f.alertmanager(body) },
+		"by the job": func(f *fixture, _ string) { f.placed() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			body := func() string {
+				return amBody("g", amAlert{"f1", about("web"), time.Hour, firing}, amAlert{"f2", about("web"), time.Hour, firing})
+			}
+			f.alertmanager(body())
+			id := f.one().ID
+			f.agent("east", false)
+			again(f, body())
+			a := f.one()
+			assert.Equal(t, []string{id, "east", "", "The agent of the cluster has not sent its workloads yet"}, []string{a.ID, a.Cluster, a.Name, a.Unmatched})
+
+			f.exec("UPDATE agents SET snapshot_at = now()")
+			f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+			for range 2 {
+				again(f, body())
+				a = f.one()
+				assert.Equal(t, []string{id, "east", "web", "", "firing"}, []string{a.ID, a.Cluster, a.Name, a.Unmatched, a.State})
+			}
+			f.exec("DELETE FROM cluster_objects")
+			f.exec("UPDATE agents SET snapshot_at = now()")
+			again(f, body())
+			assert.Equal(t, "web", f.one().Name, "it isn't forgotten again")
+			f.alertmanager(amBody("g", amAlert{"f3", about("web"), time.Hour, firing}))
+			assert.Len(t, f.list(), 2, "nothing says anymore that this is the same")
+			assert.Equal(t, []string{"alert.fired", "cluster.create", "alert.fired"}, f.events())
+
+			f.alertmanager(amBody("g", amAlert{"f1", about("web"), time.Hour, 0}, amAlert{"f2", about("web"), time.Hour, 0}))
+			d, err := f.Get(t.Context(), visible.Everything(), id)
+			require.NoError(t, err)
+			assert.Equal(t, "resolved", d.State)
+		})
+	}
+}
+
+func TestMatch_KnownLater_SeveralWorkloads(t *testing.T) {
 	f := newFixture(t)
 	about := func(deployment string) map[string]string {
 		return labels("cluster", "east", "namespace", "shop", "deployment", deployment)
 	}
-	fire := func() {
-		t.Helper()
-		f.alertmanager(amBody("g", amAlert{"f1", about("web"), time.Hour, firing}, amAlert{"f2", about("api"), time.Hour, firing}, amAlert{"f3", about("gone"), time.Hour, firing}))
+	f.agent("east", false)
+	send := func() {
+		f.alertmanager(amBody("g", amAlert{"f1", about("web"), time.Hour, firing}, amAlert{"f2", about("web"), time.Hour, firing},
+			amAlert{"f3", about("api"), time.Hour, firing}, amAlert{"f4", about("gone"), time.Hour, firing}))
 	}
-	state := func() map[string]string {
+	send()
+	id := f.one().ID
+	names := func() map[string]int {
 		t.Helper()
-		out := map[string]string{}
+		out := map[string]int{}
 		for _, a := range f.list() {
-			out[a.Cluster+"/"+a.Name] = fmt.Sprint(a.State, " ", a.Generation)
+			assert.Equal(t, "firing", a.State)
+			assert.EqualValues(t, 1, a.Generation)
+			assert.Equal(t, a.ID == id, a.Name == "", "the alert goes on for what isn't known")
+			out[a.Name] = a.SignalCount
 		}
 		return out
 	}
-	fire()
-	assert.Equal(t, map[string]string{"/": "firing 1"}, state())
-	f.agent("east", false)
-	fire()
-	assert.Equal(t, map[string]string{"/": "resolved 1", "east/": "firing 1"}, state(), "keys for the cluster see it from now on")
 	f.exec("UPDATE agents SET snapshot_at = now()")
 	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
 	f.object(groupApps, "v1", kindDeployment, "shop", "api", nil, nil)
-	want := map[string]string{"/": "resolved 1", "east/": "firing 1", "east/web": "firing 1", "east/api": "firing 1"}
-	for range 3 {
-		fire()
-		assert.Equal(t, want, state())
+	want := map[string]int{"web": 2, "api": 1, "": 1}
+	f.placed()
+	assert.Equal(t, want, names())
+	assert.Equal(t, "No workload found in labels: namespace=shop, deployment=gone", f.detail(id).Unmatched, "the reason is up to date")
+	send()
+	assert.Equal(t, want, names())
+	assert.Equal(t, []string{"cluster.create", "alert.fired", "alert.fired", "alert.fired"}, f.events())
+
+	// When all are known, the alert is about what most of them are about.
+	f = newFixture(t)
+	f.agent("east", false)
+	f.alertmanager(amBody("g", amAlert{"f1", about("web"), time.Hour, firing}, amAlert{"f2", about("web"), time.Hour, firing}, amAlert{"f3", about("api"), time.Hour, firing}))
+	id = f.one().ID
+	f.exec("UPDATE agents SET snapshot_at = now()")
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.object(groupApps, "v1", kindDeployment, "shop", "api", nil, nil)
+	f.placed()
+	assert.Len(t, f.list(), 2)
+	assert.Equal(t, "web", f.detail(id).Name)
+	assert.NotContains(t, f.events(), "alert.resolved")
+}
+
+// The alert for the workload can be there already, from a delivery with only new signals.
+func TestMatch_KnownLater_BothFire(t *testing.T) {
+	f := newFixture(t)
+	about := labels("cluster", "east", "namespace", "shop", "deployment", "web")
+	f.alertmanager(amBody("g", amAlert{"f1", about, time.Hour, firing}))
+	id := f.one().ID
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.alertmanager(amBody("g", amAlert{"f2", about, time.Hour, firing}))
+	f.placed()
+	f.alertmanager(amBody("g", amAlert{"f1", about, time.Hour, firing}, amAlert{"f2", about, time.Hour, firing}, amAlert{"f3", about, time.Hour, firing}))
+	list := f.list()
+	require.Len(t, list, 2)
+	for _, a := range list {
+		assert.Equal(t, []string{"firing", "web"}, []string{a.State, a.Name})
 	}
+	assert.Equal(t, 1, f.detail(id).SignalCount)
+	assert.NotContains(t, f.events(), "alert.resolved")
+}
 
-	f.exec("DELETE FROM cluster_objects")
-	fire()
-	assert.Equal(t, want, state(), "it isn't forgotten again")
-
-	ended := amAlert{"f1", about("web"), time.Hour, time.Minute}
-	f.alertmanager(amBody("g", ended))
-	want["east/web"] = "resolved 1"
-	assert.Equal(t, want, state())
-	f.alertmanager(amBody("g", ended, amAlert{"f3", about("gone"), time.Hour, 0}))
-	want["east/"] = "resolved 1"
-	assert.Equal(t, want, state())
+// The setting is corrected with a restart.
+func TestMatch_CorrectedSetting(t *testing.T) {
+	db := databasetest.New(t)
+	f := fixtureFor(t, db, "SARTOR_ALERTMANAGER_CLUSTER", "nowhere")
+	f.exec("INSERT INTO clusters (name) VALUES ('home')")
+	f.exec("INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters")
+	f.alertmanager(amBody("g", amAlert{"f1", labels("namespace", "shop", "deployment", "web"), time.Hour, firing}))
+	id := f.one().ID
+	f.placed()
+	assert.Empty(t, f.one().Cluster)
+	f = fixtureFor(t, db, "SARTOR_ALERTMANAGER_CLUSTER", "home")
+	f.placed()
+	a := f.one()
+	assert.Equal(t, []string{id, "home", "web", "firing"}, []string{a.ID, a.Cluster, a.Name, a.State})
+	assert.Equal(t, []string{"alert.fired"}, f.events())
 }
 
 func TestMatch_KnownWhenItFiresAgain(t *testing.T) {
@@ -255,13 +343,56 @@ func TestMatch_KnownWhenItFiresAgain(t *testing.T) {
 	about := labels("cluster", "east", "namespace", "shop", "deployment", "web")
 	f.alertmanager(amBody("g", amAlert{"f1", about, 2 * time.Hour, firing}))
 	f.alertmanager(amBody("g", amAlert{"f1", about, 2 * time.Hour, 2 * time.Minute}))
+	id := f.one().ID
 	f.agent("east", true)
 	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.placed()
+	assert.Empty(t, f.one().Name, "one that ended stays as it was")
 	for range 2 {
 		f.alertmanager(amBody("g", amAlert{"f1", about, time.Minute, firing}))
-		list := f.list()
-		require.Len(t, list, 2)
-		assert.Equal(t, []string{"web", "firing", "", "resolved"}, []string{list[0].Name, list[0].State, list[1].Name, list[1].State})
-		assert.EqualValues(t, 1, list[1].Generation)
+		a := f.one()
+		assert.Equal(t, []string{id, "web", "firing"}, []string{a.ID, a.Name, a.State})
+		assert.EqualValues(t, 2, a.Generation)
 	}
+}
+
+// Matching again reads and changes many alerts in parts.
+func TestMatch_ManyKnownLater(t *testing.T) {
+	f := newFixture(t)
+	for i := range 2*placeAtOnce + 1 {
+		f.alertmanager(amBody(fmt.Sprint("g", i), amAlert{fmt.Sprint("f", i), labels("cluster", "east", "namespace", "shop", "deployment", "web"), time.Hour, firing}))
+	}
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.placed()
+	var placed, all int
+	require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&placed, &all) },
+		"SELECT count(*) FILTER (WHERE name = 'web' AND ended_at IS NULL), count(*) FROM alerts"))
+	assert.Equal(t, []int{2*placeAtOnce + 1, 2*placeAtOnce + 1}, []int{placed, all})
+}
+
+// The signals are read before other deliveries have to wait.
+func TestMatch_ResolvedInBetween(t *testing.T) {
+	f := newFixture(t)
+	about := labels("cluster", "east", "namespace", "shop", "deployment", "web")
+	f.alertmanager(amBody("g", amAlert{"f1", about, time.Hour, firing}, amAlert{"f2", about, time.Hour, firing}))
+	f.alertmanager(amBody("h", amAlert{"f3", about, time.Hour, firing}))
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	times := 0
+	between := func(ctx context.Context, fn func(pgx.Tx) error) error {
+		times++
+		f.alertmanager(amBody("g", amAlert{"f1", about, time.Hour, 0}))
+		f.alertmanager(amBody("h", amAlert{"f3", about, time.Hour, 0}))
+		return f.db.InTx(ctx, fn)
+	}
+	require.NoError(t, f.placeAgain(t.Context(), between))
+	got := map[string]int{}
+	for _, a := range f.list() {
+		got[a.State+" "+a.Name]++
+	}
+	assert.Equal(t, map[string]int{"firing web": 1, "resolved ": 1}, got)
+
+	require.NoError(t, f.placeAgain(t.Context(), between))
+	assert.Equal(t, 1, times, "nothing new is known")
 }

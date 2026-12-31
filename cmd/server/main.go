@@ -205,7 +205,7 @@ func main() {
 		go func() {
 			defer close(databaseDone)
 			kinds := messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()
-			kinds = append(kinds, recorder.Job(), sender.Job(), received.Job())
+			kinds = append(kinds, recorder.Job(), sender.Job(), received.Job(), received.PlaceJob())
 			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
