@@ -1,0 +1,350 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package alertfix
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/fleet"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/server/agents"
+)
+
+// The errors of Propose that are about the fix.
+var (
+	// ErrChanged means that the fix isn't the one that was read any more.
+	ErrChanged = errors.New("the fix is another one by now: read it again")
+	// ErrBusy means that it isn't known yet what became of the fix.
+	ErrBusy = errors.New("sartor is still sending the fix to Git: look at the alert again in a minute")
+)
+
+// NotPossibleError says why there is nothing to send.
+type NotPossibleError struct{ Message string }
+
+func (e *NotPossibleError) Error() string { return e.Message }
+
+// Propose sends the fix of an alert to Git, if it still has this version. Who asks is in
+// ctx. The change can still wait for its pull request.
+func (f *Fixer) Propose(ctx context.Context, id, version string) (*history.Change, error) {
+	a, err := f.read(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if a == nil {
+		return nil, pgx.ErrNoRows
+	}
+	fix, change, err := f.fixOf(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	sending := fix.State == Pending && fix.Reason == "Sending"
+	switch {
+	case fix.State == NotPossible || fix.State == Blocked:
+		return nil, &NotPossibleError{fix.Message}
+	case fix.Version != version:
+		return nil, ErrChanged
+	case fix.State == AlreadyOpen && change != nil:
+		return change, nil
+	case sending:
+		return f.await(ctx, id, version, nil)
+	case fix.State != Ready:
+		return nil, ErrChanged
+	}
+
+	operation, err := f.Audit.Begin(ctx, audit.Event{
+		Action: audit.FixPropose,
+		Object: audit.Object{
+			Type: audit.TypeWorkload, Cluster: a.Cluster, Namespace: a.Namespace, Group: a.Group, Kind: a.Kind, Name: a.Name,
+			Component: a.Component,
+		},
+		Details: map[string]any{"alert": id, "version": version, "reason": fix.Reason, "before": fix.Before, "after": fix.After},
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Somebody else can ask for it at the same moment, also another server.
+	by := asked{By: actor.From(ctx), At: a.now}
+	mine, err := f.claim(ctx, a, version, &by)
+	if err != nil {
+		operation.End(ctx, err.Error(), nil)
+		return nil, err
+	}
+	if !mine {
+		out, err := f.await(ctx, id, version, nil)
+		operation.End(ctx, textOf(err), changeDetail(out))
+		return out, err
+	}
+	a.row.proposal.Asked = &by
+	done := make(chan error, 1)
+	go func() {
+		// It goes on when the client doesn't wait any longer.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
+		defer cancel()
+		written, err := f.send(ctx, id, a.row)
+		details := map[string]any{}
+		if written != nil && written.Change != "" {
+			details["change"] = written.Change
+		}
+		if written != nil && written.Wait != nil {
+			details["waitingFor"] = written.Wait.Code
+		}
+		operation.End(context.WithoutCancel(ctx), textOf(err), details)
+		done <- err
+	}()
+	return f.await(ctx, id, version, done)
+}
+
+func textOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func changeDetail(c *history.Change) map[string]any {
+	if c == nil {
+		return nil
+	}
+	return map[string]any{"change": c.ID}
+}
+
+// claim makes sure that only one server sends the fix.
+func (f *Fixer) claim(ctx context.Context, a *alert, version string, by *asked) (bool, error) {
+	data, err := json.Marshal(by)
+	if err != nil {
+		return false, err
+	}
+	n, err := f.DB.Exec(ctx, `UPDATE alert_fixes SET proposal = jsonb_set(proposal, '{asked}', $3::jsonb), change_id = ''
+		WHERE alert_id = $1 AND version = $2 AND state = ANY ($4) AND proposal->'asked' IS NOT DISTINCT FROM $5::jsonb`,
+		a.id, version, string(data), []string{string(Ready), string(AlreadyOpen)}, jsonOf(a.row.proposal.Asked))
+	return err == nil && n > 0, err
+}
+
+// jsonOf returns the JSON of a, or nil for none.
+func jsonOf(a *asked) *string {
+	if a == nil {
+		return nil
+	}
+	data, err := json.Marshal(a)
+	if err != nil {
+		return nil
+	}
+	return new(string(data))
+}
+
+// await waits until there is a change, or done says that there is none.
+func (f *Fixer) await(ctx context.Context, id, version string, done <-chan error) (*history.Change, error) {
+	limit := time.NewTimer(f.wait)
+	defer limit.Stop()
+	poll := time.NewTicker(300 * time.Millisecond)
+	defer poll.Stop()
+	last := false
+	for {
+		var failed error
+		select {
+		case failed = <-done:
+			if failed != nil {
+				return nil, failed
+			}
+			last = true
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-limit.C:
+			last = true
+		case <-poll.C:
+			if done != nil {
+				continue
+			}
+		}
+		a, err := f.read(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if a == nil || a.row == nil || a.row.version != version {
+			return nil, ErrChanged
+		}
+		if a.row.change != "" {
+			if c, err := f.change(ctx, a.row.change); c != nil || err != nil {
+				return c, err
+			}
+		}
+		if p := &a.row.proposal; p.Asked.running(a.now) {
+			if !last {
+				continue
+			}
+			// Git can be slow, and the change is there before its pull request.
+			if c, err := f.proposed(ctx, p); c != nil || err != nil {
+				return c, err
+			}
+			return nil, ErrBusy
+		}
+		fix, change, err := f.fixOf(ctx, a)
+		switch {
+		case err != nil:
+			return nil, err
+		case change != nil:
+			return change, nil
+		case fix.State == NotPossible || fix.State == Blocked:
+			return nil, &NotPossibleError{fix.Message}
+		}
+		return nil, ErrBusy
+	}
+}
+
+func (f *Fixer) proposed(ctx context.Context, p *proposal) (*history.Change, error) {
+	found, err := f.Fleet.ProposalFor(ctx, *p.For)
+	if err != nil || found == nil || found.RequestedBy == nil || found.RequestedBy.ID != p.Asked.By.ID || found.RequestedBy.Kind != p.Asked.By.Kind {
+		return nil, err
+	}
+	return f.change(ctx, found.ID)
+}
+
+// send writes the fix in r to Git for who asked for it, and keeps what became of it. The
+// error says why there is no change.
+func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, error) {
+	p := &r.proposal
+	written, err := f.Fleet.WriteFix(ctx, *p.For, p.Basis, p.Live, p.Why, func(ctx context.Context, now *engine.Raised, last *autoscalingv1alpha1.AnalysisResult) error {
+		if now.Blocked != nil {
+			return nil // The error says so.
+		}
+		version, err := versionOf(now, targetOf(&now.Request), p.Why)
+		if err != nil {
+			return err
+		}
+		if version != r.version || newer(p, last) {
+			return fleet.ErrFixChanged
+		}
+		return nil
+	})
+	// What became of it has to be kept, also when there is no time left.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+
+	keep := func(change func(*row)) { err = errors.Join(err, f.settle(ctx, id, r.version, change)) }
+	var refused *engine.NotAllowedError
+	switch why := asNoRaise(err); {
+	case err == nil && written.Result.PR == nil:
+		message := "Git has these values already, or higher ones, and they aren't live yet"
+		err = &NotPossibleError{message}
+		keep(func(r *row) {
+			r.state, r.reason, r.message, r.version, r.proposal.Asked = NotPossible, "AlreadyInGit", message, "", nil
+		})
+	case written != nil && written.Result != nil && written.Result.PR != nil:
+		if err != nil {
+			f.Log.Error(err, "A fix is in Git, but not everything about it was saved", "alert", id)
+			err = nil
+		}
+		keep(func(r *row) { r.state, r.change, r.proposal.Asked = AlreadyOpen, written.Change, nil })
+	case written != nil && written.Wait != nil && temporary(written.Wait):
+		err = nil
+		keep(func(r *row) {
+			r.change = written.Change
+			if a := r.proposal.Asked; a != nil && a.Until == nil {
+				a.Until = new(a.At.Add(retried))
+			}
+		})
+	case errors.Is(err, fleet.ErrFixChanged) || why != nil:
+		// The next one is worked out from what is there now.
+		err = ErrChanged
+		keep(func(r *row) {
+			*r = row{state: Pending, message: "The workload or its settings have changed, so Sartor looks into it again",
+				proposal: proposal{Generation: r.proposal.Generation, Place: r.proposal.Place}}
+		})
+	case errors.Is(err, agents.ErrNotConnected):
+		keep(func(r *row) { r.proposal.Asked = nil })
+	case errors.As(err, &refused):
+		err = &NotPossibleError{refused.Message}
+		keep(func(r *row) {
+			r.state, r.reason, r.message, r.version, r.proposal.Asked = Blocked, refused.Reason, refused.Message, "", nil
+		})
+	case written != nil && written.Wait != nil:
+		message := "Git refused the change: " + written.Wait.Message
+		err = &NotPossibleError{message}
+		keep(func(r *row) {
+			r.state, r.reason, r.message, r.version, r.proposal.Asked = Blocked, "GitRefused", message, "", nil
+		})
+	default:
+		keep(func(r *row) { r.proposal.Asked = nil })
+	}
+	return written, err
+}
+
+// newer tells whether an analysis after that of the fix wants still more.
+func newer(p *proposal, last *autoscalingv1alpha1.AnalysisResult) bool {
+	if last == nil || !p.Basis.Analysis.Timestamp.Before(&last.Timestamp) {
+		return false
+	}
+	for _, s := range p.For.Short {
+		was, now := recommended(p.Basis.Analysis, s.Container), recommended(last, s.Container)
+		if was == nil || now == nil || was.Limits == nil || now.Limits == nil {
+			continue
+		}
+		if a, b := was.Limits.Memory, now.Limits.Memory; s.Memory && a != nil && b != nil && b.AsApproximateFloat64() > a.AsApproximateFloat64()*1.05 {
+			return true
+		}
+		if a, b := was.Limits.CPU, now.Limits.CPU; s.CPU && a != nil && b != nil && b.AsApproximateFloat64() > a.AsApproximateFloat64()*1.05 {
+			return true
+		}
+	}
+	return false
+}
+
+// settle changes the row of an alert that still has this version. When it can't be sent
+// any more, it is worked out again now.
+func (f *Fixer) settle(ctx context.Context, id, version string, change func(*row)) error {
+	return f.DB.InTx(ctx, func(tx pgx.Tx) error {
+		r := &row{}
+		var data []byte
+		err := tx.QueryRow(ctx, "SELECT version, state, reason, message, change_id, proposal FROM alert_fixes WHERE alert_id = $1 AND version = $2 FOR UPDATE", id, version).
+			Scan(&r.version, &r.state, &r.reason, &r.message, &r.change, &data)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err == nil {
+			err = json.Unmarshal(data, &r.proposal)
+		}
+		if err != nil {
+			return fmt.Errorf("the fix of %s: %w", id, err)
+		}
+		change(r)
+		if data, err = json.Marshal(r.proposal); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE alert_fixes SET version = $2, state = $3, reason = $4, message = $5, change_id = $6, proposal = $7::jsonb WHERE alert_id = $1",
+			id, r.version, string(r.state), r.reason, r.message, r.change, string(data)); err != nil {
+			return err
+		}
+		if r.state == Pending || r.proposal.Asked != nil {
+			delay := time.Duration(0)
+			if r.proposal.Asked != nil {
+				delay = time.Minute // Whatever was away hardly is back already.
+			}
+			_, err = tx.Exec(ctx, "UPDATE jobs SET run_at = now() + $3::interval WHERE kind = $1 AND key = $2", jobKind, id, delay)
+		}
+		return err
+	})
+}

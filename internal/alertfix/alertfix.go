@@ -1,0 +1,387 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package alertfix works out what would fix an alert about a workload that ran short of
+// memory or cpu, and sends that to Git when somebody asks for it.
+package alertfix
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/fleet"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/pricing"
+	"github.com/sartorproj/sartor/internal/troubleshoot"
+	"github.com/sartorproj/sartor/internal/visible"
+)
+
+// Options is what a Fixer needs.
+type Options struct {
+	DB    *database.DB
+	Fleet *fleet.Fleet
+	// Evidence returns what is known about an alert.
+	Evidence func(ctx context.Context, scope visible.Scope, alert string) (*troubleshoot.Evidence, bool, error)
+	// Prices are nil without any.
+	Prices func(context.Context) pricing.Prices
+	Audit  *audit.Log
+	Log    logr.Logger
+}
+
+// Fixer works out fixes and sends them.
+type Fixer struct {
+	Options
+	// wait is how long somebody who asked for a fix waits for the pull request.
+	wait time.Duration
+}
+
+// New returns a Fixer.
+func New(o Options) *Fixer { return &Fixer{Options: o, wait: 9 * time.Second} }
+
+// State is how far a fix is. They are those of the API.
+type State string
+
+// The states.
+const (
+	Pending     State = "pending"
+	Ready       State = "ready"
+	AlreadyOpen State = "alreadyOpen"
+	Blocked     State = "blocked"
+	NotPossible State = "notPossible"
+)
+
+// Outcome says whether a fix that was merged helped.
+type Outcome string
+
+// The outcomes. Waiting is before it can be told.
+const (
+	Waiting    Outcome = "waiting"
+	Helped     Outcome = "helped"
+	DidNotHelp Outcome = "didNotHelp"
+	Unclear    Outcome = "unclear"
+)
+
+// Cost is what the higher requests cost.
+type Cost struct {
+	Difference float64 `json:"difference"`
+	Currency   string  `json:"currency,omitempty"`
+}
+
+// Target is the file in Git.
+type Target struct {
+	Repository string `json:"repository"`
+	Branch     string `json:"branch,omitempty"`
+	Path       string `json:"path"`
+}
+
+// Fix is what people see.
+type Fix struct {
+	State                    State
+	Version, Reason, Message string
+	Before, After            []autoscalingv1alpha1.ContainerResourcesRecord
+	Cost                     *Cost
+	Target                   *Target
+	Change                   string
+	Outcome                  Outcome
+	ComputedAt               *time.Time
+}
+
+// proposal is what is kept of a fix.
+type proposal struct {
+	Generation int32                                          `json:"generation"`
+	Place      string                                         `json:"place"`
+	Before     []autoscalingv1alpha1.ContainerResourcesRecord `json:"before,omitempty"`
+	After      []autoscalingv1alpha1.ContainerResourcesRecord `json:"after,omitempty"`
+	Cost       *Cost                                          `json:"cost,omitempty"`
+	Target     *Target                                        `json:"target,omitempty"`
+
+	// The rest is only there when it can be sent.
+	For    *fleet.FixFor `json:"for,omitempty"`
+	Basis  *engine.Basis `json:"basis,omitempty"`
+	Live   string        `json:"live,omitempty"`
+	Why    string        `json:"why,omitempty"`
+	Reason string        `json:"reason,omitempty"`
+
+	// Asked is who asked for it, until it is a pull request or was given up.
+	Asked *asked `json:"asked,omitempty"`
+}
+
+type asked struct {
+	By actor.Actor `json:"by"`
+	At time.Time   `json:"at"`
+	// Until is set once it has to wait, and says for how long it is tried again.
+	Until *time.Time `json:"until,omitempty"`
+}
+
+// running tells whether a server sends it at the moment.
+func (a *asked) running(now time.Time) bool {
+	return a != nil && a.Until == nil && now.Sub(a.At) < sendTimeout+time.Minute
+}
+
+func (a *asked) waits(now time.Time) bool { return a != nil && a.Until != nil && now.Before(*a.Until) }
+
+type row struct {
+	version, reason, message, change string
+	state                            State
+	computed                         time.Time
+	proposal                         proposal
+}
+
+// alert is what matters here of one.
+type alert struct {
+	id string
+	history.Workload
+	generation   int32
+	place        string
+	started, now time.Time
+	ended        *time.Time
+	row          *row
+}
+
+// over tells whether it ended too long ago to do something about it.
+func (a *alert) over() bool { return a.ended != nil && a.now.Sub(*a.ended) > recent }
+
+// current tells whether the row is about this start of the alert and this workload.
+func (a *alert) current() bool {
+	return a.row != nil && a.row.proposal.Generation == a.generation && a.row.proposal.Place == a.place
+}
+
+const (
+	// recent is how long after its end an alert still gets a fix.
+	recent = 24 * time.Hour
+	// retried is how long a fix is tried again when Git or a cluster is away.
+	retried = 24 * time.Hour
+	// sendTimeout is how long one try can take, with the wait for an analysis.
+	sendTimeout = 3 * time.Minute
+
+	placeSQL = "md5(concat_ws('|', a.cluster_id, a.namespace, a.api_group, a.kind, a.name))"
+)
+
+func (f *Fixer) read(ctx context.Context, id string) (a *alert, err error) {
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
+		a = &alert{id: id}
+		var version, state, reason, message, change *string
+		var kept []byte
+		var computed *time.Time
+		err := rows.Scan(&a.Cluster, &a.Namespace, &a.Group, &a.Kind, &a.Name, &a.generation, &a.place, &a.started, &a.now, &a.ended,
+			&version, &state, &reason, &message, &kept, &change, &computed)
+		if err != nil || version == nil {
+			return err
+		}
+		a.row = &row{version: *version, state: State(*state), reason: *reason, message: *message, change: *change, computed: computed.UTC()}
+		if len(kept) == 0 {
+			return nil
+		}
+		return json.Unmarshal(kept, &a.row.proposal)
+	}, `SELECT coalesce(c.name, ''), a.namespace, a.api_group, a.kind, a.name, a.generation, `+placeSQL+`,
+			CASE WHEN w.generation = a.generation THEN w.started_at ELSE a.opened_at END, now(), a.ended_at,
+			x.version, x.state, x.reason, x.message, x.proposal, x.change_id, x.computed_at
+		FROM alerts a LEFT JOIN clusters c ON c.id = a.cluster_id LEFT JOIN alert_watches w ON w.alert_id = a.id LEFT JOIN alert_fixes x ON x.alert_id = a.id
+		WHERE a.id = $1`, id)
+	return a, err
+}
+
+// Fix returns what would fix an alert, or nil when there is no such alert.
+func (f *Fixer) Fix(ctx context.Context, id string) (*Fix, error) {
+	a, err := f.read(ctx, id)
+	if err != nil || a == nil {
+		return nil, err
+	}
+	fix, _, err := f.fixOf(ctx, a)
+	return fix, err
+}
+
+func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, error) {
+	switch {
+	case a.Name == "":
+		return &Fix{State: NotPossible, Reason: "NoWorkload", Message: "The alert isn't about a known workload"}, nil, nil
+	case !a.current() && a.over():
+		return over(), nil, nil
+	case !a.current():
+		return &Fix{State: Pending, Message: "Sartor is still looking into it"}, nil, nil
+	}
+	r, p := a.row, &a.row.proposal
+	fix := &Fix{
+		State: r.state, Version: r.version, Reason: r.reason, Message: r.message, Before: p.Before, After: p.After, Cost: p.Cost, Target: p.Target,
+		ComputedAt: &r.computed,
+	}
+	if p.Asked.running(a.now) {
+		fix.State, fix.Reason, fix.Message = Pending, "Sending", p.Asked.By.Name+" asked for this fix, and Sartor is sending it to Git"
+		return fix, nil, nil
+	}
+	if r.change != "" {
+		c, err := f.change(ctx, r.change)
+		if err != nil {
+			return nil, nil, err
+		}
+		if c != nil && fix.follow(c, r, p.Asked.waits(a.now)) {
+			return fix, c, nil
+		}
+	}
+	if fix.State == AlreadyOpen {
+		fix.State = Ready // Its pull request was closed, or is gone.
+	}
+	if p.Asked.waits(a.now) {
+		fix.State, fix.Reason, fix.Message = Pending, "Sending", p.Asked.By.Name+" asked for this fix, and Sartor tries to send it to Git"
+		return fix, nil, nil
+	}
+	if a.over() && r.state != NotPossible {
+		return over(), nil, nil
+	}
+	return fix, nil, nil
+}
+
+func over() *Fix {
+	return &Fix{State: NotPossible, Reason: "AlertOver", Message: "The alert was over more than a day ago"}
+}
+
+// follow makes x say what became of the change c. It returns false when that was given up
+// and what was worked out counts again.
+func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
+	link := func(state State, reason, message string) bool {
+		x.State, x.Reason, x.Message, x.Change = state, reason, message, c.ID
+		return true
+	}
+	switch c.Phase() {
+	case history.Proposed:
+		if c.WaitingFor == nil {
+			return link(AlreadyOpen, "Waiting", "Sartor is writing the change to Git")
+		}
+		text := "The change waits, because Git can't be written to at the moment"
+		if c.WaitingFor.Message != "" {
+			text = "The change waits for Git: " + c.WaitingFor.Message
+		}
+		if waits {
+			text += ". Sartor tries it again by itself"
+		}
+		return link(AlreadyOpen, "Waiting", text)
+	case history.Opened:
+		return link(AlreadyOpen, cmp.Or(r.proposal.Reason, r.reason), r.message)
+	case history.Closed, history.Withdrawn:
+		return false
+	case history.Ignored:
+		return link(Blocked, engine.ReasonIgnored, "The pull request was closed with the label "+engine.SartorIgnoreLabel+", so Sartor opens no more for the workload")
+	}
+	var text string
+	x.Outcome, text = outcomeOf(&c.Record, r.proposal.After)
+	return link(NotPossible, "FixMerged", text)
+}
+
+// outcomeOf says whether a change that was merged has helped the containers that got more.
+func outcomeOf(c *autoscalingv1alpha1.ChangeRecord, after []autoscalingv1alpha1.ContainerResourcesRecord) (Outcome, string) {
+	v := c.Verification
+	if v == nil {
+		return Waiting, "The fix was merged. It isn't known yet whether it helps"
+	}
+	for _, s := range v.After {
+		for i := range after {
+			if after[i].Name != s.Name {
+				continue
+			}
+			if s.OOMKills != nil && *s.OOMKills > 0 && (memory(after[i].Limits) != nil || memory(after[i].Requests) != nil) {
+				return DidNotHelp, "The fix was merged, but the container " + s.Name + " was killed again since, because it needs still more memory"
+			}
+			if l := after[i].Limits; s.CPUThrottledPercent != nil && float64(*s.CPUThrottledPercent) >= throttled && l != nil && l.CPU != nil {
+				return DidNotHelp, fmt.Sprintf("The fix was merged, but the container %s is still slowed down in %d%% of the time", s.Name, *s.CPUThrottledPercent)
+			}
+		}
+	}
+	switch v.Phase {
+	case autoscalingv1alpha1.VerificationAwaitingRollout:
+		return Waiting, "The fix was merged, and isn't live yet"
+	case autoscalingv1alpha1.VerificationObserving:
+		return Waiting, "The fix is live. Sartor watches whether it helps"
+	case autoscalingv1alpha1.VerificationVerified:
+		return Helped, "The fix is live, and the containers don't run short any more"
+	case autoscalingv1alpha1.VerificationRegressed:
+		return DidNotHelp, strings.TrimSpace("The fix is live, and the workload runs short more often than before. " + v.Message)
+	}
+	return Unclear, strings.TrimSpace("The fix was merged, but it can't be told whether it helped. " + v.Message)
+}
+
+func (f *Fixer) change(ctx context.Context, id string) (*history.Change, error) {
+	list, err := history.NewReader(f.DB).Changes(ctx, history.ChangeQuery{Filter: history.Filter{Scope: access.Everything()}, ID: id, Limit: 1})
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
+// versionOf is another one for every other fix.
+func versionOf(r *engine.Raised, target *Target, why string) (string, error) {
+	data, err := json.Marshal([]any{r.Before, r.After, target, r.Request.Autoscaler, why})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:16]), err
+}
+
+// alike tells whether two fixes are so near that nobody has to read the new one.
+func alike(x, y *proposal) bool {
+	if len(x.After) != len(y.After) || len(x.Before) != len(y.Before) || (x.Target == nil) != (y.Target == nil) || x.Target != nil && *x.Target != *y.Target {
+		return false
+	}
+	near := func(a, b *resource.Quantity, most float64) bool {
+		if a == nil || b == nil {
+			return a == b
+		}
+		v, w := a.AsApproximateFloat64(), b.AsApproximateFloat64()
+		return max(v, w)-min(v, w) <= max(v, w)*most
+	}
+	same := func(a, b []autoscalingv1alpha1.ContainerResourcesRecord, most float64) bool {
+		for i := range a {
+			if a[i].Name != b[i].Name {
+				return false
+			}
+			for _, p := range [][2]*autoscalingv1alpha1.ResourceValues{{a[i].Requests, b[i].Requests}, {a[i].Limits, b[i].Limits}} {
+				v, w := p[0], p[1]
+				if v == nil {
+					v = &autoscalingv1alpha1.ResourceValues{}
+				}
+				if w == nil {
+					w = &autoscalingv1alpha1.ResourceValues{}
+				}
+				if !near(v.CPU, w.CPU, most) || !near(v.Memory, w.Memory, most) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return same(x.Before, y.Before, 0) && same(x.After, y.After, 0.05)
+}
+
+// asNoRaise returns why nothing is raised, or nil when err is about something else.
+func asNoRaise(err error) *engine.NoRaise {
+	var why *engine.NoRaise
+	errors.As(err, &why)
+	return why
+}

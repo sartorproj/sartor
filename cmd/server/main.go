@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alertfix"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -50,6 +51,7 @@ import (
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/messages"
+	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
@@ -228,7 +230,17 @@ func main() {
 				DB: db, Integrations: integrations.Set, Alerts: received, PublicURL: publicURL, TargetKinds: targetKinds,
 				Log: setupLog.WithName("alerts"),
 			}))
-			err := useDatabase(background, db, auditLog, agentServer, analyses, watcher, setupLog, atStart, kinds...)
+			var fixer *alertfix.Fixer
+			if analyses != nil {
+				fixer = alertfix.New(alertfix.Options{
+					DB: db, Fleet: analyses, Evidence: watcher.Evidence, Audit: auditLog, Log: setupLog.WithName("fixes"),
+					Prices: func(ctx context.Context) (prices pricing.Prices) {
+						apiHandler.Service().AddDefaultPrices(ctx, &prices)
+						return prices
+					},
+				})
+			}
+			err := useDatabase(background, db, auditLog, agentServer, analyses, watcher, fixer, setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
@@ -477,7 +489,7 @@ func namesOf(cluster, publicURL string) (string, error) {
 // ends. None of them waits for another one. atStart goes first, and agents can connect after it.
 func useDatabase(
 	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet,
-	watcher *troubleshoot.Troubleshooter, log logr.Logger, atStart func(context.Context) error, kinds ...jobs.Kind,
+	watcher *troubleshoot.Troubleshooter, fixer *alertfix.Fixer, log logr.Logger, atStart func(context.Context) error, kinds ...jobs.Kind,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
 		if ctx.Err() != nil {
@@ -499,6 +511,10 @@ func useDatabase(
 	if watcher != nil {
 		running.Go(func() { watcher.Run(ctx) })
 		running.Go(func() { jobs.NewRunner(db, log).RunPool(ctx, watcher.Pool()) })
+	}
+	if fixer != nil {
+		running.Go(func() { fixer.Run(ctx) })
+		running.Go(func() { jobs.NewRunner(db, log).RunPool(ctx, fixer.Pool()) })
 	}
 	for _, kind := range kinds {
 		running.Go(func() { jobs.NewRunner(db, log).Run(ctx, kind) })

@@ -79,9 +79,9 @@ func (h *handler) GetAlert(ctx context.Context, r GetAlertRequestObject) (GetAle
 		Cluster: a.Cluster, Workload: a.Workload, Unmatched: a.Unmatched, Generation: a.Generation, OpenedAt: a.OpenedAt, EndedAt: a.EndedAt,
 		LastSeenAt: a.LastSeenAt, SignalCount: a.SignalCount, SourceURL: a.SourceURL,
 		Signals: []AlertSignal{}, Messages: []AlertMessage{},
-		ProposedFix: AlertFix{
-			State: FixNotPossible, Reason: optional("NotSupported"), Message: optional("This version of Sartor doesn't work out what would fix an alert"),
-		},
+	}
+	if out.ProposedFix, err = h.fixOf(ctx, d); err != nil {
+		return nil, err
 	}
 	for _, s := range d.Signals {
 		out.Signals = append(out.Signals, AlertSignal{

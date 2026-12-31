@@ -5013,10 +5013,13 @@ components:
       description: |
         - `pending`: it isn't worked out yet.
         - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
-        - `alreadyOpen`: there is a pull request with these values. `change` names it.
+        - `alreadyOpen`: somebody asked for it, or there is a pull request with these
+          values. `change` names the change, which can still wait for its pull request.
+          `message` says so then.
         - `blocked`: Sartor knows what to change, but can't, for example because a
           policy forbids it or nobody said where the values are in Git.
-        - `notPossible`: Sartor knows no change of requests or limits that helps.
+        - `notPossible`: Sartor knows no change of requests or limits that helps, or
+          the fix was merged already. `outcome` is set then.
       enum: [pending, ready, alreadyOpen, blocked, notPossible]
       x-enum-varnames: [FixPending, FixReady, FixAlreadyOpen, FixBlocked, FixNotPossible]
     AlertFix:
@@ -5027,7 +5030,9 @@ components:
         state: {$ref: "#/components/schemas/AlertFixState"}
         version:
           type: string
-          description: Changes with everything else in here except `change`. Absent when there is nothing to send.
+          description: |
+            Another one for every other fix. It stays the same when only the state, the
+            change or the time are others. Absent when there is nothing to send.
         reason:
           type: string
           description: |
@@ -5059,6 +5064,20 @@ components:
             branch: {type: string}
             path: {type: string}
         change: {type: string, description: The `id` of the change with its pull request.}
+        outcome:
+          type: string
+          description: |
+            Whether the fix helped, once it was merged. `waiting` until that can be
+            told, and `unclear` when it can't.
+          enum: [waiting, helped, didNotHelp, unclear]
+          x-go-type-name: AlertFixOutcome
+          x-enum-varnames: [FixWaiting, FixHelped, FixDidNotHelp, FixUnclear]
+        recommendation:
+          type: string
+          description: |
+            Where this API has the usual recommendation for the workload, which doesn't
+            depend on the alert. It is there when there is no fix to send.
+          example: /api/v2/clusters/prod/namespaces/shop/workloads/Deployment/api/recommendation
         computedAt: {type: string, format: date-time}
     AlertFixRequest:
       type: object

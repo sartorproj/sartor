@@ -72,6 +72,9 @@ func (e *Engine) ApplyToGit(
 		}
 		if !unfinished.IsZero() {
 			if lost, err := lostPullRequest(ctx, p, t, req, unfinished); lost != nil || err != nil {
+				if lost != nil && req.Raise != nil {
+					lost.Raised = req.Updates
+				}
 				return lost, err
 			}
 		}

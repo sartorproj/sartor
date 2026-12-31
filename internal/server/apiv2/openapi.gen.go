@@ -128,6 +128,30 @@ func (e AlertCauseKind) Valid() bool {
 	}
 }
 
+// Defines values for AlertFixOutcome.
+const (
+	FixDidNotHelp AlertFixOutcome = "didNotHelp"
+	FixHelped     AlertFixOutcome = "helped"
+	FixUnclear    AlertFixOutcome = "unclear"
+	FixWaiting    AlertFixOutcome = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the AlertFixOutcome enum.
+func (e AlertFixOutcome) Valid() bool {
+	switch e {
+	case FixDidNotHelp:
+		return true
+	case FixHelped:
+		return true
+	case FixUnclear:
+		return true
+	case FixWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AlertFixState.
 const (
 	FixAlreadyOpen AlertFixState = "alreadyOpen"
@@ -1179,22 +1203,37 @@ type AlertFix struct {
 	// Message The same for people.
 	Message *string `json:"message,omitempty"`
 
+	// Outcome Whether the fix helped, once it was merged. `waiting` until that can be
+	// told, and `unclear` when it can't.
+	Outcome *AlertFixOutcome `json:"outcome,omitempty"`
+
 	// Reason A word for programs, such as `OOMKilled` or `CPUThrottled`, or why it is
 	// `blocked` or `notPossible`. There can be new ones.
 	Reason *string `json:"reason,omitempty"`
 
+	// Recommendation Where this API has the usual recommendation for the workload, which doesn't
+	// depend on the alert. It is there when there is no fix to send.
+	//
+	//
+	// Example: /api/v2/clusters/prod/namespaces/shop/workloads/Deployment/api/recommendation
+	Recommendation *string `json:"recommendation,omitempty"`
+
 	// State - `pending`: it isn't worked out yet.
 	// - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
-	// - `alreadyOpen`: there is a pull request with these values. `change` names it.
+	// - `alreadyOpen`: somebody asked for it, or there is a pull request with these
+	//   values. `change` names the change, which can still wait for its pull request.
+	//   `message` says so then.
 	// - `blocked`: Sartor knows what to change, but can't, for example because a
 	//   policy forbids it or nobody said where the values are in Git.
-	// - `notPossible`: Sartor knows no change of requests or limits that helps.
+	// - `notPossible`: Sartor knows no change of requests or limits that helps, or
+	//   the fix was merged already. `outcome` is set then.
 	State AlertFixState `json:"state"`
 
 	// Target The file in Git. The repository is without credentials.
 	Target *AlertFixTarget `json:"target,omitempty"`
 
-	// Version Changes with everything else in here except `change`. Absent when there is nothing to send.
+	// Version Another one for every other fix. It stays the same when only the state, the
+	// change or the time are others. Absent when there is nothing to send.
 	Version *string `json:"version,omitempty"`
 }
 
@@ -1205,6 +1244,10 @@ type AlertFixCost struct {
 	// Difference Positive when it costs more.
 	Difference float32 `json:"difference"`
 }
+
+// AlertFixOutcome Whether the fix helped, once it was merged. `waiting` until that can be
+// told, and `unclear` when it can't.
+type AlertFixOutcome string
 
 // AlertFixTarget The file in Git. The repository is without credentials.
 type AlertFixTarget struct {
@@ -1221,10 +1264,13 @@ type AlertFixRequest struct {
 
 // AlertFixState - `pending`: it isn't worked out yet.
 //   - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
-//   - `alreadyOpen`: there is a pull request with these values. `change` names it.
+//   - `alreadyOpen`: somebody asked for it, or there is a pull request with these
+//     values. `change` names the change, which can still wait for its pull request.
+//     `message` says so then.
 //   - `blocked`: Sartor knows what to change, but can't, for example because a
 //     policy forbids it or nobody said where the values are in Git.
-//   - `notPossible`: Sartor knows no change of requests or limits that helps.
+//   - `notPossible`: Sartor knows no change of requests or limits that helps, or
+//     the fix was merged already. `outcome` is set then.
 type AlertFixState string
 
 // AlertList defines model for AlertList.

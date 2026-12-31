@@ -116,6 +116,8 @@ type Request struct {
 	// VPABounds are the recommended VPA bounds by VPA name and container,
 	// applied by raw write-back.
 	VPABounds map[string]map[string]writer.VPABounds
+	// Raise is set when values may only be raised in Git; nil writes Updates as they are.
+	Raise *Raise
 }
 
 // ErrOtherTarget means that the open pull request of the Tailoring's branch was
@@ -147,6 +149,8 @@ type Result struct {
 	// Shortfall is what the open pull request took from containers in
 	// Request.NoShrink; nil without an open pull request.
 	Shortfall *Shortfall
+	// Raised are the updates that a request with Raise wrote, or that Git has already.
+	Raised []writer.ResourceUpdate
 	// ChangeID is the id for the record of the change if it is new, or "".
 	ChangeID string
 }
@@ -296,11 +300,14 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if err != nil {
 		return nil, err
 	}
+	if req, err = req.onlyRaising(files[req.Path]); err != nil {
+		return nil, err
+	}
 	r, err := render(files, req, req.Updates)
 	if err != nil {
 		return nil, err
 	}
-	result := &Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped}
+	result := &Result{Outcome: OutcomeUnchanged, Autoscalers: r.autoscalers, Skipped: r.skipped, Raised: req.raised()}
 	if len(r.changes) == 0 {
 		return result, nil
 	}
@@ -320,7 +327,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	pr, err := p.CreatePullRequest(ctx, provider.CreatePRRequest{
 		Repository: req.Repository,
 		Title:      req.Title,
-		Body:       req.Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
+		Body:       req.describe().Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
 		HeadBranch: req.Branch,
 		BaseBranch: req.BaseBranch,
 		Labels:     req.Labels,
@@ -389,6 +396,9 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
+	if req, err = req.onlyRaising(files[req.Path]); err != nil {
+		return nil, err
+	}
 	short, err := inspect(files[req.Path], req, open)
 	if err != nil {
 		return nil, err
@@ -397,7 +407,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short}
+	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised()}
 	if len(r.changes) == 0 {
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
@@ -412,6 +422,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
+	req = req.describeWhole(short.Corrections)
 	updated, err := updatePullRequest(ctx, p, req, open, req.Title, req.Body+conversionSection(req)+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short, req.wording()))
 	if err != nil {
 		return nil, err

@@ -35,6 +35,9 @@ const (
 
 	oomIncreasePercent      = 20
 	throttleIncreasePercent = 50
+
+	// LimitNotKnown is in the warning that there is no value for a higher cpu limit.
+	LimitNotKnown = "The cpu limit during the throttling is not known"
 )
 
 // Safety is the evidence that a container ran short of cpu or memory.
@@ -159,7 +162,7 @@ func (c *container) cpuThrottling() {
 func (c *container) throttledLimit(current, measured *resource.Quantity) {
 	need, label := current, "Kept at the current cpu limit because the container was throttled"
 	if measured == nil {
-		c.warn("The cpu limit during the throttling is not known, so no value for a higher limit is recommended: raise or remove the cpu limit %s by hand.",
+		c.warn(LimitNotKnown+", so no value for a higher limit is recommended: raise or remove the cpu limit %s by hand.",
 			quantityText(current))
 	} else {
 		raised := scaleUp(ResourceCPU, measured, 1+throttleIncreasePercent/100.0)
