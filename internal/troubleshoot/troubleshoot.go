@@ -160,10 +160,12 @@ type ContainerUsage struct {
 	CPU       []Point `json:"cpu,omitempty"`
 	Memory    []Point `json:"memory,omitempty"`
 	// These are for the whole time until Until, and nil when they aren't known.
-	Throttled   *float64   `json:"throttled,omitempty"`
-	Restarts    *int32     `json:"restarts,omitempty"`
-	OOMKills    *int32     `json:"oomKills,omitempty"`
-	LastOOMKill *time.Time `json:"lastOOMKill,omitempty"`
+	Throttled *float64 `json:"throttled,omitempty"`
+	Restarts  *int32   `json:"restarts,omitempty"`
+	OOMKills  *int32   `json:"oomKills,omitempty"`
+	// OOMKillsAtLeast is true when there can be more than OOMKills.
+	OOMKillsAtLeast bool       `json:"oomKillsAtLeast,omitempty"`
+	LastOOMKill     *time.Time `json:"lastOOMKill,omitempty"`
 	// KilledBefore is one that was the last when the evidence was collected before, if it was
 	// around the start. The metrics only tell the last.
 	KilledBefore *time.Time `json:"killedBefore,omitempty"`
