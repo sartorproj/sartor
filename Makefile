@@ -124,6 +124,42 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
 	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -ginkgo.v
 
+##@ Real tools
+
+# A kubeconfig of its own, so that these targets never reach another cluster.
+INTEGRATION_CLUSTER ?= sartor-integration
+INTEGRATION_KUBECONFIG ?= $(LOCALBIN)/integration.kubeconfig
+INTEGRATION_ENV = PATH="$(LOCALBIN)/integration:$$PATH" SARTOR_INTEGRATION_KUBECONFIG="$(abspath $(INTEGRATION_KUBECONFIG))"
+
+.PHONY: integration-tools
+integration-tools: $(LOCALBIN) ## Download the kind, kubectl and helm of the test cluster.
+	./test/integration-env/tools.sh "$(LOCALBIN)/integration"
+
+.PHONY: integration-cluster
+integration-cluster: integration-tools ## Create a test cluster for the real tools with kind.
+	. ./test/integration-env/versions.env && $(INTEGRATION_ENV) \
+		kind create cluster --name $(INTEGRATION_CLUSTER) --image "$$NODE_IMAGE" --kubeconfig "$(INTEGRATION_KUBECONFIG)" --wait 2m
+
+.PHONY: integration-metrics
+integration-metrics: integration-tools ## Install Prometheus, Alertmanager and ClickHouse in the test cluster.
+	$(INTEGRATION_ENV) ./test/integration-env/up.sh metrics
+
+.PHONY: integration-kargo
+integration-kargo: integration-tools ## Install Kargo, cert-manager and Argo CD in the test cluster.
+	$(INTEGRATION_ENV) ./test/integration-env/up.sh kargo
+
+.PHONY: test-integration-metrics
+test-integration-metrics: ## Test with the real Prometheus, Alertmanager and ClickHouse.
+	$(INTEGRATION_ENV) go test ./test/integration-env/ -run '^(TestMetricsSources|TestAlertStory)$$' -count=1 -v -timeout 25m
+
+.PHONY: test-integration-kargo
+test-integration-kargo: ## Test with the real Kargo and Argo CD.
+	$(INTEGRATION_ENV) go test ./test/integration-env/ -run '^TestKargo$$' -count=1 -v -timeout 15m
+
+.PHONY: integration-cluster-down
+integration-cluster-down: integration-tools ## Delete the test cluster of the real tools.
+	$(INTEGRATION_ENV) kind delete cluster --name $(INTEGRATION_CLUSTER) --kubeconfig "$(INTEGRATION_KUBECONFIG)"
+
 ##@ Pre-commit
 
 .PHONY: pre-commit-install
