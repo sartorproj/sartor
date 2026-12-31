@@ -35,7 +35,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |
 | `/integrations`, `/integrations/{integration}` | The services that Sartor can work with, such as sources of metrics: which are set up, where, and whether they work. Settings are only `set` or not, and never have a value |
 | `POST /integrations/{integration}/test` | Asks the service now. Needs the role `admin` for all clusters |
-| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials |
+| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials. When the server analyzes, `metricsSource` also says who checked the metrics and how it is in each cluster, and has no `connected` as long as nobody knows |
 | `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
 | `/audit-events:export` | All of them that match, as JSON lines or CSV |
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |

@@ -4933,15 +4933,50 @@ components:
         name: {type: string, description: The name of the Atelier.}
         metricsSource:
           type: object
-          required: [type, url, connected]
+          required: [type, url]
+          description: |
+            The metrics backend of the Atelier, and whether the metrics can be read.
+            When a controller analyzes, it's the controller that finds out. When the
+            server does, it is the server itself (`checkedBy: server`), or the agents
+            if all metrics come from them (`checkedBy: agents`), who can have other
+            backends than `type` and `url` say. `clusters` tells it for each.
           x-go-type: service.MetricsSourceSummary
           x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
           properties:
             type: {type: string, description: "`prometheus` or `clickhouse`."}
             url: {type: string, description: Without credentials.}
-            connected: {type: boolean}
+            connected:
+              type: boolean
+              description: |
+                Whether the last check worked, with `checkedBy: agents` that of all
+                clusters the caller can see. Absent when nobody knows, for example
+                before the first check: then it isn't disconnected. Only a controller
+                says `false` before its first check.
             message: {type: string, description: Why the last check of the connection failed.}
             preset: {type: string, description: The queries that are used with ClickHouse.}
+            checkedBy:
+              type: string
+              description: "`server` or `agents`. Absent when a controller checks it. There can be others."
+            checkedAt:
+              type: string
+              format: date-time
+              description: When it was checked last, or the oldest check of the agents. Absent when a controller checks it.
+            clusters:
+              type: array
+              description: |
+                The clusters with an agent that the caller can see, and whether the usage
+                of their workloads can be read. Absent when there are none, and when a
+                controller checks it.
+              items:
+                type: object
+                required: [cluster, source]
+                properties:
+                  cluster: {type: string}
+                  source: {type: string, description: "`agent` for the backend that the agent asks, `central` for that of the Atelier."}
+                  type: {type: string, description: "`prometheus` or `clickhouse`. Absent when the agent has no backend."}
+                  connected: {type: boolean, description: Absent when nobody knows.}
+                  message: {type: string, description: "Why it can't be read, or why nobody knows."}
+                  checkedAt: {type: string, format: date-time}
         gitProvider:
           type: object
           required: [type, connected]

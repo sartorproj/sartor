@@ -23,6 +23,7 @@ import (
 	"time"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/redact"
 	"github.com/sartorproj/sartor/internal/service"
 )
@@ -34,9 +35,10 @@ type AtelierSummary struct {
 	// MetricsSource is the metrics backend in use.
 	MetricsSource service.MetricsSourceSummary `json:"metricsSource"`
 	// PrometheusURL and PrometheusConnected describe spec.prometheus.
-	// PrometheusConnected is false when Prometheus is not the backend.
+	// PrometheusConnected is false when Prometheus is not the backend, and
+	// absent when MetricsSource.Connected is.
 	PrometheusURL        string `json:"prometheusUrl"`
-	PrometheusConnected  bool   `json:"prometheusConnected"`
+	PrometheusConnected  *bool  `json:"prometheusConnected,omitempty"`
 	GitProviderType      string `json:"gitProviderType"`
 	GitProviderConnected bool   `json:"gitProviderConnected"`
 	// GitProviderReason and GitProviderMessage tell why the Git provider is not
@@ -74,11 +76,23 @@ func (h *Handler) GetAtelier(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	source, prometheus := service.MetricsSourceSummaryOf(atelier), &atelier.Status.PrometheusConnected
+	if h.fleet != nil {
+		// Every route of this version needs the right to everything.
+		if source, err = h.fleet.MetricsSource(ctx, atelier, access.Everything()); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		prometheus = source.Connected
+		if atelier.Spec.MetricsSourceType() != autoscalingv1alpha1.MetricsSourcePrometheus {
+			prometheus = new(bool)
+		}
+	}
 	summary := AtelierSummary{
 		Name:                 atelier.Name,
-		MetricsSource:        service.MetricsSourceSummaryOf(atelier),
+		MetricsSource:        source,
 		PrometheusURL:        redact.URL(atelier.Spec.Prometheus.URL),
-		PrometheusConnected:  atelier.Status.PrometheusConnected,
+		PrometheusConnected:  prometheus,
 		GitProviderType:      string(atelier.Spec.GitProvider.Type),
 		GitProviderConnected: atelier.Status.GitProviderConnected,
 		ArgoCDEnabled:        atelier.Spec.ArgoCD != nil && atelier.Spec.ArgoCD.Enabled,
