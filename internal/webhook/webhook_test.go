@@ -613,3 +613,29 @@ func TestAnotherEncryptionKey(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+// TestSend_OtherObjects has an event about more than the workload that it names. Only a webhook for
+// all clusters gets to know what that is.
+func TestSend_OtherObjects(t *testing.T) {
+	db := databasetest.New(t)
+	s := newStore(t, db)
+	all, limited := newReceiver(t, nil), newReceiver(t, nil)
+	named := func(s *Settings) { s.Actions = []string{"approval.*"} }
+	put(t, s, "all", all.URL, named)
+	put(t, s, "limited", limited.URL, named, func(s *Settings) { s.Clusters = []string{"a"} })
+	emit(t, db, audit.Event{ID: "asked", Action: audit.ApprovalRequested, Object: audit.Object{Cluster: "a", Namespace: "shop"}, Details: map[string]any{
+		"fileChanges": []map[string]any{
+			{"path": "a.yaml", "field": "own", "to": "120m"},
+			{"path": "a.yaml", "field": "secret", "to": "120m", "otherObject": map[string]string{"name": "secret", "namespace": "billing"}},
+		},
+	}})
+	require.NoError(t, runOnce(t, NewSender(s, "v1", logr.Discard())))
+	require.Len(t, all.bodies, 1)
+	assert.Contains(t, all.bodies[0], "secret")
+	assert.NotContains(t, all.bodies[0], "hiddenFileChanges")
+	require.Len(t, limited.bodies, 1)
+	assert.NotContains(t, limited.bodies[0], "secret")
+	assert.NotContains(t, limited.bodies[0], "billing")
+	assert.Contains(t, limited.bodies[0], `"field":"own"`)
+	assert.Contains(t, limited.bodies[0], `"hiddenFileChanges":true`)
+}

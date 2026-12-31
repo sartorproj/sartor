@@ -284,6 +284,9 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	case p.known.err != nil:
 		return gate{}, p.known.err
 	}
+	if len(p.known.edits) == 0 {
+		return p.nothingToWrite(ctx)
+	}
 	content.FileChanges = p.known.edits
 	why := "Sartor calculated other values"
 	if p.usable() && !p.last.Content.Rules.Equal(p.rules) {
@@ -292,6 +295,11 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		why = "The workload, its file or its pull request changed"
 	}
 	return p.ask(ctx, content, asking, why)
+}
+
+// nothingToWrite gives up because nobody has to approve what doesn't change anything.
+func (p *proposal) nothingToWrite(ctx context.Context) (gate, error) {
+	return p.giveUp(ctx, refuse(engine.ReasonWriteBackSkipped, "Recommendations calculated. Git has these values already", p.closeLow), "Git has these values already")
 }
 
 // changes makes sure that it is known what writing content changes in Git. Otherwise it returns
@@ -332,11 +340,17 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 		return gate{unknown: unknown}, nil
 	case p.known.err != nil && (p.last.State != approval.Pending || p.closeLow == 0 && !gitAway(p.known.err)):
 		return gate{}, p.known.err
+	case p.known.err == nil && len(p.known.edits) == 0 && p.last.State == approval.Pending:
+		return p.nothingToWrite(ctx)
 	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.edits) != nil:
 		content := p.last.Content
 		content.FileChanges = p.known.edits
+		why := "The files in Git changed, so it would write something else"
+		if p.last.Content.FileChanges == nil { // It is from a version that didn't have them.
+			why = "The request has no list of what changes in Git, which Sartor shows by now"
+		}
 		*p.req = content.Fill(*p.req)
-		return p.ask(ctx, content, asking, "The files in Git changed, so it would write something else")
+		return p.ask(ctx, content, asking, why)
 	}
 	*p.req = p.last.Content.Fill(*p.req)
 	if p.last.State == approval.Pending && !p.approved {

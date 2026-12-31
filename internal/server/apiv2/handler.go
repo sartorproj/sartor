@@ -162,7 +162,8 @@ func (h *handler) routes() http.Handler {
 	})
 }
 
-// answer knows whether an answer has begun, so that no other one follows.
+// answer knows whether an answer has begun, so that no other one follows. Answers have to call
+// WriteHeader before they write, because one that only writes isn't noticed.
 type answer struct {
 	http.ResponseWriter
 	begun bool

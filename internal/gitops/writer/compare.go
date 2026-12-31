@@ -17,6 +17,7 @@ limitations under the License.
 package writer
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -39,6 +40,11 @@ type Edit struct {
 	// From and To are nil where there is no value.
 	From *string `json:"from,omitempty"`
 	To   *string `json:"to,omitempty"`
+
+	// Outer and Inner describe what the value is for. Inner is the resource in a List or in a
+	// patch of a Kustomization, and nil elsewhere.
+	Outer *Subject `json:"-"`
+	Inner *Subject `json:"-"`
 }
 
 // EditedObject names a manifest.
@@ -46,6 +52,30 @@ type EditedObject struct {
 	Kind      string `json:"kind"`
 	Name      string `json:"name"`
 	Namespace string `json:"namespace,omitempty"`
+}
+
+// Subject is a resource that a value is for. Name is empty when the file doesn't say it.
+type Subject struct {
+	EditedObject
+	// Scales is the workload that an autoscaler names.
+	Scales *EditedObject
+	// Into is the namespace that a HelmRelease, a Kustomization or an Application puts its
+	// resources in.
+	Into string
+}
+
+func subjectOf(n *yaml.Node) *Subject {
+	s := &Subject{EditedObject: EditedObject{Kind: scalarAt(n, "kind"), Name: scalarAt(n, "metadata", "name"), Namespace: scalarAt(n, "metadata", "namespace")}}
+	if s.Kind == "" {
+		return nil
+	}
+	for _, ref := range []string{"targetRef", "scaleTargetRef"} {
+		if name := scalarAt(n, "spec", ref, "name"); name != "" {
+			s.Scales = &EditedObject{Kind: cmp.Or(scalarAt(n, "spec", ref, "kind"), "Deployment"), Name: name}
+		}
+	}
+	s.Into = cmp.Or(scalarAt(n, "spec", "targetNamespace"), scalarAt(n, "spec", "destination", "namespace"))
+	return s
 }
 
 const (
@@ -69,7 +99,9 @@ func Compare(before, after []byte) ([]Edit, error) {
 	c := &comparison{}
 	all, clear := pairDocuments(docs[0], docs[1])
 	for _, d := range all {
-		c.object, c.document = objectOf(cmpNode(d.after, d.before)), 0
+		doc := cmpNode(d.after, d.before)
+		c.object, c.document, c.outer = objectOf(doc), 0, subjectOf(doc)
+		c.kind = scalarAt(doc, "kind")
 		if !clear {
 			c.document = d.number
 		}
@@ -83,8 +115,11 @@ func Compare(before, after []byte) ([]Edit, error) {
 type comparison struct {
 	object   *EditedObject
 	document int
-	edits    []Edit
-	seen     int
+	// kind is that of the document, also when it has no name.
+	kind         string
+	outer, inner *Subject
+	edits        []Edit
+	seen         int
 }
 
 type documentPair struct {
@@ -297,11 +332,24 @@ func (c *comparison) sequences(path string, a, b *yaml.Node, depth int) error {
 		}
 	}
 	for _, key := range keys {
-		if err := c.compare(path+"["+key+"]", was[key], is[key], depth+1); err != nil {
+		around := c.inner
+		if around == nil {
+			c.inner = c.within(path, cmpNode(is[key], was[key]))
+		}
+		err := c.compare(path+"["+key+"]", was[key], is[key], depth+1)
+		if c.inner = around; err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// within returns what an item of a list is for, if it is a resource of a List.
+func (c *comparison) within(path string, item *yaml.Node) *Subject {
+	if path != "items" || !strings.HasSuffix(c.kind, "List") {
+		return nil
+	}
+	return subjectOf(item)
 }
 
 // items returns the items of a list by what identifies them, or nil when that isn't possible.
@@ -417,7 +465,7 @@ func (c *comparison) scalars(path string, a, b *yaml.Node, depth int) error {
 			}
 		}
 	}
-	c.edits = append(c.edits, Edit{Object: c.object, Document: c.document, Field: path, From: from, To: to})
+	c.edits = append(c.edits, Edit{Object: c.object, Document: c.document, Field: path, From: from, To: to, Outer: c.outer, Inner: c.inner})
 	return nil
 }
 
@@ -449,7 +497,12 @@ func (c *comparison) texts(path string, a, b []*yaml.Node, depth int) error {
 		} else if !clear {
 			at += "[" + strconv.Itoa(d.number-1) + "]"
 		}
-		if err := c.compare(at, d.before, d.after, depth+1); err != nil {
+		around := c.inner
+		if around == nil && c.kind == kindKustomization {
+			c.inner = subjectOf(cmpNode(d.after, d.before))
+		}
+		err := c.compare(at, d.before, d.after, depth+1)
+		if c.inner = around; err != nil {
 			return err
 		}
 	}
@@ -469,7 +522,8 @@ func shown(path string, n *yaml.Node) (*string, error) {
 	case n.ShortTag() == tagNull:
 		text = "null"
 	case strings.Contains(n.Value, "\n") || len(n.Value) > maxComparedValue:
-		return nil, fmt.Errorf("the text at %s changes, and it can't be told which values in it", path)
+		field, _, _ := strings.Cut(path, "[") // The rest can name something that not everybody may know.
+		return nil, fmt.Errorf("a text in %s changes, and it can't be told which values in it", cmp.Or(field, "the file"))
 	default:
 		text = n.Value
 	}
