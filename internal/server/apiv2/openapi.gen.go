@@ -100,6 +100,51 @@ func (e AutoscalerFilter) Valid() bool {
 	}
 }
 
+// Defines values for AutoscalingTargetResource.
+const (
+	AutoscalingTargetResourceCPU    AutoscalingTargetResource = "cpu"
+	AutoscalingTargetResourceMemory AutoscalingTargetResource = "memory"
+)
+
+// Valid indicates whether the value is a known member of the AutoscalingTargetResource enum.
+func (e AutoscalingTargetResource) Valid() bool {
+	switch e {
+	case AutoscalingTargetResourceCPU:
+		return true
+	case AutoscalingTargetResourceMemory:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AutoscalingTargetState.
+const (
+	Converted      AutoscalingTargetState = "converted"
+	Convertible    AutoscalingTargetState = "convertible"
+	Fixed          AutoscalingTargetState = "fixed"
+	NotConvertible AutoscalingTargetState = "notConvertible"
+	Waiting        AutoscalingTargetState = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the AutoscalingTargetState enum.
+func (e AutoscalingTargetState) Valid() bool {
+	switch e {
+	case Converted:
+		return true
+	case Convertible:
+		return true
+	case Fixed:
+		return true
+	case NotConvertible:
+		return true
+	case Waiting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ChangePhase.
 const (
 	PhaseClosed       ChangePhase = "closed"
@@ -576,6 +621,137 @@ type Autoscaler = autoscalingv1alpha1.DetectedAutoscaler
 
 // AutoscalerFilter defines model for AutoscalerFilter.
 type AutoscalerFilter string
+
+// Autoscaling What replacing the percentage targets for cpu and memory with fixed values
+// would allow, whether that is turned on or not. Absent when no HPA or
+// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+type Autoscaling struct {
+	// Containers The values that the containers would get with the conversion, only for the
+	// resources whose targets are `convertible`. The recommendation has those
+	// without it. These can be higher, because the cpu request then doesn't go
+	// below the usage at which pods are added. They are also at most
+	// `maxChangePercent` away from the current values where they are sized from
+	// usage. The recommendation for a percentage target isn't limited like that,
+	// only what is written to Git.
+	Containers *[]autoscalingv1alpha1.ConversionContainer `json:"containers,omitempty"`
+
+	// CPURequestFloor `scalingPoint` keeps the cpu request at or above the usage at which pods are
+	// added, but not above the request now. `usage` sizes it from the usage only.
+	// This version only uses it for the values in `autoscaling` of a workload: it
+	// changes neither the recommendation nor what is written to Git.
+	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
+
+	// Message Set when a setting is only shown and not applied, such as `convert` in this version.
+	Message *string `json:"message,omitempty"`
+
+	// Savings What the workload would save with the conversion, for all replicas
+	// together. It replaces `savings` of the workload and isn't added to it. It
+	// can be less than that: the conversion is for not scaling earlier.
+	// All containers that count there count here: those in `containers` with
+	// the values from there, the others with their recommendation. Negative
+	// when the requests go up in total. Absent when nothing is `convertible`,
+	// or when the workload isn't included in the savings.
+	Savings *AutoscalingSavings `json:"savings,omitempty"`
+	Targets []AutoscalingTarget `json:"targets"`
+
+	// UtilizationTargets `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
+	// `convert` replaces them with the amount they stand for, so that lower requests
+	// don't make the workload scale earlier. The cpu request then doesn't go below
+	// that amount, so `convert` can also recommend more than `keep`, mostly for
+	// nearly idle workloads. This version only shows what `convert`
+	// would do: it changes neither the recommendation nor what is written to Git.
+	UtilizationTargets UtilizationTargetMode `json:"utilizationTargets"`
+}
+
+// AutoscalingSavings What the workload would save with the conversion, for all replicas
+// together. It replaces `savings` of the workload and isn't added to it. It
+// can be less than that: the conversion is for not scaling earlier.
+// All containers that count there count here: those in `containers` with
+// the values from there, the others with their recommendation. Negative
+// when the requests go up in total. Absent when nothing is `convertible`,
+// or when the workload isn't included in the savings.
+type AutoscalingSavings struct {
+	// Cost Replaces `savings.cost` of the workload, for cpu and memory together. A
+	// resource without a `convertible` target counts with its recommendation.
+	// Absent when there is no price.
+	Cost *Cost `json:"cost,omitempty"`
+
+	// CPUCores Replaces `savings.cpu.netCores` of the workload. Absent when no cpu
+	// target is `convertible`, so that number stays.
+	CPUCores *float64 `json:"cpuCores,omitempty"`
+
+	// MemoryGiB Replaces `savings.memory.netGiB` of the workload. Absent when no memory
+	// target is `convertible`, so that number stays.
+	MemoryGiB *float64 `json:"memoryGiB,omitempty"`
+
+	// Replicas The same number as `replicas` of the workload.
+	Replicas int32 `json:"replicas"`
+}
+
+// AutoscalingSettings As `spec.autoscaling` of a Tailoring. Each value is decided on its own.
+type AutoscalingSettings = policies.Autoscaling
+
+// AutoscalingTarget A cpu or memory target of an HPA or ScaledObject.
+type AutoscalingTarget struct {
+	// After The fixed value that stands for the same usage. Absent when it isn't known, and for `fixed`.
+	After *AutoscalingTargetValue `json:"after,omitempty"`
+
+	// Autoscaler The object that has the target. For the HPA that KEDA generates, that is the ScaledObject.
+	Autoscaler AutoscalerRef `json:"autoscaler"`
+
+	// Before One of the two is set.
+	Before AutoscalingTargetValue `json:"before"`
+
+	// Container Set when the target is for one container. Otherwise it is for the whole pod.
+	Container *string `json:"container,omitempty"`
+	Message   *string `json:"message,omitempty"`
+
+	// Reason Not convertible: `ContainerWithoutRequest`, `VPAActive`,
+	// `SeveralAutoscalers`, `OwnedByOtherTool`, `NotLowered` when the request
+	// wouldn't go down, `LimitTooLow` when a limit or guardrail leaves too little
+	// room, `FixedReplicas`, `UnsupportedKind` or `MetricsOnly`.
+	// Waiting: `RolloutInProgress`, `Paused`, `NoRunningPods` or
+	// `RequestNotConfirmed` when the numbers of the autoscaler don't confirm
+	// `requestBase`. There can be others.
+	Reason *string `json:"reason,omitempty"`
+
+	// RequestBase The request that the percentage refers to, of a whole running pod with its sidecars or of `container`.
+	RequestBase *string                   `json:"requestBase,omitempty"`
+	Resource    AutoscalingTargetResource `json:"resource"`
+
+	// State `convertible` when converting would allow a lower request than the current
+	// one, which can still be higher than the recommendation, `notConvertible`
+	// or `waiting` with a `reason`, `fixed` when it is a fixed value already, and
+	// `converted` when the recommendation includes the conversion. This version
+	// doesn't return `converted`, because it doesn't change autoscalers.
+	State AutoscalingTargetState `json:"state"`
+}
+
+// AutoscalerRef The object that has the target. For the HPA that KEDA generates, that is the ScaledObject.
+type AutoscalerRef struct {
+	// Kind `HorizontalPodAutoscaler` or `ScaledObject`.
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// AutoscalingTargetResource defines model for AutoscalingTarget.Resource.
+type AutoscalingTargetResource string
+
+// AutoscalingTargetState `convertible` when converting would allow a lower request than the current
+// one, which can still be higher than the recommendation, `notConvertible`
+// or `waiting` with a `reason`, `fixed` when it is a fixed value already, and
+// `converted` when the recommendation includes the conversion. This version
+// doesn't return `converted`, because it doesn't change autoscalers.
+type AutoscalingTargetState string
+
+// AutoscalingTargetValue One of the two is set.
+type AutoscalingTargetValue = autoscalingv1alpha1.TargetValue
+
+// CPURequestFloor `scalingPoint` keeps the cpu request at or above the usage at which pods are
+// added, but not above the request now. `usage` sizes it from the usage only.
+// This version only uses it for the values in `autoscaling` of a workload: it
+// changes neither the recommendation nor what is written to Git.
+type CPURequestFloor = autoscalingv1alpha1.CPURequestFloor
 
 // Caller defines model for Caller.
 type Caller struct {
@@ -1680,6 +1856,14 @@ type TopGains = service.TopGainsReport
 // UsageSeries defines model for UsageSeries.
 type UsageSeries = service.UsageSeriesResponse
 
+// UtilizationTargetMode `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
+// `convert` replaces them with the amount they stand for, so that lower requests
+// don't make the workload scale earlier. The cpu request then doesn't go below
+// that amount, so `convert` can also recommend more than `keep`, mostly for
+// nearly idle workloads. This version only shows what `convert`
+// would do: it changes neither the recommendation nor what is written to Git.
+type UtilizationTargetMode = autoscalingv1alpha1.UtilizationTargetMode
+
 // VerifiedSavings defines model for VerifiedSavings.
 type VerifiedSavings = service.VerifiedSavingsReport
 
@@ -1764,7 +1948,12 @@ type Workload struct {
 
 	// Autoscalers `HPA`, `KEDA` and `VPA`, as far as the workload has them. The HPA of a ScaledObject counts as KEDA.
 	Autoscalers []string `json:"autoscalers"`
-	Cluster     string   `json:"cluster"`
+
+	// Autoscaling What replacing the percentage targets for cpu and memory with fixed values
+	// would allow, whether that is turned on or not. Absent when no HPA or
+	// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
+	Cluster     string       `json:"cluster"`
 
 	// Component The part of the workload that is sized, for kinds with several.
 	Component *string `json:"component,omitempty"`
@@ -1852,7 +2041,12 @@ type WorkloadDetail struct {
 
 	// Autoscalers `HPA`, `KEDA` and `VPA`, as far as the workload has them. The HPA of a ScaledObject counts as KEDA.
 	Autoscalers []string `json:"autoscalers"`
-	Cluster     string   `json:"cluster"`
+
+	// Autoscaling What replacing the percentage targets for cpu and memory with fixed values
+	// would allow, whether that is turned on or not. Absent when no HPA or
+	// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
+	Cluster     string       `json:"cluster"`
 
 	// Component The part of the workload that is sized, for kinds with several.
 	Component *string `json:"component,omitempty"`
@@ -1967,7 +2161,10 @@ type WorkloadIdentity struct {
 
 // WorkloadList defines model for WorkloadList.
 type WorkloadList struct {
-	Items []Workload `json:"items"`
+	// ConvertedTotals What `totals` would be with every `convertible` target converted, which can
+	// be less. Only with the filter `convertible=true`.
+	ConvertedTotals *Amounts   `json:"convertedTotals,omitempty"`
+	Items           []Workload `json:"items"`
 
 	// NextPageToken Absent on the last page.
 	NextPageToken *string `json:"nextPageToken,omitempty"`
@@ -2402,6 +2599,9 @@ type ListWorkloadsParams struct {
 
 	// Conflicts Whether its autoscalers conflict with the recommendation.
 	Conflicts *bool `form:"conflicts,omitempty" json:"conflicts,omitempty"`
+
+	// Convertible Whether at least one of its scaling targets is `convertible`.
+	Convertible *bool `form:"convertible,omitempty" json:"convertible,omitempty"`
 
 	// Included Whether it counts in the savings.
 	Included *bool `form:"included,omitempty" json:"included,omitempty"`
@@ -5121,6 +5321,19 @@ func (siw *ServerInterfaceWrapper) ListWorkloads(w http.ResponseWriter, r *http.
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "conflicts"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "conflicts", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "convertible" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "convertible", r.URL.Query(), &params.Convertible, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "convertible"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "convertible", Err: err})
 		}
 		return
 	}

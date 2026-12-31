@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,7 +39,12 @@ import (
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
 )
 
-const labelKEDAScaledObject = "scaledobject.keda.sh/name"
+const (
+	labelKEDAScaledObject = "scaledobject.keda.sh/name"
+	// Both stop KEDA from scaling, and make it delete its HPA.
+	annotationKEDAPaused         = "autoscaling.keda.sh/paused"
+	annotationKEDAPausedReplicas = "autoscaling.keda.sh/paused-replicas"
+)
 
 // The optional kinds a Reader lists besides the built-in ones.
 var (
@@ -47,14 +53,16 @@ var (
 )
 
 // detectAutoscalers lists the HPAs, VPAs and KEDA ScaledObjects that target
-// the workload, and records the container policies of each VPA in policies,
-// when not nil. Missing CRDs or permissions only mean nothing is detected.
+// the workload of the API group, and records the container policies of each VPA
+// in policies and the details of the others in details, when not nil. Missing
+// CRDs or permissions only mean nothing is detected.
 func (r Reader) detectAutoscalers(
 	ctx context.Context,
-	ns string,
+	ns, group string,
 	target metricsapi.Workload,
 	logger logr.Logger,
 	policies map[string][]scaling.VPAPolicy,
+	details map[string]scaling.Details,
 ) []autoscalingv1alpha1.DetectedAutoscaler {
 	reader := r.autoscalerReader()
 	var out []autoscalingv1alpha1.DetectedAutoscaler
@@ -70,8 +78,11 @@ func (r Reader) detectAutoscalers(
 	}
 	for _, h := range hpas.Items {
 		ref := h.Spec.ScaleTargetRef
-		if ref.Kind != target.Kind || ref.Name != target.Name {
+		if ref.Kind != target.Kind || ref.Name != target.Name || !sameGroup(ref.APIVersion, group) {
 			continue
+		}
+		if details != nil {
+			details[scaling.DetailsKey(autoscalingv1alpha1.AutoscalerKindHPA, h.Name)] = hpaDetails(&h)
 		}
 		targets, other := hpaMetricDetails(h.Spec.Metrics)
 		maxReplicas := h.Spec.MaxReplicas
@@ -95,7 +106,8 @@ func (r Reader) detectAutoscalers(
 	for _, v := range vpas.Items {
 		kind, _, _ := unstructured.NestedString(v.Object, "spec", "targetRef", "kind")
 		name, _, _ := unstructured.NestedString(v.Object, "spec", "targetRef", "name")
-		if kind != target.Kind || name != target.Name {
+		apiVersion, _, _ := unstructured.NestedString(v.Object, "spec", "targetRef", "apiVersion")
+		if kind != target.Kind || name != target.Name || !sameGroup(apiVersion, group) {
 			continue
 		}
 		mode, _, _ := unstructured.NestedString(v.Object, "spec", "updatePolicy", "updateMode")
@@ -121,13 +133,102 @@ func (r Reader) detectAutoscalers(
 		if kind == "" {
 			kind = "Deployment"
 		}
-		if kind != target.Kind || name != target.Name {
+		apiVersion, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "apiVersion")
+		if kind != target.Kind || name != target.Name || !sameGroup(apiVersion, group) {
 			continue
 		}
-		out = append(out, scaledObjectDetails(so.GetName(), so.Object))
+		detected, metrics := scaledObjectDetails(so.GetName(), so.Object)
+		out = append(out, detected)
+		if details != nil {
+			details[scaling.DetailsKey(detected.Kind, detected.Name)] = scaling.Details{
+				Metrics: metrics, Paused: pausedByAnnotation(so.GetAnnotations()), Owner: ownerName(&so),
+			}
+		}
 	}
 	sortAutoscalers(out)
 	return out
+}
+
+// sameGroup reports whether a reference is to an object of the API group. One
+// without an apiVersion can be to any.
+func sameGroup(apiVersion, group string) bool {
+	if apiVersion == "" {
+		return true
+	}
+	gv, err := schema.ParseGroupVersion(apiVersion)
+	return err == nil && gv.Group == group
+}
+
+// ownerName returns the controller of obj as Kind/name, or "".
+func ownerName(obj metav1.Object) string {
+	if ref := metav1.GetControllerOfNoCopy(obj); ref != nil {
+		return ref.Kind + "/" + ref.Name
+	}
+	return ""
+}
+
+func pausedByAnnotation(annotations map[string]string) bool {
+	if _, ok := annotations[annotationKEDAPausedReplicas]; ok {
+		return true
+	}
+	paused, err := strconv.ParseBool(annotations[annotationKEDAPaused])
+	return err == nil && paused
+}
+
+// hpaDetails returns the cpu and memory metrics of an HPA with what it last
+// measured for them.
+func hpaDetails(h *autoscalingv2.HorizontalPodAutoscaler) scaling.Details {
+	d := scaling.Details{Owner: ownerName(h)}
+	if strings.HasPrefix(d.Owner, string(autoscalingv1alpha1.AutoscalerKindScaledObject)+"/") {
+		d.Owner = ""
+	}
+	if b := h.Spec.Behavior; b != nil && b.ScaleUp != nil && b.ScaleUp.Tolerance != nil {
+		d.Tolerance = b.ScaleUp.Tolerance.AsApproximateFloat64()
+	}
+	add := func(name corev1.ResourceName, container string, t autoscalingv2.MetricTarget) {
+		m := scaling.Metric{Resource: string(name), Container: container}
+		switch {
+		case name != corev1.ResourceCPU && name != corev1.ResourceMemory:
+			return
+		case t.Type == autoscalingv2.UtilizationMetricType && t.AverageUtilization != nil && *t.AverageUtilization > 0:
+			m.Utilization = *t.AverageUtilization
+		case t.Type == autoscalingv2.AverageValueMetricType && t.AverageValue != nil && t.AverageValue.Sign() > 0:
+			m.Value = t.AverageValue
+		default:
+			return
+		}
+		m.Current = currentMetric(h.Status.CurrentMetrics, name, container)
+		d.Metrics = append(d.Metrics, m)
+	}
+	for _, m := range h.Spec.Metrics {
+		switch {
+		case m.Type == autoscalingv2.ResourceMetricSourceType && m.Resource != nil:
+			add(m.Resource.Name, "", m.Resource.Target)
+		case m.Type == autoscalingv2.ContainerResourceMetricSourceType && m.ContainerResource != nil:
+			add(m.ContainerResource.Name, m.ContainerResource.Container, m.ContainerResource.Target)
+		}
+	}
+	scaling.SortMetrics(d.Metrics)
+	return d
+}
+
+func currentMetric(status []autoscalingv2.MetricStatus, name corev1.ResourceName, container string) *scaling.MetricStatus {
+	for _, s := range status {
+		var v autoscalingv2.MetricValueStatus
+		switch {
+		case container == "" && s.Type == autoscalingv2.ResourceMetricSourceType && s.Resource != nil && s.Resource.Name == name:
+			v = s.Resource.Current
+		case container != "" && s.Type == autoscalingv2.ContainerResourceMetricSourceType && s.ContainerResource != nil &&
+			s.ContainerResource.Name == name && s.ContainerResource.Container == container:
+			v = s.ContainerResource.Current
+		default:
+			continue
+		}
+		if v.AverageUtilization != nil && v.AverageValue != nil {
+			return &scaling.MetricStatus{Utilization: *v.AverageUtilization, Value: *v.AverageValue}
+		}
+	}
+	return nil
 }
 
 func sortAutoscalers(a []autoscalingv1alpha1.DetectedAutoscaler) {
@@ -197,8 +298,9 @@ const (
 
 // scaledObjectDetails reads a KEDA ScaledObject's replica bounds and
 // triggers: cpu/memory triggers with metricType Utilization become targets,
-// the others are listed by type.
-func scaledObjectDetails(name string, obj map[string]interface{}) autoscalingv1alpha1.DetectedAutoscaler {
+// the others are listed by type. It also returns the cpu and memory triggers.
+func scaledObjectDetails(name string, obj map[string]interface{}) (autoscalingv1alpha1.DetectedAutoscaler, []scaling.Metric) {
+	var metrics []scaling.Metric
 	d := autoscalingv1alpha1.DetectedAutoscaler{Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: name}
 	replicas := func(field string, def int32) *int32 {
 		n := def
@@ -228,12 +330,18 @@ func scaledObjectDetails(name string, obj map[string]interface{}) autoscalingv1a
 			continue
 		}
 		value, _, _ := unstructured.NestedString(t, "metadata", "value")
+		container, _, _ := unstructured.NestedString(t, "metadata", "containerName")
+		if metricType == string(autoscalingv2.AverageValueMetricType) {
+			if q, err := resource.ParseQuantity(strings.TrimSpace(value)); err == nil && q.Sign() > 0 {
+				metrics = append(metrics, scaling.Metric{Resource: typ, Container: container, Value: &q})
+			}
+		}
 		pct, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 		if metricType != "Utilization" || err != nil || pct < 1 || pct > math.MaxInt32 || math.IsNaN(pct) {
 			d.OtherMetrics = append(d.OtherMetrics, strings.TrimSpace(typ+" "+metricType))
 			continue
 		}
-		container, _, _ := unstructured.NestedString(t, "metadata", "containerName")
+		metrics = append(metrics, scaling.Metric{Resource: typ, Container: container, Utilization: int32(math.Round(pct))})
 		d.UtilizationTargets = append(d.UtilizationTargets, autoscalingv1alpha1.UtilizationTarget{
 			Resource: typ, Container: container, AverageUtilization: int32(math.Round(pct)),
 		})
@@ -244,7 +352,8 @@ func scaledObjectDetails(name string, obj map[string]interface{}) autoscalingv1a
 	sort.Strings(d.UtilizationResources)
 	sortTargets(d.UtilizationTargets)
 	sort.Strings(d.OtherMetrics)
-	return d
+	scaling.SortMetrics(metrics)
+	return d, metrics
 }
 
 func toFloat(v interface{}) (float64, bool) {

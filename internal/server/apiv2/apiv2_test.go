@@ -324,6 +324,18 @@ func full() *autoscalingv1alpha1.Tailoring {
 	}
 	s.Autoscalers = []autoscalingv1alpha1.DetectedAutoscaler{{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "web", MaxReplicas: ptr.To[int32](5)}}
 	s.Scaling = &autoscalingv1alpha1.ScalingSummary{Reason: "The HPA scales on cpu.", Conflicts: []autoscalingv1alpha1.ScalingConflict{{}}}
+	s.Scaling.Conversion = &autoscalingv1alpha1.TargetConversion{
+		UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsKeep, CPURequestFloor: autoscalingv1alpha1.CPURequestFloorScalingPoint, Message: "Only shown.",
+		Targets: []autoscalingv1alpha1.ConversionTarget{{
+			Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "web", Resource: "cpu", State: autoscalingv1alpha1.TargetConvertible,
+			Before: autoscalingv1alpha1.TargetValue{AverageUtilization: ptr.To[int32](70)}, RequestBase: ptr.To(resource.MustParse("1")),
+			After: &autoscalingv1alpha1.TargetValue{AverageValue: ptr.To(resource.MustParse("700m"))},
+		}, {
+			Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "web", Resource: "memory", Container: "app", State: autoscalingv1alpha1.TargetWaiting,
+			Before: autoscalingv1alpha1.TargetValue{AverageUtilization: ptr.To[int32](80)}, Reason: "NoRunningPods", Message: "No pod runs.",
+		}},
+		Containers: []autoscalingv1alpha1.ConversionContainer{{Name: "app", Recommended: autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{CPU: ptr.To(resource.MustParse("700m"))}}}},
+	}
 	s.ProfileRecommendation = &autoscalingv1alpha1.ProfileRecommendation{Pattern: "steady", Strategy: "Percentile", Confidence: 90, EvaluatedAt: at}
 	s.GitOps = &autoscalingv1alpha1.GitOpsStatus{
 		Owners:   []autoscalingv1alpha1.GitOpsOwner{{Tool: "flux", Kind: "Kustomization", Namespace: "flux-system", Name: "apps", Ready: ptr.To(true)}},

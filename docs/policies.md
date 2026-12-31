@@ -24,6 +24,7 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
 ```
 
 - **`scope`** selects the workloads that match any item of `include` and none of `exclude`. All fields of an item must match: `clusters`, `namespaces`, `kinds` and `names`, where `*` stands for any characters. Without `include` it is about all workloads.
+- **`settings.autoscaling`** says what to [show for the targets of autoscalers](configuration.md#autoscalingpolicy). It changes no recommendation yet.
 - **`priority`** is a number that no other policy has. The highest one counts first.
 - **`preset`** fills in what `settings` and `guardrails` leave out. `GET /policy-presets` shows the values of `conservative`, `balanced` and `savings`.
 - **`enabled: false`** keeps a policy without using it.

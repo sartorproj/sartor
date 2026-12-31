@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
 
@@ -55,6 +56,19 @@ func alignedResources(t *autoscalingv1alpha1.Tailoring) []string {
 		return nil
 	}
 	return t.Status.Scaling.AlignedResources
+}
+
+// conversionOptions returns the settings of the conversion of scaling targets and
+// what the last analysis found out about them.
+func conversionOptions(t *autoscalingv1alpha1.Tailoring) *analysis.ConversionOptions {
+	o := &analysis.ConversionOptions{}
+	if p := t.Spec.Autoscaling; p != nil {
+		o.UtilizationTargets, o.CPURequestFloor = p.UtilizationTargets, p.CPURequestFloor
+	}
+	if s := t.Status.Scaling; s != nil {
+		o.Previous = s.Conversion
+	}
+	return o
 }
 
 // vpaWriteBackBounds returns the recommended VPA bounds raw write-back applies.

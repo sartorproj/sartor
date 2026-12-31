@@ -127,7 +127,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `SavingsVerified` condition | The [verification](#verification-after-the-merge) of the last merged pull or merge request: `True` with reason `Verified`, `False` with reason `Regressed`, or `Unknown` with reason `AwaitingRollout`, `Observing` or `Inconclusive`. Absent before the first merge. |
 | `AutoscalerConflict` condition | `True` (reason `AutoscalersConflict`) when two autoscalers act on the same resource (for example a VPA that is not `Off` and an HPA with a Utilization target on cpu) or several HPAs or VPAs target the workload; the message lists them. `False` (reason `NoConflict`) otherwise; absent without autoscalers. |
 | `RuntimeMemoryCap` condition | `True` (reason `LimitRaisedForRuntimeCap`) when a runtime heap or memory cap (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`) raised a memory limit; the message names the setting to lower together with the limit. `False` (reason `LimitFitsRuntimeCap`) when the limit already leaves room for the cap. Absent when no container has a cap. |
-| `ScalingPointShifted` condition | `True` when a request an HPA Utilization target is relative to changes and nothing keeps the scaling point. `False` with reason `SizedForUtilizationTarget` when the only changed requests are the ones sized for the target. |
+| `ScalingPointShifted` condition | `True` when a request changes that an HPA Utilization target is relative to, and nothing keeps the usage at which pods are added. With the reason `SizedForUtilizationTarget`, the request was sized for the target: the message says whether pods are added earlier or later than now. `False` with that reason when the request stays the same. An HPA with `minReplicas = maxReplicas` never counts, because its target has no effect. |
 
 ### OOM Kills and Throttling
 
@@ -380,6 +380,7 @@ Once a pull or merge request is merged, every analysis checks whether the worklo
 - **VPA**: usage is spiky when its P99 is at least twice its median (`peakToBaseline`). For spiky usage the VPA is given `minAllowed` (median + 20%) and `maxAllowed` (observed maximum + 20%, and at least the per-pod request) so it can follow the peaks. With `updateMode` `Auto`, `Recreate` or `InPlaceOrRecreate` the request is lowered to the baseline; with `Initial` it stays per pod; with `Off` the bounds are only recommended (`writeBack: false`). Steady usage keeps the per-pod recommendation. Container policies with `mode: Off` or without the resource in `controlledResources` are respected. With raw write-back the bounds are written into the VPA in the same file: `minAllowed` is set, `maxAllowed` is raised but never lowered. Other write-back types only recommend them.
 - **Conflicts**: a VPA (not `Off`) and an HPA Utilization target on the same resource, several HPAs or several VPAs are flagged in `conflicts` and the `AutoscalerConflict` condition; the affected requests stay sized per pod and the autoscalers are left as they are. An HPA on a DaemonSet is ignored.
 - **Utilization guard and impact**: when a request on a resource with a Utilization target is sized per pod (no replica history, several competing horizontal autoscalers) and the estimated utilization (per-pod usage / request) would exceed the target, the request is raised to `per-pod usage / target`, so it does not scale the workload out. After every adjustment, including the [recommendation policy](configuration.md#recommendationpolicy), `impact` estimates the result from the final request: current and recommended utilization, and the replica count the HPA algorithm settles at (`ceil(typical x utilization / target)`, unchanged within 10%, within `minReplicas`/`maxReplicas`). With several autoscalers the lowest target is used. `AverageValue` targets and other metrics do not depend on the request and are only listed.
+- **Fixed targets**: `conversion` shows what replacing a `Utilization` target with a fixed value would allow; see [below](#fixed-scaling-targets).
 - The memory request of a container that was OOM-killed and the cpu request of a throttled one are never lowered below their current values. Safety rails apply to adjusted requests, and write-back still applies the FitProfile's `maxChangePercent`, so a large adjustment is reached over several PRs.
 
 ```json
@@ -441,8 +442,53 @@ Once a pull or merge request is merged, every analysis checks whether the worklo
 | `containers[].cpu`, `containers[].memory` | `sizing` (`PerPod`, `HPAUtilization`, `VPABaseline`), `perPodRequest` (before adjustment), `request` (the final recommended request), `targetUtilization`, `perPodUsage`, `peakToBaseline`, `spiky` and a `reason` |
 | `containers[].cpu.impact`, `containers[].memory.impact` | Set when a horizontal autoscaler scales on the resource's Utilization: `autoscaler`, `targetUtilization`, `perPodUsage`, `currentRequest`, `currentUtilization`, `recommendedUtilization`, `typicalReplicas`, `estimatedReplicas` (absent when the replica count is not known) and a `message` |
 | `vpa[]` | Recommended bounds per VPA and container (`minAllowed`, `maxAllowed`, and the current `currentMinAllowed`/`currentMaxAllowed` when known), `updateMode`, whether write-back applies them (`writeBack`) and why |
+| `conversion` | What fixed values instead of `Utilization` targets would allow; see [Fixed Scaling Targets](#fixed-scaling-targets). Absent without cpu and memory targets |
 | `conflicts[]` | `resource` (empty for several autoscalers of one kind), the `autoscalers` involved and a `message` |
 | `reason` | One-sentence summary |
+
+### Fixed Scaling Targets
+
+A target such as 70% cpu is a percentage of the request. A lower request also lowers the usage at which pods are added, so the workload runs more pods at the same load. A fixed value (`AverageValue`) for the same usage doesn't have this problem: 70% of a request of `1000m` is `700m`, and stays `700m` when the request goes down.
+
+`status.scaling.conversion` shows that value for every cpu and memory target of an HPA or ScaledObject, and the requests and limits that go with it. **They can be higher than the recommendation,** because the cpu request then doesn't go below the usage at which pods are added. See [Converting can recommend more](configuration.md#converting-can-recommend-more). The API v2 has the same in `autoscaling` of a workload, with what it would save, and `GET /workloads?convertible=true` lists the workloads.
+
+> [!NOTE]
+> This version only shows the values. [`spec.autoscaling`](configuration.md#autoscalingpolicy) changes what is shown, but neither the recommendation nor what is written to Git, also not for targets that are fixed already.
+
+| Field | Description |
+|-------|-------------|
+| `utilizationTargets`, `cpuRequestFloor` | The settings that apply |
+| `message` | Says that the settings are only shown, when one of them is set to something else than `keep` |
+| `targets[]` | `kind` and `name` of the object to change (the ScaledObject, not the HPA that KEDA made from it), `resource`, and `container` for a target of one container |
+| `targets[].before`, `targets[].after` | The target now and the fixed one: `averageUtilization` in percent or `averageValue` per pod |
+| `targets[].requestBase` | The request of a running pod that the percentage refers to. It includes sidecars that aren't in Git |
+| `targets[].confirmedRange` | The request according to the numbers that the autoscaler reports. `requestBase` has to be in it |
+| `targets[].state` | `convertible` (the request would be lower than the current one, but not always lower than the recommendation), `notConvertible`, `waiting` (can't be told now), or `fixed` (has a fixed value already). `converted` isn't used yet |
+| `targets[].reason`, `targets[].message` | Why a target can't be converted, or not now |
+| `containers[]` | The `recommended` values with the convertible targets converted, only for the resources of these targets |
+
+| `reason` | `state` | Meaning |
+|----------|---------|---------|
+| `NotLowered` | `notConvertible` | The request wouldn't go down, so the target can stay |
+| `LimitTooLow` | `notConvertible` | A LimitRange or safety rail keeps the values below what the workload needs until pods are added |
+| `ContainerWithoutRequest` | `notConvertible` | A container has no request for the resource, so the percentage doesn't work now |
+| `VPAActive` | `notConvertible` | A VPA changes the same requests |
+| `SeveralAutoscalers` | `notConvertible` | Several HPAs or ScaledObjects target the workload |
+| `OwnedByOtherTool` | `notConvertible` | Another controller made the HPA or ScaledObject and would undo a change |
+| `FixedReplicas` | `notConvertible` | `minReplicas` and `maxReplicas` are the same |
+| `UnsupportedKind` | `notConvertible` | A DaemonSet can't be scaled |
+| `MetricsOnly` | `notConvertible` | The autoscaler is only known from metrics (`--workload-source=metrics`) |
+| `RolloutInProgress` | `waiting` | The running pods have different requests |
+| `Paused` | `waiting` | The ScaledObject is paused |
+| `NoRunningPods` | `waiting` | The workload is scaled to zero |
+| `RequestNotConfirmed` | `waiting` | The autoscaler reports no usage, too little of it to check the request, or another request |
+
+- **All targets of a resource** are converted or none, because one percentage is enough to make the scaling depend on the request.
+- **Limits** stay at least 20% above the usage at which pods are added, or 10 percentage points above a `tolerance` of the HPA that is more than 10%. They never go above the current limit for it.
+- **The cpu request** doesn't go below that usage with `cpuRequestFloor: scalingPoint`, so every pod is guaranteed the cpu it uses until pods are added. That is never more than its current request.
+- **`maxChangePercent`** limits values that are sized from usage, so also those here. The recommendation for a `Utilization` target is calculated from the target and isn't limited, only what write-back writes is, when the FitProfile or a policy sets `maxChangePercent`. For a request of `1000m`, `cpuRequestFloor: usage` can therefore show `500m` next to a recommendation of `201m`. With a limit of 50%, the first pull request has `500m` for both.
+- **Several containers** share a target for the whole pod by their typical usage. A container that gets no recommendation keeps its request, which is subtracted first.
+- **Metrics:** the requests of the running pods come from `kube_pod_container_resource_requests` and `kube_pod_init_container_resource_requests`, with up to two more queries per analysis. Without them the pod template is used, and the numbers of the autoscaler still have to match. Both need cpu or memory targets, so other workloads cause no extra queries.
 
 ## Recommendation Explanation
 
@@ -567,7 +613,7 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 | `containers[].role` | `Sidecar` or `Init` for an init container ([Native sidecars and init containers](configuration.md#native-sidecars-and-init-containers)); absent for other containers |
 | `containers[]` | One entry per container, sorted by name. Containers of the workload without usage samples, or excluded by `spec.excludeContainers`, are listed without values and with a `reason`. |
 | `containers[].cpu`, `containers[].memory` | `request` and `limit` derivations, and the `reason` of the autoscaler adjustment from `status.scaling` (absent without autoscalers) |
-| `containers[].guards[]` | The guards the recommendation passed, in order: `guard` (`Autoscaler`, `PeakPodMemory`, `ObservedPeak`, `RuntimeMemoryCap`, `OOMHistory`, `CPUThrottling`, `LimitRange`, `NodeAllocatable`), `resource`, `clamped` (`true` when the guard changed a value) and a `message` |
+| `containers[].guards[]` | The guards the recommendation passed, in order: `guard` (`Autoscaler`, `PeakPodMemory`, `ObservedPeak`, `RuntimeMemoryCap`, `ScalingTarget`, `OOMHistory`, `CPUThrottling`, `LimitRange`, `NodeAllocatable`), `resource`, `clamped` (`true` when the guard changed a value) and a `message` |
 | `containers[].warnings[]` | What to act on, for example a runtime cap to lower together with the memory limit, a LimitRange that contradicts the policy, a cap larger than any node, a setting that could not be read (a variable from a ConfigMap, a malformed value), or cpu throttling that [was not detected due to lack of signal](configuration.md#throttling-not-detected) |
 | `containers[].runtimeMemoryCaps[]` | The runtime caps found in the container spec: `runtime` (`nodejs`, `jvm`, `go`), `setting` as written, `source` (`command`, `args` or `env NAME`), `cap` and `minimumLimit` (cap plus overhead) |
 | `policy` | The applied [recommendation policy](configuration.md#recommendationpolicy): `memoryLimit`, `memoryHeadroomPercent` (request-plus-headroom), `cpuLimit`, `cpuLimitRatio` (limit-ratio), `memoryRequestPercentile`, `runtimeMemoryCap` (`enabled`, `disabled`, or `unavailable` in metrics-only mode) and `source` (`default`, `Atelier`, `Tailoring` or `Atelier+Tailoring`) |
@@ -607,6 +653,7 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 | `oomIncrease` | `rule` | Memory limit (the request of a container without a limit) raised to 20% above what the container had when it was OOM-killed |
 | `throttleFloor` | `rule` | CPU request of a throttled container kept at its current value |
 | `throttleIncrease` | `rule` | CPU limit of a throttled container raised to 50% above the average limit it was throttled at, or kept at its current value |
+| `scalingTargetFloor` | `rule` | A limit raised to leave room above the usage at which an autoscaler with a fixed target adds pods |
 | `utilizationGuard` | `rule` | A request sized per pod raised so the estimated utilization stays within an autoscaler's Utilization target |
 | `peakPodFloor` | `rule` | Memory request raised to `memoryRequestPercentile` of the busiest pod |
 | `limitEqualsRequest`, `requestPlusHeadroom` | `rule` | Memory limit policy: the limit set from the request, and under `limit-equals-request` the request raised to a raised limit |

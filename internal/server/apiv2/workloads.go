@@ -197,8 +197,15 @@ func (h *handler) ListWorkloads(ctx context.Context, r ListWorkloadsRequestObjec
 	}
 	report := service.BuildSavings(matching, prices)
 	list := ListWorkloads200JSONResponse{Items: []Workload{}, Total: len(rows), Totals: report.Totals, Pricing: report.Pricing, NextPageToken: next}
+	if value(p.Convertible, false) {
+		for i := range matching {
+			matching[i] = *service.Converted(&matching[i])
+		}
+		converted := service.BuildSavings(matching, prices)
+		list.ConvertedTotals = &converted.Totals
+	}
 	for _, row := range page {
-		list.Items = append(list.Items, workloadOf(row.managed, row.savings))
+		list.Items = append(list.Items, workloadOf(row.managed, row.savings, prices))
 	}
 	return list, nil
 }
@@ -225,12 +232,15 @@ func matchesWorkload(p ListWorkloadsParams, w managed, s service.WorkloadSavings
 	if p.Conflicts != nil && *p.Conflicts != (s.AutoscalerConflicts > 0) || p.Included != nil && *p.Included != s.Included {
 		return false
 	}
+	if p.Convertible != nil && *p.Convertible != service.Convertible(w.tailoring, "") {
+		return false
+	}
 	search := strings.ToLower(strings.TrimSpace(value(p.Search, "")))
 	return strings.Contains(strings.ToLower(w.Name), search) ||
 		!store.WithoutTailoring(w.tailoring) && strings.Contains(strings.ToLower(w.tailoring.Name), search)
 }
 
-func workloadOf(w managed, s service.WorkloadSavings) Workload {
+func workloadOf(w managed, s service.WorkloadSavings, prices service.SavingsPricing) Workload {
 	t := w.tailoring
 	summary := service.SummaryOf(t)
 	out := Workload{
@@ -252,6 +262,7 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 		},
 		Autoscalers:         s.AutoscalerKinds,
 		AutoscalerConflicts: s.AutoscalerConflicts,
+		Autoscaling:         autoscalingOf(t, prices),
 		PullRequest:         service.PullRequestOf(t),
 		GitOps:              summary.GitOps,
 	}
@@ -284,6 +295,32 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 	return out
 }
 
+func autoscalingOf(t *autoscalingv1alpha1.Tailoring, prices service.SavingsPricing) *Autoscaling {
+	if t.Status.Scaling == nil || t.Status.Scaling.Conversion == nil {
+		return nil
+	}
+	c := t.Status.Scaling.Conversion
+	out := &Autoscaling{
+		UtilizationTargets: c.UtilizationTargets, CPURequestFloor: c.CPURequestFloor, Message: optional(c.Message),
+		Targets: make([]AutoscalingTarget, 0, len(c.Targets)), Containers: filled(c.Containers),
+	}
+	for _, t := range c.Targets {
+		target := AutoscalingTarget{
+			Autoscaler: AutoscalerRef{Kind: string(t.Kind), Name: t.Name},
+			Resource:   AutoscalingTargetResource(t.Resource), Container: optional(t.Container),
+			Before: t.Before, After: t.After, State: AutoscalingTargetState(t.State), Reason: optional(t.Reason), Message: optional(t.Message),
+		}
+		if t.RequestBase != nil {
+			target.RequestBase = new(t.RequestBase.String())
+		}
+		out.Targets = append(out.Targets, target)
+	}
+	if s := service.ConversionSavingsOf(t, prices); s != nil {
+		out.Savings = &AutoscalingSavings{Replicas: s.Replicas, CPUCores: s.CPUCores, MemoryGiB: s.MemoryGiB, Cost: s.Cost}
+	}
+	return out
+}
+
 func stateOf(status, reason, message string) *State {
 	if status == "" {
 		return nil
@@ -312,7 +349,7 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 	}
 	var prices service.SavingsPricing
 	h.Service.AddDefaultPrices(ctx, &prices)
-	w := workloadOf(found, service.SavingsOf(found.tailoring, prices))
+	w := workloadOf(found, service.SavingsOf(found.tailoring, prices), prices)
 	status := found.tailoring.Status
 	out := GetWorkload200JSONResponse{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
@@ -320,7 +357,7 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 		TargetFound: w.TargetFound, Ready: w.Ready, Analyzed: w.Analyzed, LastAnalysis: w.LastAnalysis, NextAnalysis: w.NextAnalysis,
 		ConsecutiveFailures: w.ConsecutiveFailures, Provisioning: w.Provisioning, Containers: w.Containers,
 		Replicas: w.Replicas, PodSecondsPerDay: w.PodSecondsPerDay, Savings: w.Savings, Confidence: w.Confidence,
-		Autoscalers: w.Autoscalers, AutoscalerConflicts: w.AutoscalerConflicts, PullRequest: w.PullRequest, GitOps: w.GitOps,
+		Autoscalers: w.Autoscalers, AutoscalerConflicts: w.AutoscalerConflicts, Autoscaling: w.Autoscaling, PullRequest: w.PullRequest, GitOps: w.GitOps,
 		Signals: w.Signals, ProfileFit: w.ProfileFit,
 
 		Conditions: status.Conditions, Scaling: status.Scaling, ProfileRecommendation: status.ProfileRecommendation,

@@ -41,7 +41,7 @@ func TestHorizontalAndVerticalAutoscalers(t *testing.T) {
 		{Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: "lonely", MinReplicas: int32p(0)},
 		{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: "web", UpdateMode: "Auto"},
 	}
-	h := horizontalAutoscalers(detected)
+	h := horizontalAutoscalers(&WorkloadView{Autoscalers: detected})
 	require.Len(t, h, 2, "a ScaledObject whose HPA was detected is not counted twice")
 	assert.Equal(t, "keda-hpa-web", h[0].Name)
 	assert.Equal(t, int32(9), *h[0].MaxReplicas)

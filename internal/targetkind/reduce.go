@@ -71,8 +71,8 @@ func (i Intermediate) Reduce(obj *unstructured.Unstructured) map[string]any {
 	return r.dst
 }
 
-// ReducePodSpec returns the containers of a PodSpec with their names, resources
-// and restart policies.
+// ReducePodSpec returns the resources of a PodSpec, and its containers with their
+// names, resources and restart policies.
 func ReducePodSpec(spec map[string]any) map[string]any {
 	return reducePodSpec(spec).(map[string]any)
 }
@@ -323,6 +323,9 @@ func reducePodSpec(v any) any {
 		if spec[f] != nil {
 			out[f] = eachItem(spec[f], reduceContainer)
 		}
+	}
+	if spec["resources"] != nil {
+		out["resources"] = resources(spec["resources"])
 	}
 	return out
 }

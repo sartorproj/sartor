@@ -257,7 +257,8 @@ func TestPolicies_TwoTailorings(t *testing.T) {
 func TestSettle(t *testing.T) {
 	var s policies.Settings
 	require.NoError(t, json.Unmarshal([]byte(`{
-		"analysisWindow": "3d", "cooldownPeriod": "2d", "excludeContainers": ["sidecar"], "fitProfileMinConfidence": 61, "fitProfileMode": "auto",
+		"analysisWindow": "3d", "autoscaling": {"cpuRequestFloor": "usage", "utilizationTargets": "convert"},
+		"cooldownPeriod": "2d", "excludeContainers": ["sidecar"], "fitProfileMinConfidence": 61, "fitProfileMode": "auto",
 		"minChangePercent": 17, "recommendationPolicy": {
 			"memoryRequestPercentile": 91,
 			"limits": {"cpu": "limit-ratio", "cpuLimitRatio": "1.5", "memory": "request-plus-headroom", "memoryHeadroomPercent": 33},
@@ -291,6 +292,9 @@ func TestSettle(t *testing.T) {
 			assert.Equal(t, autoscalingv1alpha1.FitProfileModeAuto, d.Spec.FitProfileMode)
 			assert.Equal(t, int32(61), *d.Spec.FitProfileMinConfidence)
 			assert.Equal(t, []string{"sidecar"}, d.Spec.ExcludeContainers)
+			assert.Equal(t, &autoscalingv1alpha1.AutoscalingPolicy{
+				UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsConvert, CPURequestFloor: autoscalingv1alpha1.CPURequestFloorUsage,
+			}, d.Spec.Autoscaling)
 			got := d.Atelier.Spec
 			assert.Equal(t, 72*time.Hour, durationOf(t, got.DefaultAnalysisWindow))
 			assert.Equal(t, 48*time.Hour, durationOf(t, got.PRSettings.CooldownPeriod))

@@ -68,7 +68,7 @@ func recommendProfile(
 
 	patternIn := pattern.Input{Containers: safety.patternContainers(metrics, in.View.Current)}
 	if in.Workload.Kind != metricsapi.KindDaemonSet {
-		patternIn.HPAs = horizontalAutoscalers(in.View.Autoscalers)
+		patternIn.HPAs = horizontalAutoscalers(&in.View)
 	}
 	// OOM kills, throttling and autoscalers decide without the history, which
 	// is expensive to read.

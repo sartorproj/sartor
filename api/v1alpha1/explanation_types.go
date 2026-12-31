@@ -135,7 +135,7 @@ type ContainerExplanation struct {
 }
 
 // GuardKind names a guard that protects a recommended value.
-// +kubebuilder:validation:Enum=PeakPodMemory;ObservedPeak;RuntimeMemoryCap;Autoscaler;LimitRange;NodeAllocatable;OOMHistory;CPUThrottling
+// +kubebuilder:validation:Enum=PeakPodMemory;ObservedPeak;RuntimeMemoryCap;Autoscaler;LimitRange;NodeAllocatable;OOMHistory;CPUThrottling;ScalingTarget
 type GuardKind string
 
 const (
@@ -162,6 +162,9 @@ const (
 	// GuardCPUThrottling keeps the CPU of a throttled container at least at
 	// its current values. Write-back never lowers them.
 	GuardCPUThrottling GuardKind = "CPUThrottling"
+	// GuardScalingTarget keeps a limit above the fixed usage at which a
+	// horizontal autoscaler adds pods, but not above the current limit.
+	GuardScalingTarget GuardKind = "ScalingTarget"
 )
 
 // AppliedGuard is a guard that was in effect for one resource of a container.

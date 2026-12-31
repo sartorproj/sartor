@@ -167,6 +167,8 @@ func TestOverride_Refused(t *testing.T) {
 		`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "helmValuePath": "c", "containers": [{"name": "a", "valuePath": "b"}]}}`:            "not both",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "containers": [{"name": "a", "valuePath": "b"}, {"name": "a", "valuePath": "c"}]}}`: "no name twice",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "containers": [{"name": "", "valuePath": "b"}]}}`:                                   "writeBack.containers",
+		`{"settings": {"autoscaling": {"utilizationTargets": "fixed"}}}`:                                                                                    "is not one of its values",
+		`{"settings": {"autoscaling": {"cpuRequestFloor": "none"}}}`:                                                                                        "autoscaling.cpuRequestFloor",
 		`{"settings": {"excludeContainers": ["` + strings.Repeat("a", 64) + `"]}}`:                                                                          "63 characters",
 	} {
 		var c OverrideContent
@@ -224,7 +226,7 @@ func tailoring() *autoscalingv1alpha1.Tailoring {
 func TestResolve_Defaults(t *testing.T) {
 	r := Resolve(Input{Workload: web})
 	assert.Empty(t, r.Guardrails)
-	require.Len(t, r.Settings, 13)
+	require.Len(t, r.Settings, 14)
 	for i, s := range r.Settings {
 		assert.Equal(t, FromDefault, s.Source.Type, s.Name)
 		assert.Empty(t, s.Overrode)
@@ -372,7 +374,8 @@ func TestDifferences(t *testing.T) {
 
 // everything sets each setting, with values that differ from the defaults.
 const everything = `{
-	"analysisWindow": "3d", "cooldownPeriod": "2d", "excludeContainers": ["sidecar", "proxy"], "fitProfileMinConfidence": 61,
+	"analysisWindow": "3d", "autoscaling": {"cpuRequestFloor": "usage", "utilizationTargets": "convert"},
+	"cooldownPeriod": "2d", "excludeContainers": ["sidecar", "proxy"], "fitProfileMinConfidence": 61,
 	"fitProfileMode": "auto", "minChangePercent": 17, "strategy": "percentile", "strategyParameters": {"maxChangePercent": 30},
 	"recommendationPolicy": {
 		"memoryRequestPercentile": 91,
