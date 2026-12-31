@@ -1819,7 +1819,8 @@ components:
           type: string
           description: >-
             `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the
-            servers can't keep up. There can be others.
+            servers can't keep up. `adminGroupMissing` when nobody has the role `admin` from the group in the settings of
+            the sign-in, which only callers with that role everywhere see. There can be others.
         message: {type: string}
     MissingFeature:
       type: object

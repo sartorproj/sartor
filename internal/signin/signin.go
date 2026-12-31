@@ -99,6 +99,7 @@ func (s *Service) Run(ctx context.Context, changed func(context.Context)) {
 	problem, warned := "", ""
 	for {
 		warned = s.warn(ctx, warned)
+		s.renewKeys(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -317,7 +318,7 @@ func (s *Service) Recover(r *http.Request, key string) (*http.Cookie, error) {
 // provider, if that offers it, and a cookie to set.
 func (s *Service) Leave(ctx context.Context, i *Identity) (next string, cookie *http.Cookie, err error) {
 	c := s.current.Load()
-	if i != nil && i.Credential != CredentialToken {
+	if i != nil && i.FromBrowser() {
 		sealed, err := s.end(ctx, i)
 		if err != nil {
 			return "", nil, err

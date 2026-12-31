@@ -2192,7 +2192,7 @@ type ServerInfo struct {
 
 // ServerProblem defines model for ServerProblem.
 type ServerProblem struct {
-	// Code `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the servers can't keep up. There can be others.
+	// Code `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the servers can't keep up. `adminGroupMissing` when nobody has the role `admin` from the group in the settings of the sign-in, which only callers with that role everywhere see. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }

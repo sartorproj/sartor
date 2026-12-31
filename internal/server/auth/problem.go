@@ -57,6 +57,8 @@ const (
 	CodeSeveralCredentials  = "several_credentials"
 	CodeCrossOrigin         = "cross_origin"
 	CodeTokenInvalid        = "personal_token_invalid"
+	CodeIDPTokenInvalid     = "idp_token_invalid"
+	CodeProviderUnavailable = "identity_provider_unavailable"
 	CodeTooManyTokens       = "too_many_personal_tokens"
 	CodeRecoveryKeyInvalid  = "recovery_key_invalid"
 	CodeTooManyAttempts     = "too_many_attempts"

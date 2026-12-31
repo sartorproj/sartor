@@ -80,14 +80,16 @@ type provider struct {
 	found  *discovered
 	failed error
 	since  time.Time
+
+	keys keyCache
 }
 
 // discovered is what an identity provider says about itself.
 type discovered struct {
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
-	// logout is where to end a session, or empty.
-	logout string
+	// logout is where to end a session, or empty, and keys where the keys are.
+	logout, keys string
 	// namesIssuer means that each of its answers says who it is from.
 	namesIssuer bool
 }
@@ -172,7 +174,7 @@ func (p *provider) ask(ctx context.Context) (*discovered, error) {
 		// The times are checked below, because the library allows other differences.
 		verifier: about.VerifierContext(oidc.ClientContext(context.WithoutCancel(ctx), p.client),
 			&oidc.Config{ClientID: p.ClientID, SupportedSigningAlgs: algorithms, SkipExpiryCheck: true}),
-		logout: more.Logout, namesIssuer: more.NamesIssuer,
+		logout: more.Logout, keys: more.Keys, namesIssuer: more.NamesIssuer,
 	}, nil
 }
 

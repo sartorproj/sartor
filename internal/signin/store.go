@@ -88,7 +88,7 @@ type InvalidError struct{ message string }
 
 func (e *InvalidError) Error() string { return e.message }
 
-// Identity is somebody with a session or a personal token.
+// Identity is somebody with a session or a token. A token of the identity provider has no CredentialID.
 type Identity struct {
 	// User is nil for the recovery key.
 	User         *User
@@ -98,6 +98,11 @@ type Identity struct {
 	Grants       []access.Grant
 	// NoAccess is why Grants is empty.
 	NoAccess string
+}
+
+// FromBrowser tells whether it is a session, which a browser sends on its own.
+func (i *Identity) FromBrowser() bool {
+	return i.Credential == CredentialSession || i.Credential == CredentialRecovery
 }
 
 // Actor returns who it is for the audit log.

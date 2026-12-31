@@ -260,6 +260,17 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 			info.Problems = &[]ServerProblem{{Code: "analysesLate", Message: late.String()}}
 		}
 	}
+	// It names the group, which is only for those who can change something about it.
+	if h.SignIn.UsesSCIM() && info.Database == DatabaseReady && auth.CallerOf(ctx).Scope(access.Administer).All() {
+		if list, err := h.SignIn.SCIMProviders(ctx); err == nil {
+			for _, p := range list {
+				if p.AdminGroup != nil {
+					all := append(value(info.Problems, nil), ServerProblem{Code: "adminGroupMissing", Message: p.AdminGroup.Message})
+					info.Problems = &all
+				}
+			}
+		}
+	}
 	if _, err := h.Service.Discovery(); err != nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "discovery", Reason: "Workloads without a Tailoring aren't looked for: " + err.Error()})
 	}
