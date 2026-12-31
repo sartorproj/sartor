@@ -91,6 +91,29 @@ type Guardrails struct {
 	MaxCPU           *resource.Quantity `json:"maxCPU,omitempty"`
 	MaxMemory        *resource.Quantity `json:"maxMemory,omitempty"`
 	MaxChangePercent *int32             `json:"maxChangePercent,omitempty"`
+	Approval         *ApprovalRule      `json:"approval,omitempty"`
+}
+
+// ApprovalRule says whether somebody has to approve what is written to Git.
+type ApprovalRule struct {
+	Required bool `json:"required"`
+	// AllowSelf lets people approve what they asked for.
+	AllowSelf bool `json:"allowSelf,omitempty"`
+	// ExpiresAfter is how long an approval can be used, or "" for DefaultApprovalTime.
+	ExpiresAfter string `json:"expiresAfter,omitempty"`
+}
+
+// DefaultApprovalTime is how long an approval can be used.
+const DefaultApprovalTime = "24h"
+
+func (a *ApprovalRule) check() error {
+	switch {
+	case a == nil:
+		return nil
+	case !a.Required && (a.AllowSelf || a.ExpiresAfter != ""):
+		return invalidf("approval: allowSelf and expiresAfter are only for required")
+	}
+	return checkDuration("approval.expiresAfter", set(a.ExpiresAfter), time.Hour, 7*day)
 }
 
 // recommendationPolicyOf returns p with what is set in it.
@@ -279,7 +302,7 @@ func (g *Guardrails) check() error {
 	err := first(
 		checkQuantity("minCPU", g.MinCPU, false), checkQuantity("maxCPU", g.MaxCPU, false),
 		checkQuantity("minMemory", g.MinMemory, false), checkQuantity("maxMemory", g.MaxMemory, false),
-		checkRange("maxChangePercent", g.MaxChangePercent, 1, 99),
+		checkRange("maxChangePercent", g.MaxChangePercent, 1, 99), g.Approval.check(),
 	)
 	if err != nil {
 		return err

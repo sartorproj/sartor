@@ -62,7 +62,7 @@ func (h *handler) allowed(next StrictHandlerFunc, operation string) StrictHandle
 		switch needed.Action {
 		case access.SignIn:
 			return next(ctx, w, r, request)
-		case access.Own:
+		case access.Own, access.Approve:
 			return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeSessionRequired,
 				Detail: "Only somebody who is signed in with a browser can do this"}
 		}

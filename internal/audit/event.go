@@ -79,6 +79,12 @@ const (
 	// WebhookTest is only sent to the webhook that is tested.
 	WebhookTest Action = "webhook.test"
 
+	// ApprovalRequested and ApprovalEnded are what Sartor does.
+	ApprovalRequested Action = "approval.requested"
+	ApprovalApprove   Action = "approval.approve"
+	ApprovalReject    Action = "approval.reject"
+	ApprovalEnded     Action = "approval.ended"
+
 	// ChangeOpening comes before Git is asked for anything. Webhooks don't get it.
 	ChangeOpening      Action = "change.opening"
 	ChangeOpened       Action = "change.opened"
@@ -98,6 +104,7 @@ var Actions = []Action{
 	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
 	PolicyCreate, PolicyUpdate, PolicyDelete, OverrideCreate, OverrideUpdate, OverrideDelete,
+	ApprovalRequested, ApprovalApprove, ApprovalReject, ApprovalEnded,
 	ChangeOpening, ChangeOpened, ChangeReopened, ChangeMerged, ChangeClosed, ChangeVerified, ChangeRegressed, ChangeInconclusive,
 }
 

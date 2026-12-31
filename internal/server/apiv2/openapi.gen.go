@@ -98,6 +98,36 @@ func (e APIKeyState) Valid() bool {
 	}
 }
 
+// Defines values for ApprovalState.
+const (
+	ApprovalApproved ApprovalState = "approved"
+	ApprovalEnded    ApprovalState = "ended"
+	ApprovalExpired  ApprovalState = "expired"
+	ApprovalPending  ApprovalState = "pending"
+	ApprovalRejected ApprovalState = "rejected"
+	ApprovalUsed     ApprovalState = "used"
+)
+
+// Valid indicates whether the value is a known member of the ApprovalState enum.
+func (e ApprovalState) Valid() bool {
+	switch e {
+	case ApprovalApproved:
+		return true
+	case ApprovalEnded:
+		return true
+	case ApprovalExpired:
+		return true
+	case ApprovalPending:
+		return true
+	case ApprovalRejected:
+		return true
+	case ApprovalUsed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AuditResult.
 const (
 	AuditFailed    AuditResult = "failed"
@@ -197,6 +227,7 @@ const (
 	PhaseOpened       ChangePhase = "opened"
 	PhaseProposed     ChangePhase = "proposed"
 	PhaseRegressed    ChangePhase = "regressed"
+	PhaseRejected     ChangePhase = "rejected"
 	PhaseRolledOut    ChangePhase = "rolledOut"
 	PhaseVerified     ChangePhase = "verified"
 	PhaseWithdrawn    ChangePhase = "withdrawn"
@@ -218,6 +249,8 @@ func (e ChangePhase) Valid() bool {
 	case PhaseProposed:
 		return true
 	case PhaseRegressed:
+		return true
+	case PhaseRejected:
 		return true
 	case PhaseRolledOut:
 		return true
@@ -455,6 +488,24 @@ func (e AuditExportFormat) Valid() bool {
 	}
 }
 
+// Defines values for ListChangesParamsApproval.
+const (
+	OnlyApproved        ListChangesParamsApproval = "approved"
+	OnlyPendingApproval ListChangesParamsApproval = "pending"
+)
+
+// Valid indicates whether the value is a known member of the ListChangesParamsApproval enum.
+func (e ListChangesParamsApproval) Valid() bool {
+	switch e {
+	case OnlyApproved:
+		return true
+	case OnlyPendingApproval:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListChangesParamsPhase.
 const (
 	AnyPhase         ListChangesParamsPhase = "all"
@@ -465,6 +516,7 @@ const (
 	OnlyOpened       ListChangesParamsPhase = "opened"
 	OnlyProposed     ListChangesParamsPhase = "proposed"
 	OnlyRegressed    ListChangesParamsPhase = "regressed"
+	OnlyRejected     ListChangesParamsPhase = "rejected"
 	OnlyRolledOut    ListChangesParamsPhase = "rolledOut"
 	OnlyVerified     ListChangesParamsPhase = "verified"
 	OnlyWithdrawn    ListChangesParamsPhase = "withdrawn"
@@ -488,6 +540,8 @@ func (e ListChangesParamsPhase) Valid() bool {
 	case OnlyProposed:
 		return true
 	case OnlyRegressed:
+		return true
+	case OnlyRejected:
 		return true
 	case OnlyRolledOut:
 		return true
@@ -791,6 +845,42 @@ type APIKeyList struct {
 	NextPageToken *string `json:"nextPageToken,omitempty"`
 }
 
+// ApprovalDecision defines model for ApprovalDecision.
+type ApprovalDecision struct {
+	At time.Time `json:"at"`
+
+	// By Who did it, as they were called at that time.
+	By      AuditActor `json:"by"`
+	Comment *string    `json:"comment,omitempty"`
+}
+
+// ApprovalPolicy defines model for ApprovalPolicy.
+type ApprovalPolicy struct {
+	Name      string    `json:"name"`
+	UpdatedAt time.Time `json:"updatedAt"`
+
+	// UpdatedBy Who changed the policy last. They can approve too.
+	UpdatedBy AuditActor `json:"updatedBy"`
+}
+
+// ApprovalRule Whether somebody has to approve a change before Sartor writes it to Git. It is
+// required if any matching policy says so, and then the strictest of these policies count
+// for the rest. It has no effect on workloads that a controller in their cluster analyzes.
+// A server where nobody can sign in refuses `required` with `409` and
+// `approvals_unavailable`.
+type ApprovalRule = policies.ApprovalRule
+
+// ApprovalState - `pending`: Somebody has to decide.
+//   - `approved`: Sartor writes it to Git as soon as it can.
+//   - `used`: Sartor began to write it.
+//   - `rejected`: Somebody decided against it.
+//   - `expired`: Nobody decided in time, or the approval wasn't used in time.
+//   - `ended`: Something else was in the way, and `message` says what: for example new
+//     values, or that the one who approved can't do it there any more.
+//
+// There can be others.
+type ApprovalState string
+
 // AuditActor Who did it, as they were called at that time.
 type AuditActor = actor.Actor
 
@@ -1018,6 +1108,10 @@ type CallerSubject struct {
 // Change A change of the requests and limits of a workload in Git, usually a pull or
 // merge request. `number`, `url` and `state` are absent until that exists.
 type Change struct {
+	// Approval The approval that a policy requires, or the last one there was. Absent when none was
+	// ever required. New values make a new request, with another digest.
+	Approval *ChangeApproval `json:"approval,omitempty"`
+
 	// Autoscaling The scaling targets that the change converts, in the same commit as the
 	// resources. Absent when it changes none.
 	Autoscaling *ChangeAutoscaling `json:"autoscaling,omitempty"`
@@ -1035,7 +1129,7 @@ type Change struct {
 	MergeCommit *string          `json:"mergeCommit,omitempty"`
 	MergedAt    *time.Time       `json:"mergedAt,omitempty"`
 
-	// Message Why the change was withdrawn; absent otherwise.
+	// Message Why the change was withdrawn or rejected; absent otherwise.
 	Message *string `json:"message,omitempty"`
 	Number  *int    `json:"number,omitempty"`
 
@@ -1050,6 +1144,7 @@ type Change struct {
 	// - `closed`, `ignored`: The pull request was closed without merging it.
 	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
 	// - `withdrawn`: The change was given up before there was a pull request.
+	// - `rejected`: Somebody decided against it. `message` has their reason.
 	//
 	// There can be others, for example between `proposed` and `opened`.
 	Phase            ChangePhase `json:"phase"`
@@ -1094,8 +1189,84 @@ type ChangeAutoscaling struct {
 	Targets []AutoscalingTarget `json:"targets"`
 }
 
+// ChangeApproval The approval that a policy requires, or the last one there was. Absent when none was
+// ever required. New values make a new request, with another digest.
+type ChangeApproval struct {
+	// AllowSelf Whether those in `requesters` can approve.
+	AllowSelf bool `json:"allowSelf"`
+
+	// Branch The branch that the pull request is for. Empty for the default branch of the repository.
+	Branch   string            `json:"branch"`
+	Decision *ApprovalDecision `json:"decision,omitempty"`
+
+	// Digest Stands for the workload, all values, the file, the branch, how they are
+	// written, and the policies that require the approval. Send back the one of what was shown.
+	Digest string `json:"digest"`
+
+	// EndedAt When it was used, expired or ended.
+	EndedAt *time.Time `json:"endedAt,omitempty"`
+
+	// ExpiresAt When a `pending` request ends without a decision, or an `approved` one without being
+	// used. This also goes on while the cluster is away. Absent in the other states.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+
+	// MayDecide What the caller can do about a `pending` request. Absent in the other states. It is only for
+	// showing the right buttons, and everything is checked again.
+	MayDecide *MayDecide `json:"mayDecide,omitempty"`
+
+	// Message Why it is `ended`.
+	Message *string `json:"message,omitempty"`
+
+	// Path The file with the resources.
+	Path string `json:"path"`
+
+	// Policies The policies that require it, the highest priority first.
+	Policies []ApprovalPolicy `json:"policies"`
+
+	// PullRequest The open pull request that gets the new values. Absent for a new one.
+	PullRequest *ApprovalPullRequest `json:"pullRequest,omitempty"`
+
+	// Repository Where the values are written.
+	Repository  string    `json:"repository"`
+	RequestedAt time.Time `json:"requestedAt"`
+
+	// Requesters Who asked for the change or last edited the override of the workload, and who created the
+	// API key that did. None of them can approve, unless `allowSelf` is true. Empty when
+	// Sartor proposed it on its own.
+	Requesters []AuditActor `json:"requesters"`
+
+	// State - `pending`: Somebody has to decide.
+	// - `approved`: Sartor writes it to Git as soon as it can.
+	// - `used`: Sartor began to write it.
+	// - `rejected`: Somebody decided against it.
+	// - `expired`: Nobody decided in time, or the approval wasn't used in time.
+	// - `ended`: Something else was in the way, and `message` says what: for example new
+	//   values, or that the one who approved can't do it there any more.
+	//
+	// There can be others.
+	State ApprovalState `json:"state"`
+}
+
+// ApprovalPullRequest The open pull request that gets the new values. Absent for a new one.
+type ApprovalPullRequest struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}
+
+// ChangeApprovalInput defines model for ChangeApprovalInput.
+type ChangeApprovalInput struct {
+	Comment *string `json:"comment,omitempty"`
+
+	// Digest The one of what was shown to the person who approves.
+	Digest string `json:"digest"`
+}
+
 // ChangeDetail defines model for ChangeDetail.
 type ChangeDetail struct {
+	// Approval The approval that a policy requires, or the last one there was. Absent when none was
+	// ever required. New values make a new request, with another digest.
+	Approval *ChangeApproval `json:"approval,omitempty"`
+
 	// Autoscaling The scaling targets that the change converts, in the same commit as the
 	// resources. Absent when it changes none.
 	Autoscaling *ChangeAutoscaling `json:"autoscaling,omitempty"`
@@ -1119,7 +1290,7 @@ type ChangeDetail struct {
 	MergeCommit *string       `json:"mergeCommit,omitempty"`
 	MergedAt    *time.Time    `json:"mergedAt,omitempty"`
 
-	// Message Why the change was withdrawn; absent otherwise.
+	// Message Why the change was withdrawn or rejected; absent otherwise.
 	Message *string `json:"message,omitempty"`
 	Number  *int    `json:"number,omitempty"`
 
@@ -1134,6 +1305,7 @@ type ChangeDetail struct {
 	// - `closed`, `ignored`: The pull request was closed without merging it.
 	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
 	// - `withdrawn`: The change was given up before there was a pull request.
+	// - `rejected`: Somebody decided against it. `message` has their reason.
 	//
 	// There can be others, for example between `proposed` and `opened`.
 	Phase            ChangePhase `json:"phase"`
@@ -1184,6 +1356,7 @@ type ChangeEvent struct {
 	// - `closed`, `ignored`: The pull request was closed without merging it.
 	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
 	// - `withdrawn`: The change was given up before there was a pull request.
+	// - `rejected`: Somebody decided against it. `message` has their reason.
 	//
 	// There can be others, for example between `proposed` and `opened`.
 	Phase ChangePhase `json:"phase"`
@@ -1215,18 +1388,29 @@ type ChangeList struct {
 //   - `closed`, `ignored`: The pull request was closed without merging it.
 //     `ignored` when it has the label `sartor-ignore`, so there won't be another.
 //   - `withdrawn`: The change was given up before there was a pull request.
+//   - `rejected`: Somebody decided against it. `message` has their reason.
 //
 // There can be others, for example between `proposed` and `opened`.
 type ChangePhase string
+
+// ChangeRejectionInput defines model for ChangeRejectionInput.
+type ChangeRejectionInput struct {
+	// Comment Why.
+	Comment string `json:"comment"`
+
+	// Digest The one of what was shown to the person who rejects.
+	Digest string `json:"digest"`
+}
 
 // ChangeState defines model for ChangeState.
 type ChangeState string
 
 // ChangeWait What the change waits for, if Sartor can't go on at the moment.
 type ChangeWait struct {
-	// Code `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`, or
+	// Code `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`,
 	// `controllerPullRequest` while one that a controller opened is still
-	// open. There can be others.
+	// open, `approval` while somebody has to decide about it, or `signInRequired` when a
+	// policy requires an approval and nobody can sign in. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 
@@ -1706,6 +1890,18 @@ type LogoutResult struct {
 	RedirectTo *string `json:"redirectTo,omitempty"`
 }
 
+// MayDecide What the caller can do about a `pending` request. Absent in the other states. It is only for
+// showing the right buttons, and everything is checked again.
+type MayDecide struct {
+	Approve bool `json:"approve"`
+
+	// Code Why `approve` is false: `session_required`, `forbidden` without the role, or
+	// `own_request`. There can be others.
+	Code    *string `json:"code,omitempty"`
+	Message *string `json:"message,omitempty"`
+	Reject  bool    `json:"reject"`
+}
+
 // MetricsSource Where the usage of the workloads is read from: from a metrics backend in the
 // cluster through its `agent`, or from the `central` one of the Atelier. `auto`
 // takes the agent if it has a backend.
@@ -1713,7 +1909,7 @@ type MetricsSource string
 
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies` or `gitWriteback`.
+	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `approvals` or `gitWriteback`.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
@@ -2661,6 +2857,9 @@ type AuditResultFilter = []AuditResult
 // AuditToFilter defines model for AuditToFilter.
 type AuditToFilter = time.Time
 
+// ChangePath defines model for ChangePath.
+type ChangePath = string
+
 // ClusterFilter defines model for ClusterFilter.
 type ClusterFilter = []string
 
@@ -2887,6 +3086,11 @@ type ListChangesParams struct {
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 	State     *ChangeState    `form:"state,omitempty" json:"state,omitempty"`
 
+	// Approval Only changes without a pull request whose approval is in this state: those that
+	// wait for a decision, or those that were approved and aren't written yet. It needs no
+	// `phase`. Can be repeated.
+	Approval *[]ListChangesParamsApproval `form:"approval,omitempty" json:"approval,omitempty"`
+
 	// Phase How far the change is. Can be repeated. `all` is for every phase.
 	Phase *[]ListChangesParamsPhase `form:"phase,omitempty" json:"phase,omitempty"`
 
@@ -2901,6 +3105,9 @@ type ListChangesParams struct {
 	// have to be the same as there.
 	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
 }
+
+// ListChangesParamsApproval defines parameters for ListChanges.
+type ListChangesParamsApproval string
 
 // ListChangesParamsPhase defines parameters for ListChanges.
 type ListChangesParamsPhase string
@@ -3189,6 +3396,12 @@ type RecoverJSONRequestBody = RecoveryInput
 // CreatePersonalTokenJSONRequestBody defines body for CreatePersonalToken for application/json ContentType.
 type CreatePersonalTokenJSONRequestBody = PersonalTokenInput
 
+// ApproveChangeJSONRequestBody defines body for ApproveChange for application/json ContentType.
+type ApproveChangeJSONRequestBody = ChangeApprovalInput
+
+// RejectChangeJSONRequestBody defines body for RejectChange for application/json ContentType.
+type RejectChangeJSONRequestBody = ChangeRejectionInput
+
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = NewCluster
 
@@ -3274,7 +3487,13 @@ type ServerInterface interface {
 	ListChanges(w http.ResponseWriter, r *http.Request, params ListChangesParams)
 	// GetChange One change, with everything that happened to it
 	// (GET /changes/{change})
-	GetChange(w http.ResponseWriter, r *http.Request, change string)
+	GetChange(w http.ResponseWriter, r *http.Request, change ChangePath)
+	// ApproveChange Approve a change that waits for it
+	// (POST /changes/{change}/approve)
+	ApproveChange(w http.ResponseWriter, r *http.Request, change ChangePath)
+	// RejectChange Reject a change that waits for an approval
+	// (POST /changes/{change}/reject)
+	RejectChange(w http.ResponseWriter, r *http.Request, change ChangePath)
 	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(w http.ResponseWriter, r *http.Request)
@@ -4430,6 +4649,19 @@ func (siw *ServerInterfaceWrapper) ListChanges(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// ------------- Optional query parameter "approval" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "approval", r.URL.Query(), &params.Approval, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "approval"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "approval", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "phase" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "phase", r.URL.Query(), &params.Phase, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
@@ -4513,7 +4745,7 @@ func (siw *ServerInterfaceWrapper) GetChange(w http.ResponseWriter, r *http.Requ
 	_ = err
 
 	// ------------- Path parameter "change" -------------
-	var change string
+	var change ChangePath
 
 	err = runtime.BindStyledParameterWithOptions("simple", "change", r.PathValue("change"), &change, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
 	if err != nil {
@@ -4523,6 +4755,58 @@ func (siw *ServerInterfaceWrapper) GetChange(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetChange(w, r, change)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ApproveChange operation middleware
+func (siw *ServerInterfaceWrapper) ApproveChange(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "change" -------------
+	var change ChangePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "change", r.PathValue("change"), &change, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "change", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ApproveChange(w, r, change)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RejectChange operation middleware
+func (siw *ServerInterfaceWrapper) RejectChange(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "change" -------------
+	var change ChangePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "change", r.PathValue("change"), &change, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "change", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RejectChange(w, r, change)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -6888,6 +7172,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/forecast", wrapper.GetForecast)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes", wrapper.ListChanges)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes/{change}", wrapper.GetChange)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/changes/{change}/approve", wrapper.ApproveChange)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/changes/{change}/reject", wrapper.RejectChange)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies", wrapper.ListPolicies)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/policies/{policy}", wrapper.DeletePolicy)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies/{policy}", wrapper.GetPolicy)
@@ -7852,7 +8138,7 @@ func (response ListChangesdefaultApplicationProblemPlusJSONResponse) VisitListCh
 }
 
 type GetChangeRequestObject struct {
-	Change string `json:"change"`
+	Change ChangePath `json:"change"`
 }
 
 type GetChangeResponseObject interface {
@@ -7879,6 +8165,86 @@ type GetChangedefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetChangedefaultApplicationProblemPlusJSONResponse) VisitGetChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveChangeRequestObject struct {
+	Change ChangePath `json:"change"`
+	Body   *ApproveChangeJSONRequestBody
+}
+
+type ApproveChangeResponseObject interface {
+	VisitApproveChangeResponse(w http.ResponseWriter) error
+}
+
+type ApproveChange200JSONResponse Change
+
+func (response ApproveChange200JSONResponse) VisitApproveChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveChangedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ApproveChangedefaultApplicationProblemPlusJSONResponse) VisitApproveChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectChangeRequestObject struct {
+	Change ChangePath `json:"change"`
+	Body   *RejectChangeJSONRequestBody
+}
+
+type RejectChangeResponseObject interface {
+	VisitRejectChangeResponse(w http.ResponseWriter) error
+}
+
+type RejectChange200JSONResponse Change
+
+func (response RejectChange200JSONResponse) VisitRejectChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectChangedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response RejectChangedefaultApplicationProblemPlusJSONResponse) VisitRejectChangeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -9803,6 +10169,12 @@ type StrictServerInterface interface {
 	// GetChange One change, with everything that happened to it
 	// (GET /changes/{change})
 	GetChange(ctx context.Context, request GetChangeRequestObject) (GetChangeResponseObject, error)
+	// ApproveChange Approve a change that waits for it
+	// (POST /changes/{change}/approve)
+	ApproveChange(ctx context.Context, request ApproveChangeRequestObject) (ApproveChangeResponseObject, error)
+	// RejectChange Reject a change that waits for an approval
+	// (POST /changes/{change}/reject)
+	RejectChange(ctx context.Context, request RejectChangeRequestObject) (RejectChangeResponseObject, error)
 	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(ctx context.Context, request ListClustersRequestObject) (ListClustersResponseObject, error)
@@ -10506,7 +10878,7 @@ func (sh *strictHandler) ListChanges(w http.ResponseWriter, r *http.Request, par
 }
 
 // GetChange operation middleware
-func (sh *strictHandler) GetChange(w http.ResponseWriter, r *http.Request, change string) {
+func (sh *strictHandler) GetChange(w http.ResponseWriter, r *http.Request, change ChangePath) {
 	var request GetChangeRequestObject
 
 	request.Change = change
@@ -10524,6 +10896,72 @@ func (sh *strictHandler) GetChange(w http.ResponseWriter, r *http.Request, chang
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetChangeResponseObject); ok {
 		if err := validResponse.VisitGetChangeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ApproveChange operation middleware
+func (sh *strictHandler) ApproveChange(w http.ResponseWriter, r *http.Request, change ChangePath) {
+	var request ApproveChangeRequestObject
+
+	request.Change = change
+
+	var body ApproveChangeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ApproveChange(ctx, request.(ApproveChangeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ApproveChange")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ApproveChangeResponseObject); ok {
+		if err := validResponse.VisitApproveChangeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RejectChange operation middleware
+func (sh *strictHandler) RejectChange(w http.ResponseWriter, r *http.Request, change ChangePath) {
+	var request RejectChangeRequestObject
+
+	request.Change = change
+
+	var body RejectChangeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RejectChange(ctx, request.(RejectChangeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RejectChange")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RejectChangeResponseObject); ok {
+		if err := validResponse.VisitRejectChangeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -470,6 +470,18 @@ paths:
         - name: state
           in: query
           schema: {$ref: "#/components/schemas/ChangeState"}
+        - name: approval
+          in: query
+          description: |
+            Only changes without a pull request whose approval is in this state: those that
+            wait for a decision, or those that were approved and aren't written yet. It needs no
+            `phase`. Can be repeated.
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [pending, approved]
+              x-enum-varnames: [OnlyPendingApproval, OnlyApproved]
         - name: phase
           in: query
           description: How far the change is. Can be repeated. `all` is for every phase.
@@ -477,8 +489,8 @@ paths:
             type: array
             items:
               type: string
-              enum: [all, proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn]
-              x-enum-varnames: [AnyPhase, OnlyProposed, OnlyOpened, OnlyMerged, OnlyRolledOut, OnlyVerified, OnlyRegressed, OnlyInconclusive, OnlyClosed, OnlyIgnored, OnlyWithdrawn]
+              enum: [all, proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn, rejected]
+              x-enum-varnames: [AnyPhase, OnlyProposed, OnlyOpened, OnlyMerged, OnlyRolledOut, OnlyVerified, OnlyRegressed, OnlyInconclusive, OnlyClosed, OnlyIgnored, OnlyWithdrawn, OnlyRejected]
         - name: since
           in: query
           description: Only changes created at this time or later.
@@ -503,17 +515,74 @@ paths:
       tags: [changes]
       summary: One change, with everything that happened to it
       parameters:
-        - name: change
-          in: path
-          required: true
-          description: The `id` of the change.
-          schema: {type: string}
+        - $ref: "#/components/parameters/ChangePath"
       responses:
         "200":
           description: The change
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ChangeDetail"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /changes/{change}/approve:
+    post:
+      operationId: approveChange
+      tags: [changes]
+      summary: Approve a change that waits for it
+      description: |
+        Lets Sartor write exactly these values to exactly this file, once. Only somebody who
+        signed in with a browser and has the role `approver` or `admin` for the workload can
+        do it. API keys, personal tokens, the recovery key and MCP never can, and get `403` and
+        `session_required`. Whoever asked for the change gets `403` and `own_request`, unless
+        `allowSelf` is true.
+
+        `409` means that nothing was decided:
+
+        - `change_differs`: The digest is another one by now, because the values, the file, the
+          branch or the policies changed. Read the change again and show it.
+        - `already_decided`: Somebody else was faster.
+        - `approval_ended`: The change doesn't wait for a decision, for example because the
+          request expired.
+
+        Sartor checks everything again when it uses the approval. It ends when something
+        changed, when it expires, or when the one who gave it can't approve there any more.
+      parameters:
+        - $ref: "#/components/parameters/ChangePath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ChangeApprovalInput"}
+      responses:
+        "200":
+          description: The change, which Sartor writes to Git soon
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Change"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /changes/{change}/reject:
+    post:
+      operationId: rejectChange
+      tags: [changes]
+      summary: Reject a change that waits for an approval
+      description: |
+        The change is over then, and an open pull request stays as it is. The same values
+        aren't proposed again until the cooldown is over. The rest is as for `approve`, but
+        everybody who can approve there can also reject their own request.
+      parameters:
+        - $ref: "#/components/parameters/ChangePath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ChangeRejectionInput"}
+      responses:
+        "200":
+          description: The rejected change
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Change"}
         default: {$ref: "#/components/responses/Problem"}
 
   /policies:
@@ -1511,6 +1580,12 @@ components:
       description: Changes with every change of what is returned.
       schema: {type: string}
   parameters:
+    ChangePath:
+      name: change
+      in: path
+      required: true
+      description: The `id` of the change.
+      schema: {type: string}
     IfMatch:
       name: If-Match
       in: header
@@ -1706,7 +1781,8 @@ components:
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
             `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`, `too_many_exports`,
             `sign_in_required`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
-            `too_many_personal_tokens`, `recovery_key_invalid` or `too_many_attempts`. There can be others.
+            `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`, `change_differs`,
+            `already_decided`, `approval_ended`, `own_request` or `approvals_unavailable`. There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -1757,7 +1833,7 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies` or `gitWriteback`."
+          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `approvals` or `gitWriteback`."
         reason: {type: string}
     Caller:
       type: object
@@ -3077,9 +3153,10 @@ components:
         - `closed`, `ignored`: The pull request was closed without merging it.
           `ignored` when it has the label `sartor-ignore`, so there won't be another.
         - `withdrawn`: The change was given up before there was a pull request.
+        - `rejected`: Somebody decided against it. `message` has their reason.
 
         There can be others, for example between `proposed` and `opened`.
-      enum: [proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn]
+      enum: [proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn, rejected]
       x-enum-varnames:
         - PhaseProposed
         - PhaseOpened
@@ -3091,6 +3168,7 @@ components:
         - PhaseClosed
         - PhaseIgnored
         - PhaseWithdrawn
+        - PhaseRejected
     ChangeWait:
       type: object
       description: What the change waits for, if Sartor can't go on at the moment.
@@ -3099,9 +3177,10 @@ components:
         code:
           type: string
           description: |
-            `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`, or
+            `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`,
             `controllerPullRequest` while one that a controller opened is still
-            open. There can be others.
+            open, `approval` while somebody has to decide about it, or `signInRequired` when a
+            policy requires an approval and nobody can sign in. There can be others.
         message: {type: string}
         until:
           type: string
@@ -3120,8 +3199,9 @@ components:
           allOf: [{$ref: "#/components/schemas/TailoringRef"}]
           description: Absent when the workload has none.
         phase: {$ref: "#/components/schemas/ChangePhase"}
-        message: {type: string, description: "Why the change was withdrawn; absent otherwise."}
+        message: {type: string, description: "Why the change was withdrawn or rejected; absent otherwise."}
         waitingFor: {$ref: "#/components/schemas/ChangeWait"}
+        approval: {$ref: "#/components/schemas/ChangeApproval"}
         requestedBy: {$ref: "#/components/schemas/AuditActor"}
         provider: {type: string, description: "The Git provider, such as `github` or `gitlab`."}
         number: {type: integer}
@@ -3175,6 +3255,112 @@ components:
           x-go-type-import: *types
           properties:
             phase: {type: string}
+    ChangeApproval:
+      type: object
+      description: |
+        The approval that a policy requires, or the last one there was. Absent when none was
+        ever required. New values make a new request, with another digest.
+      required: [state, digest, repository, branch, path, requesters, allowSelf, policies, requestedAt]
+      properties:
+        state: {$ref: "#/components/schemas/ApprovalState"}
+        digest:
+          type: string
+          description: |
+            Stands for the workload, all values, the file, the branch, how they are
+            written, and the policies that require the approval. Send back the one of what was shown.
+        repository: {type: string, description: Where the values are written.}
+        branch: {type: string, description: "The branch that the pull request is for. Empty for the default branch of the repository."}
+        path: {type: string, description: The file with the resources.}
+        pullRequest:
+          type: object
+          description: The open pull request that gets the new values. Absent for a new one.
+          required: [number, url]
+          x-go-type-name: ApprovalPullRequest
+          properties:
+            number: {type: integer}
+            url: {type: string}
+        requesters:
+          type: array
+          description: |
+            Who asked for the change or last edited the override of the workload, and who created the
+            API key that did. None of them can approve, unless `allowSelf` is true. Empty when
+            Sartor proposed it on its own.
+          items: {$ref: "#/components/schemas/AuditActor"}
+        allowSelf: {type: boolean, description: Whether those in `requesters` can approve.}
+        policies:
+          type: array
+          description: The policies that require it, the highest priority first.
+          items: {$ref: "#/components/schemas/ApprovalPolicy"}
+        requestedAt: {type: string, format: date-time}
+        expiresAt:
+          type: string
+          format: date-time
+          description: |
+            When a `pending` request ends without a decision, or an `approved` one without being
+            used. This also goes on while the cluster is away. Absent in the other states.
+        decision: {$ref: "#/components/schemas/ApprovalDecision"}
+        endedAt: {type: string, format: date-time, description: "When it was used, expired or ended."}
+        message: {type: string, description: Why it is `ended`.}
+        mayDecide: {$ref: "#/components/schemas/MayDecide"}
+    ApprovalState:
+      type: string
+      description: |
+        - `pending`: Somebody has to decide.
+        - `approved`: Sartor writes it to Git as soon as it can.
+        - `used`: Sartor began to write it.
+        - `rejected`: Somebody decided against it.
+        - `expired`: Nobody decided in time, or the approval wasn't used in time.
+        - `ended`: Something else was in the way, and `message` says what: for example new
+          values, or that the one who approved can't do it there any more.
+
+        There can be others.
+      enum: [pending, approved, used, rejected, expired, ended]
+      x-enum-varnames: [ApprovalPending, ApprovalApproved, ApprovalUsed, ApprovalRejected, ApprovalExpired, ApprovalEnded]
+    ApprovalPolicy:
+      type: object
+      required: [name, updatedAt, updatedBy]
+      properties:
+        name: {type: string}
+        updatedAt: {type: string, format: date-time}
+        updatedBy:
+          allOf: [{$ref: "#/components/schemas/AuditActor"}]
+          description: Who changed the policy last. They can approve too.
+    ApprovalDecision:
+      type: object
+      required: [by, at]
+      properties:
+        by: {$ref: "#/components/schemas/AuditActor"}
+        at: {type: string, format: date-time}
+        comment: {type: string}
+    MayDecide:
+      type: object
+      description: |
+        What the caller can do about a `pending` request. Absent in the other states. It is only for
+        showing the right buttons, and everything is checked again.
+      required: [approve, reject]
+      properties:
+        approve: {type: boolean}
+        reject: {type: boolean}
+        code:
+          type: string
+          description: |
+            Why `approve` is false: `session_required`, `forbidden` without the role, or
+            `own_request`. There can be others.
+        message: {type: string}
+    ChangeApprovalInput:
+      type: object
+      additionalProperties: false
+      required: [digest]
+      properties:
+        digest: {type: string, description: The one of what was shown to the person who approves.}
+        comment: {type: string, maxLength: 1000}
+    ChangeRejectionInput:
+      type: object
+      additionalProperties: false
+      required: [digest, comment]
+      properties:
+        digest: {type: string, description: The one of what was shown to the person who rejects.}
+        comment: {type: string, minLength: 1, maxLength: 1000, description: Why.}
     ChangeDetail:
       allOf:
         - $ref: "#/components/schemas/Change"
@@ -3370,6 +3556,31 @@ components:
           minimum: 1
           maximum: 99
           description: How far one change can move a request or limit, up or down, in percent of its value now.
+        approval: {$ref: "#/components/schemas/ApprovalRule"}
+    ApprovalRule:
+      x-go-type: policies.ApprovalRule
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      required: [required]
+      description: |
+        Whether somebody has to approve a change before Sartor writes it to Git. It is
+        required if any matching policy says so, and then the strictest of these policies count
+        for the rest. It has no effect on workloads that a controller in their cluster analyzes.
+        A server where nobody can sign in refuses `required` with `409` and
+        `approvals_unavailable`.
+      properties:
+        required: {type: boolean}
+        allowSelf:
+          type: boolean
+          default: false
+          description: Whether somebody can approve what they asked for. Only with `required`.
+        expiresAfter:
+          type: string
+          default: 24h
+          description: |
+            How long an approval can be used, such as `24h` or `3d`, from 1 hour to 7 days. Only
+            with `required`. A request without a decision ends after 7 days.
     PolicyInput:
       x-go-type: policies.Content
       x-go-type-import: *policies
@@ -3659,7 +3870,7 @@ components:
           type: string
           description: |
             The name in `SizingSettings` or `Guardrails`, with dots for what is
-            nested, as in `recommendationPolicy.limits.cpu`.
+            nested, as in `recommendationPolicy.limits.cpu` or `approval.required`.
         value:
           description: The value that applies.
         source: {$ref: "#/components/schemas/SettingSource"}
@@ -3713,6 +3924,7 @@ components:
                       workload isn't analyzed,
                       `writesDisabled` for this server, `ignored` by the label
                       of the last pull request, `clusterUnavailable`,
+                      `signInRequired` when a policy requires an approval and nobody can sign in,
                       or `controllerRunning` while a controller in a cluster does the
                       analysis, which knows neither policies nor overrides. There
                       can be others.
@@ -4493,6 +4705,11 @@ components:
             - `policy.create`, `policy.update` and `policy.delete`
             - `override.create`, `override.update` and `override.delete`: the
               override of a workload.
+            - `approval.requested`: A change waits for an approval, and `details` has its values.
+            - `approval.approve` and `approval.reject`: Somebody decided about it.
+            - `approval.ended`: The request or the approval ended without being used.
+              `reason` says why, for example that it expired. Nothing is recorded when new values
+              replace a request, because then another `approval.requested` follows.
             - `change.opening`: Sartor is about to write a proposal to Git, and then the
               result is `started`. If `change.opened` doesn't follow, the change with the id in
               `object.id` tells why. It is gone when it became a part of a pull request that was

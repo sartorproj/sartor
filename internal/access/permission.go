@@ -31,6 +31,9 @@ const (
 	// Administer is to see and change what is about Sartor itself, such as who
 	// did what and where it is sent. It always needs an API key.
 	Administer Action = "administer"
+	// Approve is to decide about changes that wait for an approval. Only a person who is
+	// signed in with a browser can, whatever the role is.
+	Approve Action = "approve"
 	// SignIn is for signing in and out, which nobody needs a right for.
 	SignIn Action = "signIn"
 	// Own is for what belongs to the person who is signed in, whatever their role is.
@@ -41,8 +44,8 @@ const (
 var actions = map[Role][]Action{
 	Viewer:   {Read},
 	Operator: {Read, Write},
-	Approver: {Read},
-	Admin:    {Read, Write, Administer},
+	Approver: {Read, Approve},
+	Admin:    {Read, Write, Administer, Approve},
 }
 
 // May tells whether r can do a.
@@ -106,6 +109,8 @@ var V2 = map[string]Permission{
 	"GetForecast":       {Read, Anywhere},
 	"ListChanges":       {Read, Anywhere},
 	"GetChange":         {Read, Anywhere},
+	"ApproveChange":     {Approve, Anywhere},
+	"RejectChange":      {Approve, Anywhere},
 	"ListFitProfiles":   {Read, Anywhere},
 	"GetFitProfile":     {Read, Anywhere},
 
