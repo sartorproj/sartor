@@ -35,19 +35,18 @@ const (
 	variableClusterTag = "SARTOR_DATADOG_CLUSTER_TAG"
 )
 
-// Provider reads logs. The Atelier says whether metrics come from Datadog too, and they
-// can use the same keys.
+// Provider reads logs. Metrics are set up in the Atelier, and can use the same keys.
 var Provider = integration.Provider{
 	Descriptor: integration.Descriptor{
-		ID: "datadog", Name: "Datadog", Kinds: []integration.Kind{integration.Logs, integration.Metrics},
+		ID: "datadog", Name: "Datadog", Kinds: []integration.Kind{integration.Logs},
 		DocsURL: "https://github.com/sartorproj/sartor/blob/main/docs/datadog.md",
 		Settings: []integration.Setting{
 			{Variable: variableSite, Required: true, Help: "The site of the organization, such as datadoghq.eu"},
 			{Variable: variableAPIKey, Secret: true, Required: true, Help: "An API key"},
-			{Variable: variableAppKey, Secret: true, Required: true, Help: "An application key with the scopes " + metricsScope + " and " + logsScope},
+			{Variable: variableAppKey, Secret: true, Required: true, Help: "An application key with the scope " + logsScope + ", and " + metricsScope + " if the Atelier uses it for metrics"},
 			{Variable: variableClusterTag, Default: tagCluster, Help: "The tag with the name of the cluster"},
 		},
-		Rights: []string{metricsScope, logsScope},
+		Rights: []string{logsScope},
 	},
 	New: func(env integration.Env, deps integration.Deps) (integration.Instance, error) {
 		return newInstance(env, deps)
@@ -56,8 +55,7 @@ var Provider = integration.Provider{
 
 type instance struct {
 	logReader
-	metrics *Client
-	now     func() time.Time
+	now func() time.Time
 }
 
 var _ integration.LogReader = (*instance)(nil)
@@ -74,21 +72,18 @@ func newInstance(env integration.Env, deps integration.Deps) (*instance, error) 
 	case !tagNameRE.MatchString(tag):
 		return nil, errors.New(variableClusterTag + " can't be the name of a tag")
 	}
-	client, err := NewClient(deps.HTTP, Config{Site: site, Keys: keys, ClusterTag: tag})
+	a, err := newAPI(deps.HTTP, site, keys)
 	if err != nil {
 		return nil, err
 	}
-	client.now = deps.Clock
-	return &instance{logReader: logReader{api: client.api, clusterTag: tag}, metrics: client, now: deps.Clock}, nil
+	return &instance{logReader: logReader{api: a, clusterTag: tag}, now: deps.Clock}, nil
 }
 
-// Check implements integration.Instance. It needs one request for each scope.
+// Check implements integration.Instance.
 func (i *instance) Check(ctx context.Context) error {
 	now := i.now()
-	if _, err := i.search(ctx, "*", now.Add(-time.Minute), now, 1, ""); err != nil {
-		return err
-	}
-	return i.metrics.CheckConnection(ctx)
+	_, err := i.search(ctx, "*", now.Add(-time.Minute), now, 1, "")
+	return err
 }
 
 // ErrNoKeys means that this process has no keys in its environment.

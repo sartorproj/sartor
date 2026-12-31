@@ -48,7 +48,7 @@ var datadogBackend = Backend{
 	Fields: []Field{
 		{Path: "spec.metricsSource.datadog.site", Required: true, Help: "The site of the organization, such as datadoghq.eu",
 			Set: func(s *autoscalingv1alpha1.AtelierSpec) bool { return datadogOf(s).Site != "" }},
-		{Path: "spec.metricsSource.datadog.secretRef", Secret: true, Help: "The Secret with an api-key and an app-key",
+		{Path: "spec.metricsSource.datadog.secretRef", Secret: true, Help: "The Secret with an api-key, and an app-key with the scope timeseries_query",
 			Set: func(s *autoscalingv1alpha1.AtelierSpec) bool { return datadogOf(s).SecretRef != nil }},
 		{Path: "spec.metricsSource.datadog.clusterTag", Help: "The tag with the name of the cluster, if the organization has several",
 			Set: func(s *autoscalingv1alpha1.AtelierSpec) bool { return datadogOf(s).ClusterTag != "" }},

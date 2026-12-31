@@ -99,11 +99,11 @@ These are environment variables of the server:
 | `SARTOR_DATADOG_APP_KEY` | Yes | The application key |
 | `SARTOR_DATADOG_CLUSTER_TAG` | No | The tag of logs with the name of the cluster, `kube_cluster_name` by default |
 
-A key can also be in a file, whose path is in the variable with `_FILE` added. The server checks the keys and both scopes once an hour.
+A key can also be in a file, whose path is in the variable with `_FILE` added. The server checks once an hour whether it can read logs, and the controller whether the metrics can be read. `/api/v2/integrations` shows both as one integration, with the worse state of the two. A problem with the metrics begins with `Metrics: ` there.
 
 Logs are only read for up to 3 pods that an alert is about, for up to 30 minutes, and up to 200 lines or 64 KiB. They need the tags `kube_namespace`, `pod_name` and `kube_container_name`, which the Agent adds to the logs of containers.
 
-- Before anything leaves the reader, passwords, tokens, keys, email addresses, card numbers and IBANs are replaced with `REDACTED`. This finds what looks like one. It can't find everything, so keep secrets out of logs.
+- Before anything leaves the reader, passwords, tokens, cookies, keys, email addresses, card numbers and IBANs are replaced with `REDACTED`. This finds what looks like one. It can't find everything, so keep secrets out of logs.
 - If Datadog only searched a part of the logs, the result is marked as incomplete. If it found nothing in that part, that is an error, and not "no logs".
 - Logs from before a restart are not marked as such.
 - Logs that aren't indexed can't be found.

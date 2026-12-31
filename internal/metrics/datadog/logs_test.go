@@ -78,16 +78,15 @@ func newLogs(t *testing.T, f *fakeDatadog, change func(map[string]string)) (*ins
 	return got.Instance.(*instance), server
 }
 
-func TestCheck_Scopes(t *testing.T) {
-	for missing, has := range map[string]string{logsScope: metricsScope, metricsScope: logsScope} {
-		f := newFakeDatadog(t)
-		f.scopes = []string{has}
-		i, _ := newLogs(t, f, nil)
-		err := i.Check(t.Context())
-		require.ErrorIs(t, err, integration.ErrUnauthorized)
-		require.ErrorContains(t, err, missing)
-		assert.NotContains(t, err.Error(), has)
-	}
+func TestCheck_Scope(t *testing.T) {
+	f := newFakeDatadog(t)
+	f.scopes = []string{logsScope}
+	i, _ := newLogs(t, f, nil)
+	require.NoError(t, i.Check(t.Context()), "logs don't need the right to read metrics")
+	f.scopes = []string{metricsScope}
+	err := i.Check(t.Context())
+	require.ErrorIs(t, err, integration.ErrUnauthorized)
+	require.ErrorContains(t, err, logsScope)
 }
 
 func TestLogs_Paging(t *testing.T) {
@@ -246,40 +245,6 @@ func TestLogs_Invalid(t *testing.T) {
 		require.ErrorIs(t, second(i.Logs(t.Context(), q)), integration.ErrRejected, name)
 	}
 	assert.Empty(t, server.Requests())
-}
-
-func TestRedact(t *testing.T) {
-	const r = redacted
-	jwt := "eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl"
-	key := "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----"
-	for in, want := range map[string]string{
-		"nothing to hide, 12345 orders at 10:00:00.123":  "nothing to hide, 12345 orders at 10:00:00.123",
-		"GET /tokens/list 200":                           "GET /tokens/list 200",
-		"Authorization: Bearer abcdefgh.ijk":             "Authorization: " + r,
-		`{"authorization":"Basic YWJjZGVmZ2g=","n":1}`:   `{"authorization":"` + r + `","n":1}`,
-		"with bearer abcdefghijkl.mnop":                  "with bearer " + r,
-		"dsn=postgres://u:p@ss@db.example.com:5432/x":    "dsn=postgres://" + r + "@db.example.com:5432/x",
-		"token " + jwt + " is bad":                       "token " + r + " is bad",
-		"key: " + key + " end":                           "key: " + r + " end",
-		"half: -----BEGIN " + "PRIVATE KEY-----\nMIIabc": "half: " + r,
-		strings.Repeat("Ab1+", 16):                       r,
-		"AKIA" + "ABCDEFGHIJKLMNOP":                      r,
-		"xoxb" + "-1234567890-abc":                       r,
-		"DB_PASSWORD=hunter2 PORT=1":                     "DB_PASSWORD=" + r + " PORT=1",
-		`{"apiKey": "a b\"c", "n": 1}`:                   `{"apiKey": "` + r + `", "n": 1}`,
-		`{\"client_secret\":\"abc\",\"n\":1}`:            `{\"client_secret\":\"` + r + `\",\"n\":1}`,
-		"GET /x?access_token=abc&n=1":                    "GET /x?access_token=" + r + "&n=1",
-		"mail to anna.b+c@mail.example.com now":          "mail to " + r + " now",
-		"iban DE89 3704 0044 0532 0130 00 paid":          "iban " + r + " paid",
-		"iban DE89370400440532013000":                    "iban " + r,
-		"iban DE00370400440532013000":                    "iban DE00370400440532013000",
-		"card 4111 1111 1111 1111 ok":                    "card " + r + " ok",
-		"card 4111-1111-1111-1112":                       "card 4111-1111-1111-1112",
-	} {
-		got, count := redact(in)
-		assert.Equal(t, want, got, in)
-		assert.Equal(t, strings.Count(want, r), count, in)
-	}
 }
 
 func TestEnvironmentKeys(t *testing.T) {

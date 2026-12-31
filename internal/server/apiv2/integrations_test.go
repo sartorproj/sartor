@@ -42,7 +42,9 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
+	"github.com/sartorproj/sartor/internal/metrics/datadog"
 	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/visible"
 )
 
@@ -230,6 +232,7 @@ func TestIntegrations_Environment(t *testing.T) {
 			assert.Equal(t, IntegrationNotConfigured, c.integration("off").State)
 			i = c.integration("passive")
 			assert.Equal(t, IntegrationNotChecked, i.State)
+			assert.Equal(t, "Nothing was sent yet", *i.Message)
 			for _, id := range []string{"wrong", "off", "passive"} {
 				assert.False(t, c.integration(id).Testable, id)
 				c.problemOf(c.send(http.MethodPost, "/integrations/"+id+"/test"), id, http.StatusConflict, auth.CodeNotTestable)
@@ -244,6 +247,15 @@ func TestIntegrations_Environment(t *testing.T) {
 			assert.Equal(t, IntegrationConnected, i.State)
 			assert.NotNil(t, i.LastSignalAt)
 			assert.Nil(t, i.CheckedAt)
+
+			for problem, want := range map[error]IntegrationState{integration.ErrUnauthorized: IntegrationFailed, nil: IntegrationConnected} {
+				require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return checks.Delivered(t.Context(), tx, "passive", problem) }))
+				i = c.integration("passive")
+				assert.Equal(t, want, i.State)
+				assert.Equal(t, problem != nil, i.Message != nil)
+				assert.NotNil(t, i.CheckedAt)
+				assert.False(t, i.Testable)
+			}
 		})
 	}
 }
@@ -302,13 +314,127 @@ func TestIntegrations_Metrics(t *testing.T) {
 	assert.Equal(t, IntegrationFailed, i.State)
 	assert.NotContains(t, *i.Message, "hunter2")
 	c.problemOf(c.send(http.MethodPost, "/integrations/prometheus/test"), "", http.StatusConflict, auth.CodeNotTestable)
+}
 
-	// A tool that is more than a metrics source has one entry.
-	c = newTesterWithKey(t, Options{Integrations: tools(nil, map[string]*tool{"clickhouse": {}})}, click)
-	assert.Equal(t, byEnvironment, c.integration("clickhouse").ConfiguredBy)
-	var list IntegrationList
-	c.get("/integrations", &list)
-	assert.Len(t, list.Items, 5)
+// A tool that is more than a source of metrics has one entry.
+func TestIntegrations_MetricsAndMore(t *testing.T) {
+	click := func(url string) *autoscalingv1alpha1.Atelier {
+		return &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: autoscalingv1alpha1.AtelierSpec{
+			MetricsSource: &autoscalingv1alpha1.MetricsSourceConfig{
+				Type: autoscalingv1alpha1.MetricsSourceClickHouse, ClickHouse: &autoscalingv1alpha1.ClickHouseConfig{URL: url},
+			},
+		}}
+	}
+	answers := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer answers.Close()
+	works, fails := &tool{}, &tool{err: integration.ErrUnauthorized}
+	both := []IntegrationKind{IntegrationMessaging, IntegrationMetrics}
+
+	for name, test := range map[string]struct {
+		tool     *tool
+		url      string
+		want     IntegrationState
+		messages []string
+	}{
+		"both work":      {works, answers.URL, IntegrationConnected, nil},
+		"tool fails":     {fails, answers.URL, IntegrationFailed, []string{"the credential was refused"}},
+		"metrics fail":   {works, "http://127.0.0.1:1", IntegrationFailed, []string{"Metrics: "}},
+		"both fail":      {fails, "http://127.0.0.1:1", IntegrationFailed, []string{"the credential was refused. Metrics: "}},
+		"metrics, wrong": {nil, answers.URL, IntegrationFailed, []string{"SARTOR_CHANNEL"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTesterWithKey(t, Options{Integrations: tools(nil, map[string]*tool{"clickhouse": test.tool})}, click(test.url))
+			var list IntegrationList
+			c.get("/integrations", &list)
+			assert.Len(t, list.Items, 5)
+			i := c.integration("clickhouse")
+			assert.Equal(t, both, i.Kinds)
+			assert.Equal(t, byEnvironment, i.ConfiguredBy)
+			assert.Equal(t, "SARTOR_TOKEN", i.Settings[0].Name)
+			assert.Equal(t, "spec.metricsSource.clickhouse.url", i.Settings[2].Name)
+			i = c.testIntegration("clickhouse")
+			assert.Equal(t, test.want, i.State)
+			for _, message := range test.messages {
+				assert.Contains(t, *i.Message, message)
+			}
+			if test.messages == nil {
+				assert.Nil(t, i.Message)
+				assert.NotNil(t, i.CheckedAt)
+			}
+		})
+	}
+
+	t.Run("not used for metrics", func(t *testing.T) {
+		c := newTesterWithKey(t, Options{Integrations: tools(nil, map[string]*tool{"clickhouse": works})}, prometheus(t))
+		i := c.testIntegration("clickhouse")
+		assert.Equal(t, IntegrationConnected, i.State)
+		assert.Equal(t, both, i.Kinds)
+		assert.Len(t, i.Settings, 2)
+	})
+	t.Run("only used for metrics", func(t *testing.T) {
+		off := tools(nil, map[string]*tool{"clickhouse": works})
+		off.Set = integration.Load([]integration.Provider{{Descriptor: integration.Descriptor{
+			ID: "clickhouse", Name: "More", Kinds: []integration.Kind{integration.Messaging},
+			Settings: []integration.Setting{{Variable: "SARTOR_OFF_TOKEN", Required: true}},
+		}}}, func(string) (string, bool) { return "", false }, integration.Deps{})
+		i := newTesterWithKey(t, Options{Integrations: off}, click(answers.URL)).testIntegration("clickhouse")
+		assert.Equal(t, IntegrationConnected, i.State)
+		assert.Equal(t, byAtelier, i.ConfiguredBy)
+		assert.Equal(t, "More", i.Name)
+		assert.Equal(t, both, i.Kinds)
+	})
+}
+
+func TestIntegrations_Datadog(t *testing.T) {
+	at := metav1.NewTime(newest)
+	a := &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	a.Spec.MetricsSource = &autoscalingv1alpha1.MetricsSourceConfig{
+		Type: autoscalingv1alpha1.MetricsSourceDatadog, Datadog: &autoscalingv1alpha1.DatadogConfig{Site: "datadoghq.eu"},
+	}
+	a.Status.MetricsSourceType, a.Status.MetricsSourceConnected = autoscalingv1alpha1.MetricsSourceDatadog, true
+	a.Status.LastMetricsSourceCheck = &at
+	for name, test := range map[string]struct {
+		settings map[string]string
+		by       string
+		state    IntegrationState
+		set      int
+	}{
+		"metrics": {nil, byAtelier, IntegrationConnected, 1},
+		"metrics and logs": {map[string]string{
+			"SARTOR_DATADOG_SITE": "datadoghq.eu", "SARTOR_DATADOG_API_KEY": "invented-api", "SARTOR_DATADOG_APP_KEY": "invented-app",
+		}, byEnvironment, IntegrationNotChecked, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := integration.Load([]integration.Provider{datadog.Provider}, func(name string) (string, bool) { v, ok := test.settings[name]; return v, ok }, integration.Deps{})
+			c := newTesterWithKey(t, Options{Integrations: checks.New(set, nil, logr.Discard())}, a.DeepCopy())
+			i := c.integration("datadog")
+			assert.Equal(t, test.state, i.State)
+			assert.EqualValues(t, test.by, i.ConfiguredBy)
+			assert.Equal(t, []IntegrationKind{IntegrationLogs, IntegrationMetrics}, i.Kinds)
+			assert.True(t, i.Testable)
+			count := 0
+			for _, s := range i.Settings {
+				if s.Set {
+					count++
+				}
+			}
+			assert.Equal(t, test.set, count)
+		})
+	}
+	assert.True(t, service.MetricsSourceSummaryOf(a).Connected)
+}
+
+func TestIntegrationEntry_CheckedAt(t *testing.T) {
+	early, late := newest.Add(-time.Hour), newest
+	at := func(own, metrics *time.Time) *time.Time {
+		return integrationEntry{
+			own: &IntegrationStatus{State: IntegrationConnected, CheckedAt: own}, metrics: &IntegrationStatus{State: IntegrationConnected, CheckedAt: metrics},
+		}.status().CheckedAt
+	}
+	assert.Equal(t, &early, at(&early, &late))
+	assert.Equal(t, &early, at(&late, &early))
+	assert.Nil(t, at(&late, nil))
+	assert.Nil(t, at(nil, &late))
 }
 
 func TestIntegrations_Kargo(t *testing.T) {
@@ -319,6 +445,8 @@ func TestIntegrations_Kargo(t *testing.T) {
 		"west":  `[{"capability":"collector.kargo/v1","kind":"Promotion","state":"forbidden","message":"no permission"},{"capability":"collector.kargo/v1","kind":"Stage","state":"active"}]`,
 		"north": `[{"capability":"collector.kargo/v1","kind":"Promotion","state":"notInstalled"}]`,
 		"gone":  `[]`,
+		"new":   `[]`,
+		"off":   `[{"capability":"other","kind":"Deployment","state":"active"}]`,
 		"old":   `[{"capability":"other","kind":"Deployment","state":"forbidden"}]`,
 	} {
 		require.NoError(t, agents.Create(t.Context(), name, actor.Actor{Kind: actor.System}))
@@ -349,12 +477,29 @@ func TestIntegrations_Kargo(t *testing.T) {
 		if k.Cluster == "west" {
 			assert.Equal(t, "no permission", *k.Message)
 		}
+		if k.Cluster == "off" {
+			assert.Equal(t, "Not turned on in the agent", *k.Message)
+		}
 	}
 	assert.Equal(t, map[string]IntegrationState{
 		"east": IntegrationConnected, "west": IntegrationFailed, "north": IntegrationNotConfigured, "gone": IntegrationNotChecked,
+		"new": IntegrationNotChecked, "off": IntegrationNotConfigured,
 	}, states)
 
-	i = c.integration("kargo", newKey(t, db, apikey.Viewer, "east", "old")...)
+	i = c.integration("kargo", newKey(t, db, apikey.Viewer, "east", "old", "off")...)
 	assert.Equal(t, IntegrationConnected, i.State, "a key only shows its clusters")
-	assert.Len(t, *i.Clusters, 1)
+	assert.Len(t, *i.Clusters, 2)
+}
+
+func TestShow_NothingYet(t *testing.T) {
+	for want, kinds := range map[string][]IntegrationKind{
+		"Nothing was received yet":         {IntegrationAlerts, IntegrationLogs},
+		"Nothing was sent yet":             {IntegrationMessaging},
+		"Nothing was sent or received yet": {IntegrationMessaging, IntegrationAlerts},
+	} {
+		i := IntegrationStatus{Kinds: kinds}
+		show(&i, checks.Result{}, false)
+		assert.Equal(t, IntegrationNotChecked, i.State)
+		assert.Equal(t, want, *i.Message)
+	}
 }

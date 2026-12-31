@@ -123,6 +123,36 @@ func TestSignal(t *testing.T) {
 	assert.False(t, signal().Before(first))
 }
 
+func TestDelivered(t *testing.T) {
+	db := databasetest.New(t)
+	c := New(set(nil), db, logr.Discard())
+	deliver := func(problem error) Result {
+		t.Helper()
+		require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return Delivered(t.Context(), tx, "a", problem) }))
+		results, err := c.Results(t.Context())
+		require.NoError(t, err)
+		return results["a"]
+	}
+	assert.Nil(t, deliver(&integration.RateLimited{}).CheckedAt)
+	assert.Nil(t, deliver(context.Canceled).CheckedAt)
+	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return Signal(t.Context(), tx, "a") }))
+
+	first := deliver(nil)
+	assert.Empty(t, first.Code)
+	assert.NotNil(t, first.LastSignalAt)
+	assert.Equal(t, first, deliver(nil), "once a minute is enough")
+	failed := deliver(fmt.Errorf("%w by https://user:hunter2@example.com", integration.ErrRejected))
+	assert.Equal(t, integration.CodeRejected, failed.Code)
+	assert.NotContains(t, failed.Message, "hunter2")
+	assert.Equal(t, failed, deliver(&integration.RateLimited{}), "it doesn't hide a failure")
+	assert.Equal(t, integration.CodeUnauthorized, deliver(integration.ErrUnauthorized).Code)
+	again := deliver(nil)
+	assert.Empty(t, again.Code+integration.Code(again.Message))
+	_, err := db.Exec(t.Context(), "UPDATE integration_checks SET checked_at = now() - interval '2 minutes'")
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now(), *deliver(nil).CheckedAt, time.Minute)
+}
+
 func TestRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		good := &service{answer: works}

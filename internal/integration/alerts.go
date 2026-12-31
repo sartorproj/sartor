@@ -37,8 +37,8 @@ type Receiver interface {
 // Refresher is for receivers that can ask for the state of an alert, because deliveries
 // can come late, twice or in another order.
 type Refresher interface {
-	// Refresh returns ErrNotSupported without the credential for it, and ErrRejected if
-	// the alert is gone.
+	// Refresh returns ErrNotSupported without the credential for it, and ErrGone if the
+	// service doesn't have the alert any more.
 	Refresh(ctx context.Context, t SignalType, fingerprint string) (Signal, error)
 }
 

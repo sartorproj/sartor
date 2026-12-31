@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/redact"
 	"github.com/sartorproj/sartor/internal/safehttp"
 )
 
@@ -249,7 +250,7 @@ func (r *logResult) add(got *logAnswer) error {
 			r.Truncated, r.full = true, true
 			return nil
 		}
-		text, removed := redact(line.Text)
+		text, removed := redact.Log(line.Text)
 		line.Text = cut(text, integration.MaxLogLine)
 		if len(line.Text) > r.maxBytes {
 			// Half a line is better than none.
