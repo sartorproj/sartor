@@ -29,6 +29,7 @@ import (
 
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 // placeAtOnce is how many alerts are matched again in one transaction, for which
@@ -39,25 +40,51 @@ const placeAtOnce = 100
 // can change when that becomes known.
 const halfKey = sha256.Size / 2
 
-func placeKey(p place) string {
-	cluster := int64(0)
-	if p.cluster != nil {
-		cluster = *p.cluster
+// clusterID returns 0 if the cluster isn't known.
+func (p place) clusterID() int64 {
+	if p.cluster == nil {
+		return 0
 	}
-	hash := sha256.Sum256(fmt.Appendf(nil, "%d %q %q %q %q", cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name))
+	return *p.cluster
+}
+
+func placeKey(p place) string {
+	hash := sha256.Sum256(fmt.Appendf(nil, "%d %q %q %q %q", p.clusterID(), p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name))
 	return string(hash[:halfKey])
 }
 
-// better tells whether p says more than what is known. It is never the other way around,
-// so that nothing goes back and forth when an agent is away.
-func (p place) better(noCluster, noWorkload bool) bool {
-	return noWorkload && p.workload.Name != "" || noCluster && p.cluster != nil
+// about is what an alert is about: its cluster, or 0, and its workload.
+type about struct {
+	cluster  int64
+	workload targetkind.Ref
+}
+
+// better tells whether an alert should be about what this signal of it is about. It never
+// is because less is known, so that nothing goes back and forth when an agent is away. While
+// the signal fires, it can also turn out to be about something else: settings are
+// corrected, and some services change the labels of an alert. The cluster of the alert is
+// known, so a signal without one is from elsewhere, and who may see that cluster may not
+// see the signal. Only what is private or about a heartbeat doesn't say that.
+func (p placed) better(than about, fires bool) bool {
+	known := p.workload.Name != ""
+	if p.cluster != nil && than.cluster == 0 || known && than.workload.Name == "" && p.cluster != nil && *p.cluster == than.cluster {
+		return true
+	}
+	if !fires {
+		return false
+	}
+	if p.cluster == nil {
+		return than.cluster != 0 && p.unmatched != unmatchedRestricted && p.unmatched != unmatchedWatchdog
+	}
+	namespace := subjectOf(p.Labels).namespace
+	return *p.cluster != than.cluster || than.workload.Name != "" &&
+		(known && p.workload != than.workload || !known && namespace != "" && namespace != than.workload.Namespace)
 }
 
 // relocate writes down what alerts are about, now that it is known: the cluster was added
-// since, or its agent sent the workloads. better has the signals by the id of their
-// alert, which keeps its id and goes on. Only if its signals are about several workloads,
-// or some are still about nothing known, others get alerts of their own.
+// since, its agent sent the workloads, or it was another one. better has the signals by the
+// id of their alert, which keeps its id and goes on. Only if its signals are about several
+// workloads, or some are still about nothing known, others get alerts of their own.
 //
 // It returns the alerts of these signals. One that is nil has to be looked for.
 func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[string]*alert, error) {
@@ -68,7 +95,6 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	ids := slices.Sorted(maps.Keys(better))
 	groups := map[string]map[string][]placed{}
 	var keys [][]byte
-	stays := map[string]bool{}
 	for _, id := range ids {
 		groups[id] = map[string][]placed{}
 		for _, s := range better[id] {
@@ -80,17 +106,10 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	if err := u.loadKeys(ctx, keys); err != nil {
 		return nil, err
 	}
-	rows, err := u.tx.Query(ctx, "SELECT alert_id, fingerprint FROM alert_signals WHERE alert_id = ANY($1) AND state = 'firing'", ids)
-	if err != nil {
+	if err := u.countOpen(ctx); err != nil {
 		return nil, err
 	}
-	var id, fingerprint string
-	_, err = pgx.ForEachRow(rows, []any{&id, &fingerprint}, func() error {
-		if !slices.ContainsFunc(better[id], func(s placed) bool { return s.Fingerprint == fingerprint }) {
-			stays[id] = true
-		}
-		return nil
-	})
+	stays, err := u.staying(ctx, ids, better)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +132,14 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 	// First all that change, and then what goes to others: that depends on their keys. The
 	// ids are random, so nothing may depend on their order.
 	changes := &pgx.Batch{}
+	var split []string // the ids in the order in which they get other alerts
+	room := maxOpen - u.opened
+	lookFor := func(id string) {
+		for _, s := range better[id] {
+			result[s.Fingerprint] = nil
+		}
+		order[id] = nil
+	}
 	for len(renamed) > 0 {
 		// One may leave the key that another one needs.
 		next := max(0, slices.IndexFunc(renamed, func(id string) bool {
@@ -121,43 +148,91 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 		}))
 		id := renamed[next]
 		renamed = slices.Delete(renamed, next, next+1)
-		a, about := u.alerts[id], order[id][0]
-		key := about
+		a, first := u.alerts[id], order[id][0]
+		key := first
 		if other := u.open[key]; other != nil && other != a {
 			if a.ended != nil {
-				for _, s := range better[id] {
-					result[s.Fingerprint] = nil
-				}
-				order[id] = nil
+				lookFor(id)
 				continue
 			}
 			// Both fire, so neither may end. This one only gets no more signals.
 			own := sha256.Sum256([]byte(id))
 			key = key[:halfKey] + string(own[:halfKey])
 		}
+		// Without room for what is about something else, or for this one to fire again, it
+		// can't say what it is about: that would be wrong for a part of it.
+		needs := u.needs(a, order[id][1:])
+		if needs > room {
+			if a.ended != nil {
+				lookFor(id)
+			}
+			continue
+		}
+		room -= needs
+		split = append(split, id)
 		u.rename(a, key)
-		p := groups[id][about][0].place
+		p := groups[id][first][0].place
+		if was := u.about[id].cluster; a.ended == nil && p.clusterID() != was {
+			u.moved[id] = true
+			if was != 0 {
+				if err := u.left(ctx, id); err != nil {
+					return nil, err
+				}
+			}
+		}
 		changes.Queue(`UPDATE alerts SET group_key = $2, cluster_id = $3, namespace = $4, api_group = $5, kind = $6, name = $7, unmatched = $8 WHERE id = $1`,
 			id, []byte(key), p.cluster, p.workload.Namespace, p.workload.Group, p.workload.Kind, p.workload.Name, p.unmatched)
 		u.touched[id] = true
-		for _, s := range groups[id][about] {
+		for _, s := range groups[id][first] {
 			result[s.Fingerprint] = a
 		}
 		order[id] = order[id][1:]
 	}
 	for _, id := range ids {
+		if !slices.Contains(split, id) {
+			split = append(split, id)
+		}
+	}
+	if err := u.divide(ctx, split, order, groups, result, changes); err != nil {
+		return nil, err
+	}
+	return result, u.tx.SendBatch(ctx, changes).Close()
+}
+
+// staying returns the alerts with signals that fire and that nothing better is known of.
+func (u *update) staying(ctx context.Context, ids []string, better map[string][]placed) (map[string]bool, error) {
+	rows, err := u.tx.Query(ctx, "SELECT alert_id, fingerprint FROM alert_signals WHERE alert_id = ANY($1) AND state = 'firing'", ids)
+	if err != nil {
+		return nil, err
+	}
+	stays := map[string]bool{}
+	var id, fingerprint string
+	_, err = pgx.ForEachRow(rows, []any{&id, &fingerprint}, func() error {
+		if !slices.ContainsFunc(better[id], func(s placed) bool { return s.Fingerprint == fingerprint }) {
+			stays[id] = true
+		}
+		return nil
+	})
+	return stays, err
+}
+
+// divide moves the signals that are about something else than their alert to others.
+func (u *update) divide(ctx context.Context, ids []string, order map[string][]string, groups map[string]map[string][]placed, result map[string]*alert, changes *pgx.Batch) error {
+	for _, id := range ids {
 		a := u.alerts[id]
 		for _, key := range order[id] {
 			target, err := u.alertFor(ctx, key, groups[id][key][0], changes)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if target == nil {
-				target = a // There are too many alerts for another one.
+			// There can be too many alerts for another one. Then a signal only stays in this one
+			// if that doesn't say what it is about.
+			if is := u.about[id]; target == nil && is.workload.Name == "" && (is.cluster == 0 || is.cluster == groups[id][key][0].clusterID()) {
+				target = a
 			}
 			for _, s := range groups[id][key] {
 				result[s.Fingerprint] = target
-				if target == a {
+				if target == nil || target == a {
 					continue
 				}
 				changes.Queue(`DELETE FROM alert_signals WHERE alert_id = $1 AND fingerprint = $2
@@ -167,7 +242,20 @@ func (u *update) relocate(ctx context.Context, better map[string][]placed) (map[
 			}
 		}
 	}
-	return result, u.tx.SendBatch(ctx, changes).Close()
+	return nil
+}
+
+// needs is how many more alerts fire when this one does and others have the rest.
+func (u *update) needs(a *alert, others []string) (n int) {
+	if a.ended != nil {
+		n++
+	}
+	for _, key := range others {
+		if u.open[key] == nil {
+			n++
+		}
+	}
+	return n
 }
 
 func (u *update) rename(a *alert, key string) {
@@ -185,7 +273,8 @@ func (u *update) rename(a *alert, key string) {
 }
 
 // PlaceJob matches the alerts that fire without a workload again, soon after there is
-// something new to know. The service may not send them again for hours.
+// something new to know, and all of them once after the start, when the settings can be
+// other ones. The service may not send them again for hours.
 func (a *Alerts) PlaceJob() jobs.Kind {
 	return jobs.Kind{Name: "alert-places", Every: time.Minute, Timeout: 5 * time.Minute, Run: func(ctx context.Context, lease *jobs.Lease) error {
 		return a.placeAgain(ctx, lease.InTx)
@@ -206,7 +295,7 @@ func (a *Alerts) placeAgain(ctx context.Context, do inTx) error {
 		}
 		m := a.matcherFor(receiver)
 		for after := ""; ; {
-			ids, signals, err := a.unplaced(ctx, receiver, after)
+			ids, signals, err := a.unplaced(ctx, receiver, after, a.placedWith == "")
 			if err != nil {
 				return err
 			}
@@ -215,22 +304,24 @@ func (a *Alerts) placeAgain(ctx context.Context, do inTx) error {
 			}
 			after = ids[len(ids)-1]
 			// This takes a while, so it is done before others have to wait.
-			for i, s := range signals {
+			certain := signals[:0]
+			for _, s := range signals {
 				cluster, sure := clusterOf(locator, s.Labels)
 				if !sure {
 					continue
 				}
 				s.Cluster = cluster
-				if signals[i].place, err = m.match(ctx, s.Signal); err != nil {
+				if s.place, err = m.match(ctx, s.Signal); err != nil {
 					return err
 				}
+				certain = append(certain, s)
 			}
 			err = do(ctx, func(tx pgx.Tx) error {
 				u, err := a.begin(ctx, tx, receiver)
 				if err != nil {
 					return err
 				}
-				return u.placeAgain(ctx, ids, signals)
+				return u.placeAgain(ctx, ids, certain)
 			})
 			if err != nil {
 				return err
@@ -297,8 +388,9 @@ func (a *Alerts) knowledge(ctx context.Context) (string, error) {
 	return string(hash.Sum(nil)), err
 }
 
-// unplaced returns the next alerts that fire without a workload, and their signals.
-func (a *Alerts) unplaced(ctx context.Context, receiver, after string) (ids []string, signals []placed, err error) {
+// unplaced returns the next alerts that fire without a workload, or all that fire, and their
+// signals.
+func (a *Alerts) unplaced(ctx context.Context, receiver, after string, all bool) (ids []string, signals []placed, err error) {
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
 		var id string
 		s := placed{Signal: integration.Signal{Type: integration.AlertSignal, State: integration.Firing}}
@@ -311,10 +403,10 @@ func (a *Alerts) unplaced(ctx context.Context, receiver, after string) (ids []st
 		signals = append(signals, s)
 		return nil
 	}, `SELECT a.id, s.fingerprint, s.labels, s.severity, s.title, s.starts_at FROM (
-			SELECT id FROM alerts WHERE receiver = $1 AND ended_at IS NULL AND name = '' AND id > $2 AND unmatched NOT IN ($3, $4)
+			SELECT id FROM alerts WHERE receiver = $1 AND ended_at IS NULL AND ($6 OR name = '') AND id > $2 AND unmatched NOT IN ($3, $4)
 			ORDER BY id LIMIT $5
 		) a JOIN alert_signals s ON s.alert_id = a.id AND s.state = 'firing' ORDER BY a.id, s.fingerprint`,
-		receiver, after, unmatchedRestricted, unmatchedWatchdog, placeAtOnce)
+		receiver, after, unmatchedRestricted, unmatchedWatchdog, placeAtOnce, all)
 	return ids, signals, err
 }
 
@@ -325,24 +417,25 @@ func (u *update) placeAgain(ctx context.Context, ids []string, signals []placed)
 	for _, s := range signals {
 		places[s.Fingerprint] = s
 	}
-	rows, err := u.tx.Query(ctx, `SELECT a.id, a.group_key, a.cluster_id IS NULL, a.unmatched, s.fingerprint
+	rows, err := u.tx.Query(ctx, `SELECT a.id, a.group_key, coalesce(a.cluster_id, 0), a.namespace, a.api_group, a.kind, a.name, a.unmatched, s.fingerprint
 		FROM alerts a JOIN alert_signals s ON s.alert_id = a.id AND s.state = 'firing'
-		WHERE a.id = ANY($1) AND a.ended_at IS NULL AND a.name = '' ORDER BY a.id, s.fingerprint`, ids)
+		WHERE a.id = ANY($1) AND a.ended_at IS NULL ORDER BY a.id, s.fingerprint`, ids)
 	if err != nil {
 		return err
 	}
 	better, reasons := map[string][]placed{}, map[string]string{}
 	var id, unmatched, fingerprint string
 	var key []byte
-	var noCluster bool
-	_, err = pgx.ForEachRow(rows, []any{&id, &key, &noCluster, &unmatched, &fingerprint}, func() error {
+	var is about
+	_, err = pgx.ForEachRow(rows, []any{&id, &key, &is.cluster, &is.workload.Namespace, &is.workload.Group, &is.workload.Kind, &is.workload.Name, &unmatched, &fingerprint}, func() error {
 		u.known(id, string(key), nil)
+		u.about[id] = is
 		s, ok := places[fingerprint]
 		switch {
 		case !ok:
-		case s.better(noCluster, true):
+		case s.better(is, true):
 			better[id] = append(better[id], s)
-		case noCluster == (s.cluster == nil) && s.unmatched != "" && reasons[id] == "":
+		case is.workload.Name == "" && (is.cluster == 0) == (s.cluster == nil) && s.unmatched != "" && reasons[id] == "":
 			reasons[id] = s.unmatched
 		}
 		return nil

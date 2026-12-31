@@ -327,6 +327,34 @@ func TestPagerDuty_LateEnd(t *testing.T) {
 	assert.Zero(t, known)
 }
 
+// incident.io can change the attributes of an alert while it fires. Sartor gets them with an
+// answer, because there is no event for it.
+func TestIncidentIO_ClusterChanges(t *testing.T) {
+	h := newHosted(t, ioSettings("SARTOR_INCIDENTIO_API_KEY", inventedAPIKey))
+	h.exec("INSERT INTO clusters (name) VALUES ('east')")
+	alert := func(title, cluster string, updated time.Duration) object {
+		a := ioAlert("firing", updated)
+		a["title"] = title
+		a["attributes"] = []object{
+			{"attribute": object{"name": "Cluster"}, "value": object{"literal": cluster}},
+			{"attribute": object{"name": "Namespace"}, "value": object{"literal": "shop"}},
+		}
+		return a
+	}
+	require.NoError(t, h.io(ioSecret(1), "m1", time.Now(), "public_alert.alert_created_v1", alert("Checkout is slow", "east", time.Hour)))
+	assert.Contains(t, h.shown(eastOnly), "Checkout is slow")
+	h.objects["/v2/alerts/SAME1"] = answerOf("alert", alert("Ledger is slow", "west", time.Minute))
+	assert.Len(t, h.questions(incidentIO), 1)
+	assert.Equal(t, "[]", h.shown(eastOnly))
+	a := h.one()
+	assert.Equal(t, []string{"firing", "", "Ledger is slow", `Sartor has no cluster "west"`}, []string{a.State, a.Cluster, a.Title, a.Unmatched})
+
+	h.exec("INSERT INTO clusters (name) VALUES ('west')")
+	h.placed()
+	assert.Equal(t, "west", h.one().Cluster)
+	assert.Equal(t, "[]", h.shown(eastOnly))
+}
+
 // Without a key for the API, everything that is sent is still there.
 func TestHosted_WithoutAPI(t *testing.T) {
 	h := newHosted(t, ioSettings())

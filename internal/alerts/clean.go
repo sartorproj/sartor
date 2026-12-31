@@ -212,10 +212,14 @@ func link(address string) string {
 		return ""
 	}
 	u.User = nil
-	if address = u.String(); redact.HasSecret(address) {
+	address = u.String()
+	if strings.Contains(address, "@") {
+		return "" // It is in a password that ends the host early, and a part of that would stay.
+	}
+	if redact.HasSecret(address) {
 		u.RawQuery, u.Fragment, u.RawFragment = "", "", ""
 		if address = u.String(); redact.HasSecret(address) {
-			return "" // It is in what looks like the path or the host.
+			return "" // Its parts can't be told apart.
 		}
 	}
 	return address

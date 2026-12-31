@@ -63,6 +63,7 @@ type door struct {
 	unproven  int
 	refused   int
 	logged    time.Time
+	cut       time.Time // when the log last said that alerts are left out
 	addresses map[netip.Prefix]*address
 }
 
@@ -135,6 +136,7 @@ func (v *Visit) Deliver(ctx context.Context, h http.Header, body []byte) error {
 		v.alerts.Log.Info("A delivery can't be read", "receiver", v.id, "bytes", len(body), "problem", err.Error())
 		return ErrUnreadable
 	}
+	v.alerts.leftOut(v.id, v.door, delivery.LeftOut)
 	select {
 	case v.door.storing <- struct{}{}:
 		defer func() { <-v.door.storing }()
@@ -146,6 +148,18 @@ func (v *Visit) Deliver(ctx context.Context, h http.Header, body []byte) error {
 	}
 	v.alerts.asking[v.id].later(delivery.Signals)
 	return nil
+}
+
+// leftOut says from time to time that the service doesn't send everything. What it leaves
+// out can be an end, and then an alert is only lost much later.
+func (a *Alerts) leftOut(receiver string, d *door, n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if n <= 0 || time.Since(d.cut) < logRefusals {
+		return
+	}
+	d.cut = time.Now()
+	a.Log.Info("A delivery doesn't have all alerts of its group, so that ends can be missing: make groups smaller, or max_alerts larger", "receiver", receiver, "leftOut", n)
 }
 
 // at returns what is known about an address. d.mu is held.

@@ -1,6 +1,6 @@
 # Alertmanager
 
-Alertmanager can send its alerts to Sartor. Sartor stores them, puts those that belong together into one, and finds out which workload they are about. You can read them in the [API v2](api-v2.md). Nothing in Alertmanager changes: it goes on sending to all its other receivers.
+Alertmanager can send its alerts to Sartor. Sartor stores them, puts those that belong together into one, and finds out which workload they are about. You can read them in the [API v2](api-v2.md). Alertmanager goes on sending to all its other receivers. Only once, after the change to its routes, it notifies them [again](#setup) of what fires.
 
 You need Sartor's server with a [database](database.md), and Alertmanager has to reach the port of the API. Sartor never connects to Alertmanager.
 
@@ -41,7 +41,7 @@ receivers:
   - name: sartor
     webhook_configs:
       - url: https://sartor.example.com/api/v2/alert-receivers/alertmanager
-        max_alerts: 1000
+        max_alerts: 500
         http_config:
           authorization:
             type: Bearer
@@ -55,6 +55,10 @@ See for some of your alerts who gets them, with the old and the new file. The ne
 ```bash
 amtool config routes test --config.file=alertmanager.yml alertname=Example severity=critical
 ```
+
+**What fires is notified once more.** Alertmanager remembers what it sent by the place of a route, and your routes are one level deeper now. So after the reload it sends everything that fires to your receivers again. Services such as PagerDuty and Opsgenie can take that for something new. Incidents that were open there before may not be closed by Alertmanager any more, and then you have to close them by hand. Best make the change while little fires.
+
+`max_alerts` keeps a delivery below the size that Sartor accepts. If a group has more alerts, Alertmanager leaves the others out, and Sartor's log says how many. When the end of an alert is left out, the alert goes on firing in Sartor until it is [lost](#what-one-alert-is), which takes a day or more. So use a `group_by` that makes small groups, such as `[alertname, cluster, namespace]`.
 
 Keep `send_resolved` on, which it is by default. Use HTTPS when the token leaves the cluster.
 
@@ -115,20 +119,22 @@ Sartor doesn't guess. When no workload or more than one fits, the alert has none
 
 Sartor fills in the cluster and the workload later when they become known: within about a minute after the agent of a cluster has sent its workloads, or after a restart with a corrected `SARTOR_ALERTMANAGER_CLUSTER`. The alert keeps its id and goes on firing. If it turns out to be about several workloads, each of the others gets an alert of its own.
 
+If the corrected setting names another cluster that Sartor knows, alerts that fire move there as well. Those that ended stay as they are. An alert also moves when its labels change to those of something else while it fires. If the new cluster is one that Sartor doesn't know, or none, the alert has no cluster and no workload, and API keys for the old cluster don't see it any more. If there are too many open alerts to divide one, it has no workload until there is room.
+
 A cluster [with an agent](agent.md) has all its workloads. In others, Sartor only knows those with a history, and doesn't know their containers. An alert that came before its workload had a history gets it later too.
 
 ## What one alert is
 
 - **Together.** Alerts of the same group in Alertmanager (`group_by`) about the same workload are one alert in Sartor, with up to 1000 `signals`. `severity` is the highest of those that fire.
 - **Severity** is the label `severity`: `critical`, `page`, `error`, `high`, `emergency` and `fatal` are `critical`. `warning`, `warn` and `medium` are `warning`. `info`, `informational`, `notice`, `low` and `none` are `info`. Everything else is `unknown`.
-- **Again.** When it fires again within 30 minutes after its end, it is the same alert with a higher `generation`. Later it is a new one.
-- **Lost.** Alertmanager repeats an alert while it fires (`repeat_interval`). When that stops without a word, the alert is `lost` after twice the longest pause so far, and at least 24 hours.
-- **Watchdog.** The alert `Watchdog`, which always fires, isn't stored. When it stops coming, Sartor opens the alert `The alert Watchdog has stopped`: after twice the longest pause so far, and at least 30 minutes, or after 24 hours when it came only once. A much longer pause counts as an outage, unless the next one is about as long.
+- **Again.** When it fires again within 30 minutes after its end, it is the same alert with a higher `generation`. Later it is a new one. It is also another alert if it is about something else than the first one by then. Up to 15 seconds after the end, a delivery with the same beginning is taken for one that was late, and changes nothing.
+- **Lost.** Alertmanager repeats an alert while it fires (`repeat_interval`). When that stops without a word, the alert is `lost` after twice the longest pause so far, and at least 24 hours. Pauses count for a week after the alert that had them was last sent, and at most as a week.
+- **Watchdog.** The alert `Watchdog`, which always fires, isn't stored. When it stops coming, Sartor opens the alert `The alert Watchdog has stopped`: after twice the longest pause so far, and at least 30 minutes, or after 24 hours when it came only once. A much longer pause counts as an outage, unless the next one is about as long. After a week without it, the alert ends as `lost` and Sartor forgets that `Watchdog`, because one with other labels is another one. So look into it within that week. A receiver can have 100 of them. More are left out.
 - **Labels.** Up to 64 of a signal are kept, first those that say what it is about. With 64 or more and none that names the cluster, API keys for some clusters or namespaces don't see the signal in the alert, and it isn't matched again later. Values that look like credentials are replaced, except in the label with the cluster.
 - **Without the receiver.** When it isn't set up any more, its alerts stay. API keys for some clusters or namespaces see no signals in them and `signalCount` is 0, because the settings say which cluster a signal is from.
 - **Kept** are ended alerts for 90 days. There can be 5000 open alerts. More are left out, also those that would fire again.
 
-`alert.fired` and `alert.resolved` are [audit events](webhooks.md#audit-events), which webhooks can send.
+`alert.fired` and `alert.resolved` are [audit events](webhooks.md#audit-events), which webhooks can send. When the cluster of an alert that fires becomes known later, there is another `alert.fired` with it, so that webhooks for that cluster get the beginning too. Those for all clusters get both, with the same `id` and `generation`. When an alert moves away from a cluster, that one first gets `alert.resolved` with the `state` `lost`.
 
 ## What the receiver accepts
 
