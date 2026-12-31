@@ -43,6 +43,17 @@ const (
 	CPURequestFloorUsage CPURequestFloor = "usage"
 )
 
+// ForecastMode says what happens with a forecast of the cpu load.
+// +kubebuilder:validation:Enum=off;show
+type ForecastMode string
+
+const (
+	// ForecastOff makes no forecast.
+	ForecastOff ForecastMode = "off"
+	// ForecastShow makes a forecast and tests it, but nothing scales on it.
+	ForecastShow ForecastMode = "show"
+)
+
 // AutoscalingPolicy controls how autoscaled workloads are sized.
 type AutoscalingPolicy struct {
 	// UtilizationTargets is keep (the default) to keep the Utilization targets
@@ -64,6 +75,13 @@ type AutoscalingPolicy struct {
 	// is convert.
 	// +optional
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor,omitempty"`
+
+	// Forecast is off (the default), or show to forecast the cpu load of a
+	// workload that KEDA scales, and to test on past load whether pods would
+	// have been ready earlier. Nothing scales on it. Only the server makes
+	// forecasts, for clusters with an agent.
+	// +optional
+	Forecast ForecastMode `json:"forecast,omitempty"`
 }
 
 // TargetConversionState is what is known about converting a target.

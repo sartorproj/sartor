@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/utils/ptr"
@@ -190,6 +191,9 @@ type PullRequest struct {
 	URL      string `json:"url,omitempty"`
 	State    string `json:"state,omitempty"`
 	Branch   string `json:"branch,omitempty"`
+	// Warning is what to check before merging it while it is open, because some of its
+	// values are or may be too low.
+	Warning string `json:"warning,omitempty"`
 }
 
 // PullRequestOf returns the last pull request for t, or nil without one.
@@ -198,7 +202,11 @@ func PullRequestOf(t *autoscalingv1alpha1.Tailoring) *PullRequest {
 	if s.PRNumber == 0 && s.PRUrl == "" {
 		return nil
 	}
-	return &PullRequest{Provider: engine.PullRequestProvider(&s), Number: s.PRNumber, URL: s.PRUrl, State: string(s.PRState), Branch: s.BranchName}
+	out := &PullRequest{Provider: engine.PullRequestProvider(&s), Number: s.PRNumber, URL: s.PRUrl, State: string(s.PRState), Branch: s.BranchName}
+	if c := meta.FindStatusCondition(s.Conditions, engine.ConditionTypePRNeedsCheck); c != nil && s.PRState == autoscalingv1alpha1.PRStateOpen {
+		out.Warning = c.Message
+	}
+	return out
 }
 
 // Recommendation is one workload of the list_recommendations result.

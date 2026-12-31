@@ -107,6 +107,25 @@ func MetricsBackendOf(atelier *autoscalingv1alpha1.Atelier) MetricsSourceSummary
 	return out
 }
 
+// GitConnection tells whether pull requests can be opened.
+type GitConnection struct {
+	// Connected is always there when a controller checks it, and otherwise nil as long as
+	// nobody knows.
+	Connected *bool
+	// Reason and Message tell why it isn't connected, or what needs attention although it is.
+	// They have no credentials.
+	Reason, Message string
+	// CheckedAt is nil when a controller checks it, and before the first check.
+	CheckedAt *time.Time
+}
+
+// GitConnectionOf returns what the controller found out.
+func GitConnectionOf(atelier *autoscalingv1alpha1.Atelier) GitConnection {
+	out := GitConnection{Connected: &atelier.Status.GitProviderConnected}
+	out.Reason, out.Message = GitProviderNotice(atelier)
+	return out
+}
+
 // GitProviderNotice returns the reason and the message of the Atelier's
 // GitProviderConnected condition, without credentials. They are empty when all
 // is well, and when the condition does not describe the current spec or

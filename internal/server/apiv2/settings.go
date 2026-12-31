@@ -218,16 +218,23 @@ func (h *handler) GetSettings(ctx context.Context, _ GetSettingsRequestObject) (
 	if err != nil {
 		return nil, err
 	}
+	git := service.GitConnectionOf(atelier)
+	if h.Fleet != nil {
+		if git, err = h.Fleet.GitConnection(ctx, atelier, permitted(ctx)); err != nil {
+			return nil, err
+		}
+	}
 	spec, status := atelier.Spec, atelier.Status
 	out := GetSettings200JSONResponse{
 		Name:          atelier.Name,
 		MetricsSource: source,
-		GitProvider:   GitProviderSettings{Type: string(spec.GitProvider.Type), Connected: status.GitProviderConnected},
-		Flux:          Integration{Enabled: spec.Flux != nil && spec.Flux.Enabled},
-		SafetyRails:   spec.SafetyRails, RecommendationPolicy: spec.RecommendationPolicy, PullRequests: spec.PRSettings,
+		GitProvider: GitProviderSettings{
+			Type: string(spec.GitProvider.Type), Connected: git.Connected, CheckedAt: git.CheckedAt,
+			Reason: optional(git.Reason), Message: optional(git.Message),
+		},
+		Flux:        Integration{Enabled: spec.Flux != nil && spec.Flux.Enabled},
+		SafetyRails: spec.SafetyRails, RecommendationPolicy: spec.RecommendationPolicy, PullRequests: spec.PRSettings,
 	}
-	reason, message := service.GitProviderNotice(atelier)
-	out.GitProvider.Reason, out.GitProvider.Message = optional(reason), optional(message)
 	if c := spec.ArgoCD; c != nil {
 		out.ArgoCD = Integration{Enabled: c.Enabled, URL: optional(redact.URL(c.ServerURL))}
 		if c.Enabled && status.LastArgoCDCheck != nil {

@@ -77,6 +77,7 @@ type flags struct {
 	clickhouseConfig, clickhouseCreds    string
 	prometheusInsecure, oomPatching      bool
 	collectNodes, collectKargo           bool
+	measurePodStarts                     bool
 	recordChanges, recordConfig          bool
 	podLogs                              bool
 	podLogNamespaces                     string
@@ -137,6 +138,9 @@ func (f *flags) bind(fs *flag.FlagSet) {
 			"like personal data is removed first, but nothing finds all of it. Requires the permissions in logs_role.yaml.")
 	fs.StringVar(&f.podLogNamespaces, "pod-log-namespaces", "",
 		"The only namespaces whose logs can be read, separated by commas, or empty for all. Requires --allow-pod-logs.")
+	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
+		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
+			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
 	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to, or 0 to turn it off.")
 	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,
@@ -191,6 +195,9 @@ func (f *flags) options() (agent.Options, error) {
 	o.Collectors = collect.All(kinds)
 	if f.collectKargo {
 		o.Collectors = append(o.Collectors, collect.Kargo()...)
+	}
+	if f.measurePodStarts {
+		o.Collectors = append(o.Collectors, collect.StartsOf(o.Collectors))
 	}
 	if f.prometheusURL != "" && f.clickhouseConfig != "" {
 		return o, errors.New("--prometheus-url and --clickhouse-config can't both be set")

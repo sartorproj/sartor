@@ -15,6 +15,8 @@ resources:
 #- kargo_role.yaml
 # Uncomment this together with --allow-pod-logs.
 #- logs_role.yaml
+# Uncomment this together with --measure-pod-starts.
+#- pod_starts_role.yaml
 # --collect-nodes needs nodes_role.yaml, which has to be applied by itself.
 images:
 - name: agent

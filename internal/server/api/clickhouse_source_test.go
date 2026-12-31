@@ -45,6 +45,7 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/controller"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/service"
@@ -365,6 +366,7 @@ func TestGetAtelier_ServerChecks(t *testing.T) {
 	})
 	h := NewHandler(kube)
 	h.SetFleet(analyses)
+	var git map[string]any
 	get := func() (source map[string]any, connected any, known bool) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -373,11 +375,18 @@ func TestGetAtelier_ServerChecks(t *testing.T) {
 		var body struct{ Data map[string]any }
 		require.NoError(t, json.NewDecoder(rec.Body).Decode(&body))
 		connected, known = body.Data["prometheusConnected"]
+		git = body.Data
 		return body.Data["metricsSource"].(map[string]any), connected, known
 	}
 	source, _, known := get()
 	assert.False(t, known, "nobody checked it yet")
 	assert.NotContains(t, source, "connected")
+	assert.NotContains(t, git, "gitProviderConnected")
+	assert.Equal(t, engine.ReasonWriteBackDisabled, git["gitProviderReason"])
+	analyses.WriteToGit = true
+	get()
+	assert.NotContains(t, git, "gitProviderConnected")
+	assert.NotContains(t, git, "gitProviderReason")
 
 	problem, err := analyses.CheckSource(t.Context(), atelier)
 	require.NoError(t, err)

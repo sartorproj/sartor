@@ -30,6 +30,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -430,6 +431,9 @@ func (a *Agent) describe() *agentv1.Agent {
 		agentlink.CapabilityNodes, agentlink.CapabilityChanges, agentlink.CapabilityPodLogs}, collect.Capabilities()...)
 	if a.options.Queries != nil {
 		capabilities = append(capabilities, a.options.Queries.Capability())
+	}
+	if slices.ContainsFunc(a.options.Collectors, func(c *collect.Collector) bool { return c.Capability == collect.CapabilityPodStart }) {
+		capabilities = append(capabilities, collect.CapabilityPodStart)
 	}
 	if a.options.OOMPatching {
 		capabilities = append(capabilities, agentlink.CapabilityOOMPatching)

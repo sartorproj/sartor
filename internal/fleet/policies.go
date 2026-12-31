@@ -47,37 +47,11 @@ func (f *Fleet) decide(
 	ctx context.Context, from store.Store, objects client.Reader, home string,
 	t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
 ) (*engine.Decided, error) {
-	in := policies.Input{Workload: workloadOf(t, home), Atelier: atelier}
+	in, known, err := f.policyInput(ctx, from, objects, home, t, atelier, object)
+	if err != nil {
+		return nil, err
+	}
 	without := store.WithoutTailoring(t)
-	if object != nil {
-		in.Annotations = object.GetAnnotations()
-	}
-	var err error
-	known := false
-	if in.NamespaceAnnotations, known, err = annotationsOfNamespace(ctx, objects, in.Workload.Namespace); err != nil {
-		return nil, err
-	}
-	if !without {
-		in.Tailoring, in.TailoringCluster = t, home
-		ref := t.Spec.FitProfileRef
-		profile, err := from.FitProfile(ctx, types.NamespacedName{Namespace: cmp.Or(ref.Namespace, t.Namespace), Name: ref.Name})
-		switch {
-		case err == nil:
-			in.FitProfile = profile
-		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
-			return nil, fmt.Errorf("reading the Fit Profile: %w", err)
-		}
-	}
-	if in.Policies, err = f.policies.All(ctx); err != nil {
-		return nil, err
-	}
-	override, err := f.policies.Override(ctx, in.Workload)
-	switch {
-	case err == nil:
-		in.Override = &override
-	case !errors.Is(err, policies.ErrOverrideNotFound):
-		return nil, err
-	}
 
 	resolved := policies.Resolve(in)
 	d := &engine.Decided{Spec: *t.Spec.DeepCopy(), Atelier: atelier.DeepCopy()}
@@ -112,6 +86,43 @@ func (f *Fleet) decide(
 		d.Blocked = &engine.Blocked{Reason: engine.ReasonSuperseded, Message: d.SupersededBy}
 	}
 	return d, err
+}
+
+// policyInput returns what the policies and the override of the workload of t are resolved
+// from, and whether the annotations of its namespace are known.
+func (f *Fleet) policyInput(
+	ctx context.Context, from store.Store, objects client.Reader, home string,
+	t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, object metav1.Object,
+) (in policies.Input, known bool, err error) {
+	in = policies.Input{Workload: workloadOf(t, home), Atelier: atelier}
+	if object != nil {
+		in.Annotations = object.GetAnnotations()
+	}
+	if in.NamespaceAnnotations, known, err = annotationsOfNamespace(ctx, objects, in.Workload.Namespace); err != nil {
+		return in, false, err
+	}
+	if !store.WithoutTailoring(t) {
+		in.Tailoring, in.TailoringCluster = t, home
+		ref := t.Spec.FitProfileRef
+		profile, err := from.FitProfile(ctx, types.NamespacedName{Namespace: cmp.Or(ref.Namespace, t.Namespace), Name: ref.Name})
+		switch {
+		case err == nil:
+			in.FitProfile = profile
+		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
+			return in, false, fmt.Errorf("reading the Fit Profile: %w", err)
+		}
+	}
+	if in.Policies, err = f.policies.All(ctx); err != nil {
+		return in, false, err
+	}
+	override, err := f.policies.Override(ctx, in.Workload)
+	switch {
+	case err == nil:
+		in.Override = &override
+	case !errors.Is(err, policies.ErrOverrideNotFound):
+		return in, false, err
+	}
+	return in, known, nil
 }
 
 // annotationsOfNamespace also returns whether they are known. An old agent, or one
