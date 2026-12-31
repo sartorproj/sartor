@@ -23,7 +23,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `…/effective-settings` | The [settings](policies.md#what-wins) of a workload, where each value comes from, and what stops pull requests |
 | `…/override`, `/overrides` | [Overrides](policies.md#overrides). `PUT` creates or changes one, `DELETE` removes it |
 | `POST …/override:preview` | What an override would change |
-| `/changes`, `/changes/{change}` | [Pull requests](agent.md#pull-requests) of all workloads, the newest first, how far each one is, and totals. Filtered by phase, time, cluster and more. With `phase=proposed`, those that wait and why |
+| `/changes`, `/changes/{change}` | [Pull requests](agent.md#pull-requests) of all workloads, the newest first, how far each one is, and totals. Filtered by phase, time, cluster and more. With `phase=proposed`, those that wait and why. `trigger` is there when a change is about the [trigger of the forecast](configuration.md#scaling-on-the-forecast), and says whether KEDA reads it; with an empty `written` there is nothing else in the change |
 | `/policies`, `/policies/{policy}` | [Policies](policies.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /policies:preview` | What a policy would change |
 | `/policy-presets` | The presets of policies |

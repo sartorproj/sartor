@@ -819,7 +819,7 @@ Turning the mode back to `show` or `off` makes Sartor propose taking the trigger
 
 **When something is down,** the agent answers from the last forecast it stored, for up to a day, and after that 0 pods. The server doesn't have to be reachable for that. If the agent is down and there is a fallback, KEDA uses it after a few failed reads, and only the other triggers scale. If KEDA is down, pods are added on the cpu trigger alone, and nothing scales down.
 
-The [API v2](api-v2.md) shows in `autoscaling.forecast.trigger` how far the trigger is, what the agent answers KEDA now, and when KEDA last read it. After the merge it is `starting` with the reason `NotDeployed`, until the change is applied to the cluster. `notRead` means that the ScaledObject has the trigger but KEDA doesn't reach the agent. It takes about 10 minutes until that shows.
+The [API v2](api-v2.md) shows in `autoscaling.forecast.trigger` how far the trigger is, what the agent answers KEDA now, and when KEDA last read it. After the merge it is `starting` with the reason `NotDeployed`, until the change is applied to the cluster. `leftOver` means that the mode is `show` but the ScaledObject still has the trigger; with `off` the API shows nothing about the forecast, also while the trigger is still there. `notRead` means that the ScaledObject has the trigger but KEDA doesn't reach the agent. It takes about 10 minutes until that shows.
 
 Take the trigger out before uninstalling Sartor, and before removing the agent's service that it reads from, or KEDA keeps asking an address that isn't there.
 
