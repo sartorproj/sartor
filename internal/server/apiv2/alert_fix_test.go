@@ -23,6 +23,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
@@ -82,7 +84,9 @@ func TestAlertFix(t *testing.T) {
 
 	// There is a pull request already.
 	web := analyzed("east", "shop", "web", "250m")
-	web.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(10, "open", 1)}
+	open := change(10, "open", 1)
+	open.Written[0].Limits = &autoscalingv1alpha1.ResourceValues{Memory: ptr.To(resource.MustParse("615Mi"))}
+	web.Status.Changes = []autoscalingv1alpha1.ChangeRecord{open}
 	record(t, db, web)
 	exec(t, db, `UPDATE alert_fixes SET state = 'alreadyOpen', change_id = (SELECT h.id FROM changes h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id
 		WHERE c.name = 'east' AND w.namespace = 'shop' AND w.name = 'web' AND h.state = 'open')`)
