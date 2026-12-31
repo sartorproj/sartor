@@ -199,6 +199,17 @@ func (c Content) Targets() (all []Target) {
 	return all
 }
 
+// OtherNamespaces returns where something else than the workload changes too, which its namespace
+// doesn't cover. An empty one stands for the whole cluster, because nobody can tell where it is.
+func (c Content) OtherNamespaces() (all []string) {
+	for _, e := range c.FileChanges {
+		if o := e.OtherObject; o != nil && o.Namespace != c.Workload.Namespace && !slices.Contains(all, o.Namespace) {
+			all = append(all, o.Namespace)
+		}
+	}
+	return all
+}
+
 // Digest stands for everything in c but the texts.
 func (c Content) Digest() (string, error) {
 	c.Texts = Texts{}
@@ -328,6 +339,9 @@ var (
 	ErrEnded = errors.New("the change doesn't wait for a decision any more")
 	// ErrForbidden means that the person can't decide there.
 	ErrForbidden = errors.New("this needs the role approver for the workload")
+	// ErrForbiddenBeside means that the change also changes something else, where the person can't
+	// approve changes.
+	ErrForbiddenBeside = errors.New("this needs the role approver for everything that changes")
 	// ErrOwn means that somebody asked for the change who can't approve it therefore.
 	ErrOwn = errors.New("whoever asked for a change can't approve it")
 )

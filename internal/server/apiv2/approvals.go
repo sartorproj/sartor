@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,6 +93,7 @@ func decisionProblem(err error) error {
 		detail string
 	}{
 		{approval.ErrForbidden, http.StatusForbidden, auth.CodeForbidden, "This needs the role approver for the workload"},
+		{approval.ErrForbiddenBeside, http.StatusForbidden, auth.CodeForbidden, "The change also changes something else than this workload, so approving it needs the role approver there too"},
 		{approval.ErrOwn, http.StatusForbidden, auth.CodeOwnRequest, "You asked for this change, or changed a policy or the override that it can come from, so somebody else has to approve it"},
 		{approval.ErrDiffers, http.StatusConflict, auth.CodeChangeDiffers, "The change isn't what you saw any more. Look at it again"},
 		{approval.ErrDecided, http.StatusConflict, auth.CodeAlreadyDecided, "Somebody has already decided about this change"},
@@ -135,7 +137,7 @@ func (h *handler) addApprovals(ctx context.Context, changes []*Change) error {
 	}
 	for _, c := range changes {
 		if r := found[c.ID]; r != nil {
-			c.Approval = approvalOf(r, time.Now())
+			c.Approval = approvalOf(r, readable(ctx), time.Now())
 			if r.Open() {
 				// The change was read before, and can have other values than those of the digest.
 				c.Before, c.Written = engine.RecordsOf(r.Content.Updates, r.Content.Live)
@@ -152,7 +154,8 @@ func (h *handler) addApprovals(ctx context.Context, changes []*Change) error {
 	return nil
 }
 
-func approvalOf(r *approval.Request, now time.Time) *ChangeApproval {
+// approvalOf leaves out what changes outside of scope, and says so.
+func approvalOf(r *approval.Request, scope access.Scope, now time.Time) *ChangeApproval {
 	a := &ChangeApproval{
 		State: ApprovalState(r.State), Digest: r.Digest, ApplyWith: ApplyWith(r.Content.ApplyWith),
 		Repository: optional(r.Content.Repository), Branch: optional(r.Content.BaseBranch), Path: optional(r.Content.Path),
@@ -165,7 +168,14 @@ func approvalOf(r *approval.Request, now time.Time) *ChangeApproval {
 	if len(c.ContainerPaths) > 0 {
 		a.ContainerPaths = &c.ContainerPaths
 	}
-	a.RuleChanges, a.FileChanges = append([]RuleChange{}, c.Edits...), append([]FileChange{}, c.FileChanges...)
+	a.RuleChanges, a.FileChanges = append([]RuleChange{}, c.Edits...), []FileChange{}
+	for _, e := range c.FileChanges {
+		if o := e.OtherObject; o != nil && !scope.Includes(c.Workload.Cluster, o.Namespace) {
+			a.HiddenFileChanges = true
+			continue
+		}
+		a.FileChanges = append(a.FileChanges, e)
+	}
 	a.VerticalPodAutoscalers, a.ScalingTargets, a.AlignedResources = filled(c.Bounds()), filled(c.Targets()), filled(c.AlignedResources)
 	if p := c.PullRequest; p != nil {
 		a.PullRequest = &ApprovalPullRequest{Number: p.Number, URL: p.URL}
@@ -204,6 +214,10 @@ func (h *handler) mayDecide(ctx context.Context, r *approval.Request) *MayDecide
 		return problem(asProblem(decisionProblem(approval.ErrForbidden)), false)
 	case !r.AllowSelf && r.Include(person.ID):
 		return problem(asProblem(decisionProblem(approval.ErrOwn)), true)
+	case slices.ContainsFunc(r.Content.OtherNamespaces(), func(namespace string) bool {
+		return !auth.CallerOf(ctx).Scope(access.Approve).Includes(w.Cluster, namespace)
+	}):
+		return problem(asProblem(decisionProblem(approval.ErrForbiddenBeside)), true)
 	}
 	return &MayDecide{Approve: true, Reject: true}
 }

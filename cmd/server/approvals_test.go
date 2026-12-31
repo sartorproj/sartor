@@ -470,3 +470,52 @@ func TestApprovals_Everything(t *testing.T) {
 		assert.Equal(t, shown[field], details[field], field)
 	}
 }
+
+// TestAttack_ApproveBesideHidden has a change that also changes a workload in a namespace that the
+// approver can't see.
+func TestAttack_ApproveBesideHidden(t *testing.T) {
+	a := newAsking(t)
+	id := a.change("shop", nobodyAsked)
+	const own = `{"path": "web.yaml", "object": {"kind": "Deployment", "name": "web"}, "field": "own", "to": "120m"}`
+	changes := `[` + own + `, {"path": "web.yaml", "object": {"kind": "Deployment", "name": "hidden", "namespace": "billing"}, "field": "x", "to": "120m",
+		"otherObject": {"kind": "Deployment", "name": "hidden", "namespace": "billing"}}]`
+	_, err := a.db.Exec(t.Context(), "UPDATE approvals SET content = content || jsonb_build_object('fileChanges', $1::jsonb)", changes)
+	require.NoError(t, err)
+	_, err = a.db.Exec(t.Context(), "UPDATE audit_events SET details = details || jsonb_build_object('fileChanges', $1::jsonb) WHERE action = 'approval.requested'", changes)
+	require.NoError(t, err)
+
+	hidden := func(name string, rec *httptest.ResponseRecorder, want bool) {
+		t.Helper()
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", name, rec.Body)
+		body := rec.Body.String()
+		assert.Contains(t, body, `"own"`, name)
+		for _, text := range []string{"billing", `"hidden"`} {
+			assert.Equal(t, !want, strings.Contains(body, text), "%s: %s", name, text)
+		}
+		assert.Equal(t, want, strings.Contains(body, `"hiddenFileChanges":true`), name)
+	}
+	for _, path := range []string{"/api/v2/changes/" + id, "/api/v2/changes?approval=pending"} {
+		hidden(path, a.approver.Send(http.MethodGet, path, ""), true)
+		hidden(path, a.alice.Send(http.MethodGet, path, ""), false)
+	}
+	key := a.key(apikey.Key{Role: access.Viewer, Namespaces: []string{"shop"}})
+	hidden("a key for the namespace", do(a, http.MethodGet, "/api/v2/changes/"+id, bearer(key), ""), true)
+	for _, path := range []string{"/api/v2/audit-events?action=approval.*", "/api/v2/audit-events:export?action=approval.*"} {
+		hidden(path, a.alice.Send(http.MethodGet, path, ""), false)
+		hidden(path, a.alice.Send(http.MethodGet, path+"&namespace=shop", ""), false)
+	}
+
+	c := a.read(a.approver, id).Approval
+	assert.False(t, c.MayDecide.Approve)
+	assert.True(t, c.MayDecide.Reject)
+	assert.Equal(t, auth.CodeForbidden, *c.MayDecide.Code)
+	assert.True(t, a.read(a.alice, id).Approval.MayDecide.Approve)
+	rec := decide(a.approver, id, "approve", c.Digest)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, auth.CodeForbidden, codeOf(rec))
+	assert.NotContains(t, rec.Body.String(), "billing")
+
+	a.allow("more", "approver", "billing", "shop")
+	hidden("with the role there", a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, ""), false)
+	require.Equal(t, http.StatusOK, decide(a.approver, id, "approve", c.Digest).Code)
+}

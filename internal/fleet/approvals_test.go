@@ -1422,3 +1422,149 @@ func TestApproval_PolicyDuringAnalysis(t *testing.T) {
 	assert.Zero(t, a.git.Commits())
 	assert.Equal(t, 2*time.Hour, a.pending().ValidFor)
 }
+
+// TestApproval_AlreadyInGit has values in Git that never get to the cluster. Nobody is asked to
+// approve what changes nothing.
+func TestApproval_AlreadyInGit(t *testing.T) {
+	nobodyAsked := func(t *testing.T, a *approving, requests int) {
+		t.Helper()
+		for range 2 {
+			a.later.Add(int64(30 * 24 * time.Hour))
+			s := a.analyzeNow()
+			assert.Equal(t, engine.ReasonWriteBackSkipped, readyCondition(t, s).Reason)
+			assert.Contains(t, readyCondition(t, s).Message, "Git has these values already")
+		}
+		assert.Equal(t, requests, a.count("approvals"))
+		assert.Equal(t, requests, a.events(audit.ApprovalRequested))
+		assert.Empty(t, a.proposals())
+	}
+	t.Run("from its own pull request", func(t *testing.T) {
+		t.Parallel()
+		a := newApproving(t, askFirst)
+		a.approved()
+		a.apply()
+		require.Equal(t, 1, a.git.Commits())
+		content, ok := a.git.File(a.status(a.east, "api").BranchName, "east.yaml")
+		require.True(t, ok)
+		a.git.SetFile("main", "east.yaml", content)
+		a.git.SetPRState(1, "", true)
+		a.sync(a.server)
+		a.track(a.server)
+		a.eventually(func() bool {
+			a.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request' AND leased_until IS NULL")
+			return a.status(a.east, "api").PRState == autoscalingv1alpha1.PRStateMerged
+		}, "it isn't seen as merged")
+		nobodyAsked(t, a, 1)
+		assert.Equal(t, 1, a.git.Commits())
+	})
+	t.Run("from somebody else, while it waits", func(t *testing.T) {
+		t.Parallel()
+		a := newApproving(t, askFirst)
+		r := a.pending()
+		content := manifest
+		for _, e := range r.Content.FileChanges {
+			content = strings.Replace(content, ": "+*e.From+"\n", ": "+*e.To+"\n", 1)
+		}
+		a.git.SetFile("main", "east.yaml", content)
+		a.analyzeNow()
+		assert.Equal(t, approval.Ended, a.request().State)
+		assert.Equal(t, "Git has these values already", a.request().Message)
+		require.ErrorIs(t, a.decide(bob, r, true), approval.ErrEnded)
+		nobodyAsked(t, a, 1)
+		assert.Zero(t, a.git.Commits())
+	})
+}
+
+// TestApproval_WithoutFileChanges has requests of a version that didn't list what changes in Git.
+func TestApproval_WithoutFileChanges(t *testing.T) {
+	for _, state := range []approval.State{approval.Pending, approval.Approved} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t, askFirst)
+			r := a.pending()
+			if state == approval.Approved {
+				require.NoError(t, a.decide(bob, r, true))
+			}
+			old := r.Content
+			old.FileChanges = nil
+			digest, err := old.Digest()
+			require.NoError(t, err)
+			_, err = a.db.Exec(t.Context(), "UPDATE approvals SET content = content - 'fileChanges', digest = $1", digest)
+			require.NoError(t, err)
+			a.apply()
+			a.analyzeNow()
+			assert.Zero(t, a.git.Commits())
+			assert.Equal(t, []string{"The request has no list of what changes in Git, which Sartor shows by now"},
+				a.texts("SELECT details->>'message' FROM audit_events WHERE action = 'approval.ended'"))
+			now := a.request()
+			assert.Equal(t, approval.Pending, now.State)
+			assert.NotEmpty(t, now.Content.FileChanges)
+			require.NoError(t, a.decide(bob, now, true))
+			a.apply()
+			assert.Equal(t, 1, a.git.Commits())
+		})
+	}
+}
+
+// besides is a file in which another workload has the same cpu.
+var besides = strings.Replace(manifest, "cpu: 200m", "cpu: &cpu 200m", 1) + `---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hidden, namespace: billing}
+spec: {template: {spec: {containers: [{name: app, resources: {requests: {cpu: *cpu}}}]}}}
+`
+
+// TestAttack_ApproveBeside approves a change that also changes a workload in another namespace.
+func TestAttack_ApproveBeside(t *testing.T) {
+	allow := func(a *approving, namespaces string) {
+		a.exec("UPDATE access_rules SET namespaces = '" + namespaces + "' WHERE name = 'shop'")
+	}
+	asked := func(t *testing.T) (*approving, *approval.Request) {
+		a := newApproving(t, askFirst)
+		a.git.SetFile("main", "east.yaml", besides)
+		r := a.pending()
+		require.Equal(t, []string{"billing"}, r.Content.OtherNamespaces())
+		return a, r
+	}
+	t.Run("without the right there", func(t *testing.T) {
+		t.Parallel()
+		a, r := asked(t)
+		require.ErrorIs(t, a.decide(bob, r, true), approval.ErrForbiddenBeside)
+		a.apply()
+		assert.Zero(t, a.git.Commits())
+		assert.Equal(t, approval.Pending, a.request().State)
+		require.NoError(t, a.decide(bob, r, false), "everybody who can decide about the workload can reject it")
+	})
+	t.Run("with it", func(t *testing.T) {
+		t.Parallel()
+		a, r := asked(t)
+		allow(a, "{payments,billing}")
+		require.NoError(t, a.decide(bob, r, true))
+		a.apply()
+		assert.Equal(t, 1, a.git.Commits())
+	})
+	t.Run("when it is taken away after the approval", func(t *testing.T) {
+		t.Parallel()
+		a, r := asked(t)
+		allow(a, "{payments,billing}")
+		require.NoError(t, a.decide(bob, r, true))
+		allow(a, "{payments}")
+		a.apply()
+		assert.Zero(t, a.git.Commits())
+		assert.Contains(t, strings.Join(a.texts("SELECT message FROM approvals ORDER BY id"), " "), "can't approve everything that it changes any more")
+	})
+	t.Run("when it comes after the approval", func(t *testing.T) {
+		t.Parallel()
+		a := newApproving(t, askFirst)
+		a.approved()
+		git := &moving{Provider: a.git, moved: func() { a.git.SetFile("main", "east.yaml", besides) }}
+		a.gitProvider = git
+		a.server = a.another()
+		a.apply()
+		assert.Zero(t, a.git.Commits())
+		status, err := json.Marshal(a.status(a.east, "api"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(status), "hidden")
+		assert.NotContains(t, string(status), "billing")
+	})
+}

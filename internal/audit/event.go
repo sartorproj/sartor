@@ -329,6 +329,23 @@ func (e *Event) clean() {
 	e.Changes = changes
 }
 
+// HideOthers removes the values in Details that are for something else than the object of e. What is
+// left says that there were some.
+func (e *Event) HideOthers() {
+	changes, ok := e.Details["fileChanges"].([]any)
+	if !ok {
+		return
+	}
+	seen := slices.DeleteFunc(slices.Clone(changes), func(change any) bool {
+		values, _ := change.(map[string]any)
+		return values["otherObject"] != nil
+	})
+	if len(seen) < len(changes) {
+		e.Details = maps.Clone(e.Details)
+		e.Details["fileChanges"], e.Details["hiddenFileChanges"] = seen, true
+	}
+}
+
 // plain turns v into what JSON can have, which turns every type into one of a few, without
 // secrets and long texts.
 func plain(v any) any {

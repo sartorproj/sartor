@@ -280,6 +280,16 @@ type People interface {
 	May(ctx context.Context, tx pgx.Tx, user string, a access.Action, cluster, namespace string) (bool, error)
 }
 
+// mayBeside tells whether a person can approve what c changes outside of the namespace of its workload.
+func mayBeside(ctx context.Context, tx pgx.Tx, people People, person string, c Content) (bool, error) {
+	for _, namespace := range c.OtherNamespaces() {
+		if may, err := people.May(ctx, tx, person, access.Approve, c.Workload.Cluster, namespace); err != nil || !may {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 const revokedMessage = "All sessions were ended after the approval was given, for example because the database was restored from a backup"
 
 // Check returns why the approval r can't be used now, as an *Unusable. Its content and the rules
@@ -306,6 +316,12 @@ func (r *Request) Check(ctx context.Context, tx pgx.Tx, people People) error {
 	}
 	if !may {
 		return &Unusable{Ended, fmt.Sprintf("%s, who approved the change, can't approve changes there any more", r.DecidedBy.Name)}
+	}
+	if may, err = mayBeside(ctx, tx, people, r.DecidedByID, r.Content); err != nil {
+		return err
+	}
+	if !may {
+		return &Unusable{Ended, fmt.Sprintf("%s, who approved the change, can't approve everything that it changes any more", r.DecidedBy.Name)}
 	}
 	digest, err := r.Content.Digest()
 	if err != nil {
@@ -416,6 +432,14 @@ func Decide(ctx context.Context, db *database.DB, people People, d Decision) err
 		}
 		if d.Approve && !r.AllowSelf && r.Include(d.Person) {
 			return ErrOwn
+		}
+		if d.Approve {
+			if may, err = mayBeside(ctx, tx, people, d.Person, r.Content); err != nil {
+				return err
+			}
+			if !may {
+				return ErrForbiddenBeside
+			}
 		}
 		by := actor.From(ctx)
 		details := r.details()
