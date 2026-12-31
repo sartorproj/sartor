@@ -49,6 +49,10 @@ const (
 	trackingPerCluster = 2
 	// trackingTimeout is for a pull request and the earlier ones of the same Tailoring.
 	trackingTimeout = 5 * time.Minute
+
+	// resumeSpread is how long after a rate limit the last Tailoring goes on. All at
+	// once could reach it again.
+	resumeSpread = 5 * time.Minute
 )
 
 // gitPause is an engine.GitPause of all servers for one Git provider.
@@ -77,6 +81,24 @@ func (p gitPause) Pause(ctx context.Context, until time.Time, why error) error {
 	return err
 }
 
+// pausedError means that Git wasn't asked, because a rate limit was reached before. It
+// isn't a provider.RateLimitError: only an answer of the provider starts a pause or
+// makes it longer.
+type pausedError struct{ until time.Time }
+
+func (e *pausedError) Error() string {
+	return "waiting until the Git provider accepts requests again, at " + e.until.UTC().Format(time.RFC3339)
+}
+
+// resumeAt returns when t goes on after a pause that ends at until.
+func (f *Fleet) resumeAt(t *autoscalingv1alpha1.Tailoring, until time.Time) time.Time {
+	offset := engine.SpreadOffset
+	if f.Jitter != nil {
+		offset = f.Jitter
+	}
+	return until.Add(time.Duration(offset(t) * float64(resumeSpread)))
+}
+
 func (f *Fleet) tracker(results *Store, pause engine.GitPause) *engine.PullRequestTracker {
 	return &engine.PullRequestTracker{
 		Store: results, Secrets: f.Kubernetes, ControllerNamespace: f.Namespace, NewGitProvider: f.NewGitProvider,
@@ -96,15 +118,19 @@ type gitLog struct {
 	// again decides once more, because a policy can change during an analysis.
 	again func(context.Context) (*engine.Decided, error)
 	pause gitPause
+	// tailoring is that of the last Begin.
+	tailoring *autoscalingv1alpha1.Tailoring
 	// wait says why the proposal isn't written, if there is one.
 	wait *history.Wait
+	// resume is when a proposal that waits for a rate limit is tried again.
+	resume time.Time
 }
 
 // Begin implements engine.GitLog.
 func (g *gitLog) Begin(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool,
 ) (begun engine.Begun, err error) {
-	g.wait = nil
+	g.wait, g.tailoring, g.resume = nil, t, time.Time{}
 	unavailable, err := g.unavailable(ctx)
 	if err != nil {
 		return engine.Begun{}, err
@@ -140,7 +166,7 @@ func (g *gitLog) Begin(
 		return engine.Begun{}, err
 	}
 	if g.fleet.Now().Before(until) {
-		return engine.Begun{}, &provider.RateLimitError{ResetAt: until, Err: errors.New("waiting until the Git provider accepts requests again")}
+		return engine.Begun{}, &pausedError{until}
 	}
 	return begun, nil
 }
@@ -171,20 +197,30 @@ func (g *gitLog) unavailable(ctx context.Context) (string, error) {
 func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 	var (
 		refused *engine.NotAllowedError
+		paused  *pausedError
 		limited *provider.RateLimitError
 	)
+	waitUntil := func(until time.Time) {
+		g.wait = &history.Wait{Code: history.WaitRateLimit, Message: err.Error(), Until: new(until.UTC())}
+		again = g.fleet.resumeAt(g.tailoring, until)
+		g.resume = again
+	}
 	switch {
 	case err == nil:
+	case errors.As(err, &paused):
+		waitUntil(paused.until)
 	case errors.As(err, &refused):
 		if refused.Reason == engine.ReasonControllerPullRequest {
 			g.wait = &history.Wait{Code: history.WaitController, Message: refused.Message}
 		}
 	case errors.As(err, &limited):
-		again = g.fleet.tracker(g.results, g.pause).PauseUntil(limited.ResetAt)
-		if err := g.pause.Pause(ctx, again, limited); err != nil {
+		until := g.fleet.tracker(g.results, g.pause).PauseUntil(limited.ResetAt)
+		if err := g.pause.Pause(ctx, until, limited); err != nil {
 			g.fleet.Log.Error(err, "Could not tell the other servers about the rate limit of the Git provider")
+		} else if longer, err := g.pause.Until(ctx); err == nil && longer.After(until) {
+			until = longer // Another answer asked for more.
 		}
-		g.wait = &history.Wait{Code: history.WaitRateLimit, Message: err.Error(), Until: new(again.UTC())}
+		waitUntil(until)
 	case provider.Unavailable(err):
 		g.wait = &history.Wait{Code: history.WaitUnavailable, Message: err.Error()}
 	default:
@@ -260,12 +296,21 @@ func (f *Fleet) trackPullRequest(ctx context.Context, lease *jobs.Lease) error {
 	if err != nil {
 		return err
 	}
-	tracker := f.tracker(results, f.pauseOf(atelier))
+	pause := f.pauseOf(atelier)
+	tracker := f.tracker(results, pause)
 	next, err := tracker.Check(ctx, t, f.Log.WithValues("cluster", home.Name, "namespace", t.Namespace, "name", t.Name))
 	if err != nil {
 		return err
 	}
-	lease.RunAgainIn(cmp.Or(next, tracker.SlowInterval()))
+	next = cmp.Or(next, tracker.SlowInterval())
+	until, err := pause.Until(ctx)
+	if err != nil {
+		return err
+	}
+	if now := f.Now(); now.Before(until) && now.Add(next).Before(until.Add(resumeSpread)) {
+		next = f.resumeAt(t, until).Sub(now)
+	}
+	lease.RunAgainIn(next)
 	return nil
 }
 

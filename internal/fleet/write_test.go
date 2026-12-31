@@ -162,6 +162,11 @@ func TestApply_RateLimit(t *testing.T) {
 	asked := limited.asked.Load()
 	assert.Equal(t, service.ResultFailed, a.apply(true).Result)
 	assert.Equal(t, asked, limited.asked.Load(), "nobody asks during the pause")
+
+	// It is tried again after the pause, not only when the next analysis would be due.
+	end := *a.proposals()[0].WaitingFor.Until
+	assert.WithinDuration(t, end, a.status(a.east, "api").NextAnalysisTime.Time, time.Second)
+	assert.Equal(t, 1, a.count("jobs WHERE kind = '"+analysisKind+"' AND run_at BETWEEN now() + interval '19 minutes' AND now() + interval '21 minutes'"))
 }
 
 // TestApply_AtOnce has two people who apply the same at the same time.

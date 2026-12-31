@@ -134,7 +134,7 @@ The provider, its token and `prSettings` come from the [Atelier](configuration.m
 - **The state** of each one is in the API v2 under `/changes`: `proposed`, `opened`, `merged`, `rolledOut`, and then `verified`, `regressed` or `inconclusive`. A `proposed` one waits, and `waitingFor` says for what. The server judges a change by the pods in the cluster, not by the merge.
 - **While the agent is away**, nothing new is written for its cluster. Merged and closed pull requests are still noticed.
 - **While the database is away**, nothing is written at all.
-- **Limits of the Git provider** count for all clusters and replicas together. When it refuses because of too many requests, the server waits as long as it says.
+- **Limits of the Git provider** count for all clusters and replicas together. When it refuses because of too many requests, nothing is asked until the time it names, but for an hour at most. If it then still refuses, the server waits again. Afterwards the workloads go on within five minutes, not all at once.
 - **If a Tailoring is deleted** while its pull request is open, the pull request stays as it is. Sartor doesn't follow it any more.
 
 ### Changing from a controller to the server

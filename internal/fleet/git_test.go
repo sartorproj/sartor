@@ -248,9 +248,10 @@ func TestGit_Crash(t *testing.T) {
 			require.Len(t, f.proposals(), 1)
 			assert.Nil(t, f.proposals()[0].WaitingFor)
 			// Another server takes over, and the first one can't save anything any more.
-			f.exec("UPDATE jobs SET leased_until = NULL, run_at = now(), attempt = attempt + 1")
+			f.exec("UPDATE jobs SET run_at = now() + interval '1 hour', attempt = attempt + 1")
 			stop()
 			require.Nil(t, f.status(east, "api"))
+			f.exec("UPDATE jobs SET leased_until = NULL, run_at = now()")
 
 			tt.meanwhile(git)
 			f.gitProvider = git
