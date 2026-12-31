@@ -669,7 +669,8 @@ func TestCause_AlertSaysKill(t *testing.T) {
 			w.change(clusterchanges.Spec, 12*time.Minute, "", "", image)
 			backOff(w)
 		}, Likely, Rollout, saysKill, ""},
-		"and the metrics too": {oom, "", metrics.SafetySignals{OOMKills: new(int32(1)), LastOOMKill: new(time.Now().Add(-11 * time.Minute))}, nil, Likely, OutOfMemory, "It was killed about|" + saysKill, "known when"},
+		"and the metrics have a later one": {oom, "", metrics.SafetySignals{OOMKills: new(int32(4)), LastOOMKill: new(time.Now().Add(-time.Minute))}, backOff, Likely, OutOfMemory, saysKill + "|Containers fail again and again", "after the alert"},
+		"and the metrics too":              {oom, "", metrics.SafetySignals{OOMKills: new(int32(1)), LastOOMKill: new(time.Now().Add(-11 * time.Minute))}, nil, Likely, OutOfMemory, "It was killed about|" + saysKill, "known when"},
 		"or a warning does": {"Memory", "", unknown, func(w *world) {
 			w.change(clusterchanges.KubernetesEvent, 10*time.Minute, "OOMKilling", "Memory cgroup out of memory", "[]")
 		}, Likely, OutOfMemory, "Kubernetes warned about it: OOMKilling", saysKill},

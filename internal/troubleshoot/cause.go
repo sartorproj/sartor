@@ -232,11 +232,10 @@ func onlyReplicas(c *clusterchanges.Change) bool {
 	return !slices.ContainsFunc(c.Fields, func(f clusterchanges.Field) bool { return f.Path != "spec.replicas" })
 }
 
-// memory is about a container that was killed because it had no more memory.
-func (r *rules) memory() *Cause {
-	var name string
-	var at time.Time
-	exact := false
+// killed finds the container that was killed because of its memory nearest to the start.
+// exact is false when the time comes from metrics. patched is the recorded change with which
+// the agent raised its memory.
+func (r *rules) killed() (name string, at time.Time, exact bool, patched string) {
 	consider := func(container string, when *time.Time) {
 		if when == nil || when.Before(r.a.started.Add(-near)) || when.After(r.a.started.Add(around)) {
 			return
@@ -255,7 +254,6 @@ func (r *rules) memory() *Cause {
 			consider(c.Container, &c.Signals.LastOOMKill.Time)
 		}
 	}
-	patched := ""
 	for i := range r.e.Changes.Items {
 		if c := &r.e.Changes.Items[i]; c.Kind == clusterchanges.OOMPatch && c.At.Sub(r.a.started) >= -near && len(c.Fields) > 0 {
 			container, _ := fieldOf(c.Fields[0].Path)
@@ -264,16 +262,25 @@ func (r *rules) memory() *Cause {
 			patched = c.ChangeID
 		}
 	}
+	if warned := r.warnedOf(at); !exact && !at.IsZero() && warned != nil {
+		at, exact = *warned, true
+	}
+	return name, at, exact, patched
+}
+
+// memory is about a container that was killed because it had no more memory.
+func (r *rules) memory() *Cause {
+	name, at, exact, patched := r.killed()
 	old := at.Before(r.a.started.Add(-stale))
 	if at.IsZero() || old && r.trigger != nil && r.trigger.At.After(at) {
 		return r.toldMemory()
 	}
-	if warned := r.warnedOf(at); !exact && warned != nil {
-		at, exact = *warned, true
-	}
 	when, can := aroundTime(at, r.a.started), r.a.causesRounded(at)
 	if exact {
 		when, can = apart(at, r.a.started), r.a.causes(at)
+	}
+	if told := r.toldMemory(); (old || !can) && told != nil && told.Confidence == Likely {
+		return told // Metrics only have the last kill, and this is about an earlier one.
 	}
 	c := &Cause{
 		Confidence: Likely, Kind: OutOfMemory,

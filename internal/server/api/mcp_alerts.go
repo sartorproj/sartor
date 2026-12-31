@@ -29,6 +29,7 @@ import (
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
@@ -175,9 +176,10 @@ type MCPSartorEvidence struct {
 	Items []MCPPullRequest `json:"items,omitempty"`
 }
 
-// MCPPullRequest is one of Sartor.
+// MCPPullRequest is one of Sartor. Its state is "proposed" and it has no number as long as it
+// waits to be opened.
 type MCPPullRequest struct {
-	Number      int        `json:"number"`
+	Number      int        `json:"number,omitempty"`
 	URL         string     `json:"url,omitempty"`
 	State       string     `json:"state"`
 	MergedAt    *time.Time `json:"mergedAt,omitempty"`
@@ -410,6 +412,9 @@ func mcpEvidenceOf(e *troubleshoot.Evidence) MCPEvidence {
 	for i := range e.Sartor.Items {
 		r := e.Sartor.Items[i].Record
 		pr := MCPPullRequest{Number: r.PRNumber, URL: r.PRUrl, State: r.State}
+		if e.Sartor.Items[i].Proposed {
+			pr.State = string(history.Proposed)
+		}
 		if r.MergedAt != nil {
 			pr.MergedAt = &r.MergedAt.Time
 		}

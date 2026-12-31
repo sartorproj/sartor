@@ -69,7 +69,8 @@ func TestMCP_Alerts(t *testing.T) {
 		('1', 'changes', 1, 'ready', '', '{"items": [],
 			"gaps": [{"Cluster": "east", "Reason": "bufferFull", "Dropped": 7, "Kinds": ["spec"]}]}'),
 		('1', 'sartorChanges', 1, 'ready', '', '{"items": [{"Record": {"prNumber": 7, "prUrl": "https://git.example.com/7",
-			"state": "merged", "mergedAt": "2026-01-01T00:00:00Z", "rolledOutAt": "2026-01-01T00:05:00Z"}}]}'),
+			"state": "merged", "mergedAt": "2026-01-01T00:00:00Z", "rolledOutAt": "2026-01-01T00:05:00Z"}},
+			{"Proposed": true, "Record": {"createdAt": "2026-01-01T00:10:00Z"}}]}'),
 		('1', 'promotions', 1, 'ready', '', '{"items": [{"Cluster": "west", "Project": "shop", "Stage": "prod",
 			"Phase": "Succeeded", "Workloads": [{"Cluster": "east", "Namespace": "shop", "Name": "web"}]}]}')`)
 
@@ -127,7 +128,8 @@ func TestMCP_Alerts(t *testing.T) {
 	assert.Equal(t, "ready", alert.Evidence.Promotions.Status)
 	require.Len(t, alert.Evidence.Promotions.Items, 1)
 	assert.Equal(t, "prod", alert.Evidence.Promotions.Items[0].Stage)
-	require.Len(t, alert.Evidence.SartorChanges.Items, 1)
+	require.Len(t, alert.Evidence.SartorChanges.Items, 2)
+	assert.Equal(t, api.MCPPullRequest{State: "proposed"}, alert.Evidence.SartorChanges.Items[1])
 	assert.Equal(t, 7, alert.Evidence.SartorChanges.Items[0].Number)
 	assert.NotNil(t, alert.Evidence.SartorChanges.Items[0].MergedAt)
 	require.Len(t, alert.Evidence.Usage.Containers, 1)
