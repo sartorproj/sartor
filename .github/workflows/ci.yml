@@ -144,6 +144,12 @@ jobs:
           SARTOR_TEST_DATABASE_URL: postgres://postgres@localhost:5433/postgres?sslmode=disable
         run: go test ./internal/agent ./internal/apikey ./internal/audit ./internal/clusters ./internal/database/... ./internal/history ./internal/jobs ./internal/server/... ./internal/webhook ./cmd/server
 
+      # A module of its own, because it needs k8s.io/kubernetes. -mod=mod takes over
+      # newer versions of what the main module needs too.
+      - name: Compare the node check with kube-scheduler
+        working-directory: test/scheduler
+        run: go test -mod=mod ./...
+
       - name: Check coverage threshold
         run: |
           echo "=== Coverage breakdown ==="

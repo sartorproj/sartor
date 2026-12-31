@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -95,6 +96,14 @@ func fetchAzureGPUs(ctx context.Context, types []string) ([]regionPrices, error)
 }
 
 func fetchAzurePrices(ctx context.Context, selected string, types []string) ([]regionPrices, error) {
+	items, err := fetchAzureItems(ctx, selected)
+	if err != nil {
+		return nil, err
+	}
+	return parseAzure(items, selected, types, time.Now())
+}
+
+func fetchAzureItems(ctx context.Context, selected string) ([]azureItem, error) {
 	var items []azureItem
 	for next := azureURL(selected, ""); next != ""; {
 		var page struct {
@@ -107,34 +116,49 @@ func fetchAzurePrices(ctx context.Context, selected string, types []string) ([]r
 		items = append(items, page.Items...)
 		next = page.NextPageLink
 	}
-	return parseAzure(items, selected, types, time.Now())
+	return items, nil
+}
+
+// azureKey is a machine type in a region.
+type azureKey struct{ region, sku string }
+
+// currentAzure returns the pay-as-you-go Linux prices in effect at now, of the
+// items keep selects.
+func currentAzure(items []azureItem, keep func(azureItem) bool, now time.Time) (map[azureKey]azureItem, error) {
+	current := map[azureKey]azureItem{}
+	var several []error
+	for _, item := range items {
+		if !keep(item) || !azureOnDemandLinux(item) || item.EffectiveStartDate.After(now) {
+			continue
+		}
+		k := azureKey{item.ArmRegionName, item.ArmSkuName}
+		old, ok := current[k]
+		switch {
+		case ok && old.EffectiveStartDate.Equal(item.EffectiveStartDate) && old.RetailPrice != item.RetailPrice:
+			several = append(several, fmt.Errorf("several pay-as-you-go prices for %s in %s", k.sku, k.region))
+		case !ok || item.EffectiveStartDate.After(old.EffectiveStartDate):
+			current[k] = item
+		}
+	}
+	return current, errors.Join(several...)
 }
 
 // parseAzure keeps the pay-as-you-go Linux price of each machine type and
 // region that is in effect at now.
 func parseAzure(items []azureItem, selected string, types []string, now time.Time) ([]regionPrices, error) {
-	type key struct{ region, sku string }
-	current := map[key]azureItem{}
+	current, err := currentAzure(items, func(i azureItem) bool { return slices.Contains(types, i.ArmSkuName) }, now)
+	if err != nil {
+		return nil, err
+	}
 	regions := map[string]bool{}
-	for _, item := range items {
-		if !slices.Contains(types, item.ArmSkuName) || !azureOnDemandLinux(item) || item.EffectiveStartDate.After(now) {
-			continue
-		}
-		k := key{item.ArmRegionName, item.ArmSkuName}
-		old, ok := current[k]
-		switch {
-		case ok && old.EffectiveStartDate.Equal(item.EffectiveStartDate) && old.RetailPrice != item.RetailPrice:
-			return nil, fmt.Errorf("several pay-as-you-go prices for %s in %s", k.sku, k.region)
-		case !ok || item.EffectiveStartDate.After(old.EffectiveStartDate):
-			current[k] = item
-		}
+	for k := range current {
 		regions[k.region] = true
 	}
 	out := make([]regionPrices, 0, len(regions))
 	for region := range regions {
 		r := regionPrices{region: region, source: azureURL(selected, region)}
 		for _, t := range types {
-			item, ok := current[key{region, t}]
+			item, ok := current[azureKey{region, t}]
 			if !ok {
 				continue
 			}
@@ -156,6 +180,7 @@ func azureOnDemandLinux(item azureItem) bool {
 		item.UnitOfMeasure == "1 Hour" &&
 		item.ArmRegionName != "" &&
 		!strings.Contains(item.ProductName, "Windows") &&
+		!strings.HasSuffix(item.ProductName, " Win") &&
 		!strings.Contains(item.SkuName, "Spot") &&
 		!strings.Contains(item.SkuName, "Low Priority")
 }
