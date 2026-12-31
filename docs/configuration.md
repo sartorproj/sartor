@@ -1,6 +1,6 @@
 # Configuration Reference
 
-For the optional PostgreSQL database of the server, see [Database](database.md), and for sending events to other systems [Webhooks](webhooks.md).
+For the optional PostgreSQL database of the server, see [Database](database.md), and for sending events to other systems [Webhooks](webhooks.md) and for chats [Messages](messages.md).
 
 Complete reference for Sartor configuration options.
 
