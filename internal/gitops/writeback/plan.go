@@ -264,7 +264,7 @@ func (h *Hold) worthWriting(requests, limits, liveRequests, liveLimits *writer.R
 			return true
 		default:
 			l := live.AsApproximateFloat64()
-			if c := math.Abs(value.AsApproximateFloat64()-l) / l * 100; c > 0 && c >= float64(h.MinChangePercent) {
+			if c := math.Abs(value.AsApproximateFloat64()-l) / l * 100; c > 0 && c+1e-9 >= float64(h.MinChangePercent) {
 				return true
 			}
 		}

@@ -18,10 +18,10 @@
       },
       {
         "type": "UnderProvisioned",
-        "status": "Unknown",
+        "status": "True",
         "lastTransitionTime": "2026-01-02T03:04:05Z",
-        "reason": "SignalsUnavailable",
-        "message": "No request or memory limit is too low for the measured usage, but the metrics don't tell whether app ran out of memory or was throttled."
+        "reason": "RequestsTooLow",
+        "message": "Container app needs a cpu request of 300m, it has 250m."
       },
       {
         "type": "LowConfidence",
@@ -41,8 +41,8 @@
         "type": "Ready",
         "status": "True",
         "lastTransitionTime": "2026-01-02T03:04:05Z",
-        "reason": "BelowThreshold",
-        "message": "Resource changes below threshold"
+        "reason": "Ready",
+        "message": "Recommendations calculated"
       }
     ],
     "lastAnalysis": {
@@ -355,7 +355,7 @@
     "scaling": {
       "reason": "No autoscaler targets the workload: requests are sized per pod from usage."
     },
-    "provisioning": "unknown",
+    "provisioning": "underProvisioned",
     "observedTarget": {
       "group": "apps",
       "kind": "Deployment",

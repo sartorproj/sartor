@@ -137,7 +137,8 @@ type Report struct {
 	ControllerUnknown string
 }
 
-// SetReport keeps a report.
+// SetReport keeps a report. It deletes the nodes and pods of a cluster whose agent
+// doesn't collect them any more.
 func (s *Store) SetReport(ctx context.Context, session Session, r Report) error {
 	collectors := r.Collectors
 	if collectors == nil {
@@ -150,6 +151,13 @@ func (s *Store) SetReport(ctx context.Context, session Session, r Report) error 
 	return s.inSession(ctx, session, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "UPDATE agents SET collectors = $2 WHERE cluster_id = $1", session.cluster, string(data)); err != nil {
 			return err
+		}
+		// Without a collector for nodes, collecting them is turned off, and what was
+		// collected would only get older.
+		if !slices.ContainsFunc(collectors, func(c Collector) bool { return c.Capability == agentlink.CapabilityNodes }) {
+			if _, err := tx.Exec(ctx, "DELETE FROM node_snapshots WHERE cluster_id = $1", session.cluster); err != nil {
+				return err
+			}
 		}
 		running, unknown := "", ""
 		if r.Controller != "" {

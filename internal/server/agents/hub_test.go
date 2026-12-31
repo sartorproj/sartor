@@ -238,7 +238,8 @@ func (a *agent) ended(want agentv1.RefusalReason) *agentv1.Refused {
 func (a *agent) send(m *agentv1.ConnectRequest) {
 	a.t.Helper()
 	switch m.GetMessage().(type) {
-	case *agentv1.ConnectRequest_Report, *agentv1.ConnectRequest_SnapshotBegin, *agentv1.ConnectRequest_Objects, *agentv1.ConnectRequest_SnapshotEnd:
+	case *agentv1.ConnectRequest_Report, *agentv1.ConnectRequest_SnapshotBegin, *agentv1.ConnectRequest_Objects, *agentv1.ConnectRequest_SnapshotEnd,
+		*agentv1.ConnectRequest_NodeSnapshot:
 		a.number++
 		m.Number = a.number
 	}

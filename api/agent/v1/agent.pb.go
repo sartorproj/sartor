@@ -503,6 +503,7 @@ type ConnectRequest struct {
 	//	*ConnectRequest_CertificateRequest
 	//	*ConnectRequest_QueryResult
 	//	*ConnectRequest_CommandResult
+	//	*ConnectRequest_NodeSnapshot
 	Message       isConnectRequest_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -633,6 +634,15 @@ func (x *ConnectRequest) GetCommandResult() *CommandResult {
 	return nil
 }
 
+func (x *ConnectRequest) GetNodeSnapshot() *NodeSnapshot {
+	if x != nil {
+		if x, ok := x.Message.(*ConnectRequest_NodeSnapshot); ok {
+			return x.NodeSnapshot
+		}
+	}
+	return nil
+}
+
 type isConnectRequest_Message interface {
 	isConnectRequest_Message()
 }
@@ -673,6 +683,10 @@ type ConnectRequest_CommandResult struct {
 	CommandResult *CommandResult `protobuf:"bytes,10,opt,name=command_result,json=commandResult,proto3,oneof"`
 }
 
+type ConnectRequest_NodeSnapshot struct {
+	NodeSnapshot *NodeSnapshot `protobuf:"bytes,11,opt,name=node_snapshot,json=nodeSnapshot,proto3,oneof"`
+}
+
 func (*ConnectRequest_Hello) isConnectRequest_Message() {}
 
 func (*ConnectRequest_Heartbeat) isConnectRequest_Message() {}
@@ -690,6 +704,8 @@ func (*ConnectRequest_CertificateRequest) isConnectRequest_Message() {}
 func (*ConnectRequest_QueryResult) isConnectRequest_Message() {}
 
 func (*ConnectRequest_CommandResult) isConnectRequest_Message() {}
+
+func (*ConnectRequest_NodeSnapshot) isConnectRequest_Message() {}
 
 type ConnectResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2907,7 +2923,7 @@ var File_v1_agent_proto protoreflect.FileDescriptor
 
 const file_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x0ev1/agent.proto\x12\x0fsartor.agent.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x86\x01\n" +
+	"\x0ev1/agent.proto\x12\x0fsartor.agent.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x0ev1/nodes.proto\"\x86\x01\n" +
 	"\x0fRegisterRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12/\n" +
 	"\x13certificate_request\x18\x02 \x01(\fR\x12certificateRequest\x12,\n" +
@@ -2922,7 +2938,7 @@ const file_v1_agent_proto_rawDesc = "" +
 	"clusterUid\x12\x1a\n" +
 	"\binstance\x18\x03 \x01(\tR\binstance\x12-\n" +
 	"\x12kubernetes_version\x18\x04 \x01(\tR\x11kubernetesVersion\x12\"\n" +
-	"\fcapabilities\x18\x05 \x03(\tR\fcapabilities\"\xf8\x04\n" +
+	"\fcapabilities\x18\x05 \x03(\tR\fcapabilities\"\xbe\x05\n" +
 	"\x0eConnectRequest\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x04R\x06number\x12.\n" +
 	"\x05hello\x18\x02 \x01(\v2\x16.sartor.agent.v1.HelloH\x00R\x05hello\x12:\n" +
@@ -2934,7 +2950,8 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x13certificate_request\x18\b \x01(\v2#.sartor.agent.v1.CertificateRequestH\x00R\x12certificateRequest\x12A\n" +
 	"\fquery_result\x18\t \x01(\v2\x1c.sartor.agent.v1.QueryResultH\x00R\vqueryResult\x12G\n" +
 	"\x0ecommand_result\x18\n" +
-	" \x01(\v2\x1e.sartor.agent.v1.CommandResultH\x00R\rcommandResultB\t\n" +
+	" \x01(\v2\x1e.sartor.agent.v1.CommandResultH\x00R\rcommandResult\x12D\n" +
+	"\rnode_snapshot\x18\v \x01(\v2\x1d.sartor.agent.v1.NodeSnapshotH\x00R\fnodeSnapshotB\t\n" +
 	"\amessage\"\x8a\x06\n" +
 	"\x0fConnectResponse\x124\n" +
 	"\awelcome\x18\x01 \x01(\v2\x18.sartor.agent.v1.WelcomeH\x00R\awelcome\x124\n" +
@@ -3187,8 +3204,9 @@ var file_v1_agent_proto_goTypes = []any{
 	(*ContainerSummary)(nil),      // 38: sartor.agent.v1.ContainerSummary
 	(*CommandResult)(nil),         // 39: sartor.agent.v1.CommandResult
 	nil,                           // 40: sartor.agent.v1.ClickHouseQuery.ParametersEntry
-	(*durationpb.Duration)(nil),   // 41: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 42: google.protobuf.Timestamp
+	(*NodeSnapshot)(nil),          // 41: sartor.agent.v1.NodeSnapshot
+	(*durationpb.Duration)(nil),   // 42: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 43: google.protobuf.Timestamp
 }
 var file_v1_agent_proto_depIdxs = []int32{
 	6,  // 0: sartor.agent.v1.RegisterRequest.agent:type_name -> sartor.agent.v1.Agent
@@ -3201,49 +3219,50 @@ var file_v1_agent_proto_depIdxs = []int32{
 	29, // 7: sartor.agent.v1.ConnectRequest.certificate_request:type_name -> sartor.agent.v1.CertificateRequest
 	36, // 8: sartor.agent.v1.ConnectRequest.query_result:type_name -> sartor.agent.v1.QueryResult
 	39, // 9: sartor.agent.v1.ConnectRequest.command_result:type_name -> sartor.agent.v1.CommandResult
-	10, // 10: sartor.agent.v1.ConnectResponse.welcome:type_name -> sartor.agent.v1.Welcome
-	11, // 11: sartor.agent.v1.ConnectResponse.refused:type_name -> sartor.agent.v1.Refused
-	12, // 12: sartor.agent.v1.ConnectResponse.ack:type_name -> sartor.agent.v1.Ack
-	14, // 13: sartor.agent.v1.ConnectResponse.heartbeat_reply:type_name -> sartor.agent.v1.HeartbeatReply
-	15, // 14: sartor.agent.v1.ConnectResponse.resync_request:type_name -> sartor.agent.v1.ResyncRequest
-	16, // 15: sartor.agent.v1.ConnectResponse.settings:type_name -> sartor.agent.v1.Settings
-	30, // 16: sartor.agent.v1.ConnectResponse.certificate_issued:type_name -> sartor.agent.v1.CertificateIssued
-	31, // 17: sartor.agent.v1.ConnectResponse.query:type_name -> sartor.agent.v1.Query
-	35, // 18: sartor.agent.v1.ConnectResponse.cancel_query:type_name -> sartor.agent.v1.CancelQuery
-	37, // 19: sartor.agent.v1.ConnectResponse.tailoring_status:type_name -> sartor.agent.v1.TailoringStatus
-	17, // 20: sartor.agent.v1.ConnectResponse.reconnect:type_name -> sartor.agent.v1.Reconnect
-	28, // 21: sartor.agent.v1.ConnectResponse.set_mark:type_name -> sartor.agent.v1.SetMark
-	6,  // 22: sartor.agent.v1.Hello.agent:type_name -> sartor.agent.v1.Agent
-	41, // 23: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
-	0,  // 24: sartor.agent.v1.Refused.reason:type_name -> sartor.agent.v1.RefusalReason
-	41, // 25: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
-	20, // 26: sartor.agent.v1.Report.collectors:type_name -> sartor.agent.v1.Collector
-	19, // 27: sartor.agent.v1.Report.controller:type_name -> sartor.agent.v1.Controller
-	1,  // 28: sartor.agent.v1.Collector.state:type_name -> sartor.agent.v1.CollectorState
-	21, // 29: sartor.agent.v1.Object.key:type_name -> sartor.agent.v1.ObjectKey
-	23, // 30: sartor.agent.v1.Object.memory:type_name -> sartor.agent.v1.ContainerMemory
-	24, // 31: sartor.agent.v1.ContainerMemory.effective:type_name -> sartor.agent.v1.MemoryCap
-	24, // 32: sartor.agent.v1.ContainerMemory.variables:type_name -> sartor.agent.v1.MemoryCap
-	22, // 33: sartor.agent.v1.Objects.changed:type_name -> sartor.agent.v1.Object
-	21, // 34: sartor.agent.v1.Objects.removed:type_name -> sartor.agent.v1.ObjectKey
-	32, // 35: sartor.agent.v1.Query.promql:type_name -> sartor.agent.v1.PromQLQuery
-	33, // 36: sartor.agent.v1.Query.clickhouse:type_name -> sartor.agent.v1.ClickHouseQuery
-	41, // 37: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
-	2,  // 38: sartor.agent.v1.PromQLQuery.kind:type_name -> sartor.agent.v1.QueryKind
-	40, // 39: sartor.agent.v1.ClickHouseQuery.parameters:type_name -> sartor.agent.v1.ClickHouseQuery.ParametersEntry
-	34, // 40: sartor.agent.v1.ClickHouseQuery.tables:type_name -> sartor.agent.v1.ClickHouseTable
-	3,  // 41: sartor.agent.v1.QueryResult.error:type_name -> sartor.agent.v1.QueryError
-	42, // 42: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
-	38, // 43: sartor.agent.v1.TailoringStatus.containers:type_name -> sartor.agent.v1.ContainerSummary
-	4,  // 44: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
-	7,  // 45: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
-	5,  // 46: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
-	8,  // 47: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
-	46, // [46:48] is the sub-list for method output_type
-	44, // [44:46] is the sub-list for method input_type
-	44, // [44:44] is the sub-list for extension type_name
-	44, // [44:44] is the sub-list for extension extendee
-	0,  // [0:44] is the sub-list for field type_name
+	41, // 10: sartor.agent.v1.ConnectRequest.node_snapshot:type_name -> sartor.agent.v1.NodeSnapshot
+	10, // 11: sartor.agent.v1.ConnectResponse.welcome:type_name -> sartor.agent.v1.Welcome
+	11, // 12: sartor.agent.v1.ConnectResponse.refused:type_name -> sartor.agent.v1.Refused
+	12, // 13: sartor.agent.v1.ConnectResponse.ack:type_name -> sartor.agent.v1.Ack
+	14, // 14: sartor.agent.v1.ConnectResponse.heartbeat_reply:type_name -> sartor.agent.v1.HeartbeatReply
+	15, // 15: sartor.agent.v1.ConnectResponse.resync_request:type_name -> sartor.agent.v1.ResyncRequest
+	16, // 16: sartor.agent.v1.ConnectResponse.settings:type_name -> sartor.agent.v1.Settings
+	30, // 17: sartor.agent.v1.ConnectResponse.certificate_issued:type_name -> sartor.agent.v1.CertificateIssued
+	31, // 18: sartor.agent.v1.ConnectResponse.query:type_name -> sartor.agent.v1.Query
+	35, // 19: sartor.agent.v1.ConnectResponse.cancel_query:type_name -> sartor.agent.v1.CancelQuery
+	37, // 20: sartor.agent.v1.ConnectResponse.tailoring_status:type_name -> sartor.agent.v1.TailoringStatus
+	17, // 21: sartor.agent.v1.ConnectResponse.reconnect:type_name -> sartor.agent.v1.Reconnect
+	28, // 22: sartor.agent.v1.ConnectResponse.set_mark:type_name -> sartor.agent.v1.SetMark
+	6,  // 23: sartor.agent.v1.Hello.agent:type_name -> sartor.agent.v1.Agent
+	42, // 24: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
+	0,  // 25: sartor.agent.v1.Refused.reason:type_name -> sartor.agent.v1.RefusalReason
+	42, // 26: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
+	20, // 27: sartor.agent.v1.Report.collectors:type_name -> sartor.agent.v1.Collector
+	19, // 28: sartor.agent.v1.Report.controller:type_name -> sartor.agent.v1.Controller
+	1,  // 29: sartor.agent.v1.Collector.state:type_name -> sartor.agent.v1.CollectorState
+	21, // 30: sartor.agent.v1.Object.key:type_name -> sartor.agent.v1.ObjectKey
+	23, // 31: sartor.agent.v1.Object.memory:type_name -> sartor.agent.v1.ContainerMemory
+	24, // 32: sartor.agent.v1.ContainerMemory.effective:type_name -> sartor.agent.v1.MemoryCap
+	24, // 33: sartor.agent.v1.ContainerMemory.variables:type_name -> sartor.agent.v1.MemoryCap
+	22, // 34: sartor.agent.v1.Objects.changed:type_name -> sartor.agent.v1.Object
+	21, // 35: sartor.agent.v1.Objects.removed:type_name -> sartor.agent.v1.ObjectKey
+	32, // 36: sartor.agent.v1.Query.promql:type_name -> sartor.agent.v1.PromQLQuery
+	33, // 37: sartor.agent.v1.Query.clickhouse:type_name -> sartor.agent.v1.ClickHouseQuery
+	42, // 38: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
+	2,  // 39: sartor.agent.v1.PromQLQuery.kind:type_name -> sartor.agent.v1.QueryKind
+	40, // 40: sartor.agent.v1.ClickHouseQuery.parameters:type_name -> sartor.agent.v1.ClickHouseQuery.ParametersEntry
+	34, // 41: sartor.agent.v1.ClickHouseQuery.tables:type_name -> sartor.agent.v1.ClickHouseTable
+	3,  // 42: sartor.agent.v1.QueryResult.error:type_name -> sartor.agent.v1.QueryError
+	43, // 43: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
+	38, // 44: sartor.agent.v1.TailoringStatus.containers:type_name -> sartor.agent.v1.ContainerSummary
+	4,  // 45: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
+	7,  // 46: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
+	5,  // 47: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
+	8,  // 48: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
+	47, // [47:49] is the sub-list for method output_type
+	45, // [45:47] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_v1_agent_proto_init() }
@@ -3251,6 +3270,7 @@ func file_v1_agent_proto_init() {
 	if File_v1_agent_proto != nil {
 		return
 	}
+	file_v1_nodes_proto_init()
 	file_v1_agent_proto_msgTypes[3].OneofWrappers = []any{
 		(*ConnectRequest_Hello)(nil),
 		(*ConnectRequest_Heartbeat)(nil),
@@ -3261,6 +3281,7 @@ func file_v1_agent_proto_init() {
 		(*ConnectRequest_CertificateRequest)(nil),
 		(*ConnectRequest_QueryResult)(nil),
 		(*ConnectRequest_CommandResult)(nil),
+		(*ConnectRequest_NodeSnapshot)(nil),
 	}
 	file_v1_agent_proto_msgTypes[4].OneofWrappers = []any{
 		(*ConnectResponse_Welcome)(nil),

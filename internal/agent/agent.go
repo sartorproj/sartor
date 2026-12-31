@@ -43,6 +43,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agent/collect"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/pki"
 )
 
@@ -72,6 +73,8 @@ type Options struct {
 	OOMPatching bool
 
 	Collectors []*collect.Collector
+	// Nodes collects nodes and pods. Nil means that this is turned off.
+	Nodes *nodescollect.Collector
 	// Queries is nil when the server reaches the metrics itself.
 	Queries *query.Proxy
 	Status  StatusWriter
@@ -130,6 +133,7 @@ type Agent struct {
 	timing   timing
 	identity *identity
 	sync     syncState
+	nodes    nodesState
 	presence presence
 	// controller is what is known about a controller in the cluster.
 	controller controllerWatch
@@ -409,14 +413,15 @@ func (a *Agent) register(ctx context.Context) error {
 		return err // The next attempt gets the same certificate.
 	}
 	*a.identity, a.revoked = next, false
+	a.nodes = nodesState{} // The server may have removed the cluster with all it had.
 	certificateExpiry.Set(float64(certificate.NotAfter.Unix()))
 	a.options.Log.Info("Registered the cluster", "cluster", registered.GetCluster(), "certificateExpires", certificate.NotAfter)
 	return nil
 }
 
 func (a *Agent) describe() *agentv1.Agent {
-	capabilities := append([]string{agentlink.CapabilitySnapshot, agentlink.CapabilityStatus, agentlink.CapabilityCertificate, agentlink.CapabilityMark},
-		collect.Capabilities()...)
+	capabilities := append([]string{agentlink.CapabilitySnapshot, agentlink.CapabilityStatus, agentlink.CapabilityCertificate, agentlink.CapabilityMark,
+		agentlink.CapabilityNodes}, collect.Capabilities()...)
 	if a.options.Queries != nil {
 		capabilities = append(capabilities, a.options.Queries.Capability())
 	}

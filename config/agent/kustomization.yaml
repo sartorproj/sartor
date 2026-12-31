@@ -8,6 +8,7 @@ resources:
 - agent.yaml
 # Uncomment this together with --enable-oom-patching.
 #- oom_role.yaml
+# --collect-nodes needs nodes_role.yaml, which has to be applied by itself.
 images:
 - name: agent
   newName: ghcr.io/sartorproj/sartor-agent
