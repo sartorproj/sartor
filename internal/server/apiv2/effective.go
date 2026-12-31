@@ -221,6 +221,10 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 		others = append(others, policies.Block{Code: policies.BlockNoTailoring,
 			Message: "The workload has no Tailoring and no policy applies to it, so it isn't analyzed"})
 	}
+	if policies.ApprovalFor(policies.Matching(in.Policies, in.Workload)) != nil && !h.canApprove() {
+		others = append(others, policies.Block{Code: policies.BlockSignInRequired,
+			Message: "A policy requires an approval, and nobody can approve anything, because people can't sign in to this server"})
+	}
 	if w.ignored {
 		others = append(others, policies.Block{Code: policies.BlockIgnored, Message: policies.IgnoredMessage})
 	}

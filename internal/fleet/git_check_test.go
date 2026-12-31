@@ -331,6 +331,10 @@ func TestCheckGit_PullRequests(t *testing.T) {
 		_, err := p.CreatePullRequest(ctx, provider.CreatePRRequest{Repository: repository, HeadBranch: "a", BaseBranch: "main"})
 		return err
 	}
+	closing := func(ctx context.Context, p provider.Provider) error {
+		_, err := p.ClosePullRequest(ctx, repository, 7, "too low")
+		return err
+	}
 	const file, repo, pulls = "/contents/a.yaml", "/repos/acme/apps", "/repos/acme/apps/pulls"
 	for name, tt := range map[string]struct {
 		answers   map[string]answer
@@ -347,6 +351,7 @@ func TestCheckGit_PullRequests(t *testing.T) {
 		"may not read":       {map[string]answer{file: {403, gitToken}}, read, true, engine.ReasonRepositoryNotAllowed, "can't read acme/apps"},
 		"may not write":      {map[string]answer{pulls: {403, gitToken}}, open, true, engine.ReasonRepositoryNotAllowed, "may not write to acme/apps"},
 		"hides that":         {map[string]answer{pulls: {404, missing}}, open, true, engine.ReasonRepositoryNotAllowed, "may not write to acme/apps"},
+		"may not close":      {map[string]answer{"/pulls/7": {403, gitToken}}, closing, true, engine.ReasonRepositoryNotAllowed, "may not write to acme/apps"},
 		"another problem":    {map[string]answer{pulls: {422, `{"message": "no commits"}`}}, open, true, "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {

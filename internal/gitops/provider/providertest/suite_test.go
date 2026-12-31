@@ -44,6 +44,7 @@ func TestFake(t *testing.T) {
 		Close: func(_ *testing.T, number int, labels ...string) {
 			p.SetPRState(number, provider.StateClosed, false, labels...)
 		},
+		Comments: func(_ *testing.T, number int) []string { return p.Comments(number) },
 		Merge: func(_ *testing.T, number int) string {
 			sha := fmt.Sprintf("merge-%d", number)
 			p.MergePR(number, time.Now(), sha)

@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ import (
 type pullRequest struct {
 	provider.PullRequest
 	head, base string
+	comments   []string
 }
 
 // Provider is an in-memory provider.Provider that records every call.
@@ -354,6 +356,28 @@ func (p *Provider) UpdatePullRequest(_ context.Context, _ string, number int, ti
 		}
 	}
 	return nil, fmt.Errorf("pull request %d: %w", number, provider.ErrNotFound)
+}
+
+// ClosePullRequest implements provider.Provider.
+func (p *Provider) ClosePullRequest(_ context.Context, _ string, number int, comment string) (*provider.PullRequest, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.record(fmt.Sprintf("ClosePullRequest %d", number))
+	for _, pr := range p.prs {
+		if pr.Number == number && pr.State == provider.StateOpen {
+			pr.State = provider.StateClosed
+			pr.comments = append(pr.comments, comment)
+			c := p.view(pr)
+			return &c, nil
+		}
+	}
+	return nil, fmt.Errorf("open pull request %d: %w", number, provider.ErrNotFound)
+}
+
+// Comments returns the comments on a pull request.
+func (p *Provider) Comments(number int) (comments []string) {
+	p.edit(number, func(pr *pullRequest) { comments = slices.Clone(pr.comments) })
+	return comments
 }
 
 // FindOpenPullRequest implements provider.Provider.

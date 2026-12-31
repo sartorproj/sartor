@@ -38,7 +38,6 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/engine"
-	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
@@ -125,6 +124,12 @@ func (f *Fleet) CheckWrites(ctx context.Context, cluster string) error {
 func (f *Fleet) withEngine(
 	ctx context.Context, cluster string, key types.NamespacedName, write bool, fn func(context.Context, *service.Writing) error,
 ) error {
+	return f.withAnalysis(ctx, cluster, key, write, func(ctx context.Context, _ *analysis, w *service.Writing) error { return fn(ctx, w) })
+}
+
+func (f *Fleet) withAnalysis(
+	ctx context.Context, cluster string, key types.NamespacedName, write bool, fn func(context.Context, *analysis, *service.Writing) error,
+) error {
 	if !f.WriteToGit {
 		return &service.RecommendOnlyError{Cluster: cluster}
 	}
@@ -146,7 +151,7 @@ func (f *Fleet) withEngine(
 			return err
 		}
 		run.engine.GitLog = nil
-		return fn(ctx, w)
+		return fn(ctx, run, w)
 	}
 
 	if home.LeftoverUnread {
@@ -161,7 +166,7 @@ func (f *Fleet) withEngine(
 				return err
 			}
 			w.Save = run.save
-			err = fn(ctx, w)
+			err = fn(ctx, run, w)
 			if found := (foundError{}); errors.As(err, &found) {
 				// The next attempt has to know it. After a conflict, it reads what is newer.
 				lease.RunAgainIn(0)
@@ -171,9 +176,12 @@ func (f *Fleet) withEngine(
 				}
 				return errors.Join(err, client.IgnoreNotFound(saved))
 			}
+			if err != nil && run.git.closed() {
+				err = errors.Join(err, run.results.saveOnce(ctx, w.Tailoring, false))
+			}
 			if err != nil && run.git.wait != nil {
 				// The next analysis tries it again.
-				err = errors.Join(err, lease.InTx(ctx, func(tx pgx.Tx) error { return history.Postpone(ctx, tx, run.git.job, *run.git.wait) }))
+				err = errors.Join(err, lease.InTx(ctx, func(tx pgx.Tx) error { return run.git.postpone(ctx, tx) }))
 				if resume := run.git.resume; !resume.IsZero() {
 					lease.RunAgainIn(resume.Sub(f.Now()))
 					err = errors.Join(err, run.results.UpdateStatus(ctx, key, func(t *autoscalingv1alpha1.Tailoring) {

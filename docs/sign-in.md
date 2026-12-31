@@ -201,7 +201,7 @@ Signing in and out, refused attempts, personal tokens and the recovery key are i
 
 ## After a restore
 
-After the database was restored from a backup, run `server sessions end-all --restored`, because the backup can have sessions that were ended since. The server doesn't do it once more for the same restore.
+After the database was restored from a backup, run `server sessions end-all --restored`, because the backup can have sessions that were ended since. It also ends [approvals](policies.md#approvals) that weren't used yet. The server doesn't do it once more for the same restore.
 
 If a cluster has an [agent](agent.md), the server can also do it itself. Before each write to Git, the agent gets a mark that the database has signed. The server ends all sessions and personal tokens when an agent has such a mark that the database doesn't know, and that is newer than all it knows of this cluster. Nothing else that an agent sends can end a session. It works once for each restore, and only if Sartor wrote to Git for that cluster after the backup. So don't rely on it, and run the command.
 
