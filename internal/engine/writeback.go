@@ -141,8 +141,7 @@ func (e *Engine) WriteBack(
 	if len(plan.Skipped) > 0 {
 		message = skippedMessage(plan)
 	}
-	message += ShortfallText(result, req.Provider)
-	e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", message)
+	e.setReady(tailoring, "Ready", message, result, req.Provider)
 	return result.Autoscalers
 }
 

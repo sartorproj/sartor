@@ -272,3 +272,78 @@ func TestOpenLowers(t *testing.T) {
 	req.Change.Written[0].Limits.CPU = q("400m")
 	assert.True(t, OpenLowers(req), "a limit below the request of a container that runs without one")
 }
+
+func TestCorrectOpen_RaisesToWhatIsNeeded(t *testing.T) {
+	need := func(cpu, memory, memLimit string) writer.ResourceUpdate {
+		return writer.ResourceUpdate{Requests: &writer.ResourceValues{CPU: q(cpu), Memory: q(memory)}, Limits: &writer.ResourceValues{Memory: q(memLimit)}}
+	}
+	for name, tt := range map[string]struct {
+		need   writer.ResourceUpdate
+		before func(p *fake.Provider, branch string)
+		// want has the cpu request, memory request and memory limit, or none without a commit.
+		want     []string
+		edited   int
+		canClose bool
+		body     string
+	}{
+		"only memory":          {need: need("250m", "768Mi", "900Mi"), want: []string{"250m", "768Mi", "900Mi"}},
+		"only cpu":             {need: need("300m", "512Mi", "512Mi"), want: []string{"300m", "512Mi", "512Mi"}},
+		"exactly 10%":          {need: need("275m", "512Mi", "512Mi"), want: []string{"275m", "512Mi", "512Mi"}},
+		"less than 10%":        {need: need("274m", "563Mi", "563Mi")},
+		"lower":                {need: need("100m", "256Mi", "256Mi")},
+		"the limit fits":       {need: need("250m", "600Mi", "562Mi"), want: []string{"250m", "600Mi", "562Mi"}},
+		"everything as before": {need: need("500m", "1Gi", "1Gi"), want: []string{"500m", "1Gi", "1Gi"}, canClose: true, body: "no longer changes any request or limit and can be closed"},
+		"hardly a change":      {need: need("450m", "900Mi", "1Gi"), want: []string{"450m", "900Mi", "1Gi"}, canClose: true, body: "less than 20%, so it can be closed"},
+		"somebody set the memory": {
+			need:   need("400m", "768Mi", "768Mi"),
+			before: func(p *fake.Provider, branch string) { edit(p, branch, "memory: 512Mi", "memory: 400Mi") },
+			want:   []string{"400m", "400Mi", "512Mi"}, edited: 2,
+		},
+		"somebody raised it": {
+			need: need("250m", "768Mi", "768Mi"),
+			before: func(p *fake.Provider, branch string) {
+				edit(p, branch, "memory: 512Mi", "memory: 2Gi")
+				edit(p, branch, "memory: 512Mi", "memory: 2Gi")
+			},
+		},
+	} {
+		for typ, content := range map[autoscalingv1alpha1.WriteBackType]string{
+			autoscalingv1alpha1.WriteBackTypeRaw: rawExample, autoscalingv1alpha1.WriteBackTypeHelm: helmExample,
+		} {
+			t.Run(name+"/"+string(typ), func(t *testing.T) {
+				p, req := openShrinking(t, typ, content)
+				req.NoShrink, req.MinChangePercent = nil, 20
+				req.Needed = map[string]writer.ResourceUpdate{"api": tt.need}
+				if tt.before != nil {
+					tt.before(p, req.Branch)
+				}
+				before, _ := p.File(req.Branch, correctionPath)
+				commits := p.Commits()
+				res := &Result{}
+				if OpenLowers(req) {
+					var err error
+					res, err = CorrectOpen(t.Context(), p, req, describe)
+					require.NoError(t, err)
+				}
+				got, _ := p.File(req.Branch, correctionPath)
+				if tt.want == nil {
+					assert.Equal(t, before, got)
+					assert.Equal(t, commits, p.Commits())
+					return
+				}
+				assert.Equal(t, commits+1, p.Commits())
+				main, _ := p.File("main", correctionPath)
+				at := strings.Index(main, "api")
+				want := main[at:]
+				want = strings.Replace(want, "cpu: 500m", "cpu: "+tt.want[0], 1)
+				want = strings.Replace(want, "memory: 1Gi", "memory: <request>", 1)
+				want = strings.Replace(want, "memory: 1Gi", "memory: "+tt.want[2], 1)
+				want = strings.Replace(want, "<request>", tt.want[1], 1)
+				assert.Equal(t, main[:at]+want, got)
+				assert.Len(t, res.Shortfall.Edited, tt.edited)
+				assert.Equal(t, tt.canClose, res.Shortfall.CanClose)
+				assert.Contains(t, p.Body(res.PR.Number), tt.body)
+			})
+		}
+	}
+}

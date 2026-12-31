@@ -119,12 +119,50 @@ func (b *Before) Commit(ctx context.Context, req provider.CommitRequest) (string
 func Run(t *testing.T, env *Env) {
 	t.Run("one pull request follows the values", env.follows)
 	t.Run("commits of others stay", env.commitsOfOthersStay)
+	t.Run("a value that is too low is raised", env.raises)
 	t.Run("the base branch moves before the first commit", env.baseMoves)
 	t.Run("a branch left over is replaced", env.replaces)
 	t.Run("closed", env.closed)
 	t.Run("merged", env.merged)
 	t.Run("a second pull request is refused", env.duplicate)
 	t.Run("missing", env.missing)
+}
+
+func (e *Env) raises(t *testing.T) {
+	const others = "other: raised\n"
+	branch := e.Branch("raises")
+	first := Apply(t, e.Provider, e.Request(branch, e.Base, "50m"))
+	e.Push(t, branch, map[string]string{Other: others})
+	record := func(cpu string) []autoscalingv1alpha1.ContainerResourcesRecord {
+		return []autoscalingv1alpha1.ContainerResourcesRecord{{Name: container, ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
+			Requests: &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse(cpu))},
+		}}}
+	}
+	req := e.Request(branch, e.Base, "50m")
+	req.Change = &autoscalingv1alpha1.ChangeRecord{PRNumber: first.PR.Number, PRUrl: first.PR.URL, Before: record("100m"), Written: record("50m")}
+	req.Needed = map[string]writer.ResourceUpdate{container: {ContainerName: container, Requests: &writer.ResourceValues{CPU: new(resource.MustParse("90m"))}}}
+	req.CommitMessage, req.MinChangePercent = "raise api", 20
+	correct := func() *writeback.Result {
+		result, err := writeback.CorrectOpen(t.Context(), e.Provider, req, func(writeback.Plan) string { return "cpu 90m\n" })
+		require.NoError(t, err)
+		return result
+	}
+	raised := correct()
+	assert.Equal(t, writeback.OutcomeUpdated, raised.Outcome)
+	assert.Equal(t, first.PR.Number, raised.PR.Number)
+	assert.Equal(t, strings.Replace(Files()[Values], "100m", "90m", 1), e.File(t, branch, Values))
+	assert.Equal(t, others, e.File(t, branch, Other))
+	pr, err := e.Provider.GetPullRequest(t.Context(), e.Repository, first.PR.Number)
+	require.NoError(t, err)
+	assert.Equal(t, provider.StateOpen, pr.State)
+	assert.Contains(t, pr.Body, "the cpu request of container api from 50m to 90m")
+	assert.Contains(t, pr.Body, "so it can be closed")
+
+	again := correct()
+	assert.Empty(t, again.CommitSHA, "the status wasn't saved")
+	assert.Len(t, again.Shortfall.Found, 1)
+	req.Change.Written = record("90m")
+	assert.Equal(t, writeback.OutcomeUnchanged, correct().Outcome)
 }
 
 func (e *Env) follows(t *testing.T) {
