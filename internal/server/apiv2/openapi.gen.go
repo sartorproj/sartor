@@ -633,11 +633,11 @@ type Autoscaling struct {
 
 	// CPURequestFloor `scalingPoint` keeps the cpu request at or above the usage at which pods are
 	// added, but not above the request now. `usage` sizes it from the usage only.
-	// This version only uses it for the values in `autoscaling` of a workload: it
-	// changes neither the recommendation nor what is written to Git.
+	// For targets that Sartor didn't convert, `scalingPoint` only applies when it is
+	// set, or with `utilizationTargets: convert`.
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
 
-	// Message Set when a setting is only shown and not applied, such as `convert` in this version.
+	// Message Why nothing is converted although it is turned on, such as when write-back to Git is off.
 	Message *string `json:"message,omitempty"`
 
 	// Savings What the workload would save with the conversion, for all replicas
@@ -651,8 +651,9 @@ type Autoscaling struct {
 
 	// UtilizationTargets `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
 	// `convert` replaces them with the amount they stand for, so that lower requests
-	// don't change when the workload scales. This version only shows what `convert`
-	// would do: it changes neither the recommendation nor what is written to Git.
+	// don't change when the workload scales. That happens in Git, in the same commit as
+	// the requests. When it isn't possible, the workload is sized as with `keep`, and
+	// `autoscaling` of the workload says why.
 	UtilizationTargets UtilizationTargetMode `json:"utilizationTargets"`
 }
 
@@ -702,9 +703,15 @@ type AutoscalingTarget struct {
 	// `SeveralAutoscalers`, `OwnedByOtherTool`, `NotLowered` when the request
 	// wouldn't go down, `LimitTooLow` when a limit or guardrail leaves too little
 	// room, `FixedReplicas`, `UnsupportedKind` or `MetricsOnly`.
-	// Waiting: `RolloutInProgress`, `Paused`, `NoRunningPods` or
+	// Only with `convert`, because of the file in Git: `AutoscalerNotInGit` when it
+	// isn't known where the target is, `PercentageOnly` when the Helm chart only
+	// takes a percentage, `ListNotInFile` when the file lacks the list of targets,
+	// `OldAPIVersion`, `SharedFile` when other workloads get their target from the
+	// same place, or `NotEditable`, such as for a value from a variable.
+	// Waiting: `RolloutInProgress`, `Paused`, `NoRunningPods`,
 	// `RequestNotConfirmed` when the numbers of the autoscaler don't confirm
-	// `requestBase`. There can be others.
+	// `requestBase`, `GitDiffersFromCluster` when Git has another target than the
+	// cluster, or `GitUnavailable`. There can be others.
 	Reason *string `json:"reason,omitempty"`
 
 	// RequestBase The request that the percentage refers to, of a whole running pod with its sidecars or of `container`.
@@ -713,8 +720,8 @@ type AutoscalingTarget struct {
 
 	// State `convertible` when converting would allow a lower request, `notConvertible`
 	// or `waiting` with a `reason`, `fixed` when it is a fixed value already, and
-	// `converted` when the recommendation includes the conversion. This version
-	// doesn't return `converted`, because it doesn't change autoscalers.
+	// `converted` when the recommendation includes the conversion, which a pull
+	// request then writes together with the requests.
 	State AutoscalingTargetState `json:"state"`
 }
 
@@ -730,8 +737,8 @@ type AutoscalingTargetResource string
 
 // AutoscalingTargetState `convertible` when converting would allow a lower request, `notConvertible`
 // or `waiting` with a `reason`, `fixed` when it is a fixed value already, and
-// `converted` when the recommendation includes the conversion. This version
-// doesn't return `converted`, because it doesn't change autoscalers.
+// `converted` when the recommendation includes the conversion, which a pull
+// request then writes together with the requests.
 type AutoscalingTargetState string
 
 // AutoscalingTargetValue One of the two is set.
@@ -739,8 +746,8 @@ type AutoscalingTargetValue = autoscalingv1alpha1.TargetValue
 
 // CPURequestFloor `scalingPoint` keeps the cpu request at or above the usage at which pods are
 // added, but not above the request now. `usage` sizes it from the usage only.
-// This version only uses it for the values in `autoscaling` of a workload: it
-// changes neither the recommendation nor what is written to Git.
+// For targets that Sartor didn't convert, `scalingPoint` only applies when it is
+// set, or with `utilizationTargets: convert`.
 type CPURequestFloor = autoscalingv1alpha1.CPURequestFloor
 
 // Caller defines model for Caller.
@@ -758,6 +765,10 @@ type Caller struct {
 // Change A change of the requests and limits of a workload in Git, usually a pull or
 // merge request. `number`, `url` and `state` are absent until that exists.
 type Change struct {
+	// Autoscaling The scaling targets that the change converts, in the same commit as the
+	// resources. Absent when it changes none.
+	Autoscaling *ChangeAutoscaling `json:"autoscaling,omitempty"`
+
 	// Baseline The signals of the containers before the change, to compare with those in `verification`.
 	Baseline *[]ContainerSignals `json:"baseline,omitempty"`
 
@@ -795,7 +806,7 @@ type Change struct {
 	// RequestedBy Who did it, as they were called at that time.
 	RequestedBy *AuditActor `json:"requestedBy,omitempty"`
 
-	// RolledOutAt When the new values were first seen in the cluster.
+	// RolledOutAt When the new values were first seen in the cluster, including the scaling targets.
 	RolledOutAt *time.Time   `json:"rolledOutAt,omitempty"`
 	State       *ChangeState `json:"state,omitempty"`
 
@@ -814,8 +825,25 @@ type Change struct {
 	Written []NamedResources `json:"written"`
 }
 
+// ChangeAutoscaling The scaling targets that the change converts, in the same commit as the
+// resources. Absent when it changes none.
+type ChangeAutoscaling struct {
+	// LiveAt When all of them were first seen in the cluster.
+	LiveAt *time.Time `json:"liveAt,omitempty"`
+
+	// Path The file with the targets, which can be another one than that of the resources.
+	Path string `json:"path"`
+
+	// Targets With `before` and `after`. The state is `converted`.
+	Targets []AutoscalingTarget `json:"targets"`
+}
+
 // ChangeDetail defines model for ChangeDetail.
 type ChangeDetail struct {
+	// Autoscaling The scaling targets that the change converts, in the same commit as the
+	// resources. Absent when it changes none.
+	Autoscaling *ChangeAutoscaling `json:"autoscaling,omitempty"`
+
 	// Baseline The signals of the containers before the change, to compare with those in `verification`.
 	Baseline *[]ContainerSignals `json:"baseline,omitempty"`
 
@@ -859,7 +887,7 @@ type ChangeDetail struct {
 	// RequestedBy Who did it, as they were called at that time.
 	RequestedBy *AuditActor `json:"requestedBy,omitempty"`
 
-	// RolledOutAt When the new values were first seen in the cluster.
+	// RolledOutAt When the new values were first seen in the cluster, including the scaling targets.
 	RolledOutAt *time.Time   `json:"rolledOutAt,omitempty"`
 	State       *ChangeState `json:"state,omitempty"`
 
@@ -1842,8 +1870,9 @@ type UsageSeries = service.UsageSeriesResponse
 
 // UtilizationTargetMode `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
 // `convert` replaces them with the amount they stand for, so that lower requests
-// don't change when the workload scales. This version only shows what `convert`
-// would do: it changes neither the recommendation nor what is written to Git.
+// don't change when the workload scales. That happens in Git, in the same commit as
+// the requests. When it isn't possible, the workload is sized as with `keep`, and
+// `autoscaling` of the workload says why.
 type UtilizationTargetMode = autoscalingv1alpha1.UtilizationTargetMode
 
 // VerifiedSavings defines model for VerifiedSavings.

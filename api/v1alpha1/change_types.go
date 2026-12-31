@@ -65,7 +65,8 @@ type ChangeRecord struct {
 	MergeCommitSHA string `json:"mergeCommitSHA,omitempty"`
 
 	// RolledOutAt is when an analysis first saw the written values live, which
-	// can be up to one analysis interval after they were rolled out.
+	// can be up to one analysis interval after they were rolled out. That
+	// includes the scaling targets.
 	// +optional
 	RolledOutAt *metav1.Time `json:"rolledOutAt,omitempty"`
 
@@ -93,6 +94,11 @@ type ChangeRecord struct {
 	// +listType=atomic
 	Written []ContainerResourcesRecord `json:"written"`
 
+	// Autoscaling holds the scaling targets that the PR or MR converts, in the
+	// same commit as the resources. Unset when it changes none.
+	// +optional
+	Autoscaling *ChangeAutoscaling `json:"autoscaling,omitempty"`
+
 	// Baseline holds the signals of the written containers from the last
 	// analysis before the merge; until then, before Sartor's last commit. An
 	// absent value is unknown.
@@ -108,6 +114,20 @@ type ChangeRecord struct {
 	// after the merge. Unset until the PR or MR is merged.
 	// +optional
 	Verification *ChangeVerification `json:"verification,omitempty"`
+}
+
+// ChangeAutoscaling is what a change does to the scaling targets of a workload.
+type ChangeAutoscaling struct {
+	// Path is the file with the targets.
+	Path string `json:"path"`
+
+	// Targets are the converted targets, before and after the change.
+	// +listType=atomic
+	Targets []ConversionTarget `json:"targets"`
+
+	// LiveAt is when an analysis first saw all of them in the cluster.
+	// +optional
+	LiveAt *metav1.Time `json:"liveAt,omitempty"`
 }
 
 // ContainerResourcesRecord is the requests and limits of one container.

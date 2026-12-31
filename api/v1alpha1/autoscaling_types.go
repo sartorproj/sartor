@@ -47,17 +47,18 @@ const (
 type AutoscalingPolicy struct {
 	// UtilizationTargets is keep (the default) to keep the Utilization targets
 	// of the HorizontalPodAutoscaler or ScaledObject, or convert to replace
-	// them with the amount they stand for. This version only shows what convert
-	// would do, in status.scaling.conversion: it changes neither the
-	// recommendation nor what is written to Git.
+	// them with the amount they stand for. The change is made in Git, in the
+	// same commit as the requests. When the file with the target isn't known or
+	// can't be changed, the requests are sized as with keep, and
+	// status.scaling.conversion says why.
 	// +optional
 	UtilizationTargets UtilizationTargetMode `json:"utilizationTargets,omitempty"`
 
 	// CPURequestFloor is scalingPoint (the default) to keep the cpu request at
 	// or above a fixed cpu target, but not above the current request, or usage
-	// to size it from the usage only. This version only uses it for the values
-	// in status.scaling.conversion: it changes neither the recommendation nor
-	// what is written to Git, also for targets that are fixed already.
+	// to size it from the usage only. For targets that Sartor didn't convert,
+	// scalingPoint only applies when it is set here, or when utilizationTargets
+	// is convert.
 	// +optional
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor,omitempty"`
 }
@@ -84,10 +85,11 @@ type TargetConversion struct {
 	// UtilizationTargets is the setting that applies.
 	UtilizationTargets UtilizationTargetMode `json:"utilizationTargets"`
 
-	// CPURequestFloor is the setting that applies to the values shown here.
+	// CPURequestFloor is the setting that applies to converted targets.
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
 
-	// Message says that a setting is not applied yet, only shown.
+	// Message says why nothing is converted although utilizationTargets is
+	// convert, such as when write-back to Git is turned off.
 	// +optional
 	Message string `json:"message,omitempty"`
 

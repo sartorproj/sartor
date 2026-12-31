@@ -197,6 +197,10 @@ func checkWriteBack(w *WriteBack) error {
 		return invalidf("writeBack.containers is only for the types helm and flux-helmrelease")
 	case w.Containers != nil && w.HelmValuePath != "":
 		return invalidf("writeBack: set either helmValuePath or containers, not both")
+	case w.Autoscaler != nil && *w.Autoscaler == (autoscalingv1alpha1.AutoscalerWriteBack{}):
+		return invalidf("writeBack.autoscaler needs path or helmValuePath")
+	case w.Autoscaler != nil && w.Autoscaler.HelmValuePath != "" && w.Type != helm && w.Type != release:
+		return invalidf("writeBack.autoscaler.helmValuePath is only for the types helm and flux-helmrelease")
 	case w.Type == release && w.Containers == nil && w.HelmValuePath == "":
 		return invalidf("writeBack: flux-helmrelease needs helmValuePath or containers")
 	}

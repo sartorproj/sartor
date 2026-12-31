@@ -1891,7 +1891,7 @@ components:
         cpuRequestFloor: {$ref: "#/components/schemas/CPURequestFloor"}
         message:
           type: string
-          description: Set when a setting is only shown and not applied, such as `convert` in this version.
+          description: Why nothing is converted although it is turned on, such as when write-back to Git is off.
         targets:
           type: array
           items: {$ref: "#/components/schemas/AutoscalingTarget"}
@@ -1969,8 +1969,8 @@ components:
           description: |
             `convertible` when converting would allow a lower request, `notConvertible`
             or `waiting` with a `reason`, `fixed` when it is a fixed value already, and
-            `converted` when the recommendation includes the conversion. This version
-            doesn't return `converted`, because it doesn't change autoscalers.
+            `converted` when the recommendation includes the conversion, which a pull
+            request then writes together with the requests.
           enum: [converted, convertible, notConvertible, waiting, fixed]
         reason:
           type: string
@@ -1979,9 +1979,15 @@ components:
             `SeveralAutoscalers`, `OwnedByOtherTool`, `NotLowered` when the request
             wouldn't go down, `LimitTooLow` when a limit or guardrail leaves too little
             room, `FixedReplicas`, `UnsupportedKind` or `MetricsOnly`.
-            Waiting: `RolloutInProgress`, `Paused`, `NoRunningPods` or
+            Only with `convert`, because of the file in Git: `AutoscalerNotInGit` when it
+            isn't known where the target is, `PercentageOnly` when the Helm chart only
+            takes a percentage, `ListNotInFile` when the file lacks the list of targets,
+            `OldAPIVersion`, `SharedFile` when other workloads get their target from the
+            same place, or `NotEditable`, such as for a value from a variable.
+            Waiting: `RolloutInProgress`, `Paused`, `NoRunningPods`,
             `RequestNotConfirmed` when the numbers of the autoscaler don't confirm
-            `requestBase`. There can be others.
+            `requestBase`, `GitDiffersFromCluster` when Git has another target than the
+            cluster, or `GitUnavailable`. There can be others.
         message: {type: string}
     AutoscalingTargetValue:
       type: object
@@ -1996,8 +2002,9 @@ components:
       description: |
         `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
         `convert` replaces them with the amount they stand for, so that lower requests
-        don't change when the workload scales. This version only shows what `convert`
-        would do: it changes neither the recommendation nor what is written to Git.
+        don't change when the workload scales. That happens in Git, in the same commit as
+        the requests. When it isn't possible, the workload is sized as with `keep`, and
+        `autoscaling` of the workload says why.
       enum: [keep, convert]
       x-go-type: autoscalingv1alpha1.UtilizationTargetMode
       x-go-type-import: *types
@@ -2006,8 +2013,8 @@ components:
       description: |
         `scalingPoint` keeps the cpu request at or above the usage at which pods are
         added, but not above the request now. `usage` sizes it from the usage only.
-        This version only uses it for the values in `autoscaling` of a workload: it
-        changes neither the recommendation nor what is written to Git.
+        For targets that Sartor didn't convert, `scalingPoint` only applies when it is
+        set, or with `utilizationTargets: convert`.
       enum: [scalingPoint, usage]
       x-go-type: autoscalingv1alpha1.CPURequestFloor
       x-go-type-import: *types
@@ -2337,7 +2344,7 @@ components:
         rolledOutAt:
           type: string
           format: date-time
-          description: When the new values were first seen in the cluster.
+          description: When the new values were first seen in the cluster, including the scaling targets.
         replicas: {type: integer, format: int32}
         podSecondsPerDay: {type: integer, format: int64}
         before:
@@ -2348,6 +2355,23 @@ components:
           type: array
           description: The resources that Sartor wrote.
           items: {$ref: "#/components/schemas/NamedResources"}
+        autoscaling:
+          type: object
+          description: |
+            The scaling targets that the change converts, in the same commit as the
+            resources. Absent when it changes none.
+          required: [path, targets]
+          x-go-type-name: ChangeAutoscaling
+          properties:
+            path: {type: string, description: "The file with the targets, which can be another one than that of the resources."}
+            targets:
+              type: array
+              description: With `before` and `after`. The state is `converted`.
+              items: {$ref: "#/components/schemas/AutoscalingTarget"}
+            liveAt:
+              type: string
+              format: date-time
+              description: When all of them were first seen in the cluster.
         baseline:
           type: array
           description: The signals of the containers before the change, to compare with those in `verification`.
@@ -2787,6 +2811,19 @@ components:
                 name: {type: string}
                 key: {type: string, default: values.yaml}
         includeInitContainers: {type: boolean}
+        autoscaler:
+          type: object
+          description: |
+            Where the HorizontalPodAutoscaler or ScaledObject is, for
+            `utilizationTargets: convert`. Without it, it is looked for in the file at
+            `path`. For Helm values it is always needed.
+          properties:
+            path: {type: string, description: The file. By default that of the resources.}
+            helmValuePath:
+              type: string
+              description: |
+                Where the Helm values have the list of metrics or triggers, such as
+                `autoscaling.metrics`. Without it, the file has the manifest.
     SettingSource:
       x-go-type: policies.Source
       x-go-type-import: *policies

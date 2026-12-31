@@ -152,7 +152,11 @@ func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []
 
 	state, phase := string(provider.StateOpen), autoscalingv1alpha1.VerificationPhase("")
 	if before == nil {
-		add(audit.ChangeOpened, &r.CreatedAt, map[string]any{"before": r.Before, "written": r.Written})
+		details := map[string]any{"before": r.Before, "written": r.Written}
+		if r.Autoscaling != nil {
+			details["autoscaling"] = r.Autoscaling
+		}
+		add(audit.ChangeOpened, &r.CreatedAt, details)
 	} else {
 		state = before.State
 		if before.Verification != nil {
