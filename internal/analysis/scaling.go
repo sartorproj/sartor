@@ -55,6 +55,7 @@ func applyScaling(
 		HPAs:            horizontalAutoscalers(&view),
 		VPAs:            verticalAutoscalers(view.Autoscalers, view.VPAPolicies),
 		OOMKilled:       safety.oomKilled,
+		MaybeOOMKilled:  safety.maybeKilled,
 		Throttled:       safety.throttled,
 		Rails:           scaling.Rails{MinCPU: rails.MinCPU, MaxCPU: rails.MaxCPU, MinMemory: rails.MinMemory, MaxMemory: rails.MaxMemory},
 	}

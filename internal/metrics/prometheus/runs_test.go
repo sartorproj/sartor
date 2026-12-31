@@ -103,7 +103,9 @@ type simulatedPod struct {
 	cores, mib float64
 	oomKilled  bool
 	restarts   int
-	limits     bool
+	// reasons are those of the restarts that were seen.
+	reasons []string
+	limits  bool
 }
 
 type simulatedJob struct {
@@ -130,6 +132,14 @@ func (s *simulation) job(j simulatedJob) {
 		s.usage(p)
 		id += `,container="app"`
 		s.add(fmt.Sprintf(`kube_pod_container_status_restarts_total{%s}`, id), p.start, j.deleted, constant(float64(p.restarts)))
+		for i, reason := range p.reasons {
+			at := p.start + time.Duration(i+1)*20*time.Second
+			until := at + 20*time.Second
+			if i == len(p.reasons)-1 {
+				until = j.deleted
+			}
+			s.add(fmt.Sprintf(`kube_pod_container_status_last_terminated_reason{%s,reason=%q}`, id, reason), at, until, constant(1))
+		}
 		reason := "Completed"
 		if p.oomKilled {
 			reason = "OOMKilled"
@@ -197,7 +207,8 @@ func (s *simulation) client(cfg Config) *Client {
 			return
 		}
 		if !strings.HasSuffix(r.URL.Path, "/query_range") {
-			writeVector(w, s.eval(r.Form.Get("query"), []time.Duration{s.now})[0]...)
+			at := min(time.Duration(formFloat(s.t, r, "time"))*time.Second, s.now)
+			writeVector(w, s.eval(r.Form.Get("query"), []time.Duration{at})[0]...)
 			return
 		}
 		start, end, step := formFloat(s.t, r, "start"), formFloat(s.t, r, "end"), formFloat(s.t, r, "step")
@@ -498,4 +509,32 @@ func TestRuns_LongNames(t *testing.T) {
 	got, err := s.client(Config{}).GetRuns(t.Context(), "apps", Workload{Kind: "ScaledJob", Name: name, Pods: metrics.PodsByJob}, 24*h, 10)
 	require.NoError(t, err)
 	assert.Equal(t, []string{generated + " Succeeded 1 1 10"}, describe(got.Runs))
+}
+
+// It isn't known how many of several restarts were because of memory when there
+// was another reason too.
+func TestRunSignals_Restarts(t *testing.T) {
+	for name, tt := range map[string]struct {
+		pod     simulatedPod
+		kills   int32
+		atLeast bool
+	}{
+		"kills":              {simulatedPod{restarts: 3, reasons: []string{"OOMKilled"}}, 3, false},
+		"errors":             {simulatedPod{restarts: 3, reasons: []string{"Error"}}, 0, false},
+		"kills, then errors": {simulatedPod{restarts: 5, reasons: []string{"OOMKilled", "Error"}}, 1, true},
+		"kills, then errors, and killed at the end": {simulatedPod{restarts: 5, reasons: []string{"OOMKilled", "Error"}, oomKilled: true}, 2, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSimulation(t)
+			p := tt.pod
+			p.name, p.start, p.end, p.cores, p.mib = "report-28000001-aaaaa", 20*h, 20*h+10*m, 1, 100
+			s.job(simulatedJob{"report-28000001", "CronJob", "report", 20 * h, 99 * h, "complete", 20*h + 10*m, []simulatedPod{p}})
+			got, err := s.client(Config{}).GetRunSignals(t.Context(), "apps", Workload{Kind: "CronJob", Name: "report", Pods: metrics.PodsByJob}, 24*h)
+			require.NoError(t, err)
+			require.NotNil(t, got["app"].OOMKills)
+			assert.Equal(t, tt.kills, *got["app"].OOMKills)
+			assert.Equal(t, tt.atLeast, got["app"].OOMKillsAtLeast)
+			assert.EqualValues(t, p.restarts, *got["app"].Restarts)
+		})
+	}
 }

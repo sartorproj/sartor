@@ -57,6 +57,7 @@ const (
 	SkipIgnored          = "ignored"
 	SkipTargetNotFound   = "targetNotFound"
 	SkipPodsDisagree     = "podsDisagree"
+	SkipKillsUnread      = "signalsUnavailable"
 	SkipInvalidWriteBack = "invalidWriteBack"
 	SkipNoChange         = "noChange"
 	SkipRanShort         = "ranShort"
@@ -198,6 +199,10 @@ func applyBlocker(t *autoscalingv1alpha1.Tailoring) (code, message string) {
 				"which ones the patches change; wait for the next analysis"
 		}
 	}
+	// This is the last one, because it doesn't stop what is approved.
+	if engine.KillsUnread(t) {
+		return SkipKillsUnread, "the OOM kills could not be read, so it is unknown how much memory is needed; wait for an analysis that can read them"
+	}
 	return "", ""
 }
 
@@ -326,7 +331,7 @@ func (s *Service) prepare(
 	}
 	err = fleet.WithEngine(ctx, w.cluster, client.ObjectKeyFromObject(t), false, func(ctx context.Context, now *Writing) error {
 		w.Tailoring = now.Tailoring
-		w.request, plan, err = now.prepare(ctx, logger)
+		w.request, plan, err = now.prepare(ctx, false, logger)
 		return err
 	})
 	var recommendOnly *RecommendOnlyError
@@ -336,9 +341,10 @@ func (s *Service) prepare(
 	return w, plan, err
 }
 
-// Prepare returns what the last analysis would write, or why it can't be written.
+// Prepare returns the request for values that somebody has approved, or why nothing can be
+// written. It has those of the last analysis.
 func (w *Writing) Prepare(ctx context.Context, logger logr.Logger) (writeback.Request, error) {
-	req, _, err := w.prepare(ctx, logger)
+	req, _, err := w.prepare(ctx, true, logger)
 	return req, err
 }
 
@@ -348,11 +354,11 @@ func Blocks(err error) bool {
 	return errors.As(err, &skipped) && skipped.code != SkipPodsDisagree && skipped.code != SkipTargetNotFound
 }
 
-func (w *Writing) prepare(ctx context.Context, logger logr.Logger) (req writeback.Request, plan writeback.Plan, err error) {
+func (w *Writing) prepare(ctx context.Context, approved bool, logger logr.Logger) (req writeback.Request, plan writeback.Plan, err error) {
 	if w.Blocked != nil {
 		return req, plan, &skipError{blockCode(w.Blocked.Reason), w.Blocked.Message}
 	}
-	if code, message := applyBlocker(w.Tailoring); code != "" {
+	if code, message := applyBlocker(w.Tailoring); code != "" && (!approved || code != SkipKillsUnread) {
 		return req, plan, &skipError{code, message}
 	}
 	return w.Engine.PrepareWriteBack(ctx, w.Tailoring, w.Atelier, liveFromAnalysis(w.Tailoring), logger)
@@ -624,7 +630,7 @@ func (s *Service) applyInFleet(ctx context.Context, w plannedWrite, item *ApplyI
 		if edited(now.Tailoring, w.Tailoring) {
 			return errors.New(editedMessage)
 		}
-		req, plan, err := now.prepare(ctx, logger)
+		req, plan, err := now.prepare(ctx, false, logger)
 		if err != nil {
 			return fmt.Errorf("nothing was written: %w", err)
 		}
