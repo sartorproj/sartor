@@ -58,7 +58,7 @@ const (
 	lastLength       = 2200
 	lastBytes        = 4000
 	severityCritical = "critical"
-	// unseenAtMost is how long the last words wait for the router to look at all alerts.
+	// unseenAtMost is how long a summary waits for the router to look at all alerts.
 	unseenAtMost = time.Minute
 	keepStorms   = 30 * 24 * time.Hour
 	stillFiring  = "Still firing"
@@ -206,8 +206,9 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	late := o.now.Sub(o.started) >= stormAtMost
 	over := o.ended || lately < stormLimit || late
 	closes := over && s.firing == 0 || late
-	if closes && s.unseen && o.now.Sub(o.due) < unseenAtMost {
-		return nil // Nothing changes the last words, and the router looks at the others in a moment.
+	if s.unseen && o.now.Sub(o.due) < unseenAtMost {
+		// Not every chat can change what it says, and the router looks at the others in a moment.
+		return nil
 	}
 	limits := t.limits(o.to.Destination)
 	post := o.needsPost(s, limits, over, closes)

@@ -418,7 +418,8 @@ func (r *rules) brokeItself(t *clusterchanges.Change) bool {
 		return true
 	}) && slices.ContainsFunc(r.e.Changes.Items, func(c clusterchanges.Change) bool {
 		since := first.Sub(c.At)
-		return c.Kind == clusterchanges.Rollout && r.triggers(&c) && own(&c) && c.At.After(t.At.Add(-time.Minute)) && since >= -time.Minute && since <= rightAfter
+		// Only the rollout of this change counts, and not that of a later restart.
+		return c.Kind == clusterchanges.Rollout && r.triggers(&c) && own(&c) && c.At.Sub(t.At).Abs() < time.Minute && since >= -time.Minute && since <= rightAfter
 	})
 }
 

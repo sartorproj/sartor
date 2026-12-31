@@ -518,3 +518,125 @@ func TestCause_ManyGaps(t *testing.T) {
 	w.investigated()
 	assert.Contains(t, w.content("alert/a/threads/").Text, "Changes in the cluster: Changes of ConfigMaps since")
 }
+
+const configOff = "INSERT INTO recorder_gaps (cluster_id, from_at, reason, kinds) SELECT id, now() - interval '3 hours', 'off', '{config}' FROM clusters"
+
+// Changes that must not be likely while ConfigMaps aren't recorded.
+func TestCause_RestartIsNotItsRollout(t *testing.T) {
+	const restart = `[{"path": "spec.template.metadata.annotations[kubectl.kubernetes.io/restartedAt]", "before": "a", "after": "b"}]`
+	for name, before := range map[string]func(w *world){
+		"it ran well for 15 minutes, failed, and was restarted at once": func(w *world) {
+			w.change(clusterchanges.Spec, 27*time.Minute, "", "", image)
+			w.change(clusterchanges.Rollout, 27*time.Minute, "Started", "", "[]")
+			w.change(clusterchanges.Rollout, 26*time.Minute, "Completed", "", "[]")
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "Back-off", "[]")
+			w.change(clusterchanges.Spec, 11*time.Minute+30*time.Second, "", "", restart)
+			w.change(clusterchanges.Rollout, 11*time.Minute+30*time.Second, "Started", "", "[]")
+		},
+		"a restart 10 minutes after the change": func(w *world) {
+			w.change(clusterchanges.Spec, 25*time.Minute, "", "", image)
+			w.change(clusterchanges.Rollout, 25*time.Minute, "Started", "", "[]")
+			w.change(clusterchanges.Rollout, 24*time.Minute, "Completed", "", "[]")
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", restart)
+			w.change(clusterchanges.Rollout, 14*time.Minute, "Started", "", image)
+			w.change(clusterchanges.Rollout, 14*time.Minute, "Started", "", "[]")
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "Back-off", "[]")
+		},
+		"a restart with the rollout first": func(w *world) {
+			w.change(clusterchanges.Spec, 25*time.Minute, "", "", image)
+			w.change(clusterchanges.Rollout, 25*time.Minute, "Started", "", "[]")
+			w.change(clusterchanges.Rollout, 14*time.Minute, "Started", "", "[]")
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", restart)
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "Back-off", "[]")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.cluster()
+			w.signals(quiet())
+			before(w)
+			w.exec(configOff)
+			e := w.investigated()
+			t.Log(causeText(&e.Cause))
+			assert.NotEqual(t, Likely, e.Cause.Confidence)
+		})
+	}
+}
+
+// A critical alert that the router has to look at again while a summary is posted.
+func TestStorm_NamesAlertThatRouterHadToLookAt(t *testing.T) {
+	for _, chat := range []string{"threads", "plain"} {
+		t.Run(chat, func(t *testing.T) {
+			w := newWorld(t)
+			w.cluster()
+			w.route("r", 1, to(chat, "ops"))
+			for i := range 22 {
+				w.alert(fmt.Sprintf("a%02d", i), time.Minute)
+			}
+			w.told()
+			// Its evidence was just collected.
+			w.exec("UPDATE alert_watches SET due_at = now() WHERE alert_id = 'a20'")
+			w.exec("UPDATE alert_storms SET refresh_at = now()")
+			require.NoError(t, w.storms(t.Context()))
+			first := ""
+			for range 3 {
+				w.exec("UPDATE alert_storms SET told_at = now() - interval '1 hour'")
+				w.refresh()
+				for _, k := range w.waiting() {
+					first += k + "\n"
+				}
+			}
+			t.Log(first)
+			all := ""
+			for _, key := range []string{"storm/1/" + chat + "/ops", "storm/1/" + chat + "/ops/2"} {
+				all += w.content(key).Text
+			}
+			assert.Contains(t, all, "a20", "it is only a number for up to 3 hours")
+		})
+	}
+}
+
+// Every critical alert is named at the end, whatever happened to it in between.
+func TestStorm_AllCriticalAreNamed(t *testing.T) {
+	for _, chat := range []string{"threads", "plain"} {
+		t.Run(chat, func(t *testing.T) {
+			w := newWorld(t)
+			w.cluster()
+			w.route("r", 1, to(chat, "ops"))
+			for i := range 150 {
+				w.alert(fmt.Sprintf("a%03d", i), time.Minute, "title = repeat('&', 100) || id")
+			}
+			w.told()
+			w.refresh()
+			w.exec("UPDATE alerts SET state = 'resolved', ended_at = now() WHERE id >= 'a040' AND id < 'a120'")
+			w.exec("UPDATE alerts SET state = 'lost', ended_at = now() WHERE id >= 'a120' AND id < 'a130'")
+			w.exec("UPDATE alerts SET severity = 'warning' WHERE id >= 'a130' AND id < 'a135'")
+			w.look()
+			w.fireAgain("a050")
+			w.exec("UPDATE alert_storms SET started_at = now() - interval '3 hours', refresh_at = now() - interval '5 minutes'")
+			more, err := w.Troubleshooter.route(t.Context())
+			require.NoError(t, err)
+			t.Log("more", more)
+			w.look()
+			w.look()
+			for _, m := range w.waiting() {
+				if strings.HasPrefix(m, "storm") {
+					t.Log(m)
+				}
+			}
+			t.Log(w.number("SELECT count(*) FROM alert_storms"), w.number("SELECT count(*) FROM alert_storms WHERE refresh_at IS NOT NULL"))
+			var text strings.Builder
+			for i := 1; i < 40; i++ {
+				text.WriteString(w.content(fmt.Sprintf("storm/1/%s/ops/over/%d", chat, i)).Text)
+				text.WriteString(w.content(fmt.Sprintf("storm/1/%s/ops/2/over/%d", chat, i)).Text)
+			}
+			for i := 20; i < 150; i++ {
+				id := fmt.Sprintf("a%03d", i)
+				own := w.number("SELECT count(*) FROM messages WHERE alert_id = $1", id)
+				if !strings.Contains(text.String(), id) && own == 0 && (i < 130 || i >= 135) {
+					t.Errorf("%s is nowhere", id)
+				}
+			}
+		})
+	}
+}
