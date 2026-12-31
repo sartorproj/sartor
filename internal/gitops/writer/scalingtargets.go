@@ -144,6 +144,17 @@ func ReadScalingTargets(content []byte, place AutoscalerPlace) ([]ScalingTarget,
 	return out, nil
 }
 
+// AutoscalerName returns what the manifest calls the autoscaler, or "" when
+// something else has its targets, such as Helm values. It can differ from the name
+// in the cluster, for example by a prefix of Kustomize.
+func AutoscalerName(content []byte, place AutoscalerPlace) string {
+	l, err := findTargetList(content, place)
+	if err != nil {
+		return ""
+	}
+	return l.name
+}
+
 // SetScalingTargets changes targets that the file has, and nothing else. An
 // error is a *TargetsError.
 func SetScalingTargets(content []byte, place AutoscalerPlace, targets []ScalingTarget) (*FluxResult, error) {
@@ -197,6 +208,8 @@ func ofContainer(name string) string {
 
 // targetList is the list of metrics of an HPA or triggers of a ScaledObject.
 type targetList struct {
+	// name is that of the manifest, or "".
+	name string
 	placeEditor
 	outer *yamlFile
 	// embed writes a changed text value back to the file it is in.
@@ -323,6 +336,7 @@ func (l *targetList) inManifest(place AutoscalerPlace) error {
 	}
 	l.placeEditor = placeEditor{file: l.outer, root: doc, shared: sharedNodes(doc)}
 	l.at = fieldPlace("spec", listField(place.Kind))
+	l.name = scalarValue(findKey(findKey(doc, "metadata"), nameKey))
 	return nil
 }
 

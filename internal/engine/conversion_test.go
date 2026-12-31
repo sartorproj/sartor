@@ -388,15 +388,20 @@ func TestCheckTargets_OpenPRBranch(t *testing.T) {
 			branchFiles:   map[string]string{"apps/web.yaml": deployOnly},
 			wantState:     autoscalingv1alpha1.TargetNotConvertible,
 			wantReason:    writer.ReasonAutoscalerNotInGit,
-			wantInMessage: "Update or close merge request !18",
+			wantInMessage: "Update its branch sartor/apps/web from main, or merge or close it.",
 		},
 		"HPA renamed on main, old name on open MR branch": {
 			hpaName:       "web-v2",
 			mainFiles:     map[string]string{"apps/web.yaml": withHPA("web-v2")},
-			branchFiles:   map[string]string{"apps/web.yaml": "apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: web\nspec:\n  metrics:\n  - type: Resource\n    resource:\n      name: cpu\n      target:\n        type: Utilization\n        averageUtilization: 70\n"},
+			branchFiles:   map[string]string{"apps/web.yaml": withHPA("web")},
 			wantState:     autoscalingv1alpha1.TargetNotConvertible,
 			wantReason:    writer.ReasonAutoscalerNotInGit,
 			wantInMessage: "merge request !18",
+		},
+		"another name in the manifest than in the cluster": {
+			hpaName:     "prod-web",
+			mainFiles:   map[string]string{"apps/web.yaml": withHPA("web")},
+			branchFiles: map[string]string{"apps/web.yaml": withHPA("web")},
 		},
 		"open MR branch has the HPA": {
 			hpaName:     "web",

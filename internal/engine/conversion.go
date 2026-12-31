@@ -111,6 +111,7 @@ func (e *Engine) checkTargets(
 		return refused(writer.ReasonNotEditable, err.Error())
 	}
 	var inGit []writer.ScalingTarget
+	var nameInGit string
 	readWith := func(fn func(provider.Provider) error) error {
 		run := func() error {
 			p, err := e.GitProvider(ctx, atelier)
@@ -126,7 +127,7 @@ func (e *Engine) checkTargets(
 	}
 	err = readWith(func(p provider.Provider) error {
 		var rerr error
-		inGit, rerr = writeback.ReadTargets(ctx, p, req, live[0].Kind, live[0].Name)
+		inGit, nameInGit, rerr = writeback.ReadTargets(ctx, p, req, live[0].Kind, live[0].Name)
 		return rerr
 	})
 	var why *writer.TargetsError
@@ -140,22 +141,29 @@ func (e *Engine) checkTargets(
 		return waiting(analysis.ReasonGitDiffersFromCluster, fmt.Sprintf(
 			"%s, so a change isn't applied yet or somebody has edited the autoscaler in the cluster.", message))
 	}
-	if branch := openBranch(t, atelier); branch != "" && branch != req.BaseBranch {
-		openReq := req
+	if branch := openBranch(t, atelier); branch != "" {
+		openReq, name := req, ""
 		openReq.BaseBranch = branch
-		err = readWith(func(p provider.Provider) error {
-			_, rerr := writeback.ReadTargets(ctx, p, openReq, live[0].Kind, live[0].Name)
+		err = readWith(func(p provider.Provider) (rerr error) {
+			_, name, rerr = writeback.ReadTargets(ctx, p, openReq, live[0].Kind, live[0].Name)
 			return rerr
 		})
-		pr := PullRequestWording(&t.Status).Numbered(t.Status.PRNumber)
+		w := PullRequestWording(&t.Status)
+		number := w.Numbered(t.Status.PRNumber)
+		problem := ""
 		switch {
 		case errors.As(err, &why):
-			return refused(why.Reason, fmt.Sprintf(
-				"%s on %s's branch %s: %s Update or close %s to convert the scaling target.",
-				req.AutoscalerPath(), pr, branch, why.Message, pr))
+			problem = why.Message
 		case err != nil:
-			return waiting(analysis.ReasonGitUnavailable, fmt.Sprintf(
-				"The targets on %s's branch %s can't be checked now: %v", pr, branch, err))
+			return waiting(analysis.ReasonGitUnavailable, fmt.Sprintf("The targets on the branch of %s can't be read now: %v", number, err))
+		case name != nameInGit:
+			why, problem = &writer.TargetsError{Reason: writer.ReasonAutoscalerNotInGit}, fmt.Sprintf(
+				"The %s is called %s there and %s on %s.", live[0].Kind, name, nameInGit, req.BaseBranch)
+		}
+		if problem != "" {
+			return refused(why.Reason, fmt.Sprintf(
+				"The scaling target can't be written to the open %s. %s: %s Update its branch %s from %s, or merge or close it. Until then, requests are sized for the percentage.",
+				number, openReq.AutoscalerPath(), problem, branch, req.BaseBranch))
 		}
 	}
 	other, err := e.sharesTargets(ctx, t, atelier, req, live[0].Name)
@@ -401,6 +409,21 @@ func autoscalerEdit(t *autoscalingv1alpha1.Tailoring, path string, plan writebac
 		out.Converted = &autoscalingv1alpha1.ChangeAutoscaling{Path: path, Targets: converted}
 	}
 	return out
+}
+
+// backInItsFile lets a request that only takes targets back do it in the file where
+// the open pull request changed them. The settings can name another one by now.
+func backInItsFile(t *autoscalingv1alpha1.Tailoring, req *writeback.Request) {
+	c := openChange(&t.Status)
+	if req.Autoscaler == nil || req.Autoscaler.Converted != nil || c == nil || c.Autoscaling == nil || c.Autoscaling.Path == req.AutoscalerPath() {
+		return
+	}
+	file := autoscalingv1alpha1.AutoscalerWriteBack{}
+	if req.AutoscalerFile != nil {
+		file = *req.AutoscalerFile
+	}
+	file.Path = c.Autoscaling.Path
+	req.AutoscalerFile = &file
 }
 
 // targetsNotLive describes the first scaling target of a change that the

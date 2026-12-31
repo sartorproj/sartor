@@ -125,7 +125,7 @@ func TestApply_ScalingTargets(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			p := fake.New("main", tt.files)
-			have, err := ReadTargets(ctx, p, tt.req, target.Kind, target.Name)
+			have, _, err := ReadTargets(ctx, p, tt.req, target.Kind, target.Name)
 			require.NoError(t, err)
 			require.Len(t, have, 1)
 			assert.Equal(t, "70%", have[0].String())
@@ -252,7 +252,7 @@ func TestReadTargets_Refuses(t *testing.T) {
 		"chart with percentage": {helm, helmValues + "autoscaling: {targetCPUUtilizationPercentage: 70}\n", writer.ReasonPercentageOnly, "in autoscaling.targetCPUUtilizationPercentage"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ReadTargets(context.Background(), fake.New("main", map[string]string{workloadFile: tt.content}), tt.req, autoscalingv1alpha1.AutoscalerKindHPA, "api")
+			_, _, err := ReadTargets(context.Background(), fake.New("main", map[string]string{workloadFile: tt.content}), tt.req, autoscalingv1alpha1.AutoscalerKindHPA, "api")
 			var why *writer.TargetsError
 			require.ErrorAs(t, err, &why)
 			assert.Equal(t, tt.reason, why.Reason)

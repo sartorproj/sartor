@@ -229,6 +229,7 @@ func (e *Engine) prepareWriteBack(
 	leaveWaiting(tailoring, &plan)
 	req.Updates = plan.Updates
 	req.Autoscaler = autoscalerEdit(tailoring, req.AutoscalerPath(), plan)
+	backInItsFile(tailoring, &req)
 	if err := req.CheckContainers(); err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
 	}

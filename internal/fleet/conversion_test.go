@@ -82,12 +82,14 @@ type scaled struct {
 	workload  *appsv1.Deployment
 	hpa       *autoscalingv2.HorizontalPodAutoscaler
 	cpu       atomic.Pointer[string]
+	// usage is that of a pod, in cores.
+	usage float64
 }
 
 // newScaled returns pods that request 200m and an HPA that adds pods at 50% of
 // it. They are only known from a policy without a Tailoring.
 func newScaled(t *testing.T, withTailoring bool) *scaled {
-	s := &scaled{fixture: newFixture(t), name: unnamed, workload: deployment("api")}
+	s := &scaled{fixture: newFixture(t), name: unnamed, usage: 0.1, workload: deployment("api")}
 	s.git = s.fixture.git()
 	s.git.SetFile("main", hpaFile, hpaManifest)
 	s.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("1440h"))
@@ -149,9 +151,9 @@ func (s *scaled) run() {
 // reports is what the running pods request and the HPA reports then.
 func (s *scaled) reports(cpu string) {
 	s.cpu.Store(&cpu)
-	percent := int32(100 * 0.1 / new(resource.MustParse(cpu)).AsApproximateFloat64())
+	percent := int32(100 * s.usage / new(resource.MustParse(cpu)).AsApproximateFloat64())
 	s.hpa.Status.CurrentMetrics = []autoscalingv2.MetricStatus{{Type: autoscalingv2.ResourceMetricSourceType, Resource: &autoscalingv2.ResourceMetricStatus{
-		Name: corev1.ResourceCPU, Current: autoscalingv2.MetricValueStatus{AverageUtilization: &percent, AverageValue: new(resource.MustParse("100m"))},
+		Name: corev1.ResourceCPU, Current: autoscalingv2.MetricValueStatus{AverageUtilization: &percent, AverageValue: resource.NewMilliQuantity(int64(1000*s.usage), resource.DecimalSI)},
 	}}}
 }
 
@@ -426,4 +428,93 @@ func TestConversion_Apply(t *testing.T) {
 	got := a.apply(true)
 	assert.Equal(t, service.ResultApplied, got.Result, got.Message)
 	assert.Equal(t, "Unchanged", got.Outcome)
+}
+
+// TestConversion_OpenPullRequest has a pull request that was opened before the
+// target could be converted, or whose target can't stay converted.
+func TestConversion_OpenPullRequest(t *testing.T) {
+	renamed := strings.Replace(hpaManifest, "{name: api}", "{name: api-v2}", 1)
+	inWorkload := manifest + "---\n" + hpaManifest
+	t.Run("the autoscaler is added to the target branch", func(t *testing.T) {
+		t.Parallel()
+		s := newScaled(t, true)
+		s.tailoring.Spec.WriteBack.Autoscaler = nil
+		s.east.Send(t, s.objects()...)
+		s.run()
+		status := s.pullRequest()
+		assert.Equal(t, writer.ReasonAutoscalerNotInGit, conversionTarget(t, status).Reason)
+		before, _ := s.git.File(status.BranchName, "east.yaml")
+
+		s.git.SetFile("main", "east.yaml", inWorkload)
+		for range 3 {
+			status = s.after(61*24*time.Hour, "it isn't refused", func(s *autoscalingv1alpha1.TailoringStatus) bool {
+				return conversionTarget(t, s).State == autoscalingv1alpha1.TargetNotConvertible
+			})
+			message := conversionTarget(t, status).Message
+			assert.Contains(t, message, fmt.Sprintf("pull request #%d", status.PRNumber))
+			assert.Contains(t, message, "Update its branch "+status.BranchName+" from main")
+			assert.NotEqual(t, engine.ReasonWriteBackFailed, readyCondition(t, status).Reason)
+		}
+		content, _ := s.git.File(status.BranchName, "east.yaml")
+		assert.Equal(t, before, content)
+		assert.Len(t, s.git.PullRequests(), 1)
+		assert.Equal(t, 1, s.git.Commits())
+
+		s.git.SetFile(status.BranchName, "east.yaml", content+"---\n"+hpaManifest)
+		status = s.after(61*24*time.Hour, "it isn't converted", func(s *autoscalingv1alpha1.TailoringStatus) bool {
+			return s.Changes[0].Autoscaling != nil
+		})
+		content, _ = s.git.File(status.BranchName, "east.yaml")
+		assert.Contains(t, content, "averageValue: 100m")
+		assert.Contains(t, content, "cpu: 120m")
+		assert.Len(t, s.git.PullRequests(), 1)
+	})
+
+	for name, tt := range map[string]struct {
+		change func(s *scaled, branch string)
+		// file has the content the branch must end with.
+		file, content string
+	}{
+		"another path": {func(s *scaled, _ string) {
+			s.git.SetFile("main", "other.yaml", hpaManifest)
+			s.tailoring.Spec.WriteBack.Autoscaler.Path = "other.yaml"
+			s.east.Send(s.t, s.objects()...)
+		}, hpaFile, hpaManifest},
+		"removed from the target branch": {func(s *scaled, _ string) {
+			s.git.SetFile("main", hpaFile, manifest)
+		}, hpaFile, hpaManifest},
+		"removed from both": {func(s *scaled, branch string) {
+			s.git.SetFile("main", hpaFile, manifest)
+			s.git.SetFile(branch, hpaFile, manifest)
+		}, hpaFile, manifest},
+		"renamed on the target branch": {func(s *scaled, _ string) {
+			s.git.SetFile("main", hpaFile, renamed)
+		}, hpaFile, hpaManifest},
+		"renamed in the pull request": {func(s *scaled, branch string) {
+			s.git.SetFile(branch, hpaFile, inFile(renamed))
+		}, hpaFile, renamed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newScaled(t, true)
+			s.run()
+			status := s.pullRequest()
+			require.NotNil(t, status.Changes[0].Autoscaling)
+			tt.change(s, status.BranchName)
+			status = s.after(61*24*time.Hour, "it isn't taken back", func(s *autoscalingv1alpha1.TailoringStatus) bool {
+				return s.Changes[0].Autoscaling == nil
+			})
+			for range 2 {
+				assert.NotEqual(t, engine.ReasonWriteBackFailed, readyCondition(t, status).Reason, readyCondition(t, status).Message)
+				assert.Equal(t, autoscalingv1alpha1.TargetNotConvertible, conversionTarget(t, status).State)
+				content, _ := s.git.File(status.BranchName, tt.file)
+				assert.Equal(t, tt.content, content)
+				content, _ = s.git.File(status.BranchName, "east.yaml")
+				assert.Contains(t, content, "cpu: "+cpuRequest(t, status))
+				status = s.after(61*24*time.Hour, "no analysis", func(*autoscalingv1alpha1.TailoringStatus) bool { return true })
+			}
+			assert.Len(t, s.git.PullRequests(), 1)
+			assert.LessOrEqual(t, s.git.Commits(), 2)
+		})
+	}
 }

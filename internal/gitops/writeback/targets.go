@@ -101,20 +101,24 @@ func (r Request) autoscalerPlace(kind autoscalingv1alpha1.AutoscalerKind, name s
 }
 
 // ReadTargets returns the cpu and memory targets of an autoscaler on the base
-// branch. A *writer.TargetsError says why they can't be changed there.
-func ReadTargets(ctx context.Context, p provider.Provider, req Request, kind autoscalingv1alpha1.AutoscalerKind, name string) ([]writer.ScalingTarget, error) {
+// branch, and its name in the manifest if it has one. A *writer.TargetsError says
+// why they can't be changed there.
+func ReadTargets(
+	ctx context.Context, p provider.Provider, req Request, kind autoscalingv1alpha1.AutoscalerKind, name string,
+) ([]writer.ScalingTarget, string, error) {
 	place, path := req.autoscalerPlace(kind, name), req.AutoscalerPath()
 	content, err := p.GetFileContent(ctx, req.Repository, path, req.BaseBranch)
 	if errors.Is(err, provider.ErrNotFound) {
-		return nil, &writer.TargetsError{Reason: writer.ReasonAutoscalerNotInGit, Message: fmt.Sprintf("There is no file %s on the branch %s.", path, req.BaseBranch)}
+		return nil, "", &writer.TargetsError{Reason: writer.ReasonAutoscalerNotInGit, Message: fmt.Sprintf("There is no file %s on the branch %s.", path, req.BaseBranch)}
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if place.ValuePath == "" && req.helmValues() && path == req.Path {
-		return nil, req.unknownPlace(content)
+		return nil, "", req.unknownPlace(content)
 	}
-	return writer.ReadScalingTargets(content, place)
+	targets, err := writer.ReadScalingTargets(content, place)
+	return targets, writer.AutoscalerName(content, place), err
 }
 
 // unknownPlace says what to do when it isn't known where Helm values have the
@@ -143,6 +147,9 @@ func readFiles(ctx context.Context, p provider.Provider, req Request, ref, name 
 	for _, path := range slices.Compact(paths) {
 		content, err := p.GetFileContent(ctx, req.Repository, path, ref)
 		if errors.Is(err, provider.ErrNotFound) {
+			if path != req.Path && req.Autoscaler.Converted == nil {
+				continue
+			}
 			return nil, fmt.Errorf("%s@%s: %w", path, name, provider.ErrNotFound)
 		}
 		if err != nil {
@@ -188,11 +195,19 @@ func editTargets(content []byte, req Request) ([]byte, []string, error) {
 	}
 	place := req.autoscalerPlace(a.Kind, a.Name)
 	have, err := writer.ReadScalingTargets(content, place)
+	// Without the autoscaler or its list there is nothing to take back.
+	if gone := new(writer.TargetsError); a.Converted == nil && errors.As(err, &gone) &&
+		(gone.Reason == writer.ReasonAutoscalerNotInGit || gone.Reason == writer.ReasonListNotInFile) {
+		return content, nil, nil
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	targets := make([]writer.ScalingTarget, 0, len(a.Edits))
 	for _, e := range a.Edits {
+		if a.Converted == nil && !slices.ContainsFunc(have, func(t writer.ScalingTarget) bool { return t.Resource == e.To.Resource && t.Container == e.To.Container }) {
+			continue
+		}
 		for _, t := range have {
 			if t.Resource == e.To.Resource && t.Container == e.To.Container && !slices.ContainsFunc(append(e.From, e.To), t.Equal) {
 				return nil, nil, fmt.Errorf("%w: the %s target of %s %s is %s, and not %s", ErrTargetEdited, t.Resource, a.Kind, a.Name, t, joinTargets(e.From))

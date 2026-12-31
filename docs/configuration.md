@@ -629,6 +629,8 @@ With `convert`, a pull request replaces the percentage with the fixed value and 
 - **After the merge,** Sartor checks that the requests and the targets are live before the [verification](api-reference.md#verification-after-the-merge) starts. The condition `AutoscalerNotUpdated` warns when only the requests are.
 - **What people change stays.** When somebody edits the target in the open pull request, Sartor writes nothing to it any more, and `Ready` has the reason `ScalingTargetEdited`. Merge or close it then, or set the target back. An autoscaler that is edited in the cluster has to be the same in Git again before anything is converted.
 
+**The open pull request counts too.** A target is only converted when it is also on the branch of the pull request, under the same name. When you add the autoscaler to the target branch while a pull request is open, its branch doesn't have it yet. The workload is then sized as with `keep`, and the message of the target names the pull request. Update its branch from the target branch, or merge or close it. Sartor doesn't update the branch itself. When a target is already converted there and the autoscaler is then removed, renamed or moved to another file, the pull request gets the percentage back, in the file where it was changed.
+
 A ScaledObject is changed itself, not the HPA that KEDA makes from it.
 
 #### The file of the autoscaler
