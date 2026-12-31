@@ -113,22 +113,30 @@ var said = func() map[string]bool {
 func Log(line string) (clean string, removed int) {
 	l := logLine{text: line}
 	l.keys()
-	l.replace(quotedAddressRE, 1, nil)
-	l.replace(webhookRE, 0, nil)
-	l.replace(dsnRE, 1, nil)
+	if l.has("parse", "invalid") {
+		l.replace(quotedAddressRE, 1, nil)
+	}
+	if l.has("://") {
+		l.replace(webhookRE, 0, nil)
+	}
+	if l.has("@tcp(", "@tcp6(", "@udp(", "@unix(") {
+		l.replace(dsnRE, 1, nil)
+	}
 	l.addresses()
-	l.text = messageURLRE.ReplaceAllStringFunc(l.text, func(raw string) string {
-		address := strings.TrimRight(raw, `.,:;)]}\`)
-		out := URL(address)
-		switch out {
-		case address:
-			return raw
-		case "":
-			out = placeholder
-		}
-		l.removed++
-		return out + raw[len(address):]
-	})
+	if l.has("://") {
+		l.text = messageURLRE.ReplaceAllStringFunc(l.text, func(raw string) string {
+			address := strings.TrimRight(raw, `.,:;)]}\`)
+			out := URL(address)
+			switch out {
+			case address:
+				return raw
+			case "":
+				out = placeholder
+			}
+			l.removed++
+			return out + raw[len(address):]
+		})
+	}
 	l.values()
 
 	// The same with characters escaped for a URL, JSON or HTML.
@@ -158,7 +166,9 @@ var (
 
 // values removes what is recognised by its name or by how it looks.
 func (l *logLine) values() {
-	l.replace(botRE, 1, nil)
+	if l.has("/bot") {
+		l.replace(botRE, 1, nil)
+	}
 	if l.has("@") {
 		l.replace(oracleRE, 1, nil)
 		l.replace(oracleRE, 2, nil)
@@ -167,14 +177,18 @@ func (l *logLine) values() {
 	if l.has("@") {
 		l.replace(hostRE, 1, func(s string) bool { return !strings.HasSuffix(s, placeholder) })
 	}
-	l.replace(tokenRE, 0, nil)
+	if l.has("eyJ", "github_pat_", "glpat-", "gloas-", "gldt-", "glcbt-", "glsoat-", "gh") {
+		l.replace(tokenRE, 0, nil)
+	}
 	if l.has(tokenParts...) {
 		l.replace(moreTokensRE, 0, nil)
 	}
-	l.replace(logAuthRE, 1, nil)
-	l.replace(basicRE, 1, func(s string) bool {
-		return strings.ContainsAny(s, "0123456789=") && strings.ToLower(s) != s && strings.ToUpper(s) != s
-	})
+	if lowered := lowerASCII(l.text); strings.Contains(lowered, "bearer") || strings.Contains(lowered, "basic") {
+		l.replace(logAuthRE, 1, nil)
+		l.replace(basicRE, 1, func(s string) bool {
+			return strings.ContainsAny(s, "0123456789=") && strings.ToLower(s) != s && strings.ToUpper(s) != s
+		})
+	}
 	if l.has("@") {
 		l.replace(emailRE, 0, func(s string) bool {
 			user, _, _ := strings.Cut(s, "@")
@@ -186,21 +200,51 @@ func (l *logLine) values() {
 }
 
 // MayBeKeyEdge is a fast check that is false for most lines without the beginning or
-// the end of a private key.
+// the end of a private key: all of them have a P.
 func MayBeKeyEdge[T string | []byte](line T) bool {
-	for _, part := range []string{"PRIVATE", "PuTTY-", "Private-MAC"} {
-		if bytes.Contains([]byte(line), []byte(part)) {
+	switch v := any(line).(type) {
+	case string:
+		return mayBeKeyEdge(v, strings.IndexByte, strings.HasPrefix)
+	case []byte:
+		return mayBeKeyEdge(v, bytes.IndexByte, bytes.HasPrefix)
+	}
+	return false
+}
+
+func mayBeKeyEdge[T string | []byte](line T, indexByte func(T, byte) int, hasPrefix func(T, T) bool) bool {
+	for from := 0; from < len(line); {
+		at := indexByte(line[from:], 'P')
+		if at < 0 {
+			return false
+		}
+		at += from
+		rest := line[at:]
+		if hasPrefix(rest, T("PRIVATE")) || hasPrefix(rest, T("PuTTY-")) || hasPrefix(rest, T("Private-MAC")) {
 			return true
 		}
+		from = at + 1
 	}
 	return false
 }
 
 // InPrivateKey reports whether a private key has begun and not ended after this line,
-// if inside says the same of what is before it.
+// if inside says the same of what is before it. Only the last edge in it matters, and
+// the edge that contains the last BEGIN, END, PuTTY- or Private-MAC in it is that
+// edge, so the rule only has to look there.
 func InPrivateKey(line string, inside bool) bool {
 	if !MayBeKeyEdge(line) {
 		return inside
+	}
+	last := -1
+	for _, part := range []string{"BEGIN", "END", "PuTTY-", "Private-MAC"} {
+		if at := strings.LastIndex(line, part); at > last {
+			last = at
+		}
+	}
+	if from := max(0, last-8); last >= 0 {
+		if m := keyEdgeRE.FindStringSubmatchIndex(line[from:]); m != nil && m[0] <= last-from && last-from < m[1] {
+			return m[2] >= 0
+		}
 	}
 	for _, m := range keyEdgeRE.FindAllStringSubmatchIndex(line, -1) {
 		inside = m[2] >= 0
@@ -244,6 +288,9 @@ func Next(line string) Follows {
 	end := followedRE.FindStringSubmatchIndex(line)
 	if end == nil {
 		return FollowsNothing
+	}
+	if !(&logLine{text: lowerASCII(line[:end[0]])}).has(nameParts...) {
+		return FollowsNothing // No name of a secret ends here.
 	}
 	name := endNameRE.FindStringIndex(line[:end[0]])
 	if name == nil || otherNameRE.MatchString(line[:end[0]]) {
@@ -331,7 +378,9 @@ func (l *logLine) replace(re *regexp.Regexp, group int, secret func(string) bool
 
 // keys removes private keys, and what looks like a line of one.
 func (l *logLine) keys() {
-	l.replace(privateKeyRE, 0, nil)
+	if MayBeKeyEdge(l.text) {
+		l.replace(privateKeyRE, 0, nil)
+	}
 	var spans []span
 	for _, m := range base64RunRE.FindAllStringIndex(l.text, -1) {
 		s := l.text[m[0]:m[1]]
@@ -345,7 +394,7 @@ func (l *logLine) keys() {
 		switch {
 		case len(s) > 80, strings.IndexByte("_-.", before) >= 0 && before != 0, strings.IndexByte("_-", after) >= 0 && after != 0:
 		case !strings.ContainsAny(s, "0123456789"), strings.ToLower(s) == s, strings.ToUpper(s) == s:
-		case strings.TrimSpace(l.text[m[1]:]) != "" && strings.Count(s, "/") > 6:
+		case strings.TrimLeftFunc(l.text[m[1]:], unicode.IsSpace) != "" && strings.Count(s, "/") > 6:
 			// It is rather a path.
 		default:
 			spans = append(spans, span{m[0], m[1]})
@@ -808,8 +857,9 @@ func (l *logLine) cards() {
 			var digits string
 			for last := first; last < len(groups) && len(digits) < 16; last++ {
 				g := groups[last]
-				if size := g.end - g.start; last > first && (size < 4 || size > 6) {
-					break
+				size := g.end - g.start
+				if last > first && (size < 4 || size > 6) || len(digits)+size > 16 {
+					break // No card is longer, and a longer one isn't copied.
 				}
 				digits += l.text[g.start:g.end]
 				if isCard(digits) {

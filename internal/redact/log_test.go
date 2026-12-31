@@ -18,6 +18,7 @@ package redact
 
 import (
 	"encoding/base64"
+	mrand "math/rand"
 	"strings"
 	"testing"
 
@@ -221,6 +222,29 @@ func FuzzLog(f *testing.F) {
 			t.Errorf("a password after %q stays", line)
 		}
 	})
+}
+
+// A short, fixed run of the fuzz test, so that it is part of every test run.
+func TestLog_ShortFuzz(t *testing.T) {
+	r := mrand.New(mrand.NewSource(1))
+	fragments := []string{`password="x`, "token:[", "DE89", "4111 1111 ", `secret='\`, "a:b@tcp(", "--password ",
+		"-----BEGIN PRIVATE KEY-----", "aB3x", "%3D", "&quot;", "eyJhbGc", "x@y.de", "Authorization: Bearer ", "cookie:", "{", "}", "[", `\`, `"`, "'",
+		"\x1b[31m", "DE89370400440532013000", "4111111111111111", "p@ss:w@d", "https://u:p@h/x?y=1 "}
+	for i := range 3000 {
+		var b strings.Builder
+		for j, count := 0, 1+r.Intn(6); j < count; j++ {
+			b.WriteString(fragments[r.Intn(len(fragments))])
+		}
+		line := b.String()
+		clean, removed := Log(line)
+		if removed == 0 && clean != line {
+			t.Fatalf("iteration %d: %q became %q, which isn't counted", i, line, clean)
+		}
+		const secret = "Zq7-unlikely"
+		if clean, _ := Log(line + "\npassword=" + secret); !strings.Contains(line, "pass") && strings.Contains(clean, secret) {
+			t.Fatalf("iteration %d: a password after %q stays", i, line)
+		}
+	}
 }
 
 func BenchmarkLog(b *testing.B) {

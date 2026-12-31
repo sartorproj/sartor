@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	mrand "math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -432,6 +433,84 @@ func FuzzTail(f *testing.F) {
 			t.Errorf("a key stays in %q", texts(logs))
 		}
 	})
+}
+
+func TestWithoutControls(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain text":         "plain text",
+		"\x1b[31mred\x1b[0m": "red",
+		"\x1b[31;1mX":        "X",
+		"\x1b[31":            "31", // No end: the ESC and the [ go, the rest stays.
+		"\x1b]0;title\x07b":  "b",
+		"\x1b]0;title":       "",
+		"\x1b]t\x1b\\b":      "b",
+		"\x1bPdata\x1b\\b":   "b",
+		"\x1bPa\x1bXb":       "", // ESC X in it is not its end, and starts one of its own.
+		"\x1b":               "",
+		"\x1bm":              "",
+		"\u009b31mX":         "X",
+		"\u009b31":           "31",
+		"a\tb\rc":            "a\tb c",
+		"a\x7fb":             "ab",
+		"a\u200bb":           "ab",
+		"a\x00b":             "ab",
+		"\x1b[31m\x1b[0mab":  "ab",
+	} {
+		assert.Equal(t, want, withoutControls(in, ""), "%q", in)
+	}
+	assert.Equal(t, " red ", withoutControls("\x1b[31mred\x1b[0m", " "))
+	assert.Equal(t, " b", withoutControls("\x1b]0;t\x07b", " "))
+}
+
+// Lines are cleaned newest first, and only so much of them. What is left is shortened,
+// not missing altogether.
+func TestReader_CleanBudget(t *testing.T) {
+	long := strings.Repeat("password=x ", 2900)
+	lines := make([]line, 0, 17)
+	at := time.Now()
+	for i := range 16 {
+		lines = append(lines, line{at: at.Add(time.Duration(i) * time.Second), text: long})
+	}
+	lines = append(lines, line{at: at.Add(16 * time.Second), text: "newest"})
+	out, err := (&tail{lines: lines}).clean(t.Context(), 200, 1<<30)
+	require.NoError(t, err)
+	assert.True(t, out.GetTruncated())
+	assert.Len(t, out.Lines, 1+(maxCleanBytes-len("newest"))/len(long))
+	assert.Equal(t, "newest", texts(out)[len(texts(out))-1], "the newest lines are there")
+	assert.NotContains(t, texts(out)[0], "password=x")
+}
+
+// A log that goes on and on is not read to its end.
+func TestReader_ReadCap(t *testing.T) {
+	var b strings.Builder
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	for i := 0; b.Len() <= maxRead; i++ {
+		fmt.Fprintf(&b, "%s x%d\n", stamp, i)
+	}
+	tail, err := readTail(t.Context(), strings.NewReader(b.String()), time.Now().Add(-time.Hour), time.Now().Add(time.Hour), 202)
+	require.NoError(t, err)
+	assert.True(t, tail.more)
+	assert.Len(t, tail.lines, 202)
+}
+
+// A short, fixed run of the fuzz test, so that it is part of every test run.
+func TestReader_ShortFuzz(t *testing.T) {
+	r := mrand.New(mrand.NewSource(1))
+	wraps := []string{"", " ", `{"msg":"`, `"}`, "level=info msg=\"", "\"", "'", "\x1b[31m", "\x1b[0m", " | app-1", "password=", "%3D", "&quot;", "aB3x", "Zq7"}
+	for i := range 500 {
+		secret := fmt.Sprintf("unlikely-%d", i)
+		before, after := wraps[r.Intn(len(wraps))], wraps[r.Intn(len(wraps))]
+		lines := []string{
+			before + "-----BEGIN PRIVATE KEY-----" + after,
+			before + secret + after,
+			before + "-----END PRIVATE KEY-----" + after,
+		}
+		tail, err := readTail(t.Context(), strings.NewReader(logOf(lines...)), time.Now().Add(-time.Minute), time.Now().Add(time.Minute), 10)
+		require.NoError(t, err)
+		logs, err := tail.clean(t.Context(), 10, 64<<10)
+		require.NoError(t, err)
+		assert.NotContains(t, strings.Join(texts(logs), "\n"), secret, "iteration %d: %q", i, lines)
+	}
 }
 
 // For a time that is over, what came later is read too, but isn't sent.

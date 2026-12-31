@@ -42,7 +42,11 @@ const (
 	maxWhole = 32 << 10
 	// maxHeld is how much of a log is in memory, and maxRead how much of it is read.
 	maxHeld = 2 << 20
-	maxRead = 32 << 20
+	maxRead = 8 << 20
+	// maxCleanBytes is how much of the newest lines is cleaned. Cleaning is the costly
+	// part, and a container that floods its log with lines that are costly to clean must
+	// not keep the agent busy until the read times out and sends nothing.
+	maxCleanBytes = 256 << 10
 	// smallestPart is less than what any container runtime writes at once of a long line,
 	// and cutFrom the least that one does: CRI-O 8 KiB, and the others 16 KiB.
 	smallestPart = 4 << 10
@@ -170,16 +174,22 @@ func readLine(r *bufio.Reader, see func([]byte)) (text []byte, size int, err err
 // clean returns the last lines that fit, without what may be secret or personal.
 func (t *tail) clean(ctx context.Context, maxLines, maxBytes int) (*agentv1.PodLogs, error) {
 	out := &agentv1.PodLogs{Truncated: t.more}
-	left := maxBytes
+	left, cleaned := maxBytes, 0
 	for _, l := range slices.Backward(t.lines) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		text, n := l.note, 0
-		switch {
-		case l.secret:
+		if l.secret {
 			n = 1
-		case text == "":
+		} else if text == "" {
+			// The newest lines were cleaned first. What is left is shortened rather
+			// than not read at all.
+			if cleaned+len(l.text) > maxCleanBytes {
+				out.Truncated = true
+				break
+			}
+			cleaned += len(l.text)
 			text, n = cleanLine(l.text)
 		}
 		if text = shorten(text, maxLineSize); len(out.Lines) == maxLines || len(text) > left {
@@ -226,9 +236,6 @@ func isBinary(s string) bool {
 }
 
 var (
-	// escapeRE matches the sequences of terminals, such as those for colours.
-	escapeRE = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[PX^_][^\x1b]*(?:\x1b\\)?|[ -/]*[0-~])?` +
-		`|\x{9b}[0-?]*[ -/]*[@-~]`)
 	// keyRunRE is a part of a private key, also with escaped line ends around it.
 	keyRunRE = regexp.MustCompile(`[A-Za-z0-9+/=]{16,}`)
 	digitRE  = regexp.MustCompile(`[0-9]`)
@@ -239,22 +246,119 @@ var (
 
 // withoutControls replaces what can't be seen, and what changes how the rest is shown.
 func withoutControls(s, with string) string {
-	if !strings.ContainsFunc(s, func(r rune) bool { return r != '\t' && (r < ' ' || r > '~') }) {
+	printable := true
+	for i := range len(s) {
+		if c := s[i]; c != '\t' && (c < ' ' || c > '~') {
+			printable = false
+			break
+		}
+	}
+	if printable {
 		return s
 	}
-	s = escapeRE.ReplaceAllString(s, with)
+	// Sequences of terminals begin with ESC or with CSI, and are the only ones that
+	// explain what follows them.
+	if strings.IndexByte(s, '\x1b') >= 0 || strings.Contains(s, "\u009b") {
+		s = stripEscapes(s, with)
+	}
 	var out strings.Builder
+	out.Grow(len(s))
 	for _, r := range s {
 		switch {
 		case r == '\r':
 			out.WriteByte(' ')
-		case r != '\t' && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp):
+		case r == '\t':
+			out.WriteByte('\t')
+		case r < 0x20 || r >= 0x7f && r <= 0x9f || r == 0x2028 || r == 0x2029 || unicode.In(r, unicode.Cf):
 			out.WriteString(with)
 		default:
 			out.WriteRune(r)
 		}
 	}
 	return out.String()
+}
+
+// stripEscapes replaces the sequences of terminals in s, such as those for colours, with with.
+func stripEscapes(s, with string) string {
+	var out strings.Builder
+	out.Grow(len(s))
+	start := 0
+	for i := 0; i < len(s); {
+		end, ok := escapeAt(s, i)
+		if !ok {
+			i++
+			continue
+		}
+		out.WriteString(s[start:i])
+		out.WriteString(with)
+		i, start = end, end
+	}
+	out.WriteString(s[start:])
+	return out.String()
+}
+
+// escapeAt returns where the sequence of terminals at i ends, if there is one. An
+// incomplete CSI is the ESC and the [, as the alternative for one character matches both.
+func escapeAt(s string, i int) (int, bool) {
+	if s[i] == '\x1b' {
+		if i+1 >= len(s) {
+			return i + 1, true
+		}
+		switch s[i+1] {
+		case '[':
+			if end, ok := scanCSI(s, i+2); ok {
+				return end, true
+			}
+			return i + 2, true
+		case ']':
+			j := i + 2
+			for j < len(s) && s[j] != 0x07 && s[j] != '\x1b' {
+				j++
+			}
+			if j < len(s) && s[j] == 0x07 {
+				j++
+			} else if j+1 < len(s) && s[j] == '\x1b' && s[j+1] == '\\' {
+				j += 2
+			}
+			return j, true
+		case 'P', 'X', '^', '_':
+			j := i + 2
+			for j < len(s) && s[j] != '\x1b' {
+				j++
+			}
+			if j+1 < len(s) && s[j] == '\x1b' && s[j+1] == '\\' {
+				j += 2
+			}
+			return j, true
+		default:
+			j := scanRange(s, i+1, 0x20, 0x2f)
+			if j < len(s) && 0x30 <= s[j] && s[j] <= 0x7e {
+				return j + 1, true
+			}
+			return i + 1, true
+		}
+	}
+	if s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9b {
+		return scanCSI(s, i+2)
+	}
+	return 0, false
+}
+
+// scanCSI returns where a CSI that begins at i ends, if it has an end.
+func scanCSI(s string, i int) (int, bool) {
+	j := scanRange(s, i, 0x30, 0x3f)
+	j = scanRange(s, j, 0x20, 0x2f)
+	if j < len(s) && 0x40 <= s[j] && s[j] <= 0x7e {
+		return j + 1, true
+	}
+	return 0, false
+}
+
+func scanRange(s string, i int, lo, hi byte) int {
+	for i < len(s) && lo <= s[i] && s[i] <= hi {
+		i++
+	}
+	return i
 }
 
 // earlier is what is known of a log up to a line, because redact.Log sees only one.
@@ -319,7 +423,7 @@ func (e *earlier) isValue(text string) (yes bool) {
 	case redact.FollowsValue:
 		// A sentence and what noValueRE matches are no value.
 		const sentence = 4
-		yes, ends = !blank && !noValueRE.MatchString(text) && len(strings.Fields(text)) < sentence, !blank
+		yes, ends = !blank && !noValueRE.MatchString(text) && fieldsUpTo(text, sentence) < sentence, !blank
 	case redact.FollowsPair:
 		yes, ends = pairValueRE.MatchString(text), true
 	case redact.FollowsList:
@@ -336,6 +440,24 @@ func (e *earlier) isValue(text string) (yes bool) {
 	}
 	e.follows, e.indent, e.items = redact.Next(text), indent, maxItems
 	return yes
+}
+
+// fieldsUpTo is how many words s has, but it counts no further than max.
+func fieldsUpTo(s string, max int) (n int) {
+	word := false
+	for _, r := range s {
+		switch {
+		case unicode.IsSpace(r):
+			word = false
+		case !word:
+			n++
+			if n >= max {
+				return n
+			}
+			word = true
+		}
+	}
+	return n
 }
 
 // leaveOutKey leaves out the lines of a private key that ends after them, and whose
