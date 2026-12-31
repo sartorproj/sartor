@@ -414,7 +414,7 @@ func TestIntegrations_Datadog(t *testing.T) {
 			assert.Equal(t, test.set, count)
 		})
 	}
-	assert.True(t, service.MetricsSourceSummaryOf(a).Connected)
+	assert.Equal(t, new(true), service.MetricsSourceSummaryOf(a).Connected)
 }
 
 func TestIntegrationEntry_CheckedAt(t *testing.T) {
