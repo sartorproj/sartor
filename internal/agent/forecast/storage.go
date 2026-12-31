@@ -74,6 +74,7 @@ type storedForecast struct {
 	Forecast []byte `json:"forecast"`
 	Changed  string `json:"changed,omitempty"`
 	Max      int32  `json:"max,omitempty"`
+	Other    string `json:"other,omitempty"`
 }
 
 func pieceOf(name types.NamespacedName) int {
@@ -89,7 +90,7 @@ func (s *Store) touch(name types.NamespacedName, soon bool) {
 }
 
 // loadAll is load that tries a few times while the API server doesn't answer. Without
-// the stored forecasts, the answer for each would be 0 pods.
+// the stored forecasts, there would be none for any of them.
 func (s *Store) loadAll(ctx context.Context) {
 	for try := 1; !s.load(ctx) && try < loadTries; try++ {
 		select {
@@ -167,7 +168,9 @@ func unpack(data []byte) (map[types.NamespacedName]*entry, error) {
 		if err := check(f); err != nil {
 			return nil, fmt.Errorf("the forecast for %s/%s: %w", f.GetNamespace(), f.GetScaledObject(), err)
 		}
-		out[types.NamespacedName{Namespace: f.GetNamespace(), Name: f.GetScaledObject()}] = &entry{Forecast: f, changed: item.Changed, max: item.Max}
+		out[types.NamespacedName{Namespace: f.GetNamespace(), Name: f.GetScaledObject()}] = &entry{
+			Forecast: f, changed: item.Changed, max: item.Max, other: item.Other,
+		}
 	}
 	return out, nil
 }
@@ -218,7 +221,7 @@ func (s *Store) pack(i int) (data []byte, left int, err error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		list = append(list, storedForecast{Forecast: f, Changed: e.changed, Max: e.max})
+		list = append(list, storedForecast{Forecast: f, Changed: e.changed, Max: e.max, Other: e.other})
 	}
 	for {
 		data, err = compressed(list)

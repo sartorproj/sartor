@@ -216,11 +216,17 @@ func (f *flags) checkForecasts() error {
 }
 
 // addForecasts lets KEDA read forecasts from this pod.
-func addForecasts(mgr manager.Manager, direct client.Client, namespace string, f flags, o *agent.Options) error {
+func addForecasts(mgr manager.Manager, cfg *rest.Config, namespace string, f flags, o *agent.Options) error {
 	o.Forecasts = forecast.New(forecast.Options{
-		Client: direct, Namespace: namespace, Collectors: o.Collectors, Elected: mgr.Elected(),
+		Namespace: namespace, Collectors: o.Collectors, Elected: mgr.Elected(),
 		Log: ctrl.Log.WithName("forecast"),
 	})
+	cfg = rest.CopyConfig(cfg)
+	cfg.Wrap(o.Forecasts.ReadClock)
+	var err error
+	if o.Forecasts.Client, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+		return err
+	}
 	o.ForecastAddress = cmp.Or(f.forecastURL, forecast.Address(namespace))
 	o.Collectors = append(slices.Clone(o.Collectors), o.Forecasts.Answers)
 	if err := mgr.Add(o.Forecasts); err != nil {
@@ -305,7 +311,7 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	}
 
 	if f.servesForecasts() {
-		if err := addForecasts(mgr, direct, namespace, f, &o); err != nil {
+		if err := addForecasts(mgr, cfg, namespace, f, &o); err != nil {
 			return err
 		}
 	}

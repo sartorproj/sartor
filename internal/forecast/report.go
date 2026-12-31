@@ -198,7 +198,7 @@ type Trigger struct {
 // AnswerReason says why KEDA gets a number of pods.
 type AnswerReason string
 
-// The reasons of an Answer. All but the first come with 0 pods.
+// The reasons of an Answer. All but the first come with NoForecastPods.
 const (
 	AnswerForecast      AnswerReason = "Forecast"
 	AnswerNotReceived   AnswerReason = "NotReceived"
@@ -207,10 +207,18 @@ const (
 	AnswerNotAccurate   AnswerReason = "NotAccurate"
 	AnswerTargetChanged AnswerReason = "TargetChanged"
 	AnswerClockWrong    AnswerReason = "ClockWrong"
+	// AnswerReadByAnother means that another ScaledObject reads this forecast too, for
+	// example because two namespaces have the same file.
+	AnswerReadByAnother AnswerReason = "ReadByAnother"
 )
 
-// Answer is what the agent answers KEDA. 0 pods leave the decision to the other
-// triggers.
+// NoForecastPods is the answer without a usable forecast. It leaves the decision to the
+// other triggers, because the autoscaler has at least 1 pod anyway. With 0, KEDA takes
+// a workload down whose minimum is 0, however much load there is: cpu and memory don't
+// count for whether it is active.
+const NoForecastPods = 1
+
+// Answer is what the agent answers KEDA, at least NoForecastPods.
 type Answer struct {
 	Pods       int32        `json:"pods"`
 	Reason     AnswerReason `json:"reason"`

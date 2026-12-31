@@ -86,9 +86,11 @@ type Store struct {
 	mu        sync.RWMutex
 	forecasts map[types.NamespacedName]*entry
 	reads     map[types.NamespacedName]time.Time
-	// offset is how much the clock is ahead of that of the server.
-	offset time.Duration
-	pieces [pieces]piece
+	// offset is how much the clock is ahead of that of the server, or of the API server
+	// of the cluster while fromServer is false.
+	offset     time.Duration
+	fromServer bool
+	pieces     [pieces]piece
 }
 
 // entry is a forecast and what the agent found out about it.
@@ -98,6 +100,8 @@ type entry struct {
 	// forecast is for, and max the maximum of the ScaledObject.
 	changed string
 	max     int32
+	// other is another ScaledObject that reads this forecast.
+	other string
 }
 
 // timing is different in tests.
@@ -157,7 +161,7 @@ func (s *Store) Take(ctx context.Context, m *agentv1.Forecasts, seen Seen) error
 			if proto.Equal(old.Forecast, f) {
 				continue
 			}
-			e.max = old.max
+			e.max, e.other = old.max, old.other
 			if now := cmp.Or(old.changed, old.GetInputs()); now != f.GetInputs() {
 				e.changed = now
 			}
@@ -206,9 +210,19 @@ func check(f *agentv1.Forecast) error {
 }
 
 // SetServerTime compares the clocks.
-func (s *Store) SetServerTime(t time.Time) {
+func (s *Store) SetServerTime(t time.Time) { s.compareClock(t, true) }
+
+// SetClusterTime compares the clock with that of the API server. Only one pod is
+// connected to the server, and the others have clocks of their own.
+func (s *Store) SetClusterTime(t time.Time) { s.compareClock(t, false) }
+
+func (s *Store) compareClock(t time.Time, fromServer bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.fromServer && !fromServer {
+		return
+	}
+	s.fromServer = fromServer
 	before := s.offset
 	s.offset = s.Now().Sub(t)
 	if s.offset.Abs() > clockOff && before.Abs() <= clockOff {
@@ -226,7 +240,9 @@ func (s *Store) Answer(name types.NamespacedName) load.Answer {
 
 func (s *Store) answer(name types.NamespacedName, now time.Time) load.Answer {
 	f := s.forecasts[name]
-	none := func(reason load.AnswerReason) load.Answer { return load.Answer{Reason: reason} }
+	none := func(reason load.AnswerReason) load.Answer {
+		return load.Answer{Pods: load.NoForecastPods, Reason: reason}
+	}
 	switch {
 	case f == nil:
 		return none(load.AnswerNotReceived)
@@ -236,6 +252,8 @@ func (s *Store) answer(name types.NamespacedName, now time.Time) load.Answer {
 		return none(load.AnswerOff)
 	case s.offset.Abs() > clockWrong:
 		return none(load.AnswerClockWrong)
+	case f.other != "":
+		return none(load.AnswerReadByAnother)
 	case f.changed != "":
 		return none(load.AnswerTargetChanged)
 	}
@@ -247,7 +265,7 @@ func (s *Store) answer(name types.NamespacedName, now time.Time) load.Answer {
 	if f.max > 0 {
 		pods = min(pods, f.max)
 	}
-	return load.Answer{Pods: pods, Reason: load.AnswerForecast, ValidUntil: &until}
+	return load.Answer{Pods: max(pods, load.NoForecastPods), Reason: load.AnswerForecast, ValidUntil: &until}
 }
 
 func podsAt(f *agentv1.Forecast, now time.Time) (int32, bool) {
@@ -331,6 +349,7 @@ func (s *Store) compare() error {
 	var errs []error
 	objects := map[types.NamespacedName]*scaled{}
 	workloads := map[agentlink.Key]*collect.Item{}
+	readers := map[types.NamespacedName]string{}
 	known := false
 	for _, c := range s.Collectors {
 		if c.Capability != collect.CapabilityScaledObject {
@@ -342,6 +361,11 @@ func (s *Store) compare() error {
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", i.Key, err))
 				return
+			}
+			if ns, of, ok := agentlink.ForecastOf(o.URL); o.Reads && ok {
+				if from, by := (types.NamespacedName{Namespace: ns, Name: of}), nameOf(i.Key); from != by {
+					readers[from] = max(readers[from], by.String())
+				}
 			}
 			if name := nameOf(i.Key); wanted[name] || o.Reads {
 				objects[name], workloads[o.Workload] = &scaled{o, i}, nil
@@ -362,6 +386,15 @@ func (s *Store) compare() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.Now()
+	for name, f := range s.forecasts {
+		if by := readers[name]; by != f.other {
+			if by != "" {
+				s.Log.Info("Another ScaledObject reads the forecast of this one, so nobody gets it", "scaledObject", name.String(), "other", by)
+			}
+			s.forecasts[name] = &entry{Forecast: f.Forecast, changed: f.changed, max: f.max, other: by}
+			s.touch(name, true)
+		}
+	}
 	answers := make(map[agentlink.Key]collect.OwnObject, len(objects))
 	for name, o := range objects {
 		inputs, err := s.inputs.of(name, o.item, workloads[o.Workload])
@@ -376,7 +409,7 @@ func (s *Store) compare() error {
 				}
 			}
 			if changed != f.changed || o.Max != f.max {
-				s.forecasts[name] = &entry{Forecast: f.Forecast, changed: changed, max: o.Max}
+				s.forecasts[name] = &entry{Forecast: f.Forecast, changed: changed, max: o.Max, other: f.other}
 				s.touch(name, true)
 			}
 		}

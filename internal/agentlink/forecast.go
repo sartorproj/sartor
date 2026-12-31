@@ -76,6 +76,25 @@ func ForecastAnswerKey(namespace, scaledObject string) Key {
 	return Key{Group: "autoscaling.sartorproj.io", Kind: KindForecastAnswer, Namespace: namespace, Name: scaledObject}
 }
 
+// forecastPath is before the namespace and the name of a ScaledObject.
+const forecastPath = "/v1/"
+
+// ForecastURL returns where KEDA reads the forecast for a ScaledObject from the agent
+// at an address.
+func ForecastURL(address, namespace, scaledObject string) string {
+	return strings.TrimSuffix(address, "/") + forecastPath + namespace + "/" + scaledObject
+}
+
+// ForecastOf returns for which ScaledObject such a URL is.
+func ForecastOf(url string) (namespace, scaledObject string, ok bool) {
+	i := strings.LastIndex(url, forecastPath)
+	if i < 0 {
+		return "", "", false
+	}
+	namespace, scaledObject, ok = strings.Cut(url[i+len(forecastPath):], "/")
+	return namespace, scaledObject, ok && namespace != "" && scaledObject != ""
+}
+
 // Scaled is what a ScaledObject says about its workload and Sartor's trigger.
 type Scaled struct {
 	Workload Key

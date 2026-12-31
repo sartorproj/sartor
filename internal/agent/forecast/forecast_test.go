@@ -154,7 +154,7 @@ func (w *world) eventually(s *Store, pods int32, reason load.AnswerReason) {
 func TestStore_Answer(t *testing.T) {
 	w := newWorld(t)
 	s := w.leader()
-	assert.Equal(t, load.Answer{Reason: load.AnswerNotReceived}, s.Answer(api))
+	assert.Equal(t, load.Answer{Pods: 1, Reason: load.AnswerNotReceived}, s.Answer(api))
 	w.take(s, Seen{}, true, w.forecast())
 	w.eventually(s, 4, load.AnswerForecast)
 	assert.Equal(t, start.Add(24*time.Hour), *s.Answer(api).ValidUntil)
@@ -162,7 +162,7 @@ func TestStore_Answer(t *testing.T) {
 	w.at(start.Add(-10 * time.Minute))
 	w.eventually(s, 4, load.AnswerForecast) // The clocks can differ a little.
 	w.at(start.Add(-time.Hour))
-	w.eventually(s, 0, load.AnswerExpired)
+	w.eventually(s, 1, load.AnswerExpired)
 	w.at(start.Add(time.Hour - time.Second))
 	w.eventually(s, 4, load.AnswerForecast)
 	w.at(start.Add(time.Hour))
@@ -170,7 +170,7 @@ func TestStore_Answer(t *testing.T) {
 	w.at(start.Add(24*time.Hour - time.Second))
 	w.eventually(s, 50, load.AnswerForecast)
 	w.at(start.Add(24 * time.Hour))
-	w.eventually(s, 0, load.AnswerExpired)
+	w.eventually(s, 1, load.AnswerExpired)
 	w.at(start.Add(time.Hour))
 
 	// Whoever changes the maximum gets the new one, without another forecast.
@@ -178,23 +178,23 @@ func TestStore_Answer(t *testing.T) {
 	w.eventually(s, 55, load.AnswerForecast)
 	// With another target or request, the number of pods would be wrong.
 	w.scale("60", "1", 55, true)
-	w.eventually(s, 0, load.AnswerTargetChanged)
+	w.eventually(s, 1, load.AnswerTargetChanged)
 	w.scale("70", "2", 55, true)
-	w.eventually(s, 0, load.AnswerTargetChanged)
+	w.eventually(s, 1, load.AnswerTargetChanged)
 	w.scale("70", "1000m", 55, true)
 	w.eventually(s, 55, load.AnswerForecast)
 	w.scale("70", "2", 55, true)
-	w.eventually(s, 0, load.AnswerTargetChanged)
+	w.eventually(s, 1, load.AnswerTargetChanged)
 	w.take(s, Seen{}, false, w.forecast())
 	w.eventually(s, 55, load.AnswerForecast)
 
 	f := w.forecast()
 	f.Withheld = agentv1.ForecastWithheld_FORECAST_WITHHELD_NOT_ACCURATE
 	w.take(s, Seen{}, false, f)
-	w.eventually(s, 0, load.AnswerNotAccurate)
+	w.eventually(s, 1, load.AnswerNotAccurate)
 	f = &agentv1.Forecast{Namespace: api.Namespace, ScaledObject: api.Name, Withheld: agentv1.ForecastWithheld_FORECAST_WITHHELD_OFF}
 	w.take(s, Seen{}, false, f)
-	w.eventually(s, 0, load.AnswerOff)
+	w.eventually(s, 1, load.AnswerOff)
 }
 
 func TestStore_Clock(t *testing.T) {
@@ -207,10 +207,74 @@ func TestStore_Clock(t *testing.T) {
 	}
 	for _, ahead := range []time.Duration{-16 * time.Minute, 16 * time.Minute} {
 		s.SetServerTime(start.Add(-ahead))
-		assert.Equal(t, load.Answer{Reason: load.AnswerClockWrong}, s.Answer(api), "%s", ahead)
+		assert.Equal(t, load.Answer{Pods: 1, Reason: load.AnswerClockWrong}, s.Answer(api), "%s", ahead)
 	}
 	s.SetServerTime(start)
 	assert.Equal(t, load.AnswerForecast, s.Answer(api).Reason)
+	s.SetClusterTime(start.Add(-time.Hour))
+	assert.Equal(t, load.AnswerForecast, s.Answer(api).Reason, "that of the server counts")
+}
+
+// Only the pod that is connected to the server knows the time there. The others have a
+// clock of their own, and answer KEDA too.
+func TestStore_ClockWithoutServer(t *testing.T) {
+	w := newWorld(t)
+	w.take(w.leader(), Seen{}, true, w.forecast())
+	s, _ := w.pod()
+	w.eventually(s, 4, load.AnswerForecast)
+
+	date := start.Add(-16 * time.Minute).Format(http.TimeFormat)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Date", date) }))
+	reader := &http.Client{Transport: s.ReadClock(http.DefaultTransport)}
+	get := func() error {
+		r, err := reader.Get(server.URL) //nolint:noctx // A test.
+		if err == nil {
+			err = r.Body.Close()
+		}
+		return err
+	}
+	require.NoError(t, get())
+	assert.Equal(t, load.Answer{Pods: 1, Reason: load.AnswerClockWrong}, s.Answer(api))
+	date = start.Add(-2 * time.Minute).Format(http.TimeFormat)
+	require.NoError(t, get())
+	assert.Equal(t, load.AnswerForecast, s.Answer(api).Reason)
+	date = "now"
+	require.NoError(t, get())
+	server.Close()
+	require.Error(t, get())
+	assert.Equal(t, load.AnswerForecast, s.Answer(api).Reason, "what isn't known changes nothing")
+}
+
+// Two namespaces with the same file have the same address in their ScaledObjects. KEDA
+// doesn't say for which one it asks, so nobody gets the forecast.
+func TestStore_ReadByAnother(t *testing.T) {
+	w := newWorld(t)
+	s := w.leader()
+	w.take(s, Seen{}, true, w.forecast())
+	w.eventually(s, 4, load.AnswerForecast)
+	object := func(url string) collect.OwnObject {
+		content := map[string]any{"spec": map[string]any{"scaleTargetRef": map[string]any{"name": "web"}, "maxReplicaCount": 50, "triggers": []any{
+			map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "70"}},
+			map[string]any{"type": "metrics-api", "name": agentlink.ForecastTrigger, "metadata": map[string]any{"url": url}},
+		}}}
+		return collect.OwnObject{Content: content, Stable: content}
+	}
+	key := func(namespace string) agentlink.Key {
+		return agentlink.Key{Group: "keda.sh", Kind: "ScaledObject", Namespace: namespace, Name: "api"}
+	}
+	const address = "http://sartor-forecast.sartor.svc:8082"
+	own := agentlink.ForecastURL(address, "shop", "api")
+	require.NoError(t, w.objects.Set(map[agentlink.Key]collect.OwnObject{key("shop"): object(own), key("staging"): object(own)}))
+	w.eventually(s, 1, load.AnswerReadByAnother)
+	w.take(s, Seen{}, false, func() *agentv1.Forecast { f := w.forecast(); f.Runs[0].Pods = 5; return f }())
+	assert.Equal(t, load.AnswerReadByAnother, s.Answer(api).Reason, "a new forecast doesn't change that")
+	replica, _ := w.pod()
+	w.eventually(replica, 1, load.AnswerReadByAnother)
+
+	require.NoError(t, w.objects.Set(map[agentlink.Key]collect.OwnObject{
+		key("shop"): object(own), key("staging"): object(agentlink.ForecastURL(address, "staging", "api")),
+	}))
+	w.eventually(s, 5, load.AnswerForecast)
 }
 
 // What isn't sent any more on a connection is forgotten, but only once all is there.
@@ -265,14 +329,14 @@ func TestStore_Restart(t *testing.T) {
 	w.scale("70", "1", 20, true)
 	w.eventually(second, 20, load.AnswerForecast)
 	w.scale("70", "3", 20, true)
-	w.eventually(second, 0, load.AnswerTargetChanged)
+	w.eventually(second, 1, load.AnswerTargetChanged)
 
 	lead()
 	w.take(second, Seen{}, true)
-	w.eventually(third, 0, load.AnswerNotReceived)
+	w.eventually(third, 1, load.AnswerNotReceived)
 }
 
-// The API server is away when a pod starts. It must not answer 0 pods because of that.
+// The API server is away when a pod starts. It must not answer 1 pod because of that.
 func TestStore_ReadFails(t *testing.T) {
 	w := newWorld(t)
 	w.take(w.leader(), Seen{}, true, w.forecast())
@@ -479,7 +543,7 @@ func TestStore_Handler(t *testing.T) {
 
 	code, body = get("/v1/shop/unknown")
 	assert.Equal(t, http.StatusOK, code, "an error would keep the autoscaler from removing pods")
-	assert.JSONEq(t, `{"pods": 0, "reason": "NotReceived"}`, body)
+	assert.JSONEq(t, `{"pods": 1, "reason": "NotReceived"}`, body)
 	s.mu.RLock()
 	assert.Len(t, s.reads, 1, "nobody can fill the memory")
 	s.mu.RUnlock()

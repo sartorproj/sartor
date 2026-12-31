@@ -47,14 +47,14 @@ var (
 		Name: "sartor_agent_forecasts", Help: "The forecasts that the agent has for KEDA.",
 	})
 	answers = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "sartor_agent_forecast_answers_total", Help: "Answers to KEDA. All but Forecast are 0 pods.",
+		Name: "sartor_agent_forecast_answers_total", Help: "Answers to KEDA. All but Forecast leave the decision to its other triggers.",
 	}, []string{"reason"})
 )
 
 func init() { metrics.Registry.MustRegister(stored, answers) }
 
 // Handler answers KEDA. An error would keep the autoscaler from removing pods, so there
-// is always an answer, which is 0 without a forecast.
+// is always an answer, also without a forecast.
 func (s *Store) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/{namespace}/{name}", func(w http.ResponseWriter, r *http.Request) {
