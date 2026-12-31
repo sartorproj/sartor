@@ -39,12 +39,13 @@ const (
 	// must be over before the lease is.
 	sendTime    = 20 * time.Second
 	requestTime = 15 * time.Second
+	saveTime    = 5 * time.Second
 	leaseTime   = 2 * time.Minute
 	// atOnce is how many channels are sent to at the same time. The messages to one follow
 	// each other.
 	atOnce = 20
 
-	pruneEvery   = time.Hour
+	cleanEvery   = time.Hour
 	keepFinished = 30 * 24 * time.Hour
 	// giveUpAfter is for messages that nobody tried to send in all that time, for example
 	// because no server was running.
@@ -68,12 +69,12 @@ var maxAttempts = len(delays) + 1
 // Sender sends the messages in a Store.
 type Sender struct {
 	*Store
-	log       logr.Logger
-	lastPrune time.Time
+	log logr.Logger
 
 	mu sync.Mutex
 	// notBefore is when something can be sent to a destination again, or to an integration
-	// as a whole, which is one without a channel and with whole set.
+	// as a whole, which is one without a channel and with whole set. It only saves
+	// questions: what counts is in the database, for all servers.
 	notBefore map[target]time.Time
 }
 
@@ -82,30 +83,52 @@ type target struct {
 	whole bool
 }
 
+func (t target) key() string {
+	if t.whole {
+		return t.Integration
+	}
+	return t.Integration + "/" + t.Channel
+}
+
+// pauseKind is that of rows in jobs which nobody runs: Runner and Pool only take kinds that
+// they know. Such a row is due when something can be sent to a target again.
+const pauseKind = "pause-messages"
+
 // NewSender returns a sender for the messages in store.
 func NewSender(store *Store, log logr.Logger) *Sender {
 	return &Sender{Store: store, log: log.WithName("messages"), notBefore: map[target]time.Time{}}
 }
 
-// Jobs returns the job that sends, or nothing if no chat is set up. It needs a Runner of
-// its own, because other jobs would have to wait for slow services.
+// Jobs returns the job that removes old messages, and the one that sends if a chat is set
+// up. That one needs a Runner of its own, because other jobs would have to wait for slow
+// services.
 func (s *Sender) Jobs() []jobs.Kind {
+	kinds := []jobs.Kind{{Name: "clean-messages", Every: cleanEvery, Timeout: leaseTime, Run: s.clean}}
 	for range integration.Each[integration.Messenger](s.integrations) {
-		return []jobs.Kind{{Name: "send-messages", Every: sendEvery, Timeout: leaseTime, Run: s.run}}
+		return append(kinds, jobs.Kind{Name: "send-messages", Every: sendEvery, Timeout: leaseTime, Run: s.run})
 	}
-	return nil
+	return kinds
+}
+
+// clean also works when the settings of a chat were removed. What is needed to change a
+// message stays as long as its alert is firing, and messages with the same key go together.
+func (s *Sender) clean(ctx context.Context, lease *jobs.Lease) error {
+	if err := giveUp(ctx, lease); err != nil {
+		return err
+	}
+	return lease.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM messages m WHERE state <> 'pending' AND finished_at < now() - $1::interval
+			AND NOT EXISTS (SELECT FROM alerts WHERE id = m.alert_id AND ended_at IS NULL)
+			AND NOT EXISTS (SELECT FROM messages n WHERE `+family("n.key", "split_part(m.key, '#', 1)")+`
+				AND (n.state = 'pending' OR n.finished_at >= now() - $1::interval))`, keepFinished); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "DELETE FROM jobs WHERE kind = $1 AND run_at < now() - $2::interval", pauseKind, cleanEvery)
+		return err
+	})
 }
 
 func (s *Sender) run(ctx context.Context, lease *jobs.Lease) error {
-	if time.Since(s.lastPrune) > pruneEvery {
-		if err := lease.InTx(ctx, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, "DELETE FROM messages WHERE state <> 'pending' AND finished_at < now() - $1::interval", keepFinished)
-			return err
-		}); err != nil {
-			return err
-		}
-		s.lastPrune = time.Now()
-	}
 	if err := s.redirect(ctx, lease); err != nil {
 		return err
 	}
@@ -136,7 +159,8 @@ func (s *Sender) run(ctx context.Context, lease *jobs.Lease) error {
 	return group.Wait()
 }
 
-// redirect gives messages that wait for too long to their second destination too.
+// redirect gives messages that wait for too long to their second destination too. Those
+// that somebody is changing have their turn in the next run.
 func (s *Sender) redirect(ctx context.Context, lease *jobs.Lease) error {
 	withoutThreads := []string{}
 	for id, m := range integration.Each[integration.Messenger](s.integrations) {
@@ -145,24 +169,31 @@ func (s *Sender) redirect(ctx context.Context, lease *jobs.Lease) error {
 		}
 	}
 	return lease.InTx(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT key, coalesce(alert_id, ''), integration, destination, content::text FROM messages m
+		rows, err := tx.Query(ctx, `SELECT key, coalesce(alert_id, ''), integration, destination, content::text, created_at FROM messages m
 			WHERE state = 'pending' AND sent_at IS NULL AND created_at < now() - $1::interval AND content->'Fallback' IS NOT NULL
 				AND NOT (content ? 'ReplyTo' AND content->'Fallback'->>'Integration' = ANY($3))
-				AND NOT EXISTS (SELECT FROM messages WHERE key = m.key || $2) ORDER BY id LIMIT 1000`, fallbackAfter, instead, withoutThreads)
+				AND NOT EXISTS (SELECT FROM messages WHERE key = split_part(m.key, '#', 1) || $2)
+			ORDER BY id LIMIT 1000 FOR UPDATE OF m SKIP LOCKED`, fallbackAfter, instead, withoutThreads)
 		if err != nil {
 			return err
 		}
 		waiting, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (m Message, err error) {
 			var content string
-			if err := row.Scan(&m.Key, &m.Alert, &m.To.Integration, &m.To.Channel, &content); err != nil {
+			if err := row.Scan(&m.Key, &m.Alert, &m.To.Integration, &m.To.Channel, &content, &m.since); err != nil {
 				return m, err
 			}
-			return m, m.read(content)
+			if m.read(content) != nil {
+				m.Fallback = nil // Sending it fails, and must not keep the others from it.
+			}
+			return m, nil
 		})
 		if err != nil {
 			return err
 		}
 		for _, m := range waiting {
+			if m.Fallback == nil {
+				continue
+			}
 			if err := s.put(ctx, tx, m.second()); err != nil {
 				return err
 			}
@@ -174,7 +205,7 @@ func (s *Sender) redirect(ctx context.Context, lease *jobs.Lease) error {
 func (m *Message) read(content string) error {
 	var c stored
 	err := json.Unmarshal([]byte(content), &c)
-	m.Content, m.ReplyTo, m.Fallback = c.Message, c.ReplyTo, c.Fallback
+	m.Content, m.ReplyTo, m.Fallback, m.shown = c.Message, c.ReplyTo, c.Fallback, c.Shown
 	return err
 }
 
@@ -182,7 +213,8 @@ func giveUp(ctx context.Context, lease *jobs.Lease) error {
 	return lease.InTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE messages SET state = 'failed', finished_at = now(), error_code = $3,
 				error = CASE WHEN attempts >= $1 THEN 'The server stopped during the last attempt' ELSE 'It could not be sent in time' END
-			WHERE state = 'pending' AND (attempts >= $1 AND next_attempt_at <= now() OR next_attempt_at < now() - $2::interval)`,
+			WHERE id IN (SELECT id FROM messages WHERE state = 'pending'
+				AND (attempts >= $1 AND next_attempt_at <= now() OR next_attempt_at < now() - $2::interval) FOR UPDATE SKIP LOCKED)`,
 			maxAttempts, giveUpAfter, integration.CodeUnavailable)
 		return err
 	})
@@ -190,8 +222,8 @@ func giveUp(ctx context.Context, lease *jobs.Lease) error {
 
 // ready is the condition for a message m that can be sent. An answer waits for the message
 // it belongs to, unless that failed.
-const ready = `m.state = 'pending' AND m.next_attempt_at <= now() AND NOT EXISTS (
-	SELECT FROM messages p WHERE p.key = m.content->>'ReplyTo' AND p.state = 'pending' AND p.sent_at IS NULL)`
+var ready = `m.state = 'pending' AND m.next_attempt_at <= now() AND NOT EXISTS (
+	SELECT FROM messages p WHERE ` + family("p.key", "(m.content->>'ReplyTo')") + ` AND p.state = 'pending' AND p.sent_at IS NULL)`
 
 func (s *Sender) due(ctx context.Context) (due []Destination, err error) {
 	err = s.db.Query(ctx, func(rows pgx.Rows) error {
@@ -236,16 +268,49 @@ func (s *Sender) pause(to target, d time.Duration) {
 	}
 }
 
+// savePause makes other servers wait as well.
+func savePause(ctx context.Context, tx pgx.Tx, to target, d time.Duration) error {
+	_, err := tx.Exec(ctx, `INSERT INTO jobs (kind, key, run_at) VALUES ($1, $2, now() + $3::interval)
+		ON CONFLICT (kind, key) DO UPDATE SET run_at = greatest(jobs.run_at, excluded.run_at)`, pauseKind, to.key(), d)
+	return err
+}
+
+// paused means that nothing can be sent before the time is over.
+type paused time.Duration
+
+func (p paused) Error() string { return "it is too early for the next message" }
+
+// claim takes the next moment at which something can be sent to a destination, so that
+// nobody else can before every is over. Only the clock of the database counts. Without a
+// message to send, the transaction has to be rolled back.
+func claim(ctx context.Context, tx pgx.Tx, to Destination, every time.Duration) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO jobs (kind, key, run_at) VALUES ($1, $2, now() + $3::interval)
+		ON CONFLICT (kind, key) DO UPDATE SET run_at = excluded.run_at WHERE jobs.run_at <= now()`, pauseKind, target{Destination: to}.key(), every)
+	if err != nil {
+		return err
+	}
+	reasons := []string{target{Destination{Integration: to.Integration}, true}.key()}
+	if tag.RowsAffected() == 0 {
+		reasons = append(reasons, target{Destination: to}.key())
+	}
+	var left time.Duration
+	err = tx.QueryRow(ctx, "SELECT coalesce(max(run_at) - now(), '0') FROM jobs WHERE kind = $1 AND key = ANY($2) AND run_at > now()", pauseKind, reasons).Scan(&left)
+	if err == nil && left > 0 {
+		return paused(left)
+	}
+	return err
+}
+
 // attempt is one attempt to send a message.
 type attempt struct {
 	Message
-	id      int64
-	number  int
-	raw     string
-	ref     integration.Ref
-	thread  integration.Ref
-	sent    bool
-	created time.Time
+	id     int64
+	number int
+	raw    string
+	ref    integration.Ref
+	thread integration.Ref
+	sent   bool
+	late   bool
 }
 
 // onlyThis tells whether a problem says nothing about the integration as a whole: somebody
@@ -261,40 +326,58 @@ func (a attempt) onlyThis(problem error) bool {
 // used it up, instead of sending the same forever.
 func (s *Sender) sendNext(ctx context.Context, lease *jobs.Lease, m integration.Messenger, to Destination) (bool, error) {
 	a := attempt{Message: Message{To: to}}
+	limits := m.Limits()
 	err := lease.InTx(ctx, func(tx pgx.Tx) error {
+		if err := claim(ctx, tx, to, limits.Every); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `UPDATE messages SET attempts = attempts + 1, next_attempt_at = now() + ($3::interval[])[attempts + 1]
 			WHERE id = (
 				SELECT id FROM messages m WHERE m.integration = $1 AND m.destination = $2 AND m.attempts < $4 AND `+ready+`
 				ORDER BY m.next_attempt_at, m.id LIMIT 1
 			)
-			RETURNING id, key, coalesce(alert_id, ''), attempts, content::text, ref, sent_at IS NOT NULL, created_at,
-				coalesce((SELECT p.ref FROM messages p WHERE p.key = messages.content->>'ReplyTo'), '')`,
-			to.Integration, to.Channel, append(delays[:len(delays):len(delays)], time.Minute), maxAttempts).
-			Scan(&a.id, &a.Key, &a.Alert, &a.number, &a.raw, &a.ref, &a.sent, &a.created, &a.thread)
+			RETURNING id, key, coalesce(alert_id, ''), attempts, content::text, ref, sent_at IS NOT NULL, created_at, created_at < now() - $5::interval,
+				coalesce((SELECT p.ref FROM messages p WHERE `+family("p.key", "(messages.content->>'ReplyTo')")+`
+					AND p.integration = messages.integration ORDER BY p.id DESC LIMIT 1), '')`,
+			to.Integration, to.Channel, append(delays[:len(delays):len(delays)], time.Minute), maxAttempts, lateAfter).
+			Scan(&a.id, &a.Key, &a.Alert, &a.number, &a.raw, &a.ref, &a.sent, &a.since, &a.late, &a.thread)
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	var early paused
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
-	}
-	if err != nil {
+	case errors.As(err, &early):
+		s.pause(target{Destination: to}, time.Duration(early))
+		return true, nil // It waits, if that is over in this run.
+	case err != nil:
 		return false, err
 	}
 
+	// What was started ends also when the server stops, or it would be sent again.
+	ctx = context.WithoutCancel(ctx)
 	problem := a.read(a.raw)
 	if problem != nil {
 		problem = integration.ErrRejected
 	} else {
 		problem = s.send(ctx, m, &a)
 	}
-	limits := m.Limits()
 	s.pause(target{Destination: to}, limits.Every)
+	whole := target{Destination{Integration: to.Integration}, true}
 	var limited *integration.RateLimited
 	if errors.As(problem, &limited) {
-		s.pause(target{Destination{Integration: to.Integration}, true}, limited.After)
+		s.pause(whole, limited.After)
 	}
-	if ctx.Err() != nil {
-		return false, ctx.Err() // The server stops. That isn't the fault of the service.
-	}
+	ctx, cancel := context.WithTimeout(ctx, saveTime)
+	defer cancel()
 	return problem == nil, lease.InTx(ctx, func(tx pgx.Tx) error {
+		if err := savePause(ctx, tx, target{Destination: to}, limits.Every); err != nil {
+			return err
+		}
+		if limited != nil {
+			if err := savePause(ctx, tx, whole, limited.After); err != nil {
+				return err
+			}
+		}
 		if !a.onlyThis(problem) {
 			if err := checks.Delivered(ctx, tx, to.Integration, problem); err != nil {
 				return err
@@ -304,9 +387,10 @@ func (s *Sender) sendNext(ctx context.Context, lease *jobs.Lease, m integration.
 			return err
 		}
 		var content string
-		err := tx.QueryRow(ctx, "SELECT content::text FROM messages WHERE id = $1 AND attempts = $2 AND state = 'pending' FOR UPDATE", a.id, a.number).Scan(&content)
+		err := tx.QueryRow(ctx, `SELECT content::text FROM messages WHERE id = $1 AND attempts = $2 AND state = 'pending'
+			AND integration = $3 AND destination = $4 FOR UPDATE`, a.id, a.number, to.Integration, to.Channel).Scan(&content)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // The alert was deleted.
+			return nil // The alert was deleted, or the message goes elsewhere by now.
 		}
 		if err != nil {
 			return err
@@ -326,8 +410,8 @@ func (s *Sender) send(ctx context.Context, m integration.Messenger, a *attempt) 
 	if a.sent {
 		return m.Update(ctx, a.ref, content)
 	}
-	if time.Since(a.created) > lateAfter {
-		late := "This message is late. It couldn't be sent since " + a.created.UTC().Format("2006-01-02 15:04 UTC") + "."
+	if a.late {
+		late := "This message is late. It couldn't be sent since " + a.since.UTC().Format("2006-01-02 15:04 UTC") + "."
 		if content.Text != "" {
 			late += "\n" + content.Text
 		}
@@ -344,12 +428,14 @@ func (s *Sender) send(ctx context.Context, m integration.Messenger, a *attempt) 
 func (s *Sender) succeeded(ctx context.Context, tx pgx.Tx, a attempt, content string, limits integration.MessageLimits) error {
 	changed := content != a.raw
 	if changed && limits.CanUpdate {
-		_, err := tx.Exec(ctx, `UPDATE messages SET ref = $2, sent_at = coalesce(sent_at, now()), attempts = 0, next_attempt_at = now(),
-			error_code = '', error = '' WHERE id = $1`, a.id, a.ref)
+		_, err := tx.Exec(ctx, `UPDATE messages SET content = content || jsonb_build_object('Shown', $3::text), ref = $2,
+			sent_at = coalesce(sent_at, now()), attempts = 0, next_attempt_at = now(), error_code = '', error = '' WHERE id = $1`,
+			a.id, a.ref, a.Content.State)
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE messages SET content = $3, ref = $2, sent_at = coalesce(sent_at, now()), state = 'sent', finished_at = now(),
-		error_code = '', error = '' WHERE id = $1`, a.id, a.ref, a.raw); err != nil || !changed {
+	if _, err := tx.Exec(ctx, `UPDATE messages SET content = $3::jsonb || jsonb_build_object('Shown', $4::text), ref = $2,
+		sent_at = coalesce(sent_at, now()), state = 'sent', finished_at = now(), error_code = '', error = '' WHERE id = $1`,
+		a.id, a.ref, a.raw, a.Content.State); err != nil || !changed {
 		return err
 	}
 	next := Message{Key: firstKey(a.Key), Alert: a.Alert, To: a.To}
@@ -366,21 +452,37 @@ func (s *Sender) failed(ctx context.Context, tx pgx.Tx, a attempt, changed bool,
 	if len(text) > maxError {
 		text = append(text[:maxError], '…')
 	}
-	again := code == integration.CodeUnavailable || code == integration.CodeRateLimited || changed
-	if again && a.number < maxAttempts {
+	again := code == integration.CodeUnavailable || code == integration.CodeRateLimited
+	news := a.Content.State != a.shown
+	switch {
+	case changed || again && a.number < maxAttempts:
 		var after time.Duration
 		var limited *integration.RateLimited
 		if errors.As(problem, &limited) {
 			after = limited.After
 		}
-		_, err := tx.Exec(ctx, `UPDATE messages SET error_code = $2, error = $3, next_attempt_at = greatest(next_attempt_at, now() + $4::interval)
-			WHERE id = $1`, a.id, code, string(text), after)
+		// Nobody has tried to send what it says by now, so that has all its attempts.
+		_, err := tx.Exec(ctx, `UPDATE messages SET error_code = $2, error = $3, next_attempt_at = greatest(next_attempt_at, now() + $4::interval),
+			attempts = CASE WHEN attempts >= $5 THEN 0 ELSE attempts END WHERE id = $1`, a.id, code, string(text), after, maxAttempts)
+		return err
+	case a.sent && news && errors.Is(problem, integration.ErrRejected):
+		// Somebody deleted it, or it can't be changed any more. People still have to learn
+		// of the new state, so it becomes another message.
+		_, err := tx.Exec(ctx, `UPDATE messages SET error_code = $2, error = $3, ref = '', sent_at = NULL, created_at = now(),
+			attempts = 0, next_attempt_at = now() WHERE id = $1`, a.id, code, string(text))
 		return err
 	}
 	s.log.Info("Giving up on sending a message", "message", a.Key, "integration", a.To.Integration, "attempts", a.number, "problem", string(text))
 	if _, err := tx.Exec(ctx, "UPDATE messages SET state = 'failed', finished_at = now(), error_code = $2, error = $3 WHERE id = $1",
-		a.id, code, string(text)); err != nil || a.sent || a.Fallback == nil {
+		a.id, code, string(text)); err != nil || a.Fallback == nil || a.sent && !news {
 		return err
+	}
+	var old bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM messages WHERE "+family("key", "$1::text")+" AND id > $2)", firstKey(a.Key), a.id).Scan(&old); err != nil || old {
+		return err
+	}
+	if a.sent {
+		a.since = time.Time{} // That is when the message before was wanted.
 	}
 	return s.put(ctx, tx, a.second())
 }

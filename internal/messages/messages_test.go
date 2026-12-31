@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,11 +43,13 @@ import (
 type chat struct {
 	limits integration.MessageLimits
 
-	mu    sync.Mutex
-	err   error
-	got   []string
-	last  integration.Message
-	times []time.Time
+	mu  sync.Mutex
+	err error
+	// noUpdate is what only Update returns.
+	noUpdate error
+	got      []string
+	last     integration.Message
+	times    []time.Time
 	// before is called while a message is sent.
 	before func()
 }
@@ -90,6 +93,12 @@ func (c *chat) Post(ctx context.Context, to integration.Destination, m integrati
 }
 
 func (c *chat) Update(ctx context.Context, ref integration.Ref, m integration.Message) error {
+	c.mu.Lock()
+	refused := c.noUpdate
+	c.mu.Unlock()
+	if refused != nil {
+		return refused
+	}
 	_, err := c.add(ctx, "update "+string(ref)+": "+m.Title, m)
 	return err
 }
@@ -156,10 +165,10 @@ func (w *world) run() { w.Helper(); require.NoError(w, w.runWith(w.sender)) }
 
 func (w *world) runWith(s *Sender) (result error) {
 	w.Helper()
-	w.exec("UPDATE jobs SET run_at = now()")
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'send-messages'")
 	ctx, cancel := context.WithTimeout(w.Context(), time.Minute)
 	defer cancel()
-	job := s.Jobs()[0]
+	job := s.Jobs()[1]
 	run := job.Run
 	job.Run = func(jobCtx context.Context, lease *jobs.Lease) error {
 		defer cancel()
@@ -168,6 +177,28 @@ func (w *world) runWith(s *Sender) (result error) {
 	}
 	jobs.NewRunner(s.db, logr.Discard()).Run(ctx, job)
 	return result
+}
+
+// clean runs the other job once.
+func (w *world) clean() {
+	w.Helper()
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'clean-messages'")
+	ctx, cancel := context.WithTimeout(w.Context(), time.Minute)
+	defer cancel()
+	job := w.sender.Jobs()[0]
+	run := job.Run
+	job.Run = func(ctx context.Context, lease *jobs.Lease) error {
+		defer cancel()
+		err := run(ctx, lease)
+		assert.NoError(w, err)
+		return err
+	}
+	jobs.NewRunner(w.db, logr.Discard()).Run(ctx, job)
+}
+
+func (w *world) old() {
+	w.Helper()
+	w.exec("UPDATE messages SET created_at = now() - interval '6 minutes'")
 }
 
 func (w *world) due() {
@@ -491,6 +522,7 @@ func TestResultForTheIntegration(t *testing.T) {
 	assert.Nil(t, known("b").CheckedAt)
 	assert.Nil(t, post("b", "limited", &integration.RateLimited{After: time.Hour}, inSettings).CheckedAt, "that says nothing")
 	w.exec("DELETE FROM messages")
+	w.exec("DELETE FROM jobs WHERE kind = $1", pauseKind)
 
 	r := post("b", "1", nil, inSettings)
 	assert.NotNil(t, r.CheckedAt)
@@ -533,6 +565,7 @@ func TestLeftovers(t *testing.T) {
 	w.exec("UPDATE messages SET state = 'sent', sent_at = now(), finished_at = now() - interval '31 days' WHERE key = 'finished'")
 	w.exec("UPDATE messages SET state = 'sent', sent_at = now(), finished_at = now() - interval '29 days' WHERE key = 'kept'")
 	w.run()
+	w.clean()
 	assert.Empty(t, w.a.sent())
 	list := w.list()
 	require.Len(t, list, 3)
@@ -541,16 +574,17 @@ func TestLeftovers(t *testing.T) {
 	assert.Contains(t, list[1].Error, "in time")
 }
 
+// What the service has accepted is saved, or it would be sent again.
 func TestServerStopsWhileSending(t *testing.T) {
 	w := newWorld(t)
 	w.put(to("a", "x"))
 	ctx, cancel := context.WithCancel(t.Context())
 	w.a.during(cancel)
-	jobs.NewRunner(w.db, logr.Discard()).Run(ctx, w.sender.Jobs()[0])
-	m := w.list()[0]
-	assert.Equal(t, Pending, m.State)
-	assert.Equal(t, 1, m.Attempts, "it was counted before it was sent")
-	assert.Empty(t, m.Error, "that isn't the fault of the service")
+	jobs.NewRunner(w.db, logr.Discard()).Run(ctx, w.sender.Jobs()[1])
+	assert.Equal(t, []string{"a sent"}, w.states())
+	w.due()
+	w.run()
+	assert.Equal(t, []string{"post C: x"}, w.a.sent())
 }
 
 // The first server is stuck in a request when its lease ends, and the second takes over.
@@ -600,7 +634,17 @@ func TestNotSetUp(t *testing.T) {
 	w.exec("UPDATE messages SET created_at = now() - interval '6 minutes'")
 	w.run()
 	assert.Equal(t, []string{"post F: x"}, w.a.sent())
-	assert.Empty(t, NewSender(NewStore(w.db, &integration.Set{}), logr.Discard()).Jobs())
+
+	// What was left when the settings were removed doesn't stay forever.
+	w.exec("UPDATE messages SET next_attempt_at = now() - interval '25 hours' WHERE integration = 'c'")
+	w.exec("UPDATE messages SET finished_at = now() - interval '31 days' WHERE integration = 'a'")
+	w.sender = NewSender(NewStore(w.db, &integration.Set{}), logr.Discard())
+	require.Len(t, w.sender.Jobs(), 1)
+	w.clean()
+	assert.Equal(t, []string{"c failed"}, w.states())
+	w.exec("UPDATE messages SET finished_at = now() - interval '31 days'")
+	w.clean()
+	assert.Empty(t, w.list())
 }
 
 func TestList(t *testing.T) {
@@ -622,4 +666,463 @@ func TestList(t *testing.T) {
 	assert.Empty(t, titles(Query{Limit: 9, State: Failed}))
 	_, err := w.store.List(t.Context(), Query{})
 	require.Error(t, err)
+}
+
+// The second destination has one message for all that follow each other at the first.
+func TestSecondDestination_AfterSecondMessage(t *testing.T) {
+	for _, down := range []bool{false, true} {
+		w := newWorld(t)
+		w.put(to("b", "firing-1", fallback("a")))
+		w.run()
+		w.b.fail(errDown)
+		if down {
+			w.a.fail(errDown)
+		}
+		w.put(to("b", "resolved", resolved, fallback("a")))
+		w.run()
+		w.old()
+		w.run()
+		w.run()
+		w.put(to("b", "firing-2", fallback("a")))
+		w.a.fail(nil)
+		w.b.fail(nil)
+		for range 2 {
+			w.due()
+			w.run()
+		}
+		assert.Equal(t, []string{"post C: firing-1", "post C: firing-2"}, w.b.sent())
+		if down {
+			assert.Equal(t, []string{"post F: firing-2"}, w.a.sent())
+		} else {
+			assert.Equal(t, []string{"post F: resolved", "update 1: firing-2"}, w.a.sent())
+		}
+		assert.Len(t, w.list(), 3)
+	}
+}
+
+// Whoever takes over has what is right by now, also while somebody changes it.
+func TestSecondDestination_ChangedMeanwhile(t *testing.T) {
+	w := newWorld(t)
+	w.a.fail(errDown)
+	w.put(to("a", "firing", fallback("b")))
+	w.run()
+	w.old()
+	require.NoError(t, w.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		if err := w.store.Put(t.Context(), tx, to("a", "done", resolved, fallback("b"))); err != nil {
+			return err
+		}
+		w.run() // It doesn't wait for this transaction.
+		return nil
+	}))
+	assert.Empty(t, w.b.sent())
+	w.run()
+	assert.Equal(t, []string{"post F: done"}, w.b.sent())
+}
+
+func TestChangedInTheLastAttempt(t *testing.T) {
+	w := newWorld(t)
+	w.a.fail(errDown)
+	w.put(to("a", "firing", fallback("b")))
+	w.exec("UPDATE messages SET attempts = $1", maxAttempts-1)
+	w.a.during(func() { w.put(to("a", "done", resolved, fallback("b"))) })
+	w.run()
+	m := w.list()[0]
+	assert.Equal(t, Pending, m.State)
+	assert.Zero(t, m.Attempts)
+	w.a.fail(nil)
+	w.due()
+	w.run()
+	assert.Equal(t, []string{"post C: done"}, w.a.sent())
+	assert.Empty(t, w.b.sent())
+}
+
+func TestTextWithEscapes(t *testing.T) {
+	w := newWorld(t)
+	for text, want := range map[string]string{
+		`{"a":"\u0000b"}`: `{"a":"\u0000b"}`, `at the end \u0000`: `at the end \u0000`, `\\u0000`: `\\u0000`, "\\\x00\x00u0000": `\u0000`, "a\x00b": "ab",
+	} {
+		w.put(to("a", "x", key(text), func(m *Message) { m.Key = fmt.Sprintf("%x", text); m.Content.Text = text }))
+		w.run()
+		assert.Equal(t, want, w.a.last.Text)
+	}
+}
+
+func TestTwoServersKeepThePace(t *testing.T) {
+	w := newWorld(t)
+	w.b.limits.Every = time.Hour
+	for _, k := range []string{"1", "2", "3"} {
+		w.put(to("b", k, key(k)))
+	}
+	for range 3 {
+		require.NoError(t, w.runWith(NewSender(w.store, logr.Discard())))
+	}
+	assert.Len(t, w.b.sent(), 1)
+	assert.Equal(t, []int{1, 0, 0}, []int{w.list()[0].Attempts, w.list()[1].Attempts, w.list()[2].Attempts})
+
+	w.a.fail(&integration.RateLimited{After: time.Hour})
+	for _, k := range []string{"4", "5", "6"} {
+		w.put(to("a", k, key(k), func(m *Message) { m.To.Channel = k }))
+		require.NoError(t, w.runWith(NewSender(w.store, logr.Discard())))
+	}
+	assert.Equal(t, 1, w.a.attempts())
+	w.a.fail(nil)
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = $1", pauseKind)
+	w.due()
+	require.NoError(t, w.runWith(NewSender(w.store, logr.Discard())))
+	assert.Len(t, w.a.sent(), 3)
+}
+
+// The job lets one server send at a time. This is for when two do it all the same.
+func TestClaim(t *testing.T) {
+	url := databasetest.URL(t)
+	db, other := databasetest.Connect(t, url), databasetest.Connect(t, url)
+	to := Destination{Integration: "a", Channel: "C"}
+	take := func(db *database.DB, before func() error) error {
+		return db.InTx(t.Context(), func(tx pgx.Tx) error {
+			if err := claim(t.Context(), tx, to, time.Hour); err != nil {
+				return err
+			}
+			return before()
+		})
+	}
+	nothing := func() error { return nil }
+	free := func() {
+		_, err := db.Exec(t.Context(), "UPDATE jobs SET run_at = now() WHERE kind = $1", pauseKind)
+		require.NoError(t, err)
+	}
+	for range 10 {
+		var taken atomic.Int32
+		var running sync.WaitGroup
+		for i := range 8 {
+			running.Go(func() {
+				err := take([]*database.DB{db, other}[i%2], nothing)
+				var early paused
+				if err == nil {
+					taken.Add(1)
+				} else if assert.ErrorAs(t, err, &early) {
+					assert.InDelta(t, time.Hour, time.Duration(early), float64(time.Minute))
+				}
+			})
+		}
+		running.Wait()
+		assert.Equal(t, int32(1), taken.Load())
+		free()
+	}
+
+	// The second one waits for the first one, and then goes by what that did.
+	for _, result := range []error{nil, errors.New("nothing to send")} {
+		second := make(chan error)
+		first := take(db, func() error {
+			go func() { second <- take(other, nothing) }()
+			require.Eventually(t, func() bool {
+				waiting := false
+				assert.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&waiting) },
+					"SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted)"))
+				return waiting
+			}, 10*time.Second, 5*time.Millisecond)
+			return result
+		})
+		require.ErrorIs(t, first, result)
+		if err := <-second; result == nil {
+			var early paused
+			require.ErrorAs(t, err, &early)
+			assert.NotEmpty(t, early.Error())
+			free()
+		} else {
+			require.NoError(t, err)
+		}
+	}
+}
+
+func TestTwoServersSendAtOnce(t *testing.T) {
+	url := databasetest.URL(t)
+	for _, every := range []time.Duration{150 * time.Millisecond, time.Hour} {
+		w := newWorld(t)
+		w.a.limits.Every = every
+		w.db = databasetest.Connect(t, url)
+		w.exec("DELETE FROM messages")
+		w.exec("DELETE FROM jobs")
+		w.store = NewStore(w.db, w.set)
+		for i := range 6 {
+			w.put(to("a", fmt.Sprint(i), key(fmt.Sprint(i))))
+		}
+		var running sync.WaitGroup
+		for _, name := range []string{"one", "two"} {
+			db := databasetest.Connect(t, url)
+			job := NewSender(NewStore(db, w.set), logr.Discard()).Jobs()[1]
+			job.Name = name // With the same name, one would wait for the lease.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			run := job.Run
+			job.Run = func(ctx context.Context, lease *jobs.Lease) error {
+				defer cancel()
+				err := run(ctx, lease)
+				assert.NoError(t, err)
+				return err
+			}
+			running.Go(func() { jobs.NewRunner(db, logr.Discard()).Run(ctx, job) })
+		}
+		running.Wait()
+		if every == time.Hour {
+			assert.Len(t, w.a.sent(), 1)
+			continue
+		}
+		assert.Len(t, w.a.sent(), 6)
+		for i := 1; i < len(w.a.times); i++ {
+			assert.GreaterOrEqual(t, w.a.times[i].Sub(w.a.times[i-1]), every-50*time.Millisecond)
+		}
+	}
+}
+
+// Runners and pools of any version leave the pauses alone.
+func TestPausesAreNoJobs(t *testing.T) {
+	w := newWorld(t)
+	w.exec("INSERT INTO clusters (name) VALUES ('east')")
+	w.exec("INSERT INTO jobs (kind, key, run_at) VALUES ($1, 'a/C', now() - interval '1 minute')", pauseKind)
+	ran := false
+	kind := jobs.Kind{Name: "other", Every: time.Hour, Timeout: time.Minute, Run: func(context.Context, *jobs.Lease) error { ran = true; return nil }}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	jobs.NewRunner(w.db, logr.Discard()).Run(ctx, kind)
+	assert.True(t, ran)
+	pooled := jobs.Pool{Kind: jobs.Kind{Name: "pooled", Every: time.Hour, Timeout: time.Minute, Run: kind.Run}, Workers: 1, PerCluster: 1,
+		Clusters: func(context.Context) ([]int64, error) { return []int64{1}, nil }}
+	ctx, cancel = context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	jobs.NewRunner(w.db, logr.Discard()).RunPool(ctx, pooled)
+	attempts, rows := -1, 0
+	count := func() {
+		rows = 0
+		require.NoError(t, w.db.Query(t.Context(), func(r pgx.Rows) error { rows++; return r.Scan(&attempts) }, "SELECT attempt FROM jobs WHERE kind = $1", pauseKind))
+	}
+	count()
+	assert.Equal(t, 1, rows)
+	assert.Zero(t, attempts)
+
+	w.clean()
+	count()
+	assert.Equal(t, 1, rows, "it can still be needed")
+	w.exec("UPDATE jobs SET run_at = now() - interval '2 hours' WHERE kind = $1", pauseKind)
+	w.clean()
+	count()
+	assert.Zero(t, rows)
+}
+
+func TestOtherDestination(t *testing.T) {
+	elsewhere := func(m *Message) { m.To.Channel = "D" }
+	w := newWorld(t)
+	w.a.fail(integration.ErrRejected)
+	w.put(to("a", "firing"))
+	w.run()
+	w.a.fail(nil)
+	w.put(to("a", "firing", elsewhere))
+	w.run()
+	assert.Equal(t, []string{"post D: firing"}, w.a.got, "the channel was wrong")
+	assert.Len(t, w.list(), 1)
+
+	// Who has seen the first one doesn't lose it.
+	w.put(to("b", "done", resolved))
+	w.put(to("b", "done", resolved))
+	w.run()
+	assert.Equal(t, []string{"post C: done"}, w.b.sent())
+	assert.Equal(t, []string{"a sent", "b sent"}, w.states())
+	w.put(to("a", "done", resolved, elsewhere))
+	w.run()
+	w.put(to("a", "details", key("k/e"), elsewhere, replyTo("k")))
+	w.run()
+	assert.Equal(t, []string{"post D: firing", "post D: done", "post D: details in 2"}, w.a.sent(), "the thread is that of the last message there")
+
+	// What happens while it is sent to the old one.
+	w = newWorld(t)
+	w.a.during(func() { w.put(to("b", "x")) })
+	w.put(to("a", "x"))
+	w.run()
+	assert.Equal(t, []string{"b pending"}, w.states())
+	w.run()
+	assert.Equal(t, []string{"post C: x"}, w.b.sent())
+}
+
+func TestRefusedChange(t *testing.T) {
+	refuseUpdates := func(w *world, err error) { w.a.mu.Lock(); w.a.noUpdate = err; w.a.mu.Unlock() }
+	w := newWorld(t)
+	w.put(to("a", "firing", fallback("b")))
+	w.run()
+	refuseUpdates(w, integration.ErrRejected)
+	w.put(to("a", "more details", fallback("b")))
+	w.run()
+	w.run()
+	assert.Equal(t, []string{"post C: firing"}, w.a.sent(), "only another state is worth another message")
+	assert.Equal(t, []string{"a failed"}, w.states())
+	w.put(to("a", "done", resolved, fallback("b")))
+	w.run()
+	w.run()
+	w.put(to("a", "firing again", fallback("b")))
+	w.run()
+	w.run()
+	assert.Equal(t, []string{"post C: done", "post C: firing again"}, w.a.sent())
+	assert.Empty(t, w.b.sent())
+
+	// Nothing can be sent there any more.
+	w.a.fail(integration.ErrRejected)
+	w.put(to("a", "over", resolved, fallback("b")))
+	for range 3 {
+		w.run()
+	}
+	assert.Equal(t, []string{"post F: over"}, w.b.sent())
+	assert.Equal(t, []string{"a failed", "b sent"}, w.states())
+
+	w = newWorld(t)
+	w.put(to("a", "firing", fallback("b")))
+	w.run()
+	w.exec("UPDATE messages SET created_at = now() - interval '3 days'")
+	refuseUpdates(w, integration.ErrUnauthorized)
+	w.put(to("a", "done", resolved, fallback("b")))
+	w.run()
+	w.run()
+	assert.Equal(t, []string{"post F: done"}, w.b.sent())
+	assert.Empty(t, w.b.last.Text, "that isn't late")
+}
+
+// The one that failed says less than the one after it.
+func TestRefusedChange_OldDestination(t *testing.T) {
+	w := newWorld(t)
+	w.put(to("a", "firing", fallback("b")))
+	w.run()
+	w.a.fail(errDown)
+	w.put(to("a", "done", resolved, fallback("b")))
+	w.run()
+	w.put(to("b", "firing again", fallback("b")))
+	w.a.fail(integration.ErrUnauthorized)
+	w.due()
+	w.run()
+	assert.Equal(t, []string{"post C: firing again"}, w.b.sent())
+	assert.Equal(t, []string{"a failed", "b sent"}, w.states())
+}
+
+func TestLate_SinceWhen(t *testing.T) {
+	w := newWorld(t)
+	w.b.fail(errDown)
+	w.put(to("b", "x", fallback("a")))
+	w.exec("UPDATE messages SET created_at = '2026-01-02T03:04:05Z'")
+	w.run()
+	w.run()
+	assert.Contains(t, w.a.last.Text, "since 2026-01-02 03:04 UTC", "the second destination is late as well")
+
+	w = newWorld(t)
+	w.a.fail(integration.ErrRejected)
+	w.put(to("a", "firing"))
+	w.run()
+	w.exec("UPDATE messages SET created_at = now() - interval '3 days'")
+	w.a.fail(nil)
+	w.put(to("a", "new"))
+	w.run()
+	assert.Equal(t, []string{"post C: new"}, w.a.sent())
+	assert.Empty(t, w.a.last.Text)
+}
+
+func TestClean_KeepsWhatIsFiring(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`INSERT INTO alerts (id, receiver, group_key, state, severity, title, opened_at, last_seen_at) VALUES ('alert_1', 'r', sha256('x'), 'firing', 'info', 't', now(), now())`)
+	about := func(m *Message) { m.Alert = "alert_1" }
+	w.put(to("a", "firing", about))
+	w.run()
+	w.exec("UPDATE messages SET finished_at = now() - interval '31 days'")
+	w.clean()
+	w.put(to("a", "done", about, resolved))
+	w.run()
+	assert.Equal(t, []string{"post C: firing", "update 1: done"}, w.a.sent())
+	w.exec("UPDATE alerts SET state = 'resolved', ended_at = now()")
+	w.exec("UPDATE messages SET finished_at = now() - interval '31 days'")
+	w.clean()
+	assert.Empty(t, w.list())
+}
+
+// Nothing is sent that can't be counted.
+func TestDatabaseFails(t *testing.T) {
+	fail := func(w *world, when, table, condition string) {
+		w.exec("CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the disk is full'; END $$")
+		w.exec("CREATE TRIGGER fail BEFORE " + when + " ON " + table + " " + condition + " EXECUTE FUNCTION fail()")
+	}
+	const pauses = "FOR EACH ROW WHEN (NEW.kind = '" + pauseKind + "')"
+	for name, test := range map[string]struct {
+		before, during func(w *world)
+		attempts       int
+	}{
+		"no table":       {before: func(w *world) { w.exec("ALTER TABLE messages RENAME TO gone") }},
+		"no change":      {before: func(w *world) { fail(w, "UPDATE", "messages", "") }},
+		"no new message": {before: func(w *world) { w.old(); fail(w, "INSERT", "messages", "") }},
+		"no claim":       {before: func(w *world) { fail(w, "INSERT OR UPDATE", "jobs", pauses) }},
+		"no pause":       {during: func(w *world) { fail(w, "INSERT OR UPDATE", "jobs", pauses) }, attempts: 1},
+		"no result":      {during: func(w *world) { fail(w, "INSERT OR UPDATE", "integration_checks", "") }, attempts: 1},
+		"not saved":      {during: func(w *world) { fail(w, "UPDATE", "messages", "") }, attempts: 1},
+	} {
+		w := newWorld(t)
+		w.put(to("a", "x", fallback("b")))
+		if test.before != nil {
+			test.before(w)
+		} else {
+			w.a.during(func() { test.during(w) })
+		}
+		require.Error(t, w.runWith(w.sender), name)
+		assert.Equal(t, test.attempts, w.a.attempts(), name)
+		assert.Empty(t, w.b.sent(), name)
+		if name != "no table" {
+			assert.Equal(t, []string{"a pending"}, w.states(), name)
+			assert.Equal(t, test.attempts, w.list()[0].Attempts, name)
+		}
+	}
+
+	w := newWorld(t)
+	clean := w.sender.Jobs()[0]
+	once := func() (err error) {
+		w.exec("UPDATE jobs SET run_at = now()")
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		job := clean
+		job.Run = func(ctx context.Context, lease *jobs.Lease) error {
+			defer cancel()
+			err = clean.Run(ctx, lease)
+			return err
+		}
+		jobs.NewRunner(w.db, logr.Discard()).Run(ctx, job)
+		return err
+	}
+	fail(w, "DELETE", "messages", "")
+	require.ErrorContains(t, once(), "the disk is full")
+	w.exec("ALTER TABLE messages RENAME TO gone")
+	require.Error(t, once())
+}
+
+// A message that this version can't read doesn't stop the others.
+func TestUnreadable(t *testing.T) {
+	w := newWorld(t)
+	w.put(to("a", "x", fallback("b")))
+	w.exec(`UPDATE messages SET content = content || '{"Facts": 5}'`)
+	w.put(to("a", "y", key("y")))
+	w.old()
+	w.run()
+	w.run()
+	assert.Equal(t, []string{"a failed", "a sent", "b sent"}, w.states())
+	assert.Equal(t, []string{"post C: y"}, w.a.sent())
+	assert.Equal(t, []string{"post F: x"}, w.b.sent(), "what can be read of it isn't lost")
+}
+
+func TestPut_NoJSON(t *testing.T) {
+	w := newWorld(t)
+	m := to("a", "x", func(m *Message) {
+		m.Content.Changes = []integration.ChangeLine{{At: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}}
+	})
+	require.NoError(t, w.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		require.Error(t, w.store.Put(t.Context(), tx, m))
+		return w.store.Put(t.Context(), tx, to("a", "y"))
+	}), "the caller can go on")
+	_, err := w.store.List(t.Context(), Query{})
+	require.Error(t, err)
+}
+
+func TestLongError(t *testing.T) {
+	w := newWorld(t)
+	w.a.fail(fmt.Errorf("%w: %s", integration.ErrRejected, strings.Repeat("ü", 2*maxError)))
+	w.put(to("a", "x"))
+	w.run()
+	assert.Len(t, []rune(w.list()[0].Error), maxError+1)
 }

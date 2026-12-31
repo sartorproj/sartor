@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -61,8 +60,7 @@ func Encode(v any) ([]byte, error) {
 // are left out if it is too long, and the title and the links never are. note says what is
 // missing, and is empty if nothing is.
 func Fit(m integration.Message, limit int, render func(m integration.Message, note string) any) ([]byte, error) {
-	facts, changes := len(m.Facts), len(m.Changes)
-	m, cut := clean(m)
+	m, facts, changes, cut := clean(m)
 	for {
 		body, err := Encode(render(m, note(cut, facts-len(m.Facts), changes-len(m.Changes))))
 		if err != nil || len(body) <= limit {
@@ -107,8 +105,9 @@ func note(cut bool, facts, changes int) string {
 	return "Left out here: " + strings.Join(missing, ", ")
 }
 
-// clean limits every part of m, and tells whether a part of the text is missing.
-func clean(m integration.Message) (integration.Message, bool) {
+// clean limits every part of m. It returns how many facts and changes say something, and
+// whether a part of the text is missing.
+func clean(m integration.Message) (_ integration.Message, facts, changes int, cut bool) {
 	m.Title = Cut(line(m.Title), MaxTitle)
 	if m.Title == "" {
 		m.Title = "Message from Sartor"
@@ -120,14 +119,21 @@ func clean(m integration.Message) (integration.Message, bool) {
 	}
 	m.Text = Cut(short, maxText)
 
-	m.Facts = slices.Clone(m.Facts[:min(len(m.Facts), maxFacts)])
-	for i, f := range m.Facts {
-		m.Facts[i] = integration.Fact{Label: Cut(line(f.Label), maxLabel), Value: Cut(line(f.Value), maxValue)}
+	// Services refuse a message with an empty part.
+	var f []integration.Fact
+	for _, fact := range m.Facts {
+		fact = integration.Fact{Label: Cut(line(fact.Label), maxLabel), Value: Cut(line(fact.Value), maxValue)}
+		if fact.Label != "" || fact.Value != "" {
+			f = append(f, fact)
+		}
 	}
-	m.Changes = slices.Clone(m.Changes[:min(len(m.Changes), maxChanges)])
-	for i, c := range m.Changes {
-		m.Changes[i].Text = Cut(line(c.Text), maxValue)
+	var c []integration.ChangeLine
+	for _, change := range m.Changes {
+		if change.Text = Cut(line(change.Text), maxValue); change.Text != "" {
+			c = append(c, change)
+		}
 	}
+	m.Facts, m.Changes = f[:min(len(f), maxFacts)], c[:min(len(c), maxChanges)]
 	var links []integration.Link
 	for _, l := range m.Links {
 		if u, err := url.Parse(l.URL); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" || len(l.URL) > maxURL {
@@ -141,7 +147,7 @@ func clean(m integration.Message) (integration.Message, bool) {
 		}
 	}
 	m.Links = links
-	return m, m.Text != text
+	return m, len(f), len(c), m.Text != text
 }
 
 // Cut returns the first characters of s, at most limit with the sign for the rest.

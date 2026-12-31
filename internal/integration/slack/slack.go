@@ -115,15 +115,16 @@ func (c *client) call(ctx context.Context, method string, body []byte) (a answer
 // as they are. Slack answers with the status 200 to all of them.
 var (
 	unauthorized = map[string]string{
-		"missing_scope": "the app lacks the right " + right, "no_permission": "the app lacks the right " + right,
+		"missing_scope":          "the app lacks the right " + right,
 		"not_allowed_token_type": tokenVariable + " isn't a bot token",
 		"account_inactive":       "the app was removed from the workspace",
 		"invalid_auth":           "", "not_authed": "", "token_expired": "", "token_revoked": "", "access_denied": "", "accesslimited": "",
-		"app_access_restricted": "", "ekm_access_denied": "", "enterprise_is_restricted": "", "org_login_required": "",
+		"app_access_restricted": "", "ekm_access_denied": "", "enterprise_is_restricted": "",
 		"team_access_not_granted": "", "two_factor_setup_required": "", "team_not_found": "",
 	}
 	rejected = map[string]string{
 		"not_in_channel":          "the app isn't a member of the channel. Invite it there",
+		"no_permission":           "the app can't write there. Invite it to the channel",
 		"channel_not_found":       "there is no such channel, or the app isn't a member of it",
 		"is_archived":             "the channel is archived",
 		"message_not_found":       "the message was deleted",
@@ -133,7 +134,7 @@ var (
 		"restricted_action_read_only_channel": "", "restricted_action_thread_locked": "", "restricted_action_thread_only_channel": "",
 	}
 	limited     = []string{"ratelimited", "rate_limited", "message_limit_exceeded"}
-	unavailable = []string{"fatal_error", "internal_error", "request_timeout", "service_unavailable"}
+	unavailable = []string{"fatal_error", "internal_error", "org_login_required", "request_timeout", "service_unavailable"}
 )
 
 // problem only quotes codes that it knows.
