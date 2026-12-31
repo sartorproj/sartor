@@ -110,6 +110,9 @@ func (s *session) syncAll() error {
 		}
 		y.started = true
 		sentObjects.Set(float64(len(s.sync.sent)))
+		if err := y.sendNodes(); err != nil {
+			return ignoreEnd(s.ctx, err)
+		}
 		err := y.wait(s.timing.sync)
 		if all = errors.Is(err, errResync); err != nil && !all {
 			return ignoreEnd(s.ctx, err)
@@ -125,9 +128,9 @@ func ignoreEnd(ctx context.Context, err error) error {
 }
 
 // settled reports whether every collector has tried to read its kind, and whether
-// the agent has looked for a controller.
+// the agent has looked for a controller and for its permissions to read nodes.
 func (y *syncing) settled() bool {
-	if !y.controller.settled() {
+	if !y.controller.settled() || y.withNodes && len(y.options.Nodes.Kinds()) == 0 {
 		return false
 	}
 	for _, c := range y.options.Collectors {
@@ -230,6 +233,7 @@ func (y *syncing) report() (report *agentv1.Report, unread map[*collect.Collecto
 			Count: int64(s.Count), Omitted: int64(s.Omitted),
 		})
 	}
+	report.Collectors = append(report.Collectors, y.nodeCollectors()...)
 	return report, unread
 }
 
@@ -238,7 +242,7 @@ func (y *syncing) reportDue(r *agentv1.Report) bool {
 	if y.reported == nil || time.Since(y.at) >= reportEvery {
 		return !proto.Equal(r, y.reported)
 	}
-	if !proto.Equal(r.GetController(), y.reported.GetController()) {
+	if !proto.Equal(r.GetController(), y.reported.GetController()) || len(r.GetCollectors()) != len(y.reported.GetCollectors()) {
 		return true
 	}
 	for i, c := range r.GetCollectors() {

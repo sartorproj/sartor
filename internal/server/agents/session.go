@@ -38,6 +38,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/nodes"
 )
 
 const (
@@ -355,7 +356,7 @@ func (s *session) receiveAll(incoming <-chan *agentv1.ConnectRequest) {
 		case *agentv1.ConnectRequest_CertificateRequest:
 			s.storeOptional(m) // The agent asks again when it gets no answer.
 		case *agentv1.ConnectRequest_Report, *agentv1.ConnectRequest_SnapshotBegin, *agentv1.ConnectRequest_Objects,
-			*agentv1.ConnectRequest_SnapshotEnd:
+			*agentv1.ConnectRequest_SnapshotEnd, *agentv1.ConnectRequest_NodeSnapshot:
 			select {
 			case s.toStore <- m:
 			default:
@@ -389,6 +390,8 @@ type storedState struct {
 	kept map[agentlink.Key]bool
 	// seen are the objects of the snapshot that is being sent, or nil.
 	seen map[agentlink.Key]bool
+	// nodes is what has arrived of a snapshot of nodes and pods.
+	nodes nodes.Assembler
 	// failed are the kinds the agent can't read at the moment.
 	failed      map[agentlink.Key]bool
 	resyncAfter time.Time
@@ -462,6 +465,8 @@ func (s *session) store(m *agentv1.ConnectRequest) (last *agentv1.ConnectRespons
 		return s.objects(v.Objects)
 	case *agentv1.ConnectRequest_SnapshotEnd:
 		return s.snapshotEnd()
+	case *agentv1.ConnectRequest_NodeSnapshot:
+		return s.nodeSnapshot(v.NodeSnapshot)
 	}
 	return nil, false
 }
@@ -556,6 +561,20 @@ func (s *session) snapshotEnd() (last *agentv1.ConnectResponse, done bool) {
 	}
 	s.state.seen = nil
 	return s.apply(nil, removed, true)
+}
+
+// nodeSnapshot stores a snapshot of nodes and pods with its last part. One that
+// can't be used is left out, because the agent would only send it again, and that
+// must not keep it from sending the rest.
+func (s *session) nodeSnapshot(part *agentv1.NodeSnapshot) (last *agentv1.ConnectResponse, done bool) {
+	snapshot, err := s.state.nodes.Add(part)
+	if err != nil {
+		s.log.Error(err, "The agent sent nodes and pods that can't be used, keeping the last ones")
+	}
+	if snapshot == nil {
+		return nil, false
+	}
+	return s.write(func(ctx context.Context) error { return s.hub.options.Store.SetNodes(ctx, s.stored, snapshot) })
 }
 
 // apply changes the objects in the database and then in the state.

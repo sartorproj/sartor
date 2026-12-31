@@ -8,11 +8,38 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 
 | | |
 |---|---|
-| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, Tailorings and FitProfiles |
+| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods |
 | **Never sends** | Environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
 | **Writes** | The status of Tailorings. The server can't make it change a workload |
 
 With `--enable-oom-patching`, the agent also raises memory limits after OOM kills, as the controller does with the same flag. It decides that itself, and needs `config/agent/oom_role.yaml` for it.
+
+### Nodes and pods
+
+With `--collect-nodes`, the agent also sends what decides whether a node can be emptied. It is off by default, needs a server that knows it, and nothing shows the result yet. The agent reads these every 10 minutes and sends them as one snapshot, of which the server keeps the last one:
+
+| Kind | What is sent |
+|------|--------------|
+| Pods that haven't finished | Name, owner, node, requests, priority, times, and what decides where they can run: node selectors, affinity, tolerations, spread constraints, host ports and the kinds of their volumes |
+| Nodes | Name, allocatable resources, taints, state, and the labels that name the zone, the machine type and the node group, or that a pod selects by |
+| PodDisruptionBudgets | Name, and how many pods they need and have |
+| PersistentVolumeClaims, PersistentVolumes, CSINodes | Which volumes pods use, where those can be attached, and how many a node can have. Not where they are stored |
+| Cluster Autoscaler | Its version, the flags that decide which nodes it removes, and the sizes of its node groups |
+| Karpenter | Its version, and the disruption settings of its NodePools |
+
+Environment variables, commands, arguments, images and the names of Secrets and ConfigMaps are never sent. Of the annotations, only those are sent that tell Karpenter or the Cluster Autoscaler whether they may remove a pod or node. Labels of pods stay in the cluster too: the agent only sends which pods a rule applies to.
+
+To turn it on, apply its permissions, and then add `--collect-nodes` to the arguments of the agent:
+
+```bash
+kubectl apply -f config/agent/nodes_role.yaml
+```
+
+Apply this file by itself: it has a Role in `kube-system`, which the kustomization would move. If the agent runs in another namespace than `sartor-agent`, change it in the file.
+
+**Without some of the permissions,** the agent sends the rest, and the server lists the missing ones in `missingCollectors` of the cluster in the [API v2](api-v2.md). It can't send anything without `pods` and `nodes`. It looks for new permissions every 5 to 10 minutes, without a restart. If the Cluster Autoscaler has another namespace or `--status-config-map-name`, the Role must name that ConfigMap instead.
+
+When it is turned off, the server deletes the snapshot. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB.
 
 ## Prepare the server
 
@@ -128,6 +155,7 @@ An analysis needs a connected agent and all of its objects. While the agent is a
 | `--prometheus-insecure-skip-verify` | `false` | Don't verify the certificate of `--prometheus-url` |
 | `--target-kinds-config` | | [Your own target kinds](target-kinds.md). Add them to the permissions of the agent too |
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
+| `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
 With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once.
@@ -195,4 +223,7 @@ The log of the agent says why (`kubectl logs -n sartor-agent deploy/sartor-agent
 | `sartor_agent_snapshots_total` | How often all objects were sent |
 | `sartor_agent_refusals_total` | Refusals by the server, by `reason` |
 | `sartor_agent_queries_total` | Queries from the server, by `result` |
+| `sartor_agent_node_collections_total` | How often nodes and pods were read, by `result`: `complete`, `partial`, `forbidden` or `failed` |
+| `sartor_agent_node_snapshot_bytes` | The size of the last snapshot of them, compressed |
+| `sartor_agent_node_collection_duration_seconds` | How long it took |
 | `sartor_agent_certificate_expiry_timestamp_seconds` | When the certificate expires |

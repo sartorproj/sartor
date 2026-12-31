@@ -34,7 +34,9 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -48,6 +50,8 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/nodes"
+	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -89,6 +93,8 @@ func TestFlags(t *testing.T) {
 	assert.Nil(t, o.OuterCAs)
 	assert.False(t, o.OOMPatching)
 	assert.NotEmpty(t, o.Collectors)
+	assert.False(t, parse(t, server).collectNodes)
+	assert.True(t, parse(t, server, "--collect-nodes").collectNodes)
 
 	o, err = parse(t, server, "--server-ca-hash="+pin, "--server-ca-file="+ca, "--enable-oom-patching",
 		"--prometheus-url=http://prometheus:9090").options()
@@ -189,6 +195,75 @@ func TestPermissions(t *testing.T) {
 	}
 }
 
+// With --collect-nodes, the agent can only list, and get a single ConfigMap.
+func TestPermissions_Nodes(t *testing.T) {
+	for _, r := range rulesOf(t, "nodes_role.yaml", "ClusterRole") {
+		assert.Equal(t, []string{"list"}, r.Verbs)
+		for _, resource := range r.Resources {
+			assert.NotContains(t, []string{"*", "secrets", "configmaps"}, resource)
+		}
+	}
+	assert.Equal(t, []rbacv1.PolicyRule{{
+		APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get"},
+		ResourceNames: []string{"cluster-autoscaler-status"},
+	}}, rulesOf(t, "nodes_role.yaml", "Role"))
+}
+
+// testNodes reads the nodes without and then with the permissions for it.
+func testNodes(t *testing.T, admin client.Client, restricted *rest.Config) {
+	t.Helper()
+	require.NoError(t, admin.Create(t.Context(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}}))
+	pool := &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "nodepools.karpenter.sh"},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: "karpenter.sh", Scope: apiextensionsv1.ClusterScoped,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{
+				Plural: "nodepools", Singular: "nodepool", Kind: "NodePool", ListKind: "NodePoolList",
+			},
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
+				Name: "v1", Served: true, Storage: true,
+				Schema: &apiextensionsv1.CustomResourceValidation{
+					OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object"},
+				},
+			}},
+		},
+	}
+	definition, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pool)
+	require.NoError(t, err)
+	u := &unstructured.Unstructured{Object: definition}
+	u.SetAPIVersion("apiextensions.k8s.io/v1")
+	u.SetKind("CustomResourceDefinition")
+	require.NoError(t, admin.Create(t.Context(), u))
+
+	reader, err := nodescollect.NewReader(restricted)
+	require.NoError(t, err)
+	states := func() map[agentv1.CollectorState]int {
+		out := map[agentv1.CollectorState]int{}
+		for _, k := range reader.Check(t.Context()) {
+			out[k.State]++
+		}
+		return out
+	}
+	const all = 8
+	assert.Eventually(t, func() bool {
+		return states()[agentv1.CollectorState_COLLECTOR_STATE_FORBIDDEN] == all
+	}, 20*time.Second, 200*time.Millisecond, "rbac.yaml has none of them")
+	for _, u := range manifests(t, "nodes_role.yaml") {
+		require.NoError(t, admin.Create(t.Context(), u))
+	}
+	assert.Eventually(t, func() bool {
+		return states()[agentv1.CollectorState_COLLECTOR_STATE_ACTIVE] == all
+	}, 20*time.Second, 200*time.Millisecond)
+	snapshot, err := reader.Read(t.Context(), reader.Check(t.Context()))
+	require.NoError(t, err)
+	require.NotNil(t, snapshot)
+	facts, err := nodes.Decode(snapshot.Data)
+	require.NoError(t, err)
+	assert.Empty(t, facts.GetMissing())
+	require.Len(t, facts.GetNodes(), 1)
+	assert.Equal(t, "a", facts.GetNodes()[0].GetName())
+}
+
 // TestRun starts the agent as the account of config/agent against a real API
 // server. The server for the agent is missing, so it gets as far as it can.
 func TestRun(t *testing.T) {
@@ -218,7 +293,7 @@ func TestRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(token, []byte("sbt_a_b"), 0o600))
 	require.NoError(t, os.WriteFile(hash, []byte("sha256:"+strings.Repeat("ab", 32)), 0o600))
 	f := parse(t, "--server=grpcs://127.0.0.1:1", "--token-file="+token, "--server-ca-hash-file="+hash,
-		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0")
+		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0", "--collect-nodes")
 	o, err := f.options()
 	require.NoError(t, err)
 
@@ -255,6 +330,7 @@ func TestRun(t *testing.T) {
 		t.Fatal("it doesn't stop")
 	}
 
+	testNodes(t, admin, restricted)
 	limited, err := client.New(restricted, client.Options{Scheme: scheme})
 	require.NoError(t, err)
 	err = limited.List(t.Context(), &corev1.SecretList{})

@@ -47,6 +47,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agent/collect"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/controller"
+	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/oom"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/secretref"
@@ -70,6 +71,7 @@ type flags struct {
 	identitySecret, targetKinds          string
 	prometheusURL, prometheusCredentials string
 	prometheusInsecure, oomPatching      bool
+	collectNodes                         bool
 	metricsAddr, probeAddr               string
 	metricsSecure                        bool
 }
@@ -101,6 +103,9 @@ func (f *flags) bind(fs *flag.FlagSet) {
 		"If set, watch pods for OOMKilled containers and raise the memory limit of workloads "+
 			"targeted by a non-paused Tailoring. The agent decides this itself, never the server. "+
 			"Requires update/patch on deployments, statefulsets and daemonsets.")
+	fs.BoolVar(&f.collectNodes, "collect-nodes", false,
+		"If set, send the nodes, the pods with what decides where they can run, disruption budgets, volumes and "+
+			"the settings of the node autoscaler every 10 minutes. Requires the permissions in nodes_role.yaml.")
 	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to, or 0 to turn it off.")
 	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,
@@ -221,6 +226,14 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		Client: direct, Name: types.NamespacedName{Namespace: namespace, Name: f.identitySecret},
 	}
 	o.Status, o.Leases = agent.Tailorings{Client: direct}, direct
+
+	if f.collectNodes {
+		reader, err := nodescollect.NewReader(cfg)
+		if err != nil {
+			return err
+		}
+		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
+	}
 
 	runner := collect.NewRunner(dyn, disco, ctrl.Log.WithName("collect"))
 	err = mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {

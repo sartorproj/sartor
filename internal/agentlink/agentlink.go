@@ -46,6 +46,9 @@ const (
 	CapabilityStatus      = "tailoring-status/v1"
 	CapabilityCertificate = "certificate-renewal/v1"
 	CapabilityOOMPatching = "oom-patching/v1"
+	// CapabilityNodes is that of an agent that can collect nodes and pods, also when
+	// that is turned off, and of a server that stores them.
+	CapabilityNodes = "collector.nodes/v1"
 )
 
 const (

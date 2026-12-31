@@ -267,6 +267,9 @@ func register(
 		if _, err := tx.Exec(ctx, "DELETE FROM cluster_objects WHERE cluster_id = $1", t.cluster); err != nil {
 			return Registered{}, err
 		}
+		if _, err := tx.Exec(ctx, "DELETE FROM node_snapshots WHERE cluster_id = $1", t.cluster); err != nil {
+			return Registered{}, err
+		}
 		if _, err := tx.Exec(ctx, "UPDATE agents SET snapshot_at = NULL, collectors = '[]' WHERE cluster_id = $1", t.cluster); err != nil {
 			return Registered{}, err
 		}
