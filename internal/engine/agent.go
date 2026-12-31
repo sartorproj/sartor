@@ -252,13 +252,21 @@ func RecordApplied(s *autoscalingv1alpha1.TailoringStatus, applied *autoscalingv
 	return changed
 }
 
-// watchAgain starts the check of the change before c once more, if undoing c has given all pods the
-// values of that one again.
+// watchAgain starts the check of the change before c once more, if undoing c has given pods the
+// values of that one again. When it hadn't reached all pods before c, its record was closed.
 func watchAgain(s *autoscalingv1alpha1.TailoringStatus, c *autoscalingv1alpha1.ChangeRecord, applied *autoscalingv1alpha1.AppliedWorkload) {
 	i := slices.IndexFunc(s.Changes, func(other autoscalingv1alpha1.ChangeRecord) bool { return other.ID == c.ID })
 	for i++; i < len(s.Changes); i++ {
-		if b := &s.Changes[i]; b.State == provider.StateMerged && SameTarget(b.Target, c.Target) {
+		b := &s.Changes[i]
+		closed := b.State == provider.StateClosed && b.Applied != nil && b.MergedAt != nil &&
+			b.Applied.Phase == autoscalingv1alpha1.AppliedSuperseded && b.Applied.Reason == AppliedReplaced
+		if (closed || b.State == provider.StateMerged) && SameTarget(b.Target, c.Target) {
 			if b.Applied != nil && b.Verification != nil && b.Verification.Phase != autoscalingv1alpha1.VerificationVerified && len(b.Baseline) > 0 && givesBack(applied, b.Written) {
+				if closed {
+					b.State = provider.StateMerged
+					b.Applied.Phase, b.Applied.Reason = autoscalingv1alpha1.AppliedDone, ""
+					b.Applied.Message = "New pods get its values again, because the change after it was undone."
+				}
 				b.RolledOutAt = applied.Since.DeepCopy()
 				b.Verification = &autoscalingv1alpha1.ChangeVerification{
 					Phase: autoscalingv1alpha1.VerificationObserving, ObserveUntil: &metav1.Time{Time: applied.Since.Add(verificationPeriod)},

@@ -113,18 +113,29 @@ func TestRecordApplied_WatchedAgain(t *testing.T) {
 		inactive   bool
 		unknown    bool
 		before     autoscalingv1alpha1.VerificationPhase
+		record     func(*autoscalingv1alpha1.ChangeRecord)
 		again      bool
 	}{
-		"the values of the first":      {containers: containers{"app": container("150m")}, before: observing, again: true},
-		"its check has ended":          {containers: containers{"app": container("150m")}, before: autoscalingv1alpha1.VerificationInconclusive, again: true},
-		"it was good":                  {containers: containers{"app": container("150m")}, before: autoscalingv1alpha1.VerificationVerified},
-		"nothing to compare with":      {containers: containers{"app": container("150m")}, before: observing, unknown: true},
-		"those of the workload":        {containers: containers{"app": container("150m")}, before: observing, inactive: true},
-		"some of both changes":         {containers: containers{"app": container("170m")}, before: observing},
-		"another container as before":  {containers: containers{"app": container("150m"), "log": container("200m")}, before: observing, again: true},
-		"another container has more":   {containers: containers{"app": container("150m"), "log": container("300m")}, before: observing},
-		"its container isn't changed":  {containers: containers{"log": container("200m")}, before: observing},
-		"new pods get nothing from it": {containers: containers{"app": {Template: *with("200m")}}, before: observing},
+		"the values of the first":           {containers: containers{"app": container("150m")}, before: observing, again: true},
+		"its check has ended":               {containers: containers{"app": container("150m")}, before: autoscalingv1alpha1.VerificationInconclusive, again: true},
+		"it was good":                       {containers: containers{"app": container("150m")}, before: autoscalingv1alpha1.VerificationVerified},
+		"nothing to compare with":           {containers: containers{"app": container("150m")}, before: observing, unknown: true},
+		"those of the workload":             {containers: containers{"app": container("150m")}, before: observing, inactive: true},
+		"some of both changes":              {containers: containers{"app": container("170m")}, before: observing},
+		"it was replaced while pods waited": {containers: containers{"app": container("150m")}, before: autoscalingv1alpha1.VerificationInconclusive, record: replacedEarly, again: true},
+		"it was replaced before it began": {containers: containers{"app": container("150m")}, before: autoscalingv1alpha1.VerificationInconclusive, record: func(c *autoscalingv1alpha1.ChangeRecord) {
+			replacedEarly(c)
+			c.MergedAt = nil
+		}},
+		"the workload got other values": {containers: containers{"app": container("150m")}, before: autoscalingv1alpha1.VerificationInconclusive, record: func(c *autoscalingv1alpha1.ChangeRecord) {
+			replacedEarly(c)
+			c.Applied.Reason = "OtherValues"
+		}},
+		"it was replaced, and is good now": {containers: containers{"app": container("200m")}, before: autoscalingv1alpha1.VerificationInconclusive, record: replacedEarly},
+		"another container as before":      {containers: containers{"app": container("150m"), "log": container("200m")}, before: observing, again: true},
+		"another container has more":       {containers: containers{"app": container("150m"), "log": container("300m")}, before: observing},
+		"its container isn't changed":      {containers: containers{"log": container("200m")}, before: observing},
+		"new pods get nothing from it":     {containers: containers{"app": {Template: *with("200m")}}, before: observing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := autoscalingv1alpha1.TailoringStatus{Changes: []autoscalingv1alpha1.ChangeRecord{
@@ -144,12 +155,17 @@ func TestRecordApplied_WatchedAgain(t *testing.T) {
 			if tt.unknown {
 				first.Baseline = nil
 			}
+			if tt.record != nil {
+				tt.record(first)
+			}
+			state := first.State
 			entry := &autoscalingv1alpha1.AppliedWorkload{
 				Change: "c2", Phase: autoscalingv1alpha1.AppliedUndone, Active: !tt.inactive, ActiveAt: at, Since: later, Containers: tt.containers,
 			}
 			require.True(t, RecordApplied(&s, entry, false))
 			if !tt.again {
 				assert.Equal(t, tt.before, first.Verification.Phase)
+				assert.Equal(t, state, first.State)
 				assert.Nil(t, WatchedAgain(&s, second))
 				return
 			}
@@ -157,12 +173,21 @@ func TestRecordApplied_WatchedAgain(t *testing.T) {
 			assert.Equal(t, later.Add(verificationPeriod), first.Verification.ObserveUntil.Time)
 			assert.Equal(t, later, *first.RolledOutAt)
 			assert.Same(t, first, WatchedAgain(&s, second))
+			assert.Equal(t, provider.StateMerged, first.State)
+			assert.Equal(t, autoscalingv1alpha1.AppliedDone, first.Applied.Phase)
 
 			first.Verification.Phase = autoscalingv1alpha1.VerificationVerified
 			assert.False(t, RecordApplied(&s, entry, false), "it starts only once")
 			assert.Equal(t, autoscalingv1alpha1.VerificationVerified, first.Verification.Phase)
 		})
 	}
+}
+
+// replacedEarly ends c, some of whose pods still wait, because of the change after it.
+func replacedEarly(c *autoscalingv1alpha1.ChangeRecord) {
+	c.RolledOutAt, c.Applied = nil, &autoscalingv1alpha1.ChangeApplied{Phase: autoscalingv1alpha1.AppliedWaiting}
+	c.Verification.Phase = autoscalingv1alpha1.VerificationAwaitingRollout
+	replaced(c)
 }
 
 // TestAwaitAgent has a change whose pods don't all have the values yet.

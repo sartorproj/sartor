@@ -238,7 +238,8 @@ func appliedEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events [
 	if r.MergedAt != nil && before.MergedAt == nil {
 		add(audit.ChangeApplied, r.MergedAt, nil)
 	}
-	if r.RolledOutAt != nil && before.RolledOutAt == nil {
+	// When it goes on after it was replaced, some pods can still have what they had before it.
+	if r.RolledOutAt != nil && before.RolledOutAt == nil && before.State != provider.StateClosed {
 		add(audit.ChangeRolledOut, r.RolledOutAt, nil)
 	}
 	was := autoscalingv1alpha1.AppliedPhase("")

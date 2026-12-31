@@ -114,38 +114,50 @@ func TestInCluster_NextFails(t *testing.T) {
 // TestInCluster_FirstAgain has a second change that the agent undoes. Pods have the values of the
 // first one again, so what is wrong with those ends them too.
 func TestInCluster_FirstAgain(t *testing.T) {
-	a := newStarted(t)
-	first := a.sent()[0].GetChange()
-	a.next(autoscalingv1alpha1.AppliedWatching)
-	values := a.entry().Containers
-	a.apply()
-	require.Len(t, a.sent(), 2)
-	second := a.sent()[1].GetChange()
-	a.reach(autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWatching)
-	assert.Equal(t, []string{second}, a.followed())
+	for phase, rolledOut := range map[autoscalingv1alpha1.AppliedPhase]int{
+		autoscalingv1alpha1.AppliedWatching: 1,
+		autoscalingv1alpha1.AppliedWaiting:  0, // Some pods never had the values.
+	} {
+		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+			a := newStarted(t)
+			first := a.sent()[0].GetChange()
+			a.next(phase)
+			values := a.entry().Containers
+			a.apply()
+			require.Len(t, a.sent(), 2)
+			second := a.sent()[1].GetChange()
+			a.reach(autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWatching)
+			assert.Equal(t, []string{second}, a.followed())
 
-	a.agent.Change(t, appNamespace, func(r *autoscalingv1alpha1.AppliedResources) {
-		e := r.Workloads["Deployment/api"]
-		e.Phase, e.Reason, e.OnlyMore, e.Since = autoscalingv1alpha1.AppliedUndone, "Restarts", true, metav1.NewTime(a.server.Now().Truncate(time.Second))
-		for name, c := range e.Containers {
-			c.NewPods = values[name].NewPods.DeepCopy()
-			e.Containers[name] = c
-		}
-		r.Workloads["Deployment/api"] = e
-	})
-	a.agent.Report(t)
-	a.follow()
-	s := a.status(a.east, "api")
-	require.Equal(t, first, s.Changes[1].ID)
-	assert.Equal(t, autoscalingv1alpha1.VerificationObserving, s.Changes[1].Verification.Phase)
-	assert.Equal(t, a.entry().Since.UTC(), s.Changes[1].RolledOutAt.UTC())
-	assert.Empty(t, a.texts("SELECT change_id FROM change_undos"))
+			a.agent.Change(t, appNamespace, func(r *autoscalingv1alpha1.AppliedResources) {
+				e := r.Workloads["Deployment/api"]
+				e.Phase, e.Reason, e.OnlyMore, e.Since = autoscalingv1alpha1.AppliedUndone, "Restarts", true, metav1.NewTime(a.server.Now().Truncate(time.Second))
+				for name, c := range e.Containers {
+					c.NewPods = values[name].NewPods.DeepCopy()
+					e.Containers[name] = c
+				}
+				r.Workloads["Deployment/api"] = e
+			})
+			a.agent.Report(t)
+			a.follow()
+			s := a.status(a.east, "api")
+			require.Equal(t, first, s.Changes[1].ID)
+			assert.Equal(t, autoscalingv1alpha1.VerificationObserving, s.Changes[1].Verification.Phase)
+			assert.Equal(t, a.entry().Since.UTC(), s.Changes[1].RolledOutAt.UTC())
+			assert.Equal(t, history.RolledOut, history.PhaseOf(&s.Changes[1]))
+			a.analyzeNow()
+			assert.Equal(t, autoscalingv1alpha1.VerificationObserving, a.status(a.east, "api").Changes[1].Verification.Phase)
+			assert.Empty(t, a.texts("SELECT change_id FROM change_undos"))
+			assert.Equal(t, rolledOut, a.count(fmt.Sprintf("audit_events WHERE action = 'change.rolled_out' AND object->>'id' = '%s'", first)))
 
-	a.regress()
-	assert.Equal(t, []string{second}, a.texts("SELECT change_id FROM change_undos"), "that is the one the agent knows")
-	a.orders()
-	assert.Equal(t, autoscalingv1alpha1.AppliedUndoing, a.entry().Phase)
-	assert.False(t, a.entry().Active, "new pods get the values of the workload")
+			a.regress()
+			assert.Equal(t, []string{second}, a.texts("SELECT change_id FROM change_undos"), "that is the one the agent knows")
+			a.orders()
+			assert.Equal(t, autoscalingv1alpha1.AppliedUndoing, a.entry().Phase)
+			assert.False(t, a.entry().Active, "new pods get the values of the workload")
+		})
+	}
 }
 
 // brokenAnswers lets the agent do what it is asked for, and say something else.
