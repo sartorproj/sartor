@@ -73,10 +73,11 @@ func (f *Fixer) Run(ctx context.Context) {
 	}
 }
 
-// look makes a job for every alert with new evidence.
+// look makes a job for every alert with new evidence, or whose fix nobody can approve any more.
 func (f *Fixer) look(ctx context.Context) error {
 	_, err := f.DB.Exec(ctx, `INSERT INTO jobs (kind, key, cluster_id, version)
-		SELECT $1, a.id, a.cluster_id, md5(concat_ws('|', a.generation, `+placeSQL+`, max(e.collected_at)))
+		SELECT $1, a.id, a.cluster_id, md5(concat_ws('|', a.generation, `+placeSQL+`, max(e.collected_at), (
+				SELECT max(p.ended_at) FROM alert_fixes x JOIN approvals p ON p.change_id = x.change_id WHERE x.alert_id = a.id AND p.state IN ('ended', 'expired'))))
 		FROM alerts a JOIN alert_watches w ON w.alert_id = a.id AND w.generation = a.generation
 			JOIN alert_evidence e ON e.alert_id = a.id AND e.generation = a.generation
 		WHERE a.cluster_id IS NOT NULL AND a.name <> '' AND (a.ended_at IS NULL OR a.ended_at > now() - $2::interval)
@@ -140,22 +141,27 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 	if a.over() {
 		return f.forget(ctx, a.id)
 	}
-	open, decision := false, false
+	open, decision, ended := false, false, ""
+	if a.current() {
+		if ended, err = f.ended(ctx, a.row); err != nil {
+			return err
+		}
+	}
 	if a.current() && a.row.change != "" {
 		c, err := f.change(ctx, a.row.change)
 		if err != nil {
 			return err
 		}
-		if c != nil && c.Phase() == history.Proposed && c.WaitingFor != nil && decided(c.WaitingFor) && carries(&c.Record, a.row.proposal.After) {
+		if c != nil && ended == "" && undecided(c) && carries(&c.Record, a.row.proposal.After) {
 			return nil // Somebody has to decide about it.
 		}
-		if c != nil && (c.Record.MergedAt != nil && a.row.proposal.in(&c.Record) || c.Phase() == history.Ignored || c.Phase() == history.Proposed && a.row.proposal.Asked != nil) {
+		if c != nil && (c.Record.MergedAt != nil && a.row.proposal.in(&c.Record) || c.Phase() == history.Ignored || ended == "" && c.Phase() == history.Proposed && a.row.proposal.Asked != nil) {
 			return nil // What became of it is read from the change.
 		}
 		open = c != nil && c.Phase() == history.Opened && a.row.proposal.in(&c.Record)
 		decision = c != nil && (&Fix{}).follow(c, a.row, false) && slices.Contains([]history.Phase{history.Rejected, history.Withdrawn}, c.Phase())
 	}
-	next, err := f.workOut(ctx, a, open, decision)
+	next, err := f.workOut(ctx, a, open, decision, ended)
 	if next > 0 {
 		lease.RunAgainIn(next)
 	}
@@ -168,8 +174,9 @@ func (f *Fixer) forget(ctx context.Context, id string) error {
 }
 
 // workOut works out the fix of an alert and keeps it. It returns when to try again if not
-// everything could be read. open is whether its pull request is, as far as Sartor knows.
-func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool) (time.Duration, error) {
+// everything could be read. open is whether its pull request is, as far as Sartor knows, and
+// ended why an earlier request for an approval is over.
+func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ended string) (time.Duration, error) {
 	e, found, err := f.Evidence(ctx, visible.Everything(), a.id)
 	if err != nil || !found {
 		return 0, err
@@ -203,6 +210,7 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool) (tim
 	if a.current() && a.row.stays(r, open, decision) {
 		return next, nil
 	}
+	r.proposal.Ended = ended
 	return next, f.keep(ctx, a, r)
 }
 

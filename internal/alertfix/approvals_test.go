@@ -324,8 +324,67 @@ func TestFix_ApprovalOfOtherWorkload(t *testing.T) {
 	assert.NotEqual(t, r.ID, a.request().ID, "the fix was for less memory than it has now")
 	assert.False(t, a.request().Content.OnlyRaises)
 	assert.Equal(t, c.ID, a.request().ChangeID)
-	assert.NotEqual(t, AlreadyOpen, a.fix().State, "nobody has asked for what waits now")
 	assert.Zero(t, a.git.Commits())
+	a.saysEnded("The workload has other values now")
+	assert.Contains(t, a.again().Message, "An earlier request for a fix ended: The workload has other values now. ", "also when there is no fix")
+}
+
+// saysEnded checks that people hear why the request for the fix ended.
+func (a *approving) saysEnded(why string) {
+	a.Helper()
+	assert.Equal(a, []string{why}, a.texts("SELECT details->>'message' FROM audit_events WHERE action = 'approval.ended'"))
+	assert.Contains(a, a.fix().Message, "An earlier request for a fix ended: "+why+". ")
+}
+
+// offersAgain checks that people also can ask for a fix again.
+func (a *approving) offersAgain(why string) {
+	a.Helper()
+	a.saysEnded(why)
+	says := "An earlier request for a fix ended: " + why + ". "
+	at := a.fix()
+	assert.Equal(a, Ready, at.State, "%s: %s", at.Reason, at.Message)
+	assert.Contains(a, at.Message, says, "before it is worked out again")
+	require.NoError(a, a.look(a.Context()))
+	assert.Equal(a, 1, a.number("SELECT count(*) FROM jobs WHERE kind = 'propose-fix' AND run_at <= now()"), "it is worked out again at once")
+	for range 2 {
+		x := a.ready()
+		assert.Contains(a, x.Message, says)
+		assert.Equal(a, 1, strings.Count(x.Message, "ended"), x.Message)
+		assert.Empty(a, x.Change)
+	}
+	a.ask(person(ann))
+	x := a.again()
+	assert.Equal(a, "WaitingForApproval", x.Reason)
+	assert.NotContains(a, x.Message, "ended")
+	assert.True(a, a.request().Content.OnlyRaises)
+	require.NoError(a, a.decide(bob, true))
+	a.apply()
+	x = a.again()
+	assert.Equal(a, AlreadyOpen, x.State)
+	assert.NotContains(a, x.Message, "ended")
+	require.NotEmpty(a, a.git.PullRequests())
+}
+
+// TestFix_ApprovalOfClosedPullRequest has a fix that waits for its place in an open pull request, which is
+// closed meanwhile.
+func TestFix_ApprovalOfClosedPullRequest(t *testing.T) {
+	a := newApproving(t)
+	a.ask(person(ann))
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	a.mu.Lock()
+	a.signals["oom_memory"] = 615 << 20
+	a.mu.Unlock()
+	a.ask(person(ann))
+	require.NotNil(t, a.request().Content.PullRequest)
+	a.git.SetPRState(1, provider.StateClosed, false)
+	a.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+	a.track("closed")
+	a.analyze()
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	a.offersAgain("The pull request of the workload changed after the approval")
+	require.Len(t, a.git.PullRequests(), 2)
 }
 
 func TestFix_Rejected(t *testing.T) {
@@ -346,6 +405,7 @@ func TestFix_ApprovalExpires(t *testing.T) {
 	a.ask(person(ann))
 	a.exec("UPDATE approvals SET expires_at = now()")
 	require.NoError(t, approval.Sweep(t.Context(), a.db))
+	assert.Contains(t, a.ready().Message, "An earlier request for a fix ended: ")
 	c := a.ask(person(ann))
 	assert.Equal(t, history.Proposed, c.Phase())
 	assert.Equal(t, 2, a.number("SELECT count(*) FROM approvals"))
@@ -371,4 +431,5 @@ func TestFix_ApprovalOfNewPolicy(t *testing.T) {
 	a.analyze()
 	assert.NotEqual(t, r.Digest, a.request().Digest, "it was asked for under other rules")
 	assert.Zero(t, a.git.Commits())
+	a.offersAgain("The policies or the override of the workload changed")
 }

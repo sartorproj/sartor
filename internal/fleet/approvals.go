@@ -246,7 +246,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		return p.again(ctx, asking)
 	}
 	if p.approved {
-		const message = "The workload, its pull request or its policies changed after the approval"
+		message := cmp.Or(p.changed(content), "The change is another one") + " after the approval"
 		return p.giveUp(ctx, refuse(engine.ReasonPullRequestFound, message, 0), message)
 	}
 	if o := p.req.Change; o != nil && o.State == provider.StateOpen && !low && p.req.InOpen(p.minChange) {
@@ -280,13 +280,18 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		return gate{stop: refuse(engine.ReasonPullRequestCurrent, NothingToRaise, 0)}, nil
 	}
 	content.FileChanges = p.known.edits
-	why := "Sartor calculated other values"
-	if p.usable() && !p.last.Content.Rules.Equal(p.rules) {
-		why = "The policies or the override of the workload changed"
-	} else if p.usable() && !p.last.Content.SamePlace(content) {
-		why = "The workload, its file or its pull request changed"
+	return p.ask(ctx, content, asking, cmp.Or(p.changed(content), "Sartor calculated other values"))
+}
+
+// changed says what is different since the last request, apart from the values of content, or "".
+func (p *proposal) changed(content approval.Content) string {
+	switch {
+	case !p.usable():
+		return ""
+	case !p.last.Content.Rules.Equal(p.rules):
+		return "The policies or the override of the workload changed"
 	}
-	return p.ask(ctx, content, asking, why)
+	return p.last.Content.Moved(content)
 }
 
 // changes makes sure that it is known what writing content changes in Git. Otherwise it returns

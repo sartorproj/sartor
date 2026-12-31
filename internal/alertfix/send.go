@@ -104,7 +104,7 @@ func (f *Fixer) Propose(ctx context.Context, id, version string) (*history.Chang
 		operation.End(ctx, textOf(err), changeDetail(out))
 		return out, err
 	}
-	a.row.proposal.Asked = &by
+	a.row.proposal.Asked, a.row.proposal.Ended = &by, ""
 	done := make(chan error, 1)
 	go func() {
 		// It goes on when the client doesn't wait any longer.
@@ -148,7 +148,7 @@ func (f *Fixer) claim(ctx context.Context, a *alert, version string, by *asked) 
 	if err != nil {
 		return false, err
 	}
-	n, err := f.DB.Exec(ctx, `UPDATE alert_fixes SET proposal = jsonb_set(proposal, '{asked}', $3::jsonb), change_id = ''
+	n, err := f.DB.Exec(ctx, `UPDATE alert_fixes SET proposal = jsonb_set(proposal - 'ended', '{asked}', $3::jsonb), change_id = ''
 		WHERE alert_id = $1 AND version = $2 AND state = ANY ($4) AND proposal->'asked' IS NOT DISTINCT FROM $5::jsonb`,
 		a.id, version, string(data), []string{string(Ready), string(AlreadyOpen)}, jsonOf(a.row.proposal.Asked))
 	return err == nil && n > 0, err

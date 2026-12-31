@@ -240,6 +240,19 @@ func (c Content) Fill(req writeback.Request) writeback.Request {
 // the same values now.
 func (c Content) SamePlace(o Content) bool { return equal(c.Place, o.Place, 0) }
 
+// Moved says why c and o aren't for the same place, or "" when they are.
+func (c Content) Moved(o Content) string {
+	switch {
+	case c.SamePlace(o):
+		return ""
+	case !equal(c.PullRequest, o.PullRequest, 0):
+		return "The pull request of the workload changed"
+	case !equal(c.Live, o.Live, 0):
+		return "The workload has other values now"
+	}
+	return "The place of the values in Git changed"
+}
+
 // Close tells whether the values differ by less than this percentage, or not at all.
 func (c Content) Close(o Content, percent int32) bool {
 	return equal(c.Values, o.Values, float64(percent))

@@ -142,6 +142,9 @@ type proposal struct {
 	// is what it had then: Higher is void once Sartor writes something else there.
 	Higher  bool                                           `json:"higher,omitempty"`
 	Written []autoscalingv1alpha1.ContainerResourcesRecord `json:"written,omitempty"`
+
+	// Ended is why an earlier request for an approval ended, until somebody asks for a fix again.
+	Ended string `json:"ended,omitempty"`
 }
 
 // in tells whether a change has what the fix raises, or more.
@@ -265,9 +268,15 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 		if err != nil {
 			return nil, nil, err
 		}
-		if c != nil && fix.follow(c, r, p.Asked.waits(a.now)) {
+		ended, err := f.ended(ctx, r)
+		if err != nil {
+			return nil, nil, err
+		}
+		// What waits by now is something else if the request for the fix has ended.
+		if c != nil && (ended == "" || !undecided(c)) && fix.follow(c, r, p.Asked.waits(a.now)) {
 			return fix, c, nil
 		}
+		p.Ended = ended
 	}
 	if fix.State == AlreadyOpen {
 		fix.State = Ready // Its pull request was closed, or is gone.
@@ -279,7 +288,25 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 	if a.over() && r.state != NotPossible {
 		return over(), nil, nil
 	}
+	if p.Ended != "" {
+		fix.Message = "An earlier request for a fix ended: " + p.Ended + ". " + fix.Message
+	}
 	return fix, nil, nil
+}
+
+// ended returns why the last request for an approval of the fix in r ended without a decision, or "".
+func (f *Fixer) ended(ctx context.Context, r *row) (why string, err error) {
+	if r.change == "" {
+		return r.proposal.Ended, nil
+	}
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&why) }, `SELECT CASE WHEN state IN ('ended', 'expired') THEN message ELSE '' END
+		FROM approvals WHERE change_id = $1 AND (content->>'onlyRaises')::boolean ORDER BY id DESC LIMIT 1`, r.change)
+	return why, err
+}
+
+// undecided tells whether somebody has to approve c before it is written.
+func undecided(c *history.Change) bool {
+	return c.Phase() == history.Proposed && c.WaitingFor != nil && decided(c.WaitingFor)
 }
 
 func over() *Fix {
@@ -294,7 +321,7 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 		return true
 	}
 	phase := c.Phase()
-	waiting := phase == history.Proposed && c.WaitingFor != nil && decided(c.WaitingFor)
+	waiting := undecided(c)
 	if waiting && !carries(&c.Record, r.proposal.After) {
 		return false // Somebody has asked for something else since.
 	}
