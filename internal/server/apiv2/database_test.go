@@ -56,7 +56,7 @@ func TestHistoryInTheDatabase(t *testing.T) {
 	var info ServerInfo
 	c.get("/server-info", &info)
 	assert.Equal(t, DatabaseReady, info.Database)
-	require.Len(t, info.Missing, 4)
+	require.Len(t, info.Missing, 6)
 	assert.Equal(t, "agents", info.Missing[0].Feature)
 
 	var past History

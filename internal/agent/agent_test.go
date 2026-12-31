@@ -39,6 +39,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,6 +50,7 @@ import (
 	discoveryfake "k8s.io/client-go/discovery/fake"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -58,6 +60,7 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/podlogs"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -775,6 +778,69 @@ func TestAgent_Queries(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	assert.NotContains(t, c.logs.String()+s.logs.String(), "swordfish")
+}
+
+// TestAgent_Logs asks for a log through the connection.
+func TestAgent_Logs(t *testing.T) {
+	s := newServer(t)
+	ca, _ := newAuthority(t)
+	r := s.start(ca, "1.4.0", "127.0.0.1:0")
+	c := newCluster(t, "uid-1")
+	hangs := make(chan struct{}, 1)
+	kubernetes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/slow/") {
+			hangs <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, time.Now().UTC().Format(time.RFC3339Nano)+" password=swordfish\n")
+	}))
+	defer kubernetes.Close()
+	c.putToken(s.token("shop", false))
+	question := func(pod string) *agentv1.PodLogsQuery {
+		return &agentv1.PodLogsQuery{Namespace: "shop", Pod: pod, Container: "app", Since: timestamppb.New(time.Now().Add(-time.Minute)), MaxLines: 10, MaxBytes: 1000}
+	}
+	ask := func(pod string) (logs *agentv1.PodLogs, err error) {
+		// The database has the connection slightly before the hub can use it.
+		eventually(t, func() bool {
+			logs, err = r.hub.PodLogs(t.Context(), "shop", true, question(pod))
+			return !errors.Is(err, agents.ErrNotConnected)
+		}, "ready for queries")
+		return logs, err
+	}
+
+	o := c.options(r, r.grpc)
+	p := c.run(o, testTiming)
+	eventually(t, func() bool { return s.connected("shop") }, "a connection")
+	assert.Contains(t, s.cluster("shop").Capabilities, agentlink.CapabilityPodLogs, "also when it is turned off")
+	_, err := ask("web")
+	var refused *agents.QueryError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, agentv1.QueryError_QUERY_ERROR_DISABLED, refused.Reason)
+	p.stop()
+
+	o = c.options(r, r.grpc)
+	o.Logs, err = podlogs.New(&rest.Config{Host: kubernetes.URL}, nil, o.Log)
+	require.NoError(t, err)
+	p = c.run(o, testTiming)
+	var logs *agentv1.PodLogs
+	eventually(t, func() bool {
+		logs, err = ask("web")
+		return err == nil
+	}, "the new agent answers")
+	require.Len(t, logs.GetLines(), 1)
+	assert.Equal(t, "password=REDACTED", logs.GetLines()[0].GetText())
+
+	// The agent goes away while it reads.
+	failed := make(chan error, 1)
+	go func() {
+		_, err := r.hub.PodLogs(t.Context(), "shop", true, question("slow"))
+		failed <- err
+	}()
+	<-hangs
+	p.stop()
+	require.ErrorIs(t, <-failed, agents.ErrNotConnected)
 	assert.NotContains(t, c.logs.String()+s.logs.String(), "swordfish")
 }
 

@@ -293,9 +293,10 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 	return written, err
 }
 
-// newer tells whether an analysis after that of the fix wants still more.
+// newer tells whether an analysis after that of the fix wants still more. Their times are
+// in seconds, so one of the same second counts.
 func newer(p *proposal, last *autoscalingv1alpha1.AnalysisResult) bool {
-	if last == nil || !p.Basis.Analysis.Timestamp.Before(&last.Timestamp) {
+	if last == nil || last.Timestamp.Before(&p.Basis.Analysis.Timestamp) {
 		return false
 	}
 	for _, s := range p.For.Short {

@@ -41,7 +41,7 @@ var (
 		Name: "sartor_agent_refusals_total", Help: "How often the server refused the agent.",
 	}, []string{"reason"})
 	queries = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "sartor_agent_queries_total", Help: "Queries for metrics from the server.",
+		Name: "sartor_agent_queries_total", Help: "Queries for metrics and logs from the server.",
 	}, []string{"result"})
 	certificateExpiry = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "sartor_agent_certificate_expiry_timestamp_seconds", Help: "When the certificate of the agent expires.",

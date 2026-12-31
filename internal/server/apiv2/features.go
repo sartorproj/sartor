@@ -99,6 +99,15 @@ var features = []feature{
 	{FeaturePromotions, needsDatabaseFor("What Kargo promotes comes from agents, which need a PostgreSQL database")},
 	{FeatureAlertEvidence, needsDatabaseFor("Finding out what happened around an alert needs a PostgreSQL database")},
 	{FeatureAlertRoutes, needsDatabaseFor("Routes for alerts need a PostgreSQL database")},
+	{FeatureAlertLogs, func(h *handler) string {
+		switch {
+		case h.AlertLogs == nil:
+			return "The logs of alerts need a PostgreSQL database"
+		case h.Agents == nil:
+			return "The logs of alerts are read by agents, and none can connect, because the server has no certificate authority for them"
+		}
+		return ""
+	}},
 	{FeatureAlertFixes, func(h *handler) string {
 		switch {
 		case h.Database == nil:

@@ -65,8 +65,8 @@ type Options struct {
 	// connected to this server and can be asked for metrics.
 	Clusters  *clusters.Store
 	Connected func() []string
-	// Logs says whether there are logs of an alert, and never what is in them. It is nil in
-	// versions that don't collect any. Only Evidence needs it.
+	// Logs says whether there are logs of an alert, and never what is in them. Without it,
+	// the evidence says that none are collected. Only Evidence needs it.
 	Logs func(ctx context.Context, alert string) (Logs, error)
 	// TargetKinds can be nil.
 	TargetKinds *targetkind.Registry

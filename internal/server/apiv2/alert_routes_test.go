@@ -18,7 +18,6 @@ package apiv2
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -35,7 +34,6 @@ import (
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/integration/slack"
 	"github.com/sartorproj/sartor/internal/server/auth"
-	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
 func TestAlertEvidence(t *testing.T) {
@@ -57,11 +55,7 @@ func TestAlertEvidence(t *testing.T) {
 	c.get(path, &e, admin...)
 	assert.False(t, e.Complete)
 	assert.Equal(t, EvidenceStatus("pending"), e.Changes.Status)
-	if slices.ContainsFunc(features, func(f feature) bool { return f.name == FeatureAlertLogs }) {
-		assert.NotEqual(t, troubleshoot.NoLogs, value(e.Logs.Message, ""), "troubleshoot.Options needs Logs in a version with "+FeatureAlertLogs)
-	} else {
-		assert.Equal(t, EvidenceStatus("off"), e.Logs.Status)
-	}
+	assert.Equal(t, EvidenceNotSupported, e.Logs.Status, "the cluster has no agent")
 	assert.Equal(t, AlertCauseConfidence("unknown"), e.Cause.Confidence)
 	c.problem(path, http.StatusNotFound, auth.CodeNotFound, west...)
 	c.problem("/alerts/b/evidence", http.StatusNotFound, auth.CodeNotFound, admin...)
@@ -158,6 +152,37 @@ func TestAlertRoutes_WhoChangedIt(t *testing.T) {
 	r = AlertRoute{}
 	c.get(path, &r, ada...)
 	assert.Nil(t, r.UpdatedBy)
+}
+
+// TestAlertRoutes_NoKeys is for a server without any API keys, where everybody has the role admin.
+func TestAlertRoutes_NoKeys(t *testing.T) {
+	db := databasetest.New(t)
+	c := routeTester(t, db)
+	const path = "/alert-routes/payments"
+	const body = `{"position": 10, "destinations": [{"integration": "slack", "channel": "C0123456789"}]}`
+	refused := func() {
+		t.Helper()
+		for _, r := range [][3]string{
+			{http.MethodPut, path, body}, {http.MethodDelete, path, ""}, {http.MethodPost, path + "/test", ""}, {http.MethodGet, "/messages", ""},
+		} {
+			c.problemOf(c.sendBody(r[0], r[1], r[2]), r[1], http.StatusUnauthorized, auth.CodeKeyRequired)
+		}
+	}
+	refused()
+	var list AlertRouteList
+	c.get("/alert-routes", &list)
+	assert.Empty(t, list.Items)
+	exec(t, db, `INSERT INTO alerts (id, receiver, group_key, state, severity, title, opened_at, last_seen_at)
+		VALUES ('a', 'r', sha256('a'), 'firing', 'critical', 't', now(), now())`)
+	var e AlertEvidence
+	c.get("/alerts/a/evidence", &e)
+	c.problem("/alerts/a/logs", http.StatusUnauthorized, auth.CodeKeyRequired)
+
+	admin := newKey(t, db, access.Admin)
+	require.Equal(t, http.StatusCreated, c.sendBody(http.MethodPut, path, body, admin...).Code)
+	refused()
+	c.get("/alert-routes", &list, admin...)
+	assert.Len(t, list.Items, 1)
 }
 
 func TestAlertRoutes(t *testing.T) {

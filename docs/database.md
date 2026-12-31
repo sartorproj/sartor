@@ -87,8 +87,8 @@ Keys in the Secret ([Conventions](api-reference.md#conventions)) keep working ne
 
 | Role | Can |
 |------|-----|
-| `viewer` | Read everything |
-| `operator` | Also start what changes something: [overrides](policies.md#overrides), `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
+| `viewer` | Read everything except [logs for alerts](agent.md#logs-for-alerts) |
+| `operator` | Also read [logs for alerts](agent.md#logs-for-alerts), and start what changes something: [overrides](policies.md#overrides), `apply_recommendations` over MCP, if it is [enabled](../README.md#connecting-an-mcp-client), and syncs and refreshes of Argo CD applications |
 | `admin` | Also change [policies](policies.md), read the [audit events](webhooks.md#audit-events), manage [webhooks](webhooks.md), clusters and [access rules](#access-rules) |
 
 The command `server keys` manages them. Run it where the database can be reached, for example in the pod of the server (the names depend on your installation):
@@ -160,5 +160,5 @@ EOF
 - **`/api-keys`** has the ids of the keys, never the keys. Those in the Secret have no id and aren't in it.
 - **Changing a rule** needs its `ETag` as `If-Match`, so that nobody overwrites the change of somebody else.
 - **Not the last admin:** a change after which nobody would be `admin` for all clusters is refused with `409` and `last_admin`.
-- **The role `approver`** can be given, but an API key can never approve anything.
+- **The role `approver`** can be given, and can also read [logs for alerts](agent.md#logs-for-alerts), but an API key can never approve anything.
 - `/server-info` tells who the caller is (`caller.subject`) and what it may do where (`caller.grants`).

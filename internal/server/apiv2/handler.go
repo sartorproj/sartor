@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/accessrule"
 	"github.com/sartorproj/sartor/internal/alertfix"
+	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -81,6 +82,8 @@ type Options struct {
 	// Audit and Webhooks are nil without a database.
 	Audit    *audit.Log
 	Webhooks *webhook.Store
+	// AlertLogs is nil without a database too.
+	AlertLogs *alertlogs.Store
 	// Integrations are those that this server has settings for, or nil if none are known.
 	Integrations *checks.Checks
 	// Alerts are those that the receivers got, or nil without a database.
@@ -129,7 +132,7 @@ func newHandler(o Options) *handler {
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
 		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
-		h.troubleshooter = troubleshoot.New(troubleshoot.Options{DB: o.Database, Integrations: h.Integrations.Set, Alerts: h.Alerts, Cluster: o.Cluster, Log: logr.Discard()})
+		h.troubleshooter = troubleshoot.New(troubleshoot.Options{DB: o.Database, Integrations: h.Integrations.Set, Alerts: h.Alerts, Cluster: o.Cluster, Logs: logsOf(o.AlertLogs), Log: logr.Discard()})
 		h.alertRoutes = troubleshoot.NewRoutes(o.Database, h.Integrations.Set)
 		if o.Fleet != nil {
 			h.fixer = alertfix.New(alertfix.Options{DB: o.Database, Fleet: o.Fleet, Evidence: h.troubleshooter.Evidence, Audit: o.Audit, Log: logr.Discard()})

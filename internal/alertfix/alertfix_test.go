@@ -635,7 +635,7 @@ func TestFix_OpenPullRequest(t *testing.T) {
 	require.Len(t, w.git.PullRequests(), 1)
 
 	before := w.file(branch)
-	require.NotContains(t, before, "cpu: 500m", "it lowers the cpu")
+	require.Contains(t, before, "cpu: 250m", "it lowers the request")
 	w.mu.Lock()
 	w.signals["oom_kills"], w.signals["oom_events"] = 1, 1
 	w.mu.Unlock()

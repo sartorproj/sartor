@@ -174,6 +174,11 @@ func (h *handler) ProposeAlertFix(ctx context.Context, r ProposeAlertFixRequestO
 	if h.Database == nil {
 		return nil, needsDatabase("Fixes for alerts")
 	}
+	// Without any API keys, everybody has the role admin.
+	if !auth.CallerOf(ctx).Authenticated {
+		return nil, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
+			Detail: `Proposing a fix always needs an API key with the role operator, and this server has no API keys yet. "server keys create" makes one`}
+	}
 	// Only alerts of workloads that the caller may write for are found.
 	_, found, err := h.troubleshooter.Evidence(ctx, permitted(ctx), r.Alert)
 	if err != nil {
