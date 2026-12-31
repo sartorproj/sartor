@@ -16,12 +16,15 @@ metrics_server_sha256=ff64d1a13b9ac3b0635f0dd985815fb44c23eed4706c04e5db1daadf6b
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# load pulls the images of a manifest and puts them into the cluster.
+# load pulls the images of a manifest and puts them into the cluster. "kind load" fails
+# with those for several platforms when Docker keeps its images in containerd, because it
+# also imports the platforms that weren't pulled.
 load() { # manifest
   local image
   sed -n 's/^ *\(- \)\{0,1\}image: *"\{0,1\}\([^" ]\{1,\}\)"\{0,1\} *$/\2/p' "$1" | sort -u | while read -r image; do
     docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
-    kind load docker-image "$image" --name "$name" </dev/null
+    docker save "$image" |
+      docker exec -i "$name-control-plane" ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs - >/dev/null
   done
 }
 
