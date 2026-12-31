@@ -303,6 +303,7 @@ func (r *rules) memory() *Cause {
 	if r.a.aboutKill() {
 		c.Reasons = append(c.Reasons, saysKill)
 	}
+	c.Reasons = append(c.Reasons, r.kills(name)...)
 	r.addLimits(c, name, at)
 	return c
 }
@@ -386,6 +387,7 @@ func (r *rules) toldMemory() *Cause {
 	if failing != "" {
 		c.Reasons = append(c.Reasons, failing)
 	}
+	c.Reasons = append(c.Reasons, r.kills(name)...)
 	if n := r.restarts(); n > 0 {
 		c.Reasons = append(c.Reasons, restartedText(n))
 	}
@@ -403,6 +405,27 @@ func (r *rules) toldMemory() *Cause {
 	}
 	r.addLimits(c, name, r.a.started)
 	return c
+}
+
+// kills says how often a container was killed, or all of them when the name is empty.
+func (r *rules) kills(name string) []string {
+	n, atLeast := int32(0), false
+	for _, c := range r.e.Usage.Containers {
+		if c.OOMKills != nil && (name == "" || c.Container == name) {
+			n, atLeast = n+*c.OOMKills, atLeast || c.OOMKillsAtLeast
+		}
+	}
+	if n == 0 || n == 1 && !atLeast {
+		return nil // The kill itself is a reason already.
+	}
+	return []string{"The metrics have " + killsText(n, atLeast) + " around the alert"}
+}
+
+func killsText(n int32, atLeast bool) string {
+	if atLeast {
+		return "at least " + plural(int(n), "such kill")
+	}
+	return plural(int(n), "such kill")
 }
 
 // container is the one that the alert is about, or empty. Labels can also name the exporter

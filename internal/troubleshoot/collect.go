@@ -543,7 +543,7 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 		early := false
 		for name, s := range all {
 			c := container(name)
-			c.Throttled, c.Restarts, c.OOMKills, c.LastOOMKill = s.ThrottledPercent, s.Restarts, s.OOMKills, s.LastOOMKill
+			c.Throttled, c.Restarts, c.OOMKills, c.OOMKillsAtLeast, c.LastOOMKill = s.ThrottledPercent, s.Restarts, s.OOMKills, s.OOMKillsAtLeast, s.LastOOMKill
 			if a.now.Sub(a.started) < countedAfter {
 				c.Restarts, early = notZero(c.Restarts, early)
 				c.OOMKills, early = notZero(c.OOMKills, early)

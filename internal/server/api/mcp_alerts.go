@@ -167,6 +167,7 @@ type MCPContainerUsage struct {
 	ThrottledPercent *float64   `json:"throttledPercent,omitempty"`
 	Restarts         *int32     `json:"restarts,omitempty"`
 	OOMKills         *int32     `json:"oomKills,omitempty"`
+	OOMKillsAtLeast  bool       `json:"oomKillsAtLeast,omitempty"`
 	LastOOMKill      *time.Time `json:"lastOOMKill,omitempty"`
 }
 
@@ -406,7 +407,7 @@ func mcpEvidenceOf(e *troubleshoot.Evidence) MCPEvidence {
 	for _, c := range e.Usage.Containers {
 		out.Usage.Containers = append(out.Usage.Containers, MCPContainerUsage{
 			Container: c.Container, MaxCPUCores: highest(c.CPU, 1), MaxMemoryMiB: highest(c.Memory, 1<<20),
-			ThrottledPercent: c.Throttled, Restarts: c.Restarts, OOMKills: c.OOMKills, LastOOMKill: c.LastOOMKill,
+			ThrottledPercent: c.Throttled, Restarts: c.Restarts, OOMKills: c.OOMKills, OOMKillsAtLeast: c.OOMKillsAtLeast, LastOOMKill: c.LastOOMKill,
 		})
 	}
 	for i := range e.Sartor.Items {

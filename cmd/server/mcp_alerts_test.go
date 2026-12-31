@@ -64,7 +64,7 @@ func TestMCP_Alerts(t *testing.T) {
 	}
 	exec(`INSERT INTO alert_evidence (alert_id, kind, generation, status, message, data)
 		VALUES ('1', 'usage', 1, 'partial', 'No CPU',
-		'{"containers": [{"container": "app", "oomKills": 2, "memory": [{"at": "2026-01-01T00:00:00Z", "value": 1048576},
+		'{"containers": [{"container": "app", "oomKills": 2, "oomKillsAtLeast": true, "memory": [{"at": "2026-01-01T00:00:00Z", "value": 1048576},
 			{"at": "2026-01-01T00:01:00Z", "value": 3145728}, {"at": "2026-01-01T00:02:00Z"}]}]}'),
 		('1', 'changes', 1, 'ready', '', '{"items": [],
 			"gaps": [{"Cluster": "east", "Reason": "bufferFull", "Dropped": 7, "Kinds": ["spec"]}]}'),
@@ -137,6 +137,7 @@ func TestMCP_Alerts(t *testing.T) {
 	assert.InDelta(t, 3.0, *usage.MaxMemoryMiB, 0)
 	assert.Nil(t, usage.MaxCPUCores, "it isn't known, which isn't 0")
 	assert.EqualValues(t, 2, *usage.OOMKills)
+	assert.True(t, usage.OOMKillsAtLeast)
 	assert.EqualValues(t, 7, alert.Evidence.Changes.Gaps[0].Dropped)
 	assert.Equal(t, []string{"spec"}, alert.Evidence.Changes.Gaps[0].Types)
 	get(shop, "1")
