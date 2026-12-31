@@ -480,6 +480,27 @@ func TestReader_CleanBudget(t *testing.T) {
 	assert.NotContains(t, texts(out)[0], "password=x")
 }
 
+// When the time runs out, the newest lines are returned instead of nothing.
+func TestReader_CleanTime(t *testing.T) {
+	long := strings.Repeat("password=x ", 2900)
+	lines := slices.Repeat([]line{{at: time.Now(), text: long}}, 8)
+	lines = append(lines, line{at: time.Now(), text: "newest"})
+	// It has passed for the time to stop, but not for the context itself.
+	ctx := deadline{t.Context(), time.Now().Add(-time.Second)}
+	out, err := (&tail{lines: lines}).clean(ctx, 200, 1<<30)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"newest"}, texts(out))
+	assert.True(t, out.GetTruncated())
+}
+
+// deadline is a context that has a deadline and doesn't end.
+type deadline struct {
+	context.Context
+	at time.Time
+}
+
+func (d deadline) Deadline() (time.Time, bool) { return d.at, true }
+
 // A log that goes on and on is not read to its end.
 func TestReader_ReadCap(t *testing.T) {
 	var b strings.Builder

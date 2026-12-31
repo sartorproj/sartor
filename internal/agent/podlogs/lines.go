@@ -175,9 +175,18 @@ func readLine(r *bufio.Reader, see func([]byte)) (text []byte, size int, err err
 func (t *tail) clean(ctx context.Context, maxLines, maxBytes int) (*agentv1.PodLogs, error) {
 	out := &agentv1.PodLogs{Truncated: t.more}
 	left, cleaned := maxBytes, 0
+	// With little CPU, the newest lines alone are better than none after the timeout.
+	enough := time.Time{}
+	if end, ok := ctx.Deadline(); ok {
+		enough = end.Add(-time.Until(end) / 4)
+	}
 	for _, l := range slices.Backward(t.lines) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if !enough.IsZero() && len(out.Lines) > 0 && time.Now().After(enough) {
+			out.Truncated = true
+			break
 		}
 		text, n := l.note, 0
 		if l.secret {
