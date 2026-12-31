@@ -40,6 +40,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -591,6 +592,16 @@ func TestReader_Slow(t *testing.T) {
 	}
 	_, last := k.ask(t.Context(), question())
 	assert.Equal(t, agentv1.QueryError_QUERY_ERROR_TIMEOUT, last.GetError())
+
+	// The server can wait for a shorter time than the agent would.
+	k.reader.timeout = time.Minute
+	began := time.Now()
+	k.reader.Run(t.Context(), &agentv1.Query{Timeout: durationpb.New(100 * time.Millisecond), Query: &agentv1.Query_PodLogs{PodLogs: question()}},
+		func(r *agentv1.QueryResult) error {
+			assert.Equal(t, agentv1.QueryError_QUERY_ERROR_TIMEOUT, r.GetError())
+			return nil
+		})
+	assert.Less(t, time.Since(began), 30*time.Second)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
