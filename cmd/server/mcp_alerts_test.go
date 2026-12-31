@@ -19,6 +19,7 @@ package main
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func TestMCP_Alerts(t *testing.T) {
 		'{"containers": [{"container": "app", "oomKills": 2, "memory": [{"at": "2026-01-01T00:00:00Z", "value": 1048576},
 			{"at": "2026-01-01T00:01:00Z", "value": 3145728}, {"at": "2026-01-01T00:02:00Z"}]}]}'),
 		('1', 'changes', 1, 'ready', '', '{"items": [],
-			"gaps": [{"Cluster": "east", "Reason": "bufferFull", "Dropped": 7}]}'),
+			"gaps": [{"Cluster": "east", "Reason": "bufferFull", "Dropped": 7, "Kinds": ["spec"]}]}'),
 		('1', 'sartorChanges', 1, 'ready', '', '{"items": [{"Record": {"prNumber": 7, "prUrl": "https://git.example.com/7",
 			"state": "merged", "mergedAt": "2026-01-01T00:00:00Z", "rolledOutAt": "2026-01-01T00:05:00Z"}}]}'),
 		('1', 'promotions', 1, 'ready', '', '{"items": [{"Cluster": "west", "Project": "shop", "Stage": "prod",
@@ -135,6 +136,7 @@ func TestMCP_Alerts(t *testing.T) {
 	assert.Nil(t, usage.MaxCPUCores, "it isn't known, which isn't 0")
 	assert.EqualValues(t, 2, *usage.OOMKills)
 	assert.EqualValues(t, 7, alert.Evidence.Changes.Gaps[0].Dropped)
+	assert.Equal(t, []string{"spec"}, alert.Evidence.Changes.Gaps[0].Types)
 	get(shop, "1")
 	assert.Zero(t, alert.Evidence.Changes.Gaps[0].Dropped)
 	assert.Empty(t, alert.Evidence.Promotions.Items, "Kargo runs in another cluster")
@@ -171,6 +173,29 @@ func TestMCP_Alerts(t *testing.T) {
 		for _, cluster := range []string{"west", "nothing"} {
 			east.refused(tool, map[string]any{"cluster": cluster}, `this API key can't see the cluster "`+cluster+`"`)
 		}
+	}
+	long := strings.Repeat("x", 10000)
+	for tool, name := range map[string]string{"list_alerts": "namespace", "get_alert": "id", "list_cluster_changes": "workload"} {
+		all.refused(tool, map[string]any{name: long}, name+" is longer than")
+	}
+	for _, name := range []string{"since", "before"} {
+		all.refused("list_cluster_changes", map[string]any{name: "yesterday"}, name+" has to be a time in RFC 3339")
+	}
+
+	// A table that can't be read isn't the same as an empty one.
+	for _, c := range []struct {
+		table, tool string
+		arguments   map[string]any
+	}{
+		{"alerts", "list_alerts", nil},
+		{"alerts", "get_alert", map[string]any{"id": "1"}},
+		{"alert_evidence", "get_alert", map[string]any{"id": "1"}},
+		{"cluster_changes", "list_cluster_changes", nil},
+		{"recorder_gaps", "list_cluster_changes", nil},
+	} {
+		exec("ALTER TABLE " + c.table + " RENAME TO away")
+		assert.True(t, all.call(c.tool, c.arguments).IsError, c.table)
+		exec("ALTER TABLE away RENAME TO " + c.table)
 	}
 }
 
