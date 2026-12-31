@@ -33,7 +33,7 @@ CREATE TABLE alert_storms (
     started_at  timestamptz NOT NULL DEFAULT now(),
     ended_at    timestamptz,
     -- When to say again how many there are. That goes on after the end, until none of them
-    -- fires. Then it is null.
+    -- fires, but only for some hours. Then it is null.
     refresh_at  timestamptz,
     -- When there was last a new message about it, and how many there were. People don't hear of a
     -- message that only changes.

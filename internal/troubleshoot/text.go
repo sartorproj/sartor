@@ -38,6 +38,9 @@ const maxShown = 5
 // maxLines is how many lines of a description are in a message.
 const maxLines = 10
 
+// alertsLabel is above how many there are in the group.
+const alertsLabel = "Alerts"
+
 // sinceLabel is above when an alert began.
 const sinceLabel = "Since"
 
@@ -116,7 +119,7 @@ func facts(a *subject, e *Evidence) []integration.Fact {
 	}
 	add(sinceLabel, since)
 	if a.signals > 1 {
-		add("Alerts", fmt.Sprintf("%d, of which %d fire", a.signals, a.firing))
+		add(alertsLabel, fmt.Sprintf("%d, of which %d fire", a.signals, a.firing))
 	}
 	add("Memory", memoryOf(e))
 	add("Restarts", restartsOf(e))

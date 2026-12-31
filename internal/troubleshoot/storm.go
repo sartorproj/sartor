@@ -46,6 +46,9 @@ const (
 	criticalPause = 5 * time.Minute
 	// summaryPause is the same about the others, for a chat that can't change messages.
 	summaryPause = 30 * time.Minute
+	// stormAtMost is how long a summary goes on. After that, alerts that still fire go on like
+	// others, so that one that never ends doesn't keep people from hearing how the rest ended.
+	stormAtMost = 3 * time.Hour
 	// lastTitles is how many alerts are in each message that says how they ended.
 	lastTitles       = 20
 	severityCritical = "critical"
@@ -158,9 +161,8 @@ func (o *openStorm) key() string {
 
 // needsPost tells whether a new message has to say how it is, because nobody hears of one that
 // only changes, and some chats can't even change it.
-func (o *openStorm) needsPost(s *storm, limits integration.MessageLimits, over bool) bool {
-	quiet := over && s.firing == 0
-	if quiet && s.total > 0 && !limits.CanThread {
+func (o *openStorm) needsPost(s *storm, limits integration.MessageLimits, over, closes bool) bool {
+	if closes && s.total > 0 && !limits.CanThread {
 		return false // The last word is a message anyway.
 	}
 	pause := summaryPause
@@ -172,7 +174,7 @@ func (o *openStorm) needsPost(s *storm, limits integration.MessageLimits, over b
 		return true
 	}
 	// Else it would go on saying that all of them fire.
-	return over && !limits.CanUpdate && s.firing < o.toldFiring && (quiet || !paused)
+	return over && !limits.CanUpdate && s.firing < o.toldFiring && (closes || !paused)
 }
 
 func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) error {
@@ -191,11 +193,15 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	if err != nil {
 		return err
 	}
-	over := o.ended || lately < stormLimit
-	quiet := over && s.firing == 0
+	late := o.now.Sub(o.started) >= stormAtMost
+	over := o.ended || lately < stormLimit || late
+	closes := over && s.firing == 0 || late
 	limits := t.limits(o.to.Destination)
-	post := o.needsPost(s, limits, over)
+	post := o.needsPost(s, limits, over, closes)
 	m := messages.Message{To: messages.Destination(o.to.Destination), Content: t.stormMessage(s, o.to.route, o.started, o.critical, over)}
+	if closes && s.firing > 0 {
+		m.Content = final(m.Content, "How each alert ended, or that it still fires, is said apart. This summary doesn't change any more.")
+	}
 	if o.to.fallback != nil {
 		m.Fallback = new(messages.Destination(*o.to.fallback))
 	}
@@ -210,7 +216,7 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 			return err
 		}
 	}
-	if quiet && s.total > 0 && (o.posts > 0 || s.fresh > 0) {
+	if closes && s.total > 0 && (o.posts > 0 || s.fresh > 0) {
 		if err := t.sayLast(ctx, tx, m, s, limits.CanThread); err != nil {
 			return err
 		}
@@ -218,7 +224,7 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	if _, err = tx.Exec(ctx, `UPDATE alert_storms SET refresh_at = CASE WHEN NOT $6 THEN now() + $2::interval END, posts = $3,
 			ended_at = CASE WHEN $4 THEN coalesce(ended_at, now()) END,
 			told_at = CASE WHEN $5 THEN now() ELSE told_at END, told_firing = CASE WHEN $5 THEN $7 ELSE told_firing END WHERE id = $1`,
-		id, t.timing.summary, o.posts, over, post, quiet, s.firing); err != nil {
+		id, t.timing.summary, o.posts, over, post, closes, s.firing); err != nil {
 		return err
 	}
 	if post {
@@ -226,8 +232,31 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 			return err
 		}
 	}
+	if closes && s.firing > 0 {
+		if err := release(ctx, tx, id); err != nil {
+			return err
+		}
+	}
 	_, err = tx.Exec(ctx, "DELETE FROM alert_storms WHERE ended_at < now() - $1::interval AND refresh_at IS NULL", keepStorms)
 	return err
+}
+
+// release lets the alerts of a storm that still fire go on like others. The router looks at them
+// next, and the same limits count for them as for new ones.
+func release(ctx context.Context, tx pgx.Tx, id int64) error {
+	_, err := tx.Exec(ctx, `WITH free AS (
+			UPDATE alert_notices n SET storm_id = NULL, state = 'firing' FROM alerts a
+			WHERE n.storm_id = $1 AND a.id = n.alert_id AND a.state = 'firing' RETURNING n.alert_id
+		)
+		UPDATE alert_watches w SET due_at = now() FROM free WHERE w.alert_id = free.alert_id`, id)
+	return err
+}
+
+// final returns the last version of a summary.
+func final(m integration.Message, why string) integration.Message {
+	m.Facts = slices.DeleteFunc(slices.Clone(m.Facts), func(f integration.Fact) bool { return f.Label == stillFiring })
+	m.Text += "\n\n" + why
+	return m
 }
 
 // sayLast tells how the alerts of a summary ended, in its thread if there is one.
@@ -255,9 +284,7 @@ func (t *Troubleshooter) supersede(ctx context.Context, tx pgx.Tx, m messages.Me
 	if err != nil || last == nil {
 		return err
 	}
-	m.Key, m.Content = key, last.Message
-	m.Content.Facts = slices.DeleteFunc(m.Content.Facts, func(f integration.Fact) bool { return f.Label == stillFiring })
-	m.Content.Text += "\n\nThere is a newer summary, and this one doesn't change any more."
+	m.Key, m.Content = key, final(last.Message, "There is a newer summary, and this one doesn't change any more.")
 	return t.put(ctx, tx, m)
 }
 
@@ -317,53 +344,101 @@ func stormAlerts(ctx context.Context, tx pgx.Tx, id int64) (*storm, error) {
 	return s, err
 }
 
-// lastWords say of each alert how it ended, when none of them fires any more. All critical ones
-// have their name there, in as many messages as that takes, and the others as long as there is room.
+// lastWords say of each alert how it ended, or that it still fires. All critical ones have their
+// name there, in as many messages as that takes, and the others as long as there is room.
 func (t *Troubleshooter) lastWords(s *storm) (out []integration.Message) {
-	named := len(s.alerts)
-	if i := slices.IndexFunc(s.alerts, func(a heldAlert) bool { return a.severity != severityCritical }); i >= 0 {
+	list := slices.Clone(s.alerts)
+	rank := func(a heldAlert) (n int) {
+		if a.severity != severityCritical {
+			n = 2
+		}
+		if a.state != stateFiring {
+			n++
+		}
+		return n
+	}
+	slices.SortStableFunc(list, func(a, b heldAlert) int { return rank(a) - rank(b) })
+	named := len(list)
+	if i := slices.IndexFunc(list, func(a heldAlert) bool { return a.severity != severityCritical }); i >= 0 {
 		named = min(named, max(lastTitles, (i+lastTitles-1)/lastTitles*lastTitles))
 	}
-	pages := slices.Collect(slices.Chunk(s.alerts[:named], lastTitles))
+	pages := slices.Collect(slices.Chunk(list[:named], lastTitles))
 	if len(pages) == 0 {
 		pages = [][]heldAlert{nil}
 	}
 	for i, page := range pages {
-		m := integration.Message{State: s.state(), Title: "None of " + plural(s.total, "alert") + " in the summary fires any more"}
-		if s.total == 1 {
-			m.Title = "The alert in the summary doesn't fire any more"
-		}
+		m := integration.Message{State: s.state(), Title: s.lastTitle(), Links: t.link("Open the alerts", "alerts")}
 		if len(pages) > 1 {
 			m.Title += fmt.Sprintf(" (%d of %d)", i+1, len(pages))
 		}
 		var lines []string
 		for _, a := range page {
-			end := "over"
-			if a.ended != nil {
-				end += " since " + clock(*a.ended)
-			}
-			if a.state == stateLost {
-				end = "not reported any more, so it isn't known whether it is over"
-			}
-			lines = append(lines, "• "+a.name+": "+end)
+			lines = append(lines, "• "+a.name+": "+a.ending())
 		}
-		if rest := s.total - named; rest > 0 && i == len(pages)-1 {
-			lost := s.lost
-			for _, a := range s.alerts[:named] {
-				if a.state == stateLost {
-					lost--
-				}
+		if i == len(pages)-1 {
+			if rest := s.others(list[:named]); rest != "" {
+				lines = append(lines, "• and "+rest)
 			}
-			text := fmt.Sprintf("• and %d more: %d over", rest, rest-lost)
-			if lost > 0 {
-				text += fmt.Sprintf(", %d not reported any more", lost)
+			if s.firing > 0 {
+				lines = append(lines, "", "From now on, those that still fire are treated like new alerts.")
 			}
-			lines = append(lines, text)
 		}
-		m.Text, m.Links = strings.Join(lines, "\n"), t.link("Open the alerts", "alerts")
+		m.Text = strings.Join(lines, "\n")
 		out = append(out, m)
 	}
 	return out
+}
+
+func (s *storm) lastTitle() string {
+	still := "still fire"
+	if s.firing == 1 {
+		still = "still fires"
+	}
+	switch {
+	case s.total == 1 && s.firing == 1:
+		return "The alert in the summary still fires"
+	case s.total == 1:
+		return "The alert in the summary doesn't fire any more"
+	case s.firing > 0:
+		return fmt.Sprintf("%d of %s in the summary %s", s.firing, plural(s.total, "alert"), still)
+	}
+	return "None of " + plural(s.total, "alert") + " in the summary fires any more"
+}
+
+func (a *heldAlert) ending() string {
+	switch {
+	case a.state == stateFiring:
+		return "still fires"
+	case a.state == stateLost:
+		return "not reported any more, so it isn't known whether it is over"
+	case a.ended != nil:
+		return "over since " + clock(*a.ended)
+	}
+	return "over"
+}
+
+// others counts the alerts that aren't among those with a name.
+func (s *storm) others(named []heldAlert) string {
+	rest, firing, lost := s.total-len(named), s.firing, s.lost
+	if rest == 0 {
+		return ""
+	}
+	for _, a := range named {
+		switch a.state {
+		case stateFiring:
+			firing--
+		case stateLost:
+			lost--
+		}
+	}
+	text := fmt.Sprintf("%d more: %d over", rest, rest-firing-lost)
+	if firing > 0 {
+		text += fmt.Sprintf(", %d still firing", firing)
+	}
+	if lost > 0 {
+		text += fmt.Sprintf(", %d not reported any more", lost)
+	}
+	return text
 }
 
 // state is that of all alerts together, when the storm is over.

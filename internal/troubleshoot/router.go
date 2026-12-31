@@ -286,6 +286,12 @@ func noticesOf(ctx context.Context, tx pgx.Tx, alert string) ([]*notice, error) 
 	})
 }
 
+// released is true when the summary that an alert was in was closed while it fired. It goes on
+// like others.
+func (n *notice) released() bool {
+	return n.toldAt == nil && n.storm == nil && n.state == stateFiring
+}
+
 // notify brings one destination up to date.
 func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *notice, content integration.Message) error {
 	known := n.generation > 0
@@ -293,8 +299,9 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 	gotWorse := known && a.isFiring() && worse(a.severity, n.severity)
 	held := n.toldAt == nil
 	critical := a.severity == severityCritical
+	released := n.released()
 	// One that is only in a summary stays there until there is news about it that belongs here.
-	if known && held && (n.moved || !again && !gotWorse) {
+	if known && held && (n.moved || !again && !gotWorse && !released) {
 		_, err := tx.Exec(ctx, "UPDATE alert_notices SET state = $4, generation = $5, moved = $6 WHERE alert_id = $1 AND integration = $2 AND destination = $3",
 			a.id, n.Integration, n.Channel, a.state, a.generation, n.moved)
 		return err
@@ -303,7 +310,8 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 	escalates := gotWorse && critical
 	counts := !known || again && a.generation < flapping || held || escalates
 	var storm *int64
-	if counts && !escalates {
+	// People heard that a released one fires, so they also hear when it is over by now.
+	if counts && !escalates && (!released || a.isFiring()) {
 		var err error
 		if storm, err = t.stormOf(ctx, tx, n.target, critical); err != nil {
 			return err
@@ -313,10 +321,10 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 	if err != nil {
 		return err
 	}
-	signals := n.signals
-	// There can be fewer, when some turn out to be about other workloads.
-	if again || !known || a.signals < signals || a.signals >= 2*signals {
-		signals = a.signals
+	signals := a.signals
+	// Some can turn out to be about other workloads and come back, which isn't news.
+	if !again && known && signals < 2*n.signals {
+		signals = n.signals
 	}
 	severity := a.severity
 	if known && !again && n.severity != severityCritical && !worse(a.severity, n.severity) {
@@ -432,6 +440,8 @@ func (s *said) goesOn(now integration.Message) integration.Message {
 	if i, j := slices.IndexFunc(m.Facts, since), slices.IndexFunc(now.Facts, since); i >= 0 && j >= 0 {
 		m.Facts[i] = now.Facts[j]
 	}
+	// It would stay as it was, and how many there are now is a detail.
+	m.Facts = slices.DeleteFunc(m.Facts, func(f integration.Fact) bool { return f.Label == alertsLabel })
 	return m
 }
 

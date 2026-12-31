@@ -455,3 +455,141 @@ func TestRouter_NothingLeftInSummary(t *testing.T) {
 	assert.Contains(t, w.content("storm/1/plain/ops/2").Text, "have their own messages now")
 	assert.Zero(t, w.number("SELECT count(*) FROM alert_storms WHERE refresh_at IS NOT NULL"))
 }
+
+// One alert that never ends doesn't keep people from hearing how the others ended.
+func TestRouter_StormWithOneThatGoesOn(t *testing.T) {
+	for _, chat := range []string{"threads", "plain"} {
+		t.Run(chat, func(t *testing.T) {
+			w := newWorld(t)
+			w.cluster()
+			w.route("r", 1, to(chat, "ops"))
+			for i := range 25 {
+				w.alert(fmt.Sprintf("a%02d", i), time.Minute, "severity = 'warning'")
+			}
+			w.told()
+			w.refresh()
+			w.exec("UPDATE alert_notices SET counted_at = now() - interval '11 minutes'")
+			w.exec("UPDATE alerts SET state = 'resolved', ended_at = now() WHERE id <> 'a24'")
+			w.look()
+			w.refresh()
+			w.waiting()
+			key, own := "storm/1/"+chat+"/ops", "alert/a24/"+chat+"/ops"
+			assert.Zero(t, w.number("SELECT count(*) FROM messages WHERE key LIKE '%/over/%'"), "it can still end")
+
+			w.exec("UPDATE alert_storms SET started_at = now() - interval '3 hours'")
+			w.refresh()
+			heard := strings.Join(w.waiting(), "\n")
+			assert.Contains(t, heard, key+"/over/1: 1 of 5 alerts in the summary still fires")
+			last := w.content(key + "/over/1").Text
+			assert.Contains(t, last, "a24 is wrong (east/shop/web): still fires")
+			for i := 20; i < 24; i++ {
+				assert.Contains(t, last, fmt.Sprintf("a%02d is wrong (east/shop/web): over since", i))
+			}
+			if chat == "threads" {
+				assert.Contains(t, w.content(key).Text, "This summary doesn't change any more")
+				for _, f := range w.content(key).Facts {
+					assert.NotEqual(t, stillFiring, f.Label)
+				}
+			}
+			w.look()
+			assert.Contains(t, heard+strings.Join(w.waiting(), "\n"), own+": firing a24 is wrong")
+			assert.Zero(t, w.number("SELECT count(*) FROM alert_storms WHERE ended_at IS NULL OR refresh_at IS NOT NULL"))
+			w.look()
+			assert.Empty(t, w.waiting(), "all is said")
+
+			w.resolve("a24")
+			w.look()
+			assert.Contains(t, strings.Join(w.waiting(), "\n"), "resolved a24 is wrong")
+		})
+	}
+}
+
+// It is over in the moment after people heard that it still fires.
+func TestRouter_ReleasedAndOver(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.route("r", 1, to("threads", "ops"))
+	for i := range 21 {
+		w.alert(fmt.Sprintf("a%02d", i), time.Minute)
+	}
+	w.told()
+	w.refresh()
+	w.waiting()
+	w.exec("UPDATE alert_storms SET started_at = now() - interval '3 hours', refresh_at = now()")
+	require.NoError(t, w.storms(t.Context()))
+	w.waiting()
+	w.resolve("a20")
+	w.look()
+	assert.Equal(t, []string{"alert/a20/threads/ops: resolved a20 is wrong"}, w.waiting())
+}
+
+// When too many still fire, the limits count for them as for new ones.
+func TestRouter_StormWithManyThatGoOn(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.route("r", 1, to("threads", "ops"))
+	for i := range 65 {
+		w.alert(fmt.Sprintf("a%02d", i), time.Minute)
+	}
+	w.told()
+	w.refresh()
+	w.waiting()
+	w.exec("UPDATE alert_notices SET counted_at = now() - interval '11 minutes'")
+	w.exec("UPDATE alert_storms SET started_at = now() - interval '3 hours'")
+	w.refresh()
+	w.look()
+	w.refresh()
+	assert.Equal(t, 2, w.number("SELECT count(*) FROM alert_storms"))
+	assert.Equal(t, 40, w.number("SELECT count(*) FROM alert_notices WHERE told_at IS NOT NULL"))
+	assert.Equal(t, 25, w.number("SELECT count(*) FROM alert_notices WHERE storm_id = 2"))
+	assert.Contains(t, w.waiting(), "storm/2/threads/ops: 25 more critical alerts")
+	pages := 0
+	for page := range 3 {
+		pages += strings.Count(w.content(fmt.Sprintf("storm/1/threads/ops/over/%d", page+1)).Text, ": still fires")
+	}
+	assert.Equal(t, 45, pages, "all critical ones have their name there")
+}
+
+// While an alert fires, its signals can turn out to be about another workload, also in another
+// cluster. The alert keeps its id and generation, so there is no second message about it.
+func TestRouter_SignalsMove(t *testing.T) {
+	for _, chat := range []string{"threads", "plain"} {
+		t.Run(chat, func(t *testing.T) {
+			w := newWorld(t)
+			w.cluster()
+			w.signals(quiet())
+			w.route("r", 1, to(chat, "ops"))
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "BackOff", "Back-off", "[]")
+			w.alert("a", 10*time.Minute)
+			w.signal("a", "second", 0)
+			w.signal("a", "third", 0)
+			w.look()
+			w.collect()
+			w.look()
+			key := "alert/a/" + chat + "/ops"
+			require.Equal(t, []string{key + ": firing a is wrong"}, w.waiting())
+			require.Contains(t, w.content(key).Text, "Likely cause")
+
+			w.exec("INSERT INTO clusters (name) VALUES ('west')")
+			w.exec("DELETE FROM alert_signals WHERE fingerprint <> 'first'")
+			w.exec("UPDATE alerts SET cluster_id = (SELECT id FROM clusters WHERE name = 'west'), name = 'api', last_seen_at = now()")
+			w.look()
+			w.collect()
+			w.look()
+			for _, m := range w.waiting() {
+				assert.Equal(t, key+": firing a is wrong", m, "only the message itself changes")
+			}
+			assert.Equal(t, 1, w.number("SELECT count(*) FROM messages"))
+			if chat == "threads" {
+				assert.NotContains(t, w.content(key).Text, "Likely cause", "that was about the other workload")
+				assert.Contains(t, w.content(key).Facts, integration.Fact{Label: "Workload", Value: "Deployment shop/api"})
+			}
+
+			// One comes back. People heard of three.
+			w.signal("a", "second", 0)
+			w.look()
+			assert.NotContains(t, strings.Join(w.waiting(), " "), "/reply/", "that isn't news")
+		})
+	}
+}
