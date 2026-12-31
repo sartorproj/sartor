@@ -14,7 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-
 // Package packing puts pods into the free room of nodes. The GPU savings and
 // the consolidation report share it, so that both count room the same way.
 package packing
