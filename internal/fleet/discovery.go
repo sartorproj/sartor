@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/jobs"
@@ -150,10 +151,10 @@ type discovered struct {
 	service.Discovery
 }
 
-// Discoveries returns what the scans of the clusters with an agent found, as last
+// Discoveries returns what the scans of the clusters in scope with an agent found, as last
 // known while the database is away. Nobody may change the reports. It is
 // service.ErrDiscoveryOff when nothing is scanned.
-func (f *Fleet) Discoveries(ctx context.Context) (map[string]service.Discovery, error) {
+func (f *Fleet) Discoveries(ctx context.Context, scope access.Scope) (map[string]service.Discovery, error) {
 	if f.Discovery == nil {
 		return nil, service.ErrDiscoveryOff
 	}
@@ -165,7 +166,9 @@ func (f *Fleet) Discoveries(ctx context.Context) (map[string]service.Discovery, 
 	}
 	out := make(map[string]service.Discovery, len(d.last))
 	for name, found := range d.last {
-		out[name] = found.Discovery
+		if scope.Some(name) {
+			out[name] = found.Discovery
+		}
 	}
 	return out, nil
 }

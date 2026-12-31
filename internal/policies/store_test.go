@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -38,37 +39,37 @@ func TestStore_Policies(t *testing.T) {
 	body := `{"description": "d", "priority": 10, "scope": {"include": [{"clusters": ["east", "west"]}]}, "mode": "write", "preset": "balanced",
 		"settings": {"strategy": "percentile", "strategyParameters": {"requestsBufferPercent": 20}, "analysisWindow": "7d"}, "guardrails": {"maxCPU": "2000m"}}`
 	c := content(t, body)
-	p, created, err := s.Put(ctx, nil, "shop", Condition{}, c)
+	p, created, err := s.Put(ctx, access.Everything(), "shop", Condition{}, c)
 	require.NoError(t, err)
 	assert.True(t, created)
 	assert.Equal(t, "ann", p.Revision.CreatedBy.Name)
 	assert.Empty(t, changed(c, p.Content), "it is read as it was written")
 
-	again, created, err := s.Put(ctx, nil, "shop", Condition{Revision: new(p.Revision.Number)}, content(t, body))
+	again, created, err := s.Put(ctx, access.Everything(), "shop", Condition{Revision: new(p.Revision.Number)}, content(t, body))
 	require.NoError(t, err)
 	assert.False(t, created)
 	assert.Equal(t, p.Revision, again.Revision)
 
 	c.Priority, c.Mode = 11, ""
-	_, _, err = s.Put(ctx, nil, "shop", Condition{}, c)
+	_, _, err = s.Put(ctx, access.Everything(), "shop", Condition{}, c)
 	require.ErrorIs(t, err, ErrNoRevision)
-	_, _, err = s.Put(ctx, nil, "shop", Condition{New: true}, content(t, body))
+	_, _, err = s.Put(ctx, access.Everything(), "shop", Condition{New: true}, content(t, body))
 	require.ErrorIs(t, err, ErrRevision)
-	next, _, err := s.Put(ctx, nil, "shop", Condition{Revision: &p.Revision.Number}, c)
+	next, _, err := s.Put(ctx, access.Everything(), "shop", Condition{Revision: &p.Revision.Number}, c)
 	require.NoError(t, err)
 	assert.NotEqual(t, p.Revision.Number, next.Revision.Number)
-	_, _, err = s.Put(ctx, nil, "shop", Condition{Revision: &p.Revision.Number}, c)
+	_, _, err = s.Put(ctx, access.Everything(), "shop", Condition{Revision: &p.Revision.Number}, c)
 	require.ErrorIs(t, err, ErrRevision)
-	_, _, err = s.Put(ctx, nil, "new", Condition{Revision: new(int64(1))}, content(t, `{"priority": 1}`))
+	_, _, err = s.Put(ctx, access.Everything(), "new", Condition{Revision: new(int64(1))}, content(t, `{"priority": 1}`))
 	require.ErrorIs(t, err, ErrRevision)
-	_, _, err = s.Put(ctx, nil, "new", Condition{}, content(t, `{"priority": 11}`))
+	_, _, err = s.Put(ctx, access.Everything(), "new", Condition{}, content(t, `{"priority": 11}`))
 	require.ErrorContains(t, err, `"shop"`)
 
 	// East can see it, but it is also about west.
-	east, north := []string{"east"}, []string{"north"}
+	east, north := access.Exactly([]string{"east"}), access.Exactly([]string{"north"})
 	seen, err := s.Get(ctx, east, "shop")
 	require.NoError(t, err)
-	assert.Equal(t, Scope{Include: []Selector{{Clusters: east}}, OtherClusters: true}, seen.Scope)
+	assert.Equal(t, Scope{Include: []Selector{{Clusters: []string{"east"}}}, OtherClusters: true}, seen.Scope)
 	mine := content(t, `{"priority": 5, "scope": {"include": [{"clusters": ["east"]}]}}`)
 	_, _, err = s.Put(ctx, east, "shop", Condition{}, mine)
 	require.ErrorIs(t, err, ErrOtherClusters)
@@ -85,7 +86,7 @@ func TestStore_Policies(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotFound)
 	_, _, err = s.Replaced(ctx, east, "shop", nil)
 	require.ErrorIs(t, err, ErrOtherClusters)
-	before, after, err := s.Replaced(ctx, nil, "shop", nil)
+	before, after, err := s.Replaced(ctx, access.Everything(), "shop", nil)
 	require.NoError(t, err)
 	assert.Len(t, before, 1)
 	assert.Empty(t, after)
@@ -93,7 +94,7 @@ func TestStore_Policies(t *testing.T) {
 	require.ErrorContains(t, err, "limited to some clusters")
 	_, _, err = s.Put(ctx, east, "mine", Condition{}, mine)
 	require.NoError(t, err)
-	list, err := s.List(ctx, nil)
+	list, err := s.List(ctx, access.Everything())
 	require.NoError(t, err)
 	require.Len(t, list, 2)
 	assert.Equal(t, "shop", list[0].Name)
@@ -101,11 +102,11 @@ func TestStore_Policies(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, list)
 
-	require.ErrorIs(t, s.Delete(ctx, nil, "shop", &p.Revision.Number), ErrRevision)
-	require.NoError(t, s.Delete(ctx, nil, "shop", &next.Revision.Number))
-	require.ErrorIs(t, s.Delete(ctx, nil, "shop", nil), ErrNotFound)
+	require.ErrorIs(t, s.Delete(ctx, access.Everything(), "shop", &p.Revision.Number), ErrRevision)
+	require.NoError(t, s.Delete(ctx, access.Everything(), "shop", &next.Revision.Number))
+	require.ErrorIs(t, s.Delete(ctx, access.Everything(), "shop", nil), ErrNotFound)
 
-	events, err := audit.NewLog(db, "", logr.Discard()).Events(ctx, audit.Query{Action: "policy.*", Limit: 10})
+	events, err := audit.NewLog(db, "", logr.Discard()).Events(ctx, audit.Query{Scope: access.Everything(), Action: "policy.*", Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, events, 4)
 	assert.Equal(t, audit.PolicyDelete, events[0].Action)
@@ -118,7 +119,7 @@ func TestStore_AtOnce(t *testing.T) {
 	errs := make([]error, 8)
 	var wait sync.WaitGroup
 	for i := range errs {
-		wait.Go(func() { _, _, errs[i] = s.Put(t.Context(), nil, fmt.Sprintf("p%d", i), Condition{}, c) })
+		wait.Go(func() { _, _, errs[i] = s.Put(t.Context(), access.Everything(), fmt.Sprintf("p%d", i), Condition{}, c) })
 	}
 	wait.Wait()
 	taken := 0
@@ -162,14 +163,14 @@ func TestStore_Overrides(t *testing.T) {
 	other.Cluster, other.Component = "west", "api"
 	_, _, err = s.PutOverride(ctx, other, Condition{}, OverrideContent{})
 	require.NoError(t, err)
-	list, err := s.Overrides(ctx, OverrideQuery{Limit: 1})
+	list, err := s.Overrides(ctx, OverrideQuery{Scope: access.Everything(), Limit: 1})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
-	list, err = s.Overrides(ctx, OverrideQuery{After: &list[0].Workload})
+	list, err = s.Overrides(ctx, OverrideQuery{Scope: access.Everything(), After: &list[0].Workload})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, other, list[0].Workload)
-	list, err = s.Overrides(ctx, OverrideQuery{Clusters: []string{"east"}, Namespaces: []string{"shop-eu"}, Kind: new("Deployment"), Name: new("web")})
+	list, err = s.Overrides(ctx, OverrideQuery{Scope: access.In(access.Place{Clusters: []string{"east"}, Namespaces: []string{"shop-eu"}}), Kind: new("Deployment"), Name: new("web")})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 
@@ -178,7 +179,7 @@ func TestStore_Overrides(t *testing.T) {
 	require.ErrorIs(t, s.DeleteOverride(ctx, web, nil), ErrOverrideNotFound)
 	_, err = s.Override(ctx, web)
 	require.ErrorIs(t, err, ErrOverrideNotFound)
-	events, err := audit.NewLog(db, "", logr.Discard()).Events(ctx, audit.Query{Action: "override.*", Clusters: []string{"east"}, Limit: 10})
+	events, err := audit.NewLog(db, "", logr.Discard()).Events(ctx, audit.Query{Scope: access.Exactly([]string{"east"}), Action: "override.*", Limit: 10})
 	require.NoError(t, err)
 	assert.Len(t, events, 3)
 }

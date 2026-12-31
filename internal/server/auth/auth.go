@@ -23,9 +23,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 )
@@ -104,23 +104,24 @@ func (a Action) role() apikey.Role {
 type Object struct {
 	// Cluster is empty for what isn't in a single one.
 	Cluster string
-	// Namespace is that of a workload. No key is limited to namespaces yet.
+	// Namespace is empty for a whole cluster.
 	Namespace string
 }
 
-// May tells whether the caller may do this. Everything that depends on who
-// asks is decided here.
-func (c Caller) May(a Action, o Object) bool {
-	if a == Administer && !c.Authenticated {
-		return false
+// Scope returns where the caller may do this. Everything that depends on who asks is
+// decided here.
+func (c Caller) Scope(a Action) access.Scope {
+	switch {
+	case a == Administer && !c.Authenticated, !c.Role.Includes(a.role()):
+		return access.Scope{}
+	case c.Clusters == nil:
+		return access.Everything()
 	}
-	return c.Role.Includes(a.role()) && (c.Clusters == nil || slices.Contains(c.Clusters, o.Cluster))
+	return access.Exactly(c.Clusters)
 }
 
-// MayInSome tells whether the caller may do this in at least one cluster.
-func (c Caller) MayInSome(a Action) bool {
-	return c.May(a, Object{}) || slices.ContainsFunc(c.Clusters, func(name string) bool { return c.May(a, Object{Cluster: name}) })
-}
+// May tells whether the caller may do this.
+func (c Caller) May(a Action, o Object) bool { return c.Scope(a).Includes(o.Cluster, o.Namespace) }
 
 // refusal is why a request is refused.
 type refusal struct {

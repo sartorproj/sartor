@@ -28,6 +28,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/database"
 )
@@ -231,11 +232,9 @@ func (l *Log) flush(ctx context.Context) {
 	}
 }
 
-// Query selects events.
+// Query selects events in Scope.
 type Query struct {
-	// Clusters are the only ones the caller may see and wants to, or nil for all
-	// and for what isn't in a cluster.
-	Clusters []string
+	Scope access.Scope
 	// Action is an action, a group such as "change.*", or "" for all.
 	Action string
 	// After is the last event of the page before.
@@ -259,16 +258,17 @@ func EventFields(e *Event) []any {
 
 // Events returns events, the newest first.
 func (l *Log) Events(ctx context.Context, q Query) (events []Event, err error) {
-	where, args := []string{"true"}, []any{}
+	var args []any
+	where := []string{q.Scope.SQL("e.cluster", "e.object->>'namespace'", func(arg any) string {
+		args = append(args, arg)
+		return fmt.Sprintf("$%d", len(args))
+	})}
 	add := func(condition string, values ...any) {
 		for _, value := range values {
 			args = append(args, value)
 			condition = strings.Replace(condition, "?", fmt.Sprintf("$%d", len(args)), 1)
 		}
 		where = append(where, condition)
-	}
-	if q.Clusters != nil {
-		add("e.cluster <> '' AND e.cluster = ANY(?)", q.Clusters)
 	}
 	if group, ok := strings.CutSuffix(q.Action, anyInGroup); ok {
 		add("split_part(e.action, '.', 1) = ?", group)

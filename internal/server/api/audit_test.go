@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -66,7 +67,7 @@ func TestAudit_Apply(t *testing.T) {
 	applied := apply(token, "web", recClusterA)
 	require.Len(t, applied.Workloads, 1)
 	require.Equal(t, service.ResultApplied, applied.Workloads[0].Result, applied.Workloads[0].Message)
-	events, err := log.Events(t.Context(), audit.Query{Action: string(audit.RecommendationApply), Limit: 10})
+	events, err := log.Events(t.Context(), audit.Query{Scope: access.Everything(), Action: string(audit.RecommendationApply), Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, events, 2)
 	done, started := events[0], events[1]
@@ -125,7 +126,7 @@ func TestAudit_ArgoCD(t *testing.T) {
 		}
 	}
 	same()
-	events, err := log.Events(t.Context(), audit.Query{Limit: 10})
+	events, err := log.Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, events, 3)
 	assert.Equal(t, audit.Failed, events[0].Result)

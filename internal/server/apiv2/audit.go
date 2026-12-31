@@ -23,21 +23,20 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
-// administered returns the only clusters that the caller may administer, or nil
-// for all.
-func (h *handler) administered(ctx context.Context) ([]string, error) {
+// administered returns what the caller may administer.
+func (h *handler) administered(ctx context.Context) (access.Scope, error) {
 	if h.Audit == nil || h.Webhooks == nil {
-		return nil, needsDatabase("Audit events and webhooks")
+		return access.Scope{}, needsDatabase("Audit events and webhooks")
 	}
 	return administrator(ctx)
 }
@@ -47,21 +46,22 @@ func needsDatabase(what string) error {
 		Detail: what + " need a PostgreSQL database, and this server has none"}
 }
 
-func administrator(ctx context.Context) ([]string, error) {
+func administrator(ctx context.Context) (access.Scope, error) {
 	caller := auth.CallerOf(ctx)
-	allowed := func(cluster string) bool { return caller.May(auth.Administer, auth.Object{Cluster: cluster}) }
+	scope := caller.Scope(auth.Administer)
 	switch {
 	case !caller.Authenticated:
-		return nil, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
+		return scope, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
 			Detail: `This always needs an API key with the role admin, and this server has no API keys yet. "server keys create" makes one`}
-	case caller.Clusters == nil && !allowed(""), caller.Clusters != nil && !slices.ContainsFunc(caller.Clusters, allowed):
-		return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role admin"}
+	case scope.Nowhere():
+		return scope, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role admin"}
 	}
-	return caller.Clusters, nil
+	return scope, nil
 }
 
 func (h *handler) ListAuditEvents(ctx context.Context, r ListAuditEventsRequestObject) (ListAuditEventsResponseObject, error) {
-	if _, err := h.administered(ctx); err != nil {
+	scope, err := h.administered(ctx)
+	if err != nil {
 		return nil, err
 	}
 	p := r.Params
@@ -80,7 +80,7 @@ func (h *handler) ListAuditEvents(ctx context.Context, r ListAuditEventsRequestO
 	if q.Action != "" && !audit.ValidPattern(q.Action) {
 		return nil, invalid("action: it is neither an action nor a group of them such as change.*")
 	}
-	if q.Clusters, err = clustersOf(ctx, p.Cluster); err != nil {
+	if q.Scope, err = narrowed(scope, p.Cluster, nil); err != nil {
 		return nil, err
 	}
 	events, err := h.Audit.Events(ctx, q)

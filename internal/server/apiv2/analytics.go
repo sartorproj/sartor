@@ -75,13 +75,12 @@ func (h *handler) GetVerifiedSavings(ctx context.Context, r GetVerifiedSavingsRe
 }
 
 func (h *handler) GetFleet(ctx context.Context, r GetFleetRequestObject) (GetFleetResponseObject, error) {
-	clusters, err := clustersOf(ctx, r.Params.Cluster)
+	scope, err := scopeOf(ctx, r.Params.Cluster, r.Params.Namespace)
 	if err != nil {
 		return nil, err
 	}
 	q := service.FleetQuery{
 		Scope: string(value(r.Params.Scope, Managed)), Window: service.FleetWindows[0], OwnCluster: h.Cluster,
-		Clusters: setOf(clusters), Namespaces: setOf(value(r.Params.Namespace, nil)),
 	}
 	if window := r.Params.Window; window != nil {
 		i := slices.IndexFunc(service.FleetWindows, func(w service.FleetWindow) bool { return service.Hours(w.Length) == string(*window) })
@@ -90,11 +89,7 @@ func (h *handler) GetFleet(ctx context.Context, r GetFleetRequestObject) (GetFle
 		}
 		q.Window = service.FleetWindows[i]
 	}
-	ask := h.Service.Fleet
-	if h.Fleet != nil {
-		ask = h.fleetChart
-	}
-	report, err := ask(ctx, q)
+	report, err := h.chart(ctx, q, scope)
 	if err != nil {
 		return nil, err
 	}

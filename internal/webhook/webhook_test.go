@@ -38,6 +38,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"k8s.io/utils/ptr"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
@@ -99,7 +100,7 @@ func put(t *testing.T, s *Store, name, address string, change ...func(*Settings)
 	for _, c := range change {
 		c(&set)
 	}
-	w, _, err := s.Put(actor.Into(t.Context(), admin), nil, name, nil, set)
+	w, _, err := s.Put(actor.Into(t.Context(), admin), access.Everything(), name, nil, set)
 	require.NoError(t, err)
 	return w
 }
@@ -146,7 +147,7 @@ func due(t *testing.T, db *database.DB) {
 
 func deliveriesOf(t *testing.T, s *Store, name string) []Delivery {
 	t.Helper()
-	list, err := s.Deliveries(t.Context(), nil, name, "", 0, 1000)
+	list, err := s.Deliveries(t.Context(), access.Everything(), name, "", 0, 1000)
 	require.NoError(t, err)
 	return list
 }
@@ -245,11 +246,11 @@ func TestWhatIsSentWhere(t *testing.T) {
 		}
 		assert.ElementsMatch(t, want, got, name)
 	}
-	_, err := s.Test(t.Context(), nil, "clusters")
+	_, err := s.Test(t.Context(), access.Everything(), "clusters")
 	require.NoError(t, err)
 	assert.Equal(t, "webhook.test", deliveriesOf(t, s, "clusters")[0].Action)
 	assert.Len(t, deliveriesOf(t, s, "everything"), 5)
-	_, err = s.Test(t.Context(), nil, "disabled")
+	_, err = s.Test(t.Context(), access.Everything(), "disabled")
 	require.ErrorIs(t, err, ErrDisabled)
 
 	// Disabling gives up on what waits.
@@ -288,7 +289,7 @@ func TestReceiverFails(t *testing.T) {
 		assert.Equal(t, Pending, first.State)
 		assert.Equal(t, test.problem, first.LastError)
 		assert.WithinDuration(t, time.Now().Add(delays[0]), *first.NextAttemptAt, 5*time.Second)
-		require.NoError(t, s.Delete(t.Context(), nil, name))
+		require.NoError(t, s.Delete(t.Context(), access.Everything(), name))
 	}
 	assert.Empty(t, internal.got())
 }
@@ -459,14 +460,14 @@ func TestStore_Put(t *testing.T) {
 
 	same := put(t, s, "chat", address, func(s *Settings) { s.Actions = []string{"argocd.sync", "change.*"} })
 	assert.Equal(t, w, same, "the same again changes nothing")
-	kept, created, err := s.Put(t.Context(), nil, "chat", &w.Revision, Settings{Enabled: false})
+	kept, created, err := s.Put(t.Context(), access.Everything(), "chat", &w.Revision, Settings{Enabled: false})
 	require.NoError(t, err)
 	assert.False(t, created)
 	assert.Equal(t, w.Endpoint, kept.Endpoint)
 	assert.NotEqual(t, w.Revision, kept.Revision)
-	_, _, err = s.Put(t.Context(), nil, "chat", &w.Revision, Settings{Enabled: true})
+	_, _, err = s.Put(t.Context(), access.Everything(), "chat", &w.Revision, Settings{Enabled: true})
 	require.ErrorIs(t, err, ErrRevision)
-	_, _, err = s.Put(t.Context(), nil, "other", &w.Revision, Settings{Enabled: true})
+	_, _, err = s.Put(t.Context(), access.Everything(), "other", &w.Revision, Settings{Enabled: true})
 	require.ErrorIs(t, err, ErrRevision)
 
 	var row, events string
@@ -477,7 +478,7 @@ func TestStore_Put(t *testing.T) {
 		assert.NotContains(t, row, secret)
 		assert.NotContains(t, events, secret)
 	}
-	list, err := audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Limit: 10})
+	list, err := audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 10})
 	require.NoError(t, err)
 	actions := make([]string, 0, len(list))
 	for _, e := range list {
@@ -485,8 +486,8 @@ func TestStore_Put(t *testing.T) {
 	}
 	assert.Equal(t, []string{"webhook.update", "webhook.create"}, actions)
 
-	require.NoError(t, s.Delete(t.Context(), nil, "chat"))
-	require.ErrorIs(t, s.Delete(t.Context(), nil, "chat"), ErrNotFound)
+	require.NoError(t, s.Delete(t.Context(), access.Everything(), "chat"))
+	require.ErrorIs(t, s.Delete(t.Context(), access.Everything(), "chat"), ErrNotFound)
 	again := put(t, s, "chat", address)
 	assert.NotContains(t, []int64{w.Revision, kept.Revision}, again.Revision)
 }
@@ -507,22 +508,22 @@ func TestStore_PutRefuses(t *testing.T) {
 	} {
 		set := valid
 		change(&set)
-		_, _, err := s.Put(t.Context(), nil, "chat", nil, set)
+		_, _, err := s.Put(t.Context(), access.Everything(), "chat", nil, set)
 		var wrong *InvalidError
 		require.ErrorAs(t, err, &wrong, name)
 		assert.NotContains(t, err.Error(), "hunter2")
 	}
 	for _, name := range []string{"", "Upper", "-a", "a_b", strings.Repeat("a", 64)} {
-		_, _, err := s.Put(t.Context(), nil, name, nil, valid)
+		_, _, err := s.Put(t.Context(), access.Everything(), name, nil, valid)
 		require.Error(t, err, name)
 	}
-	_, _, err := NewStore(db, nil, Networks{}).Put(t.Context(), nil, "chat", nil, valid)
+	_, _, err := NewStore(db, nil, Networks{}).Put(t.Context(), access.Everything(), "chat", nil, valid)
 	require.ErrorIs(t, err, ErrNoKey)
 
 	_, err = db.Exec(t.Context(), `INSERT INTO webhooks (name, endpoint, encrypted_url, encrypted_secret, enabled, created_by)
 		SELECT 'w' || n, '', '', '', true, '{}' FROM generate_series(1, $1) n`, MaxWebhooks)
 	require.NoError(t, err)
-	_, _, err = s.Put(t.Context(), nil, "chat", nil, valid)
+	_, _, err = s.Put(t.Context(), access.Everything(), "chat", nil, valid)
 	require.ErrorIs(t, err, ErrTooMany)
 }
 
@@ -533,7 +534,8 @@ func TestStore_Scope(t *testing.T) {
 	put(t, s, "a", address, in("a"))
 	put(t, s, "ab", address, in("a", "b"))
 	put(t, s, "all", address)
-	scope := []string{"a"}
+	mine := []string{"a"}
+	scope := access.Exactly(mine)
 	list, err := s.List(t.Context(), scope)
 	require.NoError(t, err)
 	require.Len(t, list, 1)
@@ -546,14 +548,14 @@ func TestStore_Scope(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotFound)
 		_, err = s.Deliveries(t.Context(), scope, name, "", 0, 1)
 		require.ErrorIs(t, err, ErrNotFound)
-		_, _, err = s.Put(t.Context(), scope, name, nil, Settings{Clusters: scope, Enabled: true})
+		_, _, err = s.Put(t.Context(), scope, name, nil, Settings{Clusters: mine, Enabled: true})
 		require.ErrorIs(t, err, ErrOtherClusters)
 	}
 	for _, clusters := range [][]string{nil, {"b"}, {"a", "b"}} {
 		_, _, err := s.Put(t.Context(), scope, "a", nil, Settings{Clusters: clusters, Enabled: true})
 		require.ErrorContains(t, err, "this API key", clusters)
 	}
-	_, _, err = s.Put(t.Context(), scope, "a", nil, Settings{Clusters: scope})
+	_, _, err = s.Put(t.Context(), scope, "a", nil, Settings{Clusters: mine})
 	require.NoError(t, err)
 }
 
@@ -566,7 +568,7 @@ func TestStore_AtTheSameTime(t *testing.T) {
 	var running sync.WaitGroup
 	for range 10 {
 		running.Go(func() {
-			_, first, err := s.Put(t.Context(), nil, "chat", nil, Settings{URL: ptr.To(address), Secret: &testSecret, Enabled: true})
+			_, first, err := s.Put(t.Context(), access.Everything(), "chat", nil, Settings{URL: ptr.To(address), Secret: &testSecret, Enabled: true})
 			assert.NoError(t, err)
 			if first {
 				created.Add(1)
@@ -583,7 +585,7 @@ func TestStore_AtTheSameTime(t *testing.T) {
 		})
 	}
 	for _, name := range []string{"chat", "other"} {
-		running.Go(func() { assert.NoError(t, s.Delete(t.Context(), nil, name)) })
+		running.Go(func() { assert.NoError(t, s.Delete(t.Context(), access.Everything(), name)) })
 	}
 	running.Wait()
 }

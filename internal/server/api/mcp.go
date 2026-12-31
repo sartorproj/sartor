@@ -86,7 +86,7 @@ func (h *Handler) MCPHandler(version string, writes *service.ApplyOptions) http.
 		writer = h.newMCPServer(version, writes)
 	}
 	streamable := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		if c := auth.CallerOf(r.Context()); c.Authenticated && (c.May(auth.Write, auth.Object{}) || h.fleet != nil && c.MayInSome(auth.Write)) {
+		if c := auth.CallerOf(r.Context()); c.Authenticated && (c.Scope(auth.Write).All() || h.fleet != nil && !c.Scope(auth.Write).Nowhere()) {
 			return writer
 		}
 		return reader

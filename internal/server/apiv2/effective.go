@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
@@ -44,14 +45,15 @@ type foundWorkload struct {
 	ignored bool
 }
 
-// gather returns the workloads with a Tailoring, and those that the agents sent. The
-// parameters are nil or empty for all.
-func (h *handler) gather(ctx context.Context, in []string, namespace, name string) ([]foundWorkload, error) {
-	items, err := h.tailorings(ctx)
+// gather returns the workloads in scope with a Tailoring, and those that the agents sent.
+// name is empty for all.
+func (h *handler) gather(ctx context.Context, scope access.Scope, name string) ([]foundWorkload, error) {
+	items, err := h.tailorings(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
-	profiles, err := h.fitProfiles(ctx, nil)
+	// A workload can use one of any namespace.
+	profiles, err := h.fitProfiles(ctx, access.Everything())
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +66,7 @@ func (h *handler) gather(ctx context.Context, in []string, namespace, name strin
 	index := map[history.Workload]int{}
 	for _, m := range h.workloadsOf(items) {
 		w := m.Workload
-		if in != nil && !slices.Contains(in, w.Cluster) || namespace != "" && namespace != w.Namespace || name != "" && name != w.Name {
+		if name != "" && name != w.Name {
 			continue
 		}
 		index[w] = len(out)
@@ -77,7 +79,7 @@ func (h *handler) gather(ctx context.Context, in []string, namespace, name strin
 		})
 	}
 	if h.Agents != nil && h.Database != nil {
-		sent, err := fleet.Workloads(ctx, h.Database, h.Service.TargetKinds, fleet.WorkloadFilter{Clusters: in, Namespace: namespace, Name: name})
+		sent, err := fleet.Workloads(ctx, h.Database, h.Service.TargetKinds, fleet.WorkloadFilter{Scope: scope, Name: name})
 		if err != nil {
 			return nil, err
 		}
@@ -96,10 +98,11 @@ func (h *handler) gather(ctx context.Context, in []string, namespace, name strin
 
 // find returns the workload at p, with a Tailoring or without.
 func (h *handler) find(ctx context.Context, p path) (*foundWorkload, error) {
-	if err := p.allowed(ctx); err != nil {
+	scope, err := p.scope(ctx)
+	if err != nil {
 		return nil, err
 	}
-	all, err := h.gather(ctx, []string{p.cluster}, p.namespace, p.name)
+	all, err := h.gather(ctx, scope, p.name)
 	if err != nil {
 		return nil, err
 	}

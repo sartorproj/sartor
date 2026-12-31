@@ -30,6 +30,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 )
@@ -125,21 +126,33 @@ func filled[T any](list []T) *[]T {
 	return &list
 }
 
-// clustersOf returns the clusters that the caller asks for, or nil for all.
-func clustersOf(ctx context.Context, asked *[]string) ([]string, error) {
-	caller := auth.CallerOf(ctx)
-	if asked == nil || len(*asked) == 0 {
-		if caller.Clusters != nil && len(caller.Clusters) == 0 {
-			return nil, notForYou("any cluster")
-		}
-		return caller.Clusters, nil
+// readable is where the caller may read.
+func readable(ctx context.Context) access.Scope { return auth.CallerOf(ctx).Scope(auth.Read) }
+
+// scopeOf returns what the caller may read of these clusters and namespaces. Nil or empty
+// stands for all.
+func scopeOf(ctx context.Context, clusters, namespaces *[]string) (access.Scope, error) {
+	return narrowed(readable(ctx), clusters, namespaces)
+}
+
+// narrowed refuses clusters of which nothing is in scope. For a namespace there is only
+// nothing to be seen.
+func narrowed(scope access.Scope, clusters, namespaces *[]string) (access.Scope, error) {
+	if scope.Nowhere() {
+		return scope, notForYou("any cluster")
 	}
-	for _, cluster := range *asked {
-		if !caller.May(auth.Read, auth.Object{Cluster: cluster}) {
-			return nil, notForYou(fmt.Sprintf("the cluster %q", cluster))
+	for _, cluster := range value(clusters, nil) {
+		if !scope.Some(cluster) {
+			return scope, notForYou(fmt.Sprintf("the cluster %q", cluster))
 		}
 	}
-	return *asked, nil
+	asked := func(names *[]string) []string {
+		if names == nil || len(*names) == 0 {
+			return nil
+		}
+		return *names
+	}
+	return scope.Narrow(asked(clusters), asked(namespaces)), nil
 }
 
 // notForYou doesn't tell whether the cluster exists.

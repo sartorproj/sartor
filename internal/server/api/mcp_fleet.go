@@ -31,6 +31,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -45,9 +46,7 @@ func (h *Handler) serviceFor(action auth.Action) *service.Service {
 		return h.service
 	}
 	s := *h.service
-	s.Store = h.fleet.AllStore(func(ctx context.Context, t *autoscalingv1alpha1.Tailoring) bool {
-		return auth.CallerOf(ctx).May(action, auth.Object{Cluster: t.Spec.Target.Cluster, Namespace: t.TargetNamespace()})
-	})
+	s.Store = h.fleet.AllStore(func(ctx context.Context) access.Scope { return auth.CallerOf(ctx).Scope(action) })
 	return &s
 }
 
@@ -140,14 +139,14 @@ func (h *Handler) gpuReport(ctx context.Context, cluster string) (*scan.Report, 
 	if h.fleet == nil {
 		return h.service.DiscoveryReport()
 	}
-	if auth.CallerOf(ctx).Clusters != nil {
+	if !auth.CallerOf(ctx).Scope(auth.Read).All() {
 		return nil, errors.New("this needs an API key for all clusters, because the report has every cluster in the metrics")
 	}
 	own, err := h.service.DiscoveryReport()
 	if cluster == "" || cluster == h.fleet.Cluster || errors.Is(err, service.ErrDiscoveryOff) {
 		return own, err
 	}
-	scans, err := h.fleet.Discoveries(ctx)
+	scans, err := h.fleet.Discoveries(ctx, access.Everything())
 	if err != nil {
 		return nil, err
 	}

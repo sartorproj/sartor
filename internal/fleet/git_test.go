@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
@@ -125,7 +126,7 @@ func (f *fixture) proposals() []history.Change {
 
 func (f *fixture) changes(phase history.Phase) []history.Change {
 	f.t.Helper()
-	list, err := history.NewReader(f.db).Changes(f.t.Context(), history.ChangeQuery{Phases: []history.Phase{phase}, Limit: 10})
+	list, err := history.NewReader(f.db).Changes(f.t.Context(), history.ChangeQuery{Filter: history.Filter{Scope: access.Everything()}, Phases: []history.Phase{phase}, Limit: 10})
 	require.NoError(f.t, err)
 	return list
 }

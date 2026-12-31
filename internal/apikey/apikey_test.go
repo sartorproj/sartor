@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
@@ -95,7 +96,7 @@ func TestStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, revokedAt, *keys[0].RevokedAt, "the first revocation counts")
 	require.ErrorIs(t, s.Revoke(t.Context(), "nothing", creator), ErrUnknown)
-	events, err := audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Limit: 10})
+	events, err := audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 10})
 	require.NoError(t, err)
 	actions := make([]audit.Action, 0, len(events))
 	for _, e := range events {

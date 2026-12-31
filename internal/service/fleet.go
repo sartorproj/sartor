@@ -144,6 +144,8 @@ type FleetQuery struct {
 	SourceKey string
 	// Tailorings are used instead of those in the store, unless it is nil.
 	Tailorings []autoscalingv1alpha1.Tailoring
+	// Moved are further ones that only have changes of the workloads asked for.
+	Moved []autoscalingv1alpha1.Tailoring
 }
 
 // matches reports whether the workload passes the filters.
@@ -312,7 +314,7 @@ func (c *fleetCache) report(
 	}
 	reader, ok := source.(metrics.FleetReader)
 	if !ok {
-		report.FleetChanges = fleetChanges(items, q, start, nil)
+		report.FleetChanges = fleetChanges(slices.Concat(items, q.Moved), q, start, nil)
 		return report, nil
 	}
 	report.Supported = true
@@ -324,7 +326,7 @@ func (c *fleetCache) report(
 		base.Clusters = slices.Sorted(maps.Keys(q.Clusters))
 	}
 	report.Timestamps = base.Steps()
-	report.FleetChanges = fleetChanges(items, q, start, report.Timestamps)
+	report.FleetChanges = fleetChanges(slices.Concat(items, q.Moved), q, start, report.Timestamps)
 	total := newFleetTotal(report.Timestamps)
 	if q.Scope == FleetScopeAll || len(workloads) > 0 {
 		get := func(day metrics.FleetQuery) *fleetPart {

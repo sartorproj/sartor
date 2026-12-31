@@ -28,21 +28,21 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 	"github.com/sartorproj/sartor/internal/redact"
-	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
 func (h *handler) ListFitProfiles(ctx context.Context, r ListFitProfilesRequestObject) (ListFitProfilesResponseObject, error) {
-	allowed, err := clustersOf(ctx, r.Params.Cluster)
+	scope, err := scopeOf(ctx, r.Params.Cluster, r.Params.Namespace)
 	if err != nil {
 		return nil, err
 	}
-	profiles, err := h.fitProfiles(ctx, allowed)
+	profiles, err := h.fitProfiles(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -51,11 +51,8 @@ func (h *handler) ListFitProfiles(ctx context.Context, r ListFitProfilesRequestO
 		return nil, err
 	}
 	list := ListFitProfiles200JSONResponse{Items: []FitProfile{}}
-	namespaces := value(r.Params.Namespace, nil)
 	for i := range profiles {
-		if len(namespaces) == 0 || slices.Contains(namespaces, profiles[i].Namespace) {
-			list.Items = append(list.Items, h.fitProfile(&profiles[i], used))
-		}
+		list.Items = append(list.Items, h.fitProfile(&profiles[i], used))
 	}
 	slices.SortFunc(list.Items, func(a, b FitProfile) int {
 		return cmp.Or(strings.Compare(a.Cluster, b.Cluster), strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
@@ -63,16 +60,14 @@ func (h *handler) ListFitProfiles(ctx context.Context, r ListFitProfilesRequestO
 	return list, nil
 }
 
-// fitProfiles returns the Fit Profiles of the allowed clusters, or of all when
-// allowed is empty.
-func (h *handler) fitProfiles(ctx context.Context, allowed []string) (list []fleet.FitProfile, err error) {
+// fitProfiles returns the Fit Profiles in scope.
+func (h *handler) fitProfiles(ctx context.Context, scope access.Scope) (list []fleet.FitProfile, err error) {
 	if h.Fleet != nil {
-		if list, err = h.Fleet.FitProfiles(ctx); err != nil {
+		if list, err = h.Fleet.FitProfiles(ctx, scope); err != nil {
 			return nil, fmt.Errorf("listing the Fit Profiles of the clusters: %w", err)
 		}
 	}
-	list = slices.DeleteFunc(list, func(p fleet.FitProfile) bool { return len(allowed) > 0 && !slices.Contains(allowed, p.Cluster) })
-	if len(allowed) > 0 && !slices.Contains(allowed, h.Cluster) {
+	if !scope.Some(h.Cluster) {
 		return list, nil
 	}
 	own, err := h.Service.Store.FitProfiles(ctx, "")
@@ -80,16 +75,19 @@ func (h *handler) fitProfiles(ctx context.Context, allowed []string) (list []fle
 		return nil, fmt.Errorf("listing Fit Profiles: %w", err)
 	}
 	for _, p := range own {
-		list = append(list, fleet.FitProfile{Cluster: h.Cluster, FitProfile: p})
+		if scope.Includes(h.Cluster, p.Namespace) {
+			list = append(list, fleet.FitProfile{Cluster: h.Cluster, FitProfile: p})
+		}
 	}
 	return list, nil
 }
 
 func (h *handler) GetFitProfile(ctx context.Context, r GetFitProfileRequestObject) (GetFitProfileResponseObject, error) {
-	if err := (path{cluster: r.Cluster}).allowed(ctx); err != nil {
+	scope, err := path{cluster: r.Cluster, namespace: r.Namespace}.scope(ctx)
+	if err != nil {
 		return nil, err
 	}
-	profiles, err := h.fitProfiles(ctx, []string{r.Cluster})
+	profiles, err := h.fitProfiles(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -113,14 +111,13 @@ type profileKey struct {
 // fitProfileUse counts the workloads by the Fit Profile they use, without those
 // that the caller can't see.
 func (h *handler) fitProfileUse(ctx context.Context) (map[profileKey]int, error) {
-	items, err := h.tailorings(ctx)
+	items, err := h.tailorings(ctx, readable(ctx))
 	if err != nil {
 		return nil, err
 	}
-	caller := auth.CallerOf(ctx)
 	used := map[profileKey]int{}
 	for _, w := range h.workloadsOf(items) {
-		if !store.WithoutTailoring(w.tailoring) && caller.May(auth.Read, auth.Object{Cluster: w.Cluster}) {
+		if !store.WithoutTailoring(w.tailoring) {
 			used[profileKey{store.ClusterOf(w.tailoring), fitProfileOf(w.tailoring)}]++
 		}
 	}
@@ -230,7 +227,7 @@ func (h *handler) GetSettings(ctx context.Context, _ GetSettingsRequestObject) (
 	if w := spec.DefaultAnalysisWindow; w != nil {
 		out.AnalysisWindow = optional(string(*w))
 	}
-	if len(status.TargetKinds) > 0 && auth.CallerOf(ctx).May(auth.Read, auth.Object{Cluster: h.Cluster}) {
+	if len(status.TargetKinds) > 0 && readable(ctx).Some(h.Cluster) {
 		out.TargetKinds = &status.TargetKinds
 	}
 	return out, nil

@@ -23,23 +23,23 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
-// policyReader returns the only clusters whose policies the caller may see, or nil
-// for all.
-func (h *handler) policyReader(ctx context.Context) ([]string, error) {
+// policyReader returns where the caller may see policies.
+func (h *handler) policyReader(ctx context.Context) (access.Scope, error) {
 	if h.policies == nil {
-		return nil, needsDatabase("Policies and overrides")
+		return access.Scope{}, needsDatabase("Policies and overrides")
 	}
-	return clustersOf(ctx, nil)
+	return scopeOf(ctx, nil, nil)
 }
 
-func (h *handler) policyWriter(ctx context.Context) ([]string, error) {
+func (h *handler) policyWriter(ctx context.Context) (access.Scope, error) {
 	if h.policies == nil {
-		return nil, needsDatabase("Policies and overrides")
+		return access.Scope{}, needsDatabase("Policies and overrides")
 	}
 	return administrator(ctx)
 }
@@ -98,7 +98,7 @@ func (h *handler) ListPolicies(ctx context.Context, _ ListPoliciesRequestObject)
 	if len(all) == 0 {
 		return list, nil
 	}
-	workloads, err := h.gather(ctx, scope, "", "")
+	workloads, err := h.gather(ctx, scope, "")
 	if err != nil {
 		return nil, err
 	}
@@ -186,8 +186,8 @@ func (h *handler) ListOverrides(ctx context.Context, r ListOverridesRequestObjec
 	if err != nil {
 		return nil, err
 	}
-	q := policies.OverrideQuery{Namespaces: value(p.Namespace, nil), After: last, Limit: size + 1}
-	if q.Clusters, err = clustersOf(ctx, p.Cluster); err != nil {
+	q := policies.OverrideQuery{After: last, Limit: size + 1}
+	if q.Scope, err = scopeOf(ctx, p.Cluster, p.Namespace); err != nil {
 		return nil, err
 	}
 	overrides, err := h.policies.Overrides(ctx, q)
@@ -212,12 +212,11 @@ func (h *handler) overrideAt(ctx context.Context, p path) (policies.Override, er
 	if h.policies == nil {
 		return policies.Override{}, needsDatabase("Policies and overrides")
 	}
-	if err := p.allowed(ctx); err != nil {
+	scope, err := p.scope(ctx)
+	if err != nil {
 		return policies.Override{}, err
 	}
-	overrides, err := h.policies.Overrides(ctx, policies.OverrideQuery{
-		Clusters: []string{p.cluster}, Namespaces: []string{p.namespace}, Kind: new(parseKind(p.kind).kind), Name: &p.name,
-	})
+	overrides, err := h.policies.Overrides(ctx, policies.OverrideQuery{Scope: scope, Kind: new(parseKind(p.kind).kind), Name: &p.name})
 	if err != nil {
 		return policies.Override{}, err
 	}
@@ -250,7 +249,7 @@ func (h *handler) mayOverride(ctx context.Context, p path) error {
 	if h.policies == nil {
 		return needsDatabase("Policies and overrides")
 	}
-	if err := p.allowed(ctx); err != nil {
+	if _, err := p.scope(ctx); err != nil {
 		return err
 	}
 	caller := auth.CallerOf(ctx)
@@ -331,11 +330,11 @@ func (h *handler) PreviewPolicy(ctx context.Context, r PreviewPolicyRequestObjec
 	if err != nil {
 		return nil, policyProblem(err)
 	}
-	workloads, err := h.gather(ctx, scope, "", "")
+	workloads, err := h.gather(ctx, scope, "")
 	if err != nil {
 		return nil, err
 	}
-	overrides, err := h.policies.Overrides(ctx, policies.OverrideQuery{Clusters: scope})
+	overrides, err := h.policies.Overrides(ctx, policies.OverrideQuery{Scope: scope})
 	if err != nil {
 		return nil, err
 	}
