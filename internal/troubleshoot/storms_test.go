@@ -670,7 +670,7 @@ func TestCause_AlertSaysKill(t *testing.T) {
 			backOff(w)
 		}, Likely, Rollout, saysKill, ""},
 		"and the metrics have a later one": {oom, "", metrics.SafetySignals{OOMKills: new(int32(4)), LastOOMKill: new(time.Now().Add(-time.Minute))}, backOff, Likely, OutOfMemory, saysKill + "|Containers fail again and again", "after the alert"},
-		"and the metrics too":              {oom, "", metrics.SafetySignals{OOMKills: new(int32(1)), LastOOMKill: new(time.Now().Add(-11 * time.Minute))}, nil, Likely, OutOfMemory, "It was killed about|" + saysKill, "known when"},
+		"and the metrics too":              {oom, "", metrics.SafetySignals{OOMKills: new(int32(1)), LastOOMKill: new(time.Now().Add(-11 * time.Minute))}, nil, Likely, OutOfMemory, "It was killed 1 minute before the alert|" + saysKill, "known when"},
 		"or a warning does": {"Memory", "", unknown, func(w *world) {
 			w.change(clusterchanges.KubernetesEvent, 10*time.Minute, "OOMKilling", "Memory cgroup out of memory", "[]")
 		}, Likely, OutOfMemory, "Kubernetes warned about it: OOMKilling", saysKill},
@@ -713,9 +713,9 @@ func TestCause_ContainerOfExporter(t *testing.T) {
 	assert.Empty(t, r.container(), "it is about both")
 }
 
-// Metrics have the time of a kill up to 5 minutes too late, and warnings have it exactly.
+// Metrics can have the time of a kill up to 5 minutes too late, and warnings have it exactly.
 func TestCause_TimeOfKill(t *testing.T) {
-	const began = 20 * time.Minute
+	at := time.Now().Truncate(rounded).Add(-3 * rounded)
 	for name, c := range map[string]struct {
 		metrics    time.Duration // How long after the start.
 		warned     *time.Duration
@@ -737,12 +737,12 @@ func TestCause_TimeOfKill(t *testing.T) {
 			w := newWorld(t)
 			w.cluster()
 			s := quiet()
-			s.OOMKills, s.LastOOMKill = new(int32(1)), new(time.Now().Add(c.metrics-began))
+			s.OOMKills, s.LastOOMKill = new(int32(1)), &at
 			w.signals(s)
 			if c.warned != nil {
-				w.change(clusterchanges.KubernetesEvent, began-*c.warned, "OOMKilling", "Memory cgroup out of memory", "[]")
+				w.change(clusterchanges.KubernetesEvent, time.Since(at)+c.metrics-*c.warned, "OOMKilling", "Memory cgroup out of memory", "[]")
 			}
-			w.alert("a", began)
+			w.alert("a", time.Since(at)+c.metrics)
 			w.look()
 			w.collect()
 			w.look()
@@ -757,5 +757,25 @@ func TestCause_TimeOfKill(t *testing.T) {
 				assert.NotContains(t, text, c.not)
 			}
 		})
+	}
+}
+
+// Some metrics know the exact time.
+func TestCause_ExactTimeOfKill(t *testing.T) {
+	at := time.Now().Truncate(rounded).Add(-2*rounded - 77*time.Second)
+	for after, want := range map[time.Duration]struct {
+		confidence Confidence
+		says       string
+	}{
+		-3 * time.Second:                {Likely, "It was killed within a minute of the alert"},
+		-90 * time.Second:               {Likely, "It was killed 1 minute before the alert"},
+		30 * time.Second:                {Likely, "It was killed within a minute of the alert"},
+		3*time.Minute + 20*time.Second:  {Possible, "It was killed 3 minutes after the alert"},
+		10*time.Minute + 20*time.Second: {Possible, "It was killed 10 minutes after the alert"},
+	} {
+		r := &rules{a: &subject{started: at.Add(-after)}, e: &Evidence{Usage: Usage{Containers: []ContainerUsage{{Container: "app", LastOOMKill: &at}}}}}
+		c := r.memory()
+		assert.Equal(t, want.confidence, c.Confidence, after)
+		assert.Contains(t, c.Reasons, want.says)
 	}
 }

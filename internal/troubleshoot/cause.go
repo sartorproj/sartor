@@ -78,7 +78,8 @@ const (
 	late = 15 * time.Second
 	// stale is how long before the start an OOM kill is too old to be more than a hint.
 	stale = 10 * time.Minute
-	// rounded is how much later than an OOM kill the time can be that metrics have for it.
+	// rounded is how much later than an OOM kill the time can be that metrics have for it,
+	// if they only know the interval.
 	rounded = 5 * time.Minute
 	// startsWithin is how much later than the start something can still belong to it.
 	startsWithin = time.Minute
@@ -129,9 +130,13 @@ func (a *subject) causes(at time.Time) bool {
 	return !at.Before(a.started.Add(-stale)) && !at.After(a.started.Add(startsWithin))
 }
 
+// isRounded tells whether a time from metrics is only the end of an interval. Those end at
+// full 5 minutes, and an exact time is hardly ever one of these.
+func isRounded(at time.Time) bool { return at.Equal(at.Truncate(rounded)) }
+
 // causesRounded is causes for a time from metrics, which can be too late.
 func (a *subject) causesRounded(at time.Time) bool {
-	return a.causes(at) || at.After(a.started) && a.causes(at.Add(-rounded))
+	return a.causes(at) || isRounded(at) && at.After(a.started) && a.causes(at.Add(-rounded))
 }
 
 // assess returns the likely cause of an alert. It never says that all is well.
@@ -233,7 +238,7 @@ func onlyReplicas(c *clusterchanges.Change) bool {
 }
 
 // killed finds the container that was killed because of its memory nearest to the start.
-// exact is false when the time comes from metrics. patched is the recorded change with which
+// exact is false when metrics only know the interval. patched is the recorded change with which
 // the agent raised its memory.
 func (r *rules) killed() (name string, at time.Time, exact bool, patched string) {
 	consider := func(container string, when *time.Time) {
@@ -262,6 +267,7 @@ func (r *rules) killed() (name string, at time.Time, exact bool, patched string)
 			patched = c.ChangeID
 		}
 	}
+	exact = exact || !isRounded(at)
 	if warned := r.warnedOf(at); !exact && !at.IsZero() && warned != nil {
 		at, exact = *warned, true
 	}
@@ -301,8 +307,7 @@ func (r *rules) memory() *Cause {
 	return c
 }
 
-// warnedOf returns when Kubernetes warned about the kill that metrics have at a time, because
-// that is exact.
+// warnedOf returns when Kubernetes warned about the kill that metrics have at a rounded time.
 func (r *rules) warnedOf(at time.Time) (found *time.Time) {
 	for i := range r.e.Changes.Items {
 		x := &r.e.Changes.Items[i]
@@ -320,7 +325,7 @@ func warnsOfKill(c *clusterchanges.Change) bool {
 	return c.Kind == clusterchanges.KubernetesEvent && killRE.MatchString(c.Reason+" "+c.Message)
 }
 
-// aroundTime is apart for a time from metrics, which doesn't tell more than it knows.
+// aroundTime is apart for a rounded time, and doesn't tell more than is known.
 func aroundTime(at, start time.Time) string {
 	first, last := start.Sub(at), start.Sub(at.Add(-rounded))
 	switch {
