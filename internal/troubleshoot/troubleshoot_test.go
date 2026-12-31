@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -98,7 +99,7 @@ func worldWith(t *testing.T, db *database.DB) *world {
 // server returns another server with the same database.
 func (w *world) server() *Troubleshooter {
 	return New(Options{
-		DB: w.db, Integrations: w.set, Cluster: "home", PublicURL: "https://sartor.example.com", Log: logr.Discard(),
+		DB: w.db, Integrations: w.set, Alerts: alerts.New(alerts.Options{DB: w.db, Integrations: w.set, Log: logr.Discard()}), Cluster: "home", PublicURL: "https://sartor.example.com", Log: logr.Discard(),
 		Tailorings: func(context.Context) ([]autoscalingv1alpha1.Tailoring, error) { return w.tailorings, nil },
 		Atelier:    func(context.Context) (*autoscalingv1alpha1.Atelier, error) { return nil, nil },
 		Metrics: func(_ context.Context, cluster string, _ *autoscalingv1alpha1.Tailoring) (metrics.Source, string, error) {
@@ -343,6 +344,27 @@ func TestRouter_OldNews(t *testing.T) {
 	w.look()
 	assert.Equal(t, NotRecorded, w.evidence("ancient").Changes.Status)
 	assert.True(t, w.evidence("ancient").Complete)
+}
+
+// TestRouter_OtherNamespace has an alert with a signal that ended in another namespace,
+// before it was known what the alert is about.
+func TestRouter_OtherNamespace(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.route("bank", 1, Content{Match: Match{Labels: map[string]string{"team": "bank"}}, Destinations: []Destination{{Integration: "threads", Channel: "bank"}}})
+	w.route("rest", 2, Content{Destinations: []Destination{{Integration: "threads", Channel: "ops"}}})
+	w.alert("a", time.Minute)
+	w.exec(`UPDATE alert_signals SET labels = '{"namespace": "shop"}'`)
+	w.exec(`INSERT INTO alert_signals (alert_id, fingerprint, state, severity, title, labels, starts_at, ends_at, last_seen_at)
+		VALUES ('a', 'secret', 'resolved', 'critical', 'secret', '{"namespace": "bank", "team": "bank"}', now(), now(), now())`)
+	w.look()
+	w.collect()
+	w.look()
+	require.Len(t, w.waiting(), 1)
+	m := w.content("alert/a/threads/ops")
+	for _, f := range m.Facts {
+		assert.NotEqual(t, "Alerts", f.Label, "it is only one alert")
+	}
 }
 
 // TestRouter_Flapping has an alert that comes and goes all the time.

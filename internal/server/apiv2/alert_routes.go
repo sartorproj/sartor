@@ -28,32 +28,7 @@ import (
 	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
-const onlyEverything = "Routes are for all clusters, so this needs an API key for all of them"
-
-// routeReader checks that the caller can see everything, because a route tells of
-// clusters and namespaces.
-func (h *handler) routeReader(ctx context.Context) error {
-	if h.alertRoutes == nil {
-		return needsDatabase("Routes for alerts")
-	}
-	if !visibleTo(auth.CallerOf(ctx)).All() {
-		return &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: onlyEverything}
-	}
-	return nil
-}
-
-func (h *handler) routeWriter(ctx context.Context) error {
-	if h.alertRoutes == nil {
-		return needsDatabase("Routes for alerts")
-	}
-	switch limited, err := administrator(ctx); {
-	case err != nil:
-		return err
-	case limited != nil:
-		return &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: onlyEverything}
-	}
-	return h.routeReader(ctx)
-}
+var errNoRoutes = needsDatabase("Routes for alerts")
 
 func routeProblem(err error) error {
 	var wrong *troubleshoot.InvalidError
@@ -70,8 +45,8 @@ func routeProblem(err error) error {
 }
 
 func (h *handler) ListAlertRoutes(ctx context.Context, _ ListAlertRoutesRequestObject) (ListAlertRoutesResponseObject, error) {
-	if err := h.routeReader(ctx); err != nil {
-		return nil, err
+	if h.alertRoutes == nil {
+		return nil, errNoRoutes
 	}
 	all, err := h.alertRoutes.List(ctx)
 	if err != nil {
@@ -85,8 +60,8 @@ func (h *handler) ListAlertRoutes(ctx context.Context, _ ListAlertRoutesRequestO
 }
 
 func (h *handler) GetAlertRoute(ctx context.Context, r GetAlertRouteRequestObject) (GetAlertRouteResponseObject, error) {
-	if err := h.routeReader(ctx); err != nil {
-		return nil, err
+	if h.alertRoutes == nil {
+		return nil, errNoRoutes
 	}
 	route, err := h.alertRoutes.Get(ctx, r.Route)
 	if err != nil {
@@ -96,8 +71,8 @@ func (h *handler) GetAlertRoute(ctx context.Context, r GetAlertRouteRequestObjec
 }
 
 func (h *handler) PutAlertRoute(ctx context.Context, r PutAlertRouteRequestObject) (PutAlertRouteResponseObject, error) {
-	if err := h.routeWriter(ctx); err != nil {
-		return nil, err
+	if h.alertRoutes == nil {
+		return nil, errNoRoutes
 	}
 	condition, err := conditionIn(r.Params.IfMatch, r.Params.IfNoneMatch)
 	if err != nil {
@@ -130,8 +105,8 @@ func (h *handler) PutAlertRoute(ctx context.Context, r PutAlertRouteRequestObjec
 }
 
 func (h *handler) DeleteAlertRoute(ctx context.Context, r DeleteAlertRouteRequestObject) (DeleteAlertRouteResponseObject, error) {
-	if err := h.routeWriter(ctx); err != nil {
-		return nil, err
+	if h.alertRoutes == nil {
+		return nil, errNoRoutes
 	}
 	revision, err := revisionIn(r.Params.IfMatch, troubleshoot.ErrRevision)
 	if err == nil {
@@ -144,8 +119,8 @@ func (h *handler) DeleteAlertRoute(ctx context.Context, r DeleteAlertRouteReques
 }
 
 func (h *handler) TestAlertRoute(ctx context.Context, r TestAlertRouteRequestObject) (TestAlertRouteResponseObject, error) {
-	if err := h.routeWriter(ctx); err != nil {
-		return nil, err
+	if h.alertRoutes == nil {
+		return nil, errNoRoutes
 	}
 	keys, err := h.alertRoutes.Test(ctx, r.Route, strings.ToLower(rand.Text()))
 	if err != nil {

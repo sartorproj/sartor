@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -47,7 +48,7 @@ func TestAlertEvidence(t *testing.T) {
 	c.deliver(delivery("a", "east", "firing"))
 	exec("ALTER TABLE alert_signals DROP CONSTRAINT alert_signals_alert_id_fkey")
 	exec("UPDATE alerts SET id = 'a', namespace = 'shop', api_group = 'apps', kind = 'Deployment', name = 'web', unmatched = '', cluster_id = (SELECT id FROM clusters WHERE name = 'east')")
-	admin, east, west := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Viewer, "east"), newKey(t, db, apikey.Viewer, "west")
+	admin, east, west := newKey(t, db, access.Admin), newKey(t, db, access.Viewer, "east"), newKey(t, db, access.Viewer, "west")
 	const path = "/alerts/a/evidence"
 
 	var e AlertEvidence
@@ -62,7 +63,7 @@ func TestAlertEvidence(t *testing.T) {
 	exec(`INSERT INTO alert_evidence (alert_id, kind, generation, status, message, data) VALUES
 		('a', 'changes', 1, 'partial', 'Something is missing', '{"items": [{"ChangeID": "00000000-0000-0000-0000-000000000001", "Cluster": "east", "Kind": "spec", "Count": 1, "At": "2026-01-01T00:00:00Z",
 			"Object": {"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "web"}, "Fields": [{"path": "spec.replicas", "before": "1", "after": "2"}]}],
-			"gaps": [{"Cluster": "east", "Reason": "off"}]}'),
+			"gaps": [{"Cluster": "east", "Reason": "bufferFull", "Dropped": 7}]}'),
 		('a', 'usage', 1, 'ready', '', '{"from": "2026-01-01T00:00:00Z", "until": "2026-01-01T01:00:00Z", "containers": [{"container": "app", "restarts": 2,
 			"memory": [{"at": "2026-01-01T00:00:00Z", "value": 1073741824}, {"at": "2026-01-01T00:01:00Z"}]}]}'),
 		('a', 'sizing', 1, 'off', 'x', '{}'), ('a', 'sartorChanges', 1, 'ready', '', '{"items": []}'),
@@ -80,11 +81,25 @@ func TestAlertEvidence(t *testing.T) {
 	assert.Nil(t, memory[1].Value)
 	require.Len(t, e.Promotions.Items, 1)
 
+	assert.EqualValues(t, 7, *(*e.Changes.Gaps)[0].Dropped)
+
 	limited := AlertEvidence{}
 	c.get(path, &limited, east...)
 	assert.Empty(t, limited.Promotions.Items, "Kargo is in a cluster that this key can't see")
 	assert.Equal(t, EvidenceStatus("partial"), limited.Promotions.Status)
 	assert.Len(t, limited.Changes.Items, 1)
+	assert.EqualValues(t, 7, *(*limited.Changes.Gaps)[0].Dropped)
+
+	inNamespace := func(name string) []string {
+		return keyFor(t, db, apikey.Key{Role: access.Viewer, Clusters: []string{"east"}, Namespaces: []string{name}})
+	}
+	limited = AlertEvidence{}
+	c.get(path, &limited, inNamespace("shop")...)
+	assert.Len(t, limited.Changes.Items, 1)
+	require.Len(t, *limited.Changes.Gaps, 1)
+	assert.Nil(t, (*limited.Changes.Gaps)[0].Dropped, "how many are missing in the cluster is only for who sees all of it")
+	hidden := c.problem(path, http.StatusNotFound, auth.CodeNotFound, inNamespace("bank")...)
+	assert.Equal(t, hidden.Detail, c.problem("/alerts/b/evidence", http.StatusNotFound, auth.CodeNotFound, inNamespace("bank")...).Detail)
 }
 
 // routeTester has the chat Slack.
@@ -103,7 +118,7 @@ func TestAlertRoutes(t *testing.T) {
 	_, err := db.Exec(t.Context(), "INSERT INTO clusters (name) VALUES ('east')")
 	require.NoError(t, err)
 	c := routeTester(t, db)
-	admin := newKey(t, db, apikey.Admin)
+	admin := newKey(t, db, access.Admin)
 	const path = "/alert-routes/payments"
 	const body = `{"position": 10, "match": {"namespaces": ["shop"], "severities": ["critical"]}, "destinations": [{"integration": "slack", "channel": "C0123456789"}]}`
 	put := func(body string, header ...string) (int, string, AlertRoute) {
@@ -147,12 +162,12 @@ func TestAlertRoutes(t *testing.T) {
 	c.get(path, &got, admin...)
 	assert.Equal(t, []string{"till"}, *got.Match.Namespaces)
 	var list AlertRouteList
-	c.get("/alert-routes", &list, newKey(t, db, apikey.Viewer)...)
+	c.get("/alert-routes", &list, newKey(t, db, access.Viewer)...)
 	assert.Len(t, list.Items, 1)
 
 	// Routes tell of clusters and namespaces, so a key for some clusters sees none.
-	c.problem("/alert-routes", http.StatusForbidden, auth.CodeForbidden, newKey(t, db, apikey.Admin, "east")...)
-	for _, key := range [][]string{newKey(t, db, apikey.Viewer), newKey(t, db, apikey.Admin, "east")} {
+	c.problem("/alert-routes", http.StatusForbidden, auth.CodeForbidden, newKey(t, db, access.Admin, "east")...)
+	for _, key := range [][]string{newKey(t, db, access.Viewer), newKey(t, db, access.Admin, "east")} {
 		for _, r := range [][3]string{{http.MethodPut, path, body}, {http.MethodDelete, path, ""}, {http.MethodPost, path + "/test", ""}} {
 			c.problemOf(c.sendBody(r[0], r[1], r[2], key...), r[1], http.StatusForbidden, auth.CodeForbidden)
 		}

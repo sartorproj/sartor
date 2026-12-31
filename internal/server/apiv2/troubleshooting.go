@@ -19,7 +19,6 @@ package apiv2
 import (
 	"context"
 
-	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
@@ -29,7 +28,7 @@ func (h *handler) GetAlertEvidence(ctx context.Context, r GetAlertEvidenceReques
 	if h.Database == nil {
 		return nil, needsDatabase("Evidence for alerts")
 	}
-	e, found, err := h.troubleshooter.Evidence(ctx, visibleTo(auth.CallerOf(ctx)), r.Alert)
+	e, found, err := h.troubleshooter.Evidence(ctx, permitted(ctx), r.Alert)
 	if err != nil {
 		return nil, err
 	}

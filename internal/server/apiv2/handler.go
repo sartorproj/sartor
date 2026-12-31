@@ -126,7 +126,7 @@ func newHandler(o Options) *handler {
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
 		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
-		h.troubleshooter = troubleshoot.New(troubleshoot.Options{DB: o.Database, Integrations: h.Integrations.Set, Cluster: o.Cluster, Log: logr.Discard()})
+		h.troubleshooter = troubleshoot.New(troubleshoot.Options{DB: o.Database, Integrations: h.Integrations.Set, Alerts: h.Alerts, Cluster: o.Cluster, Log: logr.Discard()})
 		h.alertRoutes = troubleshoot.NewRoutes(o.Database, h.Integrations.Set)
 		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys), apikey.NewStore(o.Database)
 	}

@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -545,7 +546,7 @@ func (t *Troubleshooter) sartorChanges(ctx context.Context, a *subject, e *Evide
 	s := &e.Sartor
 	s.Status = Ready
 	all, err := history.NewReader(t.DB).Changes(ctx, history.ChangeQuery{
-		Filter: history.Filter{Clusters: []string{a.cluster}, Namespace: a.namespace, Kind: a.kind, Name: a.name, Group: &a.group},
+		Filter: history.Filter{Scope: access.Exactly([]string{a.cluster}), Namespace: a.namespace, Kind: a.kind, Name: a.name, Group: &a.group},
 		Before: &a.now, Limit: 100,
 	})
 	if err != nil {

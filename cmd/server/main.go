@@ -167,12 +167,8 @@ func main() {
 		setupLog.Error(err, "invalid discovery flags")
 		os.Exit(1)
 	}
-	if clusterName == "" {
-		setupLog.Error(errors.New("it is empty"), "invalid --cluster-name")
-		os.Exit(1)
-	}
-	if publicURL, err = troubleshoot.ParsePublicURL(publicURL); err != nil {
-		setupLog.Error(err, "invalid --public-url")
+	if publicURL, err = namesOf(clusterName, publicURL); err != nil {
+		setupLog.Error(err, "invalid settings of the server")
 		os.Exit(1)
 	}
 	webhookNetworks, webhookSealer, err := webhooks.options(os.Getenv(webhook.KeyVariable))
@@ -223,12 +219,13 @@ func main() {
 			atStart := func(ctx context.Context) error {
 				return auditing.start(ctx, db, auditLog, setOptions(flag.CommandLine))
 			}
-			kinds := append(auditing.jobs(os.Stdout), messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()...)
-			kinds = append(kinds, recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(), clusterchanges.Job())
+			kinds := append(auditing.jobs(os.Stdout), recorder.Job())
+			kinds = append(kinds, messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()...)
+			kinds = append(kinds, sender.Job(), received.Job(), received.PlaceJob(), clusterchanges.Job())
 			watcher := troubleshoot.New(troubleshoot.Sources{
 				Service: apiHandler.Service(), Fleet: analyses, Cluster: clusterName,
 			}.Options(troubleshoot.Options{
-				DB: db, Integrations: integrations.Set, PublicURL: publicURL, TargetKinds: targetKinds,
+				DB: db, Integrations: integrations.Set, Alerts: received, PublicURL: publicURL, TargetKinds: targetKinds,
 				Log: setupLog.WithName("alerts"),
 			}))
 			err := useDatabase(background, db, auditLog, agentServer, analyses, watcher, setupLog, atStart, kinds...)
@@ -462,6 +459,18 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 		keys.ByCluster = mcpPath
 	}
 	return api.RequestMiddleware(opts.trustedProxies, api.WrapHandler(mux, keys, opts.corsOrigins))
+}
+
+// namesOf checks the name of the cluster and the address of the UI, and returns the address.
+func namesOf(cluster, publicURL string) (string, error) {
+	if cluster == "" {
+		return "", errors.New("--cluster-name is empty")
+	}
+	address, err := troubleshoot.ParsePublicURL(publicURL)
+	if err != nil {
+		return "", fmt.Errorf("--public-url: %w", err)
+	}
+	return address, nil
 }
 
 // useDatabase waits until the database is ready, and then does the jobs until ctx

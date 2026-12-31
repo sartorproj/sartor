@@ -31,9 +31,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/messages"
+	"github.com/sartorproj/sartor/internal/visible"
 )
 
 // severities begin with the worst.
@@ -211,7 +214,11 @@ func (t *Troubleshooter) tell(ctx context.Context, tx pgx.Tx, a *subject, waitUn
 	if err != nil {
 		return nil, err
 	}
-	labels, err := labelsOf(ctx, tx, a.id)
+	// This is read after a.seen, so that the router comes back for what changes in between.
+	labels, err := t.signals(ctx, a)
+	if errors.Is(err, alerts.ErrNotFound) {
+		return nil, nil // It moved or was deleted right now.
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -250,12 +257,39 @@ func noticesOf(ctx context.Context, tx pgx.Tx, alert string) ([]*notice, error) 
 	})
 }
 
-func labelsOf(ctx context.Context, tx pgx.Tx, alert string) ([]map[string]string, error) {
-	rows, err := tx.Query(ctx, "SELECT labels FROM alert_signals WHERE alert_id = $1", alert)
+// signals counts those of an alert and returns their labels. The alert can still have some
+// that ended before it was known what it is about. They can be from another namespace, so
+// messages don't count them and routes don't look at them.
+func (t *Troubleshooter) signals(ctx context.Context, a *subject) ([]map[string]string, error) {
+	all, err := t.Alerts.Get(ctx, visible.Everything(), a.id)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[map[string]string])
+	own := visible.Everything()
+	if a.cluster != "" {
+		place := access.Place{Clusters: []string{a.cluster}}
+		if a.namespace != "" {
+			place.Namespaces = []string{a.namespace}
+		}
+		own = access.In(place)
+	}
+	seen, err := t.Alerts.Get(ctx, own, a.id)
+	if err != nil {
+		return nil, err
+	}
+	var labels []map[string]string
+	a.signals, a.firing = 0, 0
+	for _, s := range all.Signals {
+		switch {
+		case s.State == stateFiring:
+			a.firing++
+		case !slices.ContainsFunc(seen.Signals, func(o alerts.Signal) bool { return o.Fingerprint == s.Fingerprint }):
+			continue
+		}
+		a.signals++
+		labels = append(labels, s.Labels)
+	}
+	return labels, nil
 }
 
 // notify brings one destination up to date.
@@ -269,7 +303,7 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 		_, err := tx.Exec(ctx, "UPDATE alert_notices SET state = $4 WHERE alert_id = $1 AND integration = $2 AND destination = $3", a.id, n.Integration, n.Channel, a.state)
 		return err
 	}
-	counts := !known || again || held
+	counts := !known || again && a.generation < flapping || held
 	var storm *int64
 	if counts {
 		var err error
@@ -277,31 +311,9 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 			return err
 		}
 	}
-	m := messages.Message{Key: messageKey("alert/"+a.id, n.Destination), Alert: a.id, To: messages.Destination(n.Destination), Content: content}
-	if n.fallback != nil {
-		m.Fallback = new(messages.Destination(*n.fallback))
-	}
-	told := n.toldAt
-	restless := a.generation >= flapping
-	if restless && a.generation == flapping && a.isFiring() && !t.canUpdate(n.Destination) {
-		m.Content.Text += "\n\n" + "It has fired " + times(flapping) + " now. There are no more messages about it until it was quiet for some time."
-	}
-	switch {
-	case !held && restless && !t.canUpdate(n.Destination) && (a.generation > flapping || !a.isFiring()):
-		// It would be one more message each time.
-	case storm == nil:
-		told = &a.now
-		if err := t.messages.Put(ctx, tx, m); err != nil {
-			return err
-		}
-		if err := t.reply(ctx, tx, a, n, m, again, gotWorse); err != nil {
-			return err
-		}
-	case !held && t.canUpdate(n.Destination):
-		// Nobody hears of a message that only changes.
-		if err := t.messages.Put(ctx, tx, m); err != nil {
-			return err
-		}
+	told, err := t.send(ctx, tx, a, n, content, storm != nil, again, gotWorse)
+	if err != nil {
+		return err
 	}
 	signals := n.signals
 	// There can be fewer, when some turn out to be about other workloads.
@@ -322,6 +334,32 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 			counted_at = CASE WHEN $12 THEN now() ELSE o.counted_at END, generation = $8, state = $9, severity = $10, signals = $11`,
 		a.id, n.Integration, n.Channel, n.route, string(fallback), told, storm, a.generation, a.state, severity, signals, counts)
 	return err
+}
+
+// send writes the message for one destination, unless it is part of a storm or fired too often.
+// It returns when people were last told.
+func (t *Troubleshooter) send(ctx context.Context, tx pgx.Tx, a *subject, n *notice, content integration.Message, inStorm, again, gotWorse bool) (*time.Time, error) {
+	m := messages.Message{Key: messageKey("alert/"+a.id, n.Destination), Alert: a.id, To: messages.Destination(n.Destination), Content: content}
+	if n.fallback != nil {
+		m.Fallback = new(messages.Destination(*n.fallback))
+	}
+	canUpdate, held := t.canUpdate(n.Destination), n.toldAt == nil
+	if a.generation == flapping && a.isFiring() && !canUpdate {
+		m.Content.Text += "\n\nIt has fired " + times(flapping) + " now. There are no more messages about it until it was quiet for some time."
+	}
+	switch {
+	case !held && !canUpdate && (a.generation > flapping || a.generation == flapping && !a.isFiring()):
+		return n.toldAt, nil // It would be one more message each time.
+	case !inStorm:
+		if err := t.messages.Put(ctx, tx, m); err != nil {
+			return nil, err
+		}
+		return &a.now, t.reply(ctx, tx, a, n, m, again, gotWorse)
+	case !held && canUpdate:
+		// Nobody hears of a message that only changes.
+		return n.toldAt, t.messages.Put(ctx, tx, m)
+	}
+	return n.toldAt, nil
 }
 
 // reply says in the thread of a message what people should hear of. A message that only

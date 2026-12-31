@@ -89,6 +89,10 @@ func TestAttack_NoEvent(t *testing.T) {
 		{http.MethodPut, "/webhooks/new", `{"url": "https://example.org"}`},
 		{http.MethodPost, "/webhooks/new/test", ""},
 		{http.MethodDelete, "/webhooks/new", ""},
+		{http.MethodPut, "/alert-routes/new", `{"position": 7, "destinations": []}`},
+		{http.MethodPut, "/alert-routes/new", `{"position": 8, "destinations": []}`},
+		{http.MethodPost, "/alert-routes/new/test", ""},
+		{http.MethodDelete, "/alert-routes/new", ""},
 		{http.MethodGet, "/audit-events:export", ""},
 	} {
 		name := step.method + " " + step.path
@@ -129,9 +133,6 @@ func TestAttack_NoEvent(t *testing.T) {
 	// Whoever makes one of these work moves it to the steps above.
 	for _, step := range []struct{ operation, method, path, body string }{
 		{"proposeAlertFix", http.MethodPost, "/alerts/shop-alert/fix", `{"version": "x"}`},
-		{"putAlertRoute", http.MethodPut, "/alert-routes/new", `{"position": 7, "destinations": []}`},
-		{"deleteAlertRoute", http.MethodDelete, "/alert-routes/new", ""},
-		{"testAlertRoute", http.MethodPost, "/alert-routes/new/test", ""},
 	} {
 		tried[step.operation] = true
 		rec := c.sendBody(step.method, step.path, step.body, admin...)
@@ -234,6 +235,7 @@ func TestAttack_PageTokens(t *testing.T) {
 		"/overrides?name=%s", "/fit-profiles?namespace=%s", "/discovery/workloads?search=%s", "/discovery/workloads?namespace=%s", "/discovery/skipped?namespace=%s",
 		"/analytics/savings?namespace=%s", "/analytics/top-gains?namespace=%s", "/analytics/fleet?namespace=%s", "/analytics/verified-savings?namespace=%s",
 		"/policies?search=%s", "/clusters?search=%s", "/alerts?namespace=%s", "/alerts?name=%s",
+		"/promotions?name=%s", "/promotions?namespace=%s", "/promotion-stages?name=%s", "/promotion-stages?namespace=%s",
 	} {
 		ask := func(what string) string {
 			rec := c.send(http.MethodGet, fmt.Sprintf(template, what), reader...)

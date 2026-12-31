@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -47,6 +48,8 @@ import (
 type Options struct {
 	DB           *database.DB
 	Integrations *integration.Set
+	// Alerts reads the signals of alerts.
+	Alerts *alerts.Alerts
 	// Cluster is the name of the one the server runs in.
 	Cluster string
 	// PublicURL is the address of the UI for links in messages, or empty for none.
@@ -259,6 +262,9 @@ func evidenceOf(ctx context.Context, q querier, a *subject) (*Evidence, error) {
 			return nil // A newer version made it, or it is about another workload.
 		}
 		*to.part() = p
+		if len(data) == 0 {
+			return nil
+		}
 		if err := json.Unmarshal(data, to); err != nil {
 			return fmt.Errorf("the evidence %s of %s: %w", kind, a.id, err)
 		}
@@ -339,7 +345,8 @@ type subject struct {
 	generation                            int32
 	opened                                time.Time
 	ended                                 *time.Time
-	signals, firing                       int
+	// signals and firing are how many there are, which only the router reads.
+	signals, firing int
 	// seen is another one after every change that matters, and place after one of the
 	// cluster or the workload.
 	seen, place string
@@ -363,17 +370,17 @@ const (
 func subjectOf(ctx context.Context, q querier, id string) (*subject, error) {
 	a := &subject{id: id}
 	err := q.QueryRow(ctx, `SELECT a.receiver, a.state, a.severity, a.title, a.description, a.source_url, a.cluster_id, coalesce(c.name, ''), a.namespace,
-			a.api_group, a.kind, a.name, a.unmatched, a.generation, a.opened_at, a.ended_at, x.signals, x.firing, `+seenSQL+`,
+			a.api_group, a.kind, a.name, a.unmatched, a.generation, a.opened_at, a.ended_at, `+seenSQL+`,
 			md5(concat_ws('|', a.cluster_id, a.namespace, a.api_group, a.kind, a.name)),
 			CASE WHEN w.generation = a.generation THEN w.started_at WHEN a.generation <= 1 THEN a.opened_at
 				ELSE least(greatest(coalesce(x.started, now()), a.opened_at), now()) END, now(),
 			w.alert_id IS NULL AND coalesce(a.ended_at <= now() - $2::interval, false)
 		FROM alerts a LEFT JOIN clusters c ON c.id = a.cluster_id LEFT JOIN alert_watches w ON w.alert_id = a.id
-			CROSS JOIN LATERAL (SELECT count(*) AS signals, count(*) FILTER (WHERE s.state = 'firing') AS firing, min(s.starts_at) FILTER (WHERE s.state = 'firing') AS started
+			CROSS JOIN LATERAL (SELECT min(s.starts_at) FILTER (WHERE s.state = 'firing') AS started
 				FROM alert_signals s WHERE s.alert_id = a.id) x
 		WHERE a.id = $1`, id, recent).
 		Scan(&a.receiver, &a.state, &a.severity, &a.title, &a.description, &a.sourceURL, &a.clusterID, &a.cluster, &a.namespace,
-			&a.group, &a.kind, &a.name, &a.unmatched, &a.generation, &a.opened, &a.ended, &a.signals, &a.firing, &a.seen,
+			&a.group, &a.kind, &a.name, &a.unmatched, &a.generation, &a.opened, &a.ended, &a.seen,
 			&a.place, &a.started, &a.now, &a.missed)
 	return a, err
 }

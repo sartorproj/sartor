@@ -21,6 +21,7 @@ import (
 	"errors"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/service"
@@ -46,7 +47,7 @@ func (s Sources) Options(o Options) Options {
 
 func (s Sources) tailorings(ctx context.Context) (items []autoscalingv1alpha1.Tailoring, err error) {
 	if s.Fleet != nil {
-		items, err = s.Fleet.Tailorings(ctx)
+		items, err = s.Fleet.Tailorings(ctx, access.Everything())
 	} else if items, err = s.Service.Store.Tailorings(ctx, store.Filter{}); err == nil {
 		for i, t := range items {
 			items[i] = store.InCluster(t, s.Cluster)
