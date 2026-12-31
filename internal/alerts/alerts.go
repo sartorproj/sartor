@@ -21,11 +21,13 @@ limitations under the License.
 package alerts
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/integration"
@@ -108,6 +110,29 @@ func New(o Options) *Alerts {
 
 // Enabled tells whether any receiver is set up.
 func (a *Alerts) Enabled() bool { return len(a.doors) > 0 }
+
+// Problem returns what is wrong with the settings of a receiver that only the database
+// knows, or "". It doesn't quote them.
+func (a *Alerts) Problem(ctx context.Context, receiver string) (string, error) {
+	d := a.doors[receiver]
+	if d == nil {
+		return "", nil
+	}
+	p, ok := d.receiver.(Placer)
+	if !ok {
+		return "", nil
+	}
+	cluster, setting := p.DefaultCluster()
+	if cluster == "" {
+		return "", nil
+	}
+	exists := false
+	err := a.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&exists) }, "SELECT EXISTS (SELECT FROM clusters WHERE name = $1)", cluster)
+	if err != nil || exists {
+		return "", err
+	}
+	return "Sartor has no cluster with the name in " + setting + ", so alerts without a cluster of their own can't be matched", nil
+}
 
 // repeats tells whether an alert of the receiver that isn't sent again is lost. That is
 // also true for one that isn't set up any more.

@@ -72,7 +72,7 @@ global:
     cluster: shop
 ```
 
-If Alertmanager only has alerts from one cluster, `SARTOR_ALERTMANAGER_CLUSTER` does the same.
+If Alertmanager only has alerts from one cluster, `SARTOR_ALERTMANAGER_CLUSTER` does the same. When Sartor has no cluster of that name, the `state` of the integration is `failed`.
 
 In that cluster and the namespace of the label `namespace`, these labels say what the alert is about. The first one that is there counts:
 

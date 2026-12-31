@@ -120,7 +120,17 @@ func (h *handler) integrations(ctx context.Context) ([]IntegrationStatus, error)
 	}
 	all := []IntegrationStatus{}
 	for _, c := range h.Integrations.All() {
-		all = append(all, configured(c, results[c.Descriptor.ID]))
+		i := configured(c, results[c.Descriptor.ID])
+		if h.Alerts != nil && i.State != IntegrationFailed {
+			problem, err := h.Alerts.Problem(ctx, i.ID)
+			if err != nil {
+				return nil, err
+			}
+			if problem != "" {
+				i.State, i.Message = IntegrationFailed, &problem
+			}
+		}
+		all = append(all, i)
 	}
 
 	atelier, err := h.Service.Atelier(ctx)

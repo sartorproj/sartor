@@ -46,9 +46,12 @@ const (
 )
 
 // alertTester returns a tester that receives alerts of an Alertmanager with this token.
-func alertTester(t *testing.T, db *database.DB, token string) *tester {
+func alertTester(t *testing.T, db *database.DB, token string, cluster ...string) *tester {
 	t.Helper()
 	set := integration.Load([]integration.Provider{alertmanager.Provider}, func(name string) (string, bool) {
+		if name == "SARTOR_ALERTMANAGER_CLUSTER" && len(cluster) > 0 {
+			return cluster[0], true
+		}
 		if name != "SARTOR_ALERTMANAGER_TOKEN" {
 			return "", false
 		}
@@ -110,6 +113,22 @@ func TestAlertReceivers(t *testing.T) {
 	assert.Equal(t, IntegrationConnected, i.State)
 	assert.NotNil(t, i.LastSignalAt)
 	assert.False(t, i.Testable)
+}
+
+func TestAlertReceivers_UnknownCluster(t *testing.T) {
+	db := databasetest.New(t)
+	c := alertTester(t, db, senderToken, "home")
+	key := newKey(t, db, apikey.Viewer)
+	c.deliver(delivery("a", "", "firing"))
+	i := c.integration("alertmanager", key...)
+	assert.Equal(t, IntegrationFailed, i.State)
+	assert.Contains(t, *i.Message, "SARTOR_ALERTMANAGER_CLUSTER")
+	assert.NotContains(t, *i.Message, "home", "settings have no values here")
+	assert.NotNil(t, i.LastSignalAt)
+
+	_, err := db.Exec(t.Context(), "INSERT INTO clusters (name) VALUES ('home')")
+	require.NoError(t, err)
+	assert.Equal(t, IntegrationConnected, c.integration("alertmanager", key...).State)
 }
 
 // Alertmanager only sends something again after an answer from 500 on.
