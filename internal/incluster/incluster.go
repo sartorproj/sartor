@@ -157,7 +157,8 @@ const (
 	Stop Level = "stop"
 )
 
-func (l Level) rank() int { return slices.Index([]Level{None, Pause, Stop}, l) }
+// Rank is higher for a level that holds up more.
+func (l Level) Rank() int { return slices.Index([]Level{None, Pause, Stop}, l) }
 
 // Brake holds up all changes in a cluster, or in a namespace of it.
 type Brake struct {
@@ -190,11 +191,20 @@ func Brakes(ctx context.Context, db *database.DB, clusters ...string) (list []Br
 func For(all []Brake, namespace string) (found *Brake) {
 	for i := range all {
 		b := &all[i]
-		if (b.Namespace == "" || b.Namespace == namespace) && b.Level != None && (found == nil || b.Level.rank() > found.Level.rank()) {
+		if (b.Namespace == "" || b.Namespace == namespace) && b.Level != None && (found == nil || b.Level.Rank() > found.Level.Rank()) {
 			found = b
 		}
 	}
 	return found
+}
+
+// Revision tells agents which of two messages about the brakes of a cluster is the newer one. It is
+// for all brakes of the cluster together, because a message for a namespace depends on them all.
+func Revision(all []Brake) (revision int64) {
+	for _, b := range all {
+		revision = max(revision, b.At.UnixMicro())
+	}
+	return revision
 }
 
 // ErrStopped means that a stop can't become a pause, because that lets new pods get other values.
@@ -210,25 +220,24 @@ func Set(ctx context.Context, db *database.DB, b Brake) error {
 		return err
 	}
 	return db.InTx(ctx, func(tx pgx.Tx) error {
-		var was Level
-		err := tx.QueryRow(ctx, `SELECT b.brake FROM change_brakes b JOIN clusters c ON c.id = b.cluster_id
-			WHERE c.name = $1 AND b.namespace = $2 FOR UPDATE OF b`, b.Cluster, b.Namespace).Scan(&was)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		// One after the other for each cluster, so that a later one also has a later time.
+		var cluster int64
+		err := tx.QueryRow(ctx, "SELECT id FROM clusters WHERE name = $1 FOR NO KEY UPDATE", b.Cluster).Scan(&cluster)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoCluster
+		}
+		if err != nil {
 			return err
 		}
-		if was == Stop && b.Level == Pause {
-			return ErrStopped
-		}
-		tag, err := tx.Exec(ctx, `INSERT INTO change_brakes AS old (cluster_id, namespace, id, brake, reason, set_by)
-			SELECT id, $2, 'brk_' || replace(gen_random_uuid()::text, '-', ''), $3, $4, $5::jsonb FROM clusters WHERE name = $1
+		tag, err := tx.Exec(ctx, `INSERT INTO change_brakes AS old (cluster_id, namespace, id, brake, reason, set_by, set_at)
+			SELECT $1, $2, 'brk_' || replace(gen_random_uuid()::text, '-', ''), $3, $4, $5::jsonb,
+				greatest(clock_timestamp(), max(set_at) + interval '1 microsecond') FROM change_brakes WHERE cluster_id = $1
 			ON CONFLICT (cluster_id, namespace) DO UPDATE SET id = excluded.id, brake = excluded.brake, reason = excluded.reason,
-				set_by = excluded.set_by, set_at = now(), sent_at = NULL, error = ''
-			WHERE NOT (old.brake = 'stop' AND excluded.brake = 'pause')`, b.Cluster, b.Namespace, b.Level, b.Reason, string(by))
+				set_by = excluded.set_by, set_at = excluded.set_at, sent_at = NULL, error = ''
+			WHERE NOT (old.brake = 'stop' AND excluded.brake = 'pause')`, cluster, b.Namespace, b.Level, b.Reason, string(by))
 		switch {
 		case err != nil:
 			return err
-		case tag.RowsAffected() == 0 && was == "":
-			return ErrNoCluster
 		case tag.RowsAffected() == 0:
 			return ErrStopped
 		}

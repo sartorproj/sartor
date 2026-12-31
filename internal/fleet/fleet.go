@@ -169,7 +169,12 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "let Tailorings take over from deleted ones", syncEvery, f.handOver) })
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
 	running.Go(func() { f.repeat(ctx, "follow what the agents apply", sendEvery, newFollower(f).follow) })
-	running.Go(func() { f.repeat(ctx, "tell the agents what to undo, pause or stop", sendEvery, f.sendOrders) })
+	inLanes := func(what string, every time.Duration, fn func(context.Context, *lanes) error) {
+		l := newLanes(f.Log)
+		f.repeat(ctx, what, every, func(ctx context.Context) error { return fn(ctx, l) })
+		l.running.Wait()
+	}
+	running.Go(func() { inLanes("find the agents to tell what to undo, pause or stop", sendEvery, f.sendOrders) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
 	running.Go(func() { f.repeat(ctx, "find out whether analyses are late", checkEvery, f.checkLate) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
@@ -178,7 +183,7 @@ func (f *Fleet) Run(ctx context.Context) {
 		f.repeat(ctx, "end the requests for approvals that are over", syncEvery, func(ctx context.Context) error { return approval.Sweep(ctx, f.DB) })
 	})
 	if f.WriteToGit {
-		running.Go(func() { f.repeat(ctx, "apply the approved changes", syncEvery, f.applyApproved) })
+		running.Go(func() { inLanes("find the clusters with approved changes", syncEvery, f.applyApproved) })
 		running.Go(func() { f.repeat(ctx, "find requests for approvals with former policies", syncEvery, f.renewRequests) })
 	}
 	if f.Discovery != nil {

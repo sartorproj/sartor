@@ -3463,7 +3463,9 @@ components:
     ChangeApplied:
       type: object
       description: How far the agent is with the change. Absent for a pull request, and before the agent has it.
+      required: [over]
       properties:
+        over: {type: boolean, description: "Whether nothing can become of the change any more, because the agent doesn't have it. It can't be undone then."}
         phase:
           type: string
           description: |

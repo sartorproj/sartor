@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -46,7 +47,8 @@ const (
 	lowPercent = 10
 
 	// applyAgain is when what somebody approved is tried again.
-	applyAgain      = time.Minute
+	applyAgain = time.Minute
+	// approvedAtOnce and approvedPerPass are for each cluster.
 	approvedAtOnce  = 4
 	approvedPerPass = 20
 
@@ -464,13 +466,17 @@ func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, why metav1.Condition
 }
 
 // applyApproved applies what somebody has approved in the clusters that this server can analyze.
-func (f *Fleet) applyApproved(ctx context.Context) error {
+func (f *Fleet) applyApproved(ctx context.Context, l *lanes) error {
 	ready, err := f.ready(ctx)
-	if err != nil || len(ready) == 0 {
-		return err
+	for _, id := range ready {
+		l.begin(ctx, "apply the approved changes", strconv.FormatInt(id, 10), func(ctx context.Context) error { return f.applyIn(ctx, id) })
 	}
-	due, err := approval.Claim(ctx, f.DB, ready, applyAgain, approvedPerPass)
-	if err != nil {
+	return err
+}
+
+func (f *Fleet) applyIn(ctx context.Context, cluster int64) error {
+	due, err := approval.Claim(ctx, f.DB, []int64{cluster}, applyAgain, approvedPerPass)
+	if err != nil || len(due) == 0 {
 		return err
 	}
 	slots := make(chan struct{}, approvedAtOnce)

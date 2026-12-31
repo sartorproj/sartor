@@ -163,11 +163,14 @@ func (c *calls) result(r *agentv1.CommandResult) {
 		return
 	}
 	delete(c.commands, r.GetId())
-	if r.GetError() != "" {
+	switch {
+	case r.GetRefused():
 		done <- &RefusedError{clean(r.GetError())}
-		return
+	case r.GetError() != "":
+		done <- errors.New("the agent said: " + clean(r.GetError()))
+	default:
+		done <- nil
 	}
-	done <- nil
 }
 
 // QueryError says why an agent didn't answer a query.

@@ -116,7 +116,7 @@ func (a *applying) follow() {
 
 func (a *applying) orders() {
 	a.t.Helper()
-	require.NoError(a.t, a.server.sendOrders(context.WithoutCancel(a.t.Context())))
+	require.NoError(a.t, inLanes(context.WithoutCancel(a.t.Context()), a.server, a.server.sendOrders))
 }
 
 // reach lets the agent get to a phase, and the server learn about it.
@@ -578,12 +578,12 @@ func TestInCluster_DatabaseAway(t *testing.T) {
 			s.People, s.Now = a.people, a.server.Now
 			proxy.CutAt(n)
 			time.AfterFunc(300*time.Millisecond, proxy.Restore)
-			_ = s.applyApproved(t.Context())
+			_ = inLanes(t.Context(), s, s.applyApproved)
 			a.agent.Report(t)
 			a.eventually(func() bool {
 				a.exec("UPDATE jobs SET leased_until = NULL, run_at = now() WHERE leased_until IS NOT NULL")
 				a.exec("UPDATE approvals SET try_at = now()")
-				_ = a.server.applyApproved(t.Context())
+				_ = inLanes(t.Context(), a.server, a.server.applyApproved)
 				a.agent.Report(t)
 				if a.request().State == approval.Used && len(a.changes(history.Applying)) == 0 {
 					a.analyzeNow()
@@ -695,7 +695,7 @@ func TestAttack_InClusterUndoAndStop(t *testing.T) {
 		for range 2 {
 			running.Go(func() { a.undo(ann) })
 			running.Go(func() { assert.NoError(t, a.brake(incluster.Stop, appNamespace)) })
-			running.Go(func() { assert.NoError(t, a.server.sendOrders(context.WithoutCancel(t.Context()))) })
+			running.Go(func() { assert.NoError(t, inLanes(context.WithoutCancel(t.Context()), a.server, a.server.sendOrders)) })
 		}
 		running.Wait()
 		a.exec("UPDATE change_undos SET try_at = now()")
@@ -727,14 +727,18 @@ func TestInCluster_Regressed(t *testing.T) {
 	assert.Equal(t, 2, a.events("change.undo"))
 }
 
-// regress lets the last analysis have found out that the workload got worse.
+// regress lets the last analysis have found out that the workload got worse after the first change.
 func (a *applying) regress() {
 	a.t.Helper()
 	s := NewStore(a.db, a.east.ID, nil, a.server.Own)
 	s.record = a.server.recorder("east", nil)
 	tl, err := s.Tailoring(a.t.Context(), client.ObjectKey{Namespace: appNamespace, Name: "api"})
 	require.NoError(a.t, err)
-	tl.Status.Changes[0].Verification = &autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationRegressed, Message: "It was OOM killed."}
+	for i := range tl.Status.Changes {
+		if c := &tl.Status.Changes[i]; c.ID == a.sent()[0].GetChange() {
+			c.Verification = &autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationRegressed, Message: "It was OOM killed."}
+		}
+	}
 	require.NoError(a.t, s.saveOnce(a.t.Context(), tl, false))
 }
 
@@ -799,21 +803,7 @@ func TestInCluster_Brakes(t *testing.T) {
 func TestInCluster_Next(t *testing.T) {
 	a := newStarted(t)
 	first := a.sent()[0]
-	a.reach(autoscalingv1alpha1.AppliedFirst)
-	a.metrics.CPU = 0.15
-	a.later.Add(int64(30 * 24 * time.Hour))
-	a.analyzeNow()
-	assert.Equal(t, reasonEarlier, readyCondition(t, a.status(a.east, "api")).Reason)
-	assert.Empty(t, a.proposals(), "nobody is asked while the first one isn't done")
-	a.apply()
-	assert.Len(t, a.sent(), 1)
-
-	a.reach(autoscalingv1alpha1.AppliedWatching)
-	a.analyzeNow()
-	r := a.request()
-	if r.State == approval.Pending {
-		require.NoError(t, a.decide(bob, r, true))
-	}
+	a.next(autoscalingv1alpha1.AppliedWatching)
 	a.apply()
 	require.Len(t, a.sent(), 2)
 	second := a.sent()[1]
@@ -823,8 +813,40 @@ func TestInCluster_Next(t *testing.T) {
 	assert.Greater(t, second.GetRevision(), first.GetRevision())
 	a.agent.Report(t)
 	a.follow()
-	assert.Len(t, a.changes(history.Applying), 1)
 	assert.Equal(t, 2, a.count("changes"))
+	assert.Len(t, a.changes(history.Applying), 1)
+	assert.Equal(t, []string{second.GetChange(), first.GetChange()}, a.followed(), "new pods still get the values of the first one")
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	assert.Equal(t, []string{second.GetChange()}, a.followed())
+}
+
+// next lets somebody approve a second change, when the first one is in this phase.
+func (a *applying) next(phase autoscalingv1alpha1.AppliedPhase) {
+	a.t.Helper()
+	a.reach(autoscalingv1alpha1.AppliedFirst)
+	a.metrics.CPU = 0.15
+	a.later.Add(int64(30 * 24 * time.Hour))
+	a.analyzeNow()
+	assert.Equal(a.t, reasonEarlier, readyCondition(a.t, a.status(a.east, "api")).Reason)
+	assert.Empty(a.t, a.proposals(), "nobody is asked while the first one isn't done")
+	a.apply()
+	assert.Len(a.t, a.sent(), 1)
+
+	a.reach(phase)
+	a.analyzeNow()
+	r := a.request()
+	if r.State == approval.Pending {
+		require.NoError(a.t, a.decide(bob, r, true))
+	}
+}
+
+// followed returns the changes that the server still follows.
+func (a *applying) followed() (ids []string) {
+	a.t.Helper()
+	for _, c := range engine.FollowedChanges(a.status(a.east, "api")) {
+		ids = append(ids, c.ID)
+	}
+	return ids
 }
 
 // TestInCluster_ChangedByOthers has a workload that gets other values during a change.

@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,6 +161,14 @@ func (a *approving) approved() *approval.Request {
 	return r
 }
 
+// inLanes runs fn once, and waits until all of it is done.
+func inLanes(ctx context.Context, s *Fleet, fn func(context.Context, *lanes) error) error {
+	l := newLanes(s.Log)
+	err := fn(ctx, l)
+	l.running.Wait()
+	return errors.Join(append(slices.Collect(maps.Values(l.failed)), err)...)
+}
+
 // apply lets a server apply what is approved, however often it tried before.
 func (a *approving) apply(servers ...*Fleet) {
 	a.t.Helper()
@@ -168,7 +178,7 @@ func (a *approving) apply(servers ...*Fleet) {
 	}
 	var running sync.WaitGroup
 	for _, s := range servers {
-		running.Go(func() { assert.NoError(a.t, s.applyApproved(context.WithoutCancel(a.t.Context()))) })
+		running.Go(func() { assert.NoError(a.t, inLanes(context.WithoutCancel(a.t.Context()), s, s.applyApproved)) })
 	}
 	running.Wait()
 }
@@ -642,11 +652,11 @@ func TestApproval_DatabaseAway(t *testing.T) {
 			s.People = a.people
 			proxy.CutAt(n)
 			time.AfterFunc(300*time.Millisecond, proxy.Restore)
-			_ = s.applyApproved(t.Context())
+			_ = inLanes(t.Context(), s, s.applyApproved)
 			a.eventually(func() bool {
 				a.exec("UPDATE jobs SET leased_until = NULL, run_at = now() WHERE leased_until IS NOT NULL")
 				a.exec("UPDATE approvals SET try_at = now()")
-				_ = a.server.applyApproved(t.Context())
+				_ = inLanes(t.Context(), a.server, a.server.applyApproved)
 				if a.request().State == approval.Used && a.count("changes") == 0 {
 					a.analyzeNow() // It finds out what became of the write.
 				}

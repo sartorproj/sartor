@@ -39,3 +39,17 @@ CREATE TABLE change_brakes (
     error      text NOT NULL DEFAULT '',
     PRIMARY KEY (cluster_id, namespace)
 );
+
+-- What was last seen of the pauses that agents make by themselves, and of the stops that somebody
+-- makes in a cluster, so that each is recorded once.
+CREATE TABLE seen_brakes (
+    cluster_id bigint NOT NULL REFERENCES clusters (id) ON DELETE CASCADE,
+    namespace  text COLLATE "C" NOT NULL,
+    -- That of the object in cluster_objects.
+    hash       bytea NOT NULL DEFAULT '',
+    paused     boolean NOT NULL DEFAULT false,
+    stopped    boolean NOT NULL DEFAULT false,
+    revision   bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (cluster_id, namespace)
+);
+CREATE INDEX cluster_objects_applied ON cluster_objects (cluster_id, namespace) WHERE kind = 'AppliedResources';

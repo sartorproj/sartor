@@ -1019,7 +1019,7 @@ func TestHub_SendStatus(t *testing.T) {
 		if want == "" {
 			require.NoError(t, err)
 		} else {
-			require.EqualError(t, err, want)
+			require.EqualError(t, err, "the agent said: "+want)
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)

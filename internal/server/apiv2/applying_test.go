@@ -167,7 +167,7 @@ func TestNotUndoable(t *testing.T) {
 	for _, c := range []history.Change{
 		record(nil), held, record(&autoscalingv1alpha1.ChangeApplied{Phase: autoscalingv1alpha1.AppliedSuperseded}),
 		record(&autoscalingv1alpha1.ChangeApplied{Phase: autoscalingv1alpha1.AppliedFailed, Reason: engine.AppliedRefused}),
-		record(&autoscalingv1alpha1.ChangeApplied{Phase: autoscalingv1alpha1.AppliedDone, Reason: engine.AppliedReplaced}),
+		record(&autoscalingv1alpha1.ChangeApplied{Phase: autoscalingv1alpha1.AppliedDone, Over: true}),
 	} {
 		assert.NotEmpty(t, notUndoable(&c))
 	}

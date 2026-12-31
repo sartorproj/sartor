@@ -181,8 +181,8 @@ func (x *Applier) Go(t testing.TB, namespace, workload string, phase autoscaling
 		if started && e.StartedAt == nil {
 			e.StartedAt = &now
 		}
-		if active && !e.Active {
-			e.Active, e.ActiveAt = true, &now
+		if active && (!e.Active || e.EarlierChange != "") {
+			e.Active, e.ActiveAt, e.EarlierChange = true, &now, ""
 			for name, c := range e.Containers {
 				c.NewPods = c.To.DeepCopy()
 				e.Containers[name] = c
@@ -234,10 +234,10 @@ func (x *Applier) take(m any, do func() error) error {
 	if x.Lose(true) {
 		return ErrLost
 	}
-	if err != nil {
+	if apply.Refused(err) {
 		return &agents.RefusedError{Message: err.Error()}
 	}
-	return nil
+	return err
 }
 
 func (a *Agents) applier(cluster string) (*Applier, error) {

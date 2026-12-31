@@ -58,6 +58,8 @@ const (
 	lostAfter = 10 * time.Minute
 	// brakeAgain is how long it can take until an agent reports a pause or stop.
 	brakeAgain = 30 * time.Second
+	// brakesAtOnce is how many namespaces of a cluster are paused or stopped at the same time.
+	brakesAtOnce = 4
 )
 
 // unconfirmedError means that nobody knows whether the agent has a change.
@@ -208,10 +210,18 @@ type report struct {
 
 // of returns the entry of the change of a workload, or nil.
 func (r report) of(kind, name, change string) *autoscalingv1alpha1.AppliedWorkload {
+	if entry := r.last(kind, name); entry != nil && entry.Change == change {
+		return entry
+	}
+	return nil
+}
+
+// last returns the entry of the last change of a workload, or nil.
+func (r report) last(kind, name string) *autoscalingv1alpha1.AppliedWorkload {
 	if r.AppliedResources == nil {
 		return nil
 	}
-	if entry, ok := r.Workloads[AppliedKey(kind, name)]; ok && entry.Change == change {
+	if entry, ok := r.Workloads[AppliedKey(kind, name)]; ok {
 		return &entry
 	}
 	return nil
@@ -275,7 +285,8 @@ func (g *gitLog) findSent(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 		ctx = actor.Into(ctx, *p.RequestedBy)
 	}
 	p.Record.ID = p.ID
-	engine.RecordApplied(&t.Status, engine.InsertApplied(&t.Status, p.Record, true), entry)
+	engine.InsertApplied(&t.Status, p.Record)
+	engine.RecordApplied(&t.Status, entry, false)
 	t.Status.LastPRUpdateTime = &metav1.Time{Time: g.fleet.Now()}
 	g.found = true
 	err = g.results.saveOnce(ctx, t, false)
@@ -298,22 +309,26 @@ func followed(t *autoscalingv1alpha1.Tailoring) string {
 	return ""
 }
 
-// undoRegressed lets the agent undo the change of t if the workload got worse. That needs no
+// undoRegressed lets the agent undo changes of t after which the workload got worse. That needs no
 // other approval, because running pods only get back what they had more of.
 func (f *Fleet) undoRegressed(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string) error {
-	c := engine.FollowedChange(&t.Status)
-	if c == nil || c.Verification == nil || c.Verification.Phase != autoscalingv1alpha1.VerificationRegressed || c.Target == nil ||
-		c.Applied.Phase == autoscalingv1alpha1.AppliedUndoing {
-		return nil
+	for _, c := range engine.FollowedChanges(&t.Status) {
+		switch c.Applied.Phase {
+		case autoscalingv1alpha1.AppliedUndoing, autoscalingv1alpha1.AppliedUndone, autoscalingv1alpha1.AppliedSuperseded:
+			continue
+		}
+		if c.Verification == nil || c.Verification.Phase != autoscalingv1alpha1.VerificationRegressed || c.Target == nil {
+			continue
+		}
+		err := incluster.OrderUndo(ctx, tx, incluster.Undo{
+			Change: c.ID, Workload: history.In(cluster, *c.Target), OnlyMore: true, Message: c.Verification.Message,
+			By: actor.Actor{Kind: actor.System, Name: "sartor"},
+		})
+		if err != nil && !errors.Is(err, incluster.ErrNoApproval) {
+			return err
+		}
 	}
-	err := incluster.OrderUndo(ctx, tx, incluster.Undo{
-		Change: c.ID, Workload: history.In(cluster, *c.Target), OnlyMore: true, Message: c.Verification.Message,
-		By: actor.Actor{Kind: actor.System, Name: "sartor"},
-	})
-	if errors.Is(err, incluster.ErrNoApproval) {
-		return nil
-	}
-	return err
+	return nil
 }
 
 // follower copies what agents say about their changes to the results.
@@ -364,7 +379,7 @@ func (f *follower) follow(ctx context.Context) error {
 		}
 	}
 	f.seen = seen
-	return errors.Join(errs...)
+	return errors.Join(append(errs, incluster.RecordSeen(ctx, f.fleet.DB))...)
 }
 
 // copyApplied returns true when there is nothing to copy until something changes.
@@ -373,8 +388,9 @@ func (f *Fleet) copyApplied(ctx context.Context, r followedRow) (decided bool, e
 	if err != nil {
 		return false, err
 	}
-	entry := said.of(r.workload.Kind, r.workload.Name, r.change)
-	if entry == nil && !said.certain {
+	entry := said.last(r.workload.Kind, r.workload.Name)
+	reported := entry != nil && entry.Change == r.change
+	if !reported && !said.certain {
 		return false, nil
 	}
 	results := NewStore(f.DB, r.cluster, nil, f.Own)
@@ -389,11 +405,10 @@ func (f *Fleet) copyApplied(ctx context.Context, r followedRow) (decided bool, e
 		if c == nil || c.ID != r.change {
 			return nil
 		}
-		if entry == nil && c.Applied.Phase == "" && f.Now().Before(c.CreatedAt.Add(lostAfter)) {
-			decided = false // It has the change, and hasn't reported it yet.
-			return nil
-		}
-		if !engine.RecordApplied(&t.Status, c, entry) {
+		// It can have the change without having reported it.
+		early := !reported && c.Applied.Phase == "" && f.Now().Before(c.CreatedAt.Add(lostAfter))
+		decided = !early
+		if !engine.RecordApplied(&t.Status, entry, early) {
 			return nil
 		}
 		decided = false // The next version is another one.
@@ -402,8 +417,9 @@ func (f *Fleet) copyApplied(ctx context.Context, r followedRow) (decided bool, e
 	return decided && err == nil, err
 }
 
-// sendOrders tells the agents that are connected here what people want.
-func (f *Fleet) sendOrders(ctx context.Context) error {
+// sendOrders tells the agents that are connected here what people want. Pauses and stops don't wait
+// for anything else.
+func (f *Fleet) sendOrders(ctx context.Context, l *lanes) error {
 	names := f.Agents.Connected(agentlink.CapabilityApply)
 	if len(names) == 0 {
 		return nil
@@ -412,15 +428,14 @@ func (f *Fleet) sendOrders(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var asking sync.WaitGroup
-	errs := make([]error, len(places))
-	for i, p := range places {
-		if slices.Contains(names, p.Name) {
-			asking.Go(func() { errs[i] = errors.Join(f.sendBrakes(ctx, p), f.sendUndos(ctx, p)) })
-		}
+	places = slices.DeleteFunc(places, func(p clusters.Place) bool { return !slices.Contains(names, p.Name) })
+	for _, p := range places {
+		l.begin(ctx, "tell the agent what to pause or stop", p.Name, func(ctx context.Context) error { return f.sendBrakes(ctx, p) })
 	}
-	asking.Wait()
-	return errors.Join(errs...)
+	for _, p := range places {
+		l.begin(ctx, "tell the agent what to undo", p.Name, func(ctx context.Context) error { return f.sendUndos(ctx, p) })
+	}
+	return nil
 }
 
 // answer returns what an agent said when it refused, and other errors.
@@ -437,7 +452,6 @@ func (f *Fleet) sendUndos(ctx context.Context, p clusters.Place) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
 	for _, u := range due {
 		limited, cancel := context.WithTimeout(ctx, askTimeout)
 		refused, err := answer(f.Agents.UndoChange(limited, p.Name, &agentv1.UndoChange{
@@ -445,12 +459,14 @@ func (f *Fleet) sendUndos(ctx context.Context, p clusters.Place) error {
 			Workload: &agentv1.WorkloadRef{Kind: u.Workload.Kind, Namespace: u.Workload.Namespace, Name: u.Workload.Name, Uid: u.UID},
 		}))
 		cancel()
-		if err == nil {
-			err = u.Sent(ctx, f.DB, refused)
+		if err != nil {
+			return err // It won't answer the others either. They are asked for again.
 		}
-		errs = append(errs, err)
+		if err := u.Sent(ctx, f.DB, refused); err != nil {
+			return err
+		}
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // sendBrakes makes sure that the agent of p has the pauses and stops that people want. It keeps
@@ -466,46 +482,78 @@ func (f *Fleet) sendBrakes(ctx context.Context, p clusters.Place) error {
 	}
 	reported := applied[p.Name]
 	due := map[string]bool{}
-	late := func(b *incluster.Brake) bool { return b.SentAt != nil && f.Now().Sub(*b.SentAt) > brakeAgain }
-	for i := range brakes {
-		if b := &brakes[i]; b.SentAt == nil {
+	for _, b := range brakes {
+		if b.SentAt == nil {
 			due[b.Namespace] = true
 		}
 	}
+	late := func(b *incluster.Brake) bool { return b.SentAt != nil && f.Now().Sub(*b.SentAt) > brakeAgain }
 	for namespace, r := range reported {
 		b := incluster.For(brakes, namespace)
 		if b != nil && late(b) && (b.Level == incluster.Stop && !r.Stopped || b.Level == incluster.Pause && !r.Paused) || due[""] {
 			due[namespace] = true
 		}
 	}
-	// A stop of everything goes to the namespaces that nobody knows here too, and first.
-	refused := map[string]string{}
-	var errs []error
-	for _, namespace := range slices.Sorted(maps.Keys(due)) {
-		b := wanted(brakes, namespace)
-		if namespace == "" && b.Level != incluster.Stop && len(reported) > 0 {
-			continue // One message for all would end the stop of a namespace for a moment.
-		}
-		limited, cancel := context.WithTimeout(ctx, askTimeout)
-		said, err := answer(f.Agents.SetBrake(limited, p.Name, &agentv1.SetBrake{ClusterUid: p.UID, Namespace: namespace, BrakeId: b.ID, Brake: map[incluster.Level]agentv1.Brake{
-			incluster.None: agentv1.Brake_BRAKE_NONE, incluster.Pause: agentv1.Brake_BRAKE_PAUSE, incluster.Stop: agentv1.Brake_BRAKE_STOP,
-		}[b.Level]}))
-		cancel()
-		errs = append(errs, err)
-		if said != "" {
-			refused[namespace], refused[""] = said, said
-		}
-		if namespace == "" {
-			break // It has them all.
-		}
+	all := due[""]
+	delete(due, "")
+	rounds := [][]string{slices.Collect(maps.Keys(due))}
+	switch {
+	case !all:
+	case wanted(brakes, "").Level == incluster.Stop:
+		rounds = [][]string{{""}} // It also reaches the namespaces that nobody knows here.
+	case len(reported) == 0:
+		rounds = [][]string{{""}, rounds[0]}
+	default:
+		// One message for all would end the stop of a namespace for a moment.
 	}
-	if err := errors.Join(errs...); err != nil {
-		return err
+	said := map[string]string{}
+	for _, namespaces := range rounds {
+		if err := f.sendBrakesTo(ctx, p, brakes, namespaces, said); err != nil {
+			return err
+		}
 	}
 	for i := range brakes {
-		if b := &brakes[i]; due[b.Namespace] {
-			errs = append(errs, b.Sent(ctx, f.DB, refused[b.Namespace]))
+		b, sent, refused := &brakes[i], false, ""
+		for _, namespace := range slices.Sorted(maps.Keys(said)) {
+			if namespace == b.Namespace || namespace == "" || b.Namespace == "" && (all || incluster.For(brakes, namespace) == b) {
+				sent, refused = true, cmp.Or(refused, said[namespace])
+			}
 		}
+		if sent {
+			err = errors.Join(err, b.Sent(ctx, f.DB, refused))
+		}
+	}
+	return err
+}
+
+// sendBrakesTo tells the agent of p at the same time what counts for some namespaces. It adds to said
+// what the agent answered: why it refused, or "".
+func (f *Fleet) sendBrakesTo(ctx context.Context, p clusters.Place, brakes []incluster.Brake, namespaces []string, said map[string]string) error {
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	// Stops are first in the queue to the agent.
+	slices.SortFunc(namespaces, func(a, b string) int {
+		return cmp.Or(-cmp.Compare(wanted(brakes, a).Level.Rank(), wanted(brakes, b).Level.Rank()), cmp.Compare(a, b))
+	})
+	answers, errs := make([]string, len(namespaces)), make([]error, len(namespaces))
+	slots := make(chan struct{}, brakesAtOnce)
+	var asking sync.WaitGroup
+	for i, namespace := range namespaces {
+		slots <- struct{}{}
+		asking.Go(func() {
+			defer func() { <-slots }()
+			b := wanted(brakes, namespace)
+			answers[i], errs[i] = answer(f.Agents.SetBrake(ctx, p.Name, &agentv1.SetBrake{
+				ClusterUid: p.UID, Namespace: namespace, BrakeId: b.ID, Revision: incluster.Revision(brakes),
+				Brake: map[incluster.Level]agentv1.Brake{
+					incluster.None: agentv1.Brake_BRAKE_NONE, incluster.Pause: agentv1.Brake_BRAKE_PAUSE, incluster.Stop: agentv1.Brake_BRAKE_STOP,
+				}[b.Level],
+			}))
+		})
+	}
+	asking.Wait()
+	for i, namespace := range namespaces {
+		said[namespace] = answers[i]
 	}
 	return errors.Join(errs...)
 }

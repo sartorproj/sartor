@@ -137,6 +137,10 @@ type ChangeApplied struct {
 	// Since is when the last step was made.
 	// +optional
 	Since *metav1.Time `json:"since,omitempty"`
+	// Over is true when the agent doesn't have the change any more, so nothing can become
+	// of it.
+	// +optional
+	Over bool `json:"over,omitempty"`
 }
 
 // ChangeAutoscaling is what a change does to the scaling targets of a workload.

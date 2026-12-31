@@ -73,6 +73,13 @@ func (e *Engine) prepareForAgent(
 		live := target.Live[u.ContainerName]
 		return !newValue(u.Requests, live.Requests) && !newValue(u.Limits, live.Limits)
 	})
+	plan.Updates = slices.DeleteFunc(plan.Updates, func(u writer.ResourceUpdate) bool {
+		limit := newLimit(u.Limits, target.Live[u.ContainerName].Limits)
+		if limit != "" {
+			plan.Skipped[u.ContainerName] = "it would need a " + limit + " limit, and an agent doesn't add one"
+		}
+		return limit != ""
+	})
 	req.NoShrink, req.Current = guard.NoShrink, plan.Current
 	req.Updates = slices.Clone(plan.Updates)
 	if len(req.Updates) == 0 {
@@ -111,6 +118,24 @@ func ValuesOf(u writer.ResourceUpdate) autoscalingv1alpha1.ResourceRequirements 
 	return autoscalingv1alpha1.ResourceRequirements{Requests: mergeWritten(nil, u.Requests), Limits: mergeWritten(nil, u.Limits)}
 }
 
+// newLimit returns the name of a limit that a container doesn't have yet, or "". An agent refuses
+// those, so nobody has to be asked.
+func newLimit(update *writer.ResourceValues, live *autoscalingv1alpha1.ResourceValues) string {
+	if update == nil {
+		return ""
+	}
+	if live == nil {
+		live = &autoscalingv1alpha1.ResourceValues{}
+	}
+	switch {
+	case update.CPU != nil && live.CPU == nil:
+		return "cpu"
+	case update.Memory != nil && live.Memory == nil:
+		return "memory"
+	}
+	return ""
+}
+
 func newValue(update *writer.ResourceValues, live *autoscalingv1alpha1.ResourceValues) bool {
 	if update == nil {
 		return false
@@ -138,12 +163,12 @@ func (e *Engine) recordSent(t *autoscalingv1alpha1.Tailoring, req writeback.Requ
 	if c == nil {
 		record := ProposedChange(t, req, now)
 		record.ID = result.ChangeID
-		c = InsertApplied(&t.Status, record, result.Outcome == writeback.OutcomeSent)
+		c = InsertApplied(&t.Status, record)
 	}
 	if result.Outcome == writeback.OutcomeRefused {
 		c.State = provider.StateClosed
 		c.Applied = &autoscalingv1alpha1.ChangeApplied{
-			Phase: autoscalingv1alpha1.AppliedFailed, Reason: AppliedRefused, Message: result.Message, Since: &metav1.Time{Time: now},
+			Phase: autoscalingv1alpha1.AppliedFailed, Reason: AppliedRefused, Message: result.Message, Since: &metav1.Time{Time: now}, Over: true,
 		}
 		e.setCondition(t, ConditionTypeReady, metav1.ConditionFalse, ReasonAgentRefused,
 			"Recommendations calculated but nothing applied: the agent of the cluster refused the change: "+result.Message)
@@ -152,12 +177,10 @@ func (e *Engine) recordSent(t *autoscalingv1alpha1.Tailoring, req writeback.Requ
 	e.setCondition(t, ConditionTypeReady, metav1.ConditionTrue, ReasonSentToAgent, "Recommendations calculated. The agent of the cluster applies them")
 }
 
-// InsertApplied adds the record of a change that is new to s. If the agent took it, the one before
-// is over.
-func InsertApplied(s *autoscalingv1alpha1.TailoringStatus, record autoscalingv1alpha1.ChangeRecord, taken bool) *autoscalingv1alpha1.ChangeRecord {
-	if former := FollowedChange(s); former != nil && taken {
-		RecordApplied(s, former, nil)
-	}
+// InsertApplied adds the record of a change that is new to s. The ones before stay as they are until
+// the agent says what became of them: new pods keep their values until those of the new one have
+// been tried.
+func InsertApplied(s *autoscalingv1alpha1.TailoringStatus, record autoscalingv1alpha1.ChangeRecord) *autoscalingv1alpha1.ChangeRecord {
 	record.State = provider.StateOpen
 	return insertChange(s, record)
 }
@@ -172,67 +195,134 @@ func AppliedChange(s *autoscalingv1alpha1.TailoringStatus, id string) *autoscali
 	return nil
 }
 
-// FollowedChange returns the newest record of a change that an agent can still do something
-// about, or nil. That it is done doesn't end this: somebody can undo it.
-func FollowedChange(s *autoscalingv1alpha1.TailoringStatus) *autoscalingv1alpha1.ChangeRecord {
+// FollowedChanges returns the records of the changes that an agent can still do something about,
+// the newest first. That one is done, undone or has failed doesn't end this: it can be undone
+// again, also by the agent itself. There is more than one while new pods still get the values of
+// an earlier one.
+func FollowedChanges(s *autoscalingv1alpha1.TailoringStatus) (list []*autoscalingv1alpha1.ChangeRecord) {
 	for i := range s.Changes {
-		c := &s.Changes[i]
-		if c.Applied == nil {
-			continue
+		if c := &s.Changes[i]; c.Applied != nil && !c.Applied.Over {
+			list = append(list, c)
 		}
-		switch c.Applied.Phase {
-		case autoscalingv1alpha1.AppliedUndone, autoscalingv1alpha1.AppliedSuperseded:
-			return nil
-		case autoscalingv1alpha1.AppliedFailed:
-			if c.State == provider.StateClosed {
-				return nil
-			}
-		}
-		return c
+	}
+	return list
+}
+
+// FollowedChange returns the newest of them, or nil.
+func FollowedChange(s *autoscalingv1alpha1.TailoringStatus) *autoscalingv1alpha1.ChangeRecord {
+	if list := FollowedChanges(s); len(list) > 0 {
+		return list[0]
 	}
 	return nil
 }
 
-// RecordApplied copies what the agent says about a change to its record c. applied is nil when
-// the agent doesn't have the change any more. It returns whether that is something new.
-func RecordApplied(s *autoscalingv1alpha1.TailoringStatus, c *autoscalingv1alpha1.ChangeRecord, applied *autoscalingv1alpha1.AppliedWorkload) bool {
-	before := c.DeepCopy()
-	if applied == nil {
-		c.Applied.Reason, c.Applied.Message = AppliedReplaced, "The agent doesn't have the change any more."
-		if c.RolledOutAt != nil && c.State == provider.StateMerged {
-			c.Applied.Phase = autoscalingv1alpha1.AppliedDone
-		} else {
-			c.Applied.Phase, c.State = autoscalingv1alpha1.AppliedSuperseded, provider.StateClosed
-		}
-	} else {
-		c.Applied = &autoscalingv1alpha1.ChangeApplied{
-			Phase: applied.Phase, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(),
-		}
-		if applied.ActiveAt != nil {
-			c.MergedAt = applied.ActiveAt.DeepCopy()
-		}
-		if applied.RolledOutAt != nil {
-			c.RolledOutAt = applied.RolledOutAt.DeepCopy()
-		}
-		c.State = appliedState(applied)
+// RecordApplied copies what the agent says about the last change of a workload to the records in s.
+// applied is nil when the agent has none. early is true while it can have a newer one that it
+// hasn't reported. It returns whether that is something new.
+func RecordApplied(s *autoscalingv1alpha1.TailoringStatus, applied *autoscalingv1alpha1.AppliedWorkload, early bool) (changed bool) {
+	followed := FollowedChanges(s)
+	if early && len(followed) > 0 {
+		followed = followed[1:]
 	}
+	for i, c := range followed {
+		switch {
+		case applied != nil && applied.Change == c.ID:
+			changed = recordEntry(s, c, applied, followed[i+1:]) || changed
+		case applied != nil && applied.EarlierChange == c.ID:
+			// New pods still get its values.
+		case applied != nil && takenBack(applied) && applied.ActiveAt == nil && c.State != provider.StateClosed:
+			// Its values are taken back together with the change after it.
+			c.Applied = &autoscalingv1alpha1.ChangeApplied{
+				Phase: autoscalingv1alpha1.AppliedUndone, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(), Over: true,
+			}
+			closeChange(c)
+			changed = true
+		default:
+			replaced(c)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func takenBack(a *autoscalingv1alpha1.AppliedWorkload) bool {
+	return a.Phase == autoscalingv1alpha1.AppliedUndoing || a.Phase == autoscalingv1alpha1.AppliedUndone
+}
+
+// replaced ends the record of a change that the agent doesn't have any more.
+func replaced(c *autoscalingv1alpha1.ChangeRecord) {
+	c.Applied.Over = true
+	switch c.Applied.Phase {
+	case autoscalingv1alpha1.AppliedDone, autoscalingv1alpha1.AppliedUndone, autoscalingv1alpha1.AppliedSuperseded:
+		return
+	case autoscalingv1alpha1.AppliedFailed:
+		closeChange(c)
+		return
+	}
+	c.Applied.Reason, c.Applied.Message = AppliedReplaced, "The agent doesn't have the change any more."
+	if c.RolledOutAt != nil && c.State == provider.StateMerged {
+		c.Applied.Phase = autoscalingv1alpha1.AppliedDone
+		return
+	}
+	c.Applied.Phase = autoscalingv1alpha1.AppliedSuperseded
+	closeChange(c)
+}
+
+// closeChange ends the check of a change whose values pods don't get any more.
+func closeChange(c *autoscalingv1alpha1.ChangeRecord) {
+	c.State = provider.StateClosed
+	if v := c.Verification; v != nil &&
+		(v.Phase == autoscalingv1alpha1.VerificationAwaitingRollout || v.Phase == autoscalingv1alpha1.VerificationObserving) {
+		v.Phase, v.Message = autoscalingv1alpha1.VerificationInconclusive, "Pods don't get the values any more."
+	}
+}
+
+// recordEntry copies an entry of the agent to the record c of the same change. earlier are the
+// ones before.
+func recordEntry(
+	s *autoscalingv1alpha1.TailoringStatus, c *autoscalingv1alpha1.ChangeRecord, applied *autoscalingv1alpha1.AppliedWorkload,
+	earlier []*autoscalingv1alpha1.ChangeRecord,
+) bool {
+	before := c.DeepCopy()
+	c.Applied = &autoscalingv1alpha1.ChangeApplied{
+		Phase: applied.Phase, Reason: applied.Reason, Message: applied.Message, Since: applied.Since.DeepCopy(),
+	}
+	if applied.ActiveAt != nil {
+		c.MergedAt = applied.ActiveAt.DeepCopy()
+	}
+	if applied.RolledOutAt != nil {
+		c.RolledOutAt = applied.RolledOutAt.DeepCopy()
+	}
+	c.State = appliedState(applied)
 	if c.State == provider.StateMerged && before.State != provider.StateMerged {
 		if SameTarget(c.Target, s.ObservedTarget) && s.LastAnalysis != nil && c.MergedAt != nil && s.LastAnalysis.Timestamp.Before(c.MergedAt) {
 			setPodCount(c, s.LastAnalysis)
 			setBaseline(c, s.LastAnalysis)
 		}
+		inheritBaseline(c, earlier)
 		c.Verification = &autoscalingv1alpha1.ChangeVerification{
 			Phase: autoscalingv1alpha1.VerificationAwaitingRollout, Message: "New pods get the values. Waiting until all pods have them.",
 		}
 	}
-	if v := c.Verification; v != nil && c.State == provider.StateClosed &&
-		(v.Phase == autoscalingv1alpha1.VerificationAwaitingRollout || v.Phase == autoscalingv1alpha1.VerificationObserving) {
-		v.Phase, v.Message = autoscalingv1alpha1.VerificationInconclusive, "Pods don't get the values any more."
+	if c.State == provider.StateClosed {
+		closeChange(c)
 	}
 	if before.Applied.Phase == c.Applied.Phase && before.Applied.Reason == c.Applied.Reason {
 		before.Applied = c.Applied // How many pods have the values isn't worth a new version.
 	}
 	return !equality.Semantic.DeepEqual(before, c)
+}
+
+// inheritBaseline takes over what is known from before the last change whose values pods got. If it
+// wasn't found to be good, the signals from its time would hide what it did.
+func inheritBaseline(c *autoscalingv1alpha1.ChangeRecord, earlier []*autoscalingv1alpha1.ChangeRecord) {
+	i := slices.IndexFunc(earlier, func(e *autoscalingv1alpha1.ChangeRecord) bool { return e.State == provider.StateMerged })
+	if i < 0 || earlier[i].BaselineWindow == nil || earlier[i].Verification != nil && earlier[i].Verification.Phase == autoscalingv1alpha1.VerificationVerified {
+		return
+	}
+	if signals := writtenSignals(c, earlier[i].Baseline); len(signals) > 0 && len(signals) >= len(c.Baseline) {
+		c.Baseline, c.BaselineWindow = signals, earlier[i].BaselineWindow.DeepCopy()
+	}
 }
 
 func appliedState(a *autoscalingv1alpha1.AppliedWorkload) string {
@@ -241,7 +331,7 @@ func appliedState(a *autoscalingv1alpha1.AppliedWorkload) string {
 	case autoscalingv1alpha1.AppliedUndoing, autoscalingv1alpha1.AppliedUndone:
 		return provider.StateClosed
 	case autoscalingv1alpha1.AppliedFailed:
-		merged = a.Active
+		merged = merged && a.Active
 	case autoscalingv1alpha1.AppliedSuperseded:
 		merged = a.RolledOutAt != nil
 	}

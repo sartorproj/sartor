@@ -139,7 +139,7 @@ func inUTC(t *time.Time) *time.Time {
 }
 
 func appliedOf(a *autoscalingv1alpha1.ChangeApplied) *ChangeApplied {
-	return &ChangeApplied{Phase: optional(string(a.Phase)), Reason: optional(a.Reason), Message: optional(a.Message), Since: timeOf(a.Since)}
+	return &ChangeApplied{Phase: optional(string(a.Phase)), Reason: optional(a.Reason), Message: optional(a.Message), Since: timeOf(a.Since), Over: a.Over}
 }
 
 func noticesOf(list []autoscalingv1alpha1.AppliedNotice) []AppliedNotice {
@@ -318,7 +318,7 @@ func notUndoable(c *history.Change) string {
 		return "Nothing was applied"
 	case a.Reason == engine.AppliedRefused:
 		return "The agent refused the change, so nothing was applied"
-	case a.Phase == autoscalingv1alpha1.AppliedSuperseded || a.Reason == engine.AppliedReplaced:
+	case a.Phase == autoscalingv1alpha1.AppliedSuperseded || a.Over:
 		return "The change is over, because the workload has other values by now"
 	}
 	return ""
@@ -363,8 +363,9 @@ func changeFrom(w history.Workload, entry *autoscalingv1alpha1.AppliedWorkload) 
 		record.Before = append(record.Before, NamedResources{Name: name, ResourceRequirements: requirements(c.From)})
 		record.Written = append(record.Written, NamedResources{Name: name, ResourceRequirements: requirements(c.To)})
 	}
-	engine.RecordApplied(&autoscalingv1alpha1.TailoringStatus{}, &record, entry)
-	return history.Change{ID: entry.Change, Workload: w, Record: record}
+	s := autoscalingv1alpha1.TailoringStatus{Changes: []autoscalingv1alpha1.ChangeRecord{record}}
+	engine.RecordApplied(&s, entry, false)
+	return history.Change{ID: entry.Change, Workload: w, Record: s.Changes[0]}
 }
 
 func requirements(v autoscalingv1alpha1.AppliedValues) (r autoscalingv1alpha1.ResourceRequirements) {

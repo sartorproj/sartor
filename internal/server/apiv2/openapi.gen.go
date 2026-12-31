@@ -1376,6 +1376,9 @@ type ChangeApplied struct {
 	// Notices Why some pods don't have the values, and what else is unusual.
 	Notices *[]AppliedNotice `json:"notices,omitempty"`
 
+	// Over Whether nothing can become of the change any more, because the agent doesn't have it. It can't be undone then.
+	Over bool `json:"over"`
+
 	// Phase `Checking` before anything was changed, `First` while one running pod is tried, `Batches`,
 	// `Waiting` when the other pods only get the values once they are replaced, `Watching`, `Done`,
 	// `Undoing`, `Undone`, `Failed` or `Superseded`. There can be others. Absent when the agent

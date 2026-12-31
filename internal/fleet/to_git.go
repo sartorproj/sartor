@@ -17,6 +17,7 @@ limitations under the License.
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -167,7 +168,7 @@ func (a *analysis) liveValues(
 	for i := range containers {
 		template[containers[i].Name] = sizing.CurrentResources(&containers[i])
 	}
-	if entry, ok := entryOf(applied, id.Kind, id.Name, object); ok && (entry.Change == change || change == "") {
+	if entry, ok := entryOf(applied, id.Kind, id.Name, object); ok && (change == "" || change == cmp.Or(entry.EarlierChange, entry.Change)) {
 		for name, c := range newPods(applied, entry, containers) {
 			live[name] = sizing.CurrentResources(c)
 		}
