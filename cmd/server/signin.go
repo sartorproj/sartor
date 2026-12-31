@@ -133,7 +133,8 @@ func runSessions(ctx context.Context, args []string, url string, errOut io.Write
 func sessions(ctx context.Context, args []string, url string, errOut io.Writer) error {
 	fs := newCommand(sessionsCommand, sessionsUsage, errOut)
 	restored := fs.Bool("restored", false, "The database was restored from a backup.")
-	force := fs.Bool("force", false, "With --restored, remove everybody from the groups also if this restore was handled already.")
+	force := fs.Bool("force", false,
+		"With --restored, remove everybody from the groups also if this restore was handled already.")
 	command, args := subcommand(args)
 	if command != "end-all" {
 		return noSuchCommand(fs, command)
