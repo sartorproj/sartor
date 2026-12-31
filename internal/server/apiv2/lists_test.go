@@ -52,7 +52,10 @@ func listed(c *tester, query url.Values, between func(page int)) (all []string) 
 func TestWorkloadList(t *testing.T) {
 	scaled := analyzed("", "apps", "api", "500m")
 	scaled.Status.Autoscalers = []autoscalingv1alpha1.DetectedAutoscaler{{Kind: autoscalingv1alpha1.AutoscalerKindVPA}, {Kind: autoscalingv1alpha1.AutoscalerKindHPA}}
-	scaled.Status.Scaling = &autoscalingv1alpha1.ScalingSummary{Conflicts: []autoscalingv1alpha1.ScalingConflict{{}}}
+	scaled.Status.Scaling = &autoscalingv1alpha1.ScalingSummary{
+		Conflicts:  []autoscalingv1alpha1.ScalingConflict{{}},
+		Conversion: full().Status.Scaling.Conversion,
+	}
 	stateful := analyzed("", "apps", "db", "1")
 	stateful.Spec.Target.Kind, stateful.Status.ObservedTarget.Kind = "StatefulSet", "StatefulSet"
 	stateful.Name = "database"
@@ -83,6 +86,8 @@ func TestWorkloadList(t *testing.T) {
 		"autoscaler=KEDA":                                nil,
 		"conflicts=true":                                 {"home/apps/api"},
 		"conflicts=false&kind=Deployment&namespace=apps": {"home/apps/web"},
+		"convertible=true":                               {"home/apps/api"},
+		"convertible=false&kind=Deployment&cluster=home": {"home/apps/web", "home/tools/bus"},
 		"included=false":                                 {"east/shop/new", "home/tools/bus"},
 		"search=%20WE%20":                                {"home/apps/web"},
 		"search=database":                                {"home/apps/db"},
@@ -163,7 +168,7 @@ func TestSeveralTailoringsForOneWorkload(t *testing.T) {
 	var list WorkloadList
 	c.get("/workloads", &list)
 	require.Equal(t, []string{"home/apps/web"}, names(list.Items))
-	assert.Equal(t, service.TailoringRef{Cluster: home, Namespace: "apps", Name: "web"}, list.Items[0].Tailoring)
+	assert.Equal(t, &service.TailoringRef{Cluster: home, Namespace: "apps", Name: "web"}, list.Items[0].Tailoring)
 	assert.Equal(t, []service.TailoringRef{{Cluster: home, Namespace: "team", Name: "web"}, {Cluster: home, Namespace: "apps", Name: "a-second"}}, *list.Items[0].OtherTailorings)
 	assert.InDelta(t, 1, list.Totals.CPU.ReclaimableCores, 1e-9, "it is counted once")
 	var clusters ClusterList

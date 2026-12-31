@@ -17,6 +17,7 @@ limitations under the License.
 package clusters
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,11 +29,10 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 )
 
-// ErrSuperseded means that the session is over: the agent has connected again,
-// or its cluster was removed.
+// ErrSuperseded means that the session is over because the agent has connected again.
 var ErrSuperseded = errors.New("another agent of the cluster has connected")
 
-// ErrRevoked means that the cluster has no valid certificate any more.
+// ErrRevoked means that the cluster has no valid certificate any more, or was removed.
 var ErrRevoked = errors.New("the agent's certificate was revoked or has expired")
 
 // SessionState is what became of a session.
@@ -103,7 +103,14 @@ func (s *Store) inSession(ctx context.Context, session Session, fn func(pgx.Tx) 
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return ErrSuperseded
+			newer := false
+			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM agents a JOIN agent_certificates k USING (cluster_id)
+				WHERE a.cluster_id = $1 AND k.first_used_at IS NOT NULL)`, session.cluster).Scan(&newer)
+			if err == nil && !newer {
+				// The cluster was removed, and can already be waiting for its next agent.
+				return ErrRevoked
+			}
+			return cmp.Or(err, ErrSuperseded)
 		}
 		// This has to be another statement: the one before can have waited for Revoke
 		// and wouldn't see what that has changed in another table.

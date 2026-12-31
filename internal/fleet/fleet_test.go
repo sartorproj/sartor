@@ -43,11 +43,13 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/store"
 )
@@ -86,6 +88,10 @@ type fixture struct {
 	agents *fleettest.Agents
 	// atelier can be changed before the first server.
 	atelier *autoscalingv1alpha1.Atelier
+	// gitProvider is what servers write to, if any.
+	gitProvider provider.Provider
+	// own is in the cluster of the servers.
+	own []client.Object
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -113,8 +119,11 @@ func (f *fixture) cluster(name string, prometheus *fleettest.Prometheus, objects
 
 func (f *fixture) server(db *database.DB) *Fleet {
 	f.t.Helper()
-	kube := fake.NewClientBuilder().WithScheme(fleettest.Scheme(f.t)).WithObjects(f.atelier).Build()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "sartor", Name: "git"}, Data: map[string][]byte{"token": []byte("t")}}
+	kube := fake.NewClientBuilder().WithScheme(fleettest.Scheme(f.t)).WithObjects(append(f.own, f.atelier, secret)...).Build()
+	git := f.gitProvider
 	return New(Options{
+		WriteToGit: git != nil, NewGitProvider: func(provider.Config) (provider.Provider, error) { return git, nil },
 		DB: db, Clusters: clusters.NewStore(db), Agents: f.agents, Kubernetes: kube, Namespace: "sartor",
 		Own: store.Kubernetes{Client: kube}, Cluster: "server", Log: logr.Discard(),
 		Jitter: func(*autoscalingv1alpha1.Tailoring) float64 { return 0 },
@@ -137,6 +146,7 @@ func (f *fixture) analyze(server *Fleet) (stop func()) {
 
 func (f *fixture) sync(server *Fleet) {
 	f.t.Helper()
+	require.NoError(f.t, server.selectWorkloads(f.t.Context(), server.DB.InTx))
 	require.NoError(f.t, server.syncJobs(f.t.Context()))
 }
 
@@ -262,6 +272,56 @@ func TestFleet_AgentAway(t *testing.T) {
 	assert.True(t, ready(), "every server reaches the central metrics")
 }
 
+// TestFleet_ClickHouse has agents whose metrics are in a ClickHouse. The connection of one
+// ends during the analysis.
+func TestFleet_ClickHouse(t *testing.T) {
+	f := newFixture(t)
+	add := func(name string, source fleettest.ClickHouse) *fleettest.Cluster {
+		source.Containers = []string{"app"}
+		c := f.cluster(name, nil, tailoring("api"), deployment("api"))
+		c.Set(t, "capabilities = ARRAY['"+agentlink.CapabilitySnapshot+"', '"+agentlink.CapabilityClickHouse+"', '"+agentlink.CapabilityStatus+"']")
+		f.agents.ConnectClickHouse(name, source.Start(t))
+		return c
+	}
+	var left atomic.Bool
+	good := add("good", fleettest.ClickHouse{CPU: 0.1, Memory: 300 << 20})
+	leaving := add("leaving", fleettest.ClickHouse{CPU: 0.2, Memory: 300 << 20, Before: func(http.ResponseWriter, string) bool {
+		if left.CompareAndSwap(false, true) {
+			f.agents.Disconnect("leaving")
+		}
+		return false
+	}})
+	bad := add("bad", fleettest.ClickHouse{Before: func(w http.ResponseWriter, _ string) bool {
+		http.Error(w, "Code: 60. no table", http.StatusNotFound)
+		return true
+	}})
+	server := f.server(f.db)
+	f.sync(server)
+	stop := f.analyze(server)
+	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(good, "api")))
+	c := analyzedCondition(t, f.waitFor(bad, "api"))
+	assert.Equal(t, "MetricsQueryError", c.Reason)
+	assert.Contains(t, c.Message, "no table")
+	f.eventually(func() bool { return f.count("jobs WHERE failures = 1 AND leased_until IS NULL") == 1 }, "the analysis goes on")
+	assert.Nil(t, f.status(leaving, "api"))
+	stop()
+
+	require.NoError(t, server.checkMetrics(t.Context()))
+	list, err := server.Clusters.List(t.Context())
+	require.NoError(t, err)
+	for _, c := range list {
+		switch c.Name {
+		case "good":
+			assert.NotNil(t, c.Metrics.CheckedAt)
+			assert.Empty(t, c.Metrics.Error)
+		case "bad":
+			assert.Contains(t, c.Metrics.Error, "no table")
+		case "leaving":
+			assert.Nil(t, c.Metrics.CheckedAt)
+		}
+	}
+}
+
 // TestFleet_AgentLeavesDuringAnalysis has no result then, not even a failed one.
 func TestFleet_AgentLeavesDuringAnalysis(t *testing.T) {
 	f := newFixture(t)
@@ -281,6 +341,36 @@ func TestFleet_AgentLeavesDuringAnalysis(t *testing.T) {
 	assert.Nil(t, f.status(east, "api"))
 
 	f.agents.Connect("east", metrics.Start(t))
+	f.exec("UPDATE jobs SET run_at = now()")
+	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(east, "api")))
+}
+
+// TestFleet_OtherBackendDuringAnalysis has an agent that is started again with another
+// metrics backend, which the next attempt uses.
+func TestFleet_OtherBackendDuringAnalysis(t *testing.T) {
+	f := newFixture(t)
+	prometheus := usage(0.1).Start(t)
+	var changed atomic.Bool
+	east := f.cluster("east", nil, tailoring("api"), deployment("api"))
+	capabilities := func(metrics string) string {
+		return "capabilities = ARRAY['" + agentlink.CapabilitySnapshot + "', '" + metrics + "', '" + agentlink.CapabilityStatus + "']"
+	}
+	east.Set(t, capabilities(agentlink.CapabilityClickHouse))
+	source := fleettest.ClickHouse{CPU: 0.2, Memory: 300 << 20, Containers: []string{"app"}, Before: func(http.ResponseWriter, string) bool {
+		if changed.CompareAndSwap(false, true) {
+			f.agents.Disconnect("east")
+			f.agents.Connect("east", prometheus)
+		}
+		return false
+	}}
+	f.agents.ConnectClickHouse("east", source.Start(t))
+	server := f.server(f.db)
+	f.sync(server)
+	f.analyze(server)
+	f.eventually(func() bool { return f.count("jobs WHERE failures = 1 AND leased_until IS NULL") == 1 }, "the analysis goes on")
+	assert.Nil(t, f.status(east, "api"))
+
+	east.Set(t, capabilities(agentlink.CapabilityPromQL))
 	f.exec("UPDATE jobs SET run_at = now()")
 	assert.Equal(t, "120m", cpuRequest(t, f.waitFor(east, "api")))
 }
@@ -562,7 +652,24 @@ func TestFleet_CheckMetrics(t *testing.T) {
 	assert.Empty(t, got["good"].Error)
 	assert.NotNil(t, got["bad"].CheckedAt)
 	assert.NotEmpty(t, got["bad"].Error)
-	assert.Nil(t, got["central"].CheckedAt)
+	assert.Contains(t, got["central"].Error, "can't be told apart")
+
+	failing := &fleettest.Prometheus{Before: func(w http.ResponseWriter, query string) bool {
+		if query == "vector(1)" {
+			return false
+		}
+		http.Error(w, "too many samples", http.StatusUnprocessableEntity)
+		return true
+	}}
+	f.atelier.Spec.Prometheus = autoscalingv1alpha1.PrometheusConfig{URL: failing.Start(t), ClusterLabel: "cluster"}
+	server = f.server(f.db)
+	places, err := server.Clusters.Places(t.Context())
+	require.NoError(t, err)
+	for _, p := range places {
+		if p.Name == "central" {
+			require.ErrorContains(t, server.checkCentral(t.Context(), p), "cpu usage: ")
+		}
+	}
 }
 
 // TestFleet_Run starts everything.

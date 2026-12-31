@@ -74,6 +74,7 @@ type session struct {
 	resync   chan struct{}
 	settings chan *agentv1.Settings
 	issued   chan *agentv1.CertificateIssued
+	marks    chan *agentv1.SetMark
 	results  chan *agentv1.TailoringStatus
 
 	mu      sync.Mutex
@@ -91,7 +92,8 @@ func (a *Agent) serve(
 		out:            make(chan *agentv1.ConnectRequest, 16),
 		unacknowledged: make(chan struct{}, agentlink.MaxUnacknowledged),
 		resync:         make(chan struct{}, 1), settings: make(chan *agentv1.Settings, 1),
-		issued: make(chan *agentv1.CertificateIssued, 1), results: make(chan *agentv1.TailoringStatus, maxResults),
+		issued: make(chan *agentv1.CertificateIssued, 1), marks: make(chan *agentv1.SetMark, 1),
+		results:   make(chan *agentv1.TailoringStatus, maxResults),
 		queries:   map[uint64]context.CancelFunc{},
 		withNodes: a.options.Nodes != nil && slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityNodes),
 	}
@@ -106,7 +108,7 @@ func (a *Agent) serve(
 	defer a.presence.disconnected()
 
 	var wg sync.WaitGroup
-	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepCertificate, s.writeResults, s.collectNodes} {
+	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepIdentity, s.writeResults, s.collectNodes} {
 		wg.Go(func() {
 			if err := fn(); err != nil {
 				s.cancel(err)
@@ -161,6 +163,8 @@ func (s *session) receive(m *agentv1.ConnectResponse) error {
 		return offer(s.ctx, s.settings, m.Settings)
 	case *agentv1.ConnectResponse_CertificateIssued:
 		return offer(s.ctx, s.issued, m.CertificateIssued)
+	case *agentv1.ConnectResponse_SetMark:
+		return offer(s.ctx, s.marks, m.SetMark)
 	case *agentv1.ConnectResponse_Query:
 		s.query(m.Query)
 	case *agentv1.ConnectResponse_CancelQuery:
@@ -238,7 +242,7 @@ func (s *session) query(q *agentv1.Query) {
 		go func() { _ = s.sendResult(query.Failed(q.GetId(), reason, message)) }()
 	}
 	if s.options.Queries == nil {
-		refuse(agentv1.QueryError_QUERY_ERROR_UNSUPPORTED, "the agent has no address for metrics: set --prometheus-url")
+		refuse(agentv1.QueryError_QUERY_ERROR_UNSUPPORTED, "the agent has no address for metrics: set --prometheus-url or --clickhouse-config")
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
@@ -299,8 +303,10 @@ func (s *session) writeResults() error {
 	}
 }
 
-// keepCertificate asks for a new certificate in time, and connects again with it.
-func (s *session) keepCertificate() error {
+// keepIdentity asks for a new certificate in time, and connects again with it. It
+// also stores the mark of the server's database, since only one goroutine can
+// change the identity.
+func (s *session) keepIdentity() error {
 	var signer *x509.Certificate // the authority for new certificates
 	check := time.NewTimer(0)
 	defer check.Stop()
@@ -329,6 +335,17 @@ func (s *session) keepCertificate() error {
 				s.log.Info("The server uses other certificate authorities")
 			}
 			check.Reset(0)
+		case m := <-s.marks:
+			next := *s.identity
+			next.mark = m.GetMark()
+			err := s.options.Identity.save(s.ctx, &next)
+			if err == nil {
+				*s.identity = next
+			}
+			s.answerCommand(m.GetId(), err)
+			if errors.Is(err, errIdentityChanged) {
+				return err
+			}
 		case answer := <-s.issued:
 			if err := s.replaceCertificate(answer); errors.Is(err, errIdentityChanged) {
 				return err

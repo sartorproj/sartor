@@ -85,12 +85,16 @@ func (r Reader) Read(
 	view := &analysis.WorkloadView{
 		Current: containerResources(containers), Containers: containers, InitContainers: pod.InitContainers,
 		Object: obj, RollingOut: rollingOut, VPAPolicies: map[string][]scaling.VPAPolicy{},
+		AutoscalerDetails: map[string]scaling.Details{},
+	}
+	if pod.Resources != nil {
+		view.PodResources = analysis.CurrentResources(&corev1.Container{Resources: *pod.Resources})
 	}
 	if view.MemorySettings, err = r.workloadMemory(ctx, ns, wl); err != nil {
 		return nil, err
 	}
 	r.readNamespace(ctx, ns, view, logger)
-	view.Autoscalers = r.detectAutoscalers(ctx, ns, wl, logger, view.VPAPolicies)
+	view.Autoscalers = r.detectAutoscalers(ctx, ns, appsv1.GroupName, wl, logger, view.VPAPolicies, view.AutoscalerDetails)
 	// The replica count only feeds reporting, so a failed query leaves it unset.
 	if promClient != nil {
 		if view.Replicas, err = promClient.GetReplicas(ctx, ns, wl); err != nil {

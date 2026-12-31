@@ -100,5 +100,5 @@ func (e *Engine) checkCooldownPeriod(tailoring *autoscalingv1alpha1.Tailoring, a
 			cooldown = d
 		}
 	}
-	return time.Since(tailoring.Status.LastPRUpdateTime.Time) >= cooldown
+	return e.Clock().Sub(tailoring.Status.LastPRUpdateTime.Time) >= cooldown
 }

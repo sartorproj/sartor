@@ -197,8 +197,15 @@ func (h *handler) ListWorkloads(ctx context.Context, r ListWorkloadsRequestObjec
 	}
 	report := service.BuildSavings(matching, prices)
 	list := ListWorkloads200JSONResponse{Items: []Workload{}, Total: len(rows), Totals: report.Totals, Pricing: report.Pricing, NextPageToken: next}
+	if value(p.Convertible, false) {
+		for i := range matching {
+			matching[i] = *service.Converted(&matching[i])
+		}
+		converted := service.BuildSavings(matching, prices)
+		list.ConvertedTotals = &converted.Totals
+	}
 	for _, row := range page {
-		list.Items = append(list.Items, workloadOf(row.managed, row.savings))
+		list.Items = append(list.Items, workloadOf(row.managed, row.savings, prices))
 	}
 	return list, nil
 }
@@ -219,21 +226,26 @@ func matchesWorkload(p ListWorkloadsParams, w managed, s service.WorkloadSavings
 		!slices.ContainsFunc(s.AutoscalerKinds, func(kind string) bool { return slices.Contains(wanted, AutoscalerFilter(kind)) }) {
 		return false
 	}
+	if p.Managed != nil && *p.Managed == store.WithoutTailoring(w.tailoring) {
+		return false
+	}
 	if p.Conflicts != nil && *p.Conflicts != (s.AutoscalerConflicts > 0) || p.Included != nil && *p.Included != s.Included {
 		return false
 	}
+	if p.Convertible != nil && *p.Convertible != service.Convertible(w.tailoring, "") {
+		return false
+	}
 	search := strings.ToLower(strings.TrimSpace(value(p.Search, "")))
-	return strings.Contains(strings.ToLower(w.Name), search) || strings.Contains(strings.ToLower(w.tailoring.Name), search)
+	return strings.Contains(strings.ToLower(w.Name), search) ||
+		!store.WithoutTailoring(w.tailoring) && strings.Contains(strings.ToLower(w.tailoring.Name), search)
 }
 
-func workloadOf(w managed, s service.WorkloadSavings) Workload {
+func workloadOf(w managed, s service.WorkloadSavings, prices service.SavingsPricing) Workload {
 	t := w.tailoring
 	summary := service.SummaryOf(t)
 	out := Workload{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: optional(w.Component),
 		Tailoring:           refOf(t),
-		FitProfile:          summary.FitProfile,
-		FitProfileNamespace: fitProfileOf(t).Namespace,
 		Paused:              summary.Paused,
 		Ready:               stateOf(summary.ReadyCondition, summary.NotReadyReason, summary.NotReadyMessage),
 		Analyzed:            stateOf(summary.AnalyzedCondition, summary.AnalyzedReason, summary.AnalyzedMessage),
@@ -250,8 +262,16 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 		},
 		Autoscalers:         s.AutoscalerKinds,
 		AutoscalerConflicts: s.AutoscalerConflicts,
+		Autoscaling:         autoscalingOf(t, prices),
 		PullRequest:         service.PullRequestOf(t),
 		GitOps:              summary.GitOps,
+	}
+	if store.WithoutTailoring(t) {
+		if a := t.Status.LastAnalysis; a != nil && a.Explanation != nil {
+			out.Strategy = optional(a.Explanation.Strategy)
+		}
+	} else {
+		out.FitProfile, out.FitProfileNamespace = &summary.FitProfile, new(fitProfileOf(t).Namespace)
 	}
 	if len(w.others) > 0 {
 		out.OtherTailorings = &w.others
@@ -273,6 +293,36 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 		out.ProfileFit = &ProfileFit{Pattern: r.Pattern, Strategy: r.Strategy, Confidence: r.Confidence, MatchesActive: r.MatchesActive}
 	}
 	return out
+}
+
+func autoscalingOf(t *autoscalingv1alpha1.Tailoring, prices service.SavingsPricing) *Autoscaling {
+	if t.Status.Scaling == nil || t.Status.Scaling.Conversion == nil {
+		return nil
+	}
+	c := t.Status.Scaling.Conversion
+	out := &Autoscaling{
+		UtilizationTargets: c.UtilizationTargets, CPURequestFloor: c.CPURequestFloor, Message: optional(c.Message),
+		Targets: make([]AutoscalingTarget, 0, len(c.Targets)), Containers: filled(c.Containers),
+	}
+	for i := range c.Targets {
+		out.Targets = append(out.Targets, targetOf(&c.Targets[i]))
+	}
+	if s := service.ConversionSavingsOf(t, prices); s != nil {
+		out.Savings = &AutoscalingSavings{Replicas: s.Replicas, CPUCores: s.CPUCores, MemoryGiB: s.MemoryGiB, Cost: s.Cost}
+	}
+	return out
+}
+
+func targetOf(t *autoscalingv1alpha1.ConversionTarget) AutoscalingTarget {
+	target := AutoscalingTarget{
+		Autoscaler: AutoscalerRef{Kind: string(t.Kind), Name: t.Name},
+		Resource:   AutoscalingTargetResource(t.Resource), Container: optional(t.Container),
+		Before: t.Before, After: t.After, State: AutoscalingTargetState(t.State), Reason: optional(t.Reason), Message: optional(t.Message),
+	}
+	if t.RequestBase != nil {
+		target.RequestBase = new(t.RequestBase.String())
+	}
+	return target
 }
 
 func stateOf(status, reason, message string) *State {
@@ -303,22 +353,24 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 	}
 	var prices service.SavingsPricing
 	h.Service.AddDefaultPrices(ctx, &prices)
-	w := workloadOf(found, service.SavingsOf(found.tailoring, prices))
+	w := workloadOf(found, service.SavingsOf(found.tailoring, prices), prices)
 	status := found.tailoring.Status
 	out := GetWorkload200JSONResponse{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
-		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, FitProfileNamespace: w.FitProfileNamespace, Paused: w.Paused,
+		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, FitProfileNamespace: w.FitProfileNamespace, Strategy: w.Strategy, Paused: w.Paused,
 		TargetFound: w.TargetFound, Ready: w.Ready, Analyzed: w.Analyzed, LastAnalysis: w.LastAnalysis, NextAnalysis: w.NextAnalysis,
 		ConsecutiveFailures: w.ConsecutiveFailures, Provisioning: w.Provisioning, Containers: w.Containers,
 		Replicas: w.Replicas, PodSecondsPerDay: w.PodSecondsPerDay, Savings: w.Savings, Confidence: w.Confidence,
-		Autoscalers: w.Autoscalers, AutoscalerConflicts: w.AutoscalerConflicts, PullRequest: w.PullRequest, GitOps: w.GitOps,
+		Autoscalers: w.Autoscalers, AutoscalerConflicts: w.AutoscalerConflicts, Autoscaling: w.Autoscaling, PullRequest: w.PullRequest, GitOps: w.GitOps,
 		Signals: w.Signals, ProfileFit: w.ProfileFit,
 
 		Conditions: status.Conditions, Scaling: status.Scaling, ProfileRecommendation: status.ProfileRecommendation,
 	}
 	spec := found.tailoring.Spec
-	spec.WriteBack.Repository = service.WithoutCredentials(spec.WriteBack.Repository)
-	out.WriteBack = &spec.WriteBack
+	if spec.WriteBack.Repository != "" {
+		spec.WriteBack.Repository = service.WithoutCredentials(spec.WriteBack.Repository)
+		out.WriteBack = &spec.WriteBack
+	}
 	out.FitProfileMode = optional(string(cmp.Or(spec.FitProfileMode, autoscalingv1alpha1.FitProfileModeRecommend)))
 	out.FitProfileMinConfidence = ptr.To(ptr.Deref(spec.FitProfileMinConfidence, autoscalingv1alpha1.DefaultFitProfileMinConfidence))
 	if out.Conditions == nil {

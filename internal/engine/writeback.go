@@ -73,6 +73,10 @@ func (e *Engine) WriteBack(
 			"Tailoring is paused, recommendations calculated but nothing written to Git")
 		return nil
 	}
+	if b := e.blocked(); b != nil {
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, b.Reason, b.Message)
+		return nil
+	}
 	if tailoring.Status.Ignored {
 		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, ReasonIgnored,
 			fmt.Sprintf("The last %s was closed with the %s label: recommendations calculated but nothing written to Git",
@@ -97,22 +101,30 @@ func (e *Engine) WriteBack(
 	}
 	if len(plan.Skipped) > 0 {
 		logger.Info("Not writing containers whose values must not be lowered", "skipped", plan.Skipped)
-		if len(plan.Updates) == 0 {
+		if len(plan.Updates) == 0 && !goesBack(tailoring, openChange(&tailoring.Status)) {
 			e.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped, skippedMessage(plan), logger)
 			return nil
 		}
 	}
 
-	gitProvider, err := e.GitProvider(ctx, atelier)
-	if err != nil {
-		fail(err)
+	if len(plan.Updates) == 0 && req.Autoscaler == nil {
+		e.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped,
+			"Recommendations calculated, but nothing is written until the scaling targets are the same in Git and in the cluster", logger)
 		return nil
 	}
 
-	result, err := writeback.Apply(ctx, gitProvider, req)
+	result, err := e.ApplyToGit(ctx, tailoring, atelier, req)
+	if e.recordNotAllowed(tailoring, err) {
+		return nil
+	}
 	if errors.Is(err, writeback.ErrOtherTarget) {
 		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonOtherTargetPullRequest,
 			"Recommendations calculated, but nothing written to Git: "+err.Error())
+		return nil
+	}
+	if errors.Is(err, writeback.ErrTargetEdited) {
+		e.withholdWriteBack(ctx, tailoring, atelier, live, ReasonScalingTargetEdited,
+			"Recommendations calculated, but nothing written to Git: "+err.Error(), logger)
 		return nil
 	}
 	if err != nil {
@@ -167,10 +179,18 @@ func (e *Engine) prepareWriteBack(
 		return writeback.Request{}, writeback.Plan{}, fmt.Errorf("the last analysis is of %s, not of %s",
 			tailoring.Status.ObservedTarget, tailoring.TargetIdentity())
 	}
-	req, err := buildWriteBackRequest(tailoring, atelier)
+	cluster, open := e.ClusterName, ""
+	if e.ClusterName != "" {
+		open = openBranch(tailoring, atelier)
+	}
+	if e.LikeController && (open == "" || open == controllerBranch(tailoring, atelier)) {
+		cluster = ""
+	}
+	req, err := buildWriteBackRequest(tailoring, atelier, cluster)
 	if err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
 	}
+	req.Branch = cmp.Or(open, req.Branch)
 
 	if req.Definition, err = e.targetDefinition(tailoring.TargetIdentity()); err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
@@ -206,7 +226,10 @@ func (e *Engine) prepareWriteBack(
 		// Another provider can have an open one with the same number.
 		req.Change = nil
 	}
+	leaveWaiting(tailoring, &plan)
 	req.Updates = plan.Updates
+	req.Autoscaler = autoscalerEdit(tailoring, req.AutoscalerPath(), plan)
+	backInItsFile(tailoring, &req)
 	if err := req.CheckContainers(); err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
 	}
@@ -219,6 +242,21 @@ func (e *Engine) prepareWriteBack(
 	req.Undetected = undetectedThrottling(tailoring, plan)
 	req.Body = buildPRBody(tailoring, plan, req.TargetName(), req.Provider)
 	return req, plan, nil
+}
+
+// openBranch returns the branch of the open pull request of the Tailoring, or "". It
+// isn't the one for new pull requests when a controller has opened it.
+func openBranch(t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) string {
+	s := &t.Status
+	if s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen {
+		return ""
+	}
+	if c := findChange(s.Changes, s.PRNumber, s.PRUrl); c != nil {
+		if c.Provider != "" && c.Provider != string(atelier.Spec.GitProvider.Type) || c.Target != nil && !SameTarget(c.Target, new(t.TargetIdentity())) {
+			return ""
+		}
+	}
+	return s.BranchName
 }
 
 // targetDefinition returns how to change the target's resource, nil for a
@@ -268,7 +306,11 @@ func containerRoles(a *autoscalingv1alpha1.AnalysisResult) map[string]autoscalin
 // GitProvider creates the Git provider from the credentials Secret that the
 // Atelier references, read from the controller namespace only.
 func (e *Engine) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
-	return NewGitProvider(ctx, e.Cluster, atelier, e.ControllerNamespace, e.NewGitProvider)
+	reader := e.Secrets
+	if reader == nil {
+		reader = e.Cluster
+	}
+	return NewGitProvider(ctx, reader, atelier, e.ControllerNamespace, e.NewGitProvider)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring
@@ -298,10 +340,12 @@ func (e *Engine) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req w
 	recordWrittenChange(&tailoring.Status, req, result, e.Clock())
 }
 
-// buildWriteBackRequest validates the Tailoring's writeBack spec without contacting Git.
+// buildWriteBackRequest validates the Tailoring's writeBack spec without contacting
+// Git. cluster is Engine.ClusterName.
 func buildWriteBackRequest(
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
+	cluster string,
 ) (writeback.Request, error) {
 	wb := tailoring.Spec.WriteBack
 	gp := atelier.Spec.GitProvider
@@ -327,20 +371,29 @@ func buildWriteBackRequest(
 	if component := tailoring.TargetIdentity().Component; component != "" {
 		title += " (" + component + ")"
 	}
+	branch := controllerBranch(tailoring, atelier)
+	if cluster != "" {
+		title += " in " + cluster
+		branch = prefix + branchOf(cluster, writer.TargetName{
+			Kind: target.Kind, Name: target.Name, Namespace: ns, Component: tailoring.TargetIdentity().Component,
+		})
+	}
 	req := writeback.Request{
-		Provider:      string(gp.Type),
-		Repository:    repo,
-		BaseBranch:    base,
-		Branch:        prefix + tailoring.Namespace + "/" + tailoring.Name,
-		Path:          wb.Path,
-		Type:          wb.Type,
-		HelmValuePath: wb.HelmValuePath,
-		Flux:          wb.Flux,
-		Target:        writeback.Target{Kind: target.Kind, Name: target.Name, Namespace: ns},
-		Workload:      tailoring.TargetIdentity(),
-		Title:         title,
-		CommitMessage: title,
-		Labels:        labels,
+		Provider:       string(gp.Type),
+		Repository:     repo,
+		BaseBranch:     base,
+		Branch:         branch,
+		Cluster:        cluster,
+		Path:           wb.Path,
+		Type:           wb.Type,
+		HelmValuePath:  wb.HelmValuePath,
+		Flux:           wb.Flux,
+		AutoscalerFile: wb.Autoscaler,
+		Target:         writeback.Target{Kind: target.Kind, Name: target.Name, Namespace: ns},
+		Workload:       tailoring.TargetIdentity(),
+		Title:          title,
+		CommitMessage:  title,
+		Labels:         labels,
 	}
 	for _, c := range wb.Containers {
 		if req.ContainerPaths == nil {
@@ -358,13 +411,11 @@ func (e *Engine) WriteBackGuard(
 	atelier *autoscalingv1alpha1.Atelier,
 	logger logr.Logger,
 ) writeback.Guard {
-	rails := SafetyRails(atelier)
 	profile := e.resolveFitProfile(ctx, tailoring, recommender.NewCalculator().GetRegistry(), logger)
-	applySafetyRailsOverride(&rails, profile.safetyRails)
+	rails := e.rails(atelier, profile)
 	if d, err := e.targetDefinition(tailoring.TargetIdentity()); err == nil && d != nil {
 		rails.RequireCPU()
 	}
-	params := profile.params
 
 	guard := writeback.Guard{
 		MinCPU:    rails.MinCPU,
@@ -372,9 +423,8 @@ func (e *Engine) WriteBackGuard(
 		MinMemory: rails.MinMemory,
 		MaxMemory: rails.MaxMemory,
 	}
-	if v, ok := params["maxChangePercent"].(float64); ok && v >= 0 {
-		guard.MaxChangePercent = v
-	}
+	limit := analysis.LimitChange(profile.params, nil, atelier)
+	guard.MaxChangePercent, guard.DefaultLimit = limit.Percent, !limit.Chosen()
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		guard.LimitRange = ex.LimitRange
 		guard.NoShrink = noShrink(ex)
@@ -400,8 +450,11 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, 
 		if rec := tailoring.Status.ProfileRecommendation; rec != nil && rec.Applied {
 			// The warning about the throttling has its own place.
 			why, _, _ := strings.Cut(rec.Reason, " "+pattern.ThrottlingNotDetected)
-			opts.Policy = append([]string{fmt.Sprintf("Sized with %s instead of FitProfile %s: %s",
-				appliedProfileText(rec), tailoring.Spec.FitProfileRef.Name, why)}, opts.Policy...)
+			instead := "that of the policies"
+			if name := tailoring.Spec.FitProfileRef.Name; name != "" {
+				instead = "FitProfile " + name
+			}
+			opts.Policy = append([]string{fmt.Sprintf("Sized with %s instead of %s: %s", appliedProfileText(rec), instead, why)}, opts.Policy...)
 		}
 		for _, c := range ex.Containers {
 			var notes []string
@@ -472,6 +525,7 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 		TargetKind:       target.Kind,
 		TargetGroup:      target.Group,
 		Component:        target.Component,
+		Cluster:          target.Cluster,
 		Namespace:        target.Namespace,
 		CurrentResources: plan.Current,
 		CurrentLimits:    plan.CurrentLimits,

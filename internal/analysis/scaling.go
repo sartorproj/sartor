@@ -52,7 +52,7 @@ func applyScaling(
 		Current:         view.Current,
 		Metrics:         metrics,
 		CurrentReplicas: view.Replicas,
-		HPAs:            horizontalAutoscalers(view.Autoscalers),
+		HPAs:            horizontalAutoscalers(&view),
 		VPAs:            verticalAutoscalers(view.Autoscalers, view.VPAPolicies),
 		OOMKilled:       safety.oomKilled,
 		Throttled:       safety.throttled,
@@ -66,8 +66,12 @@ func applyScaling(
 			scalingIn.Signals = s
 		}
 	}
-	summary := scaling.Apply(recs, scalingIn)
-	if in.WriteBackType != autoscalingv1alpha1.WriteBackTypeRaw {
+	return scaling.Apply(recs, scalingIn), scalingIn
+}
+
+// limitVPA says that VPA bounds aren't written, except by raw write-back.
+func limitVPA(summary *autoscalingv1alpha1.ScalingSummary, writeBack autoscalingv1alpha1.WriteBackType) {
+	if writeBack != autoscalingv1alpha1.WriteBackTypeRaw {
 		for i := range summary.VPA {
 			if summary.VPA[i].WriteBack {
 				summary.VPA[i].WriteBack = false
@@ -75,13 +79,13 @@ func applyScaling(
 			}
 		}
 	}
-	return summary, scalingIn
 }
 
 // finishScaling runs once every later adjustment of recs is done: the
 // summary reports the final requests and the estimated autoscaler impact,
-// and the autoscaling advice is derived.
-func finishScaling(recs []strategy.Recommendation, in scaling.Input, summary *autoscalingv1alpha1.ScalingSummary) *autoscalingv1alpha1.AutoscalingFit {
+// and the autoscaling advice is derived. in has the autoscalers as the
+// recommendation leaves them, now as they are.
+func finishScaling(recs []strategy.Recommendation, in, now scaling.Input, summary *autoscalingv1alpha1.ScalingSummary) *autoscalingv1alpha1.AutoscalingFit {
 	byName := map[string]*strategy.Recommendation{}
 	for i := range recs {
 		byName[recs[i].ContainerName] = &recs[i]
@@ -100,12 +104,13 @@ func finishScaling(recs []strategy.Recommendation, in scaling.Input, summary *au
 		}
 	}
 	scaling.EstimateImpact(recs, in, summary)
-	return scaling.Fit(in, summary)
+	return scaling.Fit(now, summary)
 }
 
 // horizontalAutoscalers returns the HPAs, plus the ScaledObjects whose HPA
 // was not detected.
-func horizontalAutoscalers(detected []autoscalingv1alpha1.DetectedAutoscaler) []scaling.HPA {
+func horizontalAutoscalers(view *WorkloadView) []scaling.HPA {
+	detected := view.Autoscalers
 	managed := map[string]bool{}
 	for _, a := range detected {
 		if a.Kind == autoscalingv1alpha1.AutoscalerKindHPA && a.ManagedBy != "" {
@@ -121,10 +126,26 @@ func horizontalAutoscalers(detected []autoscalingv1alpha1.DetectedAutoscaler) []
 				Kind: a.Kind, Name: a.Name, ManagedBy: a.ManagedBy,
 				MinReplicas: a.MinReplicas, MaxReplicas: a.MaxReplicas,
 				Targets: a.UtilizationTargets, OtherMetrics: a.OtherMetrics,
+				Details: view.autoscalerDetails(a),
 			})
 		}
 	}
 	return out
+}
+
+// autoscalerDetails returns nil in metrics-only mode. For the HPA of a
+// ScaledObject, the ScaledObject says who owns it and whether it is paused.
+func (v *WorkloadView) autoscalerDetails(a autoscalingv1alpha1.DetectedAutoscaler) *scaling.Details {
+	d, ok := v.AutoscalerDetails[scaling.DetailsKey(a.Kind, a.Name)]
+	if !ok {
+		return nil
+	}
+	if a.ManagedBy != "" {
+		if so, ok := v.AutoscalerDetails[scaling.DetailsKey(autoscalingv1alpha1.AutoscalerKindScaledObject, a.ManagedBy)]; ok {
+			d.Owner, d.Paused = so.Owner, so.Paused
+		}
+	}
+	return &d
 }
 
 func verticalAutoscalers(detected []autoscalingv1alpha1.DetectedAutoscaler, policies map[string][]scaling.VPAPolicy) []scaling.VPA {

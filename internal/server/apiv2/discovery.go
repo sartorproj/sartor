@@ -173,7 +173,9 @@ func (h *handler) ListDiscoveredWorkloads(ctx context.Context, r ListDiscoveredW
 	}
 	tailorings := map[history.Workload]service.TailoringRef{}
 	for _, w := range h.workloadsOf(items) {
-		tailorings[w.Workload] = refOf(w.tailoring)
+		if ref := refOf(w.tailoring); ref != nil {
+			tailorings[w.Workload] = *ref
+		}
 	}
 
 	search := strings.ToLower(strings.TrimSpace(value(p.Search, "")))

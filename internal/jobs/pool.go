@@ -116,7 +116,7 @@ func (r *Runner) takeFrom(ctx context.Context, p Pool, busy map[int64]bool) (*Le
 		return nil, nil
 	}
 	var lease *Lease
-	err = r.db.Query(ctx, func(rows pgx.Rows) error {
+	err = r.db.Query(taking(ctx), func(rows pgx.Rows) error {
 		lease = &Lease{db: r.db}
 		return rows.Scan(&lease.id, &lease.attempt, &lease.failures, &lease.version, &lease.Key, &lease.Cluster)
 	}, `UPDATE jobs SET attempt = attempt + 1, leased_until = now() + $3

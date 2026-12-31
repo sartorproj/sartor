@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -61,6 +62,8 @@ type scalarEdit struct {
 	oldValue string
 	oldStyle yaml.Style
 	newValue string
+	// key is true when the node is a key of a mapping.
+	key bool
 }
 
 // parseYAMLFile parses every document in content. It returns ErrEncrypted for a
@@ -184,6 +187,31 @@ func (f *yamlFile) setScalar(mapping *yaml.Node, key, value string) {
 	node.Tag = ""
 }
 
+// renameKey changes the name of a key and keeps its place and value.
+func (f *yamlFile) renameKey(mapping *yaml.Node, from, to string) {
+	i := findKeyIndex(mapping, from)
+	if i < 0 || from == to {
+		return
+	}
+	key := mapping.Content[i]
+	f.edits = append(f.edits, scalarEdit{node: key, oldValue: key.Value, oldStyle: key.Style, newValue: to, key: true})
+	key.Value = to
+}
+
+// setText is setScalar for a value that must stay a text, such as "50".
+func (f *yamlFile) setText(mapping *yaml.Node, key, value string) {
+	edits := len(f.edits)
+	f.setScalar(mapping, key, value)
+	if len(f.edits) == edits {
+		return
+	}
+	node := f.edits[edits].node
+	node.Tag = tagStr
+	if _, err := strconv.ParseFloat(value, 64); err == nil && node.Style == 0 {
+		node.Style = yaml.DoubleQuotedStyle
+	}
+}
+
 // hasVariable reports whether a value is filled in later from a variable, as
 // Flux does for spec.postBuild.
 func hasVariable(value string) bool { return strings.Contains(value, "${") }
@@ -289,7 +317,7 @@ func (f *yamlFile) replacements() ([]replacement, bool) {
 		switch e.oldStyle {
 		case 0:
 			token, replacementText = e.oldValue, e.newValue
-			if needsQuoting(e.newValue) {
+			if needsQuoting(e.newValue) || e.node.Style == yaml.DoubleQuotedStyle {
 				replacementText = fmt.Sprintf("%q", e.newValue)
 			}
 		case yaml.DoubleQuotedStyle:
@@ -303,7 +331,7 @@ func (f *yamlFile) replacements() ([]replacement, bool) {
 		if end > len(f.src) || string(f.src[start:end]) != token {
 			return nil, false
 		}
-		if e.oldStyle == 0 && end < len(f.src) && !isPlainScalarTerminator(f.src[end]) {
+		if e.oldStyle == 0 && end < len(f.src) && !isPlainScalarTerminator(f.src[end]) && (!e.key || f.src[end] != ':') {
 			return nil, false
 		}
 		reps = append(reps, replacement{start: start, end: end, text: replacementText})

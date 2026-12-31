@@ -83,6 +83,9 @@ type Input struct {
 	// ComparisonWindow is the longer window the usage is compared with;
 	// DefaultComparisonWindow when zero.
 	ComparisonWindow time.Duration
+	// Conversion asks what replacing Utilization targets with fixed values
+	// would allow, which costs up to two instant queries; nil skips it.
+	Conversion *ConversionOptions
 
 	// Now returns the current time; time.Now when nil.
 	Now func() time.Time
@@ -109,6 +112,13 @@ type WorkloadView struct {
 	RollingOut bool
 	// VPAPolicies holds the container policies of each detected VPA by name.
 	VPAPolicies map[string][]scaling.VPAPolicy
+	// AutoscalerDetails holds what a conversion of the targets needs to know
+	// about each HPA and ScaledObject, by scaling.DetailsKey; nil in
+	// metrics-only mode.
+	AutoscalerDetails map[string]scaling.Details
+	// PodResources are the requests and limits the pod template sets for the
+	// pod as a whole.
+	PodResources autoscalingv1alpha1.ResourceRequirements
 	// Containers is the pod template's containers, read for runtime memory
 	// caps; nil in metrics-only mode, where the pod spec is not available.
 	Containers []corev1.Container
@@ -217,9 +227,16 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	}
 
 	applySafetyFloors(recommendations, in.View.Current, safety.oomKilled, safety.throttled)
+	perPod := cloneRecommendations(recommendations)
 	summary, scalingIn := applyScaling(ctx, scalingSignals, &in, metrics, recommendations, &safety, logger)
-	outcome := applyRecommendationPolicy(ctx, src, &in, metrics, recommendations, summary, &safety, peakNotes, logger)
-	fit := finishScaling(recommendations, scalingIn, summary)
+	conv := newConversion(ctx, src, &in, scalingIn, summary, recommendations, logger)
+	conv.begin(ctx)
+	outcome := newPolicyOutcome(ctx, src, &in, metrics, summary, &safety, peakNotes, conv.fixedLimitFloors(), logger)
+	sized := conv.size(perPod, &sizing{recs: recommendations, scaling: scalingIn, summary: summary}, outcome.input)
+	recommendations, summary, outcome.results = sized.recs, sized.summary, sized.results
+	limitVPA(summary, in.WriteBackType)
+	summary.Conversion = conv.out
+	fit := finishScaling(recommendations, sized.scaling, scalingIn, summary)
 
 	// Convert strategy recommendations to old format for compatibility
 	legacyRecommendations := convertStrategyRecommendations(recommendations)

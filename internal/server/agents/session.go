@@ -79,6 +79,10 @@ type session struct {
 
 	calls calls
 	state storedState
+
+	// mark is what the agent keeps. marking has room for the one that changes it.
+	mark    string
+	marking chan struct{}
 }
 
 func reconnect(spread time.Duration) *agentv1.ConnectResponse {
@@ -105,6 +109,7 @@ func (h *Hub) Connect(s stream) error {
 		Certificate: certificate, ClusterUID: clean(agent.GetClusterUid()), Address: address, Transport: transport,
 		Instance: clean(agent.GetInstance()), Version: clean(agent.GetVersion()), KubernetesVersion: clean(agent.GetKubernetesVersion()),
 		Capabilities: cleanAll(agent.GetCapabilities()), Server: h.options.Name, ServerVersion: h.options.Version,
+		Mark: clean(hello.GetMark()),
 	}
 	log = log.WithValues("cluster", certificate.Subject.CommonName, "agentVersion", start.Version)
 	session, answer := h.open(s.Context(), start, log)
@@ -182,7 +187,7 @@ func (h *Hub) open(ctx context.Context, start clusters.SessionStart, log logr.Lo
 	s := &session{
 		hub: h, stored: stored, capabilities: start.Capabilities, log: log, over: make(chan struct{}),
 		out: make(chan *agentv1.ConnectResponse, 16), toStore: make(chan *agentv1.ConnectRequest, agentlink.MaxUnacknowledged+maxOptional),
-		state: newStoredState(hashes),
+		state: newStoredState(hashes), mark: start.Mark, marking: make(chan struct{}, 1),
 	}
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.calls.init()

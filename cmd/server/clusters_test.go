@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -93,9 +94,13 @@ func TestClusters(t *testing.T) {
 	metrics(clusters.Metrics{Source: clusters.MetricsCentral, Label: "prod"}, "--source", "central", "--label", "prod")
 	metrics(clusters.Metrics{Source: clusters.MetricsAgent, Label: "prod"}, "--source", "agent")
 	metrics(clusters.Metrics{Source: clusters.MetricsAgent}, "--label", "")
-	require.NoError(t, clusters.NewStore(db).SetMetricsCheck(t.Context(), "shop", "it is away"))
+	var id int64
+	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&id) },
+		"SELECT id FROM clusters"))
+	require.NoError(t, clusters.NewStore(db).SetMetricsCheck(t.Context(), id, "it is away"))
 	_, out, _ = do("list")
 	assert.Contains(t, out, "agent (failing)")
+	assert.Contains(t, out, "it is away (and 1 more)")
 
 	for _, args := range [][]string{{"revoke", "shop"}, {"remove", "shop"}} {
 		code, _, errOut = do(args...)

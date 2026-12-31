@@ -28,6 +28,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/savings"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // VerifiedSavingsReport is the data returned by GetVerifiedSavings.
@@ -55,6 +56,32 @@ type VerifiedCost struct {
 	NetPerMonth float64 `json:"netPerMonth"`
 }
 
+// ChangedWorkload is a workload without a Tailoring.
+type ChangedWorkload struct {
+	Cluster   string `json:"cluster"`
+	Namespace string `json:"namespace"`
+	Group     string `json:"group"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Component string `json:"component,omitempty"`
+}
+
+// changedWorkload returns nil for one with a Tailoring.
+func changedWorkload(t *autoscalingv1alpha1.Tailoring, target autoscalingv1alpha1.TargetIdentity) *ChangedWorkload {
+	if !store.WithoutTailoring(t) {
+		return nil
+	}
+	return &ChangedWorkload{target.Cluster, target.Namespace, target.Group, target.Kind, target.Name, target.Component}
+}
+
+// nameOf returns the name of the Tailoring, or "" without one.
+func nameOf(t *autoscalingv1alpha1.Tailoring) string {
+	if store.WithoutTailoring(t) {
+		return ""
+	}
+	return t.Name
+}
+
 // VerificationCounts counts changes by verification phase.
 type VerificationCounts struct {
 	AwaitingRollout int `json:"awaitingRollout"`
@@ -67,9 +94,11 @@ type VerificationCounts struct {
 // VerifiedChange is one merged pull or merge request.
 type VerifiedChange struct {
 	Cluster string `json:"cluster"`
-	// Namespace and Tailoring name the Tailoring.
+	// Namespace and Tailoring name the Tailoring. Without one, Namespace is that of
+	// the workload, and Workload is set.
 	Namespace string                                `json:"namespace"`
-	Tailoring string                                `json:"tailoring"`
+	Tailoring string                                `json:"tailoring,omitempty"`
+	Workload  *ChangedWorkload                      `json:"workload,omitempty"`
 	Provider  string                                `json:"provider,omitempty"`
 	PRNumber  int                                   `json:"prNumber"`
 	PRUrl     string                                `json:"prUrl,omitempty"`
@@ -229,7 +258,7 @@ func BuildVerifiedSavings(items []autoscalingv1alpha1.Tailoring, prices SavingsP
 				continue
 			}
 			row := VerifiedChange{
-				Cluster: changeTarget(t, c).Cluster, Namespace: t.Namespace, Tailoring: t.Name,
+				Cluster: changeTarget(t, c).Cluster, Namespace: t.Namespace, Tailoring: nameOf(t), Workload: changedWorkload(t, changeTarget(t, c)),
 				Provider: c.Provider, PRNumber: c.PRNumber, PRUrl: c.PRUrl, Phase: verificationPhase(c),
 				MergedAt: timeText(c.MergedAt), RolledOutAt: timeText(c.RolledOutAt),
 			}

@@ -72,6 +72,38 @@ spec:
                     of 7d
                   rule: self.matches('^[+-]?(0|(([0-9]+[.]?[0-9]*|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')
                     && duration(self) <= duration('2562047h')
+              autoscaling:
+                description: |-
+                  Autoscaling controls how the requests of a workload that a
+                  HorizontalPodAutoscaler or KEDA scales on cpu or memory are sized.
+                properties:
+                  cpuRequestFloor:
+                    description: |-
+                      CPURequestFloor is scalingPoint (the default) to keep the cpu request at
+                      or above a fixed cpu target, but not above the current request, or usage
+                      to size it from the usage only. For targets that Sartor didn't convert,
+                      scalingPoint only applies when it is set here, or when utilizationTargets
+                      is convert.
+                    enum:
+                    - scalingPoint
+                    - usage
+                    type: string
+                  utilizationTargets:
+                    description: |-
+                      UtilizationTargets is keep (the default) to keep the Utilization targets
+                      of the HorizontalPodAutoscaler or ScaledObject, or convert to replace
+                      them with the amount they stand for, so that a lower request doesn't make
+                      the workload scale earlier. The cpu request then doesn't go below that
+                      amount, so convert can also recommend more than keep, mostly for nearly
+                      idle workloads. The change is made in Git, in the same commit as the
+                      requests. When the file with the target isn't known or can't be changed,
+                      the requests are sized as with keep, and status.scaling.conversion says
+                      why.
+                    enum:
+                    - keep
+                    - convert
+                    type: string
+                type: object
               excludeContainers:
                 description: ExcludeContainers is a list of container names to exclude
                   from optimization.
@@ -249,6 +281,27 @@ spec:
                 description: WriteBack defines how to write recommendations back to
                   Git.
                 properties:
+                  autoscaler:
+                    description: |-
+                      Autoscaler says where the HorizontalPodAutoscaler or ScaledObject of the
+                      workload is, for autoscaling.utilizationTargets convert. Without it, it is
+                      looked for in the file at Path. For Helm values it is always needed.
+                    minProperties: 1
+                    properties:
+                      helmValuePath:
+                        description: |-
+                          HelmValuePath is the path within the Helm values to the list of metrics of
+                          the HorizontalPodAutoscaler, or of triggers of the ScaledObject, such as
+                          "autoscaling.metrics". It is written like writeBack.helmValuePath. Without
+                          it, the file at Path has the manifest of the autoscaler.
+                        minLength: 1
+                        type: string
+                      path:
+                        description: Path is the file in the repository. Defaults
+                          to the path of the workload.
+                        minLength: 1
+                        type: string
+                    type: object
                   branch:
                     description: Branch is the target branch for PRs. Defaults to
                       Atelier's prSettings.baseBranch.
@@ -363,6 +416,10 @@ spec:
                   rule: '!has(self.containers) || self.type in [''helm'', ''flux-helmrelease'']'
                 - message: set either helmValuePath or containers, not both
                   rule: '!has(self.containers) || !has(self.helmValuePath)'
+                - message: autoscaler.helmValuePath is only for the types helm and
+                    flux-helmrelease
+                  rule: '!has(self.autoscaler) || !has(self.autoscaler.helmValuePath)
+                    || self.type in [''helm'', ''flux-helmrelease'']'
                 - message: flux-helmrelease needs helmValuePath or containers
                   rule: self.type != 'flux-helmrelease' || has(self.containers) ||
                     has(self.helmValuePath)
@@ -484,6 +541,138 @@ spec:
                     ChangeRecord is one pull or merge request (PR or MR) Sartor opened for the
                     workload: the resources it changes and what became of it.
                   properties:
+                    autoscaling:
+                      description: |-
+                        Autoscaling holds the scaling targets that the PR or MR converts, in the
+                        same commit as the resources. Unset when it changes none.
+                      properties:
+                        liveAt:
+                          description: LiveAt is when an analysis first saw all of
+                            them in the cluster.
+                          format: date-time
+                          type: string
+                        path:
+                          description: Path is the file with the targets.
+                          type: string
+                        targets:
+                          description: Targets are the converted targets, before and
+                            after the change.
+                          items:
+                            description: ConversionTarget is a cpu or memory target
+                              of a horizontal autoscaler.
+                            properties:
+                              after:
+                                description: After is the fixed value that stands
+                                  for the same usage.
+                                properties:
+                                  averageUtilization:
+                                    description: AverageUtilization is in percent
+                                      of the requests.
+                                    format: int32
+                                    type: integer
+                                  averageValue:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: AverageValue is the usage per pod.
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                type: object
+                              before:
+                                description: Before is the target now.
+                                properties:
+                                  averageUtilization:
+                                    description: AverageUtilization is in percent
+                                      of the requests.
+                                    format: int32
+                                    type: integer
+                                  averageValue:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: AverageValue is the usage per pod.
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                type: object
+                              confirmedRange:
+                                description: |-
+                                  ConfirmedRange is what the numbers that the autoscaler reported in the
+                                  last analyses allow the request base to be.
+                                properties:
+                                  max:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  min:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                required:
+                                - max
+                                - min
+                                type: object
+                              container:
+                                description: Container is set when the target is for
+                                  one container and not for the pod.
+                                type: string
+                              kind:
+                                description: |-
+                                  Kind is the kind of the object to change: a HorizontalPodAutoscaler, or
+                                  the ScaledObject that one was generated from.
+                                enum:
+                                - HorizontalPodAutoscaler
+                                - VerticalPodAutoscaler
+                                - ScaledObject
+                                type: string
+                              message:
+                                description: Message explains the reason.
+                                type: string
+                              name:
+                                description: Name is the name of that object.
+                                type: string
+                              reason:
+                                description: Reason is why it is not or not yet convertible,
+                                  in CamelCase.
+                                type: string
+                              requestBase:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: |-
+                                  RequestBase is the request that the percentage refers to: that of a
+                                  running pod, or of the container.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              resource:
+                                description: Resource is cpu or memory.
+                                type: string
+                              state:
+                                description: State tells whether the target can be
+                                  converted.
+                                enum:
+                                - converted
+                                - convertible
+                                - notConvertible
+                                - waiting
+                                - fixed
+                                type: string
+                            required:
+                            - before
+                            - kind
+                            - name
+                            - resource
+                            - state
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - path
+                      - targets
+                      type: object
                     baseline:
                       description: |-
                         Baseline holds the signals of the written containers from the last
@@ -597,6 +786,11 @@ spec:
                         before records were kept it is the last known write or merge time.
                       format: date-time
                       type: string
+                    id:
+                      description: |-
+                        ID is what a Sartor server calls the change, already before there is a PR or
+                        MR. The controller doesn't set it.
+                      type: string
                     mergeCommitSHA:
                       description: MergeCommitSHA is the commit the merge left on
                         the base branch.
@@ -634,7 +828,8 @@ spec:
                     rolledOutAt:
                       description: |-
                         RolledOutAt is when an analysis first saw the written values live, which
-                        can be up to one analysis interval after they were rolled out.
+                        can be up to one analysis interval after they were rolled out. That
+                        includes the scaling targets.
                       format: date-time
                       type: string
                     state:
@@ -1758,6 +1953,7 @@ spec:
                                     - NodeAllocatable
                                     - OOMHistory
                                     - CPUThrottling
+                                    - ScalingTarget
                                     type: string
                                   message:
                                     description: Message explains what the guard checked
@@ -2386,6 +2582,14 @@ spec:
                 - kind
                 - names
                 type: object
+              policies:
+                description: |-
+                  Policies are the names of the policies that the last analysis used, the
+                  highest priority first. Only a server that analyzes the cluster has policies.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
               prMessage:
                 description: PRMessage contains any error or status message.
                 type: string
@@ -2846,6 +3050,208 @@ spec:
                       - name
                       type: object
                     type: array
+                  conversion:
+                    description: |-
+                      Conversion shows what replacing the cpu and memory Utilization targets
+                      of the autoscaler with fixed values would allow. Unset when no
+                      horizontal autoscaler scales on cpu or memory.
+                    properties:
+                      containers:
+                        description: |-
+                          Containers are the values the containers would get for the resources
+                          with convertible targets. They can be higher than the recommendation.
+                        items:
+                          description: ConversionContainer has the values of a container
+                            after a conversion.
+                          properties:
+                            name:
+                              type: string
+                            recommended:
+                              description: Recommended has the values of the resources
+                                with convertible targets.
+                              properties:
+                                limits:
+                                  description: Limits describes the maximum amount
+                                    of compute resources allowed.
+                                  properties:
+                                    cpu:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: CPU is the CPU resource value.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                    memory:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Memory is the memory resource value.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  type: object
+                                requests:
+                                  description: Requests describes the minimum amount
+                                    of compute resources required.
+                                  properties:
+                                    cpu:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: CPU is the CPU resource value.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                    memory:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Memory is the memory resource value.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  type: object
+                              type: object
+                          required:
+                          - name
+                          - recommended
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      cpuRequestFloor:
+                        description: CPURequestFloor is the setting that applies to
+                          converted targets.
+                        enum:
+                        - scalingPoint
+                        - usage
+                        type: string
+                      message:
+                        description: |-
+                          Message says why nothing is converted although utilizationTargets is
+                          convert, such as when write-back to Git is turned off.
+                        type: string
+                      targets:
+                        description: Targets are the cpu and memory targets of the
+                          autoscaler.
+                        items:
+                          description: ConversionTarget is a cpu or memory target
+                            of a horizontal autoscaler.
+                          properties:
+                            after:
+                              description: After is the fixed value that stands for
+                                the same usage.
+                              properties:
+                                averageUtilization:
+                                  description: AverageUtilization is in percent of
+                                    the requests.
+                                  format: int32
+                                  type: integer
+                                averageValue:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: AverageValue is the usage per pod.
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                              type: object
+                            before:
+                              description: Before is the target now.
+                              properties:
+                                averageUtilization:
+                                  description: AverageUtilization is in percent of
+                                    the requests.
+                                  format: int32
+                                  type: integer
+                                averageValue:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: AverageValue is the usage per pod.
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                              type: object
+                            confirmedRange:
+                              description: |-
+                                ConfirmedRange is what the numbers that the autoscaler reported in the
+                                last analyses allow the request base to be.
+                              properties:
+                                max:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                min:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                              required:
+                              - max
+                              - min
+                              type: object
+                            container:
+                              description: Container is set when the target is for
+                                one container and not for the pod.
+                              type: string
+                            kind:
+                              description: |-
+                                Kind is the kind of the object to change: a HorizontalPodAutoscaler, or
+                                the ScaledObject that one was generated from.
+                              enum:
+                              - HorizontalPodAutoscaler
+                              - VerticalPodAutoscaler
+                              - ScaledObject
+                              type: string
+                            message:
+                              description: Message explains the reason.
+                              type: string
+                            name:
+                              description: Name is the name of that object.
+                              type: string
+                            reason:
+                              description: Reason is why it is not or not yet convertible,
+                                in CamelCase.
+                              type: string
+                            requestBase:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              description: |-
+                                RequestBase is the request that the percentage refers to: that of a
+                                running pod, or of the container.
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            resource:
+                              description: Resource is cpu or memory.
+                              type: string
+                            state:
+                              description: State tells whether the target can be converted.
+                              enum:
+                              - converted
+                              - convertible
+                              - notConvertible
+                              - waiting
+                              - fixed
+                              type: string
+                          required:
+                          - before
+                          - kind
+                          - name
+                          - resource
+                          - state
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      utilizationTargets:
+                        description: UtilizationTargets is the setting that applies.
+                        enum:
+                        - keep
+                        - convert
+                        type: string
+                    required:
+                    - cpuRequestFloor
+                    - targets
+                    - utilizationTargets
+                    type: object
                   reason:
                     description: Reason summarizes the recommendation in a short sentence.
                     type: string

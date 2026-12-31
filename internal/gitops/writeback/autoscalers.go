@@ -21,6 +21,9 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
+
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
@@ -64,13 +67,53 @@ func WithoutResources(changed, drop []string) []string {
 	return out
 }
 
+// AlignedShift says how the new requests of the resources that are sized for a
+// Utilization target change when pods are added, or "" when they are the same.
+func AlignedShift(aligned []string, updates []writer.ResourceUpdate, current map[string]*writer.ResourceValues) string {
+	var parts []string
+	for _, res := range aligned {
+		of := func(v *writer.ResourceValues) *resource.Quantity {
+			switch {
+			case v == nil:
+				return nil
+			case res == "cpu":
+				return v.CPU
+			}
+			return v.Memory
+		}
+		diff, changed := 0.0, false
+		for _, u := range updates {
+			before, after := of(current[u.ContainerName]), of(u.Requests)
+			if before == nil || after == nil || before.Cmp(*after) == 0 {
+				continue
+			}
+			diff += after.AsApproximateFloat64() - before.AsApproximateFloat64()
+			changed = true
+		}
+		switch {
+		case changed && diff < 0:
+			parts = append(parts, fmt.Sprintf("With the lower %s request, the same percentage stands for less usage, so pods are added earlier than now", res))
+		case changed && diff > 0:
+			parts = append(parts, fmt.Sprintf("With the higher %s request, the same percentage stands for more usage, so pods are added later than now", res))
+		}
+	}
+	return strings.Join(parts, ". ")
+}
+
+// FixedReplicas reports whether an autoscaler can't change the number of pods,
+// so its targets have no effect.
+func FixedReplicas(a *autoscalingv1alpha1.DetectedAutoscaler) bool {
+	return a.MaxReplicas != nil && *a.MaxReplicas == ptr.Deref(a.MinReplicas, 1)
+}
+
 // ShiftedHPAs returns the HPAs whose cpu/memory Utilization target is
 // relative to a changed request, so the same percentage now means a different
-// absolute usage. HPAs managed by a ScaledObject listed in keptBy are excluded.
+// absolute usage. HPAs managed by a ScaledObject listed in keptBy are excluded,
+// and those that always run the same number of pods.
 func ShiftedHPAs(detected []autoscalingv1alpha1.DetectedAutoscaler, changed []string, keptBy map[string]bool) map[string][]string {
 	out := map[string][]string{}
 	for _, a := range detected {
-		if a.Kind != autoscalingv1alpha1.AutoscalerKindHPA {
+		if a.Kind != autoscalingv1alpha1.AutoscalerKindHPA || FixedReplicas(&a) {
 			continue
 		}
 		if a.ManagedBy != "" && keptBy[a.ManagedBy] {
@@ -95,6 +138,12 @@ func autoscalingSection(req Request, r *rendered) string {
 	var lines []string
 	inFile := map[string]bool{}
 	keptBy := map[string]bool{}
+	converts := func(kind, name string) bool {
+		c := req.converted()
+		return c != nil && slices.ContainsFunc(c.Targets, func(t autoscalingv1alpha1.ConversionTarget) bool {
+			return string(t.Kind) == kind && t.Name == name
+		})
+	}
 	for _, n := range r.autoscalers {
 		inFile[n.Kind+"/"+n.Name] = true
 		state := "left unchanged"
@@ -104,13 +153,16 @@ func autoscalingSection(req Request, r *rendered) string {
 		if n.Kind == writer.KindScaledObject && n.KeepsScalingPoint {
 			keptBy[n.Name] = true
 		}
+		if !n.Adjusted && converts(n.Kind, n.Name) {
+			continue // There is a section about it.
+		}
 		lines = append(lines, fmt.Sprintf("- %s `%s` (in `%s`): %s: %s.", n.Kind, n.Name, req.Path, state, strings.Join(n.Details, "; ")))
 	}
 
 	for _, a := range req.Autoscalers {
 		switch a.Kind {
 		case autoscalingv1alpha1.AutoscalerKindVPA, autoscalingv1alpha1.AutoscalerKindScaledObject:
-			if !inFile[string(a.Kind)+"/"+a.Name] {
+			if !inFile[string(a.Kind)+"/"+a.Name] && !converts(string(a.Kind), a.Name) {
 				lines = append(lines, fmt.Sprintf("- %s `%s`: detected but not adjusted: only a %s document in `%s` (raw write-back) is edited.",
 					a.Kind, a.Name, a.Kind, req.Path))
 			}
@@ -122,7 +174,7 @@ func autoscalingSection(req Request, r *rendered) string {
 	}
 
 	changed := ChangedRequests(req.Updates, req.Current)
-	shifted := ShiftedHPAs(req.Autoscalers, WithoutResources(changed, req.AlignedResources), keptBy)
+	shifted := ShiftedHPAs(req.Autoscalers, WithoutResources(changed, slices.Concat(req.AlignedResources, req.convertedResources())), keptBy)
 	for _, a := range req.Autoscalers {
 		if res, ok := shifted[a.Name]; ok && a.Kind == autoscalingv1alpha1.AutoscalerKindHPA {
 			lines = append(lines, fmt.Sprintf("- **HorizontalPodAutoscaler `%s`: scaling point shifts.** It targets %s utilization, which is relative to requests; with the new requests the same percentage means a different absolute usage. Review its targets.",
@@ -130,8 +182,12 @@ func autoscalingSection(req Request, r *rendered) string {
 		}
 	}
 	if len(req.AlignedResources) > 0 {
-		lines = append(lines, fmt.Sprintf("- The %s requests are sized so the Utilization target matches the typical per-pod usage at the typical replica count; Utilization targets are kept as they are.",
-			strings.Join(req.AlignedResources, "/")))
+		line := fmt.Sprintf("- The %s requests are sized so the Utilization target matches the typical per-pod usage at the typical replica count; Utilization targets are kept as they are.",
+			strings.Join(req.AlignedResources, "/"))
+		if moves := AlignedShift(req.AlignedResources, req.Updates, req.Current); moves != "" {
+			line += " " + moves + "."
+		}
+		lines = append(lines, line)
 	}
 	for _, name := range sortedKeys(req.VPABounds) {
 		if !inFile[string(autoscalingv1alpha1.AutoscalerKindVPA)+"/"+name] {

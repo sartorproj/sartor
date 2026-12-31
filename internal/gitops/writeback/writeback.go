@@ -56,8 +56,16 @@ type Request struct {
 	// HelmValuePath.
 	ContainerPaths map[string]string
 	// Flux selects the resource of Flux in the file; nil for its only one.
-	Flux   *autoscalingv1alpha1.FluxWriteBack
-	Target Target
+	Flux *autoscalingv1alpha1.FluxWriteBack
+	// AutoscalerFile says where Git has the scaling targets; nil for a manifest
+	// in the same file.
+	AutoscalerFile *autoscalingv1alpha1.AutoscalerWriteBack
+	// Autoscaler changes scaling targets too; nil leaves them alone.
+	Autoscaler *AutoscalerEdit
+	Target     Target
+	// Cluster is that of the target when several clusters can be in the
+	// repository, or empty.
+	Cluster string
 	// Workload is the target as the Tailoring status records it.
 	Workload autoscalingv1alpha1.TargetIdentity
 	// Definition says where a resource other than a Deployment, StatefulSet or
@@ -139,6 +147,8 @@ type Result struct {
 	// Shortfall is what the open pull request took from containers in
 	// Request.NoShrink; nil without an open pull request.
 	Shortfall *Shortfall
+	// ChangeID is the id for the record of the change if it is new, or "".
+	ChangeID string
 }
 
 // rendered is the outcome of rendering the request at one ref.
@@ -151,7 +161,7 @@ type rendered struct {
 
 // TargetName returns the target as pull requests name it.
 func (r Request) TargetName() writer.TargetName {
-	t := writer.TargetName{Kind: r.Target.Kind, Name: r.Target.Name, Namespace: r.Target.Namespace, Component: r.Workload.Component}
+	t := writer.TargetName{Kind: r.Target.Kind, Name: r.Target.Name, Namespace: r.Target.Namespace, Component: r.Workload.Component, Cluster: r.Cluster}
 	if r.Definition != nil {
 		t.Group = r.Definition.Group
 	}
@@ -282,14 +292,11 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if err != nil {
 		return nil, err
 	}
-	content, err := p.GetFileContent(ctx, req.Repository, req.Path, base)
-	if errors.Is(err, provider.ErrNotFound) {
-		return nil, fmt.Errorf("%s@%s: %w", req.Path, req.BaseBranch, provider.ErrNotFound)
-	}
+	files, err := readFiles(ctx, p, req, base, req.BaseBranch)
 	if err != nil {
 		return nil, err
 	}
-	r, err := render(content, req, req.Updates)
+	r, err := render(files, req, req.Updates)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +320,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	pr, err := p.CreatePullRequest(ctx, provider.CreatePRRequest{
 		Repository: req.Repository,
 		Title:      req.Title,
-		Body:       req.Body + autoscalingSection(req, r) + notesSection(r),
+		Body:       req.Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
 		HeadBranch: req.Branch,
 		BaseBranch: req.BaseBranch,
 		Labels:     req.Labels,
@@ -359,8 +366,7 @@ func findOpen(ctx context.Context, p provider.Provider, req Request) (*provider.
 			return nil, fmt.Errorf("%s changes %s: %w", req.wording().Numbered(open.Number), c.Target, ErrOtherTarget)
 		}
 	}
-	want := writer.TargetText(req.TargetName())
-	if got := writer.DescribedTarget(open.Body); got != "" && got != want {
+	if got := writer.DescribedTarget(open.Body); !writer.SameTarget(got, req.TargetName()) {
 		return nil, fmt.Errorf("%s changes %s: %w", req.wording().Numbered(open.Number), got, ErrOtherTarget)
 	}
 	return open, nil
@@ -379,15 +385,15 @@ func updatePullRequest(
 }
 
 func updateOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Result, error) {
-	content, err := readOpen(ctx, p, req, open)
+	files, err := readOpen(ctx, p, req, open)
 	if err != nil {
 		return nil, err
 	}
-	short, err := inspect(content, req, open)
+	short, err := inspect(files[req.Path], req, open)
 	if err != nil {
 		return nil, err
 	}
-	r, err := render(content, req, slices.Concat(req.Updates, short.Corrections))
+	r, err := render(files, req, slices.Concat(req.Updates, short.Corrections))
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +412,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	updated, err := updatePullRequest(ctx, p, req, open, req.Title, req.Body+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short, req.wording()))
+	updated, err := updatePullRequest(ctx, p, req, open, req.Title, req.Body+conversionSection(req)+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short, req.wording()))
 	if err != nil {
 		return nil, err
 	}
@@ -424,8 +430,8 @@ func updateWarning(ctx context.Context, p provider.Provider, req Request, open *
 	return updatePullRequest(ctx, p, req, open, open.Title, body)
 }
 
-// render writes updates into content and returns the file changes, omitting files whose content is unchanged.
-func render(content []byte, req Request, updates []writer.ResourceUpdate) (*rendered, error) {
+// renderResources writes updates into content and returns the file changes, omitting files whose content is unchanged.
+func renderResources(content []byte, req Request, updates []writer.ResourceUpdate) (*rendered, error) {
 	target := req.manifestTarget()
 	r := &rendered{}
 	var updated []byte

@@ -4,7 +4,8 @@ info:
   version: v2
   description: |
     Reads what Sartor knows about the workloads of one or several clusters, and
-    who did what with it. Webhooks send that to other systems.
+    changes how it sizes them. It also tells who did what. Webhooks send that to
+    other systems.
 
     **Compatibility.** Within v2, fields, endpoints, optional parameters and
     values of enumerations can be added. Ignore what you don't know. Nothing is
@@ -35,6 +36,7 @@ tags:
   - name: clusters
   - name: workloads
   - name: changes
+  - name: policies
   - name: analytics
   - name: discovery
   - name: settings
@@ -81,6 +83,26 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/ClusterList"}
         default: {$ref: "#/components/responses/Problem"}
+    post:
+      operationId: createCluster
+      tags: [clusters]
+      summary: Add a cluster, and get what its agent needs to connect
+      description: |
+        Needs the role `admin`, a key for all clusters, and a server that agents
+        can connect to. The token is only in this answer. A name that is taken is
+        answered with `409` and `cluster_exists`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NewCluster"}
+      responses:
+        "201":
+          description: The cluster was added and waits for its agent
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClusterRegistration"}
+        default: {$ref: "#/components/responses/Problem"}
 
   /clusters/{cluster}:
     parameters:
@@ -97,11 +119,38 @@ paths:
               schema: {$ref: "#/components/schemas/Cluster"}
         default: {$ref: "#/components/responses/Problem"}
 
+  /clusters/{cluster}/bootstrap-tokens:
+    parameters:
+      - $ref: "#/components/parameters/ClusterPath"
+    post:
+      operationId: createBootstrapToken
+      tags: [clusters]
+      summary: Get another bootstrap token for a cluster
+      description: |
+        For a cluster whose token has expired, or whose agent has to register
+        again. Needs the role `admin`. The token is only in this answer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NewBootstrapToken"}
+      responses:
+        "201":
+          description: The token was created
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClusterRegistration"}
+        default: {$ref: "#/components/responses/Problem"}
+
   /workloads:
     get:
       operationId: listWorkloads
       tags: [workloads]
-      summary: The workloads that have a Tailoring
+      summary: The workloads that Sartor analyzes
+      description: |
+        Those with a Tailoring, and in clusters whose agent has replaced the
+        controller also those that a policy applies to. Without a Tailoring,
+        `tailoring`, `fitProfile` and `fitProfileNamespace` are absent.
       parameters:
         - $ref: "#/components/parameters/ClusterFilter"
         - $ref: "#/components/parameters/NamespaceFilter"
@@ -110,6 +159,10 @@ paths:
           in: query
           description: Part of the name of the workload or of its Tailoring, in upper or lower case.
           schema: {type: string, maxLength: 253}
+        - name: managed
+          in: query
+          description: Whether the workload has a Tailoring, or only policies.
+          schema: {type: boolean}
         - name: direction
           in: query
           description: Where the requests go. Can be repeated.
@@ -125,6 +178,10 @@ paths:
         - name: conflicts
           in: query
           description: Whether its autoscalers conflict with the recommendation.
+          schema: {type: boolean}
+        - name: convertible
+          in: query
+          description: Whether at least one of its scaling targets is `convertible`.
           schema: {type: boolean}
         - name: included
           in: query
@@ -174,6 +231,110 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/WorkloadDetail"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/effective-settings:
+    parameters: *workload
+    get:
+      operationId: getEffectiveSettings
+      tags: [policies]
+      summary: The settings that apply to a workload, and where each comes from
+      description: |
+        For each setting, the first one that is set wins: the Tailoring, the
+        override of the workload, the matching policies from the highest priority
+        to the lowest, and then the Atelier. The guardrails of all matching
+        policies apply on top, and the strictest wins.
+
+        Also works for workloads without a Tailoring in clusters with an agent.
+      responses:
+        "200":
+          description: The settings
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/EffectiveSettings"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override:
+    parameters: *workload
+    get:
+      operationId: getOverride
+      tags: [policies]
+      summary: The override of a workload
+      responses:
+        "200":
+          description: The override
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Override"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      operationId: putOverride
+      tags: [policies]
+      summary: Create or replace the override of a workload
+      description: |
+        Needs the role `operator`. What is left out isn't set any more. Sending the
+        same again changes nothing. The override wins over policies but not over
+        what the Tailoring sets, and guardrails still apply.
+
+        To change one that exists, send its `ETag` as `If-Match`. Without it the
+        answer is `428` and `revision_required`, so that nobody overwrites what
+        somebody else has just saved.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/OverrideInput"}
+      responses:
+        "200":
+          description: The override was changed, or was like this already
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Override"}
+        "201":
+          description: The override was created
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Override"}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      operationId: deleteOverride
+      tags: [policies]
+      summary: Delete the override of a workload
+      description: Needs the role `operator`.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: The override is gone
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override:preview:
+    parameters: *workload
+    post:
+      operationId: previewOverride
+      tags: [policies]
+      summary: See what an override would change, without saving it
+      description: Everybody who can write the override can do this.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/OverridePreviewInput"}
+      responses:
+        "200":
+          description: What would change
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OverridePreview"}
         default: {$ref: "#/components/responses/Problem"}
 
   /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation:
@@ -279,6 +440,10 @@ paths:
         With a database Sartor keeps them for 400 days, also after the workload or
         its Tailoring was deleted. Without one it keeps the last ones of each
         Tailoring.
+
+        Changes without a pull request are only in the list when `phase` asks for
+        them. A change keeps its id when its pull request is opened. One that
+        only updates an open pull request is gone once that is done.
       parameters:
         - $ref: "#/components/parameters/ClusterFilter"
         - name: namespace
@@ -297,6 +462,23 @@ paths:
         - name: state
           in: query
           schema: {$ref: "#/components/schemas/ChangeState"}
+        - name: phase
+          in: query
+          description: How far the change is. Can be repeated. `all` is for every phase.
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [all, proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn]
+              x-enum-varnames: [AnyPhase, OnlyProposed, OnlyOpened, OnlyMerged, OnlyRolledOut, OnlyVerified, OnlyRegressed, OnlyInconclusive, OnlyClosed, OnlyIgnored, OnlyWithdrawn]
+        - name: since
+          in: query
+          description: Only changes created at this time or later.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only changes created before this time.
+          schema: {type: string, format: date-time}
         - $ref: "#/components/parameters/PageSize"
         - $ref: "#/components/parameters/PageToken"
       responses:
@@ -305,6 +487,168 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ChangeList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /changes/{change}:
+    get:
+      operationId: getChange
+      tags: [changes]
+      summary: One change, with everything that happened to it
+      parameters:
+        - name: change
+          in: path
+          required: true
+          description: The `id` of the change.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The change
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ChangeDetail"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /policies:
+    get:
+      operationId: listPolicies
+      tags: [policies]
+      summary: The policies, the highest priority first
+      description: |
+        Policies need a database. API keys that are limited to some clusters see
+        the policies that can apply in these, without the names of other clusters.
+      responses:
+        "200":
+          description: All policies
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PolicyList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /policies/{policy}:
+    parameters:
+      - $ref: "#/components/parameters/PolicyPath"
+    get:
+      operationId: getPolicy
+      tags: [policies]
+      summary: One policy
+      responses:
+        "200":
+          description: The policy
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Policy"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      operationId: putPolicy
+      tags: [policies]
+      summary: Create or replace a policy
+      description: |
+        Needs the role `admin`. What is left out isn't set any more. Sending the
+        same again changes nothing. Workloads get the new settings with their next
+        analysis, which starts within a few minutes.
+
+        To change one that exists, send its `ETag` as `If-Match`. Without it the
+        answer is `428` and `revision_required`, so that nobody overwrites what
+        somebody else has just saved.
+
+        API keys that are limited to some clusters can only write policies that
+        name clusters in each item of `scope.include`, and no others anywhere in
+        `scope`. If the policy that exists isn't like that, for example because
+        `scope.otherClusters` is true, the answer is `403`.
+
+        A priority that another policy has is answered with `409` and
+        `priority_taken`, and `policy` names it.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PolicyInput"}
+      responses:
+        "200":
+          description: The policy was changed, or was like this already
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Policy"}
+        "201":
+          description: The policy was created
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Policy"}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      operationId: deletePolicy
+      tags: [policies]
+      summary: Delete a policy
+      description: |
+        Needs the role `admin`. API keys that are limited to some clusters get
+        `403` for a policy that they couldn't write.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: The policy is gone
+        default: {$ref: "#/components/responses/Problem"}
+
+  /policies:preview:
+    post:
+      operationId: previewPolicy
+      tags: [policies]
+      summary: See which workloads a policy would change, without saving it
+      description: |
+        Compares the settings of the workloads that the caller can see with what
+        they would be. It says nothing about the new recommendations, because these
+        need an analysis. Everybody who can write the policy can do this.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PolicyPreviewInput"}
+      responses:
+        "200":
+          description: What would change
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PolicyPreview"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /policy-presets:
+    get:
+      operationId: listPolicyPresets
+      tags: [policies]
+      summary: Settings and guardrails that come with Sartor, to start a policy from
+      responses:
+        "200":
+          description: The presets
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PolicyPresetList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /overrides:
+    get:
+      operationId: listOverrides
+      tags: [policies]
+      summary: The overrides of all workloads
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/NamespaceFilter"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the overrides, sorted by workload
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OverrideList"}
         default: {$ref: "#/components/responses/Problem"}
 
   /analytics/savings:
@@ -370,7 +714,7 @@ paths:
         - $ref: "#/components/parameters/NamespaceFilter"
         - name: scope
           in: query
-          description: "`managed` covers the workloads with a Tailoring, `all` every pod."
+          description: "`managed` covers the workloads that are analyzed, with a Tailoring or because of a policy, `all` every pod."
           schema:
             type: string
             enum: [managed, all]
@@ -780,9 +1124,25 @@ components:
 
   headers:
     ETag:
-      description: Changes with every change of the webhook.
+      description: Changes with every change of what is returned.
       schema: {type: string}
   parameters:
+    IfMatch:
+      name: If-Match
+      in: header
+      description: The `ETag` of what to change. If it is another one by now, nothing is changed.
+      schema: {type: string}
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      description: Only `*`, which creates something new, and is answered with `412` if it exists.
+      schema: {type: string}
+    PolicyPath:
+      name: policy
+      in: path
+      required: true
+      description: The name of the policy, of at most 63 lower case letters, digits and dashes.
+      schema: {type: string}
     WebhookPath:
       name: webhook
       in: path
@@ -888,13 +1248,17 @@ components:
             `forbidden`, `not_found`, `atelier_not_found`, `opencost_not_found`, `not_analyzed`,
             `method_not_allowed`, `database_unavailable`, `agent_unavailable`, `metrics_unavailable`, `timeout`,
             `internal_error`, `database_required`, `encryption_key_required`,
-            `request_too_large`, `revision_mismatch`, `webhook_disabled` or
-            `too_many_webhooks`. There can be others.
+            `request_too_large`, `revision_mismatch`, `webhook_disabled`,
+            `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
+            `agents_required` or `cluster_exists`. There can be others.
         detail: {type: string}
         choices:
           type: array
           description: Values to choose from, for example the components of the workload.
           items: {type: string}
+        policy:
+          type: string
+          description: The policy that has the priority, with `priority_taken`. Absent when the caller can't see it.
 
     ServerInfo:
       type: object
@@ -910,6 +1274,10 @@ components:
           type: array
           description: What this server can't do, and why.
           items: {$ref: "#/components/schemas/MissingFeature"}
+        problems:
+          type: array
+          description: What is wrong with the servers at the moment. Absent when nothing is known to be.
+          items: {$ref: "#/components/schemas/ServerProblem"}
         caller:
           $ref: "#/components/schemas/Caller"
     DatabaseState:
@@ -917,13 +1285,23 @@ components:
       description: "`none` when the server has no database, `unavailable` when it can't be reached or isn't ready yet."
       enum: [none, ready, unavailable]
       x-enum-varnames: [DatabaseNone, DatabaseReady, DatabaseUnavailable]
+    ServerProblem:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: >-
+            `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the
+            servers can't keep up. There can be others.
+        message: {type: string}
     MissingFeature:
       type: object
       required: [feature, reason]
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents` or `webhooks`."
+          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`."
         reason: {type: string}
     Caller:
       type: object
@@ -950,7 +1328,7 @@ components:
           description: Whether Sartor runs in it.
         workloads:
           type: integer
-          description: How many workloads in it have a Tailoring.
+          description: How many workloads in it are analyzed, with a Tailoring or because of a policy.
         openPullRequests:
           type: integer
           description: How many of these workloads have an open pull request.
@@ -1033,7 +1411,7 @@ components:
             checkedAt:
               type: string
               format: date-time
-              description: When the backend was last asked through the agent.
+              description: When Sartor last checked whether the usage can be read.
             error:
               type: string
               description: What went wrong then. Absent when all was well.
@@ -1068,8 +1446,10 @@ components:
           type: string
           description: >-
             `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when
-            a controller in the cluster keeps the server from analyzing it, or `controllerUnknown` when the agent can't
-            tell whether there is one.
+            a controller in the cluster keeps the server from analyzing it, `controllerUnknown` when the agent can't
+            tell whether there is one, `metricsUnavailable` when the usage of the workloads can't be read, for example because
+            the metrics label is wrong, or `databaseRestored` when the database is older than what Sartor did last for the
+            cluster. It then compares each Tailoring with Git before it writes, and removes the problem when that is done.
         message: {type: string}
         count: {type: integer, format: int64}
         firstAt: {type: string, format: date-time}
@@ -1100,6 +1480,74 @@ components:
             True while the database is not available. Then no cluster has `agent`, and those without a workload with a
             Tailoring are missing. `GET /clusters/{cluster}` answers with `database_unavailable` meanwhile.
 
+    MetricsSource:
+      type: string
+      description: |
+        Where the usage of the workloads is read from: from a metrics backend in the
+        cluster through its `agent`, or from the `central` one of the Atelier. `auto`
+        takes the agent if it has a backend.
+      enum: [auto, agent, central]
+      x-enum-varnames: [MetricsAuto, MetricsAgent, MetricsCentral]
+    NewCluster:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: |
+            How Sartor calls the cluster. It can't be changed. At most 63 lower case
+            letters, digits, `-` and `.`, beginning and ending with a letter or digit.
+            A cluster that Sartor already knows, for example from a Tailoring, keeps
+            its name, whatever that is. If your metrics have a cluster label with
+            another value, set `metricsLabel`.
+        metricsSource: {$ref: "#/components/schemas/MetricsSource"}
+        metricsLabel:
+          type: string
+          description: The value of the cluster label in the central metrics, if it isn't the name.
+        tokenMinutes: {$ref: "#/components/schemas/TokenMinutes"}
+    NewBootstrapToken:
+      type: object
+      additionalProperties: false
+      properties:
+        replaces:
+          type: boolean
+          default: false
+          description: Whether another cluster may take the place of the one that has the name now, for example after it was built again.
+        tokenMinutes: {$ref: "#/components/schemas/TokenMinutes"}
+    TokenMinutes:
+      type: integer
+      minimum: 1
+      maximum: 10080
+      default: 60
+      description: For how many minutes the token can be used.
+    ClusterRegistration:
+      type: object
+      required: [cluster, token, tokenExpiresAt, caHash, servers, commands]
+      properties:
+        cluster: {type: string}
+        token:
+          type: string
+          description: The bootstrap token. It works once, and can't be shown again.
+        tokenExpiresAt: {type: string, format: date-time}
+        caHash:
+          type: string
+          description: The hash of the server's certificate authority, which the agent checks.
+        servers:
+          type: array
+          description: The addresses for `--server` of the agent. Empty when the server wasn't told its own.
+          items: {type: string}
+        commands:
+          type: array
+          description: What to run in the new cluster, in this order. They contain the token.
+          items:
+            type: object
+            required: [description, command]
+            x-go-type-name: InstallCommand
+            properties:
+              description: {type: string}
+              command: {type: string}
+
     WorkloadIdentity:
       type: object
       required: [cluster, namespace, group, kind, name]
@@ -1127,7 +1575,7 @@ components:
         name: {type: string}
     State:
       type: object
-      description: A condition of the Tailoring.
+      description: A condition of the Tailoring, or of the analysis without one.
       required: [status]
       properties:
         status:
@@ -1151,21 +1599,29 @@ components:
       allOf:
         - $ref: "#/components/schemas/WorkloadIdentity"
         - type: object
-          required: [tailoring, fitProfile, fitProfileNamespace, paused, consecutiveFailures, containers, savings, autoscalers, autoscalerConflicts]
+          required: [paused, consecutiveFailures, containers, savings, autoscalers, autoscalerConflicts]
           properties:
             tailoring:
-              $ref: "#/components/schemas/TailoringRef"
+              allOf: [{$ref: "#/components/schemas/TailoringRef"}]
+              description: Absent when the workload is only analyzed because of a policy.
             otherTailorings:
               type: array
               description: Other Tailorings of the same workload. What is shown here is of the one in the cluster of the workload, and among several of the oldest one.
               items: {$ref: "#/components/schemas/TailoringRef"}
             fitProfile:
               type: string
-              description: The name of the FitProfile it is analyzed with.
+              description: The name of the FitProfile it is analyzed with. Absent without a Tailoring.
+            strategy:
+              type: string
+              description: |
+                The strategy that the policies and the override choose. Absent with a
+                Tailoring, whose FitProfile has it.
             fitProfileNamespace:
               type: string
-              description: The namespace of the FitProfile, which can be another one than that of the Tailoring.
-            paused: {type: boolean}
+              description: The namespace of the FitProfile, which can be another one than that of the Tailoring. Absent without one.
+            paused:
+              type: boolean
+              description: Whether the Tailoring is paused, or without one the override.
             targetFound:
               type: boolean
               description: Whether the last analysis found the workload. Absent before that.
@@ -1205,6 +1661,8 @@ components:
             autoscalerConflicts:
               type: integer
               description: How many conflicts there are between its autoscalers and the recommendation.
+            autoscaling:
+              $ref: "#/components/schemas/Autoscaling"
             pullRequest:
               $ref: "#/components/schemas/PullRequest"
             gitOps:
@@ -1361,6 +1819,11 @@ components:
         totals:
           allOf: [{$ref: "#/components/schemas/Amounts"}]
           description: The savings on all pages.
+        convertedTotals:
+          allOf: [{$ref: "#/components/schemas/Amounts"}]
+          description: |
+            What `totals` would be with every `convertible` target converted, which can
+            be less. Only with the filter `convertible=true`.
         pricing: {$ref: "#/components/schemas/Pricing"}
 
     WorkloadDetail:
@@ -1404,18 +1867,6 @@ components:
               type: integer
               format: int32
               description: The confidence that `auto` needs.
-    WriteBack:
-      type: object
-      description: Where the values are in Git, as in `spec.writeBack` of the Tailoring. The repository is without credentials.
-      required: [type, repository, path]
-      additionalProperties: true
-      x-go-type: autoscalingv1alpha1.WriteBackConfig
-      x-go-type-import: *types
-      properties:
-        type: {type: string}
-        repository: {type: string}
-        branch: {type: string}
-        path: {type: string}
     Condition:
       type: object
       required: [type, status, lastTransitionTime, reason, message]
@@ -1428,6 +1879,153 @@ components:
         lastTransitionTime: {type: string, format: date-time, nullable: true}
         reason: {type: string}
         message: {type: string}
+    Autoscaling:
+      type: object
+      description: |
+        What replacing the percentage targets for cpu and memory with fixed values
+        would allow, whether that is turned on or not. Absent when no HPA or
+        ScaledObject scales the workload on cpu or memory, and before the first analysis.
+      required: [utilizationTargets, cpuRequestFloor, targets]
+      properties:
+        utilizationTargets: {$ref: "#/components/schemas/UtilizationTargetMode"}
+        cpuRequestFloor: {$ref: "#/components/schemas/CPURequestFloor"}
+        message:
+          type: string
+          description: Why nothing is converted although it is turned on, such as when write-back to Git is off.
+        targets:
+          type: array
+          items: {$ref: "#/components/schemas/AutoscalingTarget"}
+        containers:
+          type: array
+          description: |
+            The values that the containers would get with the conversion, only for the
+            resources whose targets are `convertible`. The recommendation has those
+            without it. These can be higher, because the cpu request then doesn't go
+            below the usage at which pods are added. They are also at most
+            `maxChangePercent` away from the current values where they are sized from
+            usage. The recommendation for a percentage target isn't limited like that,
+            only what is written to Git.
+          items:
+            type: object
+            required: [name, recommended]
+            x-go-type: autoscalingv1alpha1.ConversionContainer
+            x-go-type-import: *types
+            properties:
+              name: {type: string}
+              recommended: {$ref: "#/components/schemas/ContainerResources"}
+        savings:
+          type: object
+          description: |
+            What the workload would save with the conversion, for all replicas
+            together. It replaces `savings` of the workload and isn't added to it. It
+            can be less than that: the conversion is for not scaling earlier.
+            All containers that count there count here: those in `containers` with
+            the values from there, the others with their recommendation. Negative
+            when the requests go up in total. Absent when nothing is `convertible`,
+            or when the workload isn't included in the savings.
+          required: [replicas]
+          x-go-type-name: AutoscalingSavings
+          properties:
+            replicas: {type: integer, format: int32, description: The same number as `replicas` of the workload.}
+            cpuCores:
+              type: number
+              format: double
+              description: |
+                Replaces `savings.cpu.netCores` of the workload. Absent when no cpu
+                target is `convertible`, so that number stays.
+            memoryGiB:
+              type: number
+              format: double
+              description: |
+                Replaces `savings.memory.netGiB` of the workload. Absent when no memory
+                target is `convertible`, so that number stays.
+            cost:
+              allOf: [{$ref: "#/components/schemas/Cost"}]
+              description: |
+                Replaces `savings.cost` of the workload, for cpu and memory together. A
+                resource without a `convertible` target counts with its recommendation.
+                Absent when there is no price.
+    AutoscalingTarget:
+      type: object
+      description: A cpu or memory target of an HPA or ScaledObject.
+      required: [autoscaler, resource, before, state]
+      properties:
+        autoscaler:
+          type: object
+          description: The object that has the target. For the HPA that KEDA generates, that is the ScaledObject.
+          required: [kind, name]
+          x-go-type-name: AutoscalerRef
+          properties:
+            kind: {type: string, description: "`HorizontalPodAutoscaler` or `ScaledObject`."}
+            name: {type: string}
+        resource: {type: string, enum: [cpu, memory]}
+        container:
+          type: string
+          description: Set when the target is for one container. Otherwise it is for the whole pod.
+        before: {$ref: "#/components/schemas/AutoscalingTargetValue"}
+        after:
+          allOf: [{$ref: "#/components/schemas/AutoscalingTargetValue"}]
+          description: The fixed value that stands for the same usage. Absent when it isn't known, and for `fixed`.
+        requestBase:
+          type: string
+          description: The request that the percentage refers to, of a whole running pod with its sidecars or of `container`.
+        state:
+          type: string
+          description: |
+            `convertible` when converting would allow a lower request than the current
+            one, which can still be higher than the recommendation, `notConvertible`
+            or `waiting` with a `reason`, `fixed` when it is a fixed value already, and
+            `converted` when the recommendation includes the conversion, which a pull
+            request then writes together with the requests.
+          enum: [converted, convertible, notConvertible, waiting, fixed]
+        reason:
+          type: string
+          description: |
+            Not convertible: `ContainerWithoutRequest`, `VPAActive`,
+            `SeveralAutoscalers`, `OwnedByOtherTool`, `NotLowered` when the request
+            wouldn't go down, `LimitTooLow` when a limit or guardrail leaves too little
+            room, `FixedReplicas`, `UnsupportedKind` or `MetricsOnly`.
+            Only with `convert`, because of the file in Git: `AutoscalerNotInGit` when it
+            isn't known where the target is, `PercentageOnly` when the Helm chart only
+            takes a percentage, `ListNotInFile` when the file lacks the list of targets,
+            `OldAPIVersion`, `SharedFile` when other workloads get their target from the
+            same place, or `NotEditable`, such as for a value from a variable.
+            Waiting: `RolloutInProgress`, `Paused`, `NoRunningPods`,
+            `RequestNotConfirmed` when the numbers of the autoscaler don't confirm
+            `requestBase`, `GitDiffersFromCluster` when Git has another target than the
+            cluster, or `GitUnavailable`. There can be others.
+        message: {type: string}
+    AutoscalingTargetValue:
+      type: object
+      description: One of the two is set.
+      x-go-type: autoscalingv1alpha1.TargetValue
+      x-go-type-import: *types
+      properties:
+        averageUtilization: {type: integer, format: int32, description: In percent of the request.}
+        averageValue: {type: string, description: "The usage per pod, such as `700m`."}
+    UtilizationTargetMode:
+      type: string
+      description: |
+        `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
+        `convert` replaces them with the amount they stand for, so that lower requests
+        don't make the workload scale earlier. The cpu request then doesn't go below
+        that amount, so `convert` can also recommend more than `keep`, mostly for
+        nearly idle workloads. The change happens in Git, in the same commit as the
+        requests. When it isn't possible, the workload is sized as with `keep`, and
+        `autoscaling` of the workload says why.
+      enum: [keep, convert]
+      x-go-type: autoscalingv1alpha1.UtilizationTargetMode
+      x-go-type-import: *types
+    CPURequestFloor:
+      type: string
+      description: |
+        `scalingPoint` keeps the cpu request at or above the usage at which pods are
+        added, but not above the request now. `usage` sizes it from the usage only.
+        For targets that Sartor didn't convert, `scalingPoint` only applies when it is
+        set, or with `utilizationTargets: convert`.
+      enum: [scalingPoint, usage]
+      x-go-type: autoscalingv1alpha1.CPURequestFloor
+      x-go-type-import: *types
     Autoscaler:
       type: object
       required: [kind]
@@ -1452,10 +2050,12 @@ components:
 
     Recommendation:
       type: object
-      required: [workload, tailoring, containers, estimatedSaving, reason, applicable]
+      required: [workload, containers, estimatedSaving, reason, applicable]
       properties:
         workload: {$ref: "#/components/schemas/WorkloadIdentity"}
-        tailoring: {$ref: "#/components/schemas/TailoringRef"}
+        tailoring:
+          allOf: [{$ref: "#/components/schemas/TailoringRef"}]
+          description: Absent when the workload has none.
         analyzedAt: {type: string, format: date-time}
         analysisWindow: {type: string, description: "How much usage was analyzed, as a Go duration."}
         strategy: {type: string}
@@ -1481,7 +2081,11 @@ components:
           description: Whether it can be written to Git now.
         notApplicableReason:
           type: string
-          description: Such as `paused`, or `recommendOnly` when the server analyzes the cluster, which doesn't write to Git yet.
+          description: |
+            Such as `paused`, or `recommendOnly` when the server analyzes the cluster and
+            doesn't write to Git. What stopped the last analysis from writing is also
+            here: `optedOut`, `guardrailConflict`, `namespaceUnknown`, `superseded` or
+            `controllerPullRequest`.
         notApplicableMessage: {type: string}
         pullRequest: {$ref: "#/components/schemas/PullRequest"}
         explanation:
@@ -1679,13 +2283,66 @@ components:
       type: string
       enum: [open, merged, closed]
       x-enum-varnames: [ChangeOpen, ChangeMerged, ChangeClosed]
+    ChangePhase:
+      type: string
+      description: |
+        How far a change is.
+
+        - `proposed`: There is no pull request yet. `waitingFor` says why.
+        - `opened`: The pull request is open.
+        - `merged`: The new values aren't in the cluster yet.
+        - `rolledOut`: The pods have the new values, and Sartor watches them.
+        - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
+          when the values never arrived.
+        - `closed`, `ignored`: The pull request was closed without merging it.
+          `ignored` when it has the label `sartor-ignore`, so there won't be another.
+        - `withdrawn`: The change was given up before there was a pull request.
+
+        There can be others, for example between `proposed` and `opened`.
+      enum: [proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn]
+      x-enum-varnames:
+        - PhaseProposed
+        - PhaseOpened
+        - PhaseMerged
+        - PhaseRolledOut
+        - PhaseVerified
+        - PhaseRegressed
+        - PhaseInconclusive
+        - PhaseClosed
+        - PhaseIgnored
+        - PhaseWithdrawn
+    ChangeWait:
+      type: object
+      description: What the change waits for, if Sartor can't go on at the moment.
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`, or
+            `controllerPullRequest` while one that a controller opened is still
+            open. There can be others.
+        message: {type: string}
+        until:
+          type: string
+          format: date-time
+          description: When Sartor tries again, if that is known.
     Change:
       type: object
-      required: [id, workload, tailoring, number, state, createdAt, before, written]
+      description: |
+        A change of the requests and limits of a workload in Git, usually a pull or
+        merge request. `number`, `url` and `state` are absent until that exists.
+      required: [id, workload, phase, createdAt, before, written]
       properties:
         id: {type: string}
         workload: {$ref: "#/components/schemas/WorkloadIdentity"}
-        tailoring: {$ref: "#/components/schemas/TailoringRef"}
+        tailoring:
+          allOf: [{$ref: "#/components/schemas/TailoringRef"}]
+          description: Absent when the workload has none.
+        phase: {$ref: "#/components/schemas/ChangePhase"}
+        message: {type: string, description: "Why the change was withdrawn; absent otherwise."}
+        waitingFor: {$ref: "#/components/schemas/ChangeWait"}
+        requestedBy: {$ref: "#/components/schemas/AuditActor"}
         provider: {type: string, description: "The Git provider, such as `github` or `gitlab`."}
         number: {type: integer}
         url: {type: string}
@@ -1696,7 +2353,7 @@ components:
         rolledOutAt:
           type: string
           format: date-time
-          description: When the new values were first seen in the cluster.
+          description: When the new values were first seen in the cluster, including the scaling targets.
         replicas: {type: integer, format: int32}
         podSecondsPerDay: {type: integer, format: int64}
         before:
@@ -1707,6 +2364,23 @@ components:
           type: array
           description: The resources that Sartor wrote.
           items: {$ref: "#/components/schemas/NamedResources"}
+        autoscaling:
+          type: object
+          description: |
+            The scaling targets that the change converts, in the same commit as the
+            resources. Absent when it changes none.
+          required: [path, targets]
+          x-go-type-name: ChangeAutoscaling
+          properties:
+            path: {type: string, description: "The file with the targets, which can be another one than that of the resources."}
+            targets:
+              type: array
+              description: With `before` and `after`. The state is `converted`.
+              items: {$ref: "#/components/schemas/AutoscalingTarget"}
+            liveAt:
+              type: string
+              format: date-time
+              description: When all of them were first seen in the cluster.
         baseline:
           type: array
           description: The signals of the containers before the change, to compare with those in `verification`.
@@ -1721,6 +2395,28 @@ components:
           x-go-type-import: *types
           properties:
             phase: {type: string}
+    ChangeDetail:
+      allOf:
+        - $ref: "#/components/schemas/Change"
+        - type: object
+          required: [events]
+          properties:
+            events:
+              type: array
+              description: |
+                What happened to it, the oldest first. `closed`, `ignored` and an
+                `opened` after them have the time when Sartor noticed it, and are
+                missing without a database, if that was before it had audit events, or if a
+                controller that the server has replaced knew it first.
+              items: {$ref: "#/components/schemas/ChangeEvent"}
+    ChangeEvent:
+      type: object
+      required: [time, phase, actor]
+      properties:
+        time: {type: string, format: date-time}
+        phase: {$ref: "#/components/schemas/ChangePhase"}
+        actor: {$ref: "#/components/schemas/AuditActor"}
+        message: {type: string, description: "More about it, such as why a change was `withdrawn`."}
     NamedResources:
       type: object
       required: [name]
@@ -1732,12 +2428,525 @@ components:
         limits: {$ref: "#/components/schemas/ResourceValues"}
     ChangeList:
       type: object
-      required: [items]
+      required: [items, total, phases]
       properties:
+        total: {type: integer, description: How many changes match on all pages.}
+        phases:
+          type: object
+          description: How many of them are in each phase. Phases without any are left out.
+          additionalProperties: {type: integer}
         items:
           type: array
           items: {$ref: "#/components/schemas/Change"}
         nextPageToken: {type: string, description: Absent on the last page.}
+
+    PolicyMode:
+      x-go-type: policies.Mode
+      x-go-type-import: &policies {path: github.com/sartorproj/sartor/internal/policies}
+      type: string
+      description: |
+        `recommend` never writes to Git, `write` opens pull requests. Of several
+        policies, the one with the highest priority that has a mode decides.
+        `write` can't turn on what a Tailoring, an override, or an annotation of
+        the workload turned off.
+        So `recommend` in a policy with a lower priority doesn't protect a workload.
+      enum: [recommend, write]
+    WorkloadSelector:
+      x-go-type: policies.Selector
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      description: |
+        Workloads that match all of these. In names, `*` stands for any characters,
+        and what is left out matches everything.
+      properties:
+        clusters: {type: array, minItems: 1, maxItems: 100, items: {type: string}}
+        namespaces: {type: array, minItems: 1, maxItems: 100, items: {type: string}}
+        kinds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: As `Kind` or `Kind.group`.
+          items: {type: string}
+        names: {type: array, minItems: 1, maxItems: 100, items: {type: string}}
+    PolicyScope:
+      x-go-type: policies.Scope
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      description: The workloads that match any of `include` and none of `exclude`.
+      properties:
+        include:
+          type: array
+          description: Everything when it is left out.
+          minItems: 1
+          maxItems: 50
+          items: {$ref: "#/components/schemas/WorkloadSelector"}
+        exclude:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: {$ref: "#/components/schemas/WorkloadSelector"}
+        otherClusters:
+          type: boolean
+          readOnly: true
+          description: True when the policy also names clusters that the caller can't see.
+    SizingSettings:
+      x-go-type: policies.Settings
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      description: How to size a workload. What is left out is decided by the next policy, or the Atelier.
+      properties:
+        strategy:
+          type: string
+          description: A name from `/strategies`. Only for workloads without a Tailoring, because these have a Fit Profile.
+        strategyParameters:
+          type: object
+          description: The parameters of `strategy`, which has to be set too.
+          additionalProperties: true
+        fitProfileMode:
+          type: string
+          description: "`auto` uses the strategy that suits the usage of the workload, `recommend` only names it."
+          enum: [recommend, auto]
+        fitProfileMinConfidence:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 100
+          description: The confidence, in percent, from which `auto` changes the strategy.
+        analysisWindow:
+          type: string
+          description: How much usage to analyze, such as `7d` or `36h`.
+        excludeContainers:
+          type: array
+          description: The containers to leave as they are.
+          minItems: 1
+          maxItems: 64
+          items: {type: string}
+        recommendationPolicy: {$ref: "#/components/schemas/RecommendationPolicy"}
+        autoscaling: {$ref: "#/components/schemas/AutoscalingSettings"}
+        minChangePercent:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+          description: How much a value has to change, in percent, before there is a pull request.
+        cooldownPeriod:
+          type: string
+          description: The time between two pull requests for a workload, such as `7d`.
+    AutoscalingSettings:
+      x-go-type: policies.Autoscaling
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      description: As `spec.autoscaling` of a Tailoring. Each value is decided on its own.
+      properties:
+        utilizationTargets: {$ref: "#/components/schemas/UtilizationTargetMode"}
+        cpuRequestFloor: {$ref: "#/components/schemas/CPURequestFloor"}
+    RecommendationPolicy:
+      x-go-type: policies.RecommendationPolicy
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      description: As `spec.recommendationPolicy` of a Tailoring. Each value is decided on its own.
+      properties:
+        limits:
+          type: object
+          additionalProperties: false
+          properties:
+            memory: {type: string, enum: [limit-equals-request, request-plus-headroom]}
+            memoryHeadroomPercent: {type: integer, format: int32, minimum: 0, maximum: 1000}
+            cpu: {type: string, enum: [no-limit, limit-ratio]}
+            cpuLimitRatio: {type: string, description: "A multiple of the request, such as `1.5`."}
+        memoryRequestPercentile: {type: integer, format: int32, minimum: 50, maximum: 100}
+        runtimeMemoryCap:
+          type: object
+          additionalProperties: false
+          properties:
+            enabled: {type: boolean}
+            overheadPercent: {type: integer, format: int32, minimum: 0, maximum: 1000}
+            minOverhead: {type: string}
+    Guardrails:
+      x-go-type: policies.Guardrails
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      description: |
+        Limits for what Sartor recommends and writes. Those of all matching policies
+        apply, whatever their priority, and a Tailoring can't loosen them.
+      properties:
+        minCPU: {type: string, description: "The lowest request of a container, such as `50m`."}
+        minMemory: {type: string}
+        maxCPU: {type: string, description: The highest request of a container.}
+        maxMemory: {type: string}
+        maxChangePercent:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 99
+          description: How far one change can move a request or limit, up or down, in percent of its value now.
+    PolicyInput:
+      x-go-type: policies.Content
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      required: [priority]
+      properties:
+        description: {type: string, maxLength: 1000}
+        priority:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000000
+          description: The highest one wins. Each policy has another one.
+        enabled:
+          type: boolean
+          default: true
+          description: A policy that isn't enabled does nothing.
+        scope: {$ref: "#/components/schemas/PolicyScope"}
+        mode: {$ref: "#/components/schemas/PolicyMode"}
+        preset:
+          type: string
+          description: |
+            A name from `/policy-presets`. It has the settings and guardrails that
+            the policy leaves out.
+        settings: {$ref: "#/components/schemas/SizingSettings"}
+        guardrails: {$ref: "#/components/schemas/Guardrails"}
+    Policy:
+      type: object
+      required: [name, priority, enabled, scope, settings, guardrails, revision, createdAt, updatedAt, createdBy, updatedBy]
+      properties:
+        description: {type: string, maxLength: 1000}
+        priority:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000000
+          description: The highest one wins. Each policy has another one.
+        enabled:
+          type: boolean
+          default: true
+          description: A policy that isn't enabled does nothing.
+        scope: {$ref: "#/components/schemas/PolicyScope"}
+        mode: {$ref: "#/components/schemas/PolicyMode"}
+        preset:
+          type: string
+          description: |
+            A name from `/policy-presets`. It has the settings and guardrails that
+            the policy leaves out.
+        settings: {$ref: "#/components/schemas/SizingSettings"}
+        guardrails: {$ref: "#/components/schemas/Guardrails"}
+        name: {type: string}
+        revision:
+          type: integer
+          format: int64
+          description: The number in the `ETag`.
+        matching:
+          type: integer
+          description: |
+            How many workloads the policy selects in the clusters that the caller
+            can see, whether it is enabled or not. Only in the list.
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/AuditActor"}
+        updatedBy: {$ref: "#/components/schemas/AuditActor"}
+    PolicyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Policy"}
+    PolicyPreset:
+      x-go-type: policies.Preset
+      x-go-type-import: *policies
+      type: object
+      required: [name, description, settings, guardrails]
+      properties:
+        name: {type: string}
+        description: {type: string}
+        settings: {$ref: "#/components/schemas/SizingSettings"}
+        guardrails: {$ref: "#/components/schemas/Guardrails"}
+    PolicyPresetList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/PolicyPreset"}
+    PolicyPreviewInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: The policy to create, replace or delete.
+        policy:
+          allOf: [{$ref: "#/components/schemas/PolicyInput"}]
+          description: What it would be. Leave it out to see what happens without the policy.
+    PolicyPreview:
+      type: object
+      required: [matching, changed, items]
+      properties:
+        matching:
+          type: integer
+          description: How many workloads the policy would apply to.
+        changed:
+          type: integer
+          description: How many workloads would get other settings, also those it no longer applies to.
+        items:
+          type: array
+          description: The first 200 workloads that would change, sorted by workload.
+          items:
+            type: object
+            required: [workload, changes]
+            x-go-type-name: PolicyPreviewItem
+            properties:
+              workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+              changes:
+                type: array
+                items: {$ref: "#/components/schemas/SettingChange"}
+    SettingChange:
+      x-go-type: policies.Difference
+      x-go-type-import: *policies
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: |
+            As in `EffectiveSettings`, with `guardrails.` before the name of a
+            guardrail, or `writes` for whether the settings allow pull requests.
+        before: {$ref: "#/components/schemas/SettingValue"}
+        after: {$ref: "#/components/schemas/SettingValue"}
+    OverridePreviewInput:
+      type: object
+      additionalProperties: false
+      properties:
+        override:
+          allOf: [{$ref: "#/components/schemas/OverrideInput"}]
+          description: What it would be. Leave it out to see what happens without the override.
+    OverridePreview:
+      type: object
+      required: [workload, changes]
+      properties:
+        workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+        changes:
+          type: array
+          description: The settings that would change, sorted by name.
+          items: {$ref: "#/components/schemas/SettingChange"}
+    OverrideInput:
+      x-go-type: policies.OverrideContent
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 1000
+          description: Why the workload is different, for those who read it later.
+        paused:
+          type: boolean
+          default: false
+          description: True for no pull requests. False doesn't turn on what something else turned off.
+        settings: {$ref: "#/components/schemas/SizingSettings"}
+        writeBack: {$ref: "#/components/schemas/WriteBack"}
+    Override:
+      type: object
+      required: [workload, paused, settings, revision, createdAt, updatedAt, createdBy, updatedBy]
+      properties:
+        reason:
+          type: string
+          maxLength: 1000
+          description: Why the workload is different, for those who read it later.
+        paused:
+          type: boolean
+          default: false
+          description: True for no pull requests. False doesn't turn on what something else turned off.
+        settings: {$ref: "#/components/schemas/SizingSettings"}
+        writeBack: {$ref: "#/components/schemas/WriteBack"}
+        workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+        revision:
+          type: integer
+          format: int64
+          description: The number in the `ETag`.
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/AuditActor"}
+        updatedBy: {$ref: "#/components/schemas/AuditActor"}
+    OverrideList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Override"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+    WriteBack:
+      type: object
+      description: |
+        The file in Git that has the resources of the workload, as `spec.writeBack`
+        of a Tailoring. An override can only have it for a workload without a
+        Tailoring, and is ignored when one is added later. The repository is without credentials.
+      required: [repository, path, type]
+      x-go-type: autoscalingv1alpha1.WriteBackConfig
+      x-go-type-import: *types
+      properties:
+        repository: {type: string, description: "Such as `github.com/org/repo`."}
+        branch: {type: string, description: The branch to merge into. By default that of the Atelier.}
+        path: {type: string}
+        type: {type: string, enum: [raw, helm, kustomize, flux-helmrelease, flux-kustomization]}
+        helmValuePath: {type: string}
+        containers:
+          type: array
+          items:
+            type: object
+            required: [name, valuePath]
+            properties:
+              name: {type: string}
+              valuePath: {type: string}
+        flux:
+          type: object
+          properties:
+            name: {type: string}
+            namespace: {type: string}
+            valuesConfigMap:
+              type: object
+              description: The ConfigMap in the file that has the values, if the HelmRelease gets them with `valuesFrom`.
+              required: [name]
+              properties:
+                name: {type: string}
+                key: {type: string, default: values.yaml}
+        includeInitContainers: {type: boolean}
+        autoscaler:
+          type: object
+          description: |
+            Where the HorizontalPodAutoscaler or ScaledObject is, for
+            `utilizationTargets: convert`. Without it, it is looked for in the file at
+            `path`. For Helm values it is always needed.
+          properties:
+            path: {type: string, description: The file. By default that of the resources.}
+            helmValuePath:
+              type: string
+              description: |
+                Where the Helm values have the list of metrics or triggers, such as
+                `autoscaling.metrics`. Without it, the file has the manifest.
+    SettingSource:
+      x-go-type: policies.Source
+      x-go-type-import: *policies
+      type: object
+      description: Where a value comes from.
+      required: [type]
+      properties:
+        type:
+          type: string
+          description: |
+            `tailoring`, `fitProfile`, `override`, `policy`, `atelier`, `default` for
+            what is built into Sartor, or `workload` and `namespace` for an
+            annotation. There can be others.
+        name:
+          type: string
+          description: Of the Tailoring, Fit Profile, policy or Atelier.
+        namespace: {type: string}
+        cluster: {type: string}
+        preset:
+          type: string
+          description: The preset of the policy, if the value is from there.
+    SettingValue:
+      x-go-type: policies.Value
+      x-go-type-import: *policies
+      type: object
+      required: [value, source]
+      properties:
+        value:
+          description: |
+            A string, number, boolean, list or object, as in `SizingSettings` or
+            `Guardrails`.
+        source: {$ref: "#/components/schemas/SettingSource"}
+    EffectiveSetting:
+      x-go-type: policies.Setting
+      x-go-type-import: *policies
+      type: object
+      required: [name, value, source, overrode]
+      properties:
+        name:
+          type: string
+          description: |
+            The name in `SizingSettings` or `Guardrails`, with dots for what is
+            nested, as in `recommendationPolicy.limits.cpu`.
+        value:
+          description: The value that applies.
+        source: {$ref: "#/components/schemas/SettingSource"}
+        overrode:
+          type: array
+          description: The values that would apply without this one, the next first.
+          items: {$ref: "#/components/schemas/SettingValue"}
+    EffectiveSettings:
+      type: object
+      required: [workload, policies, writes, settings, guardrails]
+      properties:
+        workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+        tailoring:
+          allOf: [{$ref: "#/components/schemas/TailoringRef"}]
+          description: The Tailoring that decides. Absent when the workload has none.
+        policies:
+          type: array
+          description: The policies that apply to the workload, the highest priority first.
+          items:
+            type: object
+            required: [name, priority]
+            x-go-type-name: AppliedPolicy
+            properties:
+              name: {type: string}
+              priority: {type: integer, format: int32}
+              mode: {$ref: "#/components/schemas/PolicyMode"}
+        writes:
+          type: object
+          description: Whether Sartor opens pull requests for the workload.
+          required: [enabled, blockedBy]
+          x-go-type-name: EffectiveWrites
+          properties:
+            enabled: {type: boolean}
+            blockedBy:
+              type: array
+              description: Everything that stops them. Empty when they are enabled.
+              items:
+                type: object
+                required: [code, message]
+                x-go-type: policies.Block
+                x-go-type-import: *policies
+                properties:
+                  code:
+                    type: string
+                    description: |
+                      `optedOut` by an annotation of the workload or its namespace,
+                      `paused` by its Tailoring or override, `recommendOnly` by a
+                      policy, `guardrailConflict` when no value fits all guardrails,
+                      `noFile` when Sartor doesn't know the file in Git,
+                      `noTailoring` when no policy applies either, so that the
+                      workload isn't analyzed,
+                      `writesDisabled` for this server, `ignored` by the label
+                      of the last pull request, `clusterUnavailable`,
+                      or `controllerRunning` while a controller in a cluster does the
+                      analysis, which knows neither policies nor overrides. There
+                      can be others.
+                  message: {type: string}
+                  source: {$ref: "#/components/schemas/SettingSource"}
+            writeBack: {$ref: "#/components/schemas/WriteBack"}
+            writeBackSource: {$ref: "#/components/schemas/SettingSource"}
+        settings:
+          type: array
+          description: All settings that have a value, sorted by name.
+          items: {$ref: "#/components/schemas/EffectiveSetting"}
+        guardrails:
+          type: array
+          description: |
+            The guardrails that apply, sorted by name. `overrode` has those that don't
+            count. `maxChangePercent` always has a value, also one that a strategy, the
+            Atelier or the default sets. From 100 on it is no limit, neither up nor down.
+          items: {$ref: "#/components/schemas/EffectiveSetting"}
 
     Pricing:
       type: object
@@ -1788,10 +2997,10 @@ components:
           properties:
             cluster: {type: string}
             namespace: {type: string}
-            tailorings: {type: integer}
+            tailorings: {type: integer, description: Also counts workloads that are analyzed without one.}
     SavingsCounts:
       type: object
-      description: How many Tailorings count, and why others don't.
+      description: How many of the analyzed workloads count, also those without a Tailoring, and why others don't.
       required: [total, included, skippedNoAnalysis, skippedTargetNotFound, skippedNoReplicas, skippedNoCurrentRequest]
       x-go-type: service.SavingsCounts
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
@@ -1819,13 +3028,13 @@ components:
         pricing: {$ref: "#/components/schemas/Pricing"}
     ContainerGain:
       type: object
-      required: [cluster, namespace, tailoring, workloadKind, workloadName, workloadNamespace, container, replicas]
+      required: [cluster, namespace, workloadKind, workloadName, workloadNamespace, container, replicas]
       x-go-type: service.ContainerGain
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
       properties:
         cluster: {type: string}
-        namespace: {type: string, description: The namespace of the Tailoring.}
-        tailoring: {type: string}
+        namespace: {type: string, description: "The namespace of the Tailoring, or without one that of the workload."}
+        tailoring: {type: string, description: Absent when the workload has none.}
         workloadKind: {type: string}
         workloadGroup: {type: string, description: "The API group of the kind, absent when it is `apps`."}
         workloadComponent: {type: string}
@@ -1886,11 +3095,14 @@ components:
           description: The merged changes, newest first.
           items:
             type: object
-            required: [cluster, namespace, tailoring, prNumber, phase]
+            required: [cluster, namespace, prNumber, phase]
             properties:
               cluster: {type: string}
-              namespace: {type: string, description: The namespace of the Tailoring.}
-              tailoring: {type: string}
+              namespace: {type: string, description: "The namespace of the Tailoring, or without one that of the workload."}
+              tailoring: {type: string, description: Absent when the workload has none.}
+              workload:
+                allOf: [{$ref: "#/components/schemas/WorkloadIdentity"}]
+                description: Only without a Tailoring.
               provider: {type: string}
               prNumber: {type: integer}
               prUrl: {type: string}
@@ -1934,7 +3146,7 @@ components:
           description: The merged changes, oldest first.
           items:
             type: object
-            required: [time, type, number, cluster, namespace, tailoring, verification]
+            required: [time, type, number, cluster, namespace, verification]
             properties:
               time: {type: string, format: date-time}
               type: {type: string}
@@ -1942,8 +3154,11 @@ components:
               number: {type: integer}
               url: {type: string}
               cluster: {type: string}
-              namespace: {type: string, description: The namespace of the Tailoring.}
-              tailoring: {type: string}
+              namespace: {type: string, description: "The namespace of the Tailoring, or without one that of the workload."}
+              tailoring: {type: string, description: Absent when the workload has none.}
+              workload:
+                allOf: [{$ref: "#/components/schemas/WorkloadIdentity"}]
+                description: Only without a Tailoring.
               cpuCores: {type: number, description: By how much the requests changed. Negative when they went down.}
               memoryGiB: {type: number}
               verification: {type: string}
@@ -2262,6 +3477,12 @@ components:
           properties:
             cooldownPeriod: {type: string}
             minChangePercent: {type: integer, format: int32}
+            maxChangePercent:
+              type: integer
+              format: int32
+              description: |
+                How far one pull request moves a value, up or down, where nobody chose
+                it for the workload. 100 is no limit, and 50 the default.
             baseBranch: {type: string}
             branchPrefix: {type: string}
             labels:
@@ -2434,7 +3655,7 @@ components:
       properties:
         type:
           type: string
-          description: "`apiKey`, `argocdApplication`, `change`, `cluster`, `webhook` or `workload`. There can be others."
+          description: "`apiKey`, `argocdApplication`, `change`, `cluster`, `policy`, `webhook` or `workload`. There can be others."
         id: {type: string}
         cluster:
           type: string
@@ -2466,6 +3687,9 @@ components:
             - `argocd.sync` and `argocd.refresh`: Argo CD was asked to do this.
             - `recommendation.apply`: A recommendation was written to Git with MCP.
             - `webhook.create`, `webhook.update`, `webhook.delete` and `webhook.test`
+            - `policy.create`, `policy.update` and `policy.delete`
+            - `override.create`, `override.update` and `override.delete`: the
+              override of a workload.
             - `change.opened`, `change.reopened`, `change.merged`, `change.closed`,
               `change.verified`, `change.regressed` and `change.inconclusive`:
               This happened to a pull or merge request that Sartor opened, or

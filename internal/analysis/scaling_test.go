@@ -41,7 +41,7 @@ func TestHorizontalAndVerticalAutoscalers(t *testing.T) {
 		{Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: "lonely", MinReplicas: int32p(0)},
 		{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: "web", UpdateMode: "Auto"},
 	}
-	h := horizontalAutoscalers(detected)
+	h := horizontalAutoscalers(&WorkloadView{Autoscalers: detected})
 	require.Len(t, h, 2, "a ScaledObject whose HPA was detected is not counted twice")
 	assert.Equal(t, "keda-hpa-web", h[0].Name)
 	assert.Equal(t, int32(9), *h[0].MaxReplicas)
@@ -101,6 +101,7 @@ func TestApplyScaling(t *testing.T) {
 	t.Run("other write-back types only recommend the bounds", func(t *testing.T) {
 		f := &fakeSignals{signals: spiky}
 		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeHelm, vpaView), metrics, scalingRecs(), &safetyState{}, logr.Discard())
+		limitVPA(s, autoscalingv1alpha1.WriteBackTypeHelm)
 		require.Len(t, s.VPA, 1)
 		assert.False(t, s.VPA[0].WriteBack)
 		assert.Contains(t, s.VPA[0].Reason, "Only raw write-back edits VPA objects")

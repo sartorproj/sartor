@@ -25,7 +25,9 @@ import (
 	"github.com/sartorproj/sartor/internal/scan"
 )
 
-type gpuReportInput struct{}
+type gpuReportInput struct {
+	Cluster string `json:"cluster,omitempty" jsonschema:"Cluster whose scan is wanted. Omit it for the one this server runs in. A scan has every cluster in the metrics it reads."`
+}
 
 // MCPGPUReport is the get_gpu_report result.
 type MCPGPUReport struct {
@@ -50,13 +52,13 @@ func (h *Handler) addGPUReportTool(server *mcp.Server) {
 			"replaced. efficiency is GPU hours that become free on nodes that stay, which doesn't lower the bill: never " +
 			"report it as money. Do not add the amounts to CPU and memory savings, because they overlap. " +
 			"Nothing is applied. Needs a server with --auto-discover.",
-		InputSchema: mustInputSchema[gpuReportInput](nil),
+		InputSchema: mustInputSchema[gpuReportInput](h.withoutCluster),
 		Annotations: readOnlyAnnotations("Get GPU report"),
 	}, h.mcpGetGPUReport)
 }
 
-func (h *Handler) mcpGetGPUReport(context.Context, *mcp.CallToolRequest, gpuReportInput) (*mcp.CallToolResult, any, error) {
-	report, err := h.service.DiscoveryReport()
+func (h *Handler) mcpGetGPUReport(ctx context.Context, _ *mcp.CallToolRequest, in gpuReportInput) (*mcp.CallToolResult, any, error) {
+	report, err := h.gpuReport(ctx, in.Cluster)
 	if err != nil {
 		return nil, nil, err
 	}

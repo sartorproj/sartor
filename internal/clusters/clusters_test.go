@@ -142,12 +142,38 @@ func requireRefusal(t *testing.T, err error, want agentv1.RefusalReason) (messag
 	return r.Message, r.MinimumVersion
 }
 
+func TestStore_Names(t *testing.T) {
+	f := newFixture(t)
+	var wrong *NameError
+	unknown := append([]string{
+		"BAD!", "Shop", "a b", "it's", `"a"`, "$(id)", "`id`", "a/b", "..", "a..b", "../a", ".a", "a.", "-a", "a_b", "é", strings.Repeat("x", 64),
+	}, impossible...)
+	for _, bad := range unknown {
+		require.ErrorAs(t, f.Create(t.Context(), bad, creator), &wrong, "%q", bad)
+		_, err := f.Setup(t.Context(), bad, creator, time.Hour, nil)
+		require.ErrorAs(t, err, &wrong, "%q", bad)
+		_, _, err = f.Add(t.Context(), New{Name: bad, TokenLifetime: time.Hour}, creator)
+		require.ErrorAs(t, err, &wrong, "%q", bad)
+	}
+	for _, good := range []string{"a", "eu-1.example", "0", strings.Repeat("x", 63)} {
+		require.NoError(t, f.Create(t.Context(), good, creator), good)
+		require.NoError(t, f.Remove(t.Context(), good, creator))
+	}
+	// Tailorings and --cluster-name can have brought these.
+	for _, known := range []string{"arn:aws:eks:eu-west-1:123:cluster/Prod", "Prod EU", "prod_eu"} {
+		f.exec("INSERT INTO clusters (name) VALUES ('" + known + "')")
+		require.NoError(t, f.Create(t.Context(), known, creator), known)
+		require.ErrorIs(t, f.Create(t.Context(), known, creator), ErrExists)
+		require.NoError(t, f.Remove(t.Context(), known, creator))
+	}
+}
+
+// impossible are names that a known cluster can't have either.
+var impossible = []string{"", " shop", "shop\n", "a\x00b", strings.Repeat("x", 254)}
+
 func TestStore_Create(t *testing.T) {
 	f := newFixture(t, "shop")
 	require.ErrorIs(t, f.Create(t.Context(), "shop", creator), ErrExists)
-	for _, bad := range []string{"", " shop", "shop\n", "a\x00b", strings.Repeat("x", 254)} {
-		require.Error(t, f.Create(t.Context(), bad, creator), "%q", bad)
-	}
 	f.exec("INSERT INTO clusters (name) VALUES ('history')")
 	require.NoError(t, f.Create(t.Context(), "history", creator), "it goes on with its history")
 	c := f.cluster("shop")
@@ -698,7 +724,9 @@ func TestStore_SessionOfARemovedCluster(t *testing.T) {
 	old, err := f.open(f.registered("shop", "uid-1"), "uid-1", "a")
 	require.NoError(t, err)
 	require.NoError(t, f.Remove(t.Context(), "shop", creator))
+	require.ErrorIs(t, f.Apply(t.Context(), old, nil, nil, true), ErrRevoked)
 	require.NoError(t, f.Create(t.Context(), "shop", creator))
+	require.ErrorIs(t, f.Apply(t.Context(), old, nil, nil, true), ErrRevoked, "the agent needs the new token")
 	s, err := f.open(f.registered("shop", "uid-1"), "uid-1", "a")
 	require.NoError(t, err)
 	assert.Equal(t, old.cluster, s.cluster)

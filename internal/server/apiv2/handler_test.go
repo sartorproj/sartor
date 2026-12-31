@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -33,6 +32,7 @@ import (
 
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
@@ -53,7 +53,7 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 6)
+	assert.Len(t, info.Missing, 7)
 	assert.Equal(t, Caller{Role: "admin"}, info.Caller)
 
 	var clusters ClusterList
@@ -75,11 +75,27 @@ func TestSpecification(t *testing.T) {
 	var w WorkloadDetail
 	c.get(webPath, &w)
 	assert.Equal(t, "apps", w.Group)
-	assert.Equal(t, "balanced", w.FitProfile)
+	assert.Equal(t, "balanced", *w.FitProfile)
 	assert.Equal(t, &State{Status: "False", Reason: ptr.To("Tested"), Message: ptr.To("It was tested.")}, w.Ready)
 	assert.True(t, *w.TargetFound)
 	assert.Equal(t, []string{"HPA"}, w.Autoscalers)
 	assert.Equal(t, 1, w.AutoscalerConflicts)
+	require.Len(t, w.Autoscaling.Targets, 2)
+	assert.Equal(t, "1", *w.Autoscaling.Targets[0].RequestBase)
+	assert.Equal(t, "700m", w.Autoscaling.Targets[0].After.AverageValue.String())
+	assert.Equal(t, "NoRunningPods", *w.Autoscaling.Targets[1].Reason)
+	assert.Equal(t, "Only shown.", *w.Autoscaling.Message)
+	saved := w.Autoscaling.Savings
+	assert.Equal(t, *w.Replicas, saved.Replicas)
+	assert.InDelta(t, 0.6, *saved.CPUCores, 1e-9)
+	assert.Nil(t, saved.MemoryGiB, "its target isn't convertible")
+	assert.Less(t, saved.Cost.NetPerMonth, w.Savings.Cost.NetPerMonth)
+	var convertible WorkloadList
+	c.get("/workloads?convertible=true", &convertible)
+	assert.InDelta(t, 1.5, convertible.Totals.CPU.NetCores, 1e-9)
+	assert.InDelta(t, 0.6, convertible.ConvertedTotals.CPU.NetCores, 1e-9)
+	assert.Equal(t, saved.Cost, convertible.ConvertedTotals.Cost)
+	assert.Nil(t, list.ConvertedTotals)
 	assert.Equal(t, Over, *w.Savings.Direction)
 	assert.Equal(t, int32(1), *w.Signals.OomKills)
 	assert.Equal(t, "steady", w.ProfileFit.Pattern)
@@ -137,6 +153,15 @@ func TestSpecification(t *testing.T) {
 	c.get("/analytics/top-gains", &gains)
 	assert.Equal(t, 20, gains.Limit)
 	assert.Equal(t, home, gains.ByCPU[0].Cluster)
+	var ended ChangeList
+	c.get("/changes?phase=verified&phase=closed", &ended)
+	require.Len(t, ended.Items, 2)
+	var one ChangeDetail
+	c.get("/changes/"+ended.Items[0].ID, &one)
+	assert.Equal(t, history.Verified, history.Phase(one.Phase))
+	assert.Equal(t, history.Verified, history.Phase(one.Events[len(one.Events)-1].Phase))
+	assert.Equal(t, "sartor", one.Events[0].Actor.Name)
+	c.problem("/changes/none", http.StatusNotFound, auth.CodeNotFound)
 	var verified VerifiedSavings
 	c.get("/analytics/verified-savings", &verified)
 	assert.Equal(t, 1, verified.Counts.Verified)
@@ -205,9 +230,9 @@ func TestSpecification(t *testing.T) {
 	assert.NotEmpty(t, now.Nodes)
 
 	for path, item := range c.spec.Paths.Map() {
-		// These need a database: see TestWebhooks.
-		if tag := slices.Collect(maps.Values(item.Operations()))[0].Tags[0]; tag != "audit" && tag != "webhooks" {
-			assert.True(t, c.answered[item.Get.OperationID], "%s was never asked for", path)
+		// The others need a database: see TestWebhooks and TestPolicies.
+		if op := item.Get; op != nil && !slices.Contains([]string{"audit", "webhooks", "policies"}, op.Tags[0]) {
+			assert.True(t, c.answered[op.OperationID], "%s was never asked for", path)
 		}
 	}
 }

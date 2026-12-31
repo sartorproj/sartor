@@ -77,7 +77,7 @@ If the history is missing, too short, too sparse or does not repeat, the resourc
 | `maxNumOfSpectrumItems` | int | 20 | Maximum frequency components to retain |
 | `requestsBufferPercent` | float64 | 20 | Buffer added to requests when falling back to percentiles |
 | `limitsBufferPercent` | float64 | 30 | Buffer added to limits when falling back to percentiles |
-| `maxChangePercent` | float64 | 50 | Maximum change per recommendation |
+| `maxChangePercent` | float64 | 50 | Maximum change per recommendation, up and down; [100 or more is no limit](configuration.md#how-far-one-change-goes) |
 
 **Best for:**
 - Workloads with daily/weekly patterns (weekly needs an analysis window of at least 21 days)
@@ -160,7 +160,7 @@ If the history is missing, too short, constant or too sparse, or the model fit f
 | `maxSamples` | int | 1000 | Maximum samples a model is fitted to (100 to 5000) |
 | `requestsBufferPercent` | float64 | 20 | Buffer added to requests |
 | `limitsBufferPercent` | float64 | 30 | Buffer added to limits |
-| `maxChangePercent` | float64 | 50 | Maximum change per recommendation |
+| `maxChangePercent` | float64 | 50 | Maximum change per recommendation, up and down; [100 or more is no limit](configuration.md#how-far-one-change-goes) |
 
 **Best for:**
 - Workloads with growing or shrinking usage

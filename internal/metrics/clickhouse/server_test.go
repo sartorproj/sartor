@@ -363,12 +363,17 @@ var testNow = time.Date(2026, 3, 10, 12, 3, 20, 0, time.UTC)
 
 func newTestClient(t testing.TB, cfg Config) *Client {
 	t.Helper()
-	if cfg.URL == "" {
+	real := cfg.URL == ""
+	if real {
 		cfg.URL = serverURL(t)
 	}
 	c, err := NewClient(cfg)
 	require.NoError(t, err)
 	c.now = func() time.Time { return testNow }
+	if real {
+		direct := *c
+		c.remote = bothWays{t, &direct, cfg}
+	}
 	return c
 }
 

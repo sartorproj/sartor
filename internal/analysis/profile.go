@@ -39,6 +39,51 @@ import (
 // the user's choice, not a property of the usage pattern.
 const ParamMaxChangePercent = "maxChangePercent"
 
+// DefaultMaxChangePercent is how far one pull request moves a value when nothing
+// sets maxChangePercent.
+const DefaultMaxChangePercent = 50
+
+// ChangeLimitOrigin is what a ChangeLimit was chosen with.
+type ChangeLimitOrigin int
+
+const (
+	// LimitFromDefault is DefaultMaxChangePercent. Like LimitFromAtelier, nobody
+	// chose it for the workload.
+	LimitFromDefault ChangeLimitOrigin = iota
+	LimitFromAtelier
+	LimitFromParameters
+	LimitFromGuardrail
+)
+
+// ChangeLimit is how far one change moves a value, in percent. 0 keeps values that
+// are sized from usage, and doesn't limit what is written.
+type ChangeLimit struct {
+	Percent float64
+	From    ChangeLimitOrigin
+}
+
+// Chosen reports whether somebody chose the limit for the workload.
+func (l ChangeLimit) Chosen() bool {
+	return l.From == LimitFromParameters || l.From == LimitFromGuardrail
+}
+
+// LimitChange decides the limit of a workload. The stricter one of the parameters of
+// its strategy and the guardrail counts, and that of the Atelier only without both.
+// Any of them can be nil.
+func LimitChange(parameters map[string]any, guardrail *int32, atelier *autoscalingv1alpha1.Atelier) ChangeLimit {
+	percent, ok := parameters[ParamMaxChangePercent].(float64)
+	ok = ok && percent >= 0
+	switch {
+	case guardrail != nil && (!ok || percent == 0 || percent >= float64(*guardrail)):
+		return ChangeLimit{float64(*guardrail), LimitFromGuardrail}
+	case ok:
+		return ChangeLimit{percent, LimitFromParameters}
+	case atelier != nil && atelier.Spec.PRSettings != nil && atelier.Spec.PRSettings.MaxChangePercent != nil:
+		return ChangeLimit{float64(*atelier.Spec.PRSettings.MaxChangePercent), LimitFromAtelier}
+	}
+	return ChangeLimit{DefaultMaxChangePercent, LimitFromDefault}
+}
+
 // ProfileOptions turns on the recommendation of strategy settings.
 type ProfileOptions struct {
 	// Auto sizes the workload with the recommended settings when their
@@ -68,7 +113,7 @@ func recommendProfile(
 
 	patternIn := pattern.Input{Containers: safety.patternContainers(metrics, in.View.Current)}
 	if in.Workload.Kind != metricsapi.KindDaemonSet {
-		patternIn.HPAs = horizontalAutoscalers(in.View.Autoscalers)
+		patternIn.HPAs = horizontalAutoscalers(&in.View)
 	}
 	// OOM kills, throttling and autoscalers decide without the history, which
 	// is expensive to read.

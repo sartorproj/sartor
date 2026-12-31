@@ -171,9 +171,12 @@ func listClusters(ctx context.Context, store *clusters.Store, out io.Writer) err
 		problem := ""
 		if len(c.Problems) > 0 {
 			problem = c.Problems[0].Message
+			if more := len(c.Problems) - 1; more > 0 {
+				problem += fmt.Sprintf(" (and %d more)", more)
+			}
 		}
 		source := string(clusters.MetricsOf(c.Metrics.Source, c.Capabilities))
-		if c.Metrics.Error != "" && source == string(clusters.MetricsAgent) {
+		if c.Metrics.Error != "" {
 			source += " (failing)"
 		}
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",

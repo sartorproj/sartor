@@ -52,13 +52,16 @@ const (
 	CapabilityScaledObject = "collector.scaled-object/v1"
 	CapabilityTailoring    = "collector.tailoring/v1"
 	CapabilityFlux         = "collector.flux/v1"
+	// CapabilityTailoringStatus is what a controller has left in the status.
+	CapabilityTailoringStatus = "collector.tailoring-status/v1"
+	CapabilityNamespace       = "collector.namespace/v1"
 )
 
 // Capabilities are all of them.
 func Capabilities() []string {
 	return []string{
 		CapabilityWorkload, CapabilityTargetKind, CapabilityQuota, CapabilityHPA, CapabilityHPAStatus, CapabilityVPA,
-		CapabilityScaledObject, CapabilityTailoring, CapabilityFlux,
+		CapabilityScaledObject, CapabilityTailoring, CapabilityFlux, CapabilityNamespace, CapabilityTailoringStatus,
 	}
 }
 
@@ -118,6 +121,7 @@ func All(registry *targetkind.Registry) []*Collector {
 		simple(CapabilityWorkload, groupApps, "Deployment", "deployments", v.workload, "v1"),
 		simple(CapabilityWorkload, groupApps, "StatefulSet", "statefulsets", v.workload, "v1"),
 		simple(CapabilityWorkload, groupApps, "DaemonSet", "daemonsets", v.workload, "v1"),
+		simple(CapabilityNamespace, "", "Namespace", "namespaces", fields(), "v1"),
 		simple(CapabilityQuota, "", "ResourceQuota", "resourcequotas", changing([]string{fieldStatus}, fieldSpec), "v1"),
 		simple(CapabilityQuota, "", "LimitRange", "limitranges", fields(fieldSpec), "v1"),
 		simple(CapabilityHPA, "autoscaling", "HorizontalPodAutoscaler", "horizontalpodautoscalers",
@@ -128,6 +132,11 @@ func All(registry *targetkind.Registry) []*Collector {
 		simple(CapabilityTailoring, groupSartor, "Tailoring", "tailorings", fields(fieldSpec), "v1alpha1"),
 		simple(CapabilityTailoring, groupSartor, "FitProfile", "fitprofiles", fields(fieldSpec), "v1alpha1"),
 	}, len(registry.Definitions())+len(registry.Intermediates())+len(owner.FluxKinds))
+	// It is another object than the Tailoring, because it changes with each analysis
+	// of a controller, and hardly ever without one.
+	left := simple(CapabilityTailoringStatus, groupSartor, agentlink.KindTailoringStatus, "tailorings", controllerStatus, "v1alpha1")
+	left.skip = func(obj *unstructured.Unstructured) bool { return ControllerMark(obj) == "" }
+	out = append(out, left)
 	for _, d := range registry.Definitions() {
 		c := newCollector(d.Object, CapabilityTargetKind, v.target(d))
 		if d.Group == "batch" && d.Kind.Kind == "Job" {

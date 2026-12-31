@@ -66,6 +66,8 @@ type HPA struct {
 	MinReplicas, MaxReplicas *int32
 	Targets                  []autoscalingv1alpha1.UtilizationTarget
 	OtherMetrics             []string
+	// Details is nil when only the metrics of kube-state-metrics are known.
+	Details *Details
 }
 
 // VPAPolicy is a VPA container policy. ContainerName "*" is the default policy.

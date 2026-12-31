@@ -314,7 +314,7 @@ func (a *Agent) loadIdentity(ctx context.Context) error {
 	switch {
 	case err != nil:
 		a.options.Log.Error(err, "The stored certificate can't be used, the cluster has to be registered again")
-		i = &identity{stored: i.stored}
+		i = &identity{mark: i.mark, stored: i.stored}
 	case i.clusterUID != "" && i.clusterUID != a.options.ClusterUID:
 		a.options.Log.Info("The stored certificate is from another cluster, ignoring it")
 		i = &identity{stored: i.stored}
@@ -420,10 +420,10 @@ func (a *Agent) register(ctx context.Context) error {
 }
 
 func (a *Agent) describe() *agentv1.Agent {
-	capabilities := append([]string{agentlink.CapabilitySnapshot, agentlink.CapabilityStatus, agentlink.CapabilityCertificate}, collect.Capabilities()...)
-	capabilities = append(capabilities, agentlink.CapabilityNodes)
+	capabilities := append([]string{agentlink.CapabilitySnapshot, agentlink.CapabilityStatus, agentlink.CapabilityCertificate, agentlink.CapabilityMark,
+		agentlink.CapabilityNodes}, collect.Capabilities()...)
 	if a.options.Queries != nil {
-		capabilities = append(capabilities, agentlink.CapabilityPromQL)
+		capabilities = append(capabilities, a.options.Queries.Capability())
 	}
 	if a.options.OOMPatching {
 		capabilities = append(capabilities, agentlink.CapabilityOOMPatching)

@@ -31,6 +31,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/server/agents"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 const (
@@ -71,7 +72,8 @@ func (f *Fleet) sendTo(ctx context.Context, cluster string) error {
 	err := f.DB.Query(ctx, func(rows pgx.Rows) error {
 		u := unsent{message: &agentv1.TailoringStatus{}}
 		var status []byte
-		if err := rows.Scan(&u.cluster, &u.message.Namespace, &u.message.Name, &u.message.Uid, &status, &u.revision, &u.failures); err != nil {
+		if err := rows.Scan(&u.cluster, &u.message.Namespace, &u.message.Name, &u.message.Uid, &status, &u.revision,
+			&u.failures, &u.message.Imported); err != nil {
 			return err
 		}
 		var s autoscalingv1alpha1.TailoringStatus
@@ -81,9 +83,10 @@ func (f *Fleet) sendTo(ctx context.Context, cluster string) error {
 		u.empty = !summarize(u.message, &s)
 		list = append(list, u)
 		return nil
-	}, `SELECT s.cluster_id, s.namespace, s.name, s.uid, s.status, s.revision, s.send_failures
+	}, `SELECT s.cluster_id, s.namespace, s.name, s.uid, s.status, s.revision, s.send_failures, s.imported
 		FROM tailoring_status s JOIN clusters c ON c.id = s.cluster_id
-		WHERE c.name = $1 AND s.revision <> s.sent_revision AND s.send_after <= now() ORDER BY s.send_after LIMIT $2`, cluster, sendAtOnce)
+		WHERE c.name = $1 AND s.revision <> s.sent_revision AND s.send_after <= now() AND NOT starts_with(s.uid, $3)
+		ORDER BY s.send_after LIMIT $2`, cluster, sendAtOnce, store.PolicyUID)
 	if err != nil {
 		return err
 	}

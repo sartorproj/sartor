@@ -36,12 +36,21 @@ import (
 // administered returns the only clusters that the caller may administer, or nil
 // for all.
 func (h *handler) administered(ctx context.Context) ([]string, error) {
+	if h.Audit == nil || h.Webhooks == nil {
+		return nil, needsDatabase("Audit events and webhooks")
+	}
+	return administrator(ctx)
+}
+
+func needsDatabase(what string) error {
+	return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeDatabaseRequired,
+		Detail: what + " need a PostgreSQL database, and this server has none"}
+}
+
+func administrator(ctx context.Context) ([]string, error) {
 	caller := auth.CallerOf(ctx)
 	allowed := func(cluster string) bool { return caller.May(auth.Administer, auth.Object{Cluster: cluster}) }
 	switch {
-	case h.Audit == nil || h.Webhooks == nil:
-		return nil, &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeDatabaseRequired,
-			Detail: "Audit events and webhooks need a PostgreSQL database, and this server has none"}
 	case !caller.Authenticated:
 		return nil, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
 			Detail: `This always needs an API key with the role admin, and this server has no API keys yet. "server keys create" makes one`}
@@ -115,7 +124,7 @@ func (h *handler) GetWebhook(ctx context.Context, r GetWebhookRequestObject) (Ge
 	if err != nil {
 		return nil, webhookProblem(err)
 	}
-	return GetWebhook200JSONResponse{Body: webhookOf(w), Headers: GetWebhook200ResponseHeaders{ETag: etag(w)}}, nil
+	return GetWebhook200JSONResponse{Body: webhookOf(w), Headers: GetWebhook200ResponseHeaders{ETag: etag(w.Revision)}}, nil
 }
 
 // webhookSettings is WebhookSettings of the specification.
@@ -169,22 +178,18 @@ func (h *handler) PutWebhook(ctx context.Context, r PutWebhookRequestObject) (Pu
 	if err != nil {
 		return nil, err
 	}
-	var revision *int64
-	if match := r.Params.IfMatch; match != nil {
-		n, err := strconv.ParseInt(strings.Trim(*match, `"`), 10, 64)
-		if err != nil {
-			return nil, webhookProblem(webhook.ErrRevision)
-		}
-		revision = &n
+	revision, err := revisionIn(r.Params.IfMatch, webhook.ErrRevision)
+	if err != nil {
+		return nil, webhookProblem(err)
 	}
 	w, created, err := h.Webhooks.Put(ctx, scope, r.Webhook, revision, r.Body.Settings)
 	if err != nil {
 		return nil, webhookProblem(err)
 	}
 	if created {
-		return PutWebhook201JSONResponse{Body: webhookOf(w), Headers: PutWebhook201ResponseHeaders{ETag: etag(w)}}, nil
+		return PutWebhook201JSONResponse{Body: webhookOf(w), Headers: PutWebhook201ResponseHeaders{ETag: etag(w.Revision)}}, nil
 	}
-	return PutWebhook200JSONResponse{Body: webhookOf(w), Headers: PutWebhook200ResponseHeaders{ETag: etag(w)}}, nil
+	return PutWebhook200JSONResponse{Body: webhookOf(w), Headers: PutWebhook200ResponseHeaders{ETag: etag(w.Revision)}}, nil
 }
 
 func (h *handler) DeleteWebhook(ctx context.Context, r DeleteWebhookRequestObject) (DeleteWebhookResponseObject, error) {
@@ -253,29 +258,46 @@ func webhookProblem(err error) error {
 	if errors.As(err, &wrong) {
 		return invalid(err.Error())
 	}
-	for _, known := range []struct {
-		err    error
-		status int
-		code   string
-	}{
+	return knownProblem(err, []known{
 		{webhook.ErrNotFound, http.StatusNotFound, auth.CodeNotFound},
 		{webhook.ErrNoKey, http.StatusNotImplemented, auth.CodeEncryptionRequired},
 		{webhook.ErrDisabled, http.StatusConflict, auth.CodeWebhookDisabled},
 		{webhook.ErrTooMany, http.StatusConflict, auth.CodeTooManyWebhooks},
 		{webhook.ErrRevision, http.StatusPreconditionFailed, auth.CodeRevisionMismatch},
 		{webhook.ErrOtherClusters, http.StatusForbidden, auth.CodeForbidden},
-	} {
-		if errors.Is(err, known.err) {
-			detail := known.err.Error()
-			return &auth.Problem{Status: known.status, Code: known.code, Detail: strings.ToUpper(detail[:1]) + detail[1:]}
+	})
+}
+
+// known is an error and its answer.
+type known struct {
+	err    error
+	status int
+	code   string
+}
+
+func knownProblem(err error, all []known) error {
+	for _, k := range all {
+		if errors.Is(err, k.err) {
+			detail := k.err.Error()
+			return &auth.Problem{Status: k.status, Code: k.code, Detail: strings.ToUpper(detail[:1]) + detail[1:]}
 		}
 	}
 	return err
 }
 
-func etag(w webhook.Webhook) *string {
-	tag := `"` + strconv.FormatInt(w.Revision, 10) + `"`
-	return &tag
+func etag(revision int64) *string { return new(`"` + strconv.FormatInt(revision, 10) + `"`) }
+
+// revisionIn returns the revision in an ETag, nil without one, and mismatch for
+// what is none.
+func revisionIn(match *string, mismatch error) (*int64, error) {
+	if match == nil {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(strings.Trim(*match, `"`), 10, 64)
+	if err != nil {
+		return nil, mismatch
+	}
+	return &n, nil
 }
 
 func webhookOf(w webhook.Webhook) Webhook {

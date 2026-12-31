@@ -37,6 +37,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
@@ -60,6 +61,8 @@ type Options struct {
 	Database *database.DB
 	// Agents are the clusters with an agent, or nil if none can connect.
 	Agents *clusters.Store
+	// AgentAccess is for new agents.
+	AgentAccess AgentAccess
 	// Fleet has the results of the clusters that are analyzed here, or is nil if
 	// none is.
 	Fleet *fleet.Fleet
@@ -74,6 +77,8 @@ type handler struct {
 	lists   tailoringCache
 	listAge time.Duration
 	history *history.Reader
+	// policies is nil without a database.
+	policies *policies.Store
 }
 
 var _ StrictServerInterface = (*handler)(nil)
@@ -88,7 +93,7 @@ func New(o Options) http.Handler {
 func newHandler(o Options) *handler {
 	h := &handler{Options: o, listAge: maxListAge}
 	if o.Database != nil {
-		h.history = history.NewReader(o.Database)
+		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
 	}
 	return h
 }
@@ -214,12 +219,22 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 			MissingFeature{Feature: "longHistory", Reason: "Without a PostgreSQL database there is only as much history as the status of a Tailoring has room for"},
 			MissingFeature{Feature: "auditEvents", Reason: "Keeping who did what needs a PostgreSQL database"},
 			MissingFeature{Feature: "webhooks", Reason: "Webhooks need a PostgreSQL database"},
+			MissingFeature{Feature: "policies", Reason: "Policies and overrides need a PostgreSQL database"},
 		)
 	} else if h.Webhooks == nil || !h.Webhooks.HasKey() {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "webhooks", Reason: "Webhooks need a key to encrypt their secrets, in " + webhook.KeyVariable})
 	}
 	if h.Agents == nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "agents", Reason: "Agents in other clusters can't connect, because the server has no certificate authority for them"})
+	}
+	if h.Fleet != nil && !h.Fleet.WriteToGit {
+		info.Missing = append(info.Missing, MissingFeature{Feature: "gitWriteback", Reason: "The server only recommends for the clusters with an agent, because it was started without --enable-git-writeback"})
+	}
+	if h.Fleet != nil && info.Database == DatabaseReady {
+		// The rest of the answer is worth more than this.
+		if late, err := h.Fleet.Late(ctx); err == nil && late != nil {
+			info.Problems = &[]ServerProblem{{Code: "analysesLate", Message: late.String()}}
+		}
 	}
 	if _, err := h.Service.Discovery(); err != nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "discovery", Reason: "Workloads without a Tailoring aren't looked for: " + err.Error()})

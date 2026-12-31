@@ -2,13 +2,13 @@
 
 An agent connects a cluster to a Sartor server in another one. It sends the server what is in the cluster, and runs queries for metrics when the server can't reach them itself. The agent opens the connection, so the cluster needs no open port.
 
-The server shows connected clusters in the [API v2](api-v2.md), with their state and problems, and [recommends](#recommendations) requests and limits for their workloads. It doesn't open pull requests for them yet. Without an agent nothing changes: clusters whose metrics are in a central Prometheus work as described under [`target.cluster`](configuration.md#prometheusconfig).
+The server shows connected clusters in the [API v2](api-v2.md), with their state and problems, and [recommends](#recommendations) requests and limits for their workloads. It can also open the [pull requests](#pull-requests). Without an agent nothing changes: clusters whose metrics are in a central Prometheus work as described under [`target.cluster`](configuration.md#prometheusconfig).
 
 ## What the agent can do
 
 | | |
 |---|---|
-| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods |
+| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods |
 | **Never sends** | Environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
 | **Writes** | The status of Tailorings. The server can't make it change a workload |
 
@@ -60,6 +60,7 @@ Mount the Secret, and start the server with:
 |------|---------|-------------|
 | `--agent-ca-dir` | | The directory with `tls.crt` and `tls.key`. Without it, no agent can connect |
 | `--agent-addr` | `:8443` | The address for direct connections, or empty for none |
+| `--agent-server-addresses` | | The addresses of the server for agents, separated by commas. They are only for the commands that `POST /clusters` of the API v2 returns |
 
 **From then on, every request to the API needs an [API key](database.md#api-keys),** also when there were none before. Give the UI one first.
 
@@ -81,7 +82,9 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server clusters create sh
 kubectl exec -n sartor-system deploy/sartor-server -- /server clusters token shop
 ```
 
-   When your metrics have a [cluster label](configuration.md#prometheusconfig), use its value as the name.
+   A new name has at most 63 lower case letters, digits, `-` and `.`. A cluster that Sartor already knows, for example from `spec.target.cluster` of a Tailoring, keeps its name, whatever that is. When your metrics have a [cluster label](configuration.md#prometheusconfig), use its value as the name, or set it with `server clusters metrics NAME --label VALUE`.
+
+   `POST /clusters` of the [API v2](api-v2.md) does both, and returns the commands for the next steps. It needs a key with the role `admin` for all clusters.
 
 2. In the other cluster, store the token and the hash for the agent:
 
@@ -119,7 +122,7 @@ It waits for the database, and can be repeated: it changes nothing if the cluste
 
 ## Recommendations
 
-With `--enable-analysis`, the server analyzes the Tailorings of all clusters with an agent, as the controller does in its own cluster. It also needs an [Atelier](configuration.md) in the cluster the server runs in, which is where the settings for all clusters are.
+With `--enable-analysis`, the server analyzes the Tailorings of all clusters with an agent, as the controller does in its own cluster, and the [workloads that a policy selects](policies.md#workloads-without-a-tailoring). It also needs an [Atelier](configuration.md) in the cluster the server runs in, which is where the settings for all clusters are.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -127,19 +130,58 @@ With `--enable-analysis`, the server analyzes the Tailorings of all clusters wit
 | `--analysis-interval` | `6h` | The least time between two analyses of a Tailoring, which also pick up its changes. New ones are analyzed within 10 minutes |
 | `--auto-discover` | `false` | Also scan these clusters for workloads without a Tailoring, and `--auto-discover-interval` says how often. The results are in the API v2 under `/discovery` |
 
-Results are kept in the database. The agent writes the recommended values to `status.summary` of the Tailoring. **The server only recommends:** it never writes to Git, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
+Results are kept in the database. The agent writes the recommended values to `status.summary` of the Tailoring. [Policies and overrides](policies.md) can change the settings of many workloads at once. **Without `--enable-git-writeback` the server only recommends:** it never writes to Git, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
 
-**Metrics** come from the backend of the agent if it has `--prometheus-url`, or else from the central one in the Atelier, which must have a [cluster label](configuration.md#prometheusconfig). To choose one, or if the label has another value than the name of the cluster:
+**Metrics** come from the backend of the agent if it has `--prometheus-url` or [`--clickhouse-config`](#clickhouse), or else from the central one in the Atelier, which must have a [cluster label](configuration.md#prometheusconfig). To choose one, or if the label has another value than the name of the cluster:
 
 ```bash
 server clusters metrics shop --source central --label shop-production
 ```
 
-The agent can only query a Prometheus-compatible API. For ClickHouse, the server must reach it itself.
+If the usage can't be read, or the central metrics have none for the label, the cluster has the problem `metricsUnavailable`. Central metrics are checked every 10 minutes, and every minute while something is wrong.
 
 **The cluster of the server** can have an agent too. It is then analyzed like the others, and the API v1 and MCP show the results from the database. That starts once no controller runs there any more.
 
+**If the servers can't keep up** with `--analysis-interval`, `/server-info` of the API v2 has the problem `analysesLate`, and the log says so when it begins and ends. That is when an analysis has been due for more than a tenth of the interval, and at least 2 minutes. Set a longer interval or run more replicas. New and edited Tailorings are analyzed first even then.
+
 An analysis needs a connected agent and all of its objects. While the agent is away, the last recommendation stays, and the analysis follows when it is back.
+
+## Pull requests
+
+With `--enable-git-writeback`, the server opens and updates pull requests for the clusters it analyzes, as the controller does with the same flag.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--enable-git-writeback` | `false` | Open pull requests. Needs `--enable-analysis` |
+| `--pr-check-interval` | `5m` | How often the state of an open pull request is checked, at least `1m` |
+
+The provider, its token and `prSettings` come from the [Atelier](configuration.md) in the cluster of the server, whose Secret the server must be able to read. The repository and the file come from the Tailoring, or for a [workload without one](policies.md#workloads-without-a-tailoring) from its override. Agents know nothing about Git.
+
+- **The branch** is `sartor/<cluster>_<namespace>_<kind>_<name>`, where `sartor/` is `prSettings.branchPrefix`. In a cluster that had a controller it [stays the old one](#changing-from-a-controller-to-the-server). If a name is too long or has other characters than lower case letters, digits, `-` and `.`, it ends with a hash. The title and the text name the cluster, so several clusters can share a repository.
+- **One pull request for each workload.** If several Tailorings select it, only one counts: the one in the cluster of the workload, or else the oldest. The others have the reason `Superseded` in their `Ready` condition.
+- **Who may stop it.** [Policies, overrides and annotations](policies.md#who-may-write-to-git), `spec.paused`, and the label `sartor-ignore` on a closed pull request.
+- **The state** of each one is in the API v2 under `/changes`: `proposed`, `opened`, `merged`, `rolledOut`, and then `verified`, `regressed` or `inconclusive`. A `proposed` one waits, and `waitingFor` says for what. The server judges a change by the pods in the cluster, not by the merge.
+- **While the agent is away**, nothing new is written for its cluster. Merged and closed pull requests are still noticed.
+- **While the database is away**, nothing is written at all.
+- **If a server is killed while it writes**, the next analysis asks Git what became of it, also when nothing may be written any more. A pull request that was opened keeps the id of the `proposed` change. Until Git answers, the change stays `proposed`.
+- **A `proposed` change that is no longer wanted** becomes `withdrawn`, with the reason. If the workload needs a change again later, that is a new one with its own id.
+- **Limits of the Git provider** count for all clusters and replicas together. When it refuses because of too many requests, nothing is asked until the time it names, but for an hour at most. If it then still refuses, the server waits again. Afterwards the workloads go on within five minutes, not all at once.
+- **If a Tailoring is deleted** while its pull request is open, the pull request stays as it is. Sartor only goes on with it when a [policy](policies.md#workloads-without-a-tailoring) selects the workload, or when there is another Tailoring for it.
+- **If you rename a Tailoring**, or replace it with another one for the same workload, the new one takes over the history, the cooldown and the open pull request. It doesn't matter which of the two you do first, and it happens within seconds.
+
+### Changing from a controller to the server
+
+Follow the [steps for the move](#move-from-the-controller-to-the-server), first without `--enable-git-writeback`. Look at the recommendations and for the reason `Superseded`, and then add the flag. Open pull requests don't have to be merged or closed before:
+
+- **What the controller opened** goes on. The server updates it on its old branch, `/changes` shows it with the same id as before, and it is followed until it is merged or closed.
+- **What was closed with `sartor-ignore`,** and cooldowns, count as before.
+- **Before the first write** for a Tailoring, the server compares what it knows with Git. If it finds a pull request that the status didn't mention, or another state, it writes nothing in this analysis. It says `PullRequestFound`, and analyzes again at once with that.
+
+**The branch stays the old one** in a cluster that had a controller, `sartor/<namespace>/<name>`, also for later pull requests. So you can go back.
+
+**Clusters that share names.** Old branches don't name the cluster. If Tailorings with the same name in several clusters use the same repository, new pull requests get the branch with the cluster, and the server only takes over a pull request that is in the status of the Tailoring. A cluster that finds another one on the old branch waits with `controllerPullRequest` until that is merged or closed, or until the cluster it belongs to has updated it.
+
+**A pull request stays unknown** as long as it isn't in the status that the controller left and nothing is to be written for the workload, for example because it is only recommended. It isn't in `/changes` then. The same is true if it is on a branch with an earlier `branchPrefix`.
 
 ## Flags of the agent
 
@@ -149,16 +191,36 @@ An analysis needs a connected agent and all of its objects. While the agent is a
 | `--server-ca-hash`, `--server-ca-hash-file` | `/var/run/secrets/sartor-agent/ca-hash` (file) | The hash of the server's authority. Only used to register |
 | `--token-file` | `/var/run/secrets/sartor-agent/token` | The token. It can appear later: the agent looks every 5 seconds |
 | `--server-ca-file` | those of the system | Authorities for the certificate of a `wss://` address |
-| `--identity-secret` | `sartor-agent-identity` | Where the agent keeps its certificate and key |
+| `--identity-secret` | `sartor-agent-identity` | Where the agent keeps its certificate and key, and what tells it that the database was [restored from a backup](database.md) |
 | `--prometheus-url` | | A Prometheus-compatible API that the server queries through the agent |
 | `--prometheus-credentials-dir` | | A directory with `username` and `password`, or `token`. They never leave the cluster |
 | `--prometheus-insecure-skip-verify` | `false` | Don't verify the certificate of `--prometheus-url` |
+| `--clickhouse-config` | | A file about a [ClickHouse](#clickhouse) that the server queries through the agent, instead of `--prometheus-url` |
+| `--clickhouse-credentials-dir` | | A directory with `username` and `password`. They never leave the cluster |
 | `--target-kinds-config` | | [Your own target kinds](target-kinds.md). Add them to the permissions of the agent too |
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
-With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once.
+With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once. The limits are the same for ClickHouse.
+
+## ClickHouse
+
+An agent can read the metrics from ClickHouse instead. `--clickhouse-config` is a file with the fields of [`metricsSource.clickhouse`](configuration.md#clickhouse) in an Atelier, except `secretRef`:
+
+```yaml
+url: "http://clickhouse.monitoring:8123"
+database: otel
+preset: otel
+clusterAttribute: k8s.cluster.name   # If several clusters write to the same tables
+cluster: shop-production             # The value of clusterAttribute for this cluster
+```
+
+The user needs the same [grants](configuration.md#clickhouse) as for an Atelier. Its name and password are files in `--clickhouse-credentials-dir`, usually a mounted Secret. The agent reads them for every query, so they can be replaced at any time. The other file is only read at the start. With `http://`, they aren't encrypted on the way to ClickHouse: use `https://` if you don't trust the network in between.
+
+**What the server can read.** The server sends no SQL. It sends the name of a query and its parameters, such as a namespace, a workload and a time, and the agent runs its own SQL for that name. With `clusterAttribute`, the agent only returns the data of `cluster`, whatever the server asks for. If you replace queries with `queries`, they have to use the parameters `cluster` and `clusters` for this.
+
+**Versions.** The server and the agent need a version of Sartor with this feature. When they have different versions of a query, the agent refuses it, and the check of the metrics in `server clusters list` and the API v2 names the queries that are missing. Update both to the same version then.
 
 ## Operation
 
@@ -179,7 +241,19 @@ With `--prometheus-url`, the server can read everything that this address and it
 
 **Several replicas** of the server work without further settings, and share the analyses. Each agent is connected to one of them. If the metrics of a cluster come from its agent, usage charts and forecasts work only on that replica; the others answer `503` with `agent_unavailable`.
 
-**A controller in the same cluster.** The controller and the server would analyze the same Tailorings. So the agent looks for the controller's Lease in all namespaces, and while there is one, the server doesn't analyze the cluster and shows the problem `controllerRunning`. The analysis starts within about 3 minutes after the controller is gone. The agent can't see a controller that runs without `--leader-elect`: stop it yourself. If the agent may not read the Lease, the problem is `controllerUnknown`, and the server does analyze the cluster.
+**A controller in the same cluster.** The controller and the server would analyze the same Tailorings. So the agent looks for the controller's Lease in all namespaces, and while there is one, the server doesn't analyze the cluster and shows the problem `controllerRunning`. The analysis starts within about 3 minutes after the controller is gone, see [below](#move-from-the-controller-to-the-server). The agent can't see a controller that runs without `--leader-elect`: stop it yourself. If the agent may not read the Lease, the problem is `controllerUnknown`, and the server does analyze the cluster.
+
+### Move from the controller to the server
+
+1. Install the agent. While the controller runs, nothing changes, and `server clusters list` shows `controllerRunning`.
+2. Stop the controller. Within about 3 minutes the server takes over what the controller has left in the status of each Tailoring: the last recommendation, the daily history, the pull requests, whether the last one was ignored with `sartor-ignore`, cooldowns and failed analyses. The next analysis is when that of the controller would have been.
+3. The agent then removes `status.lastAnalysis` of the controller and sets the condition `HistoryImported`. The recommendation is in `status.summary` from then on. Everything else in the status stays as the controller left it and isn't updated any more.
+
+This can be interrupted and repeated at any time, also with several servers. The agent needs at least the version of the server for it. With an older agent the server starts without the history.
+
+**Going back:** stop the writes of the server first, by starting it without `--enable-git-writeback`. Then uninstall the agent and start the controller. It goes on with the history and pull requests in the status, and analyzes everything within about 10 minutes, or a tenth of `--analysis-interval` if that is shorter. It removes `status.summary` and `HistoryImported` then. A controller of an older version than the agent leaves both in place: they are out of date from then on, and it doesn't use them. What the server found out in between stays in its database. If you move to the server again, it adds what the controller did in the meantime.
+
+The controller finds open pull requests of the server on the old branches. It doesn't know those on branches that name the cluster: merge or close them before, or it opens another one next to them. What was closed with `sartor-ignore` while the server was in charge isn't ignored any more: set `spec.paused` for these workloads.
 
 **The database is away.** Connections stay open, and agents send again what wasn't stored. Agents that aren't connected have to wait.
 
