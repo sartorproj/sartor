@@ -313,11 +313,7 @@ func TestReader_PrivateKeys(t *testing.T) {
 	}
 
 	// It began before the lines that are wanted.
-	lines := []string{"-----BEGIN PRIVATE KEY-----"}
-	for range 300 {
-		lines = append(lines, "c2hvcnQ=")
-	}
-	k.says(logOf(lines...))
+	k.says(logOf(append([]string{"-----BEGIN PRIVATE KEY-----"}, slices.Repeat([]string{"c2hvcnQ="}, 300)...)...))
 	logs := k.read()
 	assert.Equal(t, slices.Repeat([]string{leftOutKey}, 200), texts(logs))
 

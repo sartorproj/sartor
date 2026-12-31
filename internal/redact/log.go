@@ -430,47 +430,63 @@ func (l *logLine) named() {
 	l.remove(spans)
 }
 
-// value returns what the match of secretNameRE is the name of, if it is a secret.
-func (l *logLine) value(m []int, in *quotes) (span, bool) {
-	name, start := l.text[m[2]:m[3]], m[1]
-	has := func(group int) bool { return m[2*group] >= 0 }
-	const (
-		quotedName = 2 + iota
-		assigned
-		pair
-		comma
-		tag
-		is
-		quoted
-	)
+// The groups of secretNameRE: a quote after the name, what is between the name and the
+// value, and a quote before the value.
+const (
+	quotedName = 2 + iota
+	assigned
+	pair
+	comma
+	tag
+	is
+	quoted
+)
+
+// nameMatch is a match of secretNameRE.
+type nameMatch []int
+
+func (m nameMatch) has(group int) bool { return m[2*group] >= 0 }
+
+func (m nameMatch) of(text string, group int) string {
+	if !m.has(group) {
+		return ""
+	}
+	return text[m[2*group]:m[2*group+1]]
+}
+
+// hasValue reports whether what is between the name and what follows makes that its value.
+func (m nameMatch) hasValue(text string) bool {
+	name := m.of(text, 1)
 	flag := strings.HasPrefix(name, "-")
 	switch {
 	case otherNameRE.MatchString(name):
-		return span{}, false
-	case has(assigned), has(pair):
-	case has(comma):
-		if !flag && !has(quotedName) {
-			return span{}, false
-		}
-	case has(tag):
-		if m[2] == 0 || l.text[m[2]-1] != '<' && l.text[m[2]-1] != ':' {
-			return span{}, false
-		}
-	case has(is):
-	case !flag:
-		return span{}, false // only a flag can have its value after a space
+		return false
+	case m.has(comma):
+		return flag || m.has(quotedName)
+	case m.has(tag):
+		return m[2] > 0 && (text[m[2]-1] == '<' || text[m[2]-1] == ':')
+	case m.has(assigned), m.has(pair), m.has(is):
+		return true
 	}
+	return flag // Only that can have its value after a space.
+}
 
+// value returns what m is the name of, if it is a secret.
+func (l *logLine) value(m nameMatch, in *quotes) (span, bool) {
+	if !m.hasValue(l.text) {
+		return span{}, false
+	}
+	name, start := m.of(l.text, 1), m[1]
 	var end int
 	switch rest := l.text[start:]; {
-	case has(quoted):
-		end = quoteEnd(l.text, start, l.text[start-1], m[2*quoted+1]-m[2*quoted]-1)
+	case m.has(quoted):
+		end = quoteEnd(l.text, start, l.text[start-1], len(m.of(l.text, quoted))-1)
 	case strings.HasPrefix(rest, "["):
 		start++
 		if end = strings.IndexByte(l.text[start:], ']') + start; end < start {
 			end = len(l.text)
 		}
-	case strings.HasPrefix(rest, "{") && !(has(assigned) && l.text[m[2*assigned]:m[2*assigned+1]] == "=") && objectRE.MatchString(rest):
+	case strings.HasPrefix(rest, "{") && m.of(l.text, assigned) != "=" && objectRE.MatchString(rest):
 		inner := objectValueRE.FindStringSubmatchIndex(rest)
 		if inner == nil {
 			return span{}, false // Its parts have names of their own.
@@ -485,28 +501,8 @@ func (l *logLine) value(m []int, in *quotes) (span, bool) {
 		start++ // ODBC has braces around passwords.
 		end = start + strings.IndexByte(rest, '}') - 1
 	default:
-		stops := ""
-		if has(quotedName) {
-			stops = ",}]"
-		}
-		if has(tag) {
-			stops = "<"
-		}
-		line := l.text[start:in.end(l.text, start, start+enoughWords)]
-		if has(assigned) {
-			separator := l.text[m[2*assigned]:m[2*assigned+1]]
-			if trimmed := strings.TrimRight(separator, " \t"); trimmed != separator && strings.HasSuffix(trimmed, ":") &&
-				isProse(name, line, l.text[:m[2]]) {
-				return span{}, false
-			}
-		}
-		end = l.valueEnd(name, start, in, stops)
-		value := l.text[start:end]
-		if has(is) && !isStrange(value) || flag && strings.HasPrefix(value, "--") || !hasLetterOrDigit(value) {
+		if end = l.plainEnd(m, name, start, in); end <= start {
 			return span{}, false
-		}
-		if !has(tag) && !has(quotedName) {
-			end += more(name, value, line)
 		}
 	}
 	value := l.text[start:end]
@@ -517,6 +513,32 @@ func (l *logLine) value(m []int, in *quotes) (span, bool) {
 		return span{}, false
 	}
 	return span{start, end}, true
+}
+
+// plainEnd returns where a value without quotes ends, or 0 if it is none.
+func (l *logLine) plainEnd(m nameMatch, name string, start int, in *quotes) int {
+	line := l.text[start:in.end(l.text, start, start+enoughWords)]
+	separator := m.of(l.text, assigned)
+	if trimmed := strings.TrimRight(separator, " \t"); trimmed != separator && strings.HasSuffix(trimmed, ":") &&
+		isProse(name, line, l.text[:m[2]]) {
+		return 0
+	}
+	stops := ""
+	switch {
+	case m.has(tag):
+		stops = "<"
+	case m.has(quotedName):
+		stops = ",}]"
+	}
+	end := l.valueEnd(name, start, in, stops)
+	value := l.text[start:end]
+	if m.has(is) && !isStrange(value) || strings.HasPrefix(name, "-") && strings.HasPrefix(value, "--") || !hasLetterOrDigit(value) {
+		return 0
+	}
+	if stops == "" {
+		end += more(name, value, line)
+	}
+	return end
 }
 
 // enoughWords is how much of what follows a name says whether it is a sentence.
