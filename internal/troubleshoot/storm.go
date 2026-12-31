@@ -22,10 +22,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,11 +51,17 @@ const (
 	// stormAtMost is how long a summary goes on. After that, alerts that still fire go on like
 	// others, so that one that never ends doesn't keep people from hearing how the rest ended.
 	stormAtMost = 3 * time.Hour
-	// lastTitles is how many alerts are in each message that says how they ended.
+	// lastTitles is how many alerts are at most in each message that says how they ended. A chat
+	// leaves out what is too long, so there are fewer if their texts have more than lastLength
+	// characters or lastBytes bytes.
 	lastTitles       = 20
+	lastLength       = 2200
+	lastBytes        = 4000
 	severityCritical = "critical"
-	keepStorms       = 30 * 24 * time.Hour
-	stillFiring      = "Still firing"
+	// unseenAtMost is how long the last words wait for the router to look at all alerts.
+	unseenAtMost = time.Minute
+	keepStorms   = 30 * 24 * time.Hour
+	stillFiring  = "Still firing"
 )
 
 // stormOf returns the storm that another alert for this destination belongs to, or nil if it
@@ -123,9 +131,11 @@ func (t *Troubleshooter) storms(ctx context.Context) error {
 
 // openStorm is one whose summary goes on.
 type openStorm struct {
-	id              int64
-	to              target
-	started, now    time.Time
+	id           int64
+	to           target
+	started, now time.Time
+	// due is since when the summary has to be brought up to date.
+	due             time.Time
 	critical, ended bool
 	// posts is how many new messages there were, told when the last one was, and toldFiring
 	// how many alerts fired then.
@@ -138,9 +148,9 @@ type openStorm struct {
 func openStormOf(ctx context.Context, tx pgx.Tx, id int64) (*openStorm, error) {
 	o := &openStorm{id: id}
 	var fallback []byte
-	err := tx.QueryRow(ctx, `SELECT route, integration, destination, fallback, started_at, posts, critical, told_at, now(), told_firing, ended_at IS NOT NULL
+	err := tx.QueryRow(ctx, `SELECT route, integration, destination, fallback, started_at, posts, critical, told_at, now(), told_firing, ended_at IS NOT NULL, refresh_at
 		FROM alert_storms WHERE id = $1 AND refresh_at <= now()`, id).
-		Scan(&o.to.route, &o.to.Integration, &o.to.Channel, &fallback, &o.started, &o.posts, &o.critical, &o.told, &o.now, &o.toldFiring, &o.ended)
+		Scan(&o.to.route, &o.to.Integration, &o.to.Channel, &fallback, &o.started, &o.posts, &o.critical, &o.told, &o.now, &o.toldFiring, &o.ended, &o.due)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -196,25 +206,17 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	late := o.now.Sub(o.started) >= stormAtMost
 	over := o.ended || lately < stormLimit || late
 	closes := over && s.firing == 0 || late
+	if closes && s.unseen && o.now.Sub(o.due) < unseenAtMost {
+		return nil // Nothing changes the last words, and the router looks at the others in a moment.
+	}
 	limits := t.limits(o.to.Destination)
 	post := o.needsPost(s, limits, over, closes)
 	m := messages.Message{To: messages.Destination(o.to.Destination), Content: t.stormMessage(s, o.to.route, o.started, o.critical, over)}
 	if closes && s.firing > 0 {
 		m.Content = final(m.Content, "How each alert ended, or that it still fires, is said apart. This summary doesn't change any more.")
 	}
-	if o.to.fallback != nil {
-		m.Fallback = new(messages.Destination(*o.to.fallback))
-	}
-	if post {
-		if err := t.supersede(ctx, tx, m, o.key()); err != nil {
-			return err
-		}
-		o.posts++
-	}
-	if m.Key = o.key(); o.posts > 0 && (post || limits.CanUpdate) {
-		if err := t.put(ctx, tx, m); err != nil {
-			return err
-		}
+	if m, err = t.saySummary(ctx, tx, o, m, post); err != nil {
+		return err
 	}
 	if closes && s.total > 0 && (o.posts > 0 || s.fresh > 0) {
 		if err := t.sayLast(ctx, tx, m, s, limits.CanThread); err != nil {
@@ -241,12 +243,30 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	return err
 }
 
-// release lets the alerts of a storm that still fire go on like others. The router looks at them
-// next, and the same limits count for them as for new ones.
+// saySummary posts a new summary or changes the newest one, and returns it with its key.
+func (t *Troubleshooter) saySummary(ctx context.Context, tx pgx.Tx, o *openStorm, m messages.Message, post bool) (messages.Message, error) {
+	if o.to.fallback != nil {
+		m.Fallback = new(messages.Destination(*o.to.fallback))
+	}
+	if post {
+		if err := t.supersede(ctx, tx, m, o.key()); err != nil {
+			return m, err
+		}
+		o.posts++
+	}
+	m.Key = o.key()
+	if o.posts > 0 && (post || t.limits(o.to.Destination).CanUpdate) {
+		return m, t.put(ctx, tx, m)
+	}
+	return m, nil
+}
+
+// release lets the alerts of a storm go on like others, if they fire or people were just told
+// that they do. The router looks at them next, and the same limits count for them as for new ones.
 func release(ctx context.Context, tx pgx.Tx, id int64) error {
 	_, err := tx.Exec(ctx, `WITH free AS (
 			UPDATE alert_notices n SET storm_id = NULL, state = 'firing' FROM alerts a
-			WHERE n.storm_id = $1 AND a.id = n.alert_id AND a.state = 'firing' RETURNING n.alert_id
+			WHERE n.storm_id = $1 AND a.id = n.alert_id AND (a.state = 'firing' OR n.state = 'firing') RETURNING n.alert_id
 		)
 		UPDATE alert_watches w SET due_at = now() FROM free WHERE w.alert_id = free.alert_id`, id)
 	return err
@@ -291,8 +311,11 @@ func (t *Troubleshooter) supersede(ctx context.Context, tx pgx.Tx, m messages.Me
 // storm is what a summary says.
 type storm struct {
 	total, firing int
-	// lost is how many nobody reports any more, and moved how many belong to other channels.
-	lost, moved int
+	// lost is how many nobody reports any more.
+	lost int
+	// unseen is true when there are some that the router didn't look at since they or the routes
+	// changed. Another channel may be the only one that is to know what they are about.
+	unseen bool
 	// fresh is how many no new message was about yet.
 	fresh      int
 	severities map[string]int
@@ -308,8 +331,9 @@ type heldAlert struct {
 
 func stormAlerts(ctx context.Context, tx pgx.Tx, id int64) (*storm, error) {
 	s := &storm{severities: map[string]int{}}
-	rows, err := tx.Query(ctx, `SELECT a.severity, n.state, a.title, coalesce(c.name, ''), a.namespace, a.name, a.ended_at, n.in_summary, n.moved
-		FROM alert_notices n JOIN alerts a ON a.id = n.alert_id LEFT JOIN clusters c ON c.id = a.cluster_id WHERE n.storm_id = $1
+	rows, err := tx.Query(ctx, `SELECT a.severity, n.state, a.title, coalesce(c.name, ''), a.namespace, a.name, a.ended_at, n.in_summary, n.moved,
+			w.place <> `+placeSQL+` OR coalesce(w.due_at <= now(), false)
+		FROM alert_notices n JOIN alerts a ON a.id = n.alert_id JOIN alert_watches w ON w.alert_id = a.id LEFT JOIN clusters c ON c.id = a.cluster_id WHERE n.storm_id = $1
 		ORDER BY n.state = 'firing' DESC, n.critical AND NOT n.in_summary DESC,
 			array_position($2::text[], a.severity), a.opened_at, a.id`, id, severities)
 	if err != nil {
@@ -317,8 +341,8 @@ func stormAlerts(ctx context.Context, tx pgx.Tx, id int64) (*storm, error) {
 	}
 	var a heldAlert
 	var title, cluster, namespace, name string
-	var known, moved bool
-	_, err = pgx.ForEachRow(rows, []any{&a.severity, &a.state, &title, &cluster, &namespace, &name, &a.ended, &known, &moved}, func() error {
+	var known, moved, unseen bool
+	_, err = pgx.ForEachRow(rows, []any{&a.severity, &a.state, &title, &cluster, &namespace, &name, &a.ended, &known, &moved, &unseen}, func() error {
 		s.total++
 		s.severities[a.severity]++
 		switch a.state {
@@ -327,9 +351,9 @@ func stormAlerts(ctx context.Context, tx pgx.Tx, id int64) (*storm, error) {
 		case stateLost:
 			s.lost++
 		}
-		if moved {
-			s.moved++
-			return nil
+		s.unseen = s.unseen || unseen
+		if moved || unseen {
+			return nil // It only counts.
 		}
 		if !known {
 			s.fresh++
@@ -362,22 +386,25 @@ func (t *Troubleshooter) lastWords(s *storm) (out []integration.Message) {
 		return n
 	}
 	slices.SortStableFunc(list, func(a, b heldAlert) int { return rank(a) - rank(b) })
-	named := len(list)
-	if i := slices.IndexFunc(list, func(a heldAlert) bool { return a.severity != severityCritical }); i >= 0 {
-		named = min(named, max(lastTitles, (i+lastTitles-1)/lastTitles*lastTitles))
+	pages, named, length, bytes := [][]string{nil}, 0, 0, 0
+	for _, a := range list {
+		line, last := "• "+a.name+": "+a.ending(), len(pages)-1
+		// Chats escape some characters.
+		length, bytes = length+utf8.RuneCountInString(line)+1, bytes+len(html.EscapeString(line))+1
+		if n := len(pages[last]); n > 0 && (n == lastTitles || length > lastLength || bytes > lastBytes) {
+			if a.severity != severityCritical && named >= lastTitles {
+				break
+			}
+			pages, last = append(pages, nil), last+1
+			length, bytes = utf8.RuneCountInString(line)+1, len(html.EscapeString(line))+1
+		}
+		pages[last] = append(pages[last], line)
+		named++
 	}
-	pages := slices.Collect(slices.Chunk(list[:named], lastTitles))
-	if len(pages) == 0 {
-		pages = [][]heldAlert{nil}
-	}
-	for i, page := range pages {
+	for i, lines := range pages {
 		m := integration.Message{State: s.state(), Title: s.lastTitle(), Links: t.link("Open the alerts", "alerts")}
 		if len(pages) > 1 {
 			m.Title += fmt.Sprintf(" (%d of %d)", i+1, len(pages))
-		}
-		var lines []string
-		for _, a := range page {
-			lines = append(lines, "• "+a.name+": "+a.ending())
 		}
 		if i == len(pages)-1 {
 			if rest := s.others(list[:named]); rest != "" {

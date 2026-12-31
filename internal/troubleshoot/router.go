@@ -92,14 +92,16 @@ func (t *Troubleshooter) Run(ctx context.Context) {
 	}
 }
 
-// lookAgain lets the router look at all alerts that fire, because they can have other
-// destinations now: a route changed, or the settings of a server that starts.
+// lookAgain lets the router look at all alerts that fire or are in a summary that goes on,
+// because they can have other destinations now: a route changed, or the settings of a server
+// that starts.
 func lookAgain(ctx context.Context, tx pgx.Tx) error {
 	// An alert that is looked at right now would else keep what the router knew before.
 	if _, err := tx.Exec(ctx, lockSQL); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, "UPDATE alert_watches w SET due_at = now() FROM alerts a WHERE a.id = w.alert_id AND a.ended_at IS NULL")
+	_, err := tx.Exec(ctx, `UPDATE alert_watches w SET due_at = now() FROM alerts a WHERE a.id = w.alert_id AND (a.ended_at IS NULL
+		OR a.id IN (SELECT n.alert_id FROM alert_notices n JOIN alert_storms s ON s.id = n.storm_id WHERE s.refresh_at IS NOT NULL))`)
 	return err
 }
 
@@ -139,7 +141,10 @@ func (t *Troubleshooter) route(ctx context.Context) (more bool, err error) {
 			t.failed[id] = now.Add(retry)
 		}
 	}
-	return len(ids) == batch, t.storms(ctx)
+	if len(ids) == batch {
+		return true, nil // A summary would say what others among them were like before.
+	}
+	return false, t.storms(ctx)
 }
 
 // look does what is due for one alert.
@@ -292,6 +297,19 @@ func (n *notice) released() bool {
 	return n.toldAt == nil && n.storm == nil && n.state == stateFiring
 }
 
+// severityHeard is the severity that later ones are compared with, to tell what gets worse.
+func (n *notice) severityHeard(a *subject) string {
+	switch {
+	case n.generation == 0:
+		return a.severity
+	case !a.isFiring():
+		return n.severity // Nobody hears that it became worse just before it was over.
+	case a.generation <= n.generation && n.severity != severityCritical && !worse(a.severity, n.severity):
+		return n.severity // So that nobody hears of each change between those that matter less.
+	}
+	return a.severity
+}
+
 // notify brings one destination up to date.
 func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *notice, content integration.Message) error {
 	known := n.generation > 0
@@ -301,9 +319,10 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 	critical := a.severity == severityCritical
 	released := n.released()
 	// One that is only in a summary stays there until there is news about it that belongs here.
-	if known && held && (n.moved || !again && !gotWorse && !released) {
-		_, err := tx.Exec(ctx, "UPDATE alert_notices SET state = $4, generation = $5, moved = $6 WHERE alert_id = $1 AND integration = $2 AND destination = $3",
-			a.id, n.Integration, n.Channel, a.state, a.generation, n.moved)
+	// That it fires again while others hear of it is still news when it comes back.
+	if known && held && (n.moved || !released && (!a.isFiring() || !again && !gotWorse)) {
+		_, err := tx.Exec(ctx, `UPDATE alert_notices SET state = $4, generation = CASE WHEN $6 THEN generation ELSE $5 END, moved = $6
+			WHERE alert_id = $1 AND integration = $2 AND destination = $3`, a.id, n.Integration, n.Channel, a.state, a.generation, n.moved)
 		return err
 	}
 	// No limit counts for one that becomes critical.
@@ -326,10 +345,6 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 	if !again && known && signals < 2*n.signals {
 		signals = n.signals
 	}
-	severity := a.severity
-	if known && !again && n.severity != severityCritical && !worse(a.severity, n.severity) {
-		severity = n.severity // So that nobody hears of each change between those that matter less.
-	}
 	fallback, err := json.Marshal(n.fallback)
 	if err != nil {
 		return err
@@ -340,7 +355,7 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 			in_summary = o.in_summary AND NOT $12, moved = $14,
 			counted_at = CASE WHEN $12 THEN now() ELSE o.counted_at END,
 			critical = CASE WHEN $12 THEN $13 ELSE o.critical END, generation = $8, state = $9, severity = $10, signals = $11`,
-		a.id, n.Integration, n.Channel, n.route, string(fallback), told, storm, a.generation, a.state, severity, signals, counts, critical, n.moved)
+		a.id, n.Integration, n.Channel, n.route, string(fallback), told, storm, a.generation, a.state, n.severityHeard(a), signals, counts, critical, n.moved)
 	return err
 }
 
