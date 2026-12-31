@@ -86,8 +86,7 @@ func (s *Service) SCIMProviders(ctx context.Context) (list []SCIMStatus, err err
 		}, `SELECT (SELECT count(*) FROM users WHERE provider = $1 AND issuer = $2 AND deleted_at IS NULL AND scim_profile IS NOT NULL),
 				(SELECT count(*) FROM scim_groups WHERE provider = $1 AND issuer = $2 AND deleted_at IS NULL),
 				(SELECT last_request_at FROM scim_providers WHERE provider = $1),
-				(SELECT restored_at FROM sign_in WHERE EXISTS (SELECT FROM scim_groups WHERE provider = $1 AND issuer = $2 AND deleted_at IS NULL)
-					AND NOT EXISTS (SELECT FROM scim_group_members m JOIN scim_groups g ON g.id = m.group_id WHERE g.provider = $1 AND g.issuer = $2)),
+				`+syncNeeded("$1", "$2")+`,
 				(SELECT count(*) FROM access_rules WHERE subject_type = '`+ruleGroup+`' AND subject_provider = $1)`, p.ID, p.Issuer)
 		if err != nil {
 			return nil, err

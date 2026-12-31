@@ -1809,6 +1809,13 @@ type Caller struct {
 	// Subject Who the caller is. Absent for a request without credentials. A rule is about the
 	// caller when its `subject` has the same `type` and `id`.
 	Subject *CallerSubject `json:"subject,omitempty"`
+
+	// SyncNeeded True for everybody of an identity provider that has `syncNeededSince` in
+	// `GET /scim-providers`: the database was restored, so groups give no rights until the
+	// provider sends their members again. `grants` can have less than usual then. It doesn't
+	// say whether the caller has lost anything. Absent otherwise, and as soon as the first member of
+	// any group has arrived, so the caller's own groups can still be missing.
+	SyncNeeded *bool `json:"syncNeeded,omitempty"`
 }
 
 // CallerSubject Who the caller is. Absent for a request without credentials. A rule is about the
@@ -3099,7 +3106,8 @@ type Group struct {
 	// Members How many people in it are active.
 	Members int `json:"members"`
 
-	// Name What it is called now. Two groups can have the same
+	// Name What it is called now. Two groups can have the same name. A new group is only
+	// refused when another one has its name and both have an `externalId`.
 	Name     string `json:"name"`
 	Provider string `json:"provider"`
 }
@@ -3433,7 +3441,8 @@ type NewPersonalToken struct {
 type NoAccess struct {
 	// Code `no_matching_rule`: no access rule is about them or one of their groups. `no_groups`: neither,
 	// and the identity provider sent no groups. `too_many_groups`: it left them out because there are too
-	// many. There can be others.
+	// many. `sync_needed`: no rule is about them, and groups give no rights, as `syncNeeded` of the
+	// caller says. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }

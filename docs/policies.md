@@ -100,7 +100,7 @@ It is a guardrail: no other policy, override or Tailoring can turn it off, and o
 - **If writing to Git fails** after the approval, Sartor tries it again with the same approval, less and less often, until `expiresAfter` is over.
 - **A request ends** after 7 days without a decision, and an approval after `expiresAfter`, also while the cluster is away. If the values still make sense, the next analysis asks again.
 - **After a rejection,** about the same values aren't proposed again until the cooldown is over.
-- **After a restore** of the database from a backup, run [`server sessions end-all`](sign-in.md#after-a-restore). Approvals from before that weren't used don't count then. That is so whenever all sessions are ended.
+- **After a restore** of the database from a backup, run [`server sessions end-all --restored`](sign-in.md#after-a-restore). Approvals from before that weren't used don't count then. That is so whenever all sessions are ended.
 - **Without sign-in,** when it is turned off later, these changes wait with `signInRequired`.
 
 > [!WARNING]
@@ -109,7 +109,7 @@ It is a guardrail: no other policy, override or Tailoring can turn it off, and o
 There are more limits:
 
 - Only the server knows policies. A controller in a cluster opens pull requests without an approval, also when somebody applies a recommendation of such a cluster over MCP. Let [the server analyze](agent.md#recommendations) the clusters that need approvals.
-- During an update from a version without approvals, servers with the old version don't ask for any. Add the policy when all are updated.
+- During an update from a version without approvals, servers with the old version don't ask for any. Add the policy when all are updated, and run `server sessions end-all` with the new version.
 - Somebody who signs in with two identity providers is two people for Sartor, and can approve with one what they asked for with the other. Give the role `approver` only to groups of one provider.
 - The groups of a person are those of the last sign-in. When somebody shouldn't approve any more, change the [access rule](database.md#access-rules), or remove them at the identity provider and end their sessions. An approval they gave before still counts until it expires if they keep the role in Sartor.
 

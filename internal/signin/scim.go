@@ -206,6 +206,9 @@ func tidied(body []byte, kind string) ([]byte, *scimerrors.ScimError) {
 		operations, ok := value.([]any)
 		if !strings.EqualFold(name, "Operations") {
 			if !strings.EqualFold(name, "schemas") && !slices.Contains(usedAttributes[kind], strings.ToLower(name)) {
+				if misplaced(name, value, kind) {
+					return nil, new(scimerrors.ScimErrorBadRequest("active has to be an attribute of the user itself, not of another one"))
+				}
 				delete(content, name)
 			}
 			continue
@@ -279,26 +282,57 @@ var usedAttributes = map[string][]string{
 	kindGroups: {attrDisplayName, attrExternalID, attrMembers},
 }
 
+// misplaced tells whether an attribute that isn't used says in an unusual form whether somebody is active.
+// It has to be refused, or else the identity provider takes somebody for disabled who isn't. Attributes of
+// other schemas can have that name too.
+func misplaced(name string, value any, kind string) bool {
+	if kind != kindUsers {
+		return false
+	}
+	var values []map[string]any
+	if v, ok := value.(map[string]any); ok {
+		values = append(values, v)
+	}
+	if strings.EqualFold(name, coreSchemas[kind]) {
+		values = items(value)
+	} else if uri, _, _ := strings.Cut(name, "["); strings.Contains(uri, ":") && !strings.HasPrefix(strings.ToLower(uri), "urn:ietf:params:scim:schemas:core:") {
+		return false
+	}
+	isActive := func(name string) bool {
+		return strings.EqualFold(name[strings.LastIndexAny(name, ".:")+1:], attrActive)
+	}
+	return isActive(name) || slices.ContainsFunc(values, func(v map[string]any) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Keys(v)), isActive)
+	})
+}
+
 // leaveUsed removes what Sartor doesn't use from an operation, and tells whether something is left. What
 // can't be understood stays, so that it is refused later.
 func leaveUsed(operation map[string]any, kind string) bool {
-	var values map[string]any
+	var path string
+	var value any
 	for name, v := range operation {
-		if path, _ := v.(string); path != "" && strings.EqualFold(name, "path") {
-			return isUsed(path, kind)
+		if strings.EqualFold(name, "path") {
+			path, _ = v.(string)
 		}
 		if strings.EqualFold(name, attrValue) {
-			values, _ = v.(map[string]any)
+			value = v
 		}
 	}
+	if path != "" {
+		return strings.EqualFold(path, coreSchemas[kind]) || isUsed(path, kind) || misplaced(path, value, kind)
+	}
+	values, _ := value.(map[string]any)
 	if len(values) == 0 {
 		return true
 	}
-	if core, ok := values[coreSchemas[kind]].(map[string]any); ok {
-		delete(values, coreSchemas[kind])
-		maps.Copy(values, core)
+	for name, v := range maps.Clone(values) {
+		if core, ok := v.(map[string]any); ok && strings.EqualFold(name, coreSchemas[kind]) {
+			delete(values, name)
+			maps.Copy(values, core)
+		}
 	}
-	maps.DeleteFunc(values, func(name string, _ any) bool { return !isUsed(name, kind) })
+	maps.DeleteFunc(values, func(name string, v any) bool { return !isUsed(name, kind) && !misplaced(name, v, kind) })
 	return len(values) > 0
 }
 

@@ -98,6 +98,8 @@ func TestSCIM_UnusedAttributes(t *testing.T) {
 		"removes one":            {`{"op": "Remove", "path": "` + enterprise + `:department"}` + disable, false},
 		"active with the schema": {`{"op": "Replace", "path": "urn:ietf:params:scim:schemas:core:2.0:User:active", "value": "False"}`, false},
 		"the same without path":  {`{"op": "Replace", "value": {"urn:ietf:params:scim:schemas:core:2.0:User:active": "False", "x": 1}}`, false},
+		"all in SCHEMA":          {`{"op": "Replace", "value": {"URN:ietf:params:scim:schemas:core:2.0:User": {"active": false}}}`, false},
+		"active of another one":  {`{"op": "Replace", "value": {"urn:example:badge": {"active": false}, "urn:example:badge:active": false}}`, true},
 		"all in the schema":      {`{"op": "Replace", "value": {"urn:ietf:params:scim:schemas:core:2.0:User": {"active": "False", "x": 1}}}`, false},
 	} {
 		require.Less(t, s.patch("/Users/"+id, `{"op": "replace", "value": {"active": true}}`).Code, 300)
@@ -116,6 +118,30 @@ func TestSCIM_UnusedAttributes(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, s.patch("/Users/"+id, operations).Code, operations)
 		assert.True(t, active(), operations)
 	}
+
+	// Nothing that says whether somebody is active is ignored, however it is sent.
+	const core = "urn:ietf:params:scim:schemas:core:2.0:User"
+	for _, operation := range []string{
+		`"path": "` + core + `", "value": {"active": false}`, `"path": "` + strings.ToUpper(core) + `", "value": {"active": false}`,
+		`"path": "User", "value": {"active": false}`, `"path": "user.active", "value": false`,
+		`"path": "users[value eq \"a:b\"].active", "value": false`,
+		`"path": "urn:ietf:params:scim:schemas:core:2.0:active", "value": false`,
+		`"value": {"` + core + `": [{"active": false}]}`, `"value": {"user": {"Active": false}, "displayName": "x"}`,
+		`"value": {"user.active": false}`, `"value": [{"active": false}]`,
+	} {
+		assert.Equal(t, http.StatusBadRequest, s.patch("/Users/"+id, `{"op": "replace", `+operation+`}`).Code, operation)
+	}
+	for _, attribute := range []string{
+		`"` + core + `": {"active": false}`, `"` + strings.ToUpper(core) + `": {"active": false}`, `"` + core + `:active": false`,
+		`"user": {"active": false}`, `"user.active": false`,
+	} {
+		assert.Equal(t, http.StatusBadRequest, s.scim(http.MethodPut, "/Users/"+id,
+			strings.Replace(userBody("bob"), `"active": true`, attribute, 1)).Code, attribute)
+		assert.Equal(t, http.StatusBadRequest, s.scim(http.MethodPost, "/Users",
+			strings.Replace(userBody("new"), `"active": true`, attribute, 1)).Code, attribute)
+	}
+	assert.True(t, active())
+	assert.Less(t, s.patch("/Groups/"+s.group("Shop", "", id), `{"op": "add", "value": {"active": false}}`).Code, 300, "groups don't have it")
 	for name, manager := range map[string]string{"text": `"5"`, "object": `{"value": "5"}`, "null": "null", "list": "[1]"} {
 		idIn(t, s.scim(http.MethodPost, "/Users", fmt.Sprintf(`{"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User", %q],
 			"externalId": %q, "userName": %[2]q, "roles": 1, %[1]q: {"manager": %[3]s}}`, enterprise, "manager-"+name, manager)))
@@ -156,13 +182,19 @@ func TestSCIM_TurnedOff(t *testing.T) {
 	ids := map[string]string{"bob": s.user("bob"), "eve": s.user("eve")}
 	shop := s.group("Shop", "shop-id", ids["bob"])
 	s.rule(alice, "shop", groupRule("operator", "scimGroup", shop))
-	s.settings.WriteFile(t, signintest.Config(s.main, s.other))
+	require.Less(t, s.patch("/Users/"+ids["eve"], `{"op": "replace", "path": "active", "value": false}`).Code, 300)
+	s.settings.WriteFile(t, signintest.Config(s.main, s.other)+signintest.MCPConfig(s.main))
 	s.guarded = newGuardedOn(t, s.db, &s.settings, testKeys)
 	for sub, id := range ids {
 		b := s.as(map[string]any{"sub": sub})
 		assert.Equal(t, id, *s.session(b).Caller.Subject.ID)
 		assert.Equal(t, "none", s.role(b))
 	}
+	// SCIM disabled eve, which doesn't count any more, also not for a write with a token of the provider.
+	s.as(map[string]any{"sub": "eve", "groups": []string{signintest.AdminGroup}})
+	access := bearer(s.main.AccessToken(map[string]any{"sub": "eve", "iat": time.Now().Unix() + 1}))
+	rec := do(s, http.MethodPut, "/api/v2/access-rules/eve", access, groupRule("viewer", "group", "g"))
+	assert.Less(t, rec.Code, 300, rec.Body)
 
 	// On again, nobody counts before they are sent, and with the command the groups are empty until then.
 	_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
@@ -170,6 +202,8 @@ func TestSCIM_TurnedOff(t *testing.T) {
 	s.settings.UseSCIM(t, s.main, s.other)
 	s.guarded = newGuardedOn(t, s.db, &s.settings, testKeys)
 	s.refused("bob")
+	assert.Equal(t, http.StatusNotFound, s.scim(http.MethodPut, "/Users/"+ids["bob"], userBody("bob")).Code)
+	assert.Equal(t, http.StatusBadRequest, s.patch("/Groups/"+shop, addMember(ids["bob"])).Code)
 	assert.Equal(t, ids["bob"], s.user("bob"), "the same person")
 	bob := s.as(map[string]any{"sub": "bob"})
 	assert.Equal(t, "none", s.role(bob))
@@ -284,4 +318,143 @@ func TestAttack_SCIMLargeAtOnce(t *testing.T) {
 	require.NoError(t, end.Close())
 	assert.Equal(t, http.StatusCreated, <-first)
 	assert.Equal(t, http.StatusCreated, s.scim(http.MethodPost, "/Groups", large).Code)
+}
+
+// TestSCIM_Emails changes single emails, as Microsoft Entra ID and Okta do it.
+func TestSCIM_Emails(t *testing.T) {
+	s := newProvisioned(t)
+	path := "/Users/" + s.user("bob")
+	type email struct {
+		Value, Type string
+		Primary     bool
+	}
+	first := email{Value: "bob@example.com", Primary: true}
+	work := email{Value: "bob@work.example", Type: "work"}
+	for _, step := range []struct {
+		name, operation string
+		code            int
+		want            []email
+	}{
+		{"one that isn't there", `{"op": "Add", "path": "emails[type eq \"work\"].value", "value": "bob@work.example"}`,
+			200, []email{first, work}},
+		{"the value of one", `{"op": "Replace", "path": "emails[type eq \"work\"].value", "value": "b@work.example"}`,
+			200, []email{first, {Value: "b@work.example", Type: "work"}}},
+		{"one as a whole", `{"op": "replace", "path": "emails[type eq \"work\"]", "value": {"value": "bob@work.example"}}`,
+			200, []email{first, work}},
+		{"another primary one", `{"op": "add", "path": "emails", "value": [{"value": "bob@new.example", "type": "home", "primary": true}]}`,
+			200, []email{{Value: "bob@example.com"}, work, {Value: "bob@new.example", Type: "home", Primary: true}}},
+		{"the same again", `{"op": "add", "path": "emails", "value": [{"value": "bob@work.example", "type": "work"}]}`,
+			200, []email{{Value: "bob@example.com"}, {Value: "bob@new.example", Type: "home", Primary: true}, work}},
+		{"by something else", `{"op": "replace", "path": "emails[primary eq true].value", "value": "x@example.com"}`,
+			400, []email{{Value: "bob@example.com"}, {Value: "bob@new.example", Type: "home", Primary: true}, work}},
+		{"by the value", `{"op": "remove", "path": "emails[value eq \"bob@new.example\"]"}`,
+			200, []email{{Value: "bob@example.com"}, work}},
+		{"without a value", `{"op": "remove", "path": "emails[type eq \"work\"].value"}`,
+			200, []email{{Value: "bob@example.com"}}},
+		{"all", `{"op": "replace", "path": "emails", "value": [{"value": "bob@example.com", "primary": true}]}`,
+			200, []email{first}},
+		{"none", `{"op": "remove", "path": "emails"}`, 200, nil},
+	} {
+		rec := s.patch(path, step.operation)
+		assert.Equal(t, step.code, rec.Code, "%s: %s", step.name, rec.Body)
+		has := into[struct{ Emails []email }](t, s.scim(http.MethodGet, path, ""))
+		assert.Equal(t, step.want, has.Emails, step.name)
+	}
+}
+
+// TestSCIM_Refused has requests that can't be understood. None of them changes anything.
+func TestSCIM_Refused(t *testing.T) {
+	s := newProvisioned(t)
+	bob := s.user("bob")
+	user, group := "/Users/"+bob, "/Groups/"+s.group("Shop", "shop-id", bob)
+	before := s.scim(http.MethodGet, user, "").Body.String() + s.scim(http.MethodGet, group, "").Body.String()
+	emails := `{"value": "x@example.com"}`
+	for i := range 100 {
+		emails += fmt.Sprintf(`, {"value": "x%d@example.com"}`, i)
+	}
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"many emails":             s.patch(user, `{"op": "replace", "path": "emails", "value": [`+emails+`]}`),
+		"active without a path":   s.patch(user, `{"op": "replace", "value": {"active": "perhaps"}}`),
+		"members by name":         s.patch(group, `{"op": "remove", "path": "members[display eq \"Bob\"]"}`),
+		"replace one member":      s.patch(group, `{"op": "replace", "path": "members[value eq \"`+bob+`\"]", "value": [{"value": "x"}]}`),
+		"member without an id":    s.patch(group, `{"op": "add", "path": "members", "value": [{"display": "Bob"}]}`),
+		"another id of the group": s.patch(group, `{"op": "replace", "path": "externalId", "value": "other"}`),
+		"group without a name":    s.patch(group, `{"op": "remove", "path": "displayName"}`),
+		"line break in the id":    s.scim(http.MethodPost, "/Groups", groupBody("New", "a\nb")),
+		"an id like ours":         s.scim(http.MethodPost, "/Groups", groupBody("New", "GRP_1")),
+		"group filter":            s.scim(http.MethodGet, "/Groups?filter="+url.QueryEscape(`meta.created eq "x"`), ""),
+		"group filter with or":    s.scim(http.MethodGet, "/Groups?filter="+url.QueryEscape(`displayName eq "a" or displayName eq "b"`), ""),
+		"user filter inside":      s.scim(http.MethodGet, "/Users?filter="+url.QueryEscape(`(userName co "a") and id eq "b"`), ""),
+	} {
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", name, rec.Body)
+	}
+	assert.Equal(t, before, s.scim(http.MethodGet, user, "").Body.String()+s.scim(http.MethodGet, group, "").Body.String())
+}
+
+// TestAttack_SCIMSentDisabled has somebody who signed in before their identity provider used SCIM, and
+// whom it then sends as disabled.
+func TestAttack_SCIMSentDisabled(t *testing.T) {
+	s := newProvisioned(t)
+	s.user("bob")
+	bob := s.as(map[string]any{"sub": "bob"})
+	s.exec("UPDATE users SET scim_profile = NULL WHERE subject = 'bob'")
+	id := idIn(t, s.scim(http.MethodPost, "/Users", strings.Replace(userBody("bob"), `"active": true`, `"active": false`, 1)))
+	assert.Equal(t, "nobody", s.role(bob))
+	s.refused("bob")
+	require.Equal(t, http.StatusOK, s.patch("/Users/"+id, `{"op": "replace", "path": "active", "value": true}`).Code)
+	assert.Equal(t, "nobody", s.role(bob), "the old session doesn't come back")
+}
+
+// TestAttack_SCIMDatabaseRefuses lets the database refuse one statement in the middle of a request. The
+// identity provider must hear that it failed, so that it tries again, and nothing may be half done.
+func TestAttack_SCIMDatabaseRefuses(t *testing.T) {
+	s := newProvisioned(t)
+	bob, eve := s.user("bob"), s.user("eve")
+	s.as(map[string]any{"sub": "bob"})
+	shop := s.group("Shop", "", bob)
+	s.exec(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the database'; END $$`)
+	contents := func() (all string) {
+		for _, table := range []string{"users", "sessions", "scim_groups", "scim_group_members", "audit_events"} {
+			var text string
+			require.NoError(t, s.db.Query(t.Context(), scanInto(&text),
+				"SELECT coalesce(string_agg(to_jsonb(r)::text, ' ' ORDER BY r::text), '') FROM "+table+" r"))
+			all += table + text
+		}
+		return all
+	}
+	disable := fmt.Sprintf(patchBody, `{"op": "replace", "path": "active", "value": false}`)
+	for _, tt := range []struct{ method, path, body, statement string }{
+		{http.MethodPost, "/Users", userBody("new"), "INSERT ON users"},
+		{http.MethodPatch, "/Users/" + bob, disable, "UPDATE ON users"},
+		{http.MethodPatch, "/Users/" + bob, disable, "DELETE ON sessions"},
+		{http.MethodDelete, "/Users/" + bob, "", "DELETE ON sessions"},
+		{http.MethodDelete, "/Users/" + bob, "", "DELETE ON scim_group_members"},
+		{http.MethodPost, "/Groups", groupBody("New", ""), "INSERT ON scim_groups"},
+		{http.MethodPost, "/Groups", groupBody("New", "", bob), "INSERT ON scim_group_members"},
+		{http.MethodPut, "/Groups/" + shop, groupBody("Shop", "", eve), "DELETE ON scim_group_members"},
+		{http.MethodPut, "/Groups/" + shop, groupBody("Shop", "", bob, eve), "INSERT ON scim_group_members"},
+		{http.MethodPut, "/Groups/" + shop, groupBody("Shop 2", "", bob), "UPDATE ON scim_groups"},
+		{http.MethodDelete, "/Groups/" + shop, "", "UPDATE ON scim_groups"},
+		{http.MethodDelete, "/Groups/" + shop, "", "DELETE ON scim_group_members"},
+	} {
+		name := tt.method + " " + tt.path + ", " + tt.statement
+		_, table, _ := strings.Cut(tt.statement, " ON ")
+		s.exec("CREATE TRIGGER refuse BEFORE " + tt.statement + " FOR EACH STATEMENT EXECUTE FUNCTION refuse()")
+		before := contents()
+		rec := s.scim(tt.method, tt.path, tt.body)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code, "%s: %s", name, rec.Body)
+		assert.NotContains(t, rec.Body.String(), "refused by the database", name)
+		assert.Equal(t, before, contents(), name)
+		s.exec("DROP TRIGGER refuse ON " + table)
+	}
+
+	// The members can't be read. An empty list would look as if they had left.
+	s.exec("ALTER TABLE scim_group_members RENAME TO away")
+	for _, r := range [][3]string{
+		{http.MethodGet, "/Groups/" + shop}, {http.MethodGet, "/Groups"}, {http.MethodPut, "/Groups/" + shop, groupBody("Shop", "", eve)},
+	} {
+		assert.Equal(t, http.StatusInternalServerError, s.scim(r[0], r[1], r[2]).Code, "%s %s", r[0], r[1])
+	}
+	s.exec("ALTER TABLE away RENAME TO scim_group_members")
+	assert.Contains(t, s.scim(http.MethodGet, "/Groups/"+shop, "").Body.String(), bob)
 }

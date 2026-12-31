@@ -71,7 +71,14 @@ const (
 // personColumns are those of a person u, with their groups and rules.
 var personColumns = userColumns + ", " + memberColumn + `,
 		(SELECT jsonb_agg(jsonb_build_object('type', r.subject_type, 'role', r.role, 'clusters', r.clusters, 'namespaces', r.namespaces) ORDER BY r.name)
-			FROM access_rules r WHERE ` + rulesOf("u.id", "u.provider", "u.groups", memberIDs) + `)`
+			FROM access_rules r WHERE ` + rulesOf("u.id", "u.provider", "u.groups", memberIDs) + `), ` + syncNeeded("u.provider", "u.issuer") + ` IS NOT NULL`
+
+// syncNeeded is when the database was restored, if nobody is in any group of this identity provider since.
+func syncNeeded(provider, issuer string) string {
+	groups := "scim_groups g WHERE g.provider = " + provider + " AND g.issuer = " + issuer
+	return "(SELECT restored_at FROM sign_in WHERE restored_at IS NOT NULL AND EXISTS (SELECT FROM " + groups + " AND g.deleted_at IS NULL)" +
+		" AND NOT EXISTS (SELECT FROM " + groups + " AND EXISTS (SELECT FROM scim_group_members m WHERE m.group_id = g.id)))"
+}
 
 // rulesOf is the condition for a rule r that is for a person with this id, provider and groups.
 func rulesOf(id, provider, groups, scimGroups string) string {
@@ -100,6 +107,8 @@ type person struct {
 	deleted               bool
 	members               []member
 	rules                 []rule
+	// syncNeeded is only known for who shows a credential.
+	syncNeeded bool
 }
 
 func (p *person) userFields() []any {
@@ -109,7 +118,7 @@ func (p *person) userFields() []any {
 	}
 }
 
-func (p *person) fields() []any { return append(p.userFields(), &p.members, &p.rules) }
+func (p *person) fields() []any { return append(p.userFields(), &p.members, &p.rules, &p.syncNeeded) }
 
 // configOf returns the settings of an identity provider, or nil when it isn't there any more.
 func (c *Config) configOf(provider, issuer string) *ProviderConfig {
@@ -124,7 +133,7 @@ func (c *Config) configOf(provider, issuer string) *ProviderConfig {
 // sign-in.
 func (c *Config) settle(p *person) {
 	if of := c.configOf(p.Provider, p.issuer); of == nil || !of.SCIM.Enabled {
-		p.members, p.Disabled, p.Provisioned = nil, false, false
+		p.members, p.Disabled, p.Provisioned, p.syncNeeded = nil, false, false, false
 		return
 	}
 	p.Groups, p.GroupNames, p.groupsProblem = []string{}, map[string]string{}, ""
@@ -179,7 +188,7 @@ func arrived(ctx context.Context, tx pgx.Tx, p *provider, who *profile) (user st
 		err = tx.QueryRow(ctx, `INSERT INTO users (id, provider, issuer, subject, name, user_name, email, groups, groups_problem, last_sign_in_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, coalesce($8, '{}'::text[]), $9, now())
 			ON CONFLICT (provider, issuer, subject) DO UPDATE SET name = excluded.name, user_name = excluded.user_name,
-				scim_profile = NULL, email = excluded.email, groups = excluded.groups, groups_problem = excluded.groups_problem, last_sign_in_at = now()
+				scim_profile = NULL, active = true, email = excluded.email, groups = excluded.groups, groups_problem = excluded.groups_problem, last_sign_in_at = now()
 			RETURNING id, id = $1`,
 			user, p.ID, p.Issuer, who.subject, who.name, who.userName, who.email, who.groups, who.groupsProblem).Scan(&user, &first)
 		return user, first, err

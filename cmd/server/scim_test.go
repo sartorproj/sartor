@@ -582,12 +582,17 @@ func TestSCIM_TurnedOn(t *testing.T) {
 	_, err := s.db.Exec(t.Context(), "DELETE FROM sessions")
 	require.NoError(t, err)
 
-	// Turned off again, everything is as before, but who was deleted stays deleted.
+	// Turned off again, everything is as before, but who was deleted stays deleted. A restore from the time
+	// with SCIM says nothing about the groups of the sign-in.
+	s.group("Shop", "shop-id")
+	_, _, err = signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
+	require.NoError(t, err)
 	require.Equal(t, http.StatusNoContent, s.scim(http.MethodDelete, "/Users/"+bobID, "").Code)
 	old.settings.WriteFile(t, signintest.Config(old.main, old.other))
 	s.guarded = newGuardedOn(t, old.db, &old.settings, testKeys)
 	b := s.as(bobClaims)
 	assert.Equal(t, "operator", s.role(b))
+	assert.Nil(t, s.session(b).Caller.SyncNeeded)
 	assert.NotEqual(t, bobID, *s.session(b).Caller.Subject.ID)
 }
 
@@ -652,14 +657,19 @@ func TestAttack_SCIMRestored(t *testing.T) {
 		caller := s.session(b).Caller
 		assert.Equal(t, "none", caller.Role, name)
 		require.NotNil(t, caller.NoAccess, name)
-		assert.Equal(t, signin.NoGroups, caller.NoAccess.Code, name)
+		assert.Equal(t, signin.SyncNeeded, caller.NoAccess.Code, name)
+		assert.Contains(t, caller.NoAccess.Message, "restored from a backup", name)
+		assert.Equal(t, new(true), caller.SyncNeeded, name)
 	}
 	carol := s.as(map[string]any{"sub": "carol"})
 	assert.Equal(t, "admin", s.role(carol), "the rule is for her alone")
+	assert.Equal(t, new(true), s.session(carol).Caller.SyncNeeded)
+	assert.Nil(t, s.session(carol).Caller.NoAccess)
 	byRecovery := signintest.NewBrowser(s)
 	require.Equal(t, http.StatusNoContent, byRecovery.Send(http.MethodPost, "/api/v2/auth/recovery",
 		fmt.Sprintf(`{"key": %q}`, recovery)).Code)
 	assert.Equal(t, "admin", s.role(byRecovery))
+	assert.Nil(t, s.session(byRecovery).Caller.SyncNeeded, "it isn't of an identity provider")
 	list := providers()
 	require.NotNil(t, list[0].SyncNeededSince)
 	require.NotNil(t, list[1].SyncNeededSince)
@@ -680,6 +690,13 @@ func TestAttack_SCIMRestored(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, s.patch("/Groups/"+admins, addMember(aliceID)).Code)
 	assert.Equal(t, "admin", s.role(alice))
 	assert.Equal(t, "none", s.role(bob), "he has left the group since the backup")
+	assert.Equal(t, signin.NoGroups, s.session(bob).Caller.NoAccess.Code)
+	for _, b := range []*signintest.Browser{alice, bob, carol} {
+		assert.Nil(t, s.session(b).Caller.SyncNeeded)
+	}
+	other := signintest.NewBrowser(s)
+	require.Equal(t, loggedIn, other.SignIn(t, s.other, map[string]any{"sub": "alice"}))
+	assert.Equal(t, signin.SyncNeeded, s.session(other).Caller.NoAccess.Code, "the other provider hasn't sent any")
 	list = providers()
 	assert.Nil(t, list[0].SyncNeededSince)
 	assert.Nil(t, list[0].AdminGroupProblem)
