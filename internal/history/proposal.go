@@ -268,7 +268,7 @@ func MoveProposal(ctx context.Context, tx pgx.Tx, from, to JobRef, w Workload, c
 
 // asks tells whether q can select changes in phase, which is one without a pull request.
 func (q *ChangeQuery) asks(phase Phase) bool {
-	if q.State != "" || q.Approval != nil && phase != Proposed {
+	if q.State != "" || (q.Approval != nil || q.IDs != nil) && phase != Proposed {
 		return false
 	}
 	return q.Phases == nil && !q.PullRequests || slices.Contains(q.Phases, phase)

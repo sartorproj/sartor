@@ -88,7 +88,7 @@ EOF
 
 It is a guardrail: no other policy, override or Tailoring can turn it off, and of several rules the strictest values count. Without one, nothing changes. It needs [sign-in](sign-in.md), and a server without it refuses such a policy with `409` and `approvals_unavailable`.
 
-1. The change is `proposed` and waits, and there is an `approval.requested` event for [webhooks](webhooks.md). `/changes?approval=pending` lists all that wait.
+1. The change is `proposed` and waits, and there is an `approval.requested` event for [webhooks](webhooks.md). `/changes?approval=pending` lists all that wait, and `/changes?approval=pending&mayApprove=true` those that you may approve yourself, without your own requests. Its `total` counts them on all pages.
 2. `/changes/{change}` shows every value that would change in Git (`fileChanges`), who asked for it, and who changed the policies and the override that can be the cause (`ruleChanges`).
 3. Somebody with the role `approver` or `admin` for the workload approves or rejects it, with the `digest` of what they saw. Nobody is asked when Git has all values already.
 4. Sartor opens the pull request within some seconds. Merging it is up to you, as always.

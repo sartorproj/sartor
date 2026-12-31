@@ -156,6 +156,9 @@ type ChangeQuery struct {
 	// Approval selects only changes without a pull request whose approval is in one of these
 	// states. Nil is for all changes.
 	Approval []string
+	// IDs selects only the changes without a pull request that have one of these ids. Nil is for
+	// all changes.
+	IDs []string
 	// Since and Before limit when the change was created. Before isn't included.
 	Since, Before *time.Time
 	// After is the last change of the page before.
@@ -168,7 +171,7 @@ type ChangeQuery struct {
 // Selects tells whether q selects c, whatever Except has.
 func (q *ChangeQuery) Selects(c *Change) bool {
 	created := c.Record.CreatedAt.Time
-	return q.Approval == nil && (q.Since == nil || !created.Before(*q.Since)) && (q.Before == nil || created.Before(*q.Before)) &&
+	return q.Approval == nil && q.IDs == nil && (q.Since == nil || !created.Before(*q.Since)) && (q.Before == nil || created.Before(*q.Before)) &&
 		q.Matches(c.Workload) && (q.State == "" || q.State == c.Record.State) && (q.ID == "" || q.ID == c.ID) &&
 		(q.Phases == nil || slices.Contains(q.Phases, c.Phase())) && (q.After == nil || q.After.Before(*c))
 }
@@ -230,6 +233,9 @@ func (q *ChangeQuery) where() *conditions {
 	where := q.conditions()
 	if q.Approval != nil {
 		where.add("EXISTS (SELECT FROM approvals a WHERE a.change_id = h.id AND a.state = ANY(%s) AND a.expires_at > now())", q.Approval)
+	}
+	if q.IDs != nil {
+		where.add("h.id = ANY(%s)", q.IDs)
 	}
 	if q.ID != "" {
 		where.add("h.id = %s", q.ID)

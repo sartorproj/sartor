@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -518,4 +519,92 @@ func TestAttack_ApproveBesideHidden(t *testing.T) {
 	a.allow("more", "approver", "billing", "shop")
 	hidden("with the role there", a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, ""), false)
 	require.Equal(t, http.StatusOK, decide(a.approver, id, "approve", c.Digest).Code)
+}
+
+// TestApprovals_MayApprove lists only what somebody can approve, however much else waits.
+func TestApprovals_MayApprove(t *testing.T) {
+	a := newAsking(t)
+	who := func(b *signintest.Browser) actor.Actor {
+		return actor.Actor{Kind: actor.Person, ID: *a.session(b).Caller.Subject.ID, Name: "somebody"}
+	}
+	a.allow("more", "approver", "shop-*", "shop")
+	a.allow("reader", "viewer", "bank", "shop")
+	var others []string // the newest first
+	for _, namespace := range []string{"shop", "shop-1", "shop-2"} {
+		others = append([]string{a.change(namespace, nobodyAsked)}, others...)
+	}
+	bank := a.change("bank", nobodyAsked)
+	beside := a.change("shop-3", nobodyAsked)
+	_, err := a.db.Exec(t.Context(), `UPDATE approvals SET content = content || '{"fileChanges": [
+		{"path": "web.yaml", "field": "own", "to": "120m"},
+		{"path": "web.yaml", "field": "x", "to": "120m", "otherObject": {"kind": "Deployment", "name": "a", "namespace": "shop"}},
+		{"path": "web.yaml", "field": "y", "to": "120m", "otherObject": {"kind": "Deployment", "name": "b", "namespace": "bank"}}]}' WHERE change_id = $1`, beside)
+	require.NoError(t, err)
+	over := a.change("shop-4", nobodyAsked)
+	_, err = a.db.Exec(t.Context(), "UPDATE approvals SET expires_at = now() WHERE change_id = $1", over)
+	require.NoError(t, err)
+	own := []string{a.change("shop-5", who(a.approver)), a.change("shop-6", who(a.approver)), a.change("shop-7", who(a.approver))}
+
+	list := func(b *signintest.Browser, query string) (ids []string, total int) {
+		t.Helper()
+		for next := ""; ; {
+			var page apiv2.ChangeList
+			rec := b.Send(http.MethodGet, "/api/v2/changes?"+query+next, "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page))
+			for _, c := range page.Items {
+				ids = append(ids, c.ID)
+				if strings.Contains(query, "mayApprove=true") {
+					assert.True(t, c.Approval.MayDecide.Approve)
+				}
+			}
+			if next != "" {
+				assert.Equal(t, total, page.Total)
+			}
+			if total = page.Total; page.NextPageToken == nil {
+				return ids, total
+			}
+			next = "&pageToken=" + *page.NextPageToken
+		}
+	}
+	for _, query := range []string{"mayApprove=true", "approval=pending&mayApprove=true", "approval=pending&mayApprove=true&pageSize=1", "mayApprove=true&pageSize=2"} {
+		ids, total := list(a.approver, query)
+		assert.Equal(t, others, ids, query)
+		assert.Equal(t, 3, total, query)
+		ids, total = list(a.alice, query)
+		assert.Equal(t, 8, total, query)
+		assert.Subset(t, ids, append([]string{bank, beside}, own...), query)
+	}
+	_, total := list(a.approver, "approval=pending&mayApprove=false")
+	assert.Equal(t, 8, total)
+	for query, want := range map[string]int{
+		"&namespace=shop-1": 1, "&namespace=bank": 0, "&cluster=west": 0, "&cluster=east": 3, "&phase=proposed": 3, "&phase=opened": 0,
+		"&state=open": 0, "&approval=approved": 0,
+	} {
+		ids, total := list(a.approver, "mayApprove=true"+query)
+		assert.Len(t, ids, want, query)
+		assert.Equal(t, want, total, query)
+	}
+
+	// The list and the decision agree.
+	for _, id := range append([]string{bank, beside, over}, append(own, others...)...) {
+		rec := decide(a.approver, id, "approve", a.read(a.alice, id).Approval.Digest)
+		assert.Equal(t, slices.Contains(others, id), rec.Code == http.StatusOK, "%s: %s", id, rec.Body)
+	}
+	_, total = list(a.approver, "mayApprove=true")
+	assert.Zero(t, total)
+
+	_, err = a.db.Exec(t.Context(), "UPDATE approvals SET allow_self = true WHERE change_id = $1", own[0])
+	require.NoError(t, err)
+	ids, _ := list(a.approver, "mayApprove=true")
+	assert.Equal(t, own[:1], ids, "their own request, which the policy allows")
+
+	key := bearer(a.key(apikey.Key{Role: access.Admin}))
+	assert.Contains(t, do(a, http.MethodGet, "/api/v2/changes?mayApprove=true", key, "").Body.String(), `"total":0`)
+	const all = "/api/v2/changes?mayApprove=true"
+	require.Equal(t, http.StatusNoContent, a.alice.Send(http.MethodDelete, "/api/v2/users/"+who(a.approver).ID+"/sessions", "").Code)
+	assert.Equal(t, http.StatusUnauthorized, a.approver.Send(http.MethodGet, all, "").Code)
+	_, err = a.db.Exec(t.Context(), "UPDATE sessions SET expires_at = now()")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusUnauthorized, a.alice.Send(http.MethodGet, all, "").Code)
 }

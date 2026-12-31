@@ -201,6 +201,25 @@ func approvalOf(r *approval.Request, scope access.Scope, now time.Time) *ChangeA
 	return a
 }
 
+// approvable returns the ids of the changes in scope that wait for an approval and that the caller
+// may approve. It is never nil.
+func (h *handler) approvable(ctx context.Context, scope access.Scope) ([]string, error) {
+	ids := []string{}
+	if h.Database == nil || personWithSession(ctx) == nil {
+		return ids, nil
+	}
+	waiting, err := approval.Waiting(ctx, h.Database, scope)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range waiting {
+		if h.mayDecide(ctx, r).Approve {
+			ids = append(ids, r.ChangeID)
+		}
+	}
+	return ids, nil
+}
+
 // mayDecide returns what the caller can do about the pending request r.
 func (h *handler) mayDecide(ctx context.Context, r *approval.Request) *MayDecide {
 	person, w := personWithSession(ctx), r.Content.Workload

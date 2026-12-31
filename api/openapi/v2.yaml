@@ -505,6 +505,14 @@ paths:
               type: string
               enum: [pending, approved]
               x-enum-varnames: [OnlyPendingApproval, OnlyApproved]
+        - name: mayApprove
+          in: query
+          description: |
+            With `true`, only changes that wait for an approval and that the caller may approve now:
+            those with `approval.mayDecide.approve`. `total` counts them on all pages. It needs neither
+            `approval` nor `phase`. There are none for callers who never can approve, such as API
+            keys. `false` is the same as leaving it out.
+          schema: {type: boolean}
         - name: phase
           in: query
           description: How far the change is. Can be repeated. `all` is for every phase.

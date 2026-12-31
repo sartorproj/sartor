@@ -4954,6 +4954,12 @@ type ListChangesParams struct {
 	// `phase`. Can be repeated.
 	Approval *[]ListChangesParamsApproval `form:"approval,omitempty" json:"approval,omitempty"`
 
+	// MayApprove With `true`, only changes that wait for an approval and that the caller may approve now:
+	// those with `approval.mayDecide.approve`. `total` counts them on all pages. It needs neither
+	// `approval` nor `phase`. There are none for callers who never can approve, such as API
+	// keys. `false` is the same as leaving it out.
+	MayApprove *bool `form:"mayApprove,omitempty" json:"mayApprove,omitempty"`
+
 	// Phase How far the change is. Can be repeated. `all` is for every phase.
 	Phase *[]ListChangesParamsPhase `form:"phase,omitempty" json:"phase,omitempty"`
 
@@ -7239,6 +7245,19 @@ func (siw *ServerInterfaceWrapper) ListChanges(w http.ResponseWriter, r *http.Re
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "approval"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "approval", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "mayApprove" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "mayApprove", r.URL.Query(), &params.MayApprove, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "mayApprove"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mayApprove", Err: err})
 		}
 		return
 	}

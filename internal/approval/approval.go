@@ -119,6 +119,27 @@ func Of(ctx context.Context, db *database.DB, changes []string) (map[string]*Req
 	return found, err
 }
 
+// Waiting returns the requests in scope that wait for a decision. They only have what tells who can
+// approve them: of their content the workload and where else something changes.
+func Waiting(ctx context.Context, db *database.DB, scope access.Scope) (waiting []*Request, err error) {
+	var args []any
+	where := scope.SQL("c.name", "w.namespace", func(arg any) string {
+		args = append(args, arg)
+		return fmt.Sprintf("$%d", len(args))
+	})
+	err = db.Query(ctx, func(rows pgx.Rows) error {
+		r := Request{State: Pending}
+		err := rows.Scan(&r.ChangeID, &r.Actors, &r.AllowSelf, &r.Content)
+		waiting = append(waiting, &r)
+		return err
+	}, `SELECT a.change_id, a.requesters, a.allow_self, jsonb_build_object('workload', a.content->'workload', 'fileChanges', (
+			SELECT jsonb_agg(DISTINCT jsonb_build_object('otherObject', jsonb_build_object('namespace', o->'namespace')))
+			FROM jsonb_path_query(a.content, '$.fileChanges[*].otherObject') o))
+		FROM approvals a JOIN workloads w ON w.id = a.workload_id JOIN clusters c ON c.id = w.cluster_id
+		WHERE a.state = 'pending' AND a.expires_at > now() AND `+where, args...)
+	return waiting, err
+}
+
 // ByItself tells whether a is Sartor itself, and not somebody who used it.
 func ByItself(a actor.Actor) bool { return a.Kind == actor.System && a.Origin == "" }
 
