@@ -58,6 +58,7 @@ func TestCreateCluster(t *testing.T) {
 	assert.Contains(t, r.Commands[1].Command, r.Token)
 	assert.Contains(t, r.Commands[2].Command, "config/agent?ref=v1.2.3")
 	assert.Contains(t, r.Commands[2].Command, "#--server=grpcs://sartor.test:8443,wss://sartor.test#")
+	assert.Contains(t, r.Commands[2].Command, "#/sartor-agent:1.2.3#")
 	list, err := store.List(t.Context())
 	require.NoError(t, err)
 	require.Len(t, list, 1)

@@ -127,9 +127,10 @@ const (
 var released = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
 func (h *handler) registration(cluster, token string, expires time.Time) ClusterRegistration {
-	ref := "main"
+	ref, image := "main", "main"
 	if released.MatchString(h.Version) {
-		ref = "v" + strings.TrimPrefix(h.Version, "v")
+		image = strings.TrimPrefix(h.Version, "v")
+		ref = "v" + image
 	}
 	install, servers := "Install the agent", strings.Join(h.AgentAccess.Servers, ",")
 	if servers == "" {
@@ -144,8 +145,8 @@ func (h *handler) registration(cluster, token string, expires time.Time) Cluster
 				"kubectl create secret generic sartor-agent-token -n sartor-agent --from-literal=token='%s' --from-literal=ca-hash='%s' "+
 					"--dry-run=client -o yaml | kubectl apply -f -", token, h.AgentAccess.CAHash)},
 			{Description: install, Command: fmt.Sprintf(
-				"kubectl kustomize '%s?ref=%s' | sed 's#--server=%s#--server=%s#' | kubectl apply --server-side -f -",
-				agentManifests, ref, exampleServers, cmp.Or(servers, exampleServers))},
+				"kubectl kustomize '%s?ref=%s' | sed -e 's#--server=%s#--server=%s#' -e 's#/sartor-agent:main#/sartor-agent:%s#' | kubectl apply --server-side -f -",
+				agentManifests, ref, exampleServers, cmp.Or(servers, exampleServers), image)},
 		},
 	}
 }
