@@ -157,6 +157,8 @@ func TestOverride_Refused(t *testing.T) {
 	for body, detail := range map[string]string{
 		`{"writeBack": {"repository": "a"}}`:                                                                                                                "needs repository",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "flux"}}`:                                                                                   "writeBack.type",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "autoscaler": {}}}`:                                                                  "needs path or helmValuePath",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "autoscaler": {"helmValuePath": "c"}}}`:                                              "only for the types helm",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "flux": {}}}`:                                                                        "writeBack.flux",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "flux-helmrelease"}}`:                                                                       "needs helmValuePath",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "containers": []}}`:                                                                  "only for the types",

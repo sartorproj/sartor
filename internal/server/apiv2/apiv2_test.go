@@ -344,6 +344,7 @@ func full() *autoscalingv1alpha1.Tailoring {
 	s.PRState, s.PRNumber, s.PRUrl, s.BranchName = "open", 3, pullRequest(3), "sartor/web"
 	s.Changes = []autoscalingv1alpha1.ChangeRecord{change(3, "open", 1), change(2, "merged", 2), change(1, "closed", 3)}
 	s.Changes[1].Baseline, s.Changes[1].BaselineWindow = s.LastAnalysis.Signals, &metav1.Duration{Duration: 168 * time.Hour}
+	s.Changes[1].Autoscaling = &autoscalingv1alpha1.ChangeAutoscaling{Path: "hpa.yaml", Targets: s.Scaling.Conversion.Targets[:1], LiveAt: &at}
 	s.Changes[1].Verification = &autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, CheckedAt: &at}
 	s.RecommendationHistory = []autoscalingv1alpha1.RecommendationPoint{point(2, 300), point(1, 250)}
 	return t

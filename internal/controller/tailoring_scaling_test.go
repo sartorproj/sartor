@@ -34,6 +34,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
 
 // signalSamples answers the scaling signal queries of the fake backend.
@@ -178,6 +179,7 @@ func TestScalingSettings(t *testing.T) {
 		"fixed value": {Type: autoscalingv2.AverageValueMetricType, AverageValue: q("200m")},
 	} {
 		t.Run(name, func(t *testing.T) {
+			shared := false
 			run := func(policy *autoscalingv1alpha1.AutoscalingPolicy, place *autoscalingv1alpha1.AutoscalerWriteBack) (status autoscalingv1alpha1.TailoringStatus, file, body string, git *fakegit.Provider) {
 				backend := goldenBackend(func(b *metricsBackend, _ *workloadSnapshot) {
 					b.signals = signalSamples(
@@ -206,9 +208,15 @@ func TestScalingSettings(t *testing.T) {
 				tl := wbTailoring("150m")
 				tl.Status = autoscalingv1alpha1.TailoringStatus{}
 				tl.Spec.Autoscaling, tl.Spec.WriteBack.Autoscaler = policy, place
+				other := wbTailoring("150m")
+				other.Name, other.Spec.Target.Name, other.Spec.WriteBack = "other", "other", *tl.Spec.WriteBack.DeepCopy()
+				other.Spec.WriteBack.Path = "other.yaml"
+				if shared {
+					other.Status.Autoscalers = []autoscalingv1alpha1.DetectedAutoscaler{{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "api"}}
+				}
 				atelier := wbAtelier(server.URL, wbControllerNS)
 				atelier.Spec.PRSettings.MinChangePercent = ptrTo(int32(10))
-				f := newWBFixture(t, true, atelier, tl, scaler,
+				f := newWBFixture(t, true, atelier, tl, other, scaler,
 					policyDeployment(corev1.PodSpec{Containers: []corev1.Container{container("app", res("250m", "512Mi"), res("1", "1Gi"))}}))
 				f.git.SetFile("main", scalerFile, scalerManifest)
 				f.reconciler.now = func() time.Time { return goldenNow }
@@ -256,8 +264,14 @@ func TestScalingSettings(t *testing.T) {
 				same(autoscalingv1alpha1.AutoscalingPolicy{CPURequestFloor: scalingPoint}, inFile)
 				got := same(autoscalingv1alpha1.AutoscalingPolicy{UtilizationTargets: convert}, nil).Targets[0]
 				assert.Equal(t, autoscalingv1alpha1.TargetNotConvertible, got.State)
-				assert.NotEmpty(t, got.Reason)
+				assert.Equal(t, writer.ReasonAutoscalerNotInGit, got.Reason)
 				assert.NotEmpty(t, got.Message)
+
+				shared = true
+				got = same(autoscalingv1alpha1.AutoscalingPolicy{UtilizationTargets: convert}, inFile).Targets[0]
+				assert.Equal(t, writer.ReasonSharedFile, got.Reason)
+				assert.Contains(t, got.Message, "/other")
+				shared = false
 			}
 
 			for _, p := range []autoscalingv1alpha1.AutoscalingPolicy{{UtilizationTargets: convert}, {CPURequestFloor: scalingPoint}} {

@@ -242,6 +242,8 @@ func TestReadScalingTargets_Refuses(t *testing.T) {
 	shared := strings.Replace(hpaPatches, "{kind: HorizontalPodAutoscaler, name: web}", "{kind: HorizontalPodAutoscaler}", 1)
 	kustomization := hpaPlace()
 	kustomization.Kustomization = &FluxKustomization{Name: "apps"}
+	release := inValuesAt(hpaPlace(), "metrics")
+	release.Release = &FluxRelease{Name: "other"}
 	metrics := func(list string) string {
 		return "apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: web}\nspec:\n  metrics:\n" + list
 	}
@@ -253,22 +255,37 @@ func TestReadScalingTargets_Refuses(t *testing.T) {
 		reason  string
 		message string
 	}{
-		"no autoscaler":       {"apiVersion: v1\nkind: Service\nmetadata: {name: web}\n", hpaPlace(), ReasonAutoscalerNotInGit, "it has Service"},
-		"another kind":        {hpaDoc, kedaPlace(), ReasonAutoscalerNotInGit, "no ScaledObject web"},
-		"another namespace":   {strings.Replace(hpaDoc, "  name: web\nspec", "  name: web\n  namespace: other\nspec", 1), hpaPlace(), ReasonAutoscalerNotInGit, ""},
-		"two of them":         {hpaDoc + "---\n" + hpaDoc, hpaPlace(), ReasonAutoscalerNotInGit, "several"},
-		"old version":         {strings.Replace(hpaDoc, "autoscaling/v2", "autoscaling/v1", 1), hpaPlace(), ReasonOldAPIVersion, "autoscaling/v2."},
-		"no list":             {strings.Split(hpaDoc, "  metrics:")[0], hpaPlace(), ReasonListNotInFile, "spec.metrics"},
-		"no value":            {"image: web\n", inValuesAt(hpaPlace(), "autoscaling.metrics"), ReasonListNotInFile, "autoscaling.metrics"},
-		"only a percentage":   {"autoscaling: {cpu: 70}\n", inValuesAt(hpaPlace(), "autoscaling.cpu"), ReasonPercentageOnly, "single value"},
-		"json patch":          {json6902, kustomization, ReasonListNotInFile, "JSON patch"},
-		"patch for all":       {shared, kustomization, ReasonSharedFile, "other autoscalers"},
-		"variable":            {metrics(cpu(`"${CPU_TARGET}"`)), hpaPlace(), ReasonNotEditable, "variable"},
-		"not a number":        {metrics(cpu("many")), hpaPlace(), ReasonNotEditable, "not a whole number"},
-		"two for a resource":  {metrics(cpu("70") + cpu("80")), hpaPlace(), ReasonNotEditable, "two cpu targets"},
-		"anchor":              {metrics(strings.Replace(cpu("70"), "target: {", "target: &t {", 1) + "    - {type: ContainerResource, containerResource: {name: cpu, container: app, target: *t}}\n"), hpaPlace(), ReasonNotEditable, "as *t"},
-		"value and percent":   {metrics(cpu("70, averageValue: 1")), hpaPlace(), ReasonNotEditable, "and also averageValue"},
-		"unknown metric type": {metrics("    - {type: Odd}\n"), hpaPlace(), ReasonNotEditable, "unknown type"},
+		"no autoscaler":        {"apiVersion: v1\nkind: Service\nmetadata: {name: web}\n", hpaPlace(), ReasonAutoscalerNotInGit, "it has Service"},
+		"another kind":         {hpaDoc, kedaPlace(), ReasonAutoscalerNotInGit, "no ScaledObject web"},
+		"another namespace":    {strings.Replace(hpaDoc, "  name: web\nspec", "  name: web\n  namespace: other\nspec", 1), hpaPlace(), ReasonAutoscalerNotInGit, ""},
+		"two of them":          {hpaDoc + "---\n" + hpaDoc, hpaPlace(), ReasonAutoscalerNotInGit, "several"},
+		"old version":          {strings.Replace(hpaDoc, "autoscaling/v2", "autoscaling/v1", 1), hpaPlace(), ReasonOldAPIVersion, "autoscaling/v2."},
+		"no list":              {strings.Split(hpaDoc, "  metrics:")[0], hpaPlace(), ReasonListNotInFile, "spec.metrics"},
+		"no value":             {"image: web\n", inValuesAt(hpaPlace(), "autoscaling.metrics"), ReasonListNotInFile, "autoscaling.metrics"},
+		"only a percentage":    {"autoscaling: {cpu: 70}\n", inValuesAt(hpaPlace(), "autoscaling.cpu"), ReasonPercentageOnly, "single value"},
+		"json patch":           {json6902, kustomization, ReasonListNotInFile, "JSON patch"},
+		"patch for all":        {shared, kustomization, ReasonSharedFile, "other autoscalers"},
+		"variable":             {metrics(cpu(`"${CPU_TARGET}"`)), hpaPlace(), ReasonNotEditable, "variable"},
+		"not a number":         {metrics(cpu("many")), hpaPlace(), ReasonNotEditable, "not a whole number"},
+		"two for a resource":   {metrics(cpu("70") + cpu("80")), hpaPlace(), ReasonNotEditable, "two cpu targets"},
+		"anchor":               {metrics(strings.Replace(cpu("70"), "target: {", "target: &t {", 1) + "    - {type: ContainerResource, containerResource: {name: cpu, container: app, target: *t}}\n"), hpaPlace(), ReasonNotEditable, "as *t"},
+		"value and percent":    {metrics(cpu("70, averageValue: 1")), hpaPlace(), ReasonNotEditable, "and also averageValue"},
+		"unknown metric type":  {metrics("    - {type: Odd}\n"), hpaPlace(), ReasonNotEditable, "unknown type"},
+		"no resource":          {metrics("    - {type: Resource}\n"), hpaPlace(), ReasonNotEditable, "which resource"},
+		"resource variable":    {metrics("    - {type: Resource, resource: {name: \"${R}\"}}\n"), hpaPlace(), ReasonNotEditable, "which resource"},
+		"unknown target type":  {metrics("    - {type: Resource, resource: {name: cpu, target: {type: Value, value: 1}}}\n"), hpaPlace(), ReasonNotEditable, `target type "Value"`},
+		"not a quantity":       {metrics("    - {type: Resource, resource: {name: cpu, target: {type: AverageValue, averageValue: much}}}\n"), hpaPlace(), ReasonNotEditable, "not a quantity"},
+		"list is a mapping":    {metrics("    cpu: 70\n"), hpaPlace(), ReasonListNotInFile, "not a list"},
+		"not yaml":             {"a: [\n", hpaPlace(), ReasonNotEditable, ""},
+		"values are a list":    {"- a\n", inValuesAt(hpaPlace(), "metrics"), ReasonNotEditable, ""},
+		"invalid value path":   {metricValues, inValuesAt(hpaPlace(), "a["), ReasonNotEditable, ""},
+		"no release":           {hpaRelease, release, ReasonNotEditable, "other"},
+		"trigger without type": {strings.Replace(kedaDoc, "type: cron", "kind: cron", 1), kedaPlace(), ReasonNotEditable, "which type"},
+		"no kustomization":     {strings.Replace(hpaPatches, "{name: apps}", "{name: infra}", 1), kustomization, ReasonAutoscalerNotInGit, "apps"},
+		"json6902 is later": {
+			hpaPatches + "  patchesJson6902:\n    - {target: {kind: HorizontalPodAutoscaler}, patch: [{op: replace, path: /spec/metrics/0, value: {}}]}\n",
+			kustomization, ReasonNotEditable, "patchesJson6902",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ReadScalingTargets([]byte(tt.file), tt.place)
@@ -285,6 +302,11 @@ func TestReadScalingTargets_Refuses(t *testing.T) {
 	var why *TargetsError
 	require.ErrorAs(t, err, &why)
 	assert.Equal(t, ReasonListNotInFile, why.Reason)
+
+	// Other metrics have nothing to do with requests.
+	got, err := ReadScalingTargets([]byte(metrics("    - {type: External, external: {}}\n    - {type: Resource, resource: {name: example.com/gpu}}\n"+cpu("70"))), hpaPlace())
+	require.NoError(t, err)
+	assert.Len(t, got, 1)
 }
 
 func TestPercentageValue(t *testing.T) {
@@ -300,4 +322,6 @@ func TestPercentageValue(t *testing.T) {
 	}
 	assert.Equal(t, "hpa.targetMemory", PercentageValue([]byte("apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: api}\nspec: {values: {hpa: {targetMemory: 80}}}\n"),
 		&FluxRelease{Name: "api"}))
+	assert.Empty(t, PercentageValue([]byte(hpaRelease), &FluxRelease{Name: "other"}))
+	assert.Empty(t, PercentageValue([]byte("a: ["), nil))
 }
