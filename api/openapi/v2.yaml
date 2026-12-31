@@ -567,8 +567,9 @@ paths:
       tags: [changes]
       summary: Reject a change that waits for an approval
       description: |
-        The change is over then, and an open pull request stays as it is. The same values
-        aren't proposed again until the cooldown is over. The rest is as for `approve`, but
+        The change is over then. An open pull request stays as it is, unless its values are too
+        low by now, because Sartor has closed it then. The same values aren't proposed again
+        until the cooldown is over. The rest is as for `approve`, but
         everybody who can approve there can also reject their own request.
       parameters:
         - $ref: "#/components/parameters/ChangePath"

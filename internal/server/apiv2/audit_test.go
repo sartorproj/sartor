@@ -366,7 +366,11 @@ func TestViewerWrites(t *testing.T) {
 				if method != http.MethodGet && op.Tags[0] != "sign-in" && op.OperationID != "endUserSessions" {
 					writes = append(writes, op.OperationID)
 					path := values.Replace(template)
-					c.problemOf(c.sendBody(method, path, body[method], key...), path, http.StatusForbidden, auth.CodeForbidden)
+					code := auth.CodeForbidden
+					if op.OperationID == "approveChange" || op.OperationID == "rejectChange" {
+						code = auth.CodeSessionRequired // No key can do that, whatever its role is.
+					}
+					c.problemOf(c.sendBody(method, path, body[method], key...), path, http.StatusForbidden, code)
 				}
 			}
 		}

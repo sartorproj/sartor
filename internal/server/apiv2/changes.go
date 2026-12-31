@@ -238,11 +238,15 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 			return nil, err
 		}
 	}
+	events := eventsOf(*one, proposed, turns)
+	if a := c.Approval; a != nil && a.State == ApprovalRejected && a.Decision != nil {
+		events[len(events)-1].Actor = a.Decision.By
+	}
 	return GetChange200JSONResponse{
 		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, Message: c.Message, WaitingFor: c.WaitingFor, Approval: c.Approval, RequestedBy: c.RequestedBy,
 		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
 		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
-		Before: c.Before, Written: c.Written, Autoscaling: c.Autoscaling, Baseline: c.Baseline, BaselineWindow: c.BaselineWindow, Verification: c.Verification, Events: eventsOf(*one, proposed, turns),
+		Before: c.Before, Written: c.Written, Autoscaling: c.Autoscaling, Baseline: c.Baseline, BaselineWindow: c.BaselineWindow, Verification: c.Verification, Events: events,
 	}, nil
 }
 

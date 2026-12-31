@@ -58,6 +58,9 @@ func (h *handler) decide(ctx context.Context, d approval.Decision) (*Change, err
 	if person == nil {
 		return nil, sessionRequired
 	}
+	if d.Digest == "" {
+		return nil, invalid("digest: send the one of what was shown")
+	}
 	d.Person, d.Comment = person.ID, strings.TrimSpace(d.Comment)
 	if utf8.RuneCountInString(d.Comment) > approval.MaxComment || !storable(d.Comment) {
 		return nil, invalid("comment: at most 1000 characters of text")

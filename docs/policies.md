@@ -68,6 +68,47 @@ Then the same rules apply as with a Tailoring.
 
 Guardrails are different: those of **all** policies that select the workload apply, whatever their priority, and the strictest value wins. A Tailoring can't loosen them. If they contradict each other, such as a `minCPU` above the `maxCPU` of another policy, `guardrailConflict` blocks pull requests until someone fixes it.
 
+## Approvals
+
+A policy can require that a person approves each change before Sartor writes it to Git:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" https://sartor.example.com/api/v2/policies/production --data @- <<EOF
+{"priority": 100, "scope": {"include": [{"clusters": ["production"]}]}, "guardrails": {"approval": {"required": true}}}
+EOF
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `required` | `false` | Whether somebody has to approve |
+| `allowSelf` | `false` | Whether whoever asked for a change can approve it |
+| `expiresAfter` | `24h` | How long an approval can be used, from `1h` to `7d` |
+
+It is a guardrail: no other policy, override or Tailoring can turn it off, and of several rules the strictest values count. Without one, nothing changes. It needs [sign-in](sign-in.md), and a server without it refuses such a policy with `409` and `approvals_unavailable`.
+
+1. The change is `proposed` and waits, and there is an `approval.requested` event for [webhooks](webhooks.md). `/changes?approval=pending` lists all that wait.
+2. `/changes/{change}` shows the values, the file, who asked for them, and the policies with who changed them last.
+3. Somebody with the role `approver` or `admin` for the workload approves or rejects it, with the `digest` of what they saw.
+4. Sartor opens the pull request within some seconds. Merging it is up to you, as always.
+
+- **Who can decide:** only people who are signed in with a browser. API keys, personal tokens, the recovery key and MCP can't. An `operator` can't either.
+- **Nobody approves their own request.** Those who asked for a change over MCP or last edited the override of the workload can't approve it, and neither can the person who created the API key for that. Changes that Sartor proposes on its own have no requester.
+- **An approval is for exactly what was shown, once.** With other values, another file or branch, or changed policies, Sartor asks again. Differences below `minChangePercent` don't count: then the values that were approved are written. When the approval is used, Sartor checks again that the person can still approve there.
+- **Open pull requests** also need a new approval before their values change. If the values in one turn out to be too low, Sartor closes it with a comment, so that nobody merges it, and opens one again after the approval. If it can't close it, the description of the pull request and the status of the workload say so.
+- **A request ends** after 7 days without a decision, and an approval after `expiresAfter`, also while the cluster is away. If the values still make sense, the next analysis asks again.
+- **After a rejection,** about the same values aren't proposed again until the cooldown is over.
+- **After a restore** of the database from a backup, approvals that weren't used don't count any more.
+- **Without sign-in,** when it is turned off later, these changes wait with `signInRequired`.
+
+> [!WARNING]
+> **API keys don't tell who uses them.** `server keys create` can't know who runs it, so somebody could ask for a change with such a key and then approve it. The change then has `requesterUnknown: true`, also in the audit events. Look at that before you approve. Use [personal tokens](sign-in.md#personal-tokens) instead of keys with the role `operator` to avoid it.
+
+There are more limits:
+
+- Only the server knows policies. A controller in a cluster opens pull requests without an approval, also when somebody applies a recommendation of such a cluster over MCP. Let [the server analyze](agent.md#recommendations) the clusters that need approvals.
+- During an update from a version without approvals, servers with the old version don't ask for any. Add the policy when all are updated.
+- The groups of a person are those of the last sign-in. When somebody shouldn't approve any more, change the [access rule](database.md#access-rules), or remove them at the identity provider and end their sessions. An approval they gave before still counts until it expires if they keep the role in Sartor.
+
 ## Who may write to Git
 
 With `"mode": "recommend"` a policy only allows recommendations, and with `"write"` also pull requests.

@@ -69,138 +69,185 @@ func (g *gitLog) configured() bool { return g.fleet.People != nil && g.fleet.Peo
 // that somebody has approved, or a request for one is made. Every write goes through here.
 func (g *gitLog) gate(
 	ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool, atelier *autoscalingv1alpha1.Atelier,
-) (out gate, err error) {
+) (gate, error) {
 	workload := history.In(g.home, req.Workload)
 	matching, override, err := policies.Locked(ctx, tx, policies.Workload(workload))
 	if err != nil {
-		return out, err
+		return gate{}, err
 	}
-	terms, rules := policies.ApprovalFor(matching), policies.RulesOf(matching, override)
-	minChange := engine.MinChangePercent(atelier)
-	closeLow := max(min(minChange, lowPercent), 1)
+	p := proposal{
+		gitLog: g, tx: tx, t: t, req: req, terms: policies.ApprovalFor(matching), rules: policies.RulesOf(matching, override),
+		change:    history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home},
+		minChange: engine.MinChangePercent(atelier), cooldown: engine.Cooldown(atelier),
+	}
+	p.closeLow = max(min(p.minChange, lowPercent), 1)
 	if correction {
-		if terms != nil {
-			out.stop = &engine.NotAllowedError{CloseLow: closeLow, Blocked: engine.Blocked{
-				Reason: engine.ReasonWaitingForApproval, Message: "A policy requires an approval before the open pull request is corrected",
-			}}
+		if p.terms == nil {
+			return gate{}, nil
 		}
-		return out, nil
+		return gate{stop: refuse(engine.ReasonWaitingForApproval, "A policy requires an approval before the open pull request is corrected", p.closeLow)}, nil
 	}
 
-	old, err := history.ProposalIn(ctx, tx, g.job)
-	if err != nil {
-		return out, err
+	if p.old, err = history.ProposalIn(ctx, tx, g.job); err != nil {
+		return gate{}, err
 	}
-	var last *approval.Request
-	if old != nil {
-		if last, err = approval.Last(ctx, tx, old.ID); err != nil {
-			return out, err
+	if p.old != nil {
+		if p.last, err = approval.Last(ctx, tx, p.old.ID); err != nil {
+			return gate{}, err
 		}
 	}
-	change := history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home}
-	propose := func() error {
-		change.Record = engine.ProposedChange(t, *req, g.fleet.Now())
-		change.ID, out.Unfinished, err = history.Propose(ctx, tx, g.job, change, req.Repository, req.Branch)
-		out.ChangeID = change.ID
-		return err
-	}
-	end := func(message string) error {
-		if last == nil || !last.Open() {
-			return nil
+	if p.terms == nil {
+		if err := p.end(ctx, "No policy requires an approval for this workload any more"); err != nil {
+			return gate{}, err
 		}
-		return last.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: message})
+		return p.propose(ctx)
 	}
-	if terms == nil {
-		if err := end("No policy requires an approval for this workload any more"); err != nil {
-			return out, err
-		}
-		return out, propose()
+	if !p.rules.Equal(g.rules) {
+		return gate{}, policiesChanged()
 	}
+	return p.withApproval(ctx)
+}
 
-	change.Held = true
-	if !rules.Equal(g.rules) {
-		return out, policiesChanged()
+// proposal is a write that is proposed in tx.
+type proposal struct {
+	*gitLog
+	tx     pgx.Tx
+	t      *autoscalingv1alpha1.Tailoring
+	req    *writeback.Request
+	change history.Change
+	// terms and rules are those in force. Without terms, nobody has to approve.
+	terms *policies.Approval
+	rules policies.Rules
+	// old is the last proposal of the job, and last the last request for it. Both can be nil.
+	old  *history.Proposal
+	last *approval.Request
+	// Values that differ by less than minChange percent are about the same. An open pull request is
+	// closed when it is too low by closeLow percent, or never when that is zero.
+	minChange, closeLow int32
+	cooldown            time.Duration
+}
+
+func (p *proposal) propose(ctx context.Context) (out gate, err error) {
+	p.change.Record = engine.ProposedChange(p.t, *p.req, p.fleet.Now())
+	p.change.ID, out.Unfinished, err = history.Propose(ctx, p.tx, p.job, p.change, p.req.Repository, p.req.Branch)
+	out.ChangeID = p.change.ID
+	return out, err
+}
+
+// end ends the last request if it is open.
+func (p *proposal) end(ctx context.Context, message string) error {
+	if p.last == nil || !p.last.Open() {
+		return nil
 	}
+	return p.last.End(ctx, p.tx, approval.Unusable{State: approval.Ended, Message: message})
+}
+
+// giveUp ends the last request and the proposal, because of stop.
+func (p *proposal) giveUp(ctx context.Context, stop *engine.NotAllowedError, message string) (gate, error) {
+	if err := p.end(ctx, message); err != nil {
+		return gate{}, err
+	}
+	return gate{stop: stop}, history.Withdraw(ctx, p.tx, p.job, message)
+}
+
+func (p *proposal) withApproval(ctx context.Context) (gate, error) {
+	p.change.Held = true
 	by := actor.From(ctx)
-	if by.Kind == actor.System && by.Origin == "" && old != nil && old.Held {
-		change.RequestedBy = old.RequestedBy
+	if by.Kind == actor.System && by.Origin == "" && p.old != nil && p.old.Held {
+		p.change.RequestedBy = p.old.RequestedBy
 	}
-	compared := *req
-	if g.approved && last != nil {
-		compared.Updates = last.Content.Updates // The last analysis can have others.
+	compared := *p.req
+	if p.approved && p.last != nil {
+		compared.Updates = p.last.Content.Updates // The last analysis can have others.
 	}
-	low := writeback.OpenTooLow(compared, closeLow)
+	low := writeback.OpenTooLow(compared, p.closeLow)
 	if !low {
-		closeLow = 0
+		p.closeLow = 0
 	}
-	content, err := approval.ContentOf(workload, &compared, rules, !low)
+	content, err := approval.ContentOf(p.change.Workload, &compared, p.rules, !low)
 	if err != nil {
-		return out, err
+		return gate{}, err
 	}
-
-	usable := last != nil && (last.Open() || last.State == approval.Used && !old.Held)
-	if usable && last.Content.SamePlace(content) && last.Content.Rules.Equal(rules) && (g.approved || last.Content.Close(content, minChange)) {
-		*req = last.Content.Fill(*req)
-		if last.State == approval.Pending && !g.approved {
-			asking, err := approval.RequestersOf(ctx, tx, by, rules.Override)
-			if err != nil {
-				return out, err
-			}
-			if err := last.Join(ctx, tx, asking); err != nil {
-				return out, err
-			}
-		}
-		if err := propose(); err != nil {
-			return out, err
-		}
-		if last.State != approval.Pending && g.configured() {
-			out.approval = last
-			return out, nil
-		}
-		out.stop = g.waiting(closeLow)
-		return out, nil
-	}
-	if g.approved {
-		out.stop = refuse(engine.ReasonPullRequestFound, "The workload, its pull request or its policies changed after the approval", 0)
-		return out, g.giveUp(ctx, tx, end, out.stop.Message)
-	}
-
-	if o := req.Change; o != nil && o.State == provider.StateOpen && !low && req.InOpen(minChange) {
-		out.stop = refuse(engine.ReasonPullRequestCurrent, "Recommendations calculated. The open "+provider.WordingFor(req.Provider).Name+" has about these values already", 0)
-		return out, g.giveUp(ctx, tx, end, "The open pull request has about these values already")
-	}
-	rejected, err := approval.RecentlyRejected(ctx, tx, content, minChange, engine.Cooldown(atelier))
+	asking, err := approval.RequestersOf(ctx, p.tx, by, p.rules.Override)
 	if err != nil {
-		return out, err
+		return gate{}, err
+	}
+	if p.counts(content) {
+		return p.again(ctx, asking)
+	}
+	if p.approved {
+		const message = "The workload, its pull request or its policies changed after the approval"
+		return p.giveUp(ctx, refuse(engine.ReasonPullRequestFound, message, 0), message)
+	}
+	if o := p.req.Change; o != nil && o.State == provider.StateOpen && !low && p.req.InOpen(p.minChange) {
+		return p.giveUp(ctx, refuse(engine.ReasonPullRequestCurrent,
+			"Recommendations calculated. The open "+provider.WordingFor(p.req.Provider).Name+" has about these values already", 0),
+			"The open pull request has about these values already")
+	}
+	rejected, err := approval.RecentlyRejected(ctx, p.tx, content, p.minChange, p.cooldown)
+	if err != nil {
+		return gate{}, err
 	}
 	if rejected != nil {
-		out.stop = refuse(engine.ReasonRejected, fmt.Sprintf("Recommendations calculated but nothing written to Git: %s rejected about the same values: %s",
-			rejected.DecidedBy.Name, rejected.Comment), closeLow)
-		return out, g.giveUp(ctx, tx, end, "Somebody has rejected about the same values before")
+		return p.giveUp(ctx, refuse(engine.ReasonRejected, fmt.Sprintf("Recommendations calculated but nothing written to Git: %s rejected about the same values: %s",
+			rejected.DecidedBy.Name, rejected.Comment), p.closeLow), "Somebody has rejected about the same values before")
 	}
-	asking, err := approval.RequestersOf(ctx, tx, by, rules.Override)
-	if err != nil {
-		return out, err
+	return p.ask(ctx, content, asking)
+}
+
+// usable tells whether the last request is open, or used by a write that is tried again.
+func (p *proposal) usable() bool {
+	return p.last != nil && (p.last.Open() || p.last.State == approval.Used && !p.old.Held)
+}
+
+// counts tells whether the last request is still for content.
+func (p *proposal) counts(content approval.Content) bool {
+	return p.usable() && p.last.Content.SamePlace(content) && p.last.Content.Rules.Equal(p.rules) &&
+		(p.approved || p.last.Content.Close(content, p.minChange))
+}
+
+// again goes on with the last request and its values.
+func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate, error) {
+	*p.req = p.last.Content.Fill(*p.req)
+	if p.last.State == approval.Pending && !p.approved {
+		if err := p.last.Join(ctx, p.tx, asking); err != nil {
+			return gate{}, err
+		}
 	}
-	if usable {
-		asking = last.And(asking)
+	out, err := p.propose(ctx)
+	switch {
+	case err != nil:
+		return gate{}, err
+	case p.last.State != approval.Pending && p.configured():
+		out.approval = p.last
+	default:
+		out.stop = p.waiting(p.closeLow)
+	}
+	return out, nil
+}
+
+// ask makes a new request, also for those who asked for the last one.
+func (p *proposal) ask(ctx context.Context, content approval.Content, asking approval.Requesters) (gate, error) {
+	if p.usable() {
+		asking = p.last.And(asking)
 		why := "Sartor calculated other values"
-		if !last.Content.Rules.Equal(rules) {
+		if !p.last.Content.Rules.Equal(p.rules) {
 			why = "The policies or the override of the workload changed"
-		} else if !last.Content.SamePlace(content) {
+		} else if !p.last.Content.SamePlace(content) {
 			why = "The workload, its file or its pull request changed"
 		}
-		if err := end(why); err != nil {
-			return out, err
+		if err := p.end(ctx, why); err != nil {
+			return gate{}, err
 		}
 	}
-	if err := propose(); err != nil {
-		return out, err
+	out, err := p.propose(ctx)
+	if err != nil {
+		return gate{}, err
 	}
-	if _, err := approval.Ask(ctx, tx, &change, content, asking, *terms); err != nil {
-		return out, err
+	if _, err := approval.Ask(ctx, p.tx, &p.change, content, asking, *p.terms); err != nil {
+		return gate{}, err
 	}
-	out.stop = g.waiting(closeLow)
+	out.stop = p.waiting(p.closeLow)
 	return out, nil
 }
 
@@ -223,13 +270,6 @@ func (g *gitLog) waiting(closeLow int32) *engine.NotAllowedError {
 	}
 	g.wait = &history.Wait{Code: wait, Message: message}
 	return refuse(reason, message, closeLow)
-}
-
-func (g *gitLog) giveUp(ctx context.Context, tx pgx.Tx, end func(string) error, message string) error {
-	if err := end(message); err != nil {
-		return err
-	}
-	return history.Withdraw(ctx, tx, g.job, message)
 }
 
 // stopped returns the reason why nothing is written. Before the open pull request is closed, Git

@@ -355,6 +355,29 @@ func TestResolve_Guardrails(t *testing.T) {
 	assert.Empty(t, Resolve(in).Blocks, "without a policy nothing changes")
 }
 
+func TestResolve_Approval(t *testing.T) {
+	assert.Nil(t, ApprovalFor(nil))
+	for _, tt := range []struct {
+		high, low string
+		self      bool
+		validFor  time.Duration
+	}{
+		{high: `{"required": true}`, low: `{"required": false}`, validFor: 24 * time.Hour},
+		{high: `{"required": false}`, low: `{"required": true}`, validFor: 24 * time.Hour},
+		{high: `{"required": true, "allowSelf": true}`, low: `{"required": true}`, validFor: 24 * time.Hour},
+		{high: `{"required": true, "allowSelf": true, "expiresAfter": "7d"}`, low: `{"required": true, "allowSelf": true, "expiresAfter": "2h"}`, self: true, validFor: 2 * time.Hour},
+	} {
+		matching := []Policy{
+			policy(t, "high", `{"priority": 2, "guardrails": {"approval": `+tt.high+`}}`), policy(t, "low", `{"priority": 1, "guardrails": {"approval": `+tt.low+`}}`),
+		}
+		assert.Equal(t, &Approval{AllowSelf: tt.self, ValidFor: tt.validFor}, ApprovalFor(matching), "the strictest wins: %s and %s", tt.high, tt.low)
+		r := Resolve(Input{Workload: web, Tailoring: tailoring(), Policies: matching})
+		assert.Equal(t, true, find(t, r.Guardrails, "approval.required").Value.Value)
+	}
+	r := Resolve(Input{Workload: web, Tailoring: tailoring(), Policies: []Policy{policy(t, "none", `{"priority": 2, "guardrails": {"approval": {"required": false}}}`)}})
+	assert.Equal(t, false, find(t, r.Guardrails, "approval.required").Value.Value)
+}
+
 func TestResolve_Writes(t *testing.T) {
 	codes := func(in Input) (out []string) {
 		in.Workload = web
