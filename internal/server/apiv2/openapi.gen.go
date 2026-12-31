@@ -3564,6 +3564,7 @@ type RecorderGap struct {
 
 	// Reason `off` when recording is turned off, `noAgent`, `agentTooOld`, `agentAway`
 	// when the agent didn't run, `bufferFull` when it had to drop some,
+	// `refused` when the database couldn't store them,
 	// `watchFailed` when the agent ran but got no changes from Kubernetes,
 	// `forbidden` when it lacks the permission, or `expired` for what is older
 	// than what is kept. There can be new ones.

@@ -91,6 +91,10 @@ type tail struct {
 	parts int
 	// more is true when there were lines before them.
 	more bool
+	// full is true when reading stopped at maxRead, and last is the time of the last line
+	// that was read.
+	full bool
+	last time.Time
 	// before is what is known of the lines so far, also of those that aren't in lines.
 	before earlier
 }
@@ -125,6 +129,9 @@ func readTail(ctx context.Context, r io.Reader, since, until time.Time, most int
 		total += size
 		stamp, text, _ := bytes.Cut(raw, []byte(" "))
 		at, err := time.Parse(time.RFC3339Nano, string(stamp))
+		if err == nil {
+			t.last = at
+		}
 		switch {
 		case err != nil && total == size && ended:
 			return nil, errNoLog
@@ -149,11 +156,14 @@ func readTail(ctx context.Context, r io.Reader, since, until time.Time, most int
 		}
 		if total > maxRead {
 			// These aren't the last ones, but there is no end to it.
-			t.more = true
+			t.more, t.full = true, true
 			return t, nil
 		}
 	}
 }
+
+// endsBefore reports whether there was too much in the log to read up to this time.
+func (t *tail) endsBefore(at time.Time) bool { return t.full && t.last.Before(at) }
 
 // readLine returns the next line and its size. Of one that is too long it returns only
 // the beginning, but see gets all of it.

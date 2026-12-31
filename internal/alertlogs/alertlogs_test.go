@@ -89,6 +89,8 @@ func (c *cluster) PodLogs(ctx context.Context, name string, _ bool, q *agentv1.P
 		}
 	}
 	switch v := answer.(type) {
+	case *agentv1.PodLogs:
+		return v, nil
 	case run:
 		v.ago += time.Second * time.Duration(len(v.lines))
 		began := c.began.Add(-v.ago)
@@ -358,7 +360,13 @@ func TestStore_Missing(t *testing.T) {
 			map[string]any{
 				pod + "/app":   &agents.QueryError{Reason: agentv1.QueryError_QUERY_ERROR_NOT_FOUND, Message: agentlink.PodLogsNotStarted},
 				other + "/app": running,
-			}, Ready, "Not read: " + pod + "/app. The reason: the container hasn't started, so it has no log", 1, true,
+			}, Partial, "Not read: " + pod + "/app. The reason: the container hasn't started, so it has no log", 1, true,
+		},
+		"none started": {
+			map[string]any{
+				pod + "/app":   &agents.QueryError{Reason: agentv1.QueryError_QUERY_ERROR_NOT_FOUND, Message: agentlink.PodLogsNotStarted},
+				other + "/app": &agents.QueryError{Reason: agentv1.QueryError_QUERY_ERROR_NOT_FOUND, Message: agentlink.PodLogsNotStarted},
+			}, Partial, "Not read: " + pod + "/app, " + other + "/app. The reason: the container hasn't started, so it has no log", 0, true,
 		},
 		"disconnected in the middle": {
 			map[string]any{pod + "/app": running, other + "/app": agents.ErrNotConnected}, Partial,
@@ -601,6 +609,52 @@ func TestStore_Limits(t *testing.T) {
 	assert.Equal(t, 30*time.Minute, q.GetUntil().AsTime().Sub(q.GetSince().AsTime()))
 	assert.EqualValues(t, 200, q.GetMaxLines(), "what the first one didn't need")
 	assert.EqualValues(t, 64<<10, q.GetMaxBytes())
+}
+
+// Lines that are all from before the alert are shown, and the message says so.
+func TestStore_BeforeStart(t *testing.T) {
+	f := newFixture(t)
+	f.template("app")
+	f.alert("a", 30*time.Minute, labels(pod, ""), labels(other, ""))
+	early := &agentv1.PodLogs{Truncated: true, BeforeStart: true, Lines: []*agentv1.PodLogLine{
+		{Time: timestamppb.New(time.Now().Add(-40 * time.Minute)), Text: "early"},
+	}}
+	const message = "Too much in the log to read up to the start of the alert, so all lines are from before it: " + pod + "/app"
+	f.cluster.set(pod+"/app", early)
+	f.cluster.set(other+"/app", agents.ErrNotConnected)
+	f.work()
+	require.NotEmpty(t, f.cluster.asks)
+	for _, q := range f.cluster.asks {
+		assert.WithinDuration(t, time.Now().Add(-30*time.Minute), q.GetStart().AsTime(), time.Minute)
+	}
+	assert.Equal(t, []string{pod + "/app/false", pod + "/app/true", other + "/app/false"}, f.cluster.asked(), "more of these lines isn't worth a read")
+	logs := f.get("a")
+	assert.Equal(t, Partial, logs.Status)
+	assert.Contains(t, logs.Message, message)
+
+	// It stays so when only the others are read again.
+	f.cluster.set(other+"/app", []string{"one"})
+	f.exec("UPDATE jobs SET run_at = now()")
+	f.work()
+	assert.Equal(t, []string{pod + "/app/true", other + "/app/false", other + "/app/true"}, f.cluster.asked())
+	logs = f.get("a")
+	assert.Equal(t, Partial, logs.Status)
+	assert.Equal(t, message, logs.Message)
+	require.Len(t, logs.Items, 2)
+	assert.False(t, logs.Items[0].BeforeStart)
+	assert.True(t, logs.Items[1].BeforeStart)
+	assert.Equal(t, "early", logs.Items[1].Lines[0].Text)
+	summary, err := f.Summarize(t.Context(), "a")
+	require.NoError(t, err)
+	assert.Equal(t, Partial, summary.Status)
+	assert.Equal(t, message, summary.Message)
+
+	// And without a key.
+	f.Sealer = nil
+	f.cluster.set(other+"/app", nil)
+	f.alert("live", 30*time.Minute, labels(pod, ""))
+	logs = f.get("live")
+	assert.Equal(t, Logs{Status: Partial, Message: message}, Logs{Status: logs.Status, Message: logs.Message})
 }
 
 // Without a key, logs are read when somebody asks for them, and not kept.

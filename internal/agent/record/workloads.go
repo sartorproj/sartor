@@ -64,7 +64,12 @@ type workload struct {
 	rolling string
 	// ruledBy is the version of the ControllerRevision that began it, or empty.
 	ruledBy string
-	late    bool
+	// done is whether the last version seen was finished rolling out, and available
+	// how many were available in it. A ControllerRevision that arrives later can
+	// end the rollout with them.
+	done      bool
+	available int64
+	late      bool
 }
 
 // early is the rollout of a workload that wasn't seen yet, because its ControllerRevision
@@ -131,6 +136,7 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 	}
 	manager, touched := managerOf(o)
 	next.touched = touched
+	next.done, next.available, _ = finished(k, o)
 	w.workloads[k] = next
 	switch {
 	case old == nil:
@@ -140,6 +146,11 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 			updated, _, _ := unstructured.NestedInt64(o.Object, "status", "updatedReplicas")
 			if all, _, _ := unstructured.NestedInt64(o.Object, "status", "replicas"); k.Kind == kindDeployment && (all > updated || unfinished(o)) {
 				next.rolling = next.revision
+				// A failure that was already there at the first list isn't recorded
+				// at the next status change, with that time.
+				if conditionOf(o, "Progressing")["reason"] == deadlineExceeded {
+					next.late = true
+				}
 			}
 			// The images can be those of a rollout that has not started yet. Which ones it
 			// replaces isn't known then.
@@ -334,7 +345,28 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 	if w.ruledBy != "" && !newer(o.GetResourceVersion(), w.ruledBy) {
 		return
 	}
-	wanted, done, message := number("spec", "replicas"), false, ""
+	done, _, message := finished(k, o)
+	switch {
+	case done:
+		r.endRollout(k, o.GetUID(), w, "Completed", "")
+		w.rolling = ""
+	case message != "" && !w.late:
+		w.late = true
+		r.endRollout(k, o.GetUID(), w, deadlineExceeded, message)
+	}
+}
+
+// finished tells whether o shows its rollout finished, how many are available in it,
+// and why it failed, or "".
+func finished(k agentlink.Key, o *unstructured.Unstructured) (done bool, available int64, message string) {
+	number := func(path ...string) int64 {
+		n, _, _ := unstructured.NestedInt64(o.Object, path...)
+		return n
+	}
+	if number("status", "observedGeneration") < o.GetGeneration() {
+		return false, number("status", availableOf(k)), ""
+	}
+	wanted := number("spec", "replicas")
 	switch k.Kind {
 	case kindDeployment:
 		done = number("status", "updatedReplicas") == wanted && number("status", "replicas") == wanted && number("status", "availableReplicas") == wanted
@@ -349,26 +381,25 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 		wanted = number("status", "desiredNumberScheduled")
 		done = number("status", "updatedNumberScheduled") == wanted && number("status", "numberAvailable") == wanted
 	}
-	end := func(reason string) {
-		c := changeOf(rollout, r.now(), k, &k)
-		c.Id, c.Revision, c.Reason, c.Message = rolloutID(o.GetUID(), w.rolling, reason), w.rolling, reason, textOf(message)
-		available := "availableReplicas"
-		if k.Kind == kindDaemonSet {
-			available = "numberAvailable"
-		}
-		value := strconv.FormatInt(number("status", available), 10)
-		c.Fields = withReplicas([]*agentv1.FieldChange{{Path: "status." + available, After: &value}}, w.fields)
-		r.put(c)
+	return done, number("status", availableOf(k)), message
+}
+
+// availableOf is the status field that tells how many of a workload are available.
+func availableOf(k agentlink.Key) string {
+	if k.Kind == kindDaemonSet {
+		return "numberAvailable"
 	}
-	switch {
-	case done:
-		message = ""
-		end("Completed")
-		w.rolling = ""
-	case message != "" && !w.late:
-		w.late = true
-		end(deadlineExceeded)
-	}
+	return "availableReplicas"
+}
+
+// endRollout records how the rollout that w is rolling out ended, with what the last
+// version seen had available.
+func (r *Recorder) endRollout(k agentlink.Key, uid types.UID, w *workload, reason, message string) {
+	c := changeOf(rollout, r.now(), k, &k)
+	c.Id, c.Revision, c.Reason, c.Message = rolloutID(uid, w.rolling, reason), w.rolling, reason, textOf(message)
+	value := strconv.FormatInt(w.available, 10)
+	c.Fields = withReplicas([]*agentv1.FieldChange{{Path: "status." + availableOf(k), After: &value}}, w.fields)
+	r.put(c)
 }
 
 // unfinished tells whether a Deployment is in a rollout. Its pods can also be unavailable
@@ -423,6 +454,11 @@ func (w revisions) seen(o *unstructured.Unstructured, live bool) {
 	images := imagesOf(w.hasher.fieldsOf(owner.Kind, "spec", mapAt(o.Object, "data", "spec")))
 	w.rollout(owner, uid, of, strconv.FormatInt(revision, 10), images, w.now())
 	of.ruledBy = o.GetResourceVersion()
+	// The workload can already be finished, before this revision was seen.
+	if of.done && newer(of.version, of.ruledBy) && w.relisting.IsZero() {
+		w.endRollout(owner, uid, of, "Completed", "")
+		of.rolling = ""
+	}
 }
 
 func mapAt(o map[string]any, path ...string) map[string]any {
