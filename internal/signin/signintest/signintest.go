@@ -22,6 +22,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -51,6 +52,12 @@ const (
 	CookieKey = "a-cookie-key-with-more-than-32-characters"
 )
 
+// RandomKey returns what looks like a random key, and is always the same for the same name.
+func RandomKey(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])
+}
+
 // Provider is an identity provider.
 type Provider struct {
 	ID, URL string
@@ -65,6 +72,8 @@ type Provider struct {
 	Discovery func(map[string]any)
 	// Sign makes the ID token, instead of a valid one.
 	Sign func(claims map[string]any) string
+	// Token answers instead of the token endpoint, if it isn't nil.
+	Token http.HandlerFunc
 	// NoIssuer leaves the parameter iss out of the answers.
 	NoIssuer bool
 
@@ -141,6 +150,10 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/keys":
 		answer = jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &p.Key.PublicKey, KeyID: p.Kid, Algorithm: "RS256", Use: "sig"}}}
 	case "/token":
+		if p.Token != nil {
+			p.Token(w, r)
+			return
+		}
 		answer = p.token(w, r)
 	default:
 		http.NotFound(w, r)

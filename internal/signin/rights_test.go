@@ -155,6 +155,36 @@ func eachRemoval(t *testing.T, test func(t *testing.T, s *signin.Service, db *da
 }
 
 // TestAttack_May_RemovedFirst asks while a removal isn't committed yet.
+// TestAttack_May_DatabaseLost loses the database at every message. Nobody may do anything then.
+func TestAttack_May_DatabaseLost(t *testing.T) {
+	proxy, p := databasetest.NewProxy(t, databasetest.URL(t)), signintest.NewProvider(t, "main")
+	db, settings := databasetest.Connect(t, proxy.URL), signintest.NewSettings(t, p)
+	s, err := signin.New(signin.Options{File: settings.File, Dir: settings.Dir, DB: db, Audit: audit.NewLog(db, "home", logr.Discard()), Log: logr.Discard()})
+	require.NoError(t, err)
+	exec(t, db, "INSERT INTO users (id, provider, issuer, subject, name, groups) VALUES ($1, 'main', $2, 'bob', 'Bob', $3)",
+		bob, p.URL, []string{signintest.AdminGroup})
+	for n := 1; ; n++ {
+		require.Less(t, n, 100)
+		exec(t, db, "SELECT 1") // so that there is a connection
+		proxy.CutAt(n)
+		var asked, ok bool
+		var problem error
+		err := db.InTx(t.Context(), func(tx pgx.Tx) error {
+			asked = true
+			ok, problem = s.May(t.Context(), tx, bob, access.Administer, "east", "shop")
+			return problem
+		})
+		proxy.Restore()
+		if err == nil {
+			require.True(t, ok)
+			require.Greater(t, n, 3)
+			return
+		}
+		require.ErrorIs(t, err, database.ErrUnavailable)
+		require.Equal(t, asked && problem == nil, ok, "message %d", n)
+	}
+}
+
 func TestAttack_May_RemovedFirst(t *testing.T) {
 	for _, level := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
 		t.Run(string(level), func(t *testing.T) {

@@ -511,7 +511,7 @@ func writeMetadata(t *testing.T, s *samlServer, md *saml.EntityDescriptor) {
 // TestAttack_SAML_OldMetadata has metadata that has expired, before a server starts and while it runs.
 func TestAttack_SAML_OldMetadata(t *testing.T) {
 	s := newSAMLServer(t)
-	s.settings.Write(t, "recovery-key", strings.Repeat("r", 32))
+	s.settings.Write(t, "recovery-key", signintest.RandomKey("recovery"))
 	client := samlClient(t)
 	form, acs := s.begin(t, client, "main", s.f)
 	signedIn := samlClient(t)
@@ -566,7 +566,7 @@ func TestAttack_SAML_OldMetadata(t *testing.T) {
 				bearer(old.g.key(apikey.Key{Role: access.Viewer})), "").Code)
 			recovered := signintest.NewBrowser(old.g)
 			require.Equal(t, http.StatusNoContent,
-				recovered.Send(http.MethodPost, "/api/v2/auth/recovery", `{"key": "`+strings.Repeat("r", 32)+`"}`).Code)
+				recovered.Send(http.MethodPost, "/api/v2/auth/recovery", `{"key": "`+signintest.RandomKey("recovery")+`"}`).Code)
 			assert.Equal(t, http.StatusOK, recovered.Send(http.MethodGet, "/api/v2/users", "").Code)
 			signedIn.Jar.SetCookies(there, signedIn.Jar.Cookies(here))
 			role, _ := old.callerOf2(t, signedIn)

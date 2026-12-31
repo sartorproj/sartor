@@ -30,7 +30,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/signin/signintest"
 )
@@ -181,4 +183,44 @@ func samlChange(t *testing.T, extra string, saml ...string) func(signintest.Sett
 			"adminGroup: {provider: main, id: platform-admins}\nproviders:\n"+
 			"  - {id: main, name: \"Login with main\", type: saml, issuer: \"https://idp.example.com/metadata\", saml: "+setting+extra+"}\n")
 	}
+}
+
+func TestSignInFlags_Start(t *testing.T) {
+	// Neither flag leaves sign-in off.
+	var empty signInFlags
+	svc, err := empty.start(nil, nil, logr.Discard())
+	require.NoError(t, err)
+	assert.Nil(t, svc)
+
+	// One flag without the other stops start with a clear message.
+	for name, flags := range map[string]signInFlags{
+		"only config":  {config: "/tmp/c.yaml"},
+		"only secrets": {secrets: "/tmp/s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := flags.start(nil, nil, logr.Discard())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "need each other")
+		})
+	}
+
+	// Both flags without a database stops start.
+	both := signInFlags{config: "/tmp/c.yaml", secrets: "/tmp/s"}
+	_, err = both.start(nil, nil, logr.Discard())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "needs a database")
+
+	// watchSignIn returns immediately when sign-in is nil.
+	watchSignIn(t.Context(), nil, nil, func() map[string]any { return nil })
+}
+
+func TestSessions_Command(t *testing.T) {
+	var said bytes.Buffer
+	assert.Equal(t, 2, runSessions(t.Context(), nil, "", &said))
+	assert.Equal(t, 2, runSessions(t.Context(), []string{"end-all", "--unknown"}, "", &said))
+	assert.Equal(t, 0, runSessions(t.Context(), []string{"help"}, "", &said))
+
+	said.Reset()
+	assert.Equal(t, 1, runSessions(t.Context(), []string{"end-all"}, "", &said))
+	assert.Contains(t, said.String(), "SARTOR_DATABASE_URL")
 }

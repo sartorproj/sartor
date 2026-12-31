@@ -542,10 +542,10 @@ func TestAttack_AdminGroupAgain(t *testing.T) {
 	assert.Nil(t, into[apiv2.ServerInfo](t, alice.Send(http.MethodGet, "/api/v2/server-info", "")).Problems,
 		"only admins see it")
 
-	s.settings.Write(t, "recovery-key", strings.Repeat("r", 32))
+	s.settings.Write(t, "recovery-key", signintest.RandomKey("recovery"))
 	rescuer := signintest.NewBrowser(s)
 	require.Less(t, rescuer.Send(http.MethodPost, "/api/v2/auth/recovery",
-		`{"key": "`+strings.Repeat("r", 32)+`"}`).Code, 300)
+		`{"key": "`+signintest.RandomKey("recovery")+`"}`).Code, 300)
 	assert.Equal(t, "admin", s.role(rescuer))
 	s.rule(rescuer, "admins", groupRule("admin", "scimGroup", again))
 	assert.Equal(t, "admin", s.role(alice))
@@ -674,7 +674,7 @@ func TestAttack_SCIMRestored(t *testing.T) {
 
 	// Restored again, with a recovery key this time: it can confirm, also when
 	// every admin of Sartor comes from a SCIM group.
-	recovery := strings.Repeat("r", 40)
+	recovery := signintest.RandomKey("recovery")
 	s.settings.Write(t, "recovery-key", recovery+"\n")
 	_, _, err = signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System, Name: "test"}, true)
 	require.NoError(t, err)

@@ -30,6 +30,7 @@ import (
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/signin"
 )
 
@@ -104,6 +105,8 @@ type Keys struct {
 	// SignIn is nil when people can't sign in. If they can, every request needs a key, a
 	// session or a personal token.
 	SignIn *signin.Service
+	// Origins are the addresses, or "*" for all, whose pages can send an API key when people can sign in.
+	Origins []string
 	// ByCluster is a path besides PathV2 that keys for some clusters or namespaces can
 	// use, because its handler checks where everything is. It can be empty.
 	ByCluster string
@@ -237,7 +240,12 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 		}
 		switch {
 		case refused == nil:
-			next.ServeHTTP(w, r.WithContext(context.WithValue(WithCaller(r.Context(), c), againKey{}, again)))
+			ctx := context.WithValue(WithCaller(r.Context(), c), againKey{}, again)
+			if c.Identity != nil {
+				// It can end while the request is served.
+				ctx = database.WithCheck(ctx, keys.SignIn.Check(c.Identity))
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 		case isV2(r):
 			WriteProblem(w, Problem{Status: refused.status, Code: refused.code, Detail: refused.message})
 		default:
@@ -418,13 +426,21 @@ func (k Keys) signedIn(r *http.Request) (Caller, *refusal) {
 	case !k.Secret[bearer] && k.SignIn.TakesIDPToken(bearer):
 		i, err := k.SignIn.IDPToken(r.Context(), bearer)
 		return identified(i, err, CodeIDPTokenInvalid)
-	case r.Header.Get("Sec-Fetch-Site") == "same-origin":
+	case len(r.Header.Values("Sec-Fetch-Site")) > 0 && !k.withOwnKey(r):
 		// Pages of Sartor send no key, so a proxy adds one, with which everybody would be the same.
 		return Caller{}, &refusal{http.StatusForbidden, CodeForbidden,
 			"A proxy adds an API key to the requests of browsers. Remove it from the proxy, because people sign in here"}
 	}
 	k.Required = true
 	return k.withKey(r)
+}
+
+// withOwnKey tells whether the page of a browser can have an API key of its own.
+func (k Keys) withOwnKey(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	return !k.sameOrigin(r) && origin != "" && slices.ContainsFunc(k.Origins, func(allowed string) bool {
+		return allowed == "*" || strings.TrimSuffix(allowed, "/") == origin
+	})
 }
 
 // sameOrigin tells whether a page of Sartor sends the request. Each browser says that in one of
