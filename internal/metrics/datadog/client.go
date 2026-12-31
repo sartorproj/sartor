@@ -158,9 +158,10 @@ func (c *Client) only(ctx context.Context, window, step time.Duration) (string, 
 	to := c.now().Truncate(step).Add(step)
 	by := []string{tag}
 	// Each of them can be excluded in Datadog.
-	var queries []query
-	for _, metric := range []string{metricPods, metricMemory, metricCPU} {
-		queries = append(queries, query{metric: metric, scope: "*", by: by, space: aggMax, time: aggMax})
+	queries := []query{
+		{metric: metricPods, scope: "*", by: by, space: aggMax, time: aggMax},
+		{metric: metricMemory, scope: "*", by: by, space: aggMax, time: aggMax},
+		{metric: metricCPU, scope: "*", by: by, space: aggMax, time: aggMax},
 	}
 	got, err := c.ask(ctx, queries, to.Add(-window), to, step)
 	if err != nil {
