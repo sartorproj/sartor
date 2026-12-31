@@ -202,10 +202,10 @@ func TestMCP_Fleet(t *testing.T) {
 	assert.Contains(t, east.tool("get_tailoring", web("")), `"cluster":"east"`)
 	east.refused("get_tailoring", web("west"), "no Tailoring apps/web found")
 	for _, other := range []string{"", "home", "west", "north"} {
-		east.refused("get_workload_metrics", usageIn(other), "can't be used for the cluster")
+		east.refused("get_workload_metrics", usageIn(other), "no rights for the cluster")
 	}
 	east.refused("get_workload_metrics", usageIn("east"), "the agent of the cluster is not connected")
-	east.refused("get_gpu_report", nil, "needs an API key for all clusters")
+	east.refused("get_gpu_report", nil, "needs rights for all clusters")
 	var plan service.ApplyResult
 	home, _ := as(access.Operator, "home")
 	require.NoError(t, json.Unmarshal([]byte(home.tool(applyTool, map[string]any{"workload": "web"})), &plan))
@@ -275,7 +275,7 @@ func TestMCP_FleetScope(t *testing.T) {
 
 	// What needs the metrics of the cluster of the server.
 	home, _ := as(access.Viewer, "home")
-	home.refused("get_workload_metrics", usageIn("west"), "can't be used for the cluster \"west\"")
+	home.refused("get_workload_metrics", usageIn("west"), "no rights for the cluster \"west\"")
 	home.refused("get_workload_metrics", usageIn(""), "")
 	all.refused("get_workload_metrics", usageIn("nowhere"), "")
 }
@@ -302,7 +302,7 @@ func TestMCP_FleetGPUReport(t *testing.T) {
 	assert.NotContains(t, all.call("get_gpu_report", in("home")).Content[0].(*mcp.TextContent).Text, "that of east")
 	for _, cluster := range []string{"", "east", "home"} {
 		east, _ := as(access.Admin, "east")
-		east.refused("get_gpu_report", in(cluster), "needs an API key for all clusters")
+		east.refused("get_gpu_report", in(cluster), "needs rights for all clusters")
 	}
 }
 

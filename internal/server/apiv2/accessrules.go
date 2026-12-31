@@ -79,7 +79,7 @@ func ruleOf(r *accessrule.Rule) AccessRule {
 	v := r.Revision
 	return AccessRule{
 		Name: r.Name, Description: optional(r.Description), Role: r.Role, Clusters: list(r.Clusters), Namespaces: list(r.Namespaces),
-		Subject: AccessSubject{Type: r.Subject.Type, ID: r.Subject.ID, Name: optional(r.Subject.Name)}, Source: r.Source, Revision: v.Number,
+		Subject: AccessSubject{Type: r.Subject.Type, Provider: optional(r.Subject.Provider), ID: r.Subject.ID, Name: optional(r.Subject.Name)}, Source: r.Source, Revision: v.Number,
 		CreatedAt: v.CreatedAt.UTC(), UpdatedAt: v.UpdatedAt.UTC(), CreatedBy: v.CreatedBy, UpdatedBy: v.UpdatedBy,
 	}
 }
@@ -147,7 +147,7 @@ func (h *handler) PutAccessRule(ctx context.Context, r PutAccessRuleRequestObjec
 	}
 	in := r.Body
 	rule, created, err := h.rules.Put(ctx, permitted(ctx), r.Rule, condition, accessrule.Content{
-		Description: value(in.Description, ""), Subject: accessrule.Subject{Type: in.Subject.Type, ID: in.Subject.ID},
+		Description: value(in.Description, ""), Subject: accessrule.Subject{Type: in.Subject.Type, Provider: value(in.Subject.Provider, ""), ID: in.Subject.ID},
 		Grant: access.Grant{Role: in.Role, Clusters: value(in.Clusters, nil), Namespaces: value(in.Namespaces, nil)},
 	})
 	if err != nil {

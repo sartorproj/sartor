@@ -196,8 +196,8 @@ func (l *Log) After(ctx context.Context, e Event) {
 		return
 	}
 	e = l.prepare(ctx, e)
-	// It has happened, even if the client is gone by now.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), afterTimeout)
+	// It has happened, even if the client is gone or signed out by now.
+	ctx, cancel := context.WithTimeout(database.WithCheck(context.WithoutCancel(ctx), nil), afterTimeout)
 	defer cancel()
 	err := l.save(ctx, e)
 	if err == nil {

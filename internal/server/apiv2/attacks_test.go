@@ -137,7 +137,8 @@ func TestAttack_NoEvent(t *testing.T) {
 	}
 	for template, item := range c.spec.Paths.Map() {
 		for method, op := range item.Operations() {
-			assert.True(t, method == http.MethodGet || tried[op.OperationID], "%s %s isn't tested", method, template)
+			// TestAttack_SignIn_NoEvent in cmd/server has those for signing in.
+			assert.True(t, method == http.MethodGet || op.Tags[0] == "sign-in" || op.OperationID == "endUserSessions" || tried[op.OperationID], "%s %s isn't tested", method, template)
 		}
 	}
 	assert.Len(t, previews, 2)
@@ -158,7 +159,7 @@ func TestAttack_PageTokens(t *testing.T) {
 	tokens := 0
 	for template, item := range c.spec.Paths.Map() {
 		op := item.Get
-		if op == nil || strings.Contains(template, "{") || op.Parameters.GetByInAndName("query", "pageToken") == nil {
+		if op == nil || strings.Contains(template, "{") || template == "/users" || op.Parameters.GetByInAndName("query", "pageToken") == nil {
 			continue
 		}
 		if c.send(http.MethodGet, template, admin...).Code == http.StatusNotImplemented {

@@ -15,6 +15,11 @@ info:
     by its component when several parts of it are sized on their own. The cluster
     that Sartor runs in has the name set with `--cluster-name`.
 
+    **Sign-in.** People can sign in with an identity provider, if the server has
+    one. A browser then has a session in a cookie, which works only from pages of the same
+    address, and never for MCP. Programs send a personal token or an API key instead.
+    One request has one of these. A second one is refused with `400`.
+
     **Errors** are `application/problem+json` (RFC 9457). Act on `code`, not on
     `detail`.
 
@@ -30,6 +35,7 @@ servers:
 security:
   - bearer: []
   - header: []
+  - session: []
   - {}
 tags:
   - name: server
@@ -42,6 +48,7 @@ tags:
   - name: consolidation
   - name: settings
   - name: costs
+  - name: sign-in
   - name: access
   - name: audit
   - name: webhooks
@@ -1156,6 +1163,202 @@ paths:
               schema: {$ref: "#/components/schemas/CurrentCosts"}
         default: {$ref: "#/components/responses/Problem"}
 
+  /auth/session:
+    get:
+      operationId: getSession
+      tags: [sign-in]
+      summary: Whether somebody has to sign in, how, and who is signed in
+      description: |
+        It needs no credentials, and never answers with `401`: `caller` is absent when nobody is
+        signed in, also when the session ended.
+      security: [{}]
+      responses:
+        "200":
+          description: The session of this browser
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Session"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /auth/login/{provider}:
+    get:
+      operationId: startLogin
+      tags: [sign-in]
+      summary: Go to the identity provider to sign in
+      description: |
+        A browser opens this as a page. What fails here or at the provider leads to the page
+        `/sign-in?error=…&provider=…` of the UI, with one of these as `error`. There can be others.
+
+        - `denied`: the identity provider refused, or the person cancelled.
+        - `expired`: it took longer than 10 minutes, or began in another browser.
+        - `provider_unavailable`: the identity provider doesn't answer.
+        - `failed`: anything else. The log of the server has the reason.
+      security: [{}]
+      parameters:
+        - $ref: "#/components/parameters/ProviderPath"
+        - name: return
+          in: query
+          description: |
+            The path to go to afterwards, with its query, such as `/workloads?cluster=a`. One that
+            isn't a path on this address is refused with `400`.
+          schema: {type: string, maxLength: 2000, default: /}
+      responses:
+        "302":
+          description: To the identity provider, or to `/sign-in` of the UI
+          headers:
+            Location: {schema: {type: string}}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /auth/callback/{provider}:
+    get:
+      operationId: finishLogin
+      tags: [sign-in]
+      summary: Where the identity provider sends people back to
+      description: |
+        Only for identity providers, which add parameters of their own. Its address is
+        what they need as the redirect URI.
+      security: [{}]
+      parameters:
+        - $ref: "#/components/parameters/ProviderPath"
+      responses:
+        "302":
+          description: To `return` with a new session, or to `/sign-in` of the UI
+          headers:
+            Location: {schema: {type: string}}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /auth/logout:
+    post:
+      operationId: logout
+      tags: [sign-in]
+      summary: End the session of this browser
+      description: Works without a session too. Personal tokens stay valid.
+      security: [{}]
+      responses:
+        "200":
+          description: The session has ended
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LogoutResult"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /auth/recovery:
+    post:
+      operationId: recover
+      tags: [sign-in]
+      summary: Sign in with the recovery key
+      description: |
+        For when nobody can sign in as admin. The session has the role `admin` for an hour, and
+        can't create personal tokens or approve. The answer is `404` when the server has
+        no recovery key, `403` and `recovery_key_invalid` for a wrong one, and `429` and
+        `too_many_attempts` for a wrong one after 5 others within a minute, whoever sent
+        them. The right key always works.
+      security: [{}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RecoveryInput"}
+      responses:
+        "204":
+          description: The session has begun
+        default: {$ref: "#/components/responses/Problem"}
+
+  /auth/tokens:
+    get:
+      operationId: listPersonalTokens
+      tags: [sign-in]
+      summary: Your personal tokens
+      description: |
+        For programs that act for you, such as MCP clients. This and the other operations on
+        them need the session of a person. Anything else is refused with `403` and
+        `session_required`.
+      responses:
+        "200":
+          description: Those that can still be used, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PersonalTokenList"}
+        default: {$ref: "#/components/responses/Problem"}
+    post:
+      operationId: createPersonalToken
+      tags: [sign-in]
+      summary: Create a personal token
+      description: |
+        The token is only in this answer. It can do what you can do at the time of each
+        request, or less, but never create tokens or approve. More than 20 at once are refused
+        with `409` and `too_many_personal_tokens`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PersonalTokenInput"}
+      responses:
+        "201":
+          description: The token
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NewPersonalToken"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /auth/tokens/{token}:
+    delete:
+      operationId: revokePersonalToken
+      tags: [sign-in]
+      summary: Revoke one of your personal tokens
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: Its `id`.
+          schema: {type: string}
+      responses:
+        "204":
+          description: It can't be used any more
+        default: {$ref: "#/components/responses/Problem"}
+
+  /users:
+    get:
+      operationId: listUsers
+      tags: [access]
+      summary: The people who have signed in
+      description: |
+        For choosing the subject of an access rule, and for ending somebody's access. It needs
+        the role `admin` for all clusters.
+      parameters:
+        - name: search
+          in: query
+          description: Only those with this in the name, user name or email. Upper and lower case are the same.
+          schema: {type: string, maxLength: 253}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of them, by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UserList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /users/{user}/sessions:
+    delete:
+      operationId: endUserSessions
+      tags: [access]
+      summary: End all sessions and personal tokens of somebody
+      description: |
+        It counts from the next request on. They can sign in again as long as the identity
+        provider lets them. It needs the role `admin` for all clusters.
+      parameters:
+        - name: user
+          in: path
+          required: true
+          description: Their `id`.
+          schema: {type: string}
+      responses:
+        "204":
+          description: All have ended
+        default: {$ref: "#/components/responses/Problem"}
+
   /api-keys:
     get:
       operationId: listApiKeys
@@ -1968,11 +2171,23 @@ components:
     bearer:
       type: http
       scheme: bearer
-      description: An API key. Nothing is needed as long as the server has no API keys.
+      description: |
+        An API key, or the personal token of somebody who signed in. Nothing is needed as long
+        as the server has no API keys and no sign-in.
     header:
       type: apiKey
       in: header
       name: X-API-Key
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-sartor-session
+      description: |
+        The session of a browser. On `localhost` without HTTPS its name is `sartor-session`.
+        Requests that aren't a GET are refused with `403` and `cross_origin` when a page of
+        another address sends them. That also counts for signing out and for the recovery
+        key without a session. A request with a session and another credential is refused with
+        `400` and `several_credentials`.
 
   headers:
     ETag:
@@ -2172,6 +2387,12 @@ components:
       name: pageSize
       in: query
       schema: {type: integer, minimum: 1, maximum: 1000, default: 50}
+    ProviderPath:
+      name: provider
+      in: path
+      required: true
+      description: The `id` of the identity provider, from `GET /auth/session`.
+      schema: {type: string}
     PageToken:
       name: pageToken
       in: query
@@ -2208,7 +2429,9 @@ components:
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
             `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`,
             `too_many_exports`, `integration_not_testable`, `fix_changed`,
-            `fix_not_possible`, `position_taken` or `too_many_routes`. There can be others.
+            `fix_not_possible`, `position_taken`, `too_many_routes`,
+            `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
+            `too_many_personal_tokens`, `recovery_key_invalid` or `too_many_attempts`. There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -2279,7 +2502,7 @@ components:
           type: string
           description: |
             `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
-            `auditEvents`, `accessRules`, `webhooks`, `policies`, `gitWriteback`,
+            `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `gitWriteback`,
             `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
             `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
             be others.
@@ -2292,7 +2515,9 @@ components:
           type: string
           description: |
             `viewer`, `operator`, `approver` or `admin`. The strongest one of `grants`, which can
-            hold only in some places.
+            hold only in some places. `none` for somebody who signed in and has no rights yet:
+            `noAccess` says why, and everything but the operations of the tag `sign-in`
+            and `/server-info` is refused with `403`.
         clusters:
           type: array
           description: |
@@ -2307,22 +2532,164 @@ components:
           items: {$ref: "#/components/schemas/Grant"}
         authenticated:
           type: boolean
-          description: False when the server has no API keys, so that everybody can do everything.
+          description: False when the server has no API keys and no sign-in, so that everybody can do everything.
         subject: {$ref: "#/components/schemas/CallerSubject"}
+        credential:
+          type: string
+          description: |
+            How the caller showed who they are: `apiKey`, `session`, `personalToken` or
+            `recovery`. Absent without any. There can be others. Only somebody with the `subject.type`
+            `person` and the `credential` `session` can decide about changes that wait for an approval.
+        expiresAt:
+          type: string
+          format: date-time
+          description: When the session or the personal token ends.
+        groups:
+          type: array
+          description: |
+            The ids of the groups of a person that count at the moment. A rule is also about
+            the caller when its `subject` has the type `group`, the same `provider`, and one of these as `id`.
+          items: {type: string}
+        noAccess: {$ref: "#/components/schemas/NoAccess"}
+    NoAccess:
+      type: object
+      description: Why somebody who signed in has no rights.
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            `no_matching_rule`: no access rule is about them or one of their groups. `no_groups`: neither,
+            and the identity provider sent no groups. `too_many_groups`: it left them out because there are too
+            many. There can be others.
+        message: {type: string}
     CallerSubject:
       type: object
       description: |
-        Who the caller is. Absent for a request without an API key. A rule is about the
+        Who the caller is. Absent for a request without credentials. A rule is about the
         caller when its `subject` has the same `type` and `id`.
       required: [type, name]
       properties:
         type:
           type: string
-          description: "`apiKey`. There can be others later, for example for people who signed in."
+          description: |
+            `apiKey`, `person` for somebody who signed in, also with a personal token, or
+            `recovery` for who used the recovery key. There can be others.
         id:
           type: string
-          description: Absent for a key in the Kubernetes Secret, which no rule can be for.
-        name: {type: string, description: What it is called now.}
+          description: |
+            It never changes, and nobody else ever gets it. Absent for a key in the Kubernetes
+            Secret and for `recovery`, which no rule can be for.
+        name: {type: string, description: What it is called now. Two people can have the same.}
+        email: {type: string, description: Only for a person whose identity provider sends it.}
+        provider: {type: string, description: The `id` of the identity provider of a person.}
+    Session:
+      type: object
+      required: [signIn]
+      properties:
+        signIn: {$ref: "#/components/schemas/SignIn"}
+        caller: {$ref: "#/components/schemas/Caller"}
+    SignIn:
+      type: object
+      required: [enabled, providers, recovery]
+      properties:
+        enabled:
+          type: boolean
+          description: Whether people can sign in. Then nothing can be read without credentials.
+        providers:
+          type: array
+          items: {$ref: "#/components/schemas/IdentityProvider"}
+        recovery:
+          type: boolean
+          description: Whether the server has a recovery key. That should only be for a short time.
+    IdentityProvider:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string, description: For the button.}
+    LogoutResult:
+      type: object
+      properties:
+        redirectTo:
+          type: string
+          description: |
+            Where to go to end the session at the identity provider too. Absent when it
+            doesn't offer that or doesn't answer. It can contain an ID token with personal data, so only
+            open it, and never log it.
+    RecoveryInput:
+      type: object
+      additionalProperties: false
+      required: [key]
+      properties:
+        key: {type: string, maxLength: 1000}
+    PersonalTokenInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100, description: What it is for.}
+        access:
+          type: string
+          enum: [read, write]
+          default: read
+          x-go-type-name: PersonalTokenAccess
+          x-enum-varnames: [PersonalTokenRead, PersonalTokenWrite]
+          description: "`read` only reads, whatever your role is. `write` can do all that your role can, except for what needs a session."
+        expiresInDays: {type: integer, minimum: 1, maximum: 90, default: 30}
+    PersonalToken:
+      type: object
+      required: [id, name, access, createdAt, expiresAt]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        access: {type: string, description: "`read` or `write`."}
+        createdAt: {type: string, format: date-time}
+        expiresAt:
+          type: string
+          format: date-time
+          description: |
+            It also stops when you haven't signed in for some time, 7 days unless
+            the server is set differently, and works again after you have.
+        lastUsedAt: {type: string, format: date-time, description: To within 5 minutes. Absent when it wasn't used yet.}
+    PersonalTokenList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/PersonalToken"}
+    NewPersonalToken:
+      type: object
+      required: [token, personalToken]
+      properties:
+        token: {type: string, description: "The token itself, beginning with `sartor_pat_`."}
+        personalToken: {$ref: "#/components/schemas/PersonalToken"}
+    User:
+      type: object
+      required: [id, provider, name, groups, sessions, personalTokens, createdAt, lastSignInAt]
+      properties:
+        id: {type: string, description: The `id` in the subject of an access rule for a person.}
+        provider: {type: string}
+        name: {type: string}
+        userName: {type: string}
+        email: {type: string}
+        groups:
+          type: array
+          description: The ids of their groups at the last sign-in.
+          items: {type: string}
+        sessions: {type: integer, description: How many haven't ended.}
+        personalTokens: {type: integer, description: How many haven't expired.}
+        createdAt: {type: string, format: date-time}
+        lastSignInAt: {type: string, format: date-time}
+    UserList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/User"}
+        nextPageToken: {type: string, description: Absent on the last page.}
     ApiKey:
       type: object
       required: [id, name, role, state, createdAt, expiresAt]
@@ -2391,17 +2758,25 @@ components:
         type:
           type: string
           description: |
-            Only `apiKey` for now. A rule for anything else, such as a group or a person, is
-            refused with `400` and `invalid_parameter`, because this server has no sign-in yet.
-            There can be others later.
+            `apiKey`, `person` or `group`. The last two are refused with `400` and
+            `invalid_parameter` when this server has no sign-in. There can be others later.
+        provider:
+          type: string
+          description: |
+            The `id` of the identity provider of a group, which it needs. Not for an API key. For a
+            person it can be left out.
         id:
           type: string
           maxLength: 253
-          description: The id of the API key, from `GET /api-keys` or the command `server keys list`.
+          description: |
+            The id of the API key, from `GET /api-keys` or the command `server keys list`, or of the
+            person, from `GET /users`. For a group it is exactly what the identity provider
+            sends, as in `caller.groups`. Prefer providers that send ids: whoever can rename groups
+            there could otherwise get the role.
         name:
           type: string
           readOnly: true
-          description: What it is called now. Absent when it isn't there any more.
+          description: What it is called now. Absent for a group, and when it isn't there any more.
     AccessRuleInput:
       type: object
       additionalProperties: false
@@ -5410,15 +5785,15 @@ components:
       properties:
         kind:
           type: string
-          description: "`apiKey` for who used an API key, `agent` for the agent of a cluster, or `system` for Sartor itself, the commands of the server and requests without a key. There can be others."
+          description: "`apiKey` for who used an API key, `person` for who signed in, also with a personal token, `recovery` for who used the recovery key, `agent` for the agent of a cluster, or `system` for Sartor itself, the commands of the server and requests without a key. There can be others."
         id: {type: string}
         name: {type: string}
         credentialId:
           type: string
-          description: The id of the API key or bootstrap token. Keys in the Secret have none.
+          description: The id of the API key, session, personal token or bootstrap token. Keys in the Secret have none.
         origin:
           type: string
-          description: "`api`, `mcp`, `command`, `controller` or `agent`."
+          description: "`ui` for a session, `api`, `mcp`, `command`, `controller` or `agent`."
         client:
           type: string
           description: |
@@ -5433,7 +5808,8 @@ components:
       properties:
         type:
           type: string
-          description: "`accessRule`, `alert`, `alertRoute`, `apiKey`, `argocdApplication`, `auditLog`, `change`, `cluster`, `integration`, `operation`, `policy`, `settings`, `webhook` or `workload`. There can be others."
+          description: "`accessRule`, `alert`, `alertRoute`, `apiKey`, `argocdApplication`, `auditLog`, `change`, `cluster`, `integration`, `operation`, `personalToken`, `policy`, `session`, `settings`, `user`, `webhook` or `workload`. There can be others."
+
         id: {type: string}
         cluster:
           type: string
@@ -5463,7 +5839,16 @@ components:
 
             - `api_key.create` and `api_key.revoke`
             - `access_rule.create`, `access_rule.update` and `access_rule.delete`
-            - `access.refused`: Somebody with an API key tried to change something without the
+            - `session.create`, `session.end` and `session.refused`: Somebody signed in or out, or
+              tried to. `reason` says why it was refused. Only the first one from an
+              address in a minute is recorded, and `details.attempts` counts the others.
+            - `session.recover`: Somebody signed in with the recovery key.
+            - `session.end_all`: All sessions and personal tokens were ended, with
+              `server sessions end-all` or after the database was restored. `details.noticedBy`
+              is then the cluster whose agent proved it.
+            - `personal_token.create` and `personal_token.revoke`
+            - `user.end_sessions`: The sessions and personal tokens of a person were ended.
+            - `access.refused`: Somebody tried to change something without the
               right to. `object.name` is the operation. The same one is
               recorded once a minute, and `details.attempts` counts the others.
             - `audit_log.export`, and `audit_log.prune` for old events that were deleted.

@@ -168,11 +168,11 @@ func (s *Store) check(scope access.Scope, name string, set *Settings) error {
 			return invalidf("clusters must be at most 1000 names of 1 to 253 characters")
 		}
 		if !scope.Includes(cluster, "") {
-			return invalidf("this API key can't be used for the cluster %q", cluster)
+			return invalidf("you have no rights for the cluster %q", cluster)
 		}
 	}
 	if !scope.All() && len(set.Clusters) == 0 {
-		return invalidf("this API key is limited to some clusters, so the webhook needs clusters too")
+		return invalidf("your rights are limited to some clusters, so the webhook needs clusters too")
 	}
 	set.Actions, set.Clusters = normal(set.Actions), normal(set.Clusters)
 	return nil
@@ -246,6 +246,10 @@ func (s *Store) Put(
 // Reading and sending go on.
 func (s *Store) change(ctx context.Context, fn func(pgx.Tx) error) error {
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		// Whoever ends sessions locks them first, and then the webhooks that get the event.
+		if err := database.CheckIn(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, "LOCK TABLE webhooks IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 			return err
 		}
