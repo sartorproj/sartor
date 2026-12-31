@@ -14,7 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package webhook
+// Package safehttp sends requests to addresses that people configure, without
+// reaching what only Sartor can reach.
+package safehttp
 
 import (
 	"context"
@@ -35,12 +37,12 @@ import (
 const (
 	schemeHTTP  = "http"
 	schemeHTTPS = "https"
-	maxURL      = 2048
-	// sendTimeout is for everything, from looking up the name to the answer.
-	sendTimeout = 10 * time.Second
+	MaxURL      = 2048
+	// Timeout is for everything, from looking up the name to the end of the answer.
+	Timeout = 10 * time.Second
 )
 
-// Networks says which addresses webhooks can be sent to. The zero value allows
+// Networks says which addresses requests can be sent to. The zero value allows
 // what is on the public internet.
 type Networks struct {
 	// Allowed are networks that are refused otherwise, such as private ones.
@@ -106,13 +108,13 @@ func contain(networks []netip.Prefix, address netip.Addr) bool {
 	return false
 }
 
-// permit tells whether something can be sent to the address. Without encryption
+// Permits tells whether something can be sent to the address. Without encryption
 // that is only so for the networks somebody has allowed.
-func (n Networks) permit(address netip.Addr, scheme string) bool {
+func (n Networks) Permits(address netip.Addr, scheme string) bool {
 	address = address.Unmap().WithZone("")
 	if translated.Contains(address) {
 		b := address.As16()
-		if !n.permit(netip.AddrFrom4([4]byte(b[12:])), schemeHTTPS) {
+		if !n.Permits(netip.AddrFrom4([4]byte(b[12:])), schemeHTTPS) {
 			return false
 		}
 	}
@@ -126,56 +128,71 @@ func (n Networks) permit(address netip.Addr, scheme string) bool {
 	return scheme == schemeHTTPS && !contain(notPublic, address)
 }
 
-// parseURL checks what can be said about a URL before anything is sent to it.
+// What can be wrong with a URL. None of these quotes it, because it can be secret.
+var (
+	ErrURLTooLong = fmt.Errorf("the URL is longer than %d characters", MaxURL)
+	ErrURL        = errors.New("the URL can't be read")
+	ErrURLParts   = errors.New("the URL can't have a user, a password or a fragment")
+	ErrScheme     = errors.New("the URL must start with https://")
+	// ErrUnencrypted is that of a URL with http:// when no networks are allowed.
+	ErrUnencrypted = errors.New("the URL must start with https://, because no networks are allowed without encryption")
+	// ErrAddress is that of an address that Networks doesn't permit.
+	ErrAddress = errors.New("the address is not allowed")
+)
+
+// ParseURL checks what can be said about a URL before anything is sent to it.
 // Where its name leads is checked every time, because that can change.
-func (n Networks) parseURL(raw string) (*url.URL, error) {
+func (n Networks) ParseURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	switch {
-	case len(raw) > maxURL:
-		return nil, invalidf("the URL is longer than %d characters", maxURL)
+	case len(raw) > MaxURL:
+		return nil, ErrURLTooLong
 	case err != nil || u.Hostname() == "" || u.Opaque != "":
-		return nil, invalidf("the URL can't be read") // the error quotes it
+		return nil, ErrURL
 	case u.User != nil || strings.Contains(raw, "#"):
-		return nil, invalidf("the URL can't have a user, a password or a fragment")
+		return nil, ErrURLParts
 	case u.Scheme == schemeHTTP && len(n.Allowed) == 0:
-		return nil, invalidf("the URL must start with https://. " +
-			"http:// is only for the networks in --webhook-allowed-networks, and there are none")
+		return nil, ErrUnencrypted
 	case u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS:
-		return nil, invalidf("the URL must start with https://")
+		return nil, ErrScheme
 	}
-	if address, err := netip.ParseAddr(u.Hostname()); err == nil && !n.permit(address, u.Scheme) {
-		return nil, invalidf("webhooks can't be sent to this address. " +
-			"--webhook-allowed-networks can allow some that aren't on the public internet")
+	if address, err := netip.ParseAddr(u.Hostname()); err == nil && !n.Permits(address, u.Scheme) {
+		return nil, ErrAddress
 	}
 	return u, nil
 }
 
-// errRefusedAddress is the error of an address that Networks doesn't permit.
-var errRefusedAddress = errors.New("the address is not allowed")
+// HTTPClient returns a client for URLs with this scheme that connects only to
+// addresses that are permitted. It looks at the address of the connection itself, so
+// it doesn't matter what a name meant a moment ago. It never follows redirects and
+// uses no proxy. A nil resolver is that of the system.
+func (n Networks) HTTPClient(scheme string, resolver *net.Resolver) *http.Client {
+	transport := n.transport(scheme, resolver)
+	transport.DisableKeepAlives, transport.DisableCompression = true, true
+	return newClient(transport)
+}
 
-// client returns a client that connects only to addresses that are permitted. It
-// looks at the address of the connection itself, so it doesn't matter what a
-// name meant a moment ago. It never follows redirects and uses no proxy.
-func (n Networks) client(scheme string, resolver *net.Resolver) *http.Client {
-	dialer := &net.Dialer{Resolver: resolver, Control: func(_, address string, _ syscall.RawConn) error {
-		to, err := netip.ParseAddrPort(address)
-		if err != nil || !n.permit(to.Addr(), scheme) {
-			return errRefusedAddress
-		}
-		return nil
-	}}
+func newClient(transport *http.Transport) *http.Client {
 	return &http.Client{
-		Timeout: sendTimeout,
-		Transport: &http.Transport{
-			DialContext: dialer.DialContext, DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 64 << 10,
-		},
+		Timeout: Timeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
-// describe says what went wrong without quoting the error, which could have
+func (n Networks) transport(scheme string, resolver *net.Resolver) *http.Transport {
+	dialer := &net.Dialer{Resolver: resolver, Control: func(_, address string, _ syscall.RawConn) error {
+		to, err := netip.ParseAddrPort(address)
+		if err != nil || !n.Permits(to.Addr(), scheme) {
+			return ErrAddress
+		}
+		return nil
+	}}
+	return &http.Transport{DialContext: dialer.DialContext, MaxResponseHeaderBytes: 64 << 10}
+}
+
+// Describe says what went wrong without quoting the error, which could have
 // parts of the URL or of what the receiver sent.
-func describe(err error) string {
+func Describe(err error) string {
 	var (
 		name        *net.DNSError
 		certificate *tls.CertificateVerificationError
@@ -185,10 +202,10 @@ func describe(err error) string {
 		network     net.Error
 	)
 	switch {
-	case errors.Is(err, errRefusedAddress):
+	case errors.Is(err, ErrAddress):
 		return "The address isn't allowed"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
-		return fmt.Sprintf("There was no answer within %s", sendTimeout)
+		return fmt.Sprintf("There was no answer within %s", Timeout)
 	case errors.As(err, &name):
 		return "The name of the host can't be looked up"
 	case errors.As(err, &certificate), errors.As(err, &authority):

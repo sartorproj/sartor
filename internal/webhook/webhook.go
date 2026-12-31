@@ -190,7 +190,7 @@ func (s *Store) Put(
 	}
 	endpoint := ""
 	if set.URL != nil {
-		u, err := s.networks.parseURL(*set.URL)
+		u, err := parseURL(s.networks, *set.URL)
 		if err != nil {
 			return Webhook{}, false, err
 		}
@@ -258,7 +258,7 @@ func (s *Store) create(ctx context.Context, tx pgx.Tx, name, endpoint string, se
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO webhooks (name, endpoint, encrypted_url, encrypted_secret, actions, clusters, enabled, created_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+columns,
-		name, endpoint, s.sealer.seal(name, purposeURL, *set.URL), s.sealer.seal(name, purposeSecret, *set.Secret),
+		name, endpoint, encrypt(s.sealer, name, purposeURL, *set.URL), encrypt(s.sealer, name, purposeSecret, *set.Secret),
 		set.Actions, set.Clusters, set.Enabled, actor.From(ctx)).Scan(w.fields()...)
 	if err != nil {
 		return w, err
@@ -283,8 +283,8 @@ func (s *Store) update(ctx context.Context, tx pgx.Tx, old Webhook, endpoint str
 			return
 		}
 		// What can't be decrypted any more is replaced.
-		if before, err := s.sealer.open(old.Name, purpose, *sealed); err != nil || before != *value {
-			*sealed = s.sealer.seal(old.Name, purpose, *value)
+		if before, err := decrypt(s.sealer, old.Name, purpose, *sealed); err != nil || before != *value {
+			*sealed = encrypt(s.sealer, old.Name, purpose, *value)
 			note(purpose, true)
 		}
 	}

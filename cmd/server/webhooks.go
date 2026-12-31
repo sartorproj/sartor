@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 
+	"github.com/sartorproj/sartor/internal/safehttp"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -36,10 +37,10 @@ func (f *webhookFlags) bind(fs *flag.FlagSet) {
 
 // options returns the networks, and what encrypts the secrets, or nil without a key.
 func (f *webhookFlags) options(key string) (networks webhook.Networks, sealer *webhook.Sealer, err error) {
-	if networks.Allowed, err = webhook.ParseNetworks(f.allowed); err != nil {
+	if networks.Allowed, err = safehttp.ParseNetworks(f.allowed); err != nil {
 		return networks, nil, fmt.Errorf("--webhook-allowed-networks: %w", err)
 	}
-	if networks.Denied, err = webhook.ParseNetworks(f.denied); err != nil {
+	if networks.Denied, err = safehttp.ParseNetworks(f.denied); err != nil {
 		return networks, nil, fmt.Errorf("--webhook-denied-networks: %w", err)
 	}
 	if key == "" {
