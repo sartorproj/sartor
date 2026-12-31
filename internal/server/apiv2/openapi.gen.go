@@ -1306,6 +1306,9 @@ type AlertRoute struct {
 	// Revision The number in the `ETag`.
 	Revision  int64     `json:"revision"`
 	UpdatedAt time.Time `json:"updatedAt"`
+
+	// UpdatedBy Who made or last changed it.
+	UpdatedBy *AuditActor `json:"updatedBy,omitempty"`
 }
 
 // AlertRouteInput defines model for AlertRouteInput.
@@ -2842,7 +2845,11 @@ type MetricsSource string
 
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`, `auditEvents`, `accessRules`, `webhooks`, `policies` or `gitWriteback`. There can be others.
+	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
+	// `auditEvents`, `accessRules`, `webhooks`, `policies`, `gitWriteback`,
+	// `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
+	// `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
+	// be others.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
