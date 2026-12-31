@@ -214,7 +214,7 @@ func (h *handler) ListUsers(ctx context.Context, r ListUsersRequestObject) (List
 
 // groupDetails returns the groups of u with the names that are known.
 func groupDetails(u *signin.User) GroupDetails {
-	list := GroupDetails{}
+	list := make(GroupDetails, 0, len(u.Groups))
 	for _, id := range u.Groups {
 		list = append(list, GroupDetail{ID: id, Name: optional(u.GroupNames[id])})
 	}

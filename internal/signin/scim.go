@@ -56,6 +56,17 @@ const (
 	contactPeriod = time.Minute
 )
 
+// The names of attributes. Those that come from a path or a filter are in lower case.
+const (
+	attrActive      = "active"
+	attrDisplayName = "displayname"
+	attrExternalID  = "externalid"
+	attrName        = "name"
+	attrType        = "type"
+	attrUserName    = "userName"
+	attrValue       = "value"
+)
+
 // SCIM serves PathSCIM. Only the tokens for it in the settings count there, and they count nowhere else.
 func (s *Service) SCIM() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +197,7 @@ func checkOperation(operation map[string]any) *scimerrors.ScimError {
 		switch {
 		case ok && strings.EqualFold(name, "path"):
 			path = text
-		case ok && strings.EqualFold(name, "value"):
+		case ok && strings.EqualFold(name, attrValue):
 			value = name
 		}
 		// Without a path, the names of the attributes are parsed like one.
@@ -207,7 +218,7 @@ func checkOperation(operation map[string]any) *scimerrors.ScimError {
 	return nil
 }
 
-func isBoolean(attribute string) bool { return attribute == "active" || attribute == "primary" }
+func isBoolean(attribute string) bool { return attribute == attrActive || attribute == "primary" }
 
 func asBoolean(v any) any {
 	if text, ok := v.(string); ok {
@@ -386,7 +397,7 @@ func items(v any) (list []map[string]any) {
 type usersHandler struct{ scimBase }
 
 func (u *scimUser) resource() scim.Resource {
-	attributes := scim.ResourceAttributes{"userName": u.UserName, "active": u.Active}
+	attributes := scim.ResourceAttributes{attrUserName: u.UserName, attrActive: u.Active}
 	name := map[string]any{}
 	for key, value := range map[string]string{"formatted": u.Formatted, "givenName": u.GivenName, "familyName": u.FamilyName} {
 		if value != "" {
@@ -394,7 +405,7 @@ func (u *scimUser) resource() scim.Resource {
 		}
 	}
 	if len(name) > 0 {
-		attributes["name"] = name
+		attributes[attrName] = name
 	}
 	if u.DisplayName != "" {
 		attributes["displayName"] = u.DisplayName
@@ -416,9 +427,9 @@ func emailOf(v map[string]any) (e scimEmail) {
 func (e *scimEmail) set(v map[string]any) {
 	for name, value := range v {
 		switch strings.ToLower(name) {
-		case "value":
+		case attrValue:
 			e.Value = text(value)
-		case "type":
+		case attrType:
 			e.Type = text(value)
 		case "primary":
 			e.Primary, _ = value.(bool)
@@ -428,7 +439,7 @@ func (e *scimEmail) set(v map[string]any) {
 
 func (e *scimEmail) matches(where []condition) bool {
 	for _, c := range where {
-		is := map[string]string{"value": e.Value, "type": e.Type}[c.attribute]
+		is := map[string]string{attrValue: e.Value, attrType: e.Type}[c.attribute]
 		if !strings.EqualFold(is, c.value) {
 			return false
 		}
@@ -444,17 +455,17 @@ func (u *scimUser) apply(e edit) error {
 	switch e.attribute {
 	case "username":
 		u.UserName = text(e.value)
-	case "externalid":
+	case attrExternalID:
 		u.ExternalID = text(e.value)
-	case "displayname":
+	case attrDisplayName:
 		u.DisplayName = text(e.value)
-	case "active":
+	case attrActive:
 		active, ok := e.value.(bool)
 		if !ok {
 			return scimError(scimerrors.ScimErrorInvalidValue, "active must be true or false")
 		}
 		u.Active = active
-	case "name":
+	case attrName:
 		u.applyName(e)
 	case "emails":
 		return u.applyEmails(e)
@@ -499,7 +510,7 @@ func (u *scimUser) applyEmails(e edit) error {
 		}
 		return nil
 	}
-	if slices.ContainsFunc(e.where, func(c condition) bool { return c.attribute != "type" && c.attribute != "value" }) {
+	if slices.ContainsFunc(e.where, func(c condition) bool { return c.attribute != attrType && c.attribute != attrValue }) {
 		return scimError(scimerrors.ScimErrorInvalidFilter, "One of the emails can be chosen by type and value")
 	}
 	if e.remove && e.sub == "" {
@@ -610,7 +621,7 @@ func (g *scimGroup) resource() scim.Resource {
 	if g.Members != nil {
 		members := make([]map[string]string, 0, len(g.Members))
 		for _, id := range g.Members {
-			members = append(members, map[string]string{"value": id})
+			members = append(members, map[string]string{attrValue: id})
 		}
 		attributes["members"] = members
 	}
@@ -635,7 +646,7 @@ func memberIDsOf(v any) (ids []string, err error) {
 	for _, item := range items(v) {
 		id := ""
 		for name, value := range item {
-			if strings.EqualFold(name, "value") {
+			if strings.EqualFold(name, attrValue) {
 				id = text(value)
 			}
 		}
@@ -649,12 +660,12 @@ func memberIDsOf(v any) (ids []string, err error) {
 
 func (g *scimGroup) apply(e edit) (err error) {
 	switch e.attribute {
-	case "displayname":
+	case attrDisplayName:
 		if e.remove {
 			e.value = nil
 		}
 		g.Name = text(e.value)
-	case "externalid":
+	case attrExternalID:
 		if e.remove {
 			e.value = nil
 		}
@@ -673,7 +684,7 @@ func (g *scimGroup) applyMembers(e edit) error {
 	case e.where != nil && (!e.remove || e.sub != ""), e.where == nil && e.sub != "":
 		return scimError(scimerrors.ScimErrorInvalidPath, "Members can only be added, removed or replaced")
 	case e.where != nil:
-		if len(e.where) != 1 || e.where[0].attribute != "value" {
+		if len(e.where) != 1 || e.where[0].attribute != attrValue {
 			return scimError(scimerrors.ScimErrorInvalidFilter, "Members can be chosen by value")
 		}
 		ids = []string{e.where[0].value}

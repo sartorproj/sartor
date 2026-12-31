@@ -162,7 +162,7 @@ func (s *Service) changeGroup(ctx context.Context, p *provider, id string, chang
 		}
 		g.Members = members
 		e := p.groupEvent(audit.GroupUpdate, &g, added, removed)
-		e.Changes = audit.Compare(map[string]any{"name": old.Name}, map[string]any{"name": g.Name})
+		e.Changes = audit.Compare(map[string]any{attrName: old.Name}, map[string]any{attrName: g.Name})
 		return audit.Record(ctx, tx, e)
 	})
 	return g, err
@@ -194,8 +194,9 @@ func (p *provider) setMembers(ctx context.Context, tx pgx.Tx, group string, befo
 	if len(added) == 0 {
 		return nil, removed, nil
 	}
-	rows, err := tx.Query(ctx, `INSERT INTO scim_group_members (group_id, user_id) SELECT $1, id FROM users
-		WHERE id = ANY($2) AND provider = $3 AND issuer = $4 AND deleted_at IS NULL AND scim_profile IS NOT NULL RETURNING user_id`, group, added, p.ID, p.Issuer)
+	// The lock is for people who are deleted at the same time.
+	rows, err := tx.Query(ctx, `INSERT INTO scim_group_members (group_id, user_id) SELECT $1, id FROM (SELECT id FROM users
+		WHERE id = ANY($2) AND provider = $3 AND issuer = $4 AND deleted_at IS NULL AND scim_profile IS NOT NULL FOR SHARE) u RETURNING user_id`, group, added, p.ID, p.Issuer)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -249,9 +250,9 @@ func (s *Service) scimGroups(ctx context.Context, p *provider, conditions []cond
 		switch c.attribute {
 		case "id":
 			where += " AND id = " + n
-		case "externalid":
+		case attrExternalID:
 			where += " AND external_id = " + n
-		case "displayname":
+		case attrDisplayName:
 			where += " AND lower(name) = lower(" + n + ")"
 		case "members", "members.value":
 			where += " AND EXISTS (SELECT FROM scim_group_members m WHERE m.group_id = scim_groups.id AND m.user_id = " + n + ")"

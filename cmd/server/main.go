@@ -457,7 +457,8 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if opts.fleet != nil {
 		keys.ByCluster = mcpPath
 	}
-	return api.RequestMiddleware(opts.trustedProxies, besideKeys(opts.signIn, api.WrapHandler(mux, keys, opts.corsOrigins)))
+	protected := api.WrapHandler(mux, keys, opts.corsOrigins)
+	return api.RequestMiddleware(opts.trustedProxies, besideKeys(opts.signIn, protected))
 }
 
 // besideKeys answers what needs none of the credentials that all other paths take: SCIM, whose tokens

@@ -114,7 +114,7 @@ func (u *scimUser) check() error {
 
 // values are the fields as the audit log has them.
 func (u *scimUser) values() map[string]any {
-	return map[string]any{"name": u.name(), "userName": u.UserName, "email": u.email()}
+	return map[string]any{attrName: u.name(), attrUserName: u.UserName, "email": u.email()}
 }
 
 func (p *provider) userEvent(action audit.Action, u *scimUser, details map[string]any) audit.Event {
@@ -170,7 +170,7 @@ func (s *Service) createUser(ctx context.Context, p *provider, u scimUser) (scim
 		if err := tx.QueryRow(ctx, query, u.ID, p.ID, p.Issuer, u.ExternalID, u.name(), u.UserName, u.email(), u.Active, u.scimProfile).Scan(u.fields()...); err != nil {
 			return taken(err, "There is already a user with this userName or externalId")
 		}
-		details := map[string]any{"userName": u.UserName, "active": u.Active, "signedInBefore": signedIn}
+		details := map[string]any{attrUserName: u.UserName, attrActive: u.Active, "signedInBefore": signedIn}
 		if !u.Active {
 			ended, err := endCredentials(ctx, tx, u.ID)
 			if err != nil {
@@ -268,7 +268,7 @@ func (s *Service) scimUsers(ctx context.Context, p *provider, conditions []condi
 		switch c.attribute {
 		case "id":
 			where += " AND id = " + n
-		case "externalid":
+		case attrExternalID:
 			where += " AND subject = " + n
 		case "username":
 			where += " AND lower(user_name) = lower(" + n + ")"

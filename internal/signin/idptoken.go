@@ -318,7 +318,7 @@ func (t *tokenKeys) VerifySignature(ctx context.Context, raw string) ([]byte, er
 	for _, a := range algorithms {
 		allowed = append(allowed, jose.SignatureAlgorithm(a))
 	}
-	object, err := jose.ParseSigned(raw, allowed)
+	object, err := jose.ParseSignedCompact(raw, allowed)
 	if err != nil {
 		return nil, err
 	}
