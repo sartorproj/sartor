@@ -147,17 +147,24 @@ func (h *handler) changes(ctx context.Context, q history.ChangeQuery) (changes [
 	counts = map[history.Phase]int{}
 	all := q
 	all.After = nil
+	var current []history.Change
 	for i := range items {
-		for _, c := range history.ChangesOf(&items[i], store.ClusterOf(&items[i])) {
-			// The database can be behind the status, so it is not asked about any
-			// of these, also not about those that don't match.
-			q.Except = append(q.Except, c.ID)
-			if all.Selects(&c) {
-				counts[c.Phase()]++
-			}
-			if q.Selects(&c) {
-				changes = append(changes, c)
-			}
+		current = append(current, history.ChangesOf(&items[i], store.ClusterOf(&items[i]))...)
+	}
+	if h.history != nil {
+		if err := h.history.Recognize(ctx, current); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, c := range current {
+		// The database can be behind the status, so it is not asked about any
+		// of these, also not about those that don't match.
+		q.Except = append(q.Except, c.ID)
+		if all.Selects(&c) {
+			counts[c.Phase()]++
+		}
+		if q.Selects(&c) {
+			changes = append(changes, c)
 		}
 	}
 	if h.history != nil {
