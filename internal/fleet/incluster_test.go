@@ -1007,14 +1007,14 @@ func TestInCluster_Audited(t *testing.T) {
 }
 
 // live asks for a pull request with the values that new pods have.
-func (a *applying) live(who string) (string, error) {
+func (a *applying) live() (string, error) {
 	a.t.Helper()
-	return a.server.WriteLive(actor.Into(context.WithoutCancel(a.t.Context()), person(who)), a.request().ChangeID)
+	return a.server.WriteLive(actor.Into(context.WithoutCancel(a.t.Context()), person(ann)), a.request().ChangeID)
 }
 
 func (a *applying) notLive(message string) {
 	a.t.Helper()
-	_, err := a.live(ann)
+	_, err := a.live()
 	var refused *NotLiveError
 	require.ErrorAs(a.t, err, &refused)
 	require.Contains(a.t, refused.Message, message)
@@ -1026,7 +1026,7 @@ func TestInCluster_ToGit(t *testing.T) {
 	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWatching, autoscalingv1alpha1.AppliedDone)
 	change := a.request().ChangeID
 
-	id, err := a.live(ann)
+	id, err := a.live()
 	require.NoError(t, err)
 	assert.NotEqual(t, change, id)
 	require.Len(t, a.git.PullRequests(), 1)
@@ -1062,7 +1062,7 @@ func TestInCluster_ToGitApproved(t *testing.T) {
 	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWatching, autoscalingv1alpha1.AppliedDone)
 	first := a.request().ChangeID
 
-	id, err := a.live(ann)
+	id, err := a.live()
 	require.NoError(t, err)
 	r := a.request()
 	assert.Equal(t, id, r.ChangeID)

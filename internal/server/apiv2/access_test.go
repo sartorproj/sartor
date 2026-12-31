@@ -85,8 +85,9 @@ func applied(namespace, name string) *autoscalingv1alpha1.AppliedResources {
 			Containers: map[string]autoscalingv1alpha1.AppliedContainer{"app": {
 				Template: autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("1"))},
 				From:     autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("1"))},
-				To:       autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("500m"))},
+				To:       autoscalingv1alpha1.AppliedValues{CPURequest: new(resource.MustParse("500m")), CPULimit: new(resource.MustParse("2"))},
 			}},
+			Notices: []autoscalingv1alpha1.AppliedNotice{{Reason: "NoRoom", Message: "3 pods in " + namespace + " have no room on their node.", Count: 3}},
 		}},
 	}
 }
@@ -95,6 +96,11 @@ func applied(namespace, name string) *autoscalingv1alpha1.AppliedResources {
 func newHidingTester(t *testing.T) (*tester, *database.DB) {
 	t.Helper()
 	db := databasetest.New(t)
+	return newHidingTesterOn(t, db), db
+}
+
+func newHidingTesterOn(t *testing.T, db *database.DB) *tester {
+	t.Helper()
 	profile := func(namespace, name string) *autoscalingv1alpha1.FitProfile {
 		return &autoscalingv1alpha1.FitProfile{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Spec: autoscalingv1alpha1.FitProfileSpec{Strategy: "percentile"}}
 	}
@@ -154,7 +160,7 @@ func newHidingTester(t *testing.T) (*tester, *database.DB) {
 		rec := c.sendBody(http.MethodPut, path, body, admin...)
 		require.Equal(t, http.StatusCreated, rec.Code, "%s: %s", path, rec.Body)
 	}
-	return c, db
+	return c
 }
 
 // TestNamespaceKey asks everything there is with a key for one namespace. A new operation is

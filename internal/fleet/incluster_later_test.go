@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,9 +34,17 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/incluster"
+	"github.com/sartorproj/sartor/internal/policies"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // TestInCluster_NextRefused has a second change that the agent refuses. New pods still get the
@@ -336,4 +345,205 @@ func TestInCluster_NewLimit(t *testing.T) {
 	assert.Empty(t, a.proposals())
 	assert.Contains(t, readyCondition(t, s).Message, "an agent doesn't add one")
 	assert.Zero(t, a.count("approvals"))
+}
+
+// TestInCluster_FollowDatabaseAway loses the database at every message while the server copies what
+// the agent reports, and tells it what to do.
+func TestInCluster_FollowDatabaseAway(t *testing.T) {
+	for n := 1; n <= 60; n += 2 {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			t.Parallel()
+			a := newStarted(t)
+			a.reach(autoscalingv1alpha1.AppliedFirst)
+			a.undo(ann)
+			require.NoError(t, a.brake(incluster.Pause, appNamespace))
+			a.agent.Change(t, appNamespace, func(r *autoscalingv1alpha1.AppliedResources) {
+				r.Paused, r.PausedBy = true, autoscalingv1alpha1.PausedByAgent
+			})
+			a.agent.Report(t)
+			proxy := databasetest.NewProxy(t, a.url)
+			s := a.fixture.server(databasetest.Connect(t, proxy.URL))
+			s.People, s.Now = a.people, a.server.Now
+			f := newFollower(s)
+			proxy.CutAt(n)
+			time.AfterFunc(300*time.Millisecond, proxy.Restore)
+			_ = inLanes(t.Context(), s, s.sendOrders)
+			_ = f.follow(t.Context())
+			a.agent.Report(t)
+			_ = f.follow(t.Context())
+
+			a.exec("UPDATE change_undos SET try_at = now()")
+			a.orders()
+			a.agent.Report(t)
+			a.follow()
+			record := a.agent.Record(t, appNamespace)
+			assert.True(t, record.Paused)
+			assert.Equal(t, a.texts("SELECT id FROM change_brakes"), []string{record.PausedBy})
+			assert.Equal(t, autoscalingv1alpha1.AppliedUndoing, a.entry().Phase)
+			assert.Equal(t, history.Undone, a.change().Phase())
+			assert.Equal(t, 1, a.count("audit_events WHERE action LIKE 'changes.%' AND actor->>'kind' = 'person'"))
+			assert.LessOrEqual(t, a.count("audit_events WHERE action LIKE 'changes.%'"), 2, "the agent's own pause is there once, if it was seen")
+		})
+	}
+}
+
+// TestInCluster_RequesterLost has an approval whose requester can't be told any more.
+func TestInCluster_RequesterLost(t *testing.T) {
+	a := newApplying(t, withAgent)
+	r := a.pending()
+	a.exec("UPDATE approvals SET requester_unknown = true")
+	require.ErrorIs(t, a.decide(bob, a.request(), true), approval.ErrRequesterUnknown)
+	a.exec("UPDATE approvals SET requester_unknown = false")
+	require.NoError(t, a.decide(bob, r, true))
+	a.exec("UPDATE approvals SET requester_unknown = true")
+	a.apply()
+	assert.Empty(t, a.sent())
+	assert.Equal(t, approval.Ended, a.request().State)
+	assert.Contains(t, a.texts("SELECT message FROM approvals")[0], "Nobody knows who asked")
+}
+
+// TestInCluster_InPerson has somebody who applies a change that others have approved.
+func TestInCluster_InPerson(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		a := newApplying(t, withAgent)
+		a.approved()
+		if refused {
+			a.agent.Change(t, appNamespace, func(r *autoscalingv1alpha1.AppliedResources) { r.Stopped = true })
+		}
+		item := (&asking{fixture: a.fixture, server: a.server, git: a.git, east: a.east}).applyAs(person(ann), true)
+		assert.Len(t, a.sent(), 1)
+		assert.Nil(t, item.PullRequest)
+		if refused {
+			assert.Equal(t, service.ResultFailed, item.Result)
+			assert.Contains(t, item.Message, "the agent of the cluster refused the change: ")
+			continue
+		}
+		assert.Equal(t, service.ResultApplied, item.Result, item.Message)
+		assert.Empty(t, item.Warning)
+	}
+}
+
+// TestInCluster_RightValues has new pods with about the recommended values, and a workload that is far
+// from them. Nobody is asked again.
+func TestInCluster_RightValues(t *testing.T) {
+	a := newStarted(t)
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches, autoscalingv1alpha1.AppliedWatching, autoscalingv1alpha1.AppliedDone)
+	a.metrics.Memory = 400 << 20
+	a.later.Add(int64(30 * 24 * time.Hour))
+	ready := readyCondition(t, a.analyzeNow())
+	assert.Equal(t, metav1.ConditionTrue, ready.Status)
+	assert.Equal(t, "Resource changes below threshold", ready.Message)
+	assert.Equal(t, 1, a.count("approvals"))
+}
+
+func TestAgentBlocks(t *testing.T) {
+	can := &clusters.Place{Name: "east", CanApply: true, Kubernetes: "v1.36.8"}
+	for name, tt := range map[string]struct {
+		place       *clusters.Place
+		group, kind string
+		want        []string
+	}{
+		"Deployment":     {can, "apps", "Deployment", nil},
+		"StatefulSet":    {can, "apps", "StatefulSet", nil},
+		"DaemonSet":      {can, "apps", "DaemonSet", nil},
+		"CronJob":        {can, "batch", "CronJob", []string{policies.BlockKindNotSupported}},
+		"other group":    {can, "example.com", "Deployment", []string{policies.BlockKindNotSupported}},
+		"no agent":       {nil, "apps", "Deployment", []string{policies.BlockAgentCannotApply}},
+		"not turned on":  {&clusters.Place{Name: "east", Kubernetes: "v1.36.8"}, "apps", "Deployment", []string{policies.BlockAgentCannotApply}},
+		"old Kubernetes": {&clusters.Place{Name: "east", Kubernetes: "v1.35.2"}, "apps", "Deployment", []string{policies.BlockKubernetesTooOld}},
+	} {
+		blocks := AgentBlocks(tt.place, policies.Workload{Cluster: "east", Namespace: appNamespace, Group: tt.group, Kind: tt.kind, Name: "api"})
+		codes := make([]string, 0, len(blocks))
+		for _, b := range blocks {
+			codes = append(codes, b.Code)
+		}
+		assert.ElementsMatch(t, tt.want, codes, name)
+	}
+}
+
+// noCommits is a Git provider that takes no commit.
+type noCommits struct{ *fakegit.Provider }
+
+func (noCommits) Commit(context.Context, provider.CommitRequest) (string, error) {
+	return "", errors.New("Git is away")
+}
+
+// TestInCluster_FromGit has a pull request that Git didn't take before the policy changed.
+func TestInCluster_FromGit(t *testing.T) {
+	a := newApplying(t, `{"priority": 5}`)
+	a.gitProvider = noCommits{a.git}
+	a.server = a.another()
+	a.analyzeNow()
+	require.Len(t, a.proposals(), 1)
+	a.replaced(withAgent)
+	a.gitProvider = a.git
+	a.server = a.another()
+	r := a.pending()
+	assert.Equal(t, approval.WithAgent, r.Content.ApplyWith)
+	assert.Len(t, a.changes(history.Withdrawn), 1)
+	require.NoError(t, a.decide(bob, r, true))
+	a.apply()
+	assert.Len(t, a.sent(), 1)
+}
+
+// TestInCluster_ToGitFails has a Git that doesn't take the values, and one that has them.
+func TestInCluster_ToGitFails(t *testing.T) {
+	a := newStarted(t)
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	a.git.CreatePRErr = errors.New("Git is away")
+	_, err := a.live()
+	var failed *GitError
+	require.ErrorAs(t, err, &failed)
+	require.ErrorIs(t, err, a.git.CreatePRErr)
+
+	a = newStarted(t)
+	a.next(autoscalingv1alpha1.AppliedWatching)
+	second := a.request().ChangeID
+	a.apply()
+	a.agent.Report(t)
+	_, err = a.server.WriteLive(actor.Into(t.Context(), person(ann)), second)
+	var refused *NotLiveError
+	require.ErrorAs(t, err, &refused, "new pods still have the values of the first one")
+	_, err = a.server.WriteLive(actor.Into(t.Context(), person(ann)), a.sent()[0].GetChange())
+	require.ErrorAs(t, err, &refused, "it isn't the last one")
+	assert.Zero(t, a.git.Commits())
+}
+
+// TestInCluster_ToGitAlready has somebody who put the values into Git by hand.
+func TestInCluster_ToGitAlready(t *testing.T) {
+	a := newStarted(t)
+	a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+	file, ok := a.git.File("main", "east.yaml")
+	require.True(t, ok)
+	a.git.SetFile("main", "east.yaml", strings.NewReplacer("200m", "120m", "1Gi", "512Mi").Replace(file))
+	a.notLive("Git has these values already")
+	assert.Zero(t, a.git.Commits())
+}
+
+// TestInCluster_ToGitDatabaseAway loses the database at every message while somebody asks for a pull
+// request with the values.
+func TestInCluster_ToGitDatabaseAway(t *testing.T) {
+	for n := 1; n <= 80; n += 4 {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			t.Parallel()
+			a := newStarted(t)
+			a.reach(autoscalingv1alpha1.AppliedFirst, autoscalingv1alpha1.AppliedBatches)
+			proxy := databasetest.NewProxy(t, a.url)
+			s := a.fixture.server(databasetest.Connect(t, proxy.URL))
+			s.People, s.Now = a.people, a.server.Now
+			proxy.CutAt(n)
+			time.AfterFunc(300*time.Millisecond, proxy.Restore)
+			_, _ = s.WriteLive(actor.Into(t.Context(), person(ann)), a.request().ChangeID)
+
+			a.eventually(func() bool {
+				a.exec("UPDATE jobs SET leased_until = NULL, run_at = now()")
+				_, err := a.live()
+				var open *NotLiveError
+				return err == nil || errors.As(err, &open) && strings.Contains(err.Error(), "open already")
+			}, "there is no pull request")
+			assert.Len(t, a.git.PullRequests(), 1)
+			assert.True(t, a.entry().Active)
+			assert.Len(t, a.sent(), 1)
+		})
+	}
 }

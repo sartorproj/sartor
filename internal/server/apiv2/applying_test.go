@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -29,7 +30,9 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/incluster"
@@ -142,6 +145,8 @@ func TestUndo_Unknown(t *testing.T) {
 		c.answer(http.MethodPost, shop, c.sendBody(http.MethodPost, shop, `{"message": "<script>alert(1)</script>\nIt is slow"}`, key(access.Operator)...), http.StatusOK, &got)
 		assert.Equal(t, ApplyWithAgent, got.ApplyWith)
 		assert.Equal(t, int32(2), *got.Applied.Live)
+		assert.Equal(t, int32(3), *(*got.Applied.Notices)[0].Count)
+		assert.Equal(t, "2", got.Written[0].Limits.CPU.String())
 		assert.Equal(t, "<script>alert(1)</script>\nIt is slow", got.Applied.Undo.Message)
 		assert.False(t, got.Applied.Undo.OnlyMore)
 	}
@@ -151,6 +156,70 @@ func TestUndo_Unknown(t *testing.T) {
 	assert.Equal(t, "uid-bare", undos[0].UID)
 	assert.Equal(t, 1, countOf(t, db, "audit_events WHERE action = 'change.undo'"), "asking twice is asking once")
 }
+
+// TestApplying_DatabaseAway loses the database at every message. Each answer is right or an error.
+func TestApplying_DatabaseAway(t *testing.T) {
+	proxy := databasetest.NewProxy(t, databasetest.URL(t))
+	db := databasetest.Connect(t, proxy.URL)
+	c := newHidingTesterOn(t, db)
+	admin := keyFor(t, db, apikey.Key{Role: access.Admin})
+	_, err := db.Exec(t.Context(), `UPDATE policies SET settings = '{"applyWith": "agent"}' WHERE name = 'shop'`)
+	require.NoError(t, err)
+	for _, r := range []struct{ method, path, body string }{
+		{http.MethodGet, "/clusters/east/applying", ""},
+		{http.MethodPut, "/clusters/east/brake?namespace=shop", `{"level": "stop"}`},
+		{http.MethodPost, "/changes/chg_shop/undo", `{}`},
+		{http.MethodGet, eastShop + "bare/effective-settings", ""},
+		{http.MethodDelete, "/clusters/east/brake?namespace=shop", ""},
+	} {
+		t.Run(r.method+" "+r.path, func(t *testing.T) {
+			lost := 0
+			for n := 1; n <= 40; n++ {
+				proxy.CutAt(n)
+				code := c.sendBody(r.method, r.path, r.body, admin...).Code
+				proxy.Restore()
+				if code != http.StatusOK {
+					assert.Equal(t, http.StatusServiceUnavailable, code)
+					lost++
+				}
+			}
+			assert.NotZero(t, lost)
+			require.Eventually(t, func() bool { return c.sendBody(r.method, r.path, r.body, admin...).Code == http.StatusOK }, 10*time.Second, 10*time.Millisecond)
+		})
+	}
+	var a Applying
+	c.get("/clusters/east/applying", &a, admin...)
+	assert.Empty(t, a.Brakes)
+	assert.Equal(t, 1, countOf(t, db, "change_undos"))
+	assert.Equal(t, 1, countOf(t, db, "audit_events WHERE action = 'change.undo'"))
+}
+
+// TestApplying_Without asks a server that doesn't analyze anything.
+func TestApplying_Without(t *testing.T) {
+	db := databasetest.New(t)
+	tl := analyzed("", "shop", "web", "250m")
+	agents, git := change(0, "open", 1), change(7, "open", 2)
+	agents.ID, agents.PRUrl, agents.Provider = "chg_web", "", ""
+	agents.Applied = &autoscalingv1alpha1.ChangeApplied{Phase: autoscalingv1alpha1.AppliedBatches}
+	tl.Status.Changes = []autoscalingv1alpha1.ChangeRecord{agents, git}
+	record(t, db, tl)
+	c := newTester(t, Options{Database: db, Agents: clusters.NewStore(db)}, tl)
+	admin := keyFor(t, db, apikey.Key{Role: access.Admin})
+	const none = "/clusters/none/brake"
+	c.problemOf(c.sendBody(http.MethodPut, none, `{"level": "stop"}`, admin...), none, http.StatusNotFound, auth.CodeNotFound)
+	var changes ChangeList
+	c.get("/changes", &changes, admin...)
+	require.Len(t, changes.Items, 2)
+	for _, item := range changes.Items {
+		path, why := "/changes/"+item.ID+"/pull-request", "The agent hasn't applied"
+		if item.ApplyWith == ApplyWithAgent {
+			why = "doesn't analyze workloads"
+		}
+		assert.Contains(t, c.problemOf(c.sendBody(http.MethodPost, path, `{}`, admin...), path, http.StatusConflict, auth.CodePullRequestRefused).Detail, why)
+	}
+}
+
+const eastShop = "/clusters/east/namespaces/shop/workloads/Deployment/"
 
 func TestNotUndoable(t *testing.T) {
 	record := func(a *autoscalingv1alpha1.ChangeApplied) history.Change {

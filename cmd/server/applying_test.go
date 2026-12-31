@@ -47,6 +47,7 @@ import (
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
@@ -266,6 +267,57 @@ func TestApplying_PullRequest(t *testing.T) {
 	assert.Equal(t, auth.CodePullRequestRefused, codeOf(rec))
 	assert.Contains(t, rec.Body.String(), "open already")
 	assert.Equal(t, http.StatusOK, send(operator, c.ID, "undo", `{}`).Code)
+}
+
+// TestApplying_Blocks has everything that keeps the agent from changing a workload, as its page shows it.
+func TestApplying_Blocks(t *testing.T) {
+	a := newApplying(t)
+	require.Equal(t, http.StatusCreated, a.alice.Send(http.MethodPut, "/api/v2/policies/agent", withAgent).Code)
+	const workload, all = "/api/v2/clusters/east/namespaces/shop/workloads/Deployment/web/", "/api/v2/clusters/east/brake"
+	key := bearer(a.key(apikey.Key{Role: access.Admin}))
+	blocked := func(want ...string) (messages string) {
+		t.Helper()
+		rec := do(a, http.MethodGet, workload+"effective-settings", key, "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var got apiv2.EffectiveSettings
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		codes := make([]string, 0, len(got.Writes.BlockedBy))
+		for _, b := range got.Writes.BlockedBy {
+			codes = append(codes, b.Code)
+			messages += b.Message + "\n"
+		}
+		assert.ElementsMatch(t, want, codes, messages)
+		return messages
+	}
+	blocked()
+	require.Equal(t, http.StatusOK, a.alice.Send(http.MethodPut, all, `{"level": "pause", "reason": "a test"}`).Code)
+	assert.Contains(t, blocked(policies.BlockChangesPaused), "paused: a test")
+	require.Equal(t, http.StatusOK, a.alice.Send(http.MethodPut, all, `{"level": "stop"}`).Code)
+	blocked(policies.BlockChangesStopped)
+	require.Equal(t, http.StatusOK, a.alice.Send(http.MethodDelete, all, "").Code)
+	blocked()
+
+	a.agent.Change(t, "shop", func(r *autoscalingv1alpha1.AppliedResources) {
+		r.Paused, r.PausedBy = true, autoscalingv1alpha1.PausedByAgent
+	})
+	a.agent.Report(t)
+	blocked(policies.BlockChangesPaused)
+	a.agent.Change(t, "shop", func(r *autoscalingv1alpha1.AppliedResources) { r.Stopped = true })
+	a.agent.Report(t)
+	blocked(policies.BlockChangesStopped)
+	a.agent.Change(t, "shop", func(r *autoscalingv1alpha1.AppliedResources) {
+		r.Stopped, r.Paused, r.PausedBy = false, false, ""
+	})
+	a.agent.Report(t)
+
+	rec := do(a, http.MethodPut, workload+"override", key, `{"settings": {"minChangePercent": 5}}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Contains(t, blocked(policies.BlockRequesterUnknown), "Save it again signed in")
+	require.Equal(t, http.StatusNoContent, do(a, http.MethodDelete, workload+"override", key, "").Code)
+	blocked()
+
+	a.exec("DELETE FROM users")
+	blocked(policies.BlockNoApprover)
 }
 
 func value[T any](p *T) (v T) {
