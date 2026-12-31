@@ -249,6 +249,9 @@ func (f *Fixer) writtenIn(ctx context.Context, change string) ([]autoscalingv1al
 	return c.Record.Written, nil
 }
 
+// higherInGit is why there is nothing to propose.
+const higherInGit = fleet.NothingToRaise + ", and they aren't live yet"
+
 // send writes the fix in r to Git for who asked for it, and keeps what became of it. The
 // error says why there is no change.
 func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, error) {
@@ -274,7 +277,7 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 	var refused *engine.NotAllowedError
 	switch why := asNoRaise(err); {
 	case err == nil && written.Result.PR == nil:
-		message := "Git has these values already, or higher ones, and they aren't live yet"
+		message := higherInGit
 		err = &NotPossibleError{message}
 		keep(func(r *row) {
 			r.state, r.reason, r.message, r.version, r.proposal.Asked = NotPossible, alreadyInGit, message, "", nil
@@ -330,6 +333,9 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 		keep(func(r *row) { r.proposal.Asked = nil })
 	case errors.As(err, &refused) && refused.Reason == engine.ReasonPullRequestCurrent:
 		message := "The open pull request has about these values already"
+		if refused.Message == fleet.NothingToRaise {
+			message = higherInGit
+		}
 		err = &NotPossibleError{message}
 		keep(func(r *row) {
 			r.state, r.reason, r.message, r.version, r.proposal.Asked = NotPossible, alreadyInGit, message, "", nil

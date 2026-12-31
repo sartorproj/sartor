@@ -58,14 +58,83 @@ type gate struct {
 	approval *approval.Request
 	// stop is why nothing is written now, or nil.
 	stop *engine.NotAllowedError
+	// unknown is a request of which it isn't known what it changes in Git, or nil. Nothing else
+	// has happened then.
+	unknown *unknownWrite
+}
+
+// unknownWrite is a write whose edits have to be found out.
+type unknownWrite struct {
+	digest string
+	req    writeback.Request
+	// closing is true when the open pull request is closed before.
+	closing bool
+}
+
+// preview is what a write would change in Git.
+type preview struct {
+	digest string
+	edits  []writeback.FileEdit
+	err    error
+}
+
+// maxPreviews is how often one write asks Git what it would change, when that changes meanwhile.
+const maxPreviews = 3
+
+// pass is gate in a transaction of its own. In between, it finds out what would be written, because
+// nobody may wait for Git in a transaction.
+func (g *gitLog) pass(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool, atelier *autoscalingv1alpha1.Atelier,
+) (gate, error) {
+	var known *preview
+	for range maxPreviews + 1 {
+		var out gate
+		var filled writeback.Request
+		err := g.results.inTx(ctx, func(tx pgx.Tx) (err error) {
+			filled = *req
+			out, err = g.gate(ctx, tx, t, &filled, correction, atelier, known)
+			return err
+		})
+		if err != nil {
+			return gate{}, err
+		}
+		u := out.unknown
+		if u == nil {
+			*req = filled
+			return out, nil
+		}
+		known = &preview{digest: u.digest}
+		known.err = g.Read(ctx, func() error {
+			p, err := engine.NewGitProvider(ctx, g.fleet.Kubernetes, atelier, g.fleet.Namespace, g.fleet.watchedGit(func() string { return g.pause.check }))
+			if err != nil {
+				return err
+			}
+			known.edits, err = writeback.Preview(ctx, p, u.req, u.closing)
+			return err
+		})
+		if err := ctx.Err(); err != nil {
+			return gate{}, err
+		}
+	}
+	return gate{}, foundError{refuse(engine.ReasonPullRequestFound,
+		"Recommendations calculated but nothing written to Git yet: what would be written has just changed several times. The next analysis tries it again", 0)}
+}
+
+// gitAway tells whether err only means that Git can't be asked now.
+func gitAway(err error) bool {
+	var paused *engine.PausedError
+	var limited *provider.RateLimitError
+	return provider.Unavailable(err) || errors.As(err, &paused) || errors.As(err, &limited)
 }
 
 func (g *gitLog) configured() bool { return g.fleet.People != nil && g.fleet.People.Configured() }
 
 // gate proposes the write of req. When a policy requires an approval for it, req gets the values
-// that somebody has approved, or a request for one is made. Every write goes through here.
+// that somebody has approved, or a request for one is made. Every write goes through here. known is
+// what the write is known to change in Git, or nil.
 func (g *gitLog) gate(
 	ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool, atelier *autoscalingv1alpha1.Atelier,
+	known *preview,
 ) (gate, error) {
 	workload := history.In(g.home, req.Workload)
 	matching, override, err := policies.Locked(ctx, tx, policies.Workload(workload))
@@ -73,7 +142,7 @@ func (g *gitLog) gate(
 		return gate{}, err
 	}
 	p := proposal{
-		gitLog: g, tx: tx, t: t, req: req, terms: policies.ApprovalFor(matching), rules: policies.RulesOf(matching, override),
+		gitLog: g, tx: tx, t: t, req: req, known: known, terms: policies.ApprovalFor(matching), rules: policies.RulesOf(matching, override),
 		matching: matching, override: override,
 		change:    history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home},
 		atelier:   atelier,
@@ -117,6 +186,7 @@ type proposal struct {
 	tx     pgx.Tx
 	t      *autoscalingv1alpha1.Tailoring
 	req    *writeback.Request
+	known  *preview
 	change history.Change
 	// terms and rules are those in force. Without terms, nobody has to approve.
 	terms *policies.Approval
@@ -215,7 +285,46 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 		return p.giveUp(ctx, refuse(engine.ReasonRejected, fmt.Sprintf("Recommendations calculated but nothing written to Git: %s rejected about the same values: %s",
 			rejected.DecidedBy.Name, rejected.Comment), p.closeLow), "Somebody has rejected about the same values before")
 	}
-	return p.ask(ctx, content, asking)
+	unknown, err := p.changes(content)
+	if err != nil {
+		return gate{}, err
+	}
+	switch {
+	case unknown != nil:
+		return gate{unknown: unknown}, nil
+	case p.known.err != nil && p.closeLow > 0 && !gitAway(p.known.err):
+		// Nobody can approve this, but nobody should merge the open pull request either.
+		p.wait = p.waitFor(p.known.err)
+		return gate{stop: refuse(engine.ReasonWriteBackFailed, "Recommendations calculated but nothing written to Git: "+p.known.err.Error(), p.closeLow)}, nil
+	case p.known.err != nil:
+		return gate{}, p.known.err
+	}
+	if content.OnlyRaises && len(p.known.edits) == 0 {
+		return gate{stop: refuse(engine.ReasonPullRequestCurrent, NothingToRaise, 0)}, nil
+	}
+	content.FileChanges = p.known.edits
+	why := "Sartor calculated other values"
+	if p.usable() && !p.last.Content.Rules.Equal(p.rules) {
+		why = "The policies or the override of the workload changed"
+	} else if p.usable() && !p.last.Content.SamePlace(content) {
+		why = "The workload, its file or its pull request changed"
+	}
+	return p.ask(ctx, content, asking, why)
+}
+
+// changes makes sure that it is known what writing content changes in Git. Otherwise it returns
+// what has to be found out.
+func (p *proposal) changes(content approval.Content) (*unknownWrite, error) {
+	closing := p.closeLow > 0
+	digest, err := approval.Content{Place: content.Place, Values: content.Values}.Digest()
+	if err != nil {
+		return nil, err
+	}
+	digest = fmt.Sprint(digest, " ", closing)
+	if p.known != nil && p.known.digest == digest {
+		return nil, nil
+	}
+	return &unknownWrite{digest: digest, req: content.Fill(*p.req), closing: closing}, nil
 }
 
 // keepsFix tells whether an analysis finds a request for the fix of an alert. Somebody asked for
@@ -235,8 +344,24 @@ func (p *proposal) counts(content approval.Content) bool {
 		(p.approved || p.last.Content.Close(content, p.minChange))
 }
 
-// again goes on with the last request and its values.
+// again goes on with the last request and its values, unless they would change more in Git by now
+// than it says.
 func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate, error) {
+	unknown, err := p.changes(p.last.Content)
+	if err != nil {
+		return gate{}, err
+	}
+	switch {
+	case unknown != nil:
+		return gate{unknown: unknown}, nil
+	case p.known.err != nil && (p.last.State != approval.Pending || p.closeLow == 0 && !gitAway(p.known.err)):
+		return gate{}, p.known.err
+	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.edits) != nil:
+		content := p.last.Content
+		content.FileChanges = p.known.edits
+		*p.req = content.Fill(*p.req)
+		return p.ask(ctx, content, asking, "The files in Git changed, so it would write something else")
+	}
 	*p.req = p.last.Content.Fill(*p.req)
 	if p.last.State == approval.Pending && !p.approved {
 		if err := p.last.Join(ctx, p.tx, asking); err != nil {
@@ -255,16 +380,10 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 	return out, nil
 }
 
-// ask makes a new request, also for those who asked for the last one.
-func (p *proposal) ask(ctx context.Context, content approval.Content, asking approval.Requesters) (gate, error) {
+// ask makes a new request, also for those who asked for the last one, which ends because of why.
+func (p *proposal) ask(ctx context.Context, content approval.Content, asking approval.Requesters, why string) (gate, error) {
 	if p.usable() {
 		asking = p.last.And(asking)
-		why := "Sartor calculated other values"
-		if !p.last.Content.Rules.Equal(p.rules) {
-			why = "The policies or the override of the workload changed"
-		} else if !p.last.Content.SamePlace(content) {
-			why = "The workload, its file or its pull request changed"
-		}
 		if err := p.end(ctx, why); err != nil {
 			return gate{}, err
 		}

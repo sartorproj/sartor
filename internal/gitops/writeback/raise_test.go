@@ -167,3 +167,55 @@ spec:
 	require.NotNil(t, result.PR)
 	assert.Equal(t, commits, p.Commits())
 }
+
+// TestPreview_OnlyRaises shows somebody who approves a fix exactly what it writes.
+func TestPreview_OnlyRaises(t *testing.T) {
+	const (
+		cpu     = "spec.template.spec.containers[name=api].resources.requests.cpu of Deployment api in a.yaml "
+		maximum = "spec.resourcePolicy.containerPolicies[containerName=api].maxAllowed.cpu of VerticalPodAutoscaler api in a.yaml "
+	)
+	for name, tt := range map[string]struct {
+		file, cpu string
+		want      []string
+	}{
+		"a bound in the way":      {deployment + vpaForAPI, "300m", []string{cpu + "from 100m to 300m", maximum + "from 200m to 300m"}},
+		"a percentage stays":      {deployment + scaledObjectForAPI, "300m", []string{cpu + "from 100m to 300m"}},
+		"Git has more":            {deployment + vpaForAPI, "50m", nil},
+		"Git has the same":        {deployment, "100m", nil},
+		"a bound that is no less": {deployment + vpaForAPI, "150m", []string{cpu + "from 100m to 150m"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := fake.New("main", map[string]string{"a.yaml": tt.file})
+			req := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, "a.yaml", "")
+			req.Updates = cpuUpdate(tt.cpu)
+			req.Raise = &Raise{Describe: func(Plan) string { return "" }}
+			edits, err := Preview(t.Context(), p, req, false)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want, editLines(edits))
+			assert.Zero(t, p.Commits())
+
+			req.Approved = append([]FileEdit{}, edits...)
+			_, err = Apply(t.Context(), p, req)
+			require.NoError(t, err)
+			assert.Equal(t, len(tt.want) > 0, len(p.PullRequests()) == 1)
+
+			// The open pull request has it all now.
+			edits, err = Preview(t.Context(), p, req, false)
+			require.NoError(t, err)
+			assert.Empty(t, edits)
+			if len(tt.want) == 0 {
+				return
+			}
+			req.Updates = cpuUpdate("400m")
+			edits, err = Preview(t.Context(), p, req, false)
+			require.NoError(t, err)
+			require.NotEmpty(t, edits)
+			_, err = Apply(t.Context(), p, req)
+			var more *NotApprovedError
+			require.ErrorAs(t, err, &more, "only the first values were approved")
+			req.Approved = edits
+			_, err = Apply(t.Context(), p, req)
+			require.NoError(t, err)
+		})
+	}
+}

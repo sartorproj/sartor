@@ -92,7 +92,7 @@ func decisionProblem(err error) error {
 		detail string
 	}{
 		{approval.ErrForbidden, http.StatusForbidden, auth.CodeForbidden, "This needs the role approver for the workload"},
-		{approval.ErrOwn, http.StatusForbidden, auth.CodeOwnRequest, "You asked for this change, so somebody else has to approve it"},
+		{approval.ErrOwn, http.StatusForbidden, auth.CodeOwnRequest, "You asked for this change, or changed a policy or the override that it can come from, so somebody else has to approve it"},
 		{approval.ErrDiffers, http.StatusConflict, auth.CodeChangeDiffers, "The change isn't what you saw any more. Look at it again"},
 		{approval.ErrDecided, http.StatusConflict, auth.CodeAlreadyDecided, "Somebody has already decided about this change"},
 		{approval.ErrEnded, http.StatusConflict, auth.CodeApprovalEnded, "The change doesn't wait for a decision any more"},
@@ -165,7 +165,7 @@ func approvalOf(r *approval.Request, now time.Time) *ChangeApproval {
 	if len(c.ContainerPaths) > 0 {
 		a.ContainerPaths = &c.ContainerPaths
 	}
-	a.RuleChanges = append([]RuleChange{}, c.Edits...)
+	a.RuleChanges, a.FileChanges = append([]RuleChange{}, c.Edits...), append([]FileChange{}, c.FileChanges...)
 	a.VerticalPodAutoscalers, a.ScalingTargets, a.AlignedResources = filled(c.Bounds()), filled(c.Targets()), filled(c.AlignedResources)
 	if p := c.PullRequest; p != nil {
 		a.PullRequest = &ApprovalPullRequest{Number: p.Number, URL: p.URL}

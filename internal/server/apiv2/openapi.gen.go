@@ -22,6 +22,7 @@ import (
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/forecast"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -2065,6 +2066,12 @@ type ChangeApproval struct {
 	// used. This also goes on while the cluster is away. Absent in the other states.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 
+	// FileChanges Every value that changes in Git, in all files, also those that follow from the others,
+	// such as the bounds of a VerticalPodAutoscaler that would otherwise be in the way. Sartor
+	// writes nothing else. When the files change so that it would, it asks again. Comments
+	// and formatting aren't in it. Empty when Git has all values already.
+	FileChanges []FileChange `json:"fileChanges"`
+
 	// Flux The HelmRelease or Kustomization of Flux in the file, as `flux` of a `WriteBack`.
 	Flux *autoscalingv1alpha1.FluxWriteBack `json:"flux,omitempty"`
 
@@ -2126,7 +2133,8 @@ type ChangeApproval struct {
 	// There can be others.
 	State ApprovalState `json:"state"`
 
-	// VerticalPodAutoscalers The bounds of VerticalPodAutoscalers that are written together with the requests.
+	// VerticalPodAutoscalers The bounds that Sartor calculated for VerticalPodAutoscalers. `fileChanges` has those that
+	// are written, also of other resources.
 	VerticalPodAutoscalers *[]VerticalPodAutoscalerBounds `json:"verticalPodAutoscalers,omitempty"`
 
 	// WriteBackType What the file at `path` is, as `type` of a `WriteBack`.
@@ -3025,6 +3033,9 @@ type EvidenceUsage struct {
 	// ThrottledPercent In the time since the point before.
 	ThrottledPercent *[]EvidencePoint `json:"throttledPercent,omitempty"`
 }
+
+// FileChange One value that changes in Git.
+type FileChange = writeback.FileEdit
 
 // FitProfile defines model for FitProfile.
 type FitProfile struct {

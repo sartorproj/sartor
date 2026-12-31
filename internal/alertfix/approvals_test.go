@@ -17,8 +17,10 @@ limitations under the License.
 package alertfix
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +28,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
 
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/approval"
@@ -93,17 +96,26 @@ func (a *approving) decide(who string, approve bool) error {
 // apply runs the server until it has dealt with what is approved.
 func (a *approving) apply() {
 	a.Helper()
-	a.exec("UPDATE approvals SET try_at = now() WHERE state = 'approved'")
 	ctx, cancel := context.WithCancel(a.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); a.Fleet.Run(ctx) }()
 	assert.Eventually(a, func() bool {
-		return a.number("SELECT count(*) FROM approvals WHERE state = 'approved'") == 0 &&
-			a.number("SELECT count(*) FROM change_proposals") == 0
-	}, 8*time.Second, 20*time.Millisecond, "nothing was applied")
-	a.T.Log("DBG", a.texts("SELECT state || ' ' || message || content::text FROM approvals"), a.texts("SELECT coalesce(waiting_for::text,'-')||held::text FROM change_proposals"), a.texts("SELECT (status::jsonb->'conditions')::text FROM tailoring_status"), a.texts("SELECT record::text FROM changes"))
+		// The first attempt can find out something about the open pull request, and nothing more.
+		a.exec("UPDATE approvals SET try_at = now() WHERE state IN ('approved', 'used') AND change_id IN (SELECT id FROM change_proposals)")
+		return a.number("SELECT count(*) FROM approvals WHERE state = 'approved'") == 0 && a.number("SELECT count(*) FROM change_proposals WHERE waiting_for IS NULL") == 0
+	}, 30*time.Second, 100*time.Millisecond, "it is still approved")
 	cancel()
 	<-done
+}
+
+// changesOf returns every value that r changes in Git.
+func changesOf(r *approval.Request) (list []string) {
+	for _, e := range r.Content.FileChanges {
+		value := func(v *string) string { return cmp.Or(ptr.Deref(v, ""), "nothing") }
+		list = append(list, e.Field+" "+value(e.From)+" "+value(e.To))
+	}
+	slices.Sort(list)
+	return list
 }
 
 func TestFix_NeedsApproval(t *testing.T) {
@@ -128,6 +140,10 @@ func TestFix_NeedsApproval(t *testing.T) {
 			assert.Equal(t, c.ID, x.Change)
 			r := a.request()
 			assert.True(t, r.Content.OnlyRaises)
+			assert.Equal(t, []string{
+				"spec.template.spec.containers[name=app].resources.limits.memory 512Mi 615Mi",
+				"spec.template.spec.containers[name=app].resources.requests.memory 512Mi 615Mi",
+			}, changesOf(r))
 			assert.Contains(t, r.Content.Texts.Why, "because of an alert")
 
 			a.analyze()
@@ -158,7 +174,8 @@ func TestFix_ApprovedLater(t *testing.T) {
 		a.ask(person(ann))
 		a.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 2Gi"))
 		require.NoError(t, a.decide(bob, true))
-		a.applyNothing()
+		a.apply()
+		assert.Zero(t, a.git.Commits())
 		assert.Equal(t, "AlreadyInGit", a.again().Reason)
 	})
 	t.Run("more CPU", func(t *testing.T) {
@@ -170,20 +187,6 @@ func TestFix_ApprovedLater(t *testing.T) {
 		assert.Equal(t, 2, strings.Count(a.file(), "cpu: 900m"), a.file())
 		assert.Contains(t, limitOf(a.file()), "memory: 615Mi")
 	})
-}
-
-func (a *approving) applyNothing() {
-	a.Helper()
-	a.exec("UPDATE approvals SET try_at = now() WHERE state = 'approved'")
-	ctx, cancel := context.WithCancel(a.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); a.Fleet.Run(ctx) }()
-	assert.Eventually(a, func() bool {
-		return a.number("SELECT count(*) FROM approvals WHERE state IN ('pending', 'approved')") == 0
-	}, 8*time.Second, 20*time.Millisecond, "it is still approved")
-	cancel()
-	<-done
-	assert.Zero(a, a.git.Commits())
 }
 
 func TestFix_ApprovedIntoOpenPullRequest(t *testing.T) {
@@ -234,6 +237,51 @@ func TestFix_ApprovalOfMore(t *testing.T) {
 	assert.Contains(t, limitOf(a.file()), "memory: 738Mi")
 	assert.Contains(t, a.git.Body(1), "because of an alert")
 	assert.Equal(t, AlreadyOpen, a.fix().State)
+}
+
+// TestFix_ApprovalOfWhatIsHigher has a request in Git that is higher than the fix, and a limit that isn't.
+func TestFix_ApprovalOfWhatIsHigher(t *testing.T) {
+	a := newApproving(t)
+	a.git.SetFile("main", "web.yaml", strings.Replace(manifest, "memory: 512Mi", "memory: 610Mi", 1))
+	a.ask(person(ann))
+	assert.Equal(t, []string{
+		"spec.template.spec.containers[name=app].resources.limits.memory 512Mi 615Mi",
+		"spec.template.spec.containers[name=app].resources.requests.memory 610Mi 615Mi",
+	}, changesOf(a.request()))
+
+	// The file changes while it waits: what was shown isn't all that would be written.
+	first := a.request()
+	a.git.SetFile("main", "web.yaml", strings.Replace(manifest, "memory: 512Mi", "memory: 614Mi", 1))
+	a.analyze()
+	r := a.request()
+	assert.NotEqual(t, first.ID, r.ID)
+	assert.True(t, r.Content.OnlyRaises, "it is the same fix")
+	assert.True(t, r.Include(ann))
+	assert.Contains(t, changesOf(r), "spec.template.spec.containers[name=app].resources.requests.memory 614Mi 615Mi")
+
+	// It changes again after the approval.
+	require.NoError(t, a.decide(bob, true))
+	a.git.SetFile("main", "web.yaml", strings.Replace(manifest, "memory: 512Mi", "memory: 613Mi", 1))
+	a.apply()
+	assert.Zero(t, a.git.Commits())
+	assert.Equal(t, approval.Pending, a.request().State)
+	require.ErrorIs(t, a.decide(ann, true), approval.ErrOwn)
+	require.NoError(t, a.decide(bob, true))
+	a.apply()
+	assert.Equal(t, 2, strings.Count(a.file(), "memory: 615Mi"), a.file())
+}
+
+// TestFix_ApprovalOfNothing has as much in Git as the fix when somebody asks for it.
+func TestFix_ApprovalOfNothing(t *testing.T) {
+	a := newApproving(t)
+	x := a.ready()
+	a.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 2Gi"))
+	_, err := a.Propose(actor.Into(t.Context(), person(ann)), alertID, x.Version)
+	var not *NotPossibleError
+	require.ErrorAs(t, err, &not)
+	assert.Contains(t, not.Message, "Git has these values already")
+	assert.Equal(t, "AlreadyInGit", a.again().Reason)
+	assert.Zero(t, a.number("SELECT count(*) FROM approvals"))
 }
 
 func TestFix_Rejected(t *testing.T) {

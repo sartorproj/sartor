@@ -352,7 +352,7 @@ func (p *Project) commit(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "403 Forbidden - You are not allowed to push into this branch")
 		return
 	case start != "" && head != "" && !in.Force:
-		fail(w, http.StatusBadRequest, fmt.Sprintf("A branch called '%s' already exists. Switch to that branch in order to make changes", in.Branch))
+		fail(w, http.StatusBadRequest, fmt.Sprintf("A branch called %q already exists. Switch to that branch in order to make changes", in.Branch))
 		return
 	case start == "" && head == "":
 		fail(w, http.StatusBadRequest, "You can only create or edit files when you are on a branch")

@@ -124,6 +124,8 @@ type Request struct {
 	VPABounds map[string]map[string]writer.VPABounds
 	// Raise is set when values may only be raised in Git; nil writes Updates as they are.
 	Raise *Raise
+	// Approved are the only values that may change in Git, or nil when nobody has to approve them.
+	Approved []FileEdit
 }
 
 // ErrOtherTarget means that the open pull request of the Tailoring's branch was
@@ -328,13 +330,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		return result, nil
 	}
 
-	sha, err := p.Commit(ctx, provider.CommitRequest{
-		Repository: req.Repository,
-		Branch:     req.Branch,
-		Message:    req.CommitMessage,
-		Changes:    r.changes,
-		StartSHA:   base,
-	})
+	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{StartSHA: base})
 	if err != nil {
 		return nil, err
 	}
@@ -412,33 +408,19 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	req, higher, err := req.onlyRaising(files[req.Path])
+	req, r, short, higher, err := renderOpen(files, req, open)
 	if err != nil {
 		return nil, err
 	}
 	if req.nothingToRaise() {
 		return &Result{Outcome: OutcomeUnchanged, PR: open, Higher: higher}, nil
 	}
-	short, err := inspect(files[req.Path], req, open)
-	if err != nil {
-		return nil, err
-	}
-	r, err := render(files, req, slices.Concat(req.Updates, short.Corrections))
-	if err != nil {
-		return nil, err
-	}
 	result := &Result{Outcome: OutcomeUnchanged, PR: open, Autoscalers: r.autoscalers, Skipped: r.skipped, Shortfall: short, Raised: req.raised(), Higher: higher}
 	if len(r.changes) == 0 {
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
 	}
-	sha, err := p.Commit(ctx, provider.CommitRequest{
-		Repository: req.Repository,
-		Branch:     req.Branch,
-		Message:    req.CommitMessage,
-		Changes:    r.changes,
-		ParentSHA:  open.HeadSHA,
-	})
+	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{ParentSHA: open.HeadSHA})
 	if err != nil {
 		return nil, err
 	}
@@ -449,6 +431,22 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	}
 	result.Outcome, result.PR, result.CommitSHA = OutcomeUpdated, updated, sha
 	return result, nil
+}
+
+// renderOpen renders req for the files of open, with the corrections that it needs. The request
+// that it returns has only what is raised, if req only raises values.
+func renderOpen(files map[string][]byte, req Request, open *provider.PullRequest) (_ Request, r *rendered, short *Shortfall, higher bool, err error) {
+	if req, higher, err = req.onlyRaising(files[req.Path]); err != nil {
+		return req, nil, nil, false, err
+	}
+	if req.nothingToRaise() {
+		return req, &rendered{}, nil, higher, nil
+	}
+	if short, err = inspect(files[req.Path], req, open); err != nil {
+		return req, nil, nil, false, err
+	}
+	r, err = render(files, req, slices.Concat(req.Updates, short.Corrections))
+	return req, r, short, higher, err
 }
 
 // updateWarning adds or removes the warning about unknown throttling in the
