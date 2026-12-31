@@ -238,7 +238,8 @@ func (w *world) analyze() {
 	go func() { defer close(done); w.Fleet.Run(ctx) }()
 	require.Eventually(w, func() bool {
 		return w.number("SELECT coalesce(max(revision), 0) FROM tailoring_status") > before &&
-			w.number("SELECT count(*) FROM jobs WHERE kind = 'analyze' AND run_at > now() AND leased_until IS NULL") == 1
+			// It starts over a second later when the status has changed meanwhile.
+			w.number("SELECT count(*) FROM jobs WHERE kind = 'analyze' AND run_at > now() + interval '5 seconds' AND leased_until IS NULL") == 1
 	}, 20*time.Second, 5*time.Millisecond, "no analysis")
 	cancel()
 	<-done
