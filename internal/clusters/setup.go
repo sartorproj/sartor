@@ -56,7 +56,7 @@ type TokenSecret interface {
 func (s *Store) Setup(
 	ctx context.Context, name string, by actor.Actor, lifetime time.Duration, secret TokenSecret,
 ) (result SetupResult, err error) {
-	if err := errors.Join(checkName(name), checkLifetime(lifetime)); err != nil {
+	if err := errors.Join(CheckName(name), checkLifetime(lifetime)); err != nil {
 		return "", err
 	}
 	// The Secret is written before the commit, so that no token is left that nobody

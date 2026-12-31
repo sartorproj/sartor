@@ -1238,8 +1238,7 @@ components:
             `internal_error`, `database_required`, `encryption_key_required`,
             `request_too_large`, `revision_mismatch`, `webhook_disabled`,
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
-            `agents_required`, `cluster_exists` or `cluster_revoked`. There can
-            be others.
+            `agents_required` or `cluster_exists`. There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -1276,7 +1275,7 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents` or `webhooks`."
+          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`."
         reason: {type: string}
     Caller:
       type: object

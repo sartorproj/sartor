@@ -1213,7 +1213,7 @@ type MetricsSource string
 
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents` or `webhooks`.
+	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
