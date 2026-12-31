@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command pricing generates internal/pricing/prices.json and gpu_machines.json
-// from the price lists AWS, Azure and Google Cloud publish. See README.md for
+// Command pricing generates internal/pricing/prices.json, gpu_machines.json
+// and node_families.json from the price lists AWS, Azure and Google Cloud publish. See README.md for
 // the method.
 package main
 
@@ -80,26 +80,31 @@ type provider struct {
 	fetch    func(ctx context.Context, types []string) ([]regionPrices, error)
 	// fetchGPUs reads the prices of the machine types with GPUs.
 	fetchGPUs func(ctx context.Context, types []string) ([]regionPrices, error)
+	// fetchNodes reads the prices of all machine types; only Type and PerHour
+	// have to be set.
+	fetchNodes func(ctx context.Context) ([]regionPrices, error)
 }
 
 // The machine types have 4 vCPUs and 2, 4 and 8 GiB per vCPU: the compute-,
 // general- and memory-optimized sizes of one generation.
 var providers = []provider{
-	{name: "aws", machines: []string{"c7i.xlarge", "m7i.xlarge", "r7i.xlarge"}, fetch: fetchAWS, fetchGPUs: fetchAWS},
+	{name: "aws", machines: []string{"c7i.xlarge", "m7i.xlarge", "r7i.xlarge"},
+		fetch: fetchAWS, fetchGPUs: fetchAWS, fetchNodes: fetchAWSNodes},
 	{name: "azure", machines: []string{"Standard_D4ls_v6", "Standard_D4s_v6", "Standard_E4s_v6"},
-		fetch: fetchAzure, fetchGPUs: fetchAzureGPUs},
+		fetch: fetchAzure, fetchGPUs: fetchAzureGPUs, fetchNodes: fetchAzureNodes},
 	{name: "gcp", machines: []string{"n4-highcpu-4", "n4-standard-4", "n4-highmem-4"},
-		fetch: fetchGCP, fetchGPUs: fetchGCPGPUs},
+		fetch: fetchGCP, fetchGPUs: fetchGCPGPUs, fetchNodes: fetchGCPNodes},
 }
 
 func main() {
 	out := flag.String("out", "internal/pricing/prices.json", "File for the CPU and memory prices; empty skips them.")
 	gpuOut := flag.String("gpu-out", "internal/pricing/gpu_machines.json", "File for the GPU machines; empty skips them.")
+	nodeOut := flag.String("node-out", "internal/pricing/node_families.json", "File for the node prices; empty skips them.")
 	flag.Parse()
 	for _, f := range []struct {
 		path string
 		run  func(ctx context.Context, out string) error
-	}{{*out, run}, {*gpuOut, runGPUs}} {
+	}{{*out, run}, {*gpuOut, runGPUs}, {*nodeOut, runFamilies}} {
 		if f.path == "" {
 			continue
 		}
