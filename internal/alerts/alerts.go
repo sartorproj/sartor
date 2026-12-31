@@ -82,7 +82,8 @@ type Placer interface {
 // cluster or workload isn't known are then matched again when more is known, and not only
 // when the service sends them again.
 type Locator interface {
-	// ClusterOf returns the cluster that a signal with these labels has, or "".
+	// ClusterOf returns the cluster that a signal with these labels has, or "". If a label
+	// names it, that is the value of the label as it is.
 	ClusterOf(labels map[string]string) string
 }
 

@@ -54,7 +54,7 @@ func hostedTester(t *testing.T, db *database.DB) hosted {
 	t.Helper()
 	settings := map[string]string{
 		"SARTOR_INCIDENTIO_SIGNING_SECRET": "whsec_" + base64.StdEncoding.EncodeToString([]byte(hostedSecret)),
-		"SARTOR_INCIDENTIO_CLUSTER":        "east", "SARTOR_PAGERDUTY_SIGNING_SECRET": hostedSecret,
+		"SARTOR_INCIDENTIO_CLUSTER":        "east", "SARTOR_INCIDENTIO_CLUSTER_LABEL": "Zone cluster", "SARTOR_PAGERDUTY_SIGNING_SECRET": hostedSecret,
 	}
 	set := integration.Load([]integration.Provider{incidentio.Provider, pagerduty.Provider},
 		func(name string) (string, bool) { v, ok := settings[name]; return v, ok }, integration.Deps{})
@@ -93,14 +93,21 @@ func (h hosted) pagerDuty(id, incident string) *httptest.ResponseRecorder {
 	return h.sendBody(http.MethodPost, "/alert-receivers/pagerduty", string(body), "X-PagerDuty-Signature", "v1="+hex.EncodeToString(signature(string(body))))
 }
 
-// hostedAlert is an alert of incident.io. Without a cluster, it is about the default one.
+// hostedAlert is an alert of incident.io with more attributes than are kept. Without a
+// cluster, it has only a few and is about the default one.
 func hostedAlert(id, status, cluster, namespace string) map[string]any {
-	var attributes []any
-	for name, value := range map[string]string{"Cluster": cluster, "Namespace": namespace, "Deployment": "web"} {
-		if value != "" {
-			attributes = append(attributes, map[string]any{"attribute": map[string]any{"name": name}, "value": map[string]any{"literal": value}})
+	attributes := make([]any, 0, 103)
+	add := func(name, value string) {
+		attributes = append(attributes, map[string]any{"attribute": map[string]any{"name": name}, "value": map[string]any{"literal": value}})
+	}
+	if cluster != "" {
+		add("Zone cluster", cluster)
+		for n := range 100 {
+			add(fmt.Sprintf("Another %03d", n), "x")
 		}
 	}
+	add("Namespace", namespace)
+	add("Deployment", "web")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	return map[string]any{"id": id, "title": "Checkout is slow", "status": status, "attributes": attributes, "created_at": now, "updated_at": now}
 }

@@ -332,31 +332,10 @@ type env map[string]string
 
 func (e env) Get(name string) string { return e[name] }
 
-// Who may only see one cluster is told apart by the label, so it has to stay.
-func TestParse_KeepsTheCluster(t *testing.T) {
-	const name = "Zone cluster"
-	i, err := newInstance(env{varSecret: secret, varClusterLabel: name, varCluster: "home"}, integration.Deps{})
-	require.NoError(t, err)
-	attribute := func(name, value string) map[string]any {
-		return map[string]any{"attribute": map[string]any{"name": name}, "value": map[string]any{"literal": value}}
+// The intake cuts longer names, and the cluster wouldn't be found again.
+func TestNew_LongClusterLabel(t *testing.T) {
+	for n, ok := range map[int]bool{maxName: true, maxName + 1: false} {
+		_, err := newInstance(env{varSecret: secret, varClusterLabel: strings.Repeat("a", n)}, integration.Deps{})
+		assert.Equal(t, ok, err == nil, n)
 	}
-	attributes := make([]any, 0, 102)
-	attributes = append(attributes, attribute(name, "west"), attribute("Namespace", "shop"))
-	for n := range 100 {
-		attributes = append(attributes, attribute(fmt.Sprintf("other %03d", n), "x"))
-	}
-	const event = "public_alert.alert_created_v1"
-	body, err := json.Marshal(map[string]any{"event_type": event, event: map[string]any{"id": "A1", "title": "t", "status": "firing", "attributes": attributes}})
-	require.NoError(t, err)
-	d, err := i.(*instance).Parse(sign(secret, time.Now(), body), body)
-	require.NoError(t, err)
-	require.Len(t, d.Signals, 1)
-	labels := d.Signals[0].Labels
-	assert.Len(t, labels, maxAttributes)
-	assert.Equal(t, "west", d.Signals[0].Cluster)
-	assert.Equal(t, "west", i.(*instance).ClusterOf(labels))
-	assert.Equal(t, "shop", labels["namespace"])
-
-	_, err = newInstance(env{varSecret: secret, varClusterLabel: strings.Repeat("a", maxName+1)}, integration.Deps{})
-	require.Error(t, err)
 }

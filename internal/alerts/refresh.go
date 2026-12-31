@@ -279,7 +279,7 @@ func (a *Alerts) wanted(ctx context.Context, receiver string, n question) (wante
 // refreshed saves an answer. It isn't a delivery, so it says nothing about whether those
 // arrive.
 func (a *Alerts) refreshed(ctx context.Context, receiver string, s integration.Signal) error {
-	list, err := a.placed(ctx, receiver, clean([]integration.Signal{s}, time.Now()))
+	list, err := a.placed(ctx, receiver, a.clean(receiver, []integration.Signal{s}, time.Now()))
 	if err != nil {
 		return err
 	}

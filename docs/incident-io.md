@@ -63,7 +63,7 @@ Without a key everything else works, but an alert or an incident whose end never
 
 - **Attributes** become labels: `Exported namespace` is `exported_namespace`. The [labels that say what an alert is about](alertmanager.md#clusters-and-workloads) are the same as for Alertmanager, so add attributes such as `Cluster`, `Namespace` and `Deployment` to your alert sources.
 - **Cluster and workload** can also be filled in later. incident.io sends an alert only once, so Sartor looks again itself, within about a minute after the agent of a cluster has sent its workloads, or after a restart with a corrected `SARTOR_INCIDENTIO_CLUSTER`. The alert keeps its id.
-- **At most 63 attributes** of an alert are kept, in the order of their names. The one with the cluster is always kept.
+- **Up to 64 attributes** of an alert are kept, first those that say what it is about. With 64 or more and none that names the cluster, API keys for some clusters or namespaces don't see the signal in the alert, and it isn't matched again later.
 - **Severity** comes from the attribute `Severity`, or else `Priority`. `Critical`, `Major`, `High`, `SEV0`, `SEV1`, `P0` and `P1` are `critical`. `Warning`, `Medium`, `Minor`, `SEV2`, `SEV3`, `P2` and `P3` are `warning`. `Low`, `Info`, `SEV4`, `SEV5`, `P4` and `P5` are `info`. Everything else is `unknown`.
 - **Together.** Alerts with the same title about the same workload are one alert in Sartor. When one fires again within 30 minutes after its end, it is the same alert with a higher `generation`.
 

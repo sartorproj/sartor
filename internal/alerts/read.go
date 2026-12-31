@@ -236,13 +236,14 @@ func (a *Alerts) Get(ctx context.Context, scope visible.Scope, id string) (*Deta
 }
 
 // sees tells whether a signal with these labels, of an alert in scope, is in scope too. One that ended before
-// it was known what its alert is about can be from another cluster or namespace.
+// it was known what its alert is about can be from another cluster or namespace. If that isn't sure, it isn't
+// in scope.
 func (a *Alerts) sees(scope visible.Scope, of Alert, labels map[string]string) bool {
 	if scope.All() {
 		return true
 	}
-	if door := a.doors[of.Receiver]; door != nil {
-		if l, ok := door.receiver.(Locator); ok && l.ClusterOf(labels) != of.Cluster {
+	if l := a.locatorOf(of.Receiver); l != nil {
+		if cluster, sure := clusterOf(l, labels); !sure || cluster != of.Cluster {
 			return false
 		}
 	}

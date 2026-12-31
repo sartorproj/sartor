@@ -180,9 +180,9 @@ func (a *Alerts) placeAgain(ctx context.Context, do inTx) error {
 	if err != nil || known == a.placedWith {
 		return err
 	}
-	for receiver, door := range a.doors {
-		locator, ok := door.receiver.(Locator)
-		if !ok {
+	for receiver := range a.doors {
+		locator := a.locatorOf(receiver)
+		if locator == nil {
 			continue
 		}
 		m := a.matcherFor(receiver)
@@ -197,10 +197,11 @@ func (a *Alerts) placeAgain(ctx context.Context, do inTx) error {
 			after = ids[len(ids)-1]
 			// This takes a while, so it is done before others have to wait.
 			for i, s := range signals {
-				if len(s.Labels) >= maxLabels {
-					continue // The one with the cluster may have been left out.
+				cluster, sure := clusterOf(locator, s.Labels)
+				if !sure {
+					continue
 				}
-				s.Cluster = locator.ClusterOf(s.Labels)
+				s.Cluster = cluster
 				if signals[i].place, err = m.match(ctx, s.Signal); err != nil {
 					return err
 				}
@@ -219,6 +220,36 @@ func (a *Alerts) placeAgain(ctx context.Context, do inTx) error {
 	}
 	a.placedWith = known
 	return nil
+}
+
+// locatorOf returns nil for receivers that don't find the cluster in labels.
+func (a *Alerts) locatorOf(receiver string) Locator {
+	if door := a.doors[receiver]; door != nil {
+		if l, ok := door.receiver.(Locator); ok {
+			return l
+		}
+	}
+	return nil
+}
+
+// places tells whether a label names the cluster.
+func places(l Locator, name string) bool {
+	const probe = "not a cluster"
+	return l != nil && l.ClusterOf(map[string]string{name: probe}) == probe
+}
+
+// clusterOf returns the cluster by the labels that were kept. It isn't sure if some may
+// have been left out and none of the others names it: the setting with the label can have
+// been another one when the signal came.
+func clusterOf(l Locator, labels map[string]string) (cluster string, sure bool) {
+	sure = len(labels) < maxLabels
+	for name := range labels {
+		if sure {
+			break
+		}
+		sure = places(l, name)
+	}
+	return l.ClusterOf(labels), sure
 }
 
 // knowledge changes when alerts can be matched that couldn't be before: with the
