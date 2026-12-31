@@ -66,15 +66,15 @@ func init() {
 
 // flags are the settings of the agent.
 type flags struct {
-	servers, caHash, caHashFile          string
-	tokenFile, serverCAFile              string
-	identitySecret, targetKinds          string
-	prometheusURL, prometheusCredentials string
-	clickhouseConfig, clickhouseCreds    string
-	prometheusInsecure, oomPatching      bool
-	collectNodes, collectKargo           bool
-	metricsAddr, probeAddr               string
-	metricsSecure                        bool
+	servers, caHash, caHashFile                  string
+	tokenFile, serverCAFile                      string
+	identitySecret, targetKinds                  string
+	prometheusURL, prometheusCredentials         string
+	clickhouseConfig, clickhouseCreds            string
+	prometheusInsecure, oomPatching              bool
+	collectNodes, measurePodStarts, collectKargo bool
+	metricsAddr, probeAddr                       string
+	metricsSecure                                bool
 }
 
 func (f *flags) bind(fs *flag.FlagSet) {
@@ -114,6 +114,9 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.collectNodes, "collect-nodes", false,
 		"If set, send the nodes, the pods with what decides where they can run, disruption budgets, volumes and "+
 			"the settings of the node autoscaler every 10 minutes. Requires the permissions in nodes_role.yaml.")
+	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
+		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
+			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
 	fs.BoolVar(&f.collectKargo, "collect-kargo", false,
 		"If set, send the stages and promotions of Kargo in this cluster, without the configuration of their steps. "+
 			"Requires the permissions in kargo_role.yaml.")
@@ -160,6 +163,9 @@ func (f *flags) options() (agent.Options, error) {
 		return o, fmt.Errorf("--%s: %w", targetkind.ConfigFlag, err)
 	}
 	o.Collectors = collect.All(kinds)
+	if f.measurePodStarts {
+		o.Collectors = append(o.Collectors, collect.StartsOf(o.Collectors))
+	}
 	if f.collectKargo {
 		o.Collectors = append(o.Collectors, collect.Kargo()...)
 	}
