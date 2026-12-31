@@ -243,9 +243,9 @@ func (st *safetyState) provisioning(recs []strategy.Recommendation, current map[
 			change, ok := changePercent(from, to)
 			switch {
 			case !ok:
-			case change >= float64(minChange):
+			case change+1e-9 >= float64(minChange):
 				low = append(low, fmt.Sprintf("Container %s needs a %s of %s, it has %s.", rec.ContainerName, v, policy.FormatQuantity(to), policy.FormatQuantity(from)))
-			case change <= -float64(minChange) && !v.IsLimit():
+			case change-1e-9 <= -float64(minChange) && !v.IsLimit():
 				over = true
 			}
 		}
@@ -289,7 +289,7 @@ func (st *safetyState) needsHigherLimit(recs []strategy.Recommendation, current 
 			if !slices.Contains(short, recs[i].ContainerName) {
 				continue
 			}
-			if change, ok := changePercent(currentValue(current[recs[i].ContainerName], v), v.Get(&recs[i])); ok && change >= float64(minChange) {
+			if change, ok := changePercent(currentValue(current[recs[i].ContainerName], v), v.Get(&recs[i])); ok && change+1e-9 >= float64(minChange) {
 				return true
 			}
 		}
