@@ -145,7 +145,7 @@ func routeOf(r troubleshoot.Route) AlertRoute {
 	out := AlertRoute{
 		Name: r.Name, Description: optional(r.Description), Position: r.Position, Enabled: r.Enabled, Continue: r.Continue,
 		Match: AlertMatch{Receivers: filled(m.Receivers), Clusters: filled(m.Clusters), Namespaces: filled(m.Namespaces)}, Destinations: []MessageDestination{},
-		Revision: r.Revision, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(), CreatedBy: r.CreatedBy,
+		Revision: r.Revision, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(), CreatedBy: r.CreatedBy, UpdatedBy: r.UpdatedBy,
 	}
 	severities := make([]AlertSeverity, 0, len(m.Severities))
 	for _, s := range m.Severities {

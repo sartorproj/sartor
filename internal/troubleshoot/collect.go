@@ -255,7 +255,7 @@ func (t *Troubleshooter) changes(ctx context.Context, a *subject, e *Evidence) e
 	c.Items = important(list, maxChanges)
 	c.Status, c.Message = covered(c.Gaps, len(c.Items) > 0)
 	if len(list) > len(c.Items) && c.Status == Ready {
-		c.Status, c.Message = Partial, fmt.Sprintf("There are %d more changes, which are further from the start", len(list)-len(c.Items))
+		c.Status, c.Message = Partial, "Left out: "+plural(len(list)-len(c.Items), "change")+" further from the start"
 	}
 	return nil
 }
@@ -304,7 +304,7 @@ func covered(gaps []clusterchanges.Gap, some bool) (Status, string) {
 	}
 	const shown = 3
 	if more := len(texts) - shown; more > 0 {
-		texts = append(texts[:shown], fmt.Sprintf("%d more gaps", more))
+		texts = append(texts[:shown], plural(more, "more gap"))
 	}
 	return Partial, strings.Join(texts, ". ")
 }

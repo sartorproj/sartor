@@ -93,6 +93,8 @@ type Route struct {
 	Revision             int64
 	CreatedAt, UpdatedAt time.Time
 	CreatedBy            actor.Actor
+	// UpdatedBy is who made or last changed it.
+	UpdatedBy *actor.Actor
 }
 
 // Condition says what must be true for a route to be saved.
@@ -115,7 +117,7 @@ func NewRoutes(db *database.DB, integrations *integration.Set) *Routes {
 	return &Routes{db: db, integrations: integrations, messages: messages.NewStore(db, integrations)}
 }
 
-const routeSQL = "SELECT name, position, settings, enabled, revision, created_at, created_by, updated_at FROM alert_routes"
+const routeSQL = "SELECT name, position, settings, enabled, revision, created_at, created_by, updated_at, updated_by FROM alert_routes"
 
 func readRoutes(ctx context.Context, q querier, where string, args ...any) (list []Route, err error) {
 	rows, err := q.Query(ctx, routeSQL+" "+where+" ORDER BY position", args...)
@@ -124,7 +126,8 @@ func readRoutes(ctx context.Context, q querier, where string, args ...any) (list
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (r Route, err error) {
 		var settings []byte
-		if err := row.Scan(&r.Name, &r.Position, &settings, &r.Enabled, &r.Revision, &r.CreatedAt, &r.CreatedBy, &r.UpdatedAt); err != nil {
+		err = row.Scan(&r.Name, &r.Position, &settings, &r.Enabled, &r.Revision, &r.CreatedAt, &r.CreatedBy, &r.UpdatedAt, &r.UpdatedBy)
+		if err != nil {
 			return r, err
 		}
 		return r, json.Unmarshal(settings, &r.Content)
@@ -274,8 +277,8 @@ func (s *Routes) Put(ctx context.Context, name string, condition Condition, c Co
 		case !exists && count >= MaxRoutes:
 			return ErrTooManyRoutes
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO alert_routes (name, position, settings, enabled, created_by) VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (name) DO UPDATE SET position = $2, settings = $3, enabled = $4, updated_at = now(),
+		if _, err := tx.Exec(ctx, `INSERT INTO alert_routes (name, position, settings, enabled, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $5)
+			ON CONFLICT (name) DO UPDATE SET position = $2, settings = $3, enabled = $4, updated_at = now(), updated_by = $5,
 				revision = nextval(pg_get_serial_sequence('alert_routes', 'revision'))`,
 			name, c.Position, string(settings), c.Enabled, actor.From(ctx)); err != nil {
 			return err

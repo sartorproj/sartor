@@ -175,6 +175,28 @@ func (r *Reader) Check(ctx context.Context) []Kind {
 	return kinds
 }
 
+// ReadOnce reads the cluster without asking for permissions first, which takes a
+// POST request. It returns what each kind turned out to be. Like Read, it returns no
+// snapshot without the permission for pods or nodes.
+func (r *Reader) ReadOnce(ctx context.Context) (*nodes.Snapshot, []Kind, error) {
+	kinds := newKinds()
+	for i := range kinds {
+		kinds[i].State = active
+	}
+	pools := &kinds[nodePools]
+	version, err := r.poolVersion(ctx)
+	switch {
+	case err != nil:
+		pools.set(failed, "can't find out whether %s is installed: %v", pools.name(), err)
+	case version == "":
+		pools.State = notInstalled
+	default:
+		pools.Version = version
+	}
+	snapshot, err := r.Read(ctx, kinds)
+	return snapshot, kinds, err
+}
+
 func (r *Reader) allowed(ctx context.Context, attributes *authorizationv1.ResourceAttributes) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTime)
 	defer cancel()

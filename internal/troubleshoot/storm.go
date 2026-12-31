@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,27 +33,31 @@ import (
 
 const (
 	// stormLimit is how many alerts of a route get a message of their own in
-	// stormWindow. The others are in one summary.
+	// stormWindow, and how many critical ones besides them. The others are in a summary.
 	stormLimit  = 20
 	stormWindow = 10 * time.Minute
 	// stormTitles is how many alerts the summary names.
 	stormTitles = 5
-	keepStorms  = 30 * 24 * time.Hour
+	// criticalPause is the shortest time between two new messages about the critical alerts
+	// of a storm.
+	criticalPause    = 5 * time.Minute
+	severityCritical = "critical"
+	keepStorms       = 30 * 24 * time.Hour
 )
 
 // stormOf returns the storm that another alert for this destination belongs to, or nil if it
 // can have its own message. It begins one when there are too many.
-func (t *Troubleshooter) stormOf(ctx context.Context, tx pgx.Tx, to target) (*int64, error) {
+func (t *Troubleshooter) stormOf(ctx context.Context, tx pgx.Tx, to target, critical bool) (*int64, error) {
 	var id int64
-	err := tx.QueryRow(ctx, "SELECT id FROM alert_storms WHERE route = $1 AND integration = $2 AND destination = $3 AND ended_at IS NULL",
-		to.route, to.Integration, to.Channel).Scan(&id)
+	err := tx.QueryRow(ctx, "SELECT id FROM alert_storms WHERE route = $1 AND integration = $2 AND destination = $3 AND critical = $4 AND ended_at IS NULL",
+		to.route, to.Integration, to.Channel, critical).Scan(&id)
 	if err == nil {
 		return &id, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	n, err := counted(ctx, tx, to)
+	n, err := counted(ctx, tx, to, critical)
 	if err != nil || n < stormLimit {
 		return nil, err
 	}
@@ -61,16 +66,17 @@ func (t *Troubleshooter) stormOf(ctx context.Context, tx pgx.Tx, to target) (*in
 		return nil, err
 	}
 	// The first summary waits a moment, because more are about to come.
-	err = tx.QueryRow(ctx, `INSERT INTO alert_storms (route, integration, destination, fallback, refresh_at)
-		VALUES ($1, $2, $3, NULLIF($4::jsonb, 'null'), now() + $5::interval) RETURNING id`,
-		to.route, to.Integration, to.Channel, string(fallback), t.timing.patience).Scan(&id)
+	err = tx.QueryRow(ctx, `INSERT INTO alert_storms (route, integration, destination, fallback, refresh_at, critical)
+		VALUES ($1, $2, $3, NULLIF($4::jsonb, 'null'), now() + $5::interval, $6) RETURNING id`,
+		to.route, to.Integration, to.Channel, string(fallback), t.timing.patience, critical).Scan(&id)
 	return &id, err
 }
 
-// counted returns how many alerts fired for a destination lately.
-func counted(ctx context.Context, tx pgx.Tx, to target) (n int, err error) {
-	err = tx.QueryRow(ctx, `SELECT count(*) FROM alert_notices WHERE route = $1 AND integration = $2 AND destination = $3 AND counted_at > now() - $4::interval`,
-		to.route, to.Integration, to.Channel, stormWindow).Scan(&n)
+// counted returns how many alerts fired for a destination lately, either the critical ones
+// or the others.
+func counted(ctx context.Context, tx pgx.Tx, to target, critical bool) (n int, err error) {
+	err = tx.QueryRow(ctx, `SELECT count(*) FROM alert_notices WHERE route = $1 AND integration = $2 AND destination = $3 AND critical = $4 AND counted_at > now() - $5::interval`,
+		to.route, to.Integration, to.Channel, critical, stormWindow).Scan(&n)
 	return n, err
 }
 
@@ -100,10 +106,12 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	}
 	var to target
 	var fallback []byte
-	var told int
+	var posts int
 	var started time.Time
-	err := tx.QueryRow(ctx, `SELECT route, integration, destination, fallback, started_at, told FROM alert_storms
-		WHERE id = $1 AND ended_at IS NULL AND refresh_at <= now()`, id).Scan(&to.route, &to.Integration, &to.Channel, &fallback, &started, &told)
+	var critical, paused bool
+	err := tx.QueryRow(ctx, `SELECT route, integration, destination, fallback, started_at, posts, critical, coalesce(told_at > now() - $2::interval, false)
+		FROM alert_storms WHERE id = $1 AND ended_at IS NULL AND refresh_at <= now()`, id, criticalPause).
+		Scan(&to.route, &to.Integration, &to.Channel, &fallback, &started, &posts, &critical, &paused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // Another server was faster.
 	}
@@ -113,7 +121,7 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 	if err != nil {
 		return err
 	}
-	lately, err := counted(ctx, tx, to)
+	lately, err := counted(ctx, tx, to, critical)
 	if err != nil {
 		return err
 	}
@@ -122,27 +130,34 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 		return err
 	}
 	over := lately < stormLimit
+	// Nobody hears of a message that only changes, so more critical alerts need a new one.
+	post := s.fresh > 0 && (posts == 0 || critical && (over || !paused) || over && !t.canUpdate(to.Destination))
+	if post {
+		posts++
+	}
 	m := messages.Message{
 		Key: messageKey(fmt.Sprintf("storm/%d", id), to.Destination), To: messages.Destination(to.Destination),
-		Content: t.stormMessage(s, to.route, started, over),
+		Content: t.stormMessage(s, to.route, started, critical, over),
+	}
+	if posts > 1 {
+		m.Key += "/" + strconv.Itoa(posts)
 	}
 	if to.fallback != nil {
 		m.Fallback = new(messages.Destination(*to.fallback))
 	}
-	if over && told > 0 && s.total > told && !t.canUpdate(to.Destination) {
-		m.Key += "/end" // The first one can't be changed, and it has another number.
-	}
-	if s.total > 0 {
+	if posts > 0 {
 		if err := t.messages.Put(ctx, tx, m); err != nil {
 			return err
 		}
 	}
-	if told == 0 {
-		told = s.total
-	}
-	if _, err = tx.Exec(ctx, "UPDATE alert_storms SET refresh_at = now() + $2::interval, told = $3, ended_at = CASE WHEN $4 THEN now() END WHERE id = $1",
-		id, t.timing.summary, told, over); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE alert_storms SET refresh_at = now() + $2::interval, posts = $3, ended_at = CASE WHEN $4 THEN now() END,
+			told_at = CASE WHEN $5 THEN now() ELSE told_at END WHERE id = $1`, id, t.timing.summary, posts, over, post); err != nil {
 		return err
+	}
+	if post {
+		if _, err = tx.Exec(ctx, "UPDATE alert_notices SET in_summary = true WHERE storm_id = $1", id); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(ctx, "DELETE FROM alert_storms WHERE ended_at < now() - $1::interval", keepStorms)
 	return err
@@ -151,25 +166,32 @@ func (t *Troubleshooter) summarize(ctx context.Context, tx pgx.Tx, id int64) err
 // storm is what a summary says.
 type storm struct {
 	total, firing int
-	severities    map[string]int
+	// fresh is how many no new message was about yet.
+	fresh      int
+	severities map[string]int
 	// worst are the titles of some of them.
 	worst []string
 }
 
 func stormAlerts(ctx context.Context, tx pgx.Tx, id int64) (*storm, error) {
 	s := &storm{severities: map[string]int{}}
-	rows, err := tx.Query(ctx, `SELECT a.severity, a.state, a.title, coalesce(c.name, ''), a.namespace, a.name
+	rows, err := tx.Query(ctx, `SELECT a.severity, a.state, a.title, coalesce(c.name, ''), a.namespace, a.name, n.in_summary
 		FROM alert_notices n JOIN alerts a ON a.id = n.alert_id LEFT JOIN clusters c ON c.id = a.cluster_id WHERE n.storm_id = $1
-		ORDER BY a.state = 'firing' DESC, array_position($2::text[], a.severity), a.opened_at, a.id`, id, severities)
+		ORDER BY a.state = 'firing' DESC, n.critical AND NOT n.in_summary DESC,
+			array_position($2::text[], a.severity), a.opened_at, a.id`, id, severities)
 	if err != nil {
 		return nil, err
 	}
 	var severity, state, title, cluster, namespace, name string
-	_, err = pgx.ForEachRow(rows, []any{&severity, &state, &title, &cluster, &namespace, &name}, func() error {
+	var known bool
+	_, err = pgx.ForEachRow(rows, []any{&severity, &state, &title, &cluster, &namespace, &name, &known}, func() error {
 		s.total++
 		s.severities[severity]++
 		if state == stateFiring {
 			s.firing++
+		}
+		if !known {
+			s.fresh++
 		}
 		if len(s.worst) < stormTitles {
 			where := ""
@@ -183,9 +205,13 @@ func stormAlerts(ctx context.Context, tx pgx.Tx, id int64) (*storm, error) {
 	return s, err
 }
 
-func (t *Troubleshooter) stormMessage(s *storm, route string, started time.Time, over bool) integration.Message {
-	m := integration.Message{Title: plural(s.total, "more alert")}
-	text := fmt.Sprintf("There were more than %d alerts in %s, so these have no messages of their own.", stormLimit, length(stormWindow))
+func (t *Troubleshooter) stormMessage(s *storm, route string, started time.Time, critical, over bool) integration.Message {
+	kind := "alert"
+	if critical {
+		kind = "critical alert"
+	}
+	m := integration.Message{Title: plural(s.total, "more "+kind)}
+	text := fmt.Sprintf("There were more than %d %ss in %s, so these are only in this summary.", stormLimit, kind, length(stormWindow))
 	if over {
 		text += " New alerts have their own messages again."
 	}

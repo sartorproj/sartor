@@ -46,7 +46,7 @@ type placed struct {
 // store saves a delivery completely or not at all. After an error the service has to send
 // it again.
 func (a *Alerts) store(ctx context.Context, receiver string, d integration.Delivery) error {
-	signals := clean(d.Signals, time.Now())
+	signals := a.clean(receiver, d.Signals, time.Now())
 	m := a.matcherFor(receiver)
 	list := make([]placed, 0, len(signals))
 	for _, s := range signals {

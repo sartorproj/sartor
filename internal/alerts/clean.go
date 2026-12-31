@@ -51,11 +51,12 @@ var secretNameRE = regexp.MustCompile(`(?i)(password|passwd|token|api_?key)$`)
 
 // clean returns the signals as they can be stored and shown, whatever is in them, and at
 // most one for each fingerprint.
-func clean(signals []integration.Signal, now time.Time) []integration.Signal {
+func (a *Alerts) clean(receiver string, signals []integration.Signal, now time.Time) []integration.Signal {
+	l := a.locatorOf(receiver)
 	var out []integration.Signal
 	at := map[string]int{}
 	for _, s := range signals {
-		s = cleanSignal(s, now)
+		s = cleanSignal(s, l, now)
 		key := string(s.Type) + " " + s.Fingerprint
 		i, ok := at[key]
 		switch {
@@ -69,7 +70,7 @@ func clean(signals []integration.Signal, now time.Time) []integration.Signal {
 	return out
 }
 
-func cleanSignal(s integration.Signal, now time.Time) integration.Signal {
+func cleanSignal(s integration.Signal, l Locator, now time.Time) integration.Signal {
 	s.Fingerprint = identifier(s.Fingerprint, maxID)
 	// The clock of the service can be wrong. Nothing happened in the future.
 	if s.At.After(now) {
@@ -98,19 +99,47 @@ func cleanSignal(s integration.Signal, now time.Time) integration.Signal {
 	s.Description = text(s.Description, maxDescription)
 	s.Cluster = shorten(printable(s.Cluster), maxLabelValue)
 	s.SourceURL = link(s.SourceURL)
+	s.Labels = cleanLabels(s.Labels, l)
+	return s
+}
+
+// cleanLabels leaves out labels if there are too many, but never those that say what the
+// signal is about. Without them it would look like one of another cluster or workload.
+func cleanLabels(all map[string]string, l Locator) map[string]string {
+	names := slices.Sorted(maps.Keys(all))
+	slices.SortStableFunc(names, func(x, y string) int {
+		return cmp.Compare(rank(x, l), rank(y, l))
+	})
 	labels := map[string]string{}
-	for _, name := range slices.Sorted(maps.Keys(s.Labels)) {
+	for _, name := range names {
 		if len(labels) == maxLabels {
 			break
 		}
-		value := text(s.Labels[name], maxLabelValue)
-		if secretNameRE.MatchString(name) {
-			value = redacted
+		shown := shorten(printable(name), maxLabelName)
+		if _, ok := all[shown]; ok && shown != name {
+			continue // It may not replace the one that really has this name.
 		}
-		labels[shorten(printable(name), maxLabelName)] = value
+		value := text(all[name], maxLabelValue)
+		switch {
+		case secretNameRE.MatchString(name):
+			value = redacted
+		case value == "" && strings.TrimSpace(all[name]) != "":
+			value = "…" // An empty one would say that there is no such label.
+		}
+		labels[shown] = value
 	}
-	s.Labels = labels
-	return s
+	return labels
+}
+
+// rank is lower for labels that have to stay.
+func rank(name string, l Locator) int {
+	switch {
+	case places(l, name):
+		return 0
+	case name == labelAlertName || slices.Contains(subjectLabels, name):
+		return 1
+	}
+	return 2
 }
 
 // stateTime is when the signal got its state, as far as that is known.

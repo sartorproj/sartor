@@ -63,7 +63,10 @@ func (h *handler) evidenceOf(e *troubleshoot.Evidence) AlertEvidence {
 		Sizing:        SizingEvidence{Status: EvidenceStatus(e.Sizing.Status), Message: optional(e.Sizing.Message), CollectedAt: utcOf(e.Sizing.CollectedAt), Containers: []EvidenceSizing{}},
 		SartorChanges: SartorChangeEvidence{Status: EvidenceStatus(e.Sartor.Status), Message: optional(e.Sartor.Message), CollectedAt: utcOf(e.Sartor.CollectedAt), Items: []Change{}},
 		Promotions:    PromotionEvidence{Status: EvidenceStatus(e.Promotions.Status), Message: optional(e.Promotions.Message), CollectedAt: utcOf(e.Promotions.CollectedAt), Items: []Promotion{}},
-		Logs:          LogEvidence{Status: EvidenceStatus(e.Logs.Status), Message: optional(e.Logs.Message)},
+		Logs:          LogEvidence{Status: EvidenceStatus(e.Logs.Status), Message: optional(e.Logs.Message), CollectedAt: utcOf(e.Logs.CollectedAt), ExpiresAt: utcOf(e.Logs.ExpiresAt)},
+	}
+	if e.Logs.Lines > 0 {
+		out.Logs.Lines = &e.Logs.Lines
 	}
 	if c.Kind != "" {
 		out.Cause.Kind = new(AlertCauseKind(c.Kind))

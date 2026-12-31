@@ -304,10 +304,11 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 		return err
 	}
 	counts := !known || again && a.generation < flapping || held
+	critical := a.severity == severityCritical
 	var storm *int64
 	if counts {
 		var err error
-		if storm, err = t.stormOf(ctx, tx, n.target); err != nil {
+		if storm, err = t.stormOf(ctx, tx, n.target, critical); err != nil {
 			return err
 		}
 	}
@@ -328,11 +329,13 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO alert_notices AS o (alert_id, integration, destination, route, fallback, told_at, storm_id, generation, state, severity, signals)
-		VALUES ($1, $2, $3, $4, NULLIF($5::jsonb, 'null'), $6, $7, $8, $9, $10, $11)
+	_, err = tx.Exec(ctx, `INSERT INTO alert_notices AS o (alert_id, integration, destination, route, fallback, told_at, storm_id, generation, state, severity, signals, critical)
+		VALUES ($1, $2, $3, $4, NULLIF($5::jsonb, 'null'), $6, $7, $8, $9, $10, $11, $13)
 		ON CONFLICT (alert_id, integration, destination) DO UPDATE SET told_at = $6, storm_id = CASE WHEN $12 THEN $7 ELSE o.storm_id END,
-			counted_at = CASE WHEN $12 THEN now() ELSE o.counted_at END, generation = $8, state = $9, severity = $10, signals = $11`,
-		a.id, n.Integration, n.Channel, n.route, string(fallback), told, storm, a.generation, a.state, severity, signals, counts)
+			in_summary = o.in_summary AND NOT $12,
+			counted_at = CASE WHEN $12 THEN now() ELSE o.counted_at END,
+			critical = CASE WHEN $12 THEN $13 ELSE o.critical END, generation = $8, state = $9, severity = $10, signals = $11`,
+		a.id, n.Integration, n.Channel, n.route, string(fallback), told, storm, a.generation, a.state, severity, signals, counts, critical)
 	return err
 }
 
