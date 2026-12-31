@@ -441,7 +441,8 @@ message ContainerChange {
   ResourceValues template = 2;
   // from is what running pods have.
   ResourceValues from = 3;
-  // to is what pods get. An empty value stays as in template.
+  // to is what pods get. It has all values: one that is empty, but that pods get from the
+  // template or from a LimitRange, makes the agent refuse the change.
   ResourceValues to = 4;
 }
 

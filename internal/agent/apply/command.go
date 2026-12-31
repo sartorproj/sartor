@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 const (
@@ -222,8 +224,12 @@ func (a *Applier) containers(w *workload, changes []*agentv1.ContainerChange) (c
 			errs = append(errs, fmt.Errorf("container %s: the workload has other values now: %s", name, text(live)))
 			continue
 		}
-		template = effective(live, w.ranges)
-		to = filled(to, template)
+		template = podvalues.Defaulted(live, w.ranges)
+		// Nobody has approved what isn't in the message, so nothing is added to it.
+		if missing := podvalues.Missing(to, template); len(missing) > 0 {
+			errs = append(errs, fmt.Errorf("container %s: pods get a value that the change doesn't name: %s", name, strings.Join(missing, ", ")))
+			continue
+		}
 		if err := a.Limits.check(from, to); err != nil {
 			errs = append(errs, fmt.Errorf("container %s: %w", name, err))
 		}
