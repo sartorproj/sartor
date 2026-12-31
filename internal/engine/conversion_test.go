@@ -17,6 +17,7 @@ limitations under the License.
 package engine
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -262,4 +263,51 @@ func TestSetAutoscalerNotUpdated(t *testing.T) {
 			assert.Nil(t, condition(tl, ConditionTypeAutoscalerNotUpdated), "it is gone when the target is live")
 		})
 	}
+}
+
+func TestSharesTargets(t *testing.T) {
+	atelier := &autoscalingv1alpha1.Atelier{Spec: autoscalingv1alpha1.AtelierSpec{
+		GitProvider: autoscalingv1alpha1.GitProviderConfig{Type: autoscalingv1alpha1.GitProviderGitHub},
+		PRSettings:  &autoscalingv1alpha1.PRSettingsConfig{BaseBranch: "main"},
+	}}
+	helm := func(name, values, metrics string) autoscalingv1alpha1.Tailoring {
+		return autoscalingv1alpha1.Tailoring{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps"},
+			Spec: autoscalingv1alpha1.TailoringSpec{
+				Target: autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: name},
+				WriteBack: autoscalingv1alpha1.WriteBackConfig{
+					Repository: "acme/apps", Path: "values.yaml", Type: autoscalingv1alpha1.WriteBackTypeHelm, HelmValuePath: values,
+					Autoscaler: &autoscalingv1alpha1.AutoscalerWriteBack{HelmValuePath: metrics},
+				},
+			},
+		}
+	}
+	web := helm("web", "web.resources", "metrics")
+	req, err := buildWriteBackRequest(&web, atelier, "")
+	require.NoError(t, err)
+	for name, tt := range map[string]struct {
+		others []autoscalingv1alpha1.Tailoring
+		want   string
+	}{
+		"nobody":               {},
+		"the same values":      {[]autoscalingv1alpha1.Tailoring{helm("job", "job.resources", "metrics")}, "job"},
+		"other values":         {[]autoscalingv1alpha1.Tailoring{helm("job", "job.resources", "job.metrics")}, ""},
+		"the same app, copied": {[]autoscalingv1alpha1.Tailoring{helm("web", "web.resources", "metrics")}, ""},
+	} {
+		e := &Engine{Others: func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+			return tt.others, nil
+		}}
+		got, err := e.sharesTargets(t.Context(), &web, atelier, req, "web")
+		require.NoError(t, err)
+		if tt.want == "" {
+			assert.Empty(t, got, name)
+		} else {
+			assert.Contains(t, got, tt.want, name)
+		}
+	}
+	e := &Engine{Others: func(context.Context, *autoscalingv1alpha1.Tailoring) ([]autoscalingv1alpha1.Tailoring, error) {
+		return nil, assert.AnError
+	}}
+	_, err = e.sharesTargets(t.Context(), &web, atelier, req, "web")
+	assert.ErrorIs(t, err, assert.AnError)
 }
