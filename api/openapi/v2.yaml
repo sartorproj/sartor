@@ -43,6 +43,9 @@ tags:
   - name: costs
   - name: audit
   - name: webhooks
+  - name: integrations
+  - name: alerts
+  - name: recorded
 
 paths:
   /server-info:
@@ -1111,6 +1114,495 @@ paths:
               schema: {$ref: "#/components/schemas/WebhookDeliveryList"}
         default: {$ref: "#/components/responses/Problem"}
 
+  /integrations:
+    get:
+      operationId: listIntegrations
+      tags: [integrations]
+      summary: The services that this version of Sartor can work with, and whether they are set up
+      description: |
+        They are configured with environment variables of the server, or in the
+        Atelier. Values are never in the answer, only whether they are set. Git,
+        Argo CD, Flux and OpenCost are in `/settings`.
+      responses:
+        "200":
+          description: All of them, sorted by name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntegrationList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /integrations/{integration}:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationPath"
+    get:
+      operationId: getIntegration
+      tags: [integrations]
+      summary: One of the services
+      responses:
+        "200":
+          description: The integration
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntegrationStatus"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /integrations/{integration}/test:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationPath"
+    post:
+      operationId: testIntegration
+      tags: [integrations]
+      summary: Check now whether an integration works
+      description: |
+        Needs the role `admin`. It only reads something, so nobody gets a message;
+        `/alert-routes/{route}/test` sends one. A service that can't be reached is
+        an answer with the state `failed`, and no error of this request.
+
+        One that isn't set up, or can't be tested from here, is answered with `409`
+        and `integration_not_testable`.
+      responses:
+        "200":
+          description: The integration after the check
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntegrationStatus"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alert-receivers/{receiver}:
+    post:
+      operationId: receiveAlerts
+      tags: [alerts]
+      summary: Where services send their alerts
+      description: |
+        For the service with this name in `/integrations`, in its own format, of at
+        most 1 MiB. It needs no API key, but what the service signs or sends itself
+        with: see the documentation of the integration.
+
+        Every `2xx` means that it was stored, or that Sartor doesn't use this type
+        of event. The same delivery can be sent again. While the database is away,
+        the answer is `503`, so that the service tries it again.
+      security: []
+      parameters:
+        - name: receiver
+          in: path
+          required: true
+          description: The `id` of an integration for alerts.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: true}
+      responses:
+        "202":
+          description: It was stored
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts:
+    get:
+      operationId: listAlerts
+      tags: [alerts]
+      summary: The alerts that Sartor received, and what they are about
+      description: |
+        An alert here is what Sartor puts together and sends one message about: the
+        `signals` of one service that belong together, are in the same cluster, and
+        are about the same workload.
+
+        Alerts are kept for 90 days after they ended. Those without a cluster are
+        only for callers who can see everything.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/WorkloadNamespace"
+        - $ref: "#/components/parameters/WorkloadKind"
+        - $ref: "#/components/parameters/WorkloadName"
+        - name: state
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/AlertState"}
+        - name: severity
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/AlertSeverity"}
+        - name: since
+          in: query
+          description: Only alerts that were still firing at this time, or opened later.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only alerts that opened before this time.
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the alerts, the one that opened last first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts/{alert}:
+    parameters:
+      - $ref: "#/components/parameters/AlertPath"
+    get:
+      operationId: getAlert
+      tags: [alerts]
+      summary: One alert, with its signals, its messages and what would fix it
+      responses:
+        "200":
+          description: The alert
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertDetail"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts/{alert}/evidence:
+    parameters:
+      - $ref: "#/components/parameters/AlertPath"
+    get:
+      operationId: getAlertEvidence
+      tags: [alerts]
+      summary: What happened around the start of an alert
+      description: |
+        It is collected once when the alert fires, and again when it fires again.
+        Each part has its own `status`, and only `ready` means that everything is
+        there. What is next to an alert in time doesn't have to be its cause.
+      responses:
+        "200":
+          description: What is known so far
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertEvidence"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts/{alert}/logs:
+    parameters:
+      - $ref: "#/components/parameters/AlertPath"
+    get:
+      operationId: getAlertLogs
+      tags: [alerts]
+      summary: The last lines of the containers around the start of an alert
+      description: |
+        Needs a role above `viewer`, and is recorded in the audit events. What looks
+        like a credential or like personal data was removed, but nothing finds all
+        of it. Logs are kept for 7 days.
+      responses:
+        "200":
+          description: The logs
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertLogs"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alerts/{alert}/fix:
+    parameters:
+      - $ref: "#/components/parameters/AlertPath"
+    post:
+      operationId: proposeAlertFix
+      tags: [alerts]
+      summary: Open a pull request with the fix of an alert
+      description: |
+        Needs the role `operator` for the workload. It does what `proposedFix` of
+        the alert says, in a pull or merge request that somebody has to merge.
+        Policies count as for every other change.
+
+        Send the `version` that you have read. If the fix is another one by now, the
+        answer is `409` and `fix_changed`. If there is nothing that can be done, it
+        is `409` and `fix_not_possible`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AlertFixRequest"}
+      responses:
+        "202":
+          description: The change, which can still wait for its pull request
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Change"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /incidents:
+    get:
+      operationId: listIncidents
+      tags: [alerts]
+      summary: The incidents of the services that send them
+      description: |
+        They aren't about a cluster, so only callers who can see everything get
+        them. They are kept for 90 days after they ended.
+      parameters:
+        - name: state
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/AlertState"}
+        - name: since
+          in: query
+          description: Only incidents that were still going on at this time, or began later.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only incidents that began before this time.
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the incidents, the last one first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IncidentList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /incidents/{incident}:
+    get:
+      operationId: getIncident
+      tags: [alerts]
+      summary: One incident
+      parameters:
+        - name: incident
+          in: path
+          required: true
+          description: The `id` of the incident.
+          schema: {type: string}
+      responses:
+        "200":
+          description: The incident
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Incident"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alert-routes:
+    get:
+      operationId: listAlertRoutes
+      tags: [alerts]
+      summary: Where messages about alerts are sent
+      description: |
+        The first route that matches an alert counts, and the ones after it only if
+        it has `continue`. An alert without a route goes to the integration that has
+        a default destination in its settings, if there is one.
+
+        Only callers who can see everything see the routes.
+      responses:
+        "200":
+          description: All routes, in their order
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertRouteList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alert-routes/{route}:
+    parameters:
+      - $ref: "#/components/parameters/AlertRoutePath"
+    get:
+      operationId: getAlertRoute
+      tags: [alerts]
+      summary: One route
+      responses:
+        "200":
+          description: The route
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertRoute"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      operationId: putAlertRoute
+      tags: [alerts]
+      summary: Create or replace a route
+      description: |
+        Needs the role `admin`. What is left out isn't set any more. Sending the
+        same again changes nothing.
+
+        To change one that exists, send its `ETag` as `If-Match`. Without it the
+        answer is `428` and `revision_required`. A position that another route has is
+        answered with `409` and `position_taken`.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AlertRouteInput"}
+      responses:
+        "200":
+          description: The route was changed, or was like this already
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertRoute"}
+        "201":
+          description: The route was created
+          headers:
+            ETag: {$ref: "#/components/headers/ETag"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AlertRoute"}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      operationId: deleteAlertRoute
+      tags: [alerts]
+      summary: Delete a route
+      description: Needs the role `admin`.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: The route is gone
+        default: {$ref: "#/components/responses/Problem"}
+
+  /alert-routes/{route}/test:
+    parameters:
+      - $ref: "#/components/parameters/AlertRoutePath"
+    post:
+      operationId: testAlertRoute
+      tags: [alerts]
+      summary: Send a test message to the destinations of a route
+      description: |
+        Needs the role `admin`. The messages say that they are a test. `/messages`
+        tells how it went.
+      responses:
+        "202":
+          description: The messages wait to be sent
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MessageList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /messages:
+    get:
+      operationId: listMessages
+      tags: [alerts]
+      summary: The messages that were sent, wait, or failed
+      description: |
+        Needs the role `admin` for everything. Finished ones are kept for 30 days.
+      parameters:
+        - name: integration
+          in: query
+          description: Only messages of this integration.
+          schema: {type: string}
+        - name: alert
+          in: query
+          description: Only messages about the alert with this `id`.
+          schema: {type: string}
+        - name: state
+          in: query
+          schema: {$ref: "#/components/schemas/MessageState"}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the messages, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MessageList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /cluster-changes:
+    get:
+      operationId: listClusterChanges
+      tags: [recorded]
+      summary: What changed in the clusters, whoever changed it
+      description: |
+        Rollouts, changed settings and warnings that the agents record where that is
+        turned on. `/changes` has the pull requests of Sartor. They are kept for 30
+        days.
+
+        An empty list doesn't mean that nothing happened. Look at `gaps`: it has the
+        times in which nobody looked. Changes of nodes are only for callers who can
+        see the whole cluster.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/WorkloadNamespace"
+        - $ref: "#/components/parameters/WorkloadKind"
+        - $ref: "#/components/parameters/WorkloadName"
+        - name: type
+          in: query
+          description: Can be repeated.
+          schema:
+            type: array
+            items: {$ref: "#/components/schemas/ClusterChangeType"}
+        - name: since
+          in: query
+          description: Only changes at this time or later. By default 24 hours before `before`.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only changes before this time. By default now.
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the changes, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ClusterChangeList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /promotion-stages:
+    get:
+      operationId: listPromotionStages
+      tags: [recorded]
+      summary: The stages of Kargo, and what is in them
+      description: For callers who can see everything, or the namespace of the stage and the workloads.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/WorkloadNamespace"
+        - $ref: "#/components/parameters/WorkloadKind"
+        - $ref: "#/components/parameters/WorkloadName"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the stages, sorted by cluster, project and name
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PromotionStageList"}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /promotions:
+    get:
+      operationId: listPromotions
+      tags: [recorded]
+      summary: The promotions of Kargo
+      description: |
+        As long as Kargo keeps them. The filters for cluster, namespace, kind and
+        name are about the workloads that a promotion changes, which can be in
+        another cluster than Kargo. A promotion whose workloads aren't known is only
+        found without them, by callers who can see everything.
+      parameters:
+        - $ref: "#/components/parameters/ClusterFilter"
+        - $ref: "#/components/parameters/WorkloadNamespace"
+        - $ref: "#/components/parameters/WorkloadKind"
+        - $ref: "#/components/parameters/WorkloadName"
+        - name: since
+          in: query
+          description: Only promotions created at this time or later.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only promotions created before this time.
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the promotions, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PromotionList"}
+        default: {$ref: "#/components/responses/Problem"}
+
 components:
   securitySchemes:
     bearer:
@@ -1148,6 +1640,39 @@ components:
       in: path
       required: true
       description: The name of the webhook, of at most 63 lower case letters, digits and dashes.
+      schema: {type: string}
+    WorkloadNamespace:
+      name: namespace
+      in: query
+      description: The namespace of the workload.
+      schema: {type: string}
+    WorkloadKind:
+      name: kind
+      in: query
+      description: The kind of the workload, as `Kind` or `Kind.group`.
+      schema: {type: string}
+    WorkloadName:
+      name: name
+      in: query
+      description: The name of the workload.
+      schema: {type: string}
+    IntegrationPath:
+      name: integration
+      in: path
+      required: true
+      description: The `id` of the integration, such as `slack`.
+      schema: {type: string}
+    AlertPath:
+      name: alert
+      in: path
+      required: true
+      description: The `id` of the alert.
+      schema: {type: string}
+    AlertRoutePath:
+      name: route
+      in: path
+      required: true
+      description: The name of the route, of at most 63 lower case letters, digits and dashes.
       schema: {type: string}
     ClusterPath:
       name: cluster
@@ -1250,7 +1775,9 @@ components:
             `internal_error`, `database_required`, `encryption_key_required`,
             `request_too_large`, `revision_mismatch`, `webhook_disabled`,
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
-            `agents_required` or `cluster_exists`. There can be others.
+            `agents_required`, `cluster_exists`, `integration_not_testable`,
+            `fix_changed`, `fix_not_possible`, `position_taken` or `too_many_routes`.
+            There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -1270,9 +1797,15 @@ components:
           description: The name of the cluster Sartor runs in.
         database:
           $ref: "#/components/schemas/DatabaseState"
+        features:
+          type: array
+          description: |
+            What this version can do, sorted, whether it is set up or not. What isn't
+            in here needs a newer server. Absent in versions that don't say it.
+          items: {type: string}
         missing:
           type: array
-          description: What this server can't do, and why.
+          description: What of `features` this server can't do because it is turned off or not set up, and why.
           items: {$ref: "#/components/schemas/MissingFeature"}
         problems:
           type: array
@@ -1301,7 +1834,7 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`."
+          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`. There can be others."
         reason: {type: string}
     Caller:
       type: object
@@ -3655,7 +4188,7 @@ components:
       properties:
         type:
           type: string
-          description: "`apiKey`, `argocdApplication`, `change`, `cluster`, `policy`, `webhook` or `workload`. There can be others."
+          description: "`alert`, `alertRoute`, `apiKey`, `argocdApplication`, `change`, `cluster`, `integration`, `policy`, `webhook` or `workload`. There can be others."
         id: {type: string}
         cluster:
           type: string
@@ -3694,6 +4227,11 @@ components:
               `change.verified`, `change.regressed` and `change.inconclusive`:
               This happened to a pull or merge request that Sartor opened, or
               was seen after it was merged.
+            - `integration.test`
+            - `alert_route.create`, `alert_route.update` and `alert_route.delete`
+            - `fix.propose`: Somebody sent the fix of an alert to Git.
+            - `alert.fired`, `alert.resolved` and `alert.logs_read`: webhooks get
+              these only if their `actions` name them or `alert.*`.
 
             There can be others.
         object: {$ref: "#/components/schemas/AuditObject"}
@@ -3732,7 +4270,7 @@ components:
           example: https://hooks.example.com
         actions:
           type: array
-          description: The only actions, or groups of them, that are sent. Absent when all are.
+          description: The only actions, or groups of them, that are sent. Absent when all are, except those of `alert.*`.
           items: {type: string}
         clusters:
           type: array
@@ -3773,7 +4311,7 @@ components:
             base64.
         actions:
           type: array
-          description: The only actions to send, or groups of them such as `change.*`. All by default.
+          description: The only actions to send, or groups of them such as `change.*`. By default all except those of `alert.*`.
           items: {type: string}
         clusters:
           type: array
@@ -3821,3 +4359,699 @@ components:
         nextPageToken:
           type: string
           description: Absent on the last page.
+
+    IntegrationKind:
+      type: string
+      description: |
+        What it is for: `messaging` posts messages, `alerts` sends alerts to Sartor,
+        `metrics` and `logs` are read, and `promotions` are read by the agents.
+      enum: [messaging, alerts, metrics, logs, promotions]
+      x-enum-varnames: [IntegrationMessaging, IntegrationAlerts, IntegrationMetrics, IntegrationLogs, IntegrationPromotions]
+    IntegrationState:
+      type: string
+      description: |
+        `connected` after the last check worked, and `failed` after it didn't or
+        when the settings are wrong. `notChecked` is set up, but nobody knows yet.
+      enum: [notConfigured, notChecked, connected, failed]
+      x-enum-varnames: [IntegrationNotConfigured, IntegrationNotChecked, IntegrationConnected, IntegrationFailed]
+    IntegrationSetting:
+      type: object
+      description: One setting. Its value is never shown.
+      required: [name, secret, required, set]
+      properties:
+        name: {type: string, description: "The environment variable of the server, or the field of the Atelier.", example: SARTOR_SLACK_BOT_TOKEN}
+        secret: {type: boolean}
+        required: {type: boolean}
+        set: {type: boolean, description: "Whether it has a value, also when that is wrong."}
+        default: {type: string}
+        help: {type: string}
+    IntegrationCluster:
+      type: object
+      description: What the agent of a cluster says about it.
+      required: [cluster, state]
+      properties:
+        cluster: {type: string}
+        state: {$ref: "#/components/schemas/IntegrationState"}
+        message: {type: string}
+        lastContactAt: {type: string, format: date-time}
+    IntegrationStatus:
+      type: object
+      required: [id, name, kinds, docsURL, configuredBy, state, testable, settings]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        kinds:
+          type: array
+          items: {$ref: "#/components/schemas/IntegrationKind"}
+        docsURL: {type: string}
+        configuredBy:
+          type: string
+          description: "`environment` for variables of the server, `atelier` for the Atelier, or `agent` for what agents find in their clusters. There can be others."
+        state: {$ref: "#/components/schemas/IntegrationState"}
+        message: {type: string, description: "Why it failed, or what is missing."}
+        testable: {type: boolean, description: "Whether `/test` can check it."}
+        checkedAt: {type: string, format: date-time, description: When it was checked last.}
+        lastSignalAt:
+          type: string
+          format: date-time
+          description: When something was received from it last. Only for alerts.
+        settings:
+          type: array
+          items: {$ref: "#/components/schemas/IntegrationSetting"}
+        rights:
+          type: array
+          description: What its credential has to be allowed, in the words of the service.
+          items: {type: string}
+        clusters:
+          type: array
+          description: The clusters that the caller can see. Only for what agents read.
+          items: {$ref: "#/components/schemas/IntegrationCluster"}
+    IntegrationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/IntegrationStatus"}
+
+    AlertState:
+      type: string
+      description: "`lost` means that the service doesn't report it any more, without having said that it is resolved."
+      enum: [firing, resolved, lost]
+      x-enum-varnames: [AlertFiring, AlertResolved, AlertLost]
+    AlertSeverity:
+      type: string
+      description: "`unknown` when the service doesn't say it in a way that Sartor knows."
+      enum: [critical, warning, info, unknown]
+      x-enum-varnames: [SeverityCritical, SeverityWarning, SeverityInfo, SeverityUnknown]
+    Alert:
+      type: object
+      required: [id, receiver, state, severity, title, generation, openedAt, lastSeenAt, signalCount]
+      properties:
+        id:
+          type: string
+          description: |
+            Never changes, so `/alerts/{id}` in the UI is a permanent address for as
+            long as the alert is kept. It stays the same when the alert fires again
+            within 30 minutes.
+        receiver: {type: string, description: "The `id` of the integration that it came from."}
+        state: {$ref: "#/components/schemas/AlertState"}
+        severity: {$ref: "#/components/schemas/AlertSeverity"}
+        title: {type: string}
+        cluster: {type: string, description: Absent when it isn't known.}
+        workload:
+          allOf: [{$ref: "#/components/schemas/WorkloadIdentity"}]
+          description: Absent when it isn't about exactly one workload that Sartor knows.
+        unmatched: {type: string, description: Why there is no workload or no cluster.}
+        generation: {type: integer, format: int32, description: "Starts with 1, and grows when it fires again."}
+        openedAt: {type: string, format: date-time}
+        endedAt: {type: string, format: date-time, description: Absent while it is firing.}
+        lastSeenAt: {type: string, format: date-time}
+        signalCount: {type: integer, description: How many alerts of the service are in it.}
+        sourceURL: {type: string, description: Where the service shows it.}
+    AlertList:
+      type: object
+      required: [items, total]
+      properties:
+        total: {type: integer, description: How many alerts match on all pages.}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Alert"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+    AlertSignal:
+      type: object
+      description: One alert of the service. Its texts and labels come from there. What looks like a credential was removed.
+      required: [fingerprint, state, severity, title, labels, lastSeenAt, seenCount]
+      properties:
+        fingerprint: {type: string}
+        state: {$ref: "#/components/schemas/AlertState"}
+        severity: {$ref: "#/components/schemas/AlertSeverity"}
+        title: {type: string}
+        description: {type: string}
+        labels:
+          type: object
+          additionalProperties: {type: string}
+        sourceURL: {type: string}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        lastSeenAt: {type: string, format: date-time}
+        seenCount: {type: integer, format: int64}
+    MessageState:
+      type: string
+      description: "`failed` means that Sartor has given up."
+      enum: [pending, sent, failed]
+      x-enum-varnames: [MessagePending, MessageSent, MessageFailed]
+    AlertMessage:
+      type: object
+      description: Where a message about the alert went.
+      required: [integration, state, at]
+      properties:
+        integration: {type: string}
+        destination: {type: string, description: "Such as a channel. Absent for the one in the settings of the integration."}
+        state: {$ref: "#/components/schemas/MessageState"}
+        at: {type: string, format: date-time, description: "When it was sent, when Sartor gave up, or since when it waits."}
+        error: {type: string, description: Why it isn't sent. Only for the role `admin`.}
+    AlertDetail:
+      allOf:
+        - $ref: "#/components/schemas/Alert"
+        - type: object
+          required: [signals, messages, proposedFix]
+          properties:
+            description: {type: string}
+            signals:
+              type: array
+              description: At most 100 of them, those that fire first.
+              items: {$ref: "#/components/schemas/AlertSignal"}
+            messages:
+              type: array
+              description: One for each destination, with its last message.
+              items: {$ref: "#/components/schemas/AlertMessage"}
+            proposedFix: {$ref: "#/components/schemas/AlertFix"}
+    AlertFixState:
+      type: string
+      description: |
+        - `pending`: it isn't worked out yet.
+        - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
+        - `alreadyOpen`: there is a pull request with these values. `change` names it.
+        - `blocked`: Sartor knows what to change, but can't, for example because a
+          policy forbids it or nobody said where the values are in Git.
+        - `notPossible`: Sartor knows no change of requests or limits that helps.
+      enum: [pending, ready, alreadyOpen, blocked, notPossible]
+      x-enum-varnames: [FixPending, FixReady, FixAlreadyOpen, FixBlocked, FixNotPossible]
+    AlertFix:
+      type: object
+      description: What Sartor would change in Git, to read before it is sent.
+      required: [state]
+      properties:
+        state: {$ref: "#/components/schemas/AlertFixState"}
+        version:
+          type: string
+          description: Changes with everything else in here except `change`. Absent when there is nothing to send.
+        reason:
+          type: string
+          description: |
+            A word for programs, such as `OOMKilled` or `CPUThrottled`, or why it is
+            `blocked` or `notPossible`. There can be new ones.
+        message: {type: string, description: The same for people.}
+        before:
+          type: array
+          description: The resources of the containers that would change.
+          items: {$ref: "#/components/schemas/NamedResources"}
+        after:
+          type: array
+          items: {$ref: "#/components/schemas/NamedResources"}
+        costPerMonth:
+          type: object
+          description: What the higher requests cost with the current replicas. Absent without prices.
+          required: [difference]
+          x-go-type-name: AlertFixCost
+          properties:
+            difference: {type: number, description: Positive when it costs more.}
+            currency: {type: string}
+        target:
+          type: object
+          description: The file in Git. The repository is without credentials.
+          required: [repository, path]
+          x-go-type-name: AlertFixTarget
+          properties:
+            repository: {type: string}
+            branch: {type: string}
+            path: {type: string}
+        change: {type: string, description: The `id` of the change with its pull request.}
+        computedAt: {type: string, format: date-time}
+    AlertFixRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {type: string, minLength: 1, maxLength: 128, description: "`proposedFix.version` of the alert."}
+
+    EvidenceStatus:
+      type: string
+      description: |
+        - `pending`: it isn't there yet.
+        - `ready`: it is complete, also when it is empty.
+        - `partial`: something is missing, and `message` says what.
+        - `off`: it is turned off or not set up.
+        - `notAllowed`: the agent or the credential of the service lacks a permission.
+        - `notRecorded`: nobody looked at that time.
+        - `notSupported`: the source can't tell it.
+        - `agentTooOld`: the agent of the cluster needs a newer version.
+        - `gone`: it isn't there any more, such as the logs of a deleted pod.
+        - `unavailable`: the source didn't answer.
+        - `noWorkload`: the alert isn't about a known workload.
+      enum: [pending, ready, partial, "off", notAllowed, notRecorded, notSupported, agentTooOld, gone, unavailable, noWorkload]
+      x-enum-varnames: [EvidencePending, EvidenceReady, EvidencePartial, EvidenceOff, EvidenceNotAllowed, EvidenceNotRecorded, EvidenceNotSupported, EvidenceAgentTooOld, EvidenceGone, EvidenceUnavailable, EvidenceNoWorkload]
+    EvidencePart:
+      type: object
+      required: [status]
+      properties:
+        status: {$ref: "#/components/schemas/EvidenceStatus"}
+        message: {type: string}
+        collectedAt: {type: string, format: date-time}
+    AlertEvidence:
+      type: object
+      required: [generation, complete, changes, usage, sizing, sartorChanges, promotions, logs]
+      properties:
+        generation: {type: integer, format: int32, description: Which `generation` of the alert it is about.}
+        complete: {type: boolean, description: Whether nothing is `pending` any more.}
+        changes: {$ref: "#/components/schemas/ChangeEvidence"}
+        usage: {$ref: "#/components/schemas/UsageEvidence"}
+        sizing: {$ref: "#/components/schemas/SizingEvidence"}
+        sartorChanges: {$ref: "#/components/schemas/SartorChangeEvidence"}
+        promotions: {$ref: "#/components/schemas/PromotionEvidence"}
+        logs: {$ref: "#/components/schemas/LogEvidence"}
+    ChangeEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              description: What changed in the 2 hours before the alert, the nearest first. At most 50.
+              items: {$ref: "#/components/schemas/ClusterChange"}
+            gaps:
+              type: array
+              items: {$ref: "#/components/schemas/RecorderGap"}
+    UsageEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [containers]
+          properties:
+            containers:
+              type: array
+              description: From 1 hour before the start until 1 hour after it.
+              items: {$ref: "#/components/schemas/EvidenceUsage"}
+    SizingEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [containers]
+          properties:
+            containers:
+              type: array
+              items: {$ref: "#/components/schemas/EvidenceSizing"}
+    SartorChangeEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              description: The changes of Sartor that went live before the alert, the last first. At most 5.
+              items: {$ref: "#/components/schemas/Change"}
+    PromotionEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: {$ref: "#/components/schemas/Promotion"}
+    LogEvidence:
+      allOf:
+        - $ref: "#/components/schemas/EvidencePart"
+        - type: object
+          description: Only whether there are logs. `/alerts/{alert}/logs` has them.
+          properties:
+            lines: {type: integer, description: How many lines there are.}
+            expiresAt: {type: string, format: date-time}
+    EvidenceUsage:
+      type: object
+      required: [container]
+      properties:
+        container: {type: string}
+        cpu:
+          type: array
+          description: In cores, of the pod that uses most.
+          items: {$ref: "#/components/schemas/EvidencePoint"}
+        memory:
+          type: array
+          description: In GiB, of the pod that uses most.
+          items: {$ref: "#/components/schemas/EvidencePoint"}
+        throttledPercent:
+          type: array
+          items: {$ref: "#/components/schemas/EvidencePoint"}
+        restarts:
+          type: array
+          description: How many there were since the point before, in all pods.
+          items: {$ref: "#/components/schemas/EvidencePoint"}
+    EvidencePoint:
+      type: object
+      required: [at]
+      properties:
+        at: {type: string, format: date-time}
+        value: {type: number, description: Absent when there is no sample.}
+    EvidenceSizing:
+      type: object
+      required: [container]
+      properties:
+        container: {type: string}
+        current: {$ref: "#/components/schemas/ContainerResources"}
+        recommended: {$ref: "#/components/schemas/ContainerResources"}
+        signals: {$ref: "#/components/schemas/ContainerSignals"}
+    AlertLogs:
+      type: object
+      required: [status, items]
+      properties:
+        status: {$ref: "#/components/schemas/EvidenceStatus"}
+        message: {type: string}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ContainerLogs"}
+    ContainerLogs:
+      type: object
+      required: [pod, container, previous, source, lines, truncated, redacted, readAt]
+      properties:
+        pod: {type: string}
+        container: {type: string}
+        previous: {type: boolean, description: Whether it is the container before the last restart.}
+        source: {type: string, description: "`agent`, or the `id` of an integration."}
+        lines:
+          type: array
+          description: The last ones, oldest first.
+          items:
+            type: object
+            required: [text]
+            x-go-type-name: ContainerLogLine
+            properties:
+              time: {type: string, format: date-time}
+              text: {type: string}
+        truncated: {type: boolean, description: Whether there were more in this time.}
+        redacted: {type: integer, description: How many values were removed.}
+        readAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time, description: When they are deleted. Absent when they aren't stored.}
+
+    Incident:
+      type: object
+      required: [id, receiver, state, severity, title, restricted, startedAt, lastSeenAt]
+      properties:
+        id: {type: string}
+        receiver: {type: string}
+        externalId: {type: string, description: What the service calls it.}
+        state: {$ref: "#/components/schemas/AlertState"}
+        severity: {$ref: "#/components/schemas/AlertSeverity"}
+        title: {type: string}
+        restricted: {type: boolean, description: "Whether the service hides it from some people. Sartor then knows only its id, and `title` says that."}
+        sourceURL: {type: string}
+        startedAt: {type: string, format: date-time}
+        endedAt: {type: string, format: date-time}
+        lastSeenAt: {type: string, format: date-time}
+    IncidentList:
+      type: object
+      required: [items, total]
+      properties:
+        total: {type: integer, description: How many incidents match on all pages.}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Incident"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+
+    AlertMatch:
+      type: object
+      additionalProperties: false
+      description: |
+        Which alerts a route is for. All fields that are set must match, and of each
+        one value is enough. Without any it is for all alerts.
+      properties:
+        receivers: {type: array, maxItems: 20, items: {type: string}}
+        clusters: {type: array, maxItems: 100, items: {type: string}}
+        namespaces: {type: array, maxItems: 100, items: {type: string}}
+        severities: {type: array, items: {$ref: "#/components/schemas/AlertSeverity"}}
+        labels:
+          type: object
+          description: Labels that at least one of the signals has, with exactly these values.
+          additionalProperties: {type: string}
+    MessageDestination:
+      type: object
+      additionalProperties: false
+      required: [integration]
+      properties:
+        integration: {type: string, description: "The `id` of an integration for `messaging`."}
+        channel: {type: string, maxLength: 256, description: "The id of a channel. Absent for the one in the settings of the integration."}
+    AlertRouteInput:
+      type: object
+      additionalProperties: false
+      required: [position, destinations]
+      properties:
+        description: {type: string, maxLength: 1000}
+        position:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000000
+          description: The lowest one comes first. Each route has another one.
+        enabled: {type: boolean, default: true}
+        match: {$ref: "#/components/schemas/AlertMatch"}
+        destinations:
+          type: array
+          description: Where to send messages. None means that there are none about these alerts.
+          maxItems: 5
+          items: {$ref: "#/components/schemas/MessageDestination"}
+        fallback:
+          allOf: [{$ref: "#/components/schemas/MessageDestination"}]
+          description: Where a message goes that couldn't be sent for 5 minutes.
+        continue: {type: boolean, default: false, description: Whether the routes after this one count too.}
+    AlertRoute:
+      type: object
+      required: [name, position, enabled, match, destinations, continue, revision, createdAt, updatedAt, createdBy]
+      properties:
+        name: {type: string}
+        description: {type: string, maxLength: 1000}
+        position:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000000
+          description: The lowest one comes first. Each route has another one.
+        enabled: {type: boolean, default: true}
+        match: {$ref: "#/components/schemas/AlertMatch"}
+        destinations:
+          type: array
+          description: Where to send messages. None means that there are none about these alerts.
+          maxItems: 5
+          items: {$ref: "#/components/schemas/MessageDestination"}
+        fallback:
+          allOf: [{$ref: "#/components/schemas/MessageDestination"}]
+          description: Where a message goes that couldn't be sent for 5 minutes.
+        continue: {type: boolean, default: false, description: Whether the routes after this one count too.}
+        revision: {type: integer, format: int64, description: The number in the `ETag`.}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {$ref: "#/components/schemas/AuditActor"}
+    AlertRouteList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AlertRoute"}
+    Message:
+      type: object
+      required: [id, integration, state, title, attempts, createdAt]
+      properties:
+        id: {type: string}
+        integration: {type: string}
+        destination: {type: string, description: Absent for the one in the settings of the integration.}
+        alert: {type: string, description: The `id` of the alert it is about.}
+        title: {type: string}
+        state: {$ref: "#/components/schemas/MessageState"}
+        attempts: {type: integer}
+        createdAt: {type: string, format: date-time}
+        nextAttemptAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        error: {type: string, description: What went wrong with the last attempt.}
+    MessageList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Message"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+
+    ClusterChangeType:
+      type: string
+      description: |
+        - `rollout`: a new revision of a workload.
+        - `spec`: another field of a workload or its autoscaler.
+        - `config`: a ConfigMap.
+        - `kubernetesEvent`: a warning that Kubernetes wrote.
+        - `oomPatch`: the agent of Sartor raised the memory after an OOM kill.
+        - `node`: a node came, went or has a problem.
+      enum: [rollout, spec, config, kubernetesEvent, oomPatch, node]
+      x-enum-varnames: [ClusterChangeRollout, ClusterChangeSpec, ClusterChangeConfig, ClusterChangeKubernetesEvent, ClusterChangeOOMPatch, ClusterChangeNode]
+    ChangedField:
+      type: object
+      required: [path]
+      properties:
+        path: {type: string, example: "spec.template.spec.containers[name=app].image"}
+        before: {type: string, description: Absent when it wasn't there.}
+        after: {type: string, description: Absent when it isn't there any more.}
+        withheld: {type: boolean, description: "True when it changed, but the agent doesn't send how."}
+    ChangedObject:
+      type: object
+      required: [kind, name]
+      properties:
+        group: {type: string}
+        kind: {type: string}
+        namespace: {type: string, description: Absent for what isn't in one.}
+        name: {type: string}
+    ClusterChange:
+      type: object
+      required: [id, cluster, at, type, object, count]
+      properties:
+        id: {type: string}
+        cluster: {type: string}
+        at: {type: string, format: date-time}
+        type: {$ref: "#/components/schemas/ClusterChangeType"}
+        object: {$ref: "#/components/schemas/ChangedObject"}
+        workload:
+          allOf: [{$ref: "#/components/schemas/WorkloadIdentity"}]
+          description: What the object belongs to. Absent when there is nothing or it isn't known.
+        fields:
+          type: array
+          items: {$ref: "#/components/schemas/ChangedField"}
+        reason: {type: string, description: "A word for programs, such as `BackOff`."}
+        message: {type: string}
+        count: {type: integer, format: int32, description: How often it happened.}
+        manager: {type: string, description: "The program that changed it, such as `argocd-controller`. Never a person."}
+        revision: {type: string, description: That of a rollout.}
+        backfilled: {type: boolean, description: True when nobody watched at that time and only the object is known that it made.}
+    RecorderGap:
+      type: object
+      description: A time in which changes could happen that nobody recorded.
+      required: [cluster, reason]
+      properties:
+        cluster: {type: string}
+        from: {type: string, format: date-time, description: Absent when it began before the time that was asked for.}
+        to: {type: string, format: date-time, description: Absent when it goes on.}
+        reason:
+          type: string
+          description: |
+            `off` when recording is turned off, `noAgent`, `agentTooOld`, `agentAway`
+            when the agent didn't run, `bufferFull` when it had to drop some, or
+            `expired` for what is older than what is kept. There can be new ones.
+        dropped: {type: integer, format: int64, description: How many changes are known to be missing.}
+    ClusterChangeList:
+      type: object
+      required: [items, gaps]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/ClusterChange"}
+        gaps:
+          type: array
+          description: |
+            For all clusters that were asked for, from `since` to `before` and not
+            only for this page. Empty when everything was recorded.
+          items: {$ref: "#/components/schemas/RecorderGap"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+
+    Freight:
+      type: object
+      description: What a stage of Kargo gets.
+      required: [name]
+      properties:
+        name: {type: string}
+        alias: {type: string}
+        images:
+          type: array
+          items:
+            type: object
+            required: [repository]
+            x-go-type-name: FreightImage
+            properties:
+              repository: {type: string}
+              tag: {type: string}
+              digest: {type: string}
+        commits:
+          type: array
+          items:
+            type: object
+            required: [repository, id]
+            x-go-type-name: FreightCommit
+            properties:
+              repository: {type: string, description: Without credentials.}
+              id: {type: string}
+              tag: {type: string}
+              branch: {type: string}
+        charts:
+          type: array
+          items:
+            type: object
+            required: [repository, version]
+            x-go-type-name: FreightChart
+            properties:
+              repository: {type: string}
+              name: {type: string}
+              version: {type: string}
+    Promotion:
+      type: object
+      required: [id, cluster, project, stage, phase, createdAt, workloads]
+      properties:
+        id: {type: string}
+        cluster: {type: string, description: The cluster that Kargo runs in.}
+        project: {type: string}
+        stage: {type: string}
+        name: {type: string}
+        phase:
+          type: string
+          description: "`Pending`, `Running`, `Succeeded`, `Failed`, `Errored` or `Aborted`, as Kargo says it. There can be new ones."
+        message: {type: string}
+        freight: {$ref: "#/components/schemas/Freight"}
+        createdAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        workloads:
+          type: array
+          description: Those that the caller can see. Empty when Sartor can't tell which ones it changes.
+          items: {$ref: "#/components/schemas/WorkloadIdentity"}
+    PromotionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Promotion"}
+        nextPageToken: {type: string, description: Absent on the last page.}
+    PromotionStage:
+      type: object
+      required: [cluster, project, name, workloads]
+      properties:
+        cluster: {type: string, description: The cluster that Kargo runs in.}
+        project: {type: string}
+        name: {type: string}
+        health: {type: string, description: "As Kargo says it, such as `Healthy`."}
+        freight: {$ref: "#/components/schemas/Freight"}
+        lastPromotion: {$ref: "#/components/schemas/Promotion"}
+        currentPromotion: {$ref: "#/components/schemas/Promotion"}
+        writesTo:
+          type: array
+          description: |
+            The files or folders in Git that the stage writes to, as far as Sartor
+            can tell. A change of Sartor in there is overwritten by the next promotion.
+          items:
+            type: object
+            required: [repository]
+            x-go-type-name: PromotionTarget
+            properties:
+              repository: {type: string, description: Without credentials.}
+              branch: {type: string}
+              path: {type: string}
+        workloads:
+          type: array
+          description: Those that the caller can see. Empty when Sartor can't tell which ones are in it.
+          items: {$ref: "#/components/schemas/WorkloadIdentity"}
+    PromotionStageList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/PromotionStage"}
+        nextPageToken: {type: string, description: Absent on the last page.}

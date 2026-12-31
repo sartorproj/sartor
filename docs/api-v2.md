@@ -10,7 +10,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 
 | Path | Returns |
 |------|---------|
-| `/server-info` | Version, state of the database, role and clusters of the caller, what isn't available and why, and whether [analyses are late](agent.md#recommendations) |
+| `/server-info` | Version, state of the database, role and clusters of the caller, which `features` this version has, which of them are `missing` here and why, and whether [analyses are late](agent.md#recommendations) |
 | `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads and open pull requests, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
 | `POST /clusters` | Adds a cluster, and returns a token and the commands that [connect](agent.md#connect-a-cluster) its agent |
 | `POST /clusters/{cluster}/bootstrap-tokens` | Another token for a cluster |
@@ -37,6 +37,8 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
+
+The document also describes `/integrations`, `/alert-receivers`, `/alerts`, `/incidents`, `/alert-routes`, `/messages`, `/cluster-changes`, `/promotion-stages` and `/promotions`. They answer `501` until they are in `features` of `/server-info`.
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 

@@ -54,6 +54,7 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
 	assert.Len(t, info.Missing, 7)
+	assert.Equal(t, []string{"agents", "apiKeys", "auditEvents", "discovery", "gitWriteback", "longHistory", "policies", "webhooks"}, *info.Features)
 	assert.Equal(t, Caller{Role: "admin"}, info.Caller)
 
 	var clusters ClusterList
@@ -231,7 +232,7 @@ func TestSpecification(t *testing.T) {
 
 	for path, item := range c.spec.Paths.Map() {
 		// The others need a database: see TestWebhooks and TestPolicies.
-		if op := item.Get; op != nil && !slices.Contains([]string{"audit", "webhooks", "policies"}, op.Tags[0]) {
+		if op := item.Get; op != nil && !slices.Contains([]string{"audit", "webhooks", "policies", "integrations", "alerts", "recorded"}, op.Tags[0]) {
 			assert.True(t, c.answered[op.OperationID], "%s was never asked for", path)
 		}
 	}

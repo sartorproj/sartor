@@ -58,9 +58,10 @@ func RecordTest(ctx context.Context, tx pgx.Tx, e Event, webhookID int64) (deliv
 
 // wanted is the condition for a webhook w to get the event e. What was only
 // started isn't sent, because the result follows.
-const wanted = `e.result <> 'started'
+var wanted = `e.result <> 'started'
 	AND (w.clusters IS NULL OR e.cluster = ANY(w.clusters))
-	AND (w.actions IS NULL OR e.action = ANY(w.actions) OR split_part(e.action, '.', 1) || '.*' = ANY(w.actions))`
+	AND (w.actions IS NULL AND split_part(e.action, '.', 1) NOT IN ('` + strings.Join(onlyWhenNamed, "','") + `')
+		OR e.action = ANY(w.actions) OR split_part(e.action, '.', 1) || '.*' = ANY(w.actions))`
 
 func prepare(ctx context.Context, e Event) Event {
 	e.ID = cmp.Or(e.ID, newID("evt_"))
