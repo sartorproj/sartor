@@ -39,6 +39,7 @@ import (
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -550,6 +551,124 @@ func TestReader_Earlier(t *testing.T) {
 	assert.Empty(t, k.asked[0].Get("tailLines"))
 }
 
+// A log with too much in it to read up to the start is read again from shortly before it.
+func TestReader_Busy(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	start := now.Add(-time.Hour)
+	since, until := start.Add(-20*time.Minute), start.Add(10*time.Minute)
+	pad := strings.Repeat("x", 1000)
+	// busy writes this many lines of 1 KB in each second, from one time to another.
+	busy := func(from, to time.Time, perSecond int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			asked, err := time.Parse(time.RFC3339, r.URL.Query().Get("sinceTime"))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if asked.After(from) {
+				from = asked
+			}
+			for at := from; at.Before(to); at = at.Add(time.Second) {
+				for range perSecond {
+					if _, err := fmt.Fprintf(w, "%s %s\n", at.Format(time.RFC3339Nano), pad); err != nil {
+						return // The agent has read enough.
+					}
+				}
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		answer      http.HandlerFunc
+		change      func(*kube, *agentv1.PodLogsQuery)
+		reads       int
+		beforeStart bool
+		from, to    time.Time // where the last line is
+	}{
+		"little":   {answer: busy(since, until, 2), reads: 1, from: until.Add(-time.Second), to: until},
+		"much":     {answer: busy(since, until, 18), reads: 2, from: start, to: until},
+		"too much": {answer: busy(since, until, 200), reads: 2, beforeStart: true, from: start.Add(-shortlyBefore), to: start},
+		"a log that ended before the start": {
+			answer: busy(since, start.Add(-10*time.Minute), 10), reads: 1, from: start.Add(-11 * time.Minute), to: start.Add(-10 * time.Minute),
+		},
+		"a log that ended before the second read": {
+			answer: busy(since, start.Add(-5*time.Minute), 18), reads: 2, beforeStart: true, from: since, to: start.Add(-5 * time.Minute),
+		},
+		"no start": {
+			answer: busy(since, until, 18), reads: 1, from: since, to: start,
+			change: func(_ *kube, q *agentv1.PodLogsQuery) { q.Start = nil },
+		},
+		"no reads left": {
+			answer: busy(since, until, 18), reads: 1, beforeStart: true, from: since, to: start,
+			change: func(k *kube, _ *agentv1.PodLogsQuery) { k.reader.limiter = rate.NewLimiter(0, 1) },
+		},
+		"no earlier time to begin": {
+			answer: busy(since, until, 200), reads: 1, beforeStart: true, from: start.Add(-time.Minute), to: start,
+			change: func(_ *kube, q *agentv1.PodLogsQuery) { q.Since = timestamppb.New(start.Add(-time.Minute)) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKube(t)
+			k.answer = c.answer
+			logs := k.read(func(q *agentv1.PodLogsQuery) {
+				q.Since, q.Until, q.Start = timestamppb.New(since), timestamppb.New(until), timestamppb.New(start)
+				if c.change != nil {
+					c.change(k, q)
+				}
+			})
+			assert.Len(t, k.asked, c.reads)
+			assert.Equal(t, c.beforeStart, logs.GetBeforeStart())
+			assert.True(t, logs.GetTruncated())
+			require.NotEmpty(t, logs.GetLines())
+			last := logs.GetLines()[len(logs.GetLines())-1].GetTime().AsTime()
+			assert.False(t, last.Before(c.from) || last.After(c.to), "the last line is from %s after the start", last.Sub(start))
+		})
+	}
+
+	// What was read first is still there when the second read fails or takes too long.
+	for name, second := range map[string]http.HandlerFunc{
+		"fails": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
+		"hangs": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKube(t)
+			k.reader.timeout = 6 * time.Second
+			k.answer = func(w http.ResponseWriter, r *http.Request) {
+				if len(k.asked) == 1 {
+					busy(since, until, 18)(w, r)
+					return
+				}
+				second(w, r)
+			}
+			logs := k.read(func(q *agentv1.PodLogsQuery) {
+				q.Since, q.Until, q.Start = timestamppb.New(since), timestamppb.New(until), timestamppb.New(start)
+			})
+			assert.Len(t, k.asked, 2)
+			assert.True(t, logs.GetBeforeStart())
+			assert.NotEmpty(t, logs.GetLines())
+		})
+	}
+}
+
+func TestReader_ClockSkew(t *testing.T) {
+	for name, skew := range map[string]time.Duration{
+		"behind": -5 * time.Second,
+		"ahead":  5 * time.Second,
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKube(t)
+			k.says(logOf("one"))
+			serverNow := time.Now().Add(-skew)
+			logs, last := k.ask(t.Context(), question(func(q *agentv1.PodLogsQuery) {
+				q.Since = timestamppb.New(serverNow.Add(-20 * time.Minute))
+				q.Until = timestamppb.New(serverNow.Add(10 * time.Minute))
+				q.Start = timestamppb.New(serverNow)
+			}))
+			assert.Equal(t, agentv1.QueryError_QUERY_ERROR_UNSPECIFIED, last.GetError())
+			assert.Len(t, logs.GetLines(), 1)
+		})
+	}
+}
+
 func TestReader_Failures(t *testing.T) {
 	k := newKube(t)
 	const secret = "password=S3cret-text"
@@ -624,9 +743,11 @@ func TestReader_Refuses(t *testing.T) {
 		"a time long ago": func(q *agentv1.PodLogsQuery) {
 			q.Since, q.Until = timestamppb.New(time.Unix(0, 0)), timestamppb.New(time.Unix(60, 0))
 		},
-		"the wrong order":   func(q *agentv1.PodLogsQuery) { q.Until = timestamppb.New(time.Now().Add(-time.Hour)) },
-		"no lines":          func(q *agentv1.PodLogsQuery) { q.MaxLines = 0 },
-		"less than nothing": func(q *agentv1.PodLogsQuery) { q.MaxBytes = -1 },
+		"the wrong order":         func(q *agentv1.PodLogsQuery) { q.Until = timestamppb.New(time.Now().Add(-time.Hour)) },
+		"a start before the time": func(q *agentv1.PodLogsQuery) { q.Start = timestamppb.New(time.Now().Add(-time.Hour)) },
+		"a start after the time":  func(q *agentv1.PodLogsQuery) { q.Start = timestamppb.New(time.Now().Add(time.Hour)) },
+		"no lines":                func(q *agentv1.PodLogsQuery) { q.MaxLines = 0 },
+		"less than nothing":       func(q *agentv1.PodLogsQuery) { q.MaxBytes = -1 },
 	} {
 		_, last := k.ask(t.Context(), question(change))
 		assert.Equal(t, agentv1.QueryError_QUERY_ERROR_UNSUPPORTED, last.GetError(), name)

@@ -87,30 +87,38 @@ func TestJudge(t *testing.T) {
 		evidence      func(killed time.Time) *troubleshoot.Evidence
 		reason, says  string
 	}{
-		"nothing else":                    {},
-		"another image before":            {changes: []change{image(20)}, reason: "OtherChange", says: "rolled out with another image"},
-		"another image since":             {changes: []change{image(0.5)}, reason: "ChangedSince"},
-		"another image long before":       {changes: []change{image(125)}},
-		"the first rollout":               {changes: []change{{ago: 20, kind: "rollout", object: "Deployment", reason: "Started", revision: "1", fields: `[{"path": "` + app + `image", "after": "web:v1"}]`}}},
-		"a rollout without another image": {changes: []change{{ago: 20, kind: "rollout", object: "Deployment", reason: "Started", revision: "2", fields: `[{"path": "` + app + `resources.requests.cpu", "before": "1", "after": "2"}]`}}},
-		"a setting":                       {changes: []change{spec(app+"env[name=HEAP].value", "1", "2")}, reason: "OtherChange", says: "got other settings"},
-		"a lower limit":                   {changes: []change{spec(app+"resources.limits.memory", "1Gi", "512Mi")}, reason: "OtherChange", says: "limits memory of the container app were lowered"},
-		"a higher limit":                  {changes: []change{spec(app+"resources.limits.memory", "256Mi", "512Mi")}},
-		"a lower request":                 {changes: []change{spec(app+"resources.requests.memory", "1Gi", "512Mi")}},
-		"another container":               {changes: []change{spec("spec.template.spec.containers[name=proxy].resources.limits.memory", "1Gi", "512Mi")}},
-		"replicas":                        {changes: []change{spec("spec.replicas", "2", "5")}},
-		"a restart":                       {changes: []change{spec("spec.template.metadata.annotations.restartedAt", "a", "b")}},
-		"a ConfigMap":                     {changes: []change{{ago: 5, kind: "config", object: "ConfigMap", reason: "Changed", fields: "[]"}}, reason: "OtherChange", says: "ConfigMap web was changed"},
-		"a ConfigMap since":               {changes: []change{{ago: 0.5, kind: "config", object: "ConfigMap", reason: "Changed", fields: "[]"}}},
-		"an autoscaler":                   {changes: []change{{ago: 5, kind: "spec", object: "HorizontalPodAutoscaler", reason: "Changed", fields: `[{"path": "spec.maxReplicas", "before": "9", "after": "3"}]`}}, reason: "OtherChange"},
-		"recording is off":                {recorder: "INSERT INTO recorders (cluster_id, recording_since) SELECT cluster_id, NULL FROM agents", gap: "INSERT INTO recorder_gaps (cluster_id, from_at, reason) SELECT cluster_id, now() - interval '3 hours', 'off' FROM agents", reason: "ChangesNotRecorded", says: "--record-changes"},
-		"no recorder":                     {recorder: "SELECT 1", reason: "ChangesNotRecorded"},
-		"a gap":                           {gap: gap("30 minutes", "20 minutes", "bufferFull", "{}"), reason: "ChangesNotRecorded"},
-		"a gap for rollouts":              {gap: gap("30 minutes", "20 minutes", "forbidden", "{rollout}"), reason: "ChangesNotRecorded"},
-		"a gap for ConfigMaps":            {gap: gap("30 minutes", "20 minutes", "forbidden", "{config}"), reason: "ChangesNotRecorded"},
-		"a gap for others":                {gap: gap("30 minutes", "20 minutes", "forbidden", "{event,node}")},
-		"a gap that ended before":         {gap: gap("5 hours", "3 hours", "bufferFull", "{}")},
-		"a gap since the kill":            {gap: gap("1 minute", "30 seconds", "bufferFull", "{}")},
+		"nothing else":                     {},
+		"another image before":             {changes: []change{image(20)}, reason: "OtherChange", says: "rolled out with another image"},
+		"another image since":              {changes: []change{image(0.5)}, reason: "ChangedSince"},
+		"another image long before":        {changes: []change{image(125)}},
+		"the first rollout":                {changes: []change{{ago: 20, kind: "rollout", object: "Deployment", reason: "Started", revision: "1", fields: `[{"path": "` + app + `image", "after": "web:v1"}]`}}},
+		"a rollout without another image":  {changes: []change{{ago: 20, kind: "rollout", object: "Deployment", reason: "Started", revision: "2", fields: `[{"path": "` + app + `resources.requests.cpu", "before": "1", "after": "2"}]`}}},
+		"a setting":                        {changes: []change{spec(app+"env[name=HEAP].value", "1", "2")}, reason: "OtherChange", says: "got other settings"},
+		"a lower limit":                    {changes: []change{spec(app+"resources.limits.memory", "1Gi", "512Mi")}, reason: "OtherChange", says: "limits memory of the container app were lowered"},
+		"a higher limit":                   {changes: []change{spec(app+"resources.limits.memory", "256Mi", "512Mi")}},
+		"a lower request":                  {changes: []change{spec(app+"resources.requests.memory", "1Gi", "512Mi")}},
+		"another container":                {changes: []change{spec("spec.template.spec.containers[name=proxy].resources.limits.memory", "1Gi", "512Mi")}},
+		"replicas":                         {changes: []change{spec("spec.replicas", "2", "5")}},
+		"a restart":                        {changes: []change{spec("spec.template.metadata.annotations.restartedAt", "a", "b")}},
+		"a ConfigMap":                      {changes: []change{{ago: 5, kind: "config", object: "ConfigMap", reason: "Changed", fields: "[]"}}, reason: "OtherChange", says: "ConfigMap web was changed"},
+		"a ConfigMap since":                {changes: []change{{ago: 0.5, kind: "config", object: "ConfigMap", reason: "Changed", fields: "[]"}}},
+		"an autoscaler":                    {changes: []change{{ago: 5, kind: "spec", object: "HorizontalPodAutoscaler", reason: "Changed", fields: `[{"path": "spec.maxReplicas", "before": "9", "after": "3"}]`}}, reason: "OtherChange"},
+		"recording is off":                 {recorder: "INSERT INTO recorders (cluster_id, recording_since) SELECT cluster_id, NULL FROM agents", gap: "INSERT INTO recorder_gaps (cluster_id, from_at, reason) SELECT cluster_id, now() - interval '3 hours', 'off' FROM agents", reason: "ChangesNotRecorded", says: "--record-changes"},
+		"no recorder":                      {recorder: "SELECT 1", reason: "ChangesNotRecorded"},
+		"a gap":                            {gap: gap("30 minutes", "20 minutes", "bufferFull", "{}"), reason: "ChangesNotRecorded"},
+		"a gap for rollouts":               {gap: gap("30 minutes", "20 minutes", "forbidden", "{rollout}"), reason: "ChangesNotRecorded"},
+		"a gap for ConfigMaps":             {gap: gap("30 minutes", "20 minutes", "forbidden", "{config}"), reason: "ChangesNotRecorded"},
+		"ConfigMaps aren't recorded":       {gap: "INSERT INTO recorder_gaps (cluster_id, from_at, reason, kinds) SELECT cluster_id, now() - interval '3 hours', 'off', '{config}' FROM agents", reason: "ChangesNotRecorded", says: "--record-config"},
+		"another image that never came up": {changes: []change{image(20), {ago: 10, kind: "rollout", object: "Deployment", reason: "ProgressDeadlineExceeded", revision: "2", fields: "[]"}}, reason: "OtherChange", says: "rolled out with another image"},
+		"a rollout that may have failed": {changes: []change{image(4)}, evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed)
+			e.Cause = troubleshoot.Cause{Kind: troubleshoot.Rollout, Confidence: troubleshoot.Possible, Summary: "It was rolled out"}
+			return e
+		}, reason: "OtherCause", says: "It was rolled out"},
+		"a rollout and too little CPU": {changes: []change{image(20)}, evidence: slow(20, new(int32(0))), reason: "OtherChange"},
+		"a gap for others":             {gap: gap("30 minutes", "20 minutes", "forbidden", "{event,node}")},
+		"a gap that ended before":      {gap: gap("5 hours", "3 hours", "bufferFull", "{}")},
+		"a gap since the kill":         {gap: gap("1 minute", "30 seconds", "bufferFull", "{}")},
 		"only possible": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			e := outOfMemory(killed)
 			e.Cause.Confidence = troubleshoot.Possible
@@ -246,6 +254,12 @@ func TestGapText(t *testing.T) {
 		assert.Contains(t, gapText(g), tt.text)
 		assert.Contains(t, howToRecord(g), tt.how, tt.reason)
 	}
+	config := clusterchanges.Gap{Reason: clusterchanges.Off, Kinds: []clusterchanges.Kind{clusterchanges.Config}}
+	assert.Contains(t, gapText(config), "doesn't record changes of ConfigMaps")
+	assert.Contains(t, howToRecord(config), "--record-config")
+	config.To = ended
+	assert.Contains(t, gapText(config), "didn't record changes of ConfigMaps")
+	assert.Contains(t, howToRecord(config), "later alerts can have a fix")
 }
 
 func values(cpu, memory string) *autoscalingv1alpha1.ResourceValues {

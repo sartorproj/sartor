@@ -119,7 +119,7 @@ func facts(a *subject, e *Evidence) []integration.Fact {
 	}
 	add(sinceLabel, since)
 	if a.signals > 1 {
-		add(alertsLabel, fmt.Sprintf("%d, of which %d fire", a.signals, a.firing))
+		add(alertsLabel, fmt.Sprintf("%d, of which %s", a.signals, fire(a.firing)))
 	}
 	add("Memory", memoryOf(e))
 	add("Restarts", restartsOf(e))
@@ -234,4 +234,11 @@ func clock(at time.Time) string { return at.UTC().Format("2006-01-02 15:04 UTC")
 
 func oneLine(s string, limit int) string {
 	return short(strings.Join(strings.FieldsFunc(redact.Text(s), unicode.IsSpace), " "), limit)
+}
+
+func fire(n int) string {
+	if n == 1 {
+		return "1 fires"
+	}
+	return fmt.Sprintf("%d fire", n)
 }

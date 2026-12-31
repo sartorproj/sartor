@@ -2700,7 +2700,10 @@ type ContainerGain = service.ContainerGain
 
 // ContainerLogs defines model for ContainerLogs.
 type ContainerLogs struct {
-	Container string `json:"container"`
+	// BeforeStart `true` when there was too much in the log to read up to the start of the alert,
+	// so all lines are from before it. Else absent.
+	BeforeStart *bool  `json:"beforeStart,omitempty"`
+	Container   string `json:"container"`
 
 	// ExpiresAt When they are deleted. Absent when they aren't stored.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
@@ -3889,6 +3892,7 @@ type RecorderGap struct {
 
 	// Reason `off` when recording is turned off, `noAgent`, `agentTooOld`, `agentAway`
 	// when the agent didn't run, `bufferFull` when it had to drop some,
+	// `refused` when the database couldn't store them,
 	// `watchFailed` when the agent ran but got no changes from Kubernetes,
 	// `forbidden` when it lacks the permission, or `expired` for what is older
 	// than what is kept. There can be new ones.

@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -138,7 +139,10 @@ type Item struct {
 	Lines     []Line
 	Truncated bool
 	Redacted  int
-	ReadAt    time.Time
+	// BeforeStart is true when there was too much in the log to read up to the start of
+	// the alert. All lines are then from before it.
+	BeforeStart bool
+	ReadAt      time.Time
 	// ExpiresAt is zero for logs that aren't stored.
 	ExpiresAt time.Time
 }
@@ -271,6 +275,8 @@ func (s *Store) missing(a Alert) Logs {
 type outcome struct {
 	Status  Status `json:"status"`
 	Message string `json:"message,omitempty"`
+	// BeforeStart are the logs that have no line from after the start of the alert.
+	BeforeStart []storedName `json:"beforeStart,omitempty"`
 }
 
 // name is what a row is about.
@@ -279,7 +285,16 @@ type name struct {
 	previous       bool
 }
 
+// storedName is a name as it is stored.
+type storedName struct {
+	Pod       string `json:"pod"`
+	Container string `json:"container"`
+	Previous  bool   `json:"previous,omitempty"`
+}
+
 func (i Item) name() name { return name{i.Pod, i.Container, i.Previous} }
+
+func (n name) stored() storedName { return storedName{n.pod, n.container, n.previous} }
 
 // about ties what is encrypted to its row, so that it can't be moved to another alert.
 func (n name) about(a Alert) string {
@@ -306,6 +321,7 @@ func (s *Store) seal(a Alert, n name, v any) ([]byte, error) {
 func (s *Store) stored(ctx context.Context, a Alert) (*Logs, error) {
 	var out *Logs
 	var items []Item
+	var all outcome
 	unreadable := false
 	err := s.DB.Query(ctx, func(rows pgx.Rows) error {
 		var i Item
@@ -314,11 +330,10 @@ func (s *Store) stored(ctx context.Context, a Alert) (*Logs, error) {
 			return err
 		}
 		if i.Pod == "" {
-			var o outcome
-			if s.open(a, i.name(), sealed, &o) != nil {
+			if s.open(a, i.name(), sealed, &all) != nil {
 				unreadable = true
 			}
-			out = &Logs{Status: o.Status, Message: o.Message}
+			out = &Logs{Status: all.Status, Message: all.Message}
 			return nil
 		}
 		if s.open(a, i.name(), sealed, &i.Lines) != nil {
@@ -334,6 +349,9 @@ func (s *Store) stored(ctx context.Context, a Alert) (*Logs, error) {
 		return nil, err
 	case unreadable:
 		return &Logs{Status: Unavailable, Message: otherKey}, nil
+	}
+	for i := range items {
+		items[i].BeforeStart = slices.Contains(all.BeforeStart, items[i].name().stored())
 	}
 	out.Items = items
 	return out, nil

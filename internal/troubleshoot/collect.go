@@ -328,6 +328,17 @@ func covered(gaps []clusterchanges.Gap, some bool) (Status, string) {
 	if len(gaps) == 0 {
 		return Ready, ""
 	}
+	// Not all of them have room. Those that go on matter most.
+	gaps = slices.Clone(gaps)
+	slices.SortStableFunc(gaps, func(a, b clusterchanges.Gap) int {
+		switch {
+		case (a.To == nil) == (b.To == nil):
+			return 0
+		case a.To == nil:
+			return -1
+		}
+		return 1
+	})
 	texts := make([]string, 0, len(gaps))
 	for _, g := range gaps {
 		// Nothing at all was recorded.
@@ -362,6 +373,7 @@ var gapReasons = map[clusterchanges.Reason]string{
 	clusterchanges.Expired:     "they were deleted, because they were too old or too many",
 	"forbidden":                "the agent lacks the permission",
 	"watchFailed":              "the agent got none from Kubernetes",
+	"refused":                  "the database couldn't store them",
 }
 
 var kindNames = map[clusterchanges.Kind]string{
@@ -408,13 +420,19 @@ type listed struct {
 // may change them.
 func (t *Troubleshooter) tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
 	l := &t.listed
-	l.mu.Lock()
-	at, items := l.at, l.items
-	l.mu.Unlock()
-	if time.Since(at) < t.timing.keep {
+	kept := func() ([]autoscalingv1alpha1.Tailoring, bool) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.items, time.Since(l.at) < t.timing.keep
+	}
+	if items, ok := kept(); ok {
 		return items, nil
 	}
 	done := l.group.DoChan("", func() (any, error) {
+		// Another listing may have ended since the look above.
+		if items, ok := kept(); ok {
+			return items, nil
+		}
 		// Others wait for it too, so it doesn't end with the first who asked.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.timing.query)
 		defer cancel()

@@ -349,9 +349,20 @@ func fieldOf(path string) (container, field string) {
 	return "", path
 }
 
+// configOff tells whether only the recording of ConfigMaps is turned off, as it is by default.
+func configOff(g clusterchanges.Gap) bool {
+	return g.Reason == clusterchanges.Off && slices.Equal(g.Kinds, []clusterchanges.Kind{clusterchanges.Config})
+}
+
 func gapText(g clusterchanges.Gap) string {
 	switch g.Reason {
 	case clusterchanges.Off:
+		if configOff(g) && g.To != nil {
+			return "the agent of the cluster didn't record changes of ConfigMaps then"
+		}
+		if configOff(g) {
+			return "the agent of the cluster doesn't record changes of ConfigMaps"
+		}
 		if g.To != nil {
 			return "the agent of the cluster didn't record changes then"
 		}
@@ -376,6 +387,9 @@ func howToRecord(g clusterchanges.Gap) string {
 	if g.To == nil {
 		switch g.Reason {
 		case clusterchanges.Off:
+			if configOff(g) {
+				return "To turn that on, start the agent with --record-config as well and give it the permissions in config/agent/config_role.yaml"
+			}
 			return "To turn that on, start the agent with --record-changes and give it " + permissions
 		case clusterchanges.NoAgent:
 			return "To turn that on, install the agent there with --record-changes and give it " + permissions

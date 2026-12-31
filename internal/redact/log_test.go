@@ -103,6 +103,31 @@ func TestLog(t *testing.T) {
 		`https:\/\/user:` + secret + `@example.com\/a`:    `https:\/\/user:REDACTED\/a`,
 		"to jane.doe%40example.com":                       "to REDACTED",
 
+		`{\x22password\x22:\x22` + secret + `\x22}`:               `{\x22password\x22:\x22REDACTED\x22}`,
+		`"https:\/\/hooks.` + `slack.com\/services\/T0\/B0\/abc"`: `"REDACTED"`,
+		`url=https%3A%2F%2Fhooks.` + `slack.com%2Fservices%2FT0`:  "url=REDACTED",
+
+		// other languages
+		"ALTER ROLE app WITH LOGIN PASSWORD '" + secret + "'":             "ALTER ROLE app WITH LOGIN PASSWORD 'REDACTED'",
+		`<x:Password Type="text">` + secret + `</x:Password>`:             `<x:Password Type="text">REDACTED</x:Password>`,
+		`<property name="password">` + secret + `</property>`:             `<property name="password">REDACTED</property>`,
+		`<property name="password" type="text">` + secret + `</property>`: `<property name="password" type="text">REDACTED</property>`,
+		`{'password': b'` + secret + `', 'a': 1}`:                         `{'password': b'REDACTED', 'a': 1}`,
+		`{'password': u'` + secret + `'}`:                                 `{'password': u'REDACTED'}`,
+		`password=r"` + secret + `"`:                                      `password=r"REDACTED"`,
+		"DB_PASS=987654":                                                  "DB_PASS=REDACTED",
+		"MYSQL_PASS: 987654":                                              "MYSQL_PASS: REDACTED",
+		"credentials=1234567":                                             "credentials=REDACTED",
+		"mysqldump --password " + secret + " shop > /backup/x.sql":        "mysqldump --password REDACTED shop > /backup/x.sql",
+		"tool --token " + secret + " 2>&1":                                "tool --token REDACTED 2>&1",
+		"password is " + strange + " -> retry":                            "password is REDACTED -> retry",
+		"CREATE USER a PASSWORD '" + secret + "'; SELECT a->'b'":          "CREATE USER a PASSWORD 'REDACTED'; SELECT a->'b'",
+
+		// addresses without a scheme
+		"GET /cb?code=" + strange + "&state=1 200": "GET /cb?code=REDACTED&state=1 200",
+		"GET /f?a=1&sig=" + strange + "%3D 200":    "GET /f?a=1&sig=REDACTED 200",
+		`"GET /cb?a=1\u0026code=` + strange + `"`:  `"GET /cb?a=1\u0026code=REDACTED"`,
+
 		// headers
 		`Cookie: theme="dark"; session=` + secret:         "Cookie: REDACTED",
 		`{"h":"Cookie: a=\"b\"; c=` + secret + `","x":1}`: `{"h":"Cookie: REDACTED","x":1}`,
@@ -176,6 +201,18 @@ func TestLog(t *testing.T) {
 	}
 }
 
+// Of an address with escapes nothing is left if any value in it may be secret.
+func TestLog_EscapedQuery(t *testing.T) {
+	for _, line := range []string{
+		`"https:\/\/files.example.com\/f?sv=1&sig=hunter-2"`, `"https:\/\/files.example.com\/f?sv=1&token=hunter-2"`,
+		`"https:\/\/files.example.com\/f?sv=hunter-2"`,
+	} {
+		got, removed := Log(line)
+		assert.Equal(t, `"REDACTED"`, got)
+		assert.Positive(t, removed)
+	}
+}
+
 func TestLog_NothingToRemove(t *testing.T) {
 	for _, line := range []string{
 		"", " ", "GET /healthz 200 1.2ms", "ÄÖ 日本 \xff\xfe",
@@ -200,12 +237,56 @@ func TestLog_NothingToRemove(t *testing.T) {
 		"secret: open /etc/secret/x: no such file or directory", `secret "db-creds" not found`, "references non-existent secret key: password",
 		`secrets is forbidden: User "system:serviceaccount:shop:web" cannot list resource "secrets" in API group ""`,
 		"authorization: RBAC: access denied for the user", "Authorization: Failed to reach http://opa:8181/v1/data",
-		`{"credentials":{"user":"x"},"secret":{"name":"db"}}`, "tokens=512 max_token=4096", "bypass=true", "first pass: done", "http://web:8080\" said bob@x",
+		`{"credentials":{"user":"x"},"secret":{"name":"db"}}`, "tokens=512 max_token=4096", "GET /errors?code=404 200", "exit code=137 sig=9",
+		`<token type="x"/>`, `<a href="x">basic</a>`, "bypass=true", "first pass: done", "http://web:8080\" said bob@x",
 		"a file in /var/lib/Data1/aaaaaaaaaa/bbbbbbbbbb/cccccccccc/dddddddddd/eeeeeeeeee/f is gone",
 	} {
 		got, removed := Log(line)
 		assert.Equal(t, line, got)
 		assert.Zero(t, removed, line)
+	}
+}
+
+func TestLog_Probes(t *testing.T) {
+	const s = "Zq7unlikely9"
+	for _, line := range []string{
+		"DB_PASS=" + s, "db.pass=" + s, "pass: " + s, "ENCRYPTION_KEY=" + s, "SARTOR_ENCRYPTION_KEY=" + s, "SIGNING_KEY=" + s,
+		"SECRET_KEY_BASE=" + s, "routing_key: " + s, "signature=" + s, "session_id=" + s, "JSESSIONID=" + s, "password_hash=" + s,
+		"password[0]=" + s, "otp=" + s, "client-secret-value: " + s, "tokenValue=" + s,
+		`{"name":"DB_PASSWORD","value":"` + s + `"}`, `{Name:DB_PASSWORD Value:` + s + `}`, "- name: DB_PASSWORD value: " + s,
+		`"password", "` + s + `"`, `password = "` + s + `"`, "password is " + s, "password->" + s,
+		"Driver=ODBC;Uid=sa;Pwd={" + s + "};Database=x", "password={" + s, "PWD={a;" + s + "}",
+		"password=two " + s, "passphrase: correct horse " + s, `password=ab"` + s, `password=ab'` + s, "password=a," + s,
+		`Cookie: theme="dark"; session=` + s, "Authorization: ApiKey " + s, "authorization: apikey " + s, "authorization: hmac " + s, "X-Auth: " + s,
+		"password%3D" + s, "%22password%22%3A%22" + s + "%22", `\u0022password\u0022:\u0022` + s + `\u0022`, "&quot;password&quot;:&quot;" + s + "&quot;", "<password>" + s + "</password>", `<add key="password" value="` + s + `"/>`,
+		"password=\x1b[31m" + s + "\x1b[0m", "password\uff1a" + s,
+		"postgres://u:p'" + s + "@h/d", "postgres://u:p w" + s + "@h/d", "postgres://u:p<" + s + "@h/d", "u:" + s + "@tcp(h)/d", "u:" + s + "@db.internal:5432/x", "oracle/" + s + "@//db:1521/X",
+		"https://api.telegram.example.com/bot123456789:AAE" + s + s + "/sendMessage", "jdbc:oracle:thin:scott/" + s + "@h:1521:x",
+		"hvs.CAESI" + s + s, "dckr_pat_" + s + s, "hf_" + s + s, "AGE-SECRET-KEY-1" + strings.ToUpper(s+s),
+		"args: [--password, " + s + "]", `["--password","` + s + `"]`, "password=REDACTED" + s,
+		`{"password":{"value":"` + s + `"}}`, "token:\t" + s, `password: !!str ` + s, "password: |" + s, "password: | " + s,
+		"mysqldump --password " + s + " shop > /backup/x.sql", "tool --token " + s + " 2>&1", "tool --api-key " + s + " a->b",
+		"password is " + s + " -> retry", "password was " + s + " > x", "ALTER ROLE a PASSWORD '" + s + "' > x",
+		"CREATE USER a PASSWORD '" + s + "'; SELECT a->'b'", "--password '" + s + "' > x", "--password key=" + s + " > x",
+		"GET /cb?code=" + s + "&state=1", "GET /cb?state=1&SIG=" + s, "/cb%3Fcode%3D" + s, `\/cb?code=` + s,
+		"https://u:p@x.example.com/a%20b?token=" + s, "https://x.example.com/a?token=" + s + "&q=a%20b",
+	} {
+		got, removed := Log(line)
+		assert.NotContains(t, got, s, line)
+		assert.NotContains(t, got, strings.ToUpper(s), line)
+		assert.Positive(t, removed, line)
+	}
+}
+
+func TestNext(t *testing.T) {
+	for line, want := range map[string]Follows{
+		"": FollowsNothing, "ready": FollowsNothing, `{"token":"abc","ms":12}`: FollowsNothing, "the flag needs a token": FollowsNothing,
+		"bypass:": FollowsNothing, "user:": FollowsNothing, "password=x": FollowsNothing,
+		"password:": FollowsValue, `"api_key" => "`: FollowsValue, "DB_PASSWORD_1 = ": FollowsValue, "password[0]:": FollowsValue,
+		"tokens: [": FollowsList, "password: |": FollowsBlock, "password: >-2": FollowsBlock,
+		"- name: DB_PASSWORD": FollowsPair, `"key": "token",`: FollowsPair,
+	} {
+		assert.Equal(t, want, Next(line), line)
 	}
 }
 

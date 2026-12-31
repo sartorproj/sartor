@@ -68,6 +68,7 @@ CREATE TABLE alert_notices (
     generation  integer NOT NULL,
     state       text NOT NULL,
     severity    text NOT NULL,
+    -- How many of its signals fired at most since then.
     signals     integer NOT NULL,
     PRIMARY KEY (alert_id, integration, destination)
 );
