@@ -29,6 +29,14 @@ providers:
 3. Put the secrets in a directory, each in a file: the client secret with the name from the settings, and `cookie-key` with at least 32 random characters. In Kubernetes, mount a Secret.
 4. Start the server with `--sign-in-config=/etc/sartor/sign-in.yaml --sign-in-secrets=/etc/sartor/sign-in-secrets`.
 
+Check the files before a server uses them. This needs no database, and works as an init container or in a job before an upgrade:
+
+```bash
+server sign-in check --sign-in-config=/etc/sartor/sign-in.yaml --sign-in-secrets=/etc/sartor/sign-in-secrets
+```
+
+It exits with `1` and the reason when the server wouldn't start with them, or when an identity provider calls itself something else than `issuer`. An identity provider that doesn't answer is only a warning. It doesn't notice a wrong client ID or client secret.
+
 The server uses changes of these files within 30 seconds. If the new settings are wrong, it logs why and keeps the old ones.
 
 | Setting | Default | Description |

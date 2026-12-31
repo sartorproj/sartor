@@ -66,22 +66,35 @@ func init() {
 	utilruntime.Must(autoscalingv1alpha1.AddToScheme(scheme))
 }
 
+// runCommand runs the command that args begin with, and returns the exit code of the process. ok is
+// false when they are the flags of the server.
+func runCommand(args []string) (code int, ok bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	url := os.Getenv(database.URLVariable)
+	switch name, args := args[0], args[1:]; name {
+	case keysCommand:
+		return runKeys(ctx, args, url, newKubeClient, os.Stdout, os.Stderr), true
+	case secretsCommand:
+		return runSecrets(ctx, args, newKubeClient, os.Stderr), true
+	case clustersCommand:
+		return runClusters(ctx, args, url, newKubeClient, os.Stdout, os.Stderr), true
+	case signInCommand:
+		return runSignIn(ctx, args, os.Stderr), true
+	case sessionsCommand:
+		return runSessions(ctx, args, url, os.Stderr), true
+	case agentCACommand:
+		return runAgentCA(ctx, args, newKubeClient, os.Stdout, os.Stderr), true
+	}
+	return 0, false
+}
+
 func main() {
-	if len(os.Args) > 1 {
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		switch os.Args[1] {
-		case keysCommand:
-			os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
-		case secretsCommand:
-			os.Exit(runSecrets(ctx, os.Args[2:], newKubeClient, os.Stderr))
-		case clustersCommand:
-			os.Exit(runClusters(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
-		case sessionsCommand:
-			os.Exit(runSessions(ctx, os.Args[2:], os.Getenv(database.URLVariable), os.Stderr))
-		case agentCACommand:
-			os.Exit(runAgentCA(ctx, os.Args[2:], newKubeClient, os.Stdout, os.Stderr))
-		}
-		stop()
+	if code, ok := runCommand(os.Args[1:]); ok {
+		os.Exit(code)
 	}
 	var addr string
 	var enableCORS bool
