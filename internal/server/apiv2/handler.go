@@ -33,6 +33,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/sartorproj/sartor/api/openapi"
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/accessrule"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -46,7 +48,6 @@ import (
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
-	"github.com/sartorproj/sartor/internal/visible"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -58,15 +59,6 @@ const answerTimeout = 12 * time.Second
 const maxBody = 64 << 10
 
 var notYet = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeInternal, Detail: "This server doesn't have this yet"}
-
-// visibleTo returns what the caller may see. Everything about alerts and recorded changes
-// is read with it.
-func visibleTo(caller auth.Caller) visible.Scope {
-	if caller.Clusters == nil {
-		return visible.Everything()
-	}
-	return visible.Exactly(caller.Clusters)
-}
 
 // Options configure the API.
 type Options struct {
@@ -91,6 +83,8 @@ type Options struct {
 	// Alerts are those that the receivers got, or nil without a database.
 	Alerts  *alerts.Alerts
 	Version string
+	// SecretKeys tells whether there are API keys in the Kubernetes Secret, which can do everything.
+	SecretKeys bool
 }
 
 type handler struct {
@@ -100,6 +94,9 @@ type handler struct {
 	history *history.Reader
 	// policies is nil without a database.
 	policies *policies.Store
+	// rules and keys are nil without one too.
+	rules *accessrule.Store
+	keys  *apikey.Store
 }
 
 var _ StrictServerInterface = (*handler)(nil)
@@ -121,13 +118,14 @@ func newHandler(o Options) *handler {
 	}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
+		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys), apikey.NewStore(o.Database)
 	}
 	return h
 }
 
 func (h *handler) routes() http.Handler {
 	mux := http.NewServeMux()
-	HandlerWithOptions(NewStrictHandlerWithOptions(h, []StrictMiddlewareFunc{checkParameters}, StrictHTTPServerOptions{
+	HandlerWithOptions(NewStrictHandlerWithOptions(h, []StrictMiddlewareFunc{h.authorize, checkParameters}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: badRequest, ResponseErrorHandlerFunc: failed,
 	}), StdHTTPServerOptions{BaseURL: auth.PathV2, BaseRouter: mux, ErrorHandlerFunc: badRequest})
 
@@ -135,15 +133,19 @@ func (h *handler) routes() http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, route := mux.Handler(r)
-		if route == "" {
+		timeout := answerTimeout
+		switch route {
+		case "":
 			noRoute(mux, w, r)
 			return
+		case exportRoute:
+			timeout = exportTimeout
 		}
 		limit := int64(maxBody)
 		if strings.HasPrefix(route, "POST "+auth.PathReceivers) {
 			limit = maxDelivery
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), answerTimeout)
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		r = r.WithContext(ctx)
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -188,7 +190,7 @@ func failed(w http.ResponseWriter, r *http.Request, err error) {
 		problem = problemOf(r.Context(), err)
 	}
 	if problem.Status == http.StatusInternalServerError {
-		log.FromContext(r.Context()).WithName("api").Error(err, "request failed", "path", r.URL.Path)
+		log.FromContext(r.Context()).WithName("api").Error(err, "request failed", "path", r.URL.Path, "requestId", audit.RequestOf(r.Context()).ID)
 	}
 	auth.WriteProblem(w, *problem)
 }
@@ -242,20 +244,29 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	caller := auth.CallerOf(ctx)
 	info := GetServerInfo200JSONResponse{
 		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{},
-		Caller: Caller{Role: string(cmp.Or(caller.Role, apikey.Viewer)), Authenticated: caller.Authenticated},
+		Caller: Caller{Role: string(caller.Role()), Authenticated: caller.Authenticated, Grants: []Grant{}},
 	}
-	if caller.Clusters != nil {
-		info.Caller.Clusters = &caller.Clusters
+	var names []string
+	for _, g := range caller.Grants {
+		info.Caller.Grants = append(info.Caller.Grants, Grant{Role: g.Role, Clusters: list(g.Clusters), Namespaces: list(g.Namespaces)})
+		names = append(names, g.Clusters...)
 	}
-	names := make([]string, 0, len(features))
+	if !slices.ContainsFunc(caller.Grants, func(g access.Grant) bool { return g.Clusters == nil }) {
+		slices.Sort(names)
+		info.Caller.Clusters = list(append([]string{}, slices.Compact(names)...))
+	}
+	if caller.Authenticated {
+		info.Caller.Subject = &CallerSubject{Type: string(caller.Actor.Kind), ID: optional(caller.Actor.ID), Name: caller.Actor.Name}
+	}
+	known := make([]string, 0, len(features))
 	for _, f := range features {
-		names = append(names, f.name)
+		known = append(known, f.name)
 		if reason := f.missing(h); reason != "" {
 			info.Missing = append(info.Missing, MissingFeature{Feature: f.name, Reason: reason})
 		}
 	}
-	slices.Sort(names)
-	info.Features = &names
+	slices.Sort(known)
+	info.Features = &known
 	if h.Fleet != nil && info.Database == DatabaseReady {
 		// The rest of the answer is worth more than this.
 		if late, err := h.Fleet.Late(ctx); err == nil && late != nil {

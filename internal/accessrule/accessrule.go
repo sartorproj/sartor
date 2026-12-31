@@ -1,0 +1,329 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package accessrule has the rules that give somebody a role in some clusters and
+// namespaces. They add up with each other and with the role of an API key.
+package accessrule
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/policies"
+)
+
+const (
+	// MaxRules is how many there can be.
+	MaxRules       = 1000
+	maxNames       = 100
+	maxName        = 253
+	maxDescription = 1000
+	// SubjectAPIKey is a rule for an API key in the database.
+	SubjectAPIKey = "apiKey"
+)
+
+// Where a rule is from.
+const (
+	SourceAPI      = "api"
+	SourceSettings = "settings"
+)
+
+// What can go wrong besides an InvalidError, apikey.ErrLastAdmin and what
+// policies.Condition can say.
+var (
+	ErrNotFound     = errors.New("there is no such access rule")
+	ErrTooMany      = fmt.Errorf("there can't be more than %d access rules", MaxRules)
+	ErrFromSettings = errors.New("this rule is from the settings of the server and can't be changed here")
+)
+
+// InvalidError is why a rule can't be like this.
+type InvalidError struct{ message string }
+
+func (e *InvalidError) Error() string { return e.message }
+
+func invalidf(format string, args ...any) error {
+	return &InvalidError{message: fmt.Sprintf(format, args...)}
+}
+
+// Subject is who a rule is for.
+type Subject struct {
+	Type string
+	ID   string
+	// Name is what it is called now, or empty when it isn't there any more. It isn't saved.
+	Name string
+}
+
+// Content is what somebody writes in a rule.
+type Content struct {
+	Description string
+	Subject     Subject
+	access.Grant
+}
+
+// Rule is a rule in the database.
+type Rule struct {
+	Name string
+	Content
+	Source   string
+	Revision policies.Revision
+}
+
+// Store has the rules in the database.
+type Store struct {
+	db *database.DB
+	// otherAdmins is true when somebody has the role admin everywhere who isn't in the database.
+	otherAdmins bool
+}
+
+// NewStore returns the rules in db. otherAdmins tells whether somebody who isn't in there
+// always has the role admin everywhere, such as who has a key of the Kubernetes Secret.
+// Otherwise the last admin in the database is protected.
+func NewStore(db *database.DB, otherAdmins bool) *Store {
+	return &Store{db: db, otherAdmins: otherAdmins}
+}
+
+const rules = `SELECT r.name, r.description, r.subject_type, r.subject_id, coalesce(k.name, ''), r.role, r.clusters, r.namespaces, r.source,
+		r.revision, r.created_at, r.created_by, r.updated_at, r.updated_by
+	FROM access_rules r LEFT JOIN api_keys k ON r.subject_type = 'apiKey' AND k.id = r.subject_id`
+
+func (r *Rule) fields() []any {
+	v := &r.Revision
+	return []any{
+		&r.Name, &r.Description, &r.Subject.Type, &r.Subject.ID, &r.Subject.Name, &r.Role, &r.Clusters, &r.Namespaces, &r.Source,
+		&v.Number, &v.CreatedAt, &v.CreatedBy, &v.UpdatedAt, &v.UpdatedBy,
+	}
+}
+
+// List returns all rules by name. scope is where the caller may administer, here and in
+// the other methods. Without everything there are none, because each rule can be for all.
+func (s *Store) List(ctx context.Context, scope access.Scope) (list []Rule, err error) {
+	if !scope.All() {
+		return nil, nil
+	}
+	err = s.db.Query(ctx, func(rows pgx.Rows) error {
+		var r Rule
+		err := rows.Scan(r.fields()...)
+		list = append(list, r)
+		return err
+	}, rules+" ORDER BY r.name")
+	return list, err
+}
+
+// Get returns one rule, or ErrNotFound.
+func (s *Store) Get(ctx context.Context, scope access.Scope, name string) (r Rule, err error) {
+	if !scope.All() {
+		return Rule{}, ErrNotFound
+	}
+	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
+		r, err = get(ctx, tx, name)
+		return err
+	})
+	return r, err
+}
+
+func get(ctx context.Context, tx pgx.Tx, name string) (r Rule, err error) {
+	err = tx.QueryRow(ctx, rules+" WHERE r.name = $1", name).Scan(r.fields()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Rule{}, ErrNotFound
+	}
+	return r, err
+}
+
+var nameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func (c *Content) check(name string) error {
+	switch {
+	case !nameRE.MatchString(name):
+		return invalidf("the name of a rule has from 1 to 63 lowercase letters, digits and hyphens, and starts and ends with a letter or digit")
+	case utf8.RuneCountInString(c.Description) > maxDescription || !plain(c.Description, "\n\t"):
+		return invalidf("description has at most %d characters, and no control characters", maxDescription)
+	case c.Subject.Type != SubjectAPIKey:
+		return invalidf("subject.type can only be %s for now, because this server has no sign-in yet", SubjectAPIKey)
+	case !slices.Contains(access.Roles, c.Role):
+		return invalidf("role is not one of viewer, operator, approver and admin")
+	case c.Role == access.Approver:
+		return invalidf("an API key can never approve, so it can't have the role approver")
+	case c.Role == access.Admin && (c.Clusters != nil || c.Namespaces != nil):
+		return invalidf("the role admin can only be given for all clusters and namespaces")
+	}
+	if err := checkNames("clusters", c.Clusters); err != nil {
+		return err
+	}
+	return checkNames("namespaces", c.Namespaces)
+}
+
+func plain(s, allowed string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && !strings.ContainsRune(allowed, r) })
+}
+
+func checkNames(what string, names []string) error {
+	if names != nil && len(names) == 0 {
+		return invalidf("%s is empty. Leave it out for all", what)
+	}
+	if len(names) > maxNames {
+		return invalidf("%s has more than %d names", what, maxNames)
+	}
+	for _, name := range names {
+		if name == "" || len(name) > maxName || !plain(name, "") {
+			return invalidf("%s: names have from 1 to %d characters, and no control characters", what, maxName)
+		}
+	}
+	return nil
+}
+
+// change runs fn in a transaction, while no other changes a rule or revokes a key.
+func (s *Store) change(ctx context.Context, fn func(pgx.Tx) error) error {
+	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		return apikey.KeepAdmin(ctx, tx, s.otherAdmins, func() error { return fn(tx) })
+	})
+}
+
+// Put creates or replaces the rule with this name. To replace it, the condition needs its
+// revision. Putting the same again changes nothing, and needs none.
+func (s *Store) Put(
+	ctx context.Context, scope access.Scope, name string, condition policies.Condition, c Content,
+) (r Rule, created bool, err error) {
+	if !scope.All() {
+		return Rule{}, false, ErrNotFound
+	}
+	if err := c.check(name); err != nil {
+		return Rule{}, false, err
+	}
+	err = s.change(ctx, func(tx pgx.Tx) error {
+		old, err := get(ctx, tx, name)
+		if created = errors.Is(err, ErrNotFound); err != nil && !created {
+			return err
+		}
+		var current *policies.Revision
+		if !created {
+			current = &old.Revision
+			if old.Source != SourceAPI {
+				return ErrFromSettings
+			}
+		}
+		if err := condition.Check(current); err != nil {
+			return err
+		}
+		changes := audit.Compare(old.values(), c.values())
+		switch {
+		case created:
+			changes = nil
+		case len(changes) == 0:
+			r = old
+			return nil
+		case condition.Revision == nil:
+			return policies.ErrNoRevision
+		}
+		if err := known(ctx, tx, c.Subject); err != nil {
+			return err
+		}
+		action, query := audit.AccessRuleUpdate, `UPDATE access_rules SET description = $2, subject_type = $3, subject_id = $4, role = $5, clusters = $6,
+			namespaces = $7, revision = nextval(pg_get_serial_sequence('access_rules', 'revision')), updated_at = now(), updated_by = $8 WHERE name = $1`
+		if created {
+			var count int
+			if err := tx.QueryRow(ctx, "SELECT count(*) FROM access_rules").Scan(&count); err != nil {
+				return err
+			}
+			if count >= MaxRules {
+				return ErrTooMany
+			}
+			action, query = audit.AccessRuleCreate, `INSERT INTO access_rules
+				(name, description, subject_type, subject_id, role, clusters, namespaces, created_by, updated_by)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)`
+		}
+		if _, err := tx.Exec(ctx, query, name, c.Description, c.Subject.Type, c.Subject.ID, c.Role, c.Clusters, c.Namespaces, actor.From(ctx)); err != nil {
+			return err
+		}
+		if r, err = get(ctx, tx, name); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, r.event(action, changes))
+	})
+	if err != nil {
+		return Rule{}, false, err
+	}
+	return r, created, nil
+}
+
+func known(ctx context.Context, tx pgx.Tx, s Subject) error {
+	if !plain(s.ID, "") || len(s.ID) > maxName {
+		return invalidf("subject.id is not the id of an API key")
+	}
+	var exists bool
+	err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM api_keys WHERE id = $1)", s.ID).Scan(&exists)
+	if err == nil && !exists {
+		return invalidf("there is no API key with the id %q", s.ID)
+	}
+	return err
+}
+
+// Delete removes a rule. If revision isn't nil, it only removes that one.
+func (s *Store) Delete(ctx context.Context, scope access.Scope, name string, revision *int64) error {
+	if !scope.All() {
+		return ErrNotFound
+	}
+	return s.change(ctx, func(tx pgx.Tx) error {
+		r, err := get(ctx, tx, name)
+		switch {
+		case err != nil:
+			return err
+		case r.Source != SourceAPI:
+			return ErrFromSettings
+		case revision != nil && *revision != r.Revision.Number:
+			return policies.ErrRevision
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM access_rules WHERE name = $1", name); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, r.event(audit.AccessRuleDelete, nil))
+	})
+}
+
+// values are the fields as the audit log has them.
+func (c *Content) values() map[string]any {
+	v := map[string]any{"subject.type": c.Subject.Type, "subject.id": c.Subject.ID, "role": c.Role}
+	if c.Description != "" {
+		v["description"] = c.Description
+	}
+	if c.Clusters != nil {
+		v["clusters"] = c.Clusters
+	}
+	if c.Namespaces != nil {
+		v["namespaces"] = c.Namespaces
+	}
+	return v
+}
+
+func (r *Rule) event(action audit.Action, changes []audit.Change) audit.Event {
+	details := r.values()
+	delete(details, "subject.type")
+	delete(details, "subject.id")
+	details["subject"] = map[string]string{"type": r.Subject.Type, "id": r.Subject.ID, "name": r.Subject.Name}
+	return audit.Event{Action: action, Object: audit.Object{Type: audit.TypeAccessRule, Name: r.Name}, Details: details, Changes: changes}
+}

@@ -66,13 +66,6 @@ func (h *handler) GetIntegration(ctx context.Context, r GetIntegrationRequestObj
 }
 
 func (h *handler) TestIntegration(ctx context.Context, r TestIntegrationRequestObject) (TestIntegrationResponseObject, error) {
-	// Integrations are for all clusters, so a key for some of them isn't enough.
-	switch limited, err := administrator(ctx); {
-	case err != nil:
-		return nil, err
-	case limited != nil:
-		return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role admin for all clusters"}
-	}
 	e, err := h.integration(ctx, r.Integration)
 	if err != nil {
 		return nil, err
@@ -336,16 +329,19 @@ func (h *handler) kargo(ctx context.Context) (IntegrationStatus, error) {
 	if h.Agents == nil {
 		return i, nil
 	}
-	all, err := h.Agents.List(ctx)
+	scope := permitted(ctx)
+	all, err := h.Agents.List(ctx, scope)
 	if err != nil {
 		return i, err
 	}
-	scope := visibleTo(auth.CallerOf(ctx))
 	for _, c := range all {
-		if !scope.Some(c.Name) || !slices.Contains(c.Capabilities, agentlink.CapabilityKargo) {
+		if !slices.Contains(c.Capabilities, agentlink.CapabilityKargo) {
 			continue
 		}
 		state := kargoIn(c, time.Now())
+		if !scope.Includes(c.Name, "") && state.State == IntegrationFailed {
+			state.Message = optional("Ask somebody who can see the whole cluster")
+		}
 		*i.Clusters = append(*i.Clusters, state)
 		i.State = worst(i.State, state.State)
 	}

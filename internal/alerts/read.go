@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,7 +90,6 @@ type Position struct {
 
 // Filter selects alerts or incidents. Empty fields select all.
 type Filter struct {
-	Clusters      []string
 	Namespace     string
 	Kind          string
 	Group         *string
@@ -138,9 +138,6 @@ func (c *conditions) common(f Filter, started string) {
 func (a *Alerts) List(ctx context.Context, scope visible.Scope, f Filter) (list []Alert, total int, err error) {
 	c := &conditions{}
 	c.list = append(c.list, scope.SQL("c.name", "a.namespace", c.argument))
-	if f.Clusters != nil {
-		c.add("c.name = ANY(%s)", f.Clusters)
-	}
 	for column, v := range map[string]string{"a.namespace": f.Namespace, "a.kind": f.Kind, "a.name": f.Name} {
 		if v != "" {
 			c.add(column+" = %s", v)
@@ -200,6 +197,7 @@ func (a *Alerts) Get(ctx context.Context, scope visible.Scope, id string) (*Deta
 	if err != nil {
 		return nil, err
 	}
+	d.Signals = slices.DeleteFunc(d.Signals, func(s Signal) bool { return !a.sees(scope, d.Alert, s) })
 	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
 		var m Message
 		err := rows.Scan(&m.Integration, &m.Destination, &m.State, &m.Error, &m.At)
@@ -209,6 +207,20 @@ func (a *Alerts) Get(ctx context.Context, scope visible.Scope, id string) (*Deta
 			CASE state WHEN 'pending' THEN created_at ELSE coalesce(sent_at, finished_at, created_at) END
 		FROM messages WHERE alert_id = $1 ORDER BY integration, destination, id DESC`, id)
 	return d, err
+}
+
+// sees tells whether a signal of an alert in scope is in scope too. One that ended before
+// it was known what its alert is about can be from another cluster or namespace.
+func (a *Alerts) sees(scope visible.Scope, of Alert, s Signal) bool {
+	if scope.All() {
+		return true
+	}
+	if door := a.doors[of.Receiver]; door != nil {
+		if l, ok := door.receiver.(Locator); ok && l.ClusterOf(s.Labels) != of.Cluster {
+			return false
+		}
+	}
+	return scope.Includes(of.Cluster, "") || subjectOf(s.Labels).namespace == of.Namespace
 }
 
 // Incidents returns one page of the incidents, the one that started last first. They have

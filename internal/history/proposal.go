@@ -32,6 +32,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 )
 
@@ -56,7 +57,8 @@ type JobRef struct{ Kind, Key string }
 
 // Propose saves c, a change without a pull request, before Git is asked for
 // anything. There is one for each job, which keeps its id. It returns that, and when
-// the write began that left one for the same branch behind, or the zero time.
+// the write began that left one for the same branch behind, or the zero time. A new one is
+// also recorded in the audit log, so nothing is written to Git when that isn't possible.
 func Propose(ctx context.Context, tx pgx.Tx, job JobRef, c Change, repository, branch string) (id string, unfinished time.Time, err error) {
 	workload, err := workloadID(ctx, tx, c.Workload)
 	if err != nil {
@@ -75,6 +77,7 @@ func Propose(ctx context.Context, tx pgx.Tx, job JobRef, c Change, repository, b
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
+	fresh := "chg_" + strings.ToLower(rand.Text())
 	err = tx.QueryRow(ctx, `INSERT INTO change_proposals AS old (job_id, id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name,
 			repository, branch, record, requested_by)
 		SELECT id, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb FROM jobs WHERE kind = $1 AND key = $2
@@ -82,12 +85,24 @@ func Propose(ctx context.Context, tx pgx.Tx, job JobRef, c Change, repository, b
 			workload_id = excluded.workload_id, repository = excluded.repository, branch = excluded.branch,
 			created_at = CASE WHEN (old.repository, old.branch) = (excluded.repository, excluded.branch) THEN old.created_at ELSE now() END
 		RETURNING id`,
-		job.Kind, job.Key, "chg_"+strings.ToLower(rand.Text()), workload, c.TailoringCluster, c.Tailoring.Namespace, c.Tailoring.Name,
+		job.Kind, job.Key, fresh, workload, c.TailoringCluster, c.Tailoring.Namespace, c.Tailoring.Name,
 		repository, branch, string(record), string(by)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = fmt.Errorf("the Tailoring %s isn't analyzed here any more", c.Tailoring)
 	}
-	return id, unfinished, err
+	if err != nil || id != fresh {
+		return id, unfinished, err
+	}
+	c.ID = id
+	details := map[string]any{"repository": repository, "branch": branch}
+	if tailoring := c.tailoringDetail(); tailoring != nil {
+		details["tailoring"] = tailoring
+	}
+	e := audit.Event{Action: audit.ChangeOpening, Object: c.object(), Result: audit.Started, OperationID: id, Details: details}
+	if c.RequestedBy != nil {
+		e.Actor = *c.RequestedBy
+	}
+	return id, unfinished, audit.Record(ctx, tx, e)
 }
 
 // Proposal is a change without a pull request, as far as anybody knows.

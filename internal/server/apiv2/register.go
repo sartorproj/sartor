@@ -48,24 +48,6 @@ const (
 	maxTokenMinutes     = 7 * 24 * 60
 )
 
-// registrar checks that the caller may add agents. For a new cluster it is "".
-func (h *handler) registrar(ctx context.Context, cluster string) error {
-	if h.Agents == nil {
-		return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeAgentsRequired,
-			Detail: "Agents can't connect to this server: it was started without --agent-ca-dir"}
-	}
-	if _, err := administrator(ctx); err != nil {
-		return err
-	}
-	if !auth.CallerOf(ctx).May(auth.Administer, auth.Object{Cluster: cluster}) {
-		if cluster != "" {
-			return notFound("There is no such cluster")
-		}
-		return &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs an API key for all clusters"}
-	}
-	return nil
-}
-
 func clusterProblem(err error) error {
 	if wrong := (*clusters.NameError)(nil); errors.As(err, &wrong) {
 		return invalid(strings.ToUpper(err.Error()[:1]) + err.Error()[1:])
@@ -85,9 +67,6 @@ func lifetimeOf(minutes *int) (time.Duration, error) {
 }
 
 func (h *handler) CreateCluster(ctx context.Context, r CreateClusterRequestObject) (CreateClusterResponseObject, error) {
-	if err := h.registrar(ctx, ""); err != nil {
-		return nil, err
-	}
 	if source := r.Body.MetricsSource; source != nil && !source.Valid() {
 		return nil, invalid("metricsSource must be auto, agent or central")
 	}
@@ -105,8 +84,8 @@ func (h *handler) CreateCluster(ctx context.Context, r CreateClusterRequestObjec
 }
 
 func (h *handler) CreateBootstrapToken(ctx context.Context, r CreateBootstrapTokenRequestObject) (CreateBootstrapTokenResponseObject, error) {
-	if err := h.registrar(ctx, r.Cluster); err != nil {
-		return nil, err
+	if !permitted(ctx).Includes(r.Cluster, "") {
+		return nil, notFound("There is no such cluster")
 	}
 	lifetime, err := lifetimeOf(r.Body.TokenMinutes)
 	if err != nil {

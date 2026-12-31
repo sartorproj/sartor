@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -438,5 +439,44 @@ func TestMatch_FiresAgainAfterTheOthersWerePlaced(t *testing.T) {
 			}
 			assert.Equal(t, map[string]string{"web": state, "api": "resolved"}, got)
 		})
+	}
+}
+
+// What ended before the alert had a workload can be from elsewhere, also when it is sent again.
+func TestMatch_SignalsFromElsewhere(t *testing.T) {
+	f := newFixture(t)
+	about := func(cluster, namespace string) map[string]string {
+		return labels("cluster", cluster, "namespace", namespace, "deployment", "web")
+	}
+	shop := amAlert{"shop", about("east", "shop"), time.Hour, firing}
+	f.alertmanager(amBody("g", shop, amAlert{"bank", about("east", "bank"), time.Hour, firing}, amAlert{"west", about("west", "shop"), time.Hour, firing}))
+	over := func() {
+		f.alertmanager(amBody("g", shop, amAlert{"bank", about("east", "bank"), time.Hour, 0}, amAlert{"west", about("west", "shop"), time.Hour, 0}))
+	}
+	over()
+	id := f.one().ID
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.placed()
+	over()
+	for name, c := range map[string]struct {
+		scope visible.Scope
+		want  []string
+	}{
+		"everything": {visible.Everything(), []string{"bank", "shop", "west"}},
+		"cluster":    {visible.Exactly([]string{"east"}), []string{"bank", "shop"}},
+		"namespace":  {access.In(access.Place{Clusters: []string{"east"}, Namespaces: []string{"shop"}}), []string{"shop"}},
+	} {
+		d, err := f.Get(t.Context(), c.scope, id)
+		require.NoError(t, err)
+		var got []string
+		for _, s := range d.Signals {
+			got = append(got, s.Fingerprint)
+		}
+		assert.ElementsMatch(t, c.want, got, name)
+	}
+	for _, namespaces := range [][]string{{"bank"}, {}} {
+		_, err := f.Get(t.Context(), access.In(access.Place{Namespaces: namespaces}), id)
+		require.ErrorIs(t, err, ErrNotFound)
 	}
 }
