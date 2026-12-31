@@ -44,8 +44,22 @@ type Settings struct {
 	AnalysisWindow          *string                             `json:"analysisWindow,omitempty"`
 	ExcludeContainers       []string                            `json:"excludeContainers,omitempty"`
 	RecommendationPolicy    RecommendationPolicy                `json:"recommendationPolicy,omitzero"`
+	Autoscaling             Autoscaling                         `json:"autoscaling,omitzero"`
 	MinChangePercent        *int32                              `json:"minChangePercent,omitempty"`
 	CooldownPeriod          *string                             `json:"cooldownPeriod,omitempty"`
+}
+
+// Autoscaling is about workloads that an HPA or KEDA scales on cpu or memory.
+type Autoscaling struct {
+	UtilizationTargets *autoscalingv1alpha1.UtilizationTargetMode `json:"utilizationTargets,omitempty"`
+	CPURequestFloor    *autoscalingv1alpha1.CPURequestFloor       `json:"cpuRequestFloor,omitempty"`
+}
+
+func autoscalingOf(p *autoscalingv1alpha1.AutoscalingPolicy) (out Autoscaling) {
+	if p != nil {
+		out.UtilizationTargets, out.CPURequestFloor = set(p.UtilizationTargets), set(p.CPURequestFloor)
+	}
+	return out
 }
 
 // RecommendationPolicy is that of the API of Kubernetes, but tells what isn't set.
@@ -194,6 +208,10 @@ func (s *Settings) check() error {
 		checkDuration("analysisWindow", s.AnalysisWindow, minWindow, maxWindow),
 		checkDuration("cooldownPeriod", s.CooldownPeriod, 0, maxCooldown),
 		checkRange("minChangePercent", s.MinChangePercent, 1, 100),
+		oneOf("autoscaling.utilizationTargets", s.Autoscaling.UtilizationTargets,
+			autoscalingv1alpha1.UtilizationTargetsKeep, autoscalingv1alpha1.UtilizationTargetsConvert),
+		oneOf("autoscaling.cpuRequestFloor", s.Autoscaling.CPURequestFloor,
+			autoscalingv1alpha1.CPURequestFloorScalingPoint, autoscalingv1alpha1.CPURequestFloorUsage),
 		checkNames("excludeContainers", s.ExcludeContainers, 64, 63),
 		oneOf("recommendationPolicy.limits.memory", r.Limits.Memory,
 			autoscalingv1alpha1.MemoryLimitEqualsRequest, autoscalingv1alpha1.MemoryLimitRequestPlusHeadroom),

@@ -168,6 +168,17 @@ func settle(d *engine.Decided, s policies.Settings) {
 	if s.ExcludeContainers != nil {
 		d.Spec.ExcludeContainers = s.ExcludeContainers
 	}
+	if s.Autoscaling != (policies.Autoscaling{}) {
+		if d.Spec.Autoscaling == nil {
+			d.Spec.Autoscaling = &autoscalingv1alpha1.AutoscalingPolicy{}
+		}
+		if v := s.Autoscaling.UtilizationTargets; v != nil {
+			d.Spec.Autoscaling.UtilizationTargets = *v
+		}
+		if v := s.Autoscaling.CPURequestFloor; v != nil {
+			d.Spec.Autoscaling.CPURequestFloor = *v
+		}
+	}
 	a := &d.Atelier.Spec
 	if v := duration(s.AnalysisWindow); v != nil {
 		a.DefaultAnalysisWindow = v

@@ -160,6 +160,12 @@ func pointer[T any](name string, of func(*Settings) *T) field {
 // fields are all settings by name.
 var fields = []field{
 	pointer("analysisWindow", func(s *Settings) *string { return s.AnalysisWindow }),
+	pointer("autoscaling.cpuRequestFloor", func(s *Settings) *autoscalingv1alpha1.CPURequestFloor {
+		return s.Autoscaling.CPURequestFloor
+	}),
+	pointer("autoscaling.utilizationTargets", func(s *Settings) *autoscalingv1alpha1.UtilizationTargetMode {
+		return s.Autoscaling.UtilizationTargets
+	}),
 	pointer("cooldownPeriod", func(s *Settings) *string { return s.CooldownPeriod }),
 	{"excludeContainers", func(s *Settings) any {
 		if len(s.ExcludeContainers) == 0 {
@@ -251,7 +257,7 @@ func (in *Input) layers(policies []Policy) []layer {
 		out = append(out, in.fitProfileLayer(), layer{in.tailoringSource(), Settings{
 			FitProfileMode: set(t.Spec.FitProfileMode), FitProfileMinConfidence: t.Spec.FitProfileMinConfidence,
 			AnalysisWindow: readable(t.Spec.AnalysisWindow), ExcludeContainers: t.Spec.ExcludeContainers,
-			RecommendationPolicy: recommendationPolicyOf(t.Spec.RecommendationPolicy),
+			RecommendationPolicy: recommendationPolicyOf(t.Spec.RecommendationPolicy), Autoscaling: autoscalingOf(t.Spec.Autoscaling),
 		}})
 	}
 	if in.Override != nil {
@@ -315,6 +321,7 @@ func defaults() Settings {
 		AnalysisWindow:          new(fmt.Sprintf("%dd", analysis.DefaultWindow/day)),
 		MinChangePercent:        new(int32(analysis.DefaultMinChangePercent)),
 		CooldownPeriod:          new(fmt.Sprintf("%dd", DefaultCooldown/day)),
+		Autoscaling:             Autoscaling{UtilizationTargets: new(autoscalingv1alpha1.UtilizationTargetsKeep)},
 		RecommendationPolicy: RecommendationPolicy{
 			MemoryRequestPercentile: &d.MemoryRequestPercentile,
 			Limits: Limits{

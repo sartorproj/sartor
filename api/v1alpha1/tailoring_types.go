@@ -377,6 +377,11 @@ type TailoringSpec struct {
 	// this workload, field by field.
 	// +optional
 	RecommendationPolicy *RecommendationPolicy `json:"recommendationPolicy,omitempty"`
+
+	// Autoscaling controls how the requests of a workload that a
+	// HorizontalPodAutoscaler or KEDA scales on cpu or memory are sized.
+	// +optional
+	Autoscaling *AutoscalingPolicy `json:"autoscaling,omitempty"`
 }
 
 // FitProfileRef references a FitProfile resource.
@@ -686,6 +691,12 @@ type ScalingSummary struct {
 	// Conflicts lists autoscalers that act on the same resource.
 	// +optional
 	Conflicts []ScalingConflict `json:"conflicts,omitempty"`
+
+	// Conversion shows what replacing the cpu and memory Utilization targets
+	// of the autoscaler with fixed values would allow. Unset when no
+	// horizontal autoscaler scales on cpu or memory.
+	// +optional
+	Conversion *TargetConversion `json:"conversion,omitempty"`
 
 	// Reason summarizes the recommendation in a short sentence.
 	Reason string `json:"reason"`

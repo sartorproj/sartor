@@ -179,6 +179,10 @@ paths:
           in: query
           description: Whether its autoscalers conflict with the recommendation.
           schema: {type: boolean}
+        - name: convertible
+          in: query
+          description: Whether at least one of its scaling targets is `convertible`.
+          schema: {type: boolean}
         - name: included
           in: query
           description: Whether it counts in the savings.
@@ -1657,6 +1661,8 @@ components:
             autoscalerConflicts:
               type: integer
               description: How many conflicts there are between its autoscalers and the recommendation.
+            autoscaling:
+              $ref: "#/components/schemas/Autoscaling"
             pullRequest:
               $ref: "#/components/schemas/PullRequest"
             gitOps:
@@ -1868,6 +1874,115 @@ components:
         lastTransitionTime: {type: string, format: date-time, nullable: true}
         reason: {type: string}
         message: {type: string}
+    Autoscaling:
+      type: object
+      description: |
+        What replacing the percentage targets for cpu and memory with fixed values
+        would allow, whether that is turned on or not. Absent when no HPA or
+        ScaledObject scales the workload on cpu or memory, and before the first analysis.
+      required: [utilizationTargets, cpuRequestFloor, targets]
+      properties:
+        utilizationTargets: {$ref: "#/components/schemas/UtilizationTargetMode"}
+        cpuRequestFloor: {$ref: "#/components/schemas/CPURequestFloor"}
+        targets:
+          type: array
+          items: {$ref: "#/components/schemas/AutoscalingTarget"}
+        containers:
+          type: array
+          description: |
+            The values that the containers would get with the conversion, only for the
+            resources whose targets are `convertible`. The recommendation has those
+            without it.
+          items:
+            type: object
+            required: [name, recommended]
+            x-go-type: autoscalingv1alpha1.ConversionContainer
+            x-go-type-import: *types
+            properties:
+              name: {type: string}
+              recommended: {$ref: "#/components/schemas/ContainerResources"}
+        savings:
+          type: object
+          description: |
+            How much lower the requests would be than they are now, for all replicas
+            together. It replaces the savings of the recommendation for these
+            resources and isn't added to them. Absent when nothing is `convertible` or
+            the replicas are unknown.
+          required: [replicas]
+          x-go-type-name: AutoscalingSavings
+          properties:
+            replicas: {type: integer, format: int32}
+            cpuCores: {type: number, format: double}
+            memoryGiB: {type: number, format: double}
+    AutoscalingTarget:
+      type: object
+      description: A cpu or memory target of an HPA or ScaledObject.
+      required: [autoscaler, resource, before, state]
+      properties:
+        autoscaler:
+          type: object
+          description: The object that has the target. For the HPA that KEDA generates, that is the ScaledObject.
+          required: [kind, name]
+          x-go-type-name: AutoscalerRef
+          properties:
+            kind: {type: string, description: "`HorizontalPodAutoscaler` or `ScaledObject`."}
+            name: {type: string}
+        resource: {type: string, enum: [cpu, memory]}
+        container:
+          type: string
+          description: Set when the target is for one container. Otherwise it is for the whole pod.
+        before: {$ref: "#/components/schemas/AutoscalingTargetValue"}
+        after:
+          allOf: [{$ref: "#/components/schemas/AutoscalingTargetValue"}]
+          description: The fixed value that stands for the same usage. Absent when it isn't known, and for `fixed`.
+        requestBase:
+          type: string
+          description: The request that the percentage refers to, of a whole running pod with its sidecars or of `container`.
+        state:
+          type: string
+          description: |
+            `convertible` when converting would allow a lower request, `notConvertible`
+            or `waiting` with a `reason`, `fixed` when it is a fixed value already, and
+            `converted` when the recommendation includes the conversion. This version
+            doesn't return `converted`, because it doesn't change autoscalers.
+          enum: [converted, convertible, notConvertible, waiting, fixed]
+        reason:
+          type: string
+          description: |
+            Not convertible: `ContainerWithoutRequest`, `VPAActive`,
+            `SeveralAutoscalers`, `OwnedByOtherTool`, `NotLowered` when the request
+            wouldn't go down, `LimitTooLow` when a limit or guardrail leaves too little
+            room, `FixedReplicas`, `UnsupportedKind`, `AgentTooOld` or `MetricsOnly`.
+            Waiting: `RolloutInProgress`, `Paused`, `NoRunningPods` or
+            `RequestNotConfirmed` when the numbers of the autoscaler don't confirm
+            `requestBase`. There can be others.
+        message: {type: string}
+    AutoscalingTargetValue:
+      type: object
+      description: One of the two is set.
+      x-go-type: autoscalingv1alpha1.TargetValue
+      x-go-type-import: *types
+      properties:
+        averageUtilization: {type: integer, format: int32, description: In percent of the request.}
+        averageValue: {type: string, description: "The usage per pod, such as `700m`."}
+    UtilizationTargetMode:
+      type: string
+      description: |
+        `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
+        `convert` replaces them with the amount they stand for, so that lower requests
+        don't change when the workload scales. This version only shows the result and
+        doesn't write it to Git.
+      enum: [keep, convert]
+      x-go-type: autoscalingv1alpha1.UtilizationTargetMode
+      x-go-type-import: *types
+    CPURequestFloor:
+      type: string
+      description: |
+        `scalingPoint` keeps the cpu request at or above the usage at which pods are
+        added, but not above the request now. `usage` sizes it from the usage only.
+      enum: [scalingPoint, usage]
+      x-go-type: autoscalingv1alpha1.CPURequestFloor
+      x-go-type-import: *types
     Autoscaler:
       type: object
       required: [kind]
@@ -2349,6 +2464,7 @@ components:
           maxItems: 64
           items: {type: string}
         recommendationPolicy: {$ref: "#/components/schemas/RecommendationPolicy"}
+        autoscaling: {$ref: "#/components/schemas/AutoscalingSettings"}
         minChangePercent:
           type: integer
           format: int32
@@ -2358,6 +2474,15 @@ components:
         cooldownPeriod:
           type: string
           description: The time between two pull requests for a workload, such as `7d`.
+    AutoscalingSettings:
+      x-go-type: policies.Autoscaling
+      x-go-type-import: *policies
+      type: object
+      additionalProperties: false
+      description: As `spec.autoscaling` of a Tailoring. Each value is decided on its own.
+      properties:
+        utilizationTargets: {$ref: "#/components/schemas/UtilizationTargetMode"}
+        cpuRequestFloor: {$ref: "#/components/schemas/CPURequestFloor"}
     RecommendationPolicy:
       x-go-type: policies.RecommendationPolicy
       x-go-type-import: *policies

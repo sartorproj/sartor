@@ -225,6 +225,9 @@ func matchesWorkload(p ListWorkloadsParams, w managed, s service.WorkloadSavings
 	if p.Conflicts != nil && *p.Conflicts != (s.AutoscalerConflicts > 0) || p.Included != nil && *p.Included != s.Included {
 		return false
 	}
+	if p.Convertible != nil && *p.Convertible != convertible(w.tailoring) {
+		return false
+	}
 	search := strings.ToLower(strings.TrimSpace(value(p.Search, "")))
 	return strings.Contains(strings.ToLower(w.Name), search) ||
 		!store.WithoutTailoring(w.tailoring) && strings.Contains(strings.ToLower(w.tailoring.Name), search)
@@ -252,6 +255,7 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 		},
 		Autoscalers:         s.AutoscalerKinds,
 		AutoscalerConflicts: s.AutoscalerConflicts,
+		Autoscaling:         autoscalingOf(t),
 		PullRequest:         service.PullRequestOf(t),
 		GitOps:              summary.GitOps,
 	}
@@ -280,6 +284,46 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 	}
 	if r := t.Status.ProfileRecommendation; r != nil {
 		out.ProfileFit = &ProfileFit{Pattern: r.Pattern, Strategy: r.Strategy, Confidence: r.Confidence, MatchesActive: r.MatchesActive}
+	}
+	return out
+}
+
+func convertible(t *autoscalingv1alpha1.Tailoring) bool {
+	s := t.Status.Scaling
+	return s != nil && s.Conversion != nil &&
+		slices.ContainsFunc(s.Conversion.Targets, func(t autoscalingv1alpha1.ConversionTarget) bool {
+			return t.State == autoscalingv1alpha1.TargetConvertible
+		})
+}
+
+func autoscalingOf(t *autoscalingv1alpha1.Tailoring) *Autoscaling {
+	if t.Status.Scaling == nil || t.Status.Scaling.Conversion == nil {
+		return nil
+	}
+	c := t.Status.Scaling.Conversion
+	out := &Autoscaling{
+		UtilizationTargets: c.UtilizationTargets, CPURequestFloor: c.CPURequestFloor,
+		Targets: make([]AutoscalingTarget, 0, len(c.Targets)), Containers: filled(c.Containers),
+	}
+	for _, t := range c.Targets {
+		target := AutoscalingTarget{
+			Autoscaler: AutoscalerRef{Kind: string(t.Kind), Name: t.Name},
+			Resource:   AutoscalingTargetResource(t.Resource), Container: optional(t.Container),
+			Before: t.Before, After: t.After, State: AutoscalingTargetState(t.State), Reason: optional(t.Reason), Message: optional(t.Message),
+		}
+		if t.RequestBase != nil {
+			target.RequestBase = new(t.RequestBase.String())
+		}
+		out.Targets = append(out.Targets, target)
+	}
+	if s := c.Savings; s != nil {
+		out.Savings = &AutoscalingSavings{Replicas: s.Replicas}
+		if s.CPU != nil {
+			out.Savings.CPUCores = new(s.CPU.AsApproximateFloat64())
+		}
+		if s.Memory != nil {
+			out.Savings.MemoryGiB = new(s.Memory.AsApproximateFloat64() / bytesPerGiB)
+		}
 	}
 	return out
 }
@@ -320,7 +364,7 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 		TargetFound: w.TargetFound, Ready: w.Ready, Analyzed: w.Analyzed, LastAnalysis: w.LastAnalysis, NextAnalysis: w.NextAnalysis,
 		ConsecutiveFailures: w.ConsecutiveFailures, Provisioning: w.Provisioning, Containers: w.Containers,
 		Replicas: w.Replicas, PodSecondsPerDay: w.PodSecondsPerDay, Savings: w.Savings, Confidence: w.Confidence,
-		Autoscalers: w.Autoscalers, AutoscalerConflicts: w.AutoscalerConflicts, PullRequest: w.PullRequest, GitOps: w.GitOps,
+		Autoscalers: w.Autoscalers, AutoscalerConflicts: w.AutoscalerConflicts, Autoscaling: w.Autoscaling, PullRequest: w.PullRequest, GitOps: w.GitOps,
 		Signals: w.Signals, ProfileFit: w.ProfileFit,
 
 		Conditions: status.Conditions, Scaling: status.Scaling, ProfileRecommendation: status.ProfileRecommendation,
