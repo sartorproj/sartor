@@ -43,6 +43,29 @@ const ControllerLease = "fd3f361c.sartorproj.io"
 // in the status of a Tailoring. They have the name of the Tailoring.
 const KindTailoringStatus = "TailoringStatus"
 
+// KindPodStarts is the kind of the objects with how long new pods of a workload took to
+// be ready.
+const KindPodStarts = "PodStarts"
+
+// PodStarts is the content of such an object.
+type PodStarts struct {
+	Starts []PodStart `json:"starts"`
+}
+
+// PodStart is one of them. It has no name, because nobody needs it.
+type PodStart struct {
+	// At is when the pod was created.
+	At            time.Time `json:"at"`
+	Seconds       int64     `json:"seconds"`
+	WaitedForNode bool      `json:"waitedForNode,omitempty"`
+}
+
+// PodStartsKey returns the key of the starts of a workload. No object in Kubernetes has
+// a name with a colon.
+func PodStartsKey(namespace, kind, name string) Key {
+	return Key{Group: "autoscaling.sartorproj.io", Kind: KindPodStarts, Namespace: namespace, Name: kind + ":" + name}
+}
+
 // What agents can do. A server uses only what an agent has.
 const (
 	CapabilitySnapshot    = "snapshot/v1"

@@ -19,6 +19,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `…/recommendation` | Current and recommended requests and limits, the p95 and p99 usage behind them, and how they were calculated. `applicable` says whether they can be written to Git, or `notApplicableReason` why not |
 | `…/history` | One recommendation for each day |
 | `…/metrics`, `…/forecast` | Usage of a container, measured and expected |
+| `…/scaling-forecast` | The [forecast of the cpu load](configuration.md#forecasting-the-load) of all pods together, the pods it needs, the load of the day before, and the checks of the last 90 days. Empty unless it is turned on |
 | `…/effective-settings` | The [settings](policies.md#what-wins) of a workload, where each value comes from, and what stops pull requests |
 | `…/override`, `/overrides` | [Overrides](policies.md#overrides). `PUT` creates or changes one, `DELETE` removes it |
 | `POST …/override:preview` | What an override would change |

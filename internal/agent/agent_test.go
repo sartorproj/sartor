@@ -851,7 +851,7 @@ func TestAgent_Status(t *testing.T) {
 	assert.Equal(t, "250m", got.Summary.Containers[0].Requests.Cpu().String())
 	assert.Equal(t, "1Gi", got.Summary.Containers[0].Limits.Memory().String())
 	assert.NotContains(t, got.Summary.Containers[0].Limits, corev1.ResourceCPU)
-	assert.Equal(t, metav1.ConditionTrue, got.Conditions[0].Status)
+	eventually(t, func() bool { return tailoring("web").Status.Conditions[0].Status == metav1.ConditionTrue }, "connected")
 
 	for want, change := range map[string]func(*agentv1.TailoringStatus){
 		"replaced":       func(r *agentv1.TailoringStatus) { r.Uid = "old" },
