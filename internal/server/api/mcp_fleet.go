@@ -31,7 +31,10 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/metrics/factory"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
@@ -92,6 +95,29 @@ func (h *Handler) tailoring(ctx context.Context, in getTailoringInput) (*autosca
 		names[i] = store.ClusterOf(&items[i])
 	}
 	return nil, fmt.Errorf("several clusters have one: set cluster to one of %s", strings.Join(names, ", "))
+}
+
+// scalingForecast returns what is known about the forecast of the cpu load, or nil.
+func (h *Handler) scalingForecast(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (*forecast.Report, error) {
+	if h.fleet == nil {
+		return nil, nil
+	}
+	w := t.TargetIdentity()
+	w.Cluster = cmp.Or(w.Cluster, store.ClusterOf(t))
+	reports, err := h.fleet.Forecasts(ctx, []policies.Workload{w})
+	report, ok := reports[w]
+	switch {
+	case errors.Is(err, database.ErrUnavailable):
+		return nil, nil
+	case err != nil || !ok:
+		return nil, err
+	}
+	if report.Replay != nil {
+		var prices service.SavingsPricing
+		h.service.AddDefaultPrices(ctx, &prices)
+		report.Replay.ExtraCost = service.ForecastCost(t, report.Replay, prices)
+	}
+	return &report, nil
 }
 
 // containerQuery is service.ContainerQuery for a workload in any cluster.

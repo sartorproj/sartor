@@ -204,8 +204,12 @@ func (h *handler) ListWorkloads(ctx context.Context, r ListWorkloadsRequestObjec
 		converted := service.BuildSavings(matching, prices)
 		list.ConvertedTotals = &converted.Totals
 	}
+	found := make([]managed, 0, len(page))
 	for _, row := range page {
-		list.Items = append(list.Items, workloadOf(row.managed, row.savings, prices))
+		list.Items, found = append(list.Items, workloadOf(row.managed, row.savings, prices)), append(found, row.managed)
+	}
+	if err := h.addForecasts(ctx, list.Items, found, prices); err != nil {
+		return nil, err
 	}
 	return list, nil
 }
@@ -353,7 +357,11 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 	}
 	var prices service.SavingsPricing
 	h.Service.AddDefaultPrices(ctx, &prices)
-	w := workloadOf(found, service.SavingsOf(found.tailoring, prices), prices)
+	one := []Workload{workloadOf(found, service.SavingsOf(found.tailoring, prices), prices)}
+	if err := h.addForecasts(ctx, one, []managed{found}, prices); err != nil {
+		return nil, err
+	}
+	w := one[0]
 	status := found.tailoring.Status
 	out := GetWorkload200JSONResponse{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,

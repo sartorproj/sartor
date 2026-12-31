@@ -79,6 +79,9 @@ type Collector struct {
 	// skip is true for objects that are never sent.
 	skip func(*unstructured.Unstructured) bool
 
+	// sink gets the objects of the reflector. Nil means the Collector itself.
+	sink cache.TransformingStore
+
 	mu      sync.Mutex
 	status  Status
 	objects map[agentlink.Key]*Item
@@ -226,6 +229,17 @@ func (c *Collector) item(obj *unstructured.Unstructured) (*Item, error) {
 		}
 	}
 	return i, nil
+}
+
+// itemWith returns an object that isn't one of the cluster.
+func itemWith(key agentlink.Key, version string, content []byte) (*Item, error) {
+	o := &agentv1.Object{Key: key.Proto(), Version: version, Content: content}
+	hash, err := hashOf(o)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", key, err)
+	}
+	o.Hash = hash[:]
+	return &Item{Key: key, Object: o, Stable: hash, Size: proto.Size(o)}, nil
 }
 
 func hashOf(o *agentv1.Object) ([sha256.Size]byte, error) {

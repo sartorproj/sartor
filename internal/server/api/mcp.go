@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
@@ -130,7 +131,8 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 		Description: "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected " +
 			"autoscalers, scaling summary, last analysis with the current and recommended values per container, " +
 			"pull request state) and the step-by-step explanation of how each recommended value was calculated, " +
-			"plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. " +
+			"plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource, and scalingForecast, " +
+			"whether the cpu load of a workload that KEDA scales can be forecast (only when that is turned on). " +
 			"status.lastAnalysis.explanation is returned in explanation instead of in status, and " +
 			"status.recommendationHistory is left out.",
 		InputSchema: mustInputSchema[getTailoringInput](h.withoutCluster),
@@ -360,6 +362,8 @@ type MCPTailoringDetail struct {
 	// GET /api/v1/tailorings/{namespace}/{name}/explanation.
 	Explanation    service.ExplanationResponse         `json:"explanation"`
 	AutoscalingFit *autoscalingv1alpha1.AutoscalingFit `json:"autoscalingFit,omitempty"`
+	// ScalingForecast is absent while the setting autoscaling.forecast is off.
+	ScalingForecast *forecast.Report `json:"scalingForecast,omitempty"`
 }
 
 func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, in getTailoringInput) (*mcp.CallToolResult, any, error) {
@@ -392,6 +396,10 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	// Chart data: up to 35 points an assistant would only pay tokens for.
 	status.RecommendationHistory = nil
+	scalingForecast, err := h.scalingForecast(ctx, t)
+	if err != nil {
+		return nil, nil, err
+	}
 	return nil, MCPTailoringDetail{
 		Cluster:        store.ClusterOf(t),
 		Name:           t.Name,
@@ -399,7 +407,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 		Spec:           t.Spec,
 		Status:         status,
 		Explanation:    explanation,
-		AutoscalingFit: explanation.AutoscalingFit,
+		AutoscalingFit: explanation.AutoscalingFit, ScalingForecast: scalingForecast,
 	}, nil
 }
 

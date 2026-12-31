@@ -123,6 +123,7 @@ type Fleet struct {
 
 	discoveries    discoveries
 	consolidations consolidations
+	loads          loadCache
 	// late is whether the last checkLate found something.
 	late bool
 }
@@ -167,6 +168,8 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "find the clusters with new nodes", syncEvery, f.syncConsolidations) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.checks()) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pullRequests()) })
+	running.Go(func() { f.repeat(ctx, "find the workloads to forecast", forecastSyncEvery, f.syncForecasts) })
+	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.forecasts()) })
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
 		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })

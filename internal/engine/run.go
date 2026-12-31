@@ -237,8 +237,7 @@ type gitAction int
 const (
 	// gitUntouched does nothing.
 	gitUntouched gitAction = iota
-	// gitCorrected only stops the open pull request from lowering values of
-	// containers that ran short.
+	// gitCorrected only raises values of the open pull request that are too low by now.
 	gitCorrected
 	// gitWritten writes the recommendation.
 	gitWritten
@@ -347,6 +346,9 @@ func below(a, b *resource.Quantity) bool { return a != nil && b != nil && a.Cmp(
 func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, d decision, logger logr.Logger) {
 	if d.log != "" {
 		logger.Info(d.log, d.details...)
+	}
+	if openChange(&t.Status) == nil {
+		e.setNeedsCheck(t, "")
 	}
 	switch d.git {
 	case gitUntouched:
