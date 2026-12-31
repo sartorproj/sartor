@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,6 +42,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/recommender/runtimecap"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -487,4 +489,14 @@ workloads:
 		assert.Contains(t, got, want)
 	}
 	assert.NotContains(t, got, "secret")
+	for field := range reflect.TypeFor[autoscalingv1alpha1.AppliedResources]().Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "" || name == "metadata" {
+			continue
+		}
+		u.Object[name] = "sent"
+		i, err := c.item(u)
+		require.NoError(t, err)
+		assert.Contains(t, content(t, i), `"`+name+`":"sent"`)
+	}
 }
