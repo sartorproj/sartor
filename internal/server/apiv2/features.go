@@ -117,6 +117,12 @@ var features = []feature{
 		}
 		return ""
 	}},
+	{"approvals", func(h *handler) string {
+		if !h.canApprove() {
+			return "Nobody can approve changes, because people can't sign in"
+		}
+		return ""
+	}},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {

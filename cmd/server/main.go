@@ -237,7 +237,8 @@ func main() {
 	analyses := agentSettings.newFleet(agentServer, fleet.Options{
 		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Own: ownStore,
 		Cluster: clusterName, TargetKinds: targetKinds, Log: ctrl.Log.WithName("analysis"),
-		Discovery: discovery, Scan: apiHandler.Service().ScanWith, NodePrices: apiHandler.Service().NodePrices,
+		Discovery: discovery, Scan: apiHandler.Service().ScanWith,
+		NodePrices: apiHandler.Service().NodePrices, People: people,
 	})
 	apiHandler.SetFleet(analyses)
 	if db != nil {

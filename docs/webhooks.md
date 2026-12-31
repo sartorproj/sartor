@@ -63,6 +63,9 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `override.create`, `override.update`, `override.delete` | The same for the override of a workload |
 | `alert.logs_read` | Somebody read the [logs of an alert](agent.md#logs-for-alerts). `details` has the containers and how many lines, never the text |
 | `fix.propose` | Somebody asked for the [fix of an alert](alerts.md#fixes). `details` has the alert, the values before and after, and the change |
+| `approval.requested` | A change waits for an [approval](policies.md#approvals). `details` has everything it would write, who asked for it, and in `ruleChanges` who changed the policies and the override that can be the cause. `requesterUnknown` is true when one of them used a key whose person nobody knows. `operationId` is the id of the change |
+| `approval.approve`, `approval.reject` | Somebody decided about it |
+| `approval.ended` | A request or an approval ended without being used, for example because it expired. `details.message` says why |
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |

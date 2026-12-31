@@ -26,6 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -40,8 +42,9 @@ import (
 type GitLog interface {
 	// Begin is called before Git is asked for anything, with correction when only an
 	// open pull request is corrected. After an error nothing is written; a
-	// *NotAllowedError says that this is how it should be.
-	Begin(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool) (Begun, error)
+	// *NotAllowedError says that this is how it should be. Begin can put other values into
+	// req, which are written then.
+	Begin(ctx context.Context, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool) (Begun, error)
 	// End is called with the error of Begin or of the write. It returns when to try again, or the zero time
 	// for the next analysis.
 	End(ctx context.Context, err error) time.Time
@@ -58,27 +61,33 @@ type Begun struct {
 }
 
 // NotAllowedError means that nothing may be written to Git any more.
-type NotAllowedError struct{ Blocked }
+type NotAllowedError struct {
+	Blocked
+	// CloseLow is more than 0 when the open pull request has to be closed if it raises values by
+	// this percentage too little, or lowers those of containers that ran short.
+	CloseLow int32
+}
 
 func (e *NotAllowedError) Error() string { return e.Message }
 
-// ApplyToGit is writeback.Apply for the Git provider of the Atelier.
+// ApplyToGit is writeback.Apply for the Git provider of the Atelier. req has what was written
+// afterwards.
 func (e *Engine) ApplyToGit(
-	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request,
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req *writeback.Request,
 ) (*writeback.Result, error) {
 	return e.writeToGit(ctx, t, atelier, req, false, func(p provider.Provider, unfinished time.Time) (*writeback.Result, error) {
-		if err := e.checkController(ctx, p, t, atelier, req); err != nil {
+		if err := e.checkController(ctx, p, t, atelier, *req); err != nil {
 			return nil, err
 		}
 		if !unfinished.IsZero() {
-			if lost, err := lostPullRequest(ctx, p, t, req, unfinished); lost != nil || err != nil {
+			if lost, err := lostPullRequest(ctx, p, t, *req, unfinished); lost != nil || err != nil {
 				if lost != nil && req.Raise != nil {
 					lost.Raised = req.Updates
 				}
 				return lost, err
 			}
 		}
-		return writeback.Apply(ctx, p, req)
+		return writeback.Apply(ctx, p, *req)
 	})
 }
 
@@ -105,7 +114,7 @@ func (e *Engine) checkController(
 	if pr == nil || !writer.SameTarget(writer.DescribedTarget(pr.Body), req.TargetName()) {
 		return nil
 	}
-	return &NotAllowedError{Blocked{Reason: ReasonControllerPullRequest, Message: fmt.Sprintf(
+	return &NotAllowedError{Blocked: Blocked{Reason: ReasonControllerPullRequest, Message: fmt.Sprintf(
 		"Recommendations calculated but nothing written to Git: %s (%s) on the branch %s, which a Sartor controller opened, is still open. "+
 			"Merge or close it", provider.WordingFor(req.Provider).Numbered(pr.Number), pr.URL, controllerBranch(t, atelier))}}
 }
@@ -142,7 +151,7 @@ func lostPullRequest(
 
 // writeToGit calls write, unless the GitLog refuses that.
 func (e *Engine) writeToGit(
-	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request, correction bool,
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req *writeback.Request, correction bool,
 	write func(p provider.Provider, unfinished time.Time) (*writeback.Result, error),
 ) (*writeback.Result, error) {
 	attempt := func(unfinished time.Time) (*writeback.Result, error) {
@@ -163,12 +172,95 @@ func (e *Engine) writeToGit(
 	if err == nil {
 		result.ChangeID = begun.ChangeID
 	}
+	if refused := (*NotAllowedError)(nil); errors.As(err, &refused) && refused.CloseLow > 0 {
+		e.closeLow(ctx, t, atelier, *req, refused)
+	}
 	if again := e.GitLog.End(ctx, err); !again.IsZero() {
 		if next := t.Status.NextAnalysisTime; next == nil || again.Before(next.Time) {
 			t.Status.NextAnalysisTime = &metav1.Time{Time: again}
 		}
 	}
 	return result, err
+}
+
+const (
+	notToMerge      = "Don't merge"
+	outdatedWarning = "The description of"
+
+	// lowPercent is how much too low an open pull request has to be at least to be closed, unless
+	// the Atelier has a smaller MinChangePercent.
+	lowPercent = 10
+)
+
+// CloseLowPercent returns how much too low, in percent, an open pull request has to be to be closed.
+func CloseLowPercent(atelier *autoscalingv1alpha1.Atelier) int32 {
+	return max(min(MinChangePercent(atelier), lowPercent), 1)
+}
+
+// closeLow closes the open pull request if merging it would leave the workload with too little,
+// and adds what became of it to the message of refused.
+func (e *Engine) closeLow(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request, refused *NotAllowedError,
+) {
+	number := provider.WordingFor(req.Provider).Numbered(t.Status.PRNumber)
+	var closed *provider.PullRequest
+	err := e.GitLog.Read(ctx, func() error {
+		p, err := e.GitProvider(ctx, atelier)
+		if err != nil {
+			return err
+		}
+		closed, err = writeback.CloseLow(ctx, p, req, refused.CloseLow)
+		return err
+	})
+	switch {
+	case err != nil:
+		problem := fmt.Sprintf("%s %s: its values are too low by now, and it could not be closed: %v", notToMerge, number, err)
+		refused.Message += ". " + problem
+		e.setNeedsCheck(t, problem)
+	case closed != nil:
+		RecordPullRequestState(&t.Status, closed, req.Provider)
+		t.Status.PRState = autoscalingv1alpha1.PRStateClosed
+		// Its values were never enough, so nothing waits for their cooldown.
+		t.Status.LastPRUpdateTime = nil
+		e.setNeedsCheck(t, "")
+		refused.Message += fmt.Sprintf(". Sartor closed %s, whose values are too low by now", number)
+		if closed.Warning != "" {
+			refused.Message += ", but " + closed.Warning
+		}
+	}
+}
+
+// withdrawWarning removes what CloseLow has written into the description of the open pull request
+// when its values aren't too low any more. It returns what is wrong when that didn't work.
+func (e *Engine) withdrawWarning(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier,
+	live map[string]autoscalingv1alpha1.ResourceRequirements, logger logr.Logger,
+) (problem string) {
+	check := meta.FindStatusCondition(t.Status.Conditions, ConditionTypePRNeedsCheck)
+	if e.GitLog == nil || openChange(&t.Status) == nil || check == nil ||
+		!strings.HasPrefix(check.Message, notToMerge) && !strings.HasPrefix(check.Message, outdatedWarning) {
+		return ""
+	}
+	req, _, err := e.PrepareWriteBack(ctx, t, atelier, live, logger)
+	if err != nil {
+		return check.Message
+	}
+	if writeback.OpenTooLow(req, CloseLowPercent(atelier)) {
+		return ""
+	}
+	err = e.GitLog.Read(ctx, func() error {
+		p, err := e.GitProvider(ctx, atelier)
+		if err != nil {
+			return err
+		}
+		return writeback.WithdrawWarning(ctx, p, req)
+	})
+	if err != nil {
+		return fmt.Sprintf("%s %s says that its values are too low, which isn't so any more, and it could not be changed: %v",
+			outdatedWarning, provider.WordingFor(req.Provider).Numbered(t.Status.PRNumber), err)
+	}
+	e.setNeedsCheck(t, "")
+	return ""
 }
 
 func (e *Engine) recordNotAllowed(t *autoscalingv1alpha1.Tailoring, err error) bool {
@@ -180,22 +272,31 @@ func (e *Engine) recordNotAllowed(t *autoscalingv1alpha1.Tailoring, err error) b
 	return true
 }
 
-// ProposedChange returns the record of a change of t that has no pull request yet. It has the
-// signals from before the change as well: when the server is killed, nothing else keeps them.
-func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now time.Time) autoscalingv1alpha1.ChangeRecord {
-	r := autoscalingv1alpha1.ChangeRecord{
-		Target: req.Workload.DeepCopy(), Provider: req.Provider, CreatedAt: metav1.NewTime(now),
-		Before: []autoscalingv1alpha1.ContainerResourcesRecord{}, Written: []autoscalingv1alpha1.ContainerResourcesRecord{},
-	}
-	for _, u := range req.Updates {
-		before := req.Live[u.ContainerName]
-		r.Before = append(r.Before, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: *before.DeepCopy()})
-		r.Written = append(r.Written, autoscalingv1alpha1.ContainerResourcesRecord{
+// RecordsOf returns what the containers of updates have, and what they get.
+func RecordsOf(
+	updates []writer.ResourceUpdate, live map[string]autoscalingv1alpha1.ResourceRequirements,
+) (before, written []autoscalingv1alpha1.ContainerResourcesRecord) {
+	before = make([]autoscalingv1alpha1.ContainerResourcesRecord, 0, len(updates))
+	written = make([]autoscalingv1alpha1.ContainerResourcesRecord, 0, len(updates))
+	for _, u := range updates {
+		had := live[u.ContainerName]
+		before = append(before, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: *had.DeepCopy()})
+		written = append(written, autoscalingv1alpha1.ContainerResourcesRecord{
 			Name: u.ContainerName, ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
 				Requests: mergeWritten(nil, u.Requests), Limits: mergeWritten(nil, u.Limits),
 			},
 		})
 	}
+	return before, written
+}
+
+// ProposedChange returns the record of a change of t that has no pull request yet. It has the
+// signals from before the change as well: when the server is killed, nothing else keeps them.
+func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now time.Time) autoscalingv1alpha1.ChangeRecord {
+	r := autoscalingv1alpha1.ChangeRecord{
+		Target: req.Workload.DeepCopy(), Provider: req.Provider, CreatedAt: metav1.NewTime(now),
+	}
+	r.Before, r.Written = RecordsOf(req.Updates, req.Live)
 	addFix(&r, req)
 	if req.Autoscaler != nil {
 		r.Autoscaling = req.Autoscaler.Converted.DeepCopy()

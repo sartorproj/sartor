@@ -386,7 +386,7 @@ func (e *Engine) WriteRaise(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request,
 	save func(change func(*autoscalingv1alpha1.Tailoring)) error,
 ) (*writeback.Result, error) {
-	result, err := e.ApplyToGit(ctx, t, atelier, req)
+	result, err := e.ApplyToGit(ctx, t, atelier, &req)
 	if err != nil {
 		return nil, err
 	}
