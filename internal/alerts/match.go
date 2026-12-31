@@ -78,6 +78,19 @@ const (
 	exported = "exported_"
 )
 
+// subjectLabels are all that subjectOf looks at.
+var subjectLabels = func() []string {
+	list := make([]string, 0, 7+len(workloadLabels))
+	list = append(list, labelJob)
+	for _, name := range []string{labelNamespace, labelPod, labelContainer} {
+		list = append(list, name, exported+name)
+	}
+	for _, l := range workloadLabels {
+		list = append(list, l.label)
+	}
+	return list
+}()
+
 // exporters are programs that measure others. Their own pod says nothing about those.
 var exporters = []string{"kube-state-metrics", "node-exporter"}
 
