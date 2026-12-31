@@ -25,10 +25,13 @@ if [ -z "$context" ]; then
   echo "Contexts. The one with * is the current one, which doesn't have to be the right one:"
   current=$(kubectl config current-context 2>/dev/null)
   kubectl config get-contexts -o name | while read -r name; do
-    mark=" "; [ "$name" = "$current" ] && mark="*"
-    echo "$mark $name"
+    mark=" "
+    [ "$name" = "$current" ] && mark="*"
+    server=$(kubectl config view --context "$name" --minify -o jsonpath='{.clusters[0].cluster.server}')
+    echo "$mark $name  $server"
   done
-  echo "Ask which one to use, then run this again with --context."
+  echo "Two contexts can be the same cluster, for example through two tunnels to a local one."
+  echo "Say which one to use, then run this again with --context."
   exit 0
 fi
 
@@ -62,7 +65,20 @@ if ! nodes=$(k version 2>&1); then
   exit 1
 fi
 grep '^Server Version' <<<"$nodes"
-echo "nodes:   $(k get nodes -o name 2>/dev/null | wc -l | tr -d ' ')"
+who=$(k auth whoami -o jsonpath='{.status.userInfo.username}' 2>/dev/null)
+echo "signed in as $who"
+if node_names=$(k get nodes -o name 2>/dev/null); then
+  echo "nodes:   $(wc -l <<<"$node_names" | tr -d ' ')"
+else
+  echo "nodes:   no right to list them"
+fi
+cluster_uid=$(k get namespace kube-system -o jsonpath='{.metadata.uid}' 2>/dev/null)
+[ -z "$cluster_uid" ] || echo "kube-system UID: $cluster_uid  (the same UID means the same cluster)"
+if storage=$(k get storageclass -o jsonpath='{range .items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{"\n"}{end}' 2>/dev/null); then
+  if [ -n "$storage" ]; then echo "default StorageClass: $storage"; else echo "default StorageClass: none. The database needs one."; fi
+else
+  echo "default StorageClass: unknown, no right to list them."
+fi
 
 echo
 echo "## Permissions needed to install into $ns"
@@ -134,9 +150,9 @@ k get services -A -o go-template='{{range .items}}{{$n := .metadata}}{{range .sp
 
 echo
 echo "## Tools that install from Git"
-if ! definitions=$(k get customresourcedefinitions -o name 2>/dev/null); then
-  definitions=""
-  echo "No right to list the kinds of resources."
+if definitions=$(k get customresourcedefinitions -o name 2>/dev/null); then
+  tools=$(grep -E '/(applications\.argoproj\.io|helmreleases\.helm\.toolkit\.fluxcd\.io|kustomizations\.kustomize\.toolkit\.fluxcd\.io|stages\.kargo\.akuity\.io)$' <<<"$definitions" | sed -e 's/.*applications\.argoproj.*/Argo CD/' -e 's/.*fluxcd.*/Flux/' -e 's/.*kargo.*/Kargo/' | sort -u)
+  echo "${tools:-None found.}"
+else
+  echo "Unknown: no right to list the kinds of resources, so Argo CD or Flux could be there."
 fi
-tools=$(grep -E '/(applications\.argoproj\.io|helmreleases\.helm\.toolkit\.fluxcd\.io|kustomizations\.kustomize\.toolkit\.fluxcd\.io|stages\.kargo\.akuity\.io)$' <<<"$definitions" | sed -e 's/.*applications\.argoproj.*/Argo CD/' -e 's/.*fluxcd.*/Flux/' -e 's/.*kargo.*/Kargo/' | sort -u)
-echo "${tools:-None found.}"

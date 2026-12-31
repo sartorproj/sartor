@@ -85,7 +85,8 @@ func TestLook_AsksForTheContext(t *testing.T) {
 	})
 	out, err := exec.Command("bash", scriptPath("look.sh")).CombinedOutput()
 	require.NoError(t, err)
-	assert.Contains(t, string(out), "  one\n* two\n")
+	assert.Contains(t, string(out), "  one ")
+	assert.Contains(t, string(out), "* two ")
 	assert.NotContains(t, read(t, arguments), "get nodes")
 }
 

@@ -7,7 +7,7 @@ helm show chart CHART                          # the newest version
 helm show values CHART --version VERSION       # its values
 ```
 
-`CHART` is `oci://ghcr.io/sartorproj/charts/sartor`, unless the user has a copy. Take the newest version, and use the same one for all commands until the user wants an update.
+`CHART` is `oci://ghcr.io/sartorproj/charts/sartor`, unless the user has a copy. Take the newest version, and use the same one for all commands until the user wants an update. With a copy, leave out `--version`.
 
 If a value isn't there, this version can't do it. Say so and offer an update. Don't look for another way: the chart refuses values that it doesn't know.
 
@@ -26,7 +26,9 @@ ui:
   enabled: true
 ```
 
-It only reads. If the comments of the values, or an error of Helm, say that the modes need newer images, read [Images](https://github.com/sartorproj/sartorproj-helm#images) and ask the user which build to use.
+It only reads. Quote every image tag: a tag of only digits, or like `12e4567`, becomes a number in YAML without quotes.
+
+If the comments of the values, or an error of Helm, say that the modes need newer images, read [Images](https://github.com/sartorproj/sartorproj-helm#images) and ask the user which build to use.
 
 ## Chart values
 
@@ -54,6 +56,7 @@ It only reads. If the comments of the values, or an error of Helm, say that the 
 | `agent.collectNodes.enabled` | What keeps nodes running | off |
 | `agent.oomPatching.enabled` | **Raises the memory of workloads** that ran out of it. The agent can then change all of them | off |
 | `ui.enabled` | The UI | off |
+| `ui.image.tag` | The build of the UI | the release |
 | `integrations.existingSecret` | The Secret with the variables below | |
 
 ## Flags
@@ -101,6 +104,7 @@ Never add other keys that begin with `SARTOR_`: the chart sets those of the data
 
 ```bash
 helm --kube-context CONTEXT history sartor -n sartor-system --max 3
+helm --kube-context CONTEXT upgrade sartor CHART --version VERSION -n sartor-system -f sartor-values.yaml --dry-run=server --hide-secret > /dev/null && echo ok
 helm --kube-context CONTEXT upgrade sartor CHART --version VERSION -n sartor-system -f sartor-values.yaml --wait --timeout 10m
 ```
 
