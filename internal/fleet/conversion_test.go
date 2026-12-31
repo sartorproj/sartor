@@ -42,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 const (
@@ -396,4 +397,33 @@ func TestConversion_RateLimit(t *testing.T) {
 	assert.Equal(t, sizing.ReasonGitUnavailable, target.Reason)
 	assert.EqualValues(t, 1, git.asked.Load())
 	assert.Equal(t, "200m", cpuRequest(t, s.now()), "today's request stays until the target is known")
+}
+
+// TestConversion_Apply lets somebody write it who sees the target before.
+func TestConversion_Apply(t *testing.T) {
+	s := newScaled(t, true)
+	s.exec("DELETE FROM policies")
+	s.policy("all", strings.Replace(convertAll, `"priority": 1`, `"priority": 1, "mode": "recommend"`, 1))
+	s.sync(s.server)
+	stop := s.analyze(s.server)
+	target := conversionTarget(t, s.now())
+	stop()
+	assert.Equal(t, autoscalingv1alpha1.TargetConvertible, target.State, "nothing may be written yet")
+	require.Empty(t, s.git.PullRequests())
+
+	s.exec("DELETE FROM policies")
+	s.policy("all", convertAll)
+	stop = s.analyze(s.server)
+	defer stop()
+	s.track(s.server)
+	s.after(7*time.Hour, "not converted", func(s *autoscalingv1alpha1.TailoringStatus) bool { return s.PRNumber != 0 })
+	a := &asking{fixture: s.fixture, server: s.server, git: s.git, east: s.east}
+	plan := a.apply(false)
+	assert.Equal(t, service.ResultPlanned, plan.Result, plan.Message)
+	require.NotNil(t, plan.Autoscaling)
+	assert.Equal(t, hpaFile, plan.Autoscaling.Path)
+	assert.Equal(t, "100m", plan.Autoscaling.Targets[0].After.AverageValue.String())
+	got := a.apply(true)
+	assert.Equal(t, service.ResultApplied, got.Result, got.Message)
+	assert.Equal(t, "Unchanged", got.Outcome)
 }

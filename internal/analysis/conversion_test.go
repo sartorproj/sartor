@@ -681,6 +681,7 @@ func TestConversion_Properties(t *testing.T) {
 			}
 			assert.Less(t, after, before)
 			injected := total - before
+			assertNoLaterScaling(t, target, total, total-before+after)
 			if !unlimited {
 				assert.GreaterOrEqual(t, limits+step, 1.2*(point-injected), "%s of %+v: %v", res, containers, recommended(conv))
 			}
@@ -690,6 +691,20 @@ func TestConversion_Properties(t *testing.T) {
 		}
 	}
 	assert.Greater(t, convertible, 500, "the random workloads are useful")
+}
+
+// assertNoLaterScaling checks that pods aren't added at a higher usage than now
+// when only the target or only the requests of a conversion are live. The
+// requests of the pods go from old to new.
+func assertNoLaterScaling(t *testing.T, target autoscalingv1alpha1.ConversionTarget, old, new float64) {
+	t.Helper()
+	share, fixed := float64(*target.Before.AverageUtilization)/100, target.After.AverageValue.AsApproximateFloat64()
+	now, slack := share*old, 0.001
+	if target.Resource == "memory" {
+		slack = 1 << 20
+	}
+	assert.InDelta(t, now, fixed, slack, "with only the target, and with both")
+	assert.LessOrEqual(t, share*new, now, "with only the requests")
 }
 
 // assertAdopted checks that turning the conversion on recommends what was shown

@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
@@ -222,6 +223,8 @@ type ApplyItem struct {
 	// Message explains a skip or a failure.
 	Message string           `json:"message,omitempty"`
 	Changes []ResourceChange `json:"changes,omitempty"`
+	// Autoscaling has the scaling targets that the same commit converts.
+	Autoscaling *autoscalingv1alpha1.ChangeAutoscaling `json:"autoscaling,omitempty"`
 	// Confidence is unset when the workload is skipped for its state.
 	Confidence *Confidence `json:"confidence,omitempty"`
 	// Notes lists per container what the LimitRange changed in the plan.
@@ -454,6 +457,10 @@ func (s *Service) Apply(
 			continue
 		}
 		item.Changes, item.Confidence = planChanges(plan, liveFromAnalysis(w.Tailoring)), confidenceOf(t)
+		edit := w.request.Autoscaler
+		if edit != nil {
+			item.Autoscaling = edit.Converted
+		}
 		if len(plan.Notes) > 0 {
 			item.Notes = plan.Notes
 		}
@@ -467,7 +474,9 @@ func (s *Service) Apply(
 			skip(item, SkipRanShort, "the containers ran short of cpu or memory, and a safety rail or LimitRange would lower their values (see notes)")
 			continue
 		}
-		if len(item.Changes) == 0 {
+		if len(item.Changes) == 0 && edit != nil && len(edit.Edits) > 0 {
+			item.Message = "the scaling targets in the open pull request change, and no request or limit does"
+		} else if len(item.Changes) == 0 {
 			skip(item, SkipNoChange, "after the safety rails and maxChangePercent, the values equal the current ones")
 			continue
 		}
@@ -513,13 +522,17 @@ func applyRecorded(
 	ctx context.Context, log *audit.Log, apply func(context.Context, plannedWrite, *ApplyItem), w plannedWrite, item *ApplyItem,
 ) {
 	target := item.Target
+	planned := map[string]any{"tailoring": item.Tailoring, "changes": item.Changes}
+	if item.Autoscaling != nil {
+		planned["autoscaling"] = item.Autoscaling
+	}
 	operation, err := log.Begin(ctx, audit.Event{
 		Action: audit.RecommendationApply,
 		Object: audit.Object{
 			Type: audit.TypeWorkload, Cluster: target.Cluster, Namespace: target.Namespace,
 			Group: target.Group, Kind: target.Kind, Name: target.Name, Component: target.Component,
 		},
-		Details: map[string]any{"tailoring": item.Tailoring, "changes": item.Changes},
+		Details: planned,
 	})
 	if err != nil {
 		item.Result, item.Message = ResultFailed, "nothing was written: "+err.Error()
@@ -586,7 +599,8 @@ func (s *Service) applyInFleet(ctx context.Context, w plannedWrite, item *ApplyI
 		if err != nil {
 			return fmt.Errorf("nothing was written: %w", err)
 		}
-		if !slices.Equal(planChanges(plan, liveFromAnalysis(now.Tailoring)), item.Changes) {
+		if !slices.Equal(planChanges(plan, liveFromAnalysis(now.Tailoring)), item.Changes) ||
+			!equality.Semantic.DeepEqual(req.Autoscaler, w.request.Autoscaler) {
 			return errors.New("nothing was written: there is a new analysis or another policy since the plan was made; call again")
 		}
 		result, err := now.Engine.ApplyToGit(ctx, now.Tailoring, now.Atelier, req)
