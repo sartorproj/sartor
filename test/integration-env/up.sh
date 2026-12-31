@@ -69,6 +69,9 @@ case "$part" in
   kargo)
     cert_manager=$(manifest "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER_VERSION/cert-manager.yaml" "$CERT_MANAGER_SHA256")
     argocd=$(manifest "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/core-install.yaml" "$ARGOCD_SHA256")
+    # The same image from Docker Hub: this mirror refuses runners that share an
+    # address with too many others.
+    sed -i 's|public.ecr.aws/docker/library/|docker.io/library/|' "$argocd"
     kubectl apply -f "$cert_manager" >/dev/null
     kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     # The CRDs are too large for client-side apply.
