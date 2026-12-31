@@ -363,7 +363,8 @@ func TestViewerWrites(t *testing.T) {
 		var writes []string
 		for template, item := range c.spec.Paths.Map() {
 			for method, op := range item.Operations() {
-				if method != http.MethodGet {
+				// Services that send alerts have no key.
+				if method != http.MethodGet && op.OperationID != "receiveAlerts" {
 					writes = append(writes, op.OperationID)
 					path := values.Replace(template)
 					c.problemOf(c.sendBody(method, path, body[method], key...), path, http.StatusForbidden, auth.CodeForbidden)

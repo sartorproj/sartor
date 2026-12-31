@@ -92,8 +92,10 @@ func (h *handler) unavailable(operation string, needed access.Permission) error 
 			return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeAgentsRequired,
 				Detail: "Agents can't connect to this server: it was started without --agent-ca-dir"}
 		}
+	case operation == "TestIntegration":
+		return nil // It works without a database.
 	case h.Database == nil:
-		return needsDatabase("Policies, access rules, audit events and webhooks")
+		return needsDatabase("Policies, access rules, audit events, webhooks, alert routes and messages")
 	}
 	return nil
 }

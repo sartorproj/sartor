@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -37,6 +38,9 @@ const (
 	// maxRoleHeader is set by a proxy that adds its own API key to the
 	// requests of others, so that they can't do everything the key can.
 	maxRoleHeader = "X-Sartor-Max-Role"
+	// PathReceivers is where services send alerts, followed by the name of one. They
+	// have no API key: the handler checks what they sign or send themselves with.
+	PathReceivers = PathV2 + "/alert-receivers/"
 	keyQueryParam = "api_key"
 )
 
@@ -137,7 +141,7 @@ type refusal struct {
 func Middleware(keys Keys, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Skip auth for health endpoints
-		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || toReceiver(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -163,6 +167,14 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 		}
 	})
 }
+
+// toReceiver is exact about the path, so that nothing else can be reached this way.
+func toReceiver(r *http.Request) bool {
+	name, ok := strings.CutPrefix(r.URL.Path, PathReceivers)
+	return ok && r.Method == http.MethodPost && r.URL.RawPath == "" && receiverRE.MatchString(name)
+}
+
+var receiverRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 // operationV1 returns the path without the names in it, which anybody can choose.
 func operationV1(path string) string {
