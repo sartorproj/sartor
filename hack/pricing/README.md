@@ -1,13 +1,13 @@
 # Built-in prices
 
-This command generates [`internal/pricing/prices.json`](../../internal/pricing/prices.json), the price per CPU core and per GiB of memory that the savings endpoints use with `pricingProvider`, and [`internal/pricing/gpu_machines.json`](../../internal/pricing/gpu_machines.json), the prices of [machines with GPUs](#machines-with-gpus). Run it from the repository root, then review the diff:
+This command generates [`internal/pricing/prices.json`](../../internal/pricing/prices.json), the price per CPU core and per GiB of memory that the savings endpoints use with `pricingProvider`, [`internal/pricing/gpu_machines.json`](../../internal/pricing/gpu_machines.json), the prices of [machines with GPUs](#machines-with-gpus), and [`internal/pricing/node_families.json`](../../internal/pricing/node_families.json), the prices of [all machines](#all-machines). Run it from the repository root, then review the diff:
 
 ```bash
 go run ./hack/pricing
 go test ./hack/pricing ./internal/pricing ./internal/gpu
 ```
 
-It downloads about 6 GB of AWS price lists for each of the two files (filtered on the fly, nothing is stored) and needs no credentials. `-out=` or `-gpu-out=` without a value skips one file. It doesn't write a file when a provider cannot be read, and prints the regions it leaves out.
+It downloads about 6 GB of AWS price lists for each of the three files (filtered on the fly, nothing is stored) and needs no credentials. `-out=`, `-gpu-out=` or `-node-out=` without a value skips one file. It doesn't write a file when a provider cannot be read, and prints the regions it leaves out.
 
 ## Sources
 
@@ -58,3 +58,21 @@ Left out:
 - Google Cloud `a2` and `a3` outside `us-central1`: the page only has Flex-start, spot and commitment prices for them there
 
 To add a machine type, add a line to `gpu_machines.csv`. A new GPU model also needs an entry in [`internal/gpu/models.json`](../../internal/gpu/models.json), with the figures of its data sheet.
+
+## All machines
+
+`node_families.json` has the on-demand Linux prices of the machines that a node can be, for [nodes that can't be removed](../../docs/consolidation.md#prices). To update only this file:
+
+```bash
+go run ./hack/pricing -out= -gpu-out=
+```
+
+| Provider | Source |
+|----------|--------|
+| AWS | The EC2 price list above, all instance types |
+| Azure | The Retail Prices API above, all sizes that start with `Standard_` |
+| Google Cloud | The pages [general-purpose](https://cloud.google.com/products/compute/pricing/general-purpose), [compute-optimized](https://cloud.google.com/products/compute/pricing/compute-optimized), [memory-optimized](https://cloud.google.com/products/compute/pricing/memory-optimized) and [storage-optimized](https://cloud.google.com/products/compute/pricing/storage-optimized), "Default" price per hour |
+
+There are tens of thousands of prices, but within a family a machine that is twice as large nearly always costs twice as much. So the file has one price per unit of size for a family (`m7i.*`, `standard_d*s_v5`, `n4-standard-*`): the one that is right for most of its sizes. A family only gets one when it is within 1% of the list price for more than half of its sizes. Every type that is further away, or whose name has no size, has its own entry with its list price. `MachineFamily` in `internal/pricing/families.go` splits the names.
+
+Left out: spot, low-priority, Windows, dedicated hosts and sole-tenant nodes, Azure Cloud Services, and Google Cloud machines that are only on other pages, such as custom machine types. Google Cloud machines with GPUs have their price from `gpu_machines.json`.
