@@ -67,7 +67,7 @@ func (f *Fixer) Propose(ctx context.Context, id, version string) (*history.Chang
 	if err != nil {
 		return nil, err
 	}
-	sending := fix.State == Pending && fix.Reason == "Sending"
+	running := fix.State == Pending && fix.Reason == sending
 	switch {
 	case fix.State == NotPossible || fix.State == Blocked:
 		return nil, &NotPossibleError{fix.Message}
@@ -75,7 +75,7 @@ func (f *Fixer) Propose(ctx context.Context, id, version string) (*history.Chang
 		return nil, ErrChanged
 	case fix.State == AlreadyOpen && change != nil:
 		return change, nil
-	case sending:
+	case running:
 		return f.await(ctx, id, version, nil)
 	case fix.State != Ready:
 		return nil, ErrChanged

@@ -71,12 +71,13 @@ This always needs an API key, also on a server that has none yet. It is in the [
 | `notPossible` | More resources aren't known to help, and `message` says why. After a fix was merged, `outcome` says whether it helped |
 
 - **Memory:** the limit that the container had when it was killed, and 20% more. What it used is no help, because the kernel stops it at the limit, so nobody knows how much it wanted. If that isn't enough, the next kill gives another fix.
-- **CPU:** the limit at which it was slowed down, and 50% more, if that happened in at least 25% of the time.
+- **CPU:** the limit at which it was slowed down, and 50% more, if that happened in at least 25% of the time. In the first 6 minutes of an alert the metrics may not have counted a kill yet, so Sartor waits with this one.
 - **Only higher values.** A fix never lowers anything, also when somebody else has written more to Git in the meantime.
 - **The same limits as always:** [policies](policies.md), guardrails such as `maxChangePercent`, and one pull request for each workload. If one is open, the fix is added to it. Sartor proposes nothing that is more than the largest node has.
 - **Only when nothing else explains it.** If another image, setting or ConfigMap came in the 2 hours before, or the workload got less memory, more resources could hide the real problem. The same is true if the kill was more than 10 minutes before the alert.
 - **It needs [recorded changes](agent.md#recorded-changes).** Without them, or with a gap in them, Sartor can't rule that out, so there is no fix. The normal recommendation for the workload is still there, and `recommendation` is its path.
 - **If the workload, its settings or the recommendation change** after you have read the fix, the answer is `409` with `fix_changed`. Read it again.
+- **Whether it helped:** the next analysis after the merge sees that the values are live. Then Sartor watches for 72 hours whether a container is killed for its memory or slowed down again.
 - **A day after the alert is over,** its fix is gone.
 
 ## Messages

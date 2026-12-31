@@ -62,8 +62,6 @@ const answerTimeout = 12 * time.Second
 // maxBody is the largest body of a request.
 const maxBody = 64 << 10
 
-var notYet = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeInternal, Detail: "This server doesn't have this yet"}
-
 // Options configure the API.
 type Options struct {
 	Service *service.Service

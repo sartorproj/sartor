@@ -119,7 +119,7 @@ func newWorld(t *testing.T, change ...func(*world)) *world {
 			GitProvider: autoscalingv1alpha1.GitProviderConfig{Type: autoscalingv1alpha1.GitProviderGitHub, SecretRef: corev1.SecretReference{Name: "git"}},
 			PRSettings:  &autoscalingv1alpha1.PRSettingsConfig{BaseBranch: "main", BranchPrefix: "sartor/"},
 		}},
-		workload: deployment("512Mi", "500m"),
+		workload: deployment("512Mi"),
 		target: &autoscalingv1alpha1.Tailoring{
 			ObjectMeta: metav1.ObjectMeta{Namespace: shop, Name: "web", Generation: 1},
 			Spec: autoscalingv1alpha1.TailoringSpec{
@@ -154,8 +154,8 @@ func newWorld(t *testing.T, change ...func(*world)) *world {
 	return w
 }
 
-func deployment(memory, cpu string) *appsv1.Deployment {
-	values := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+func deployment(memory string) *appsv1.Deployment {
+	values := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse(memory)}
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: shop, Name: "web"},
 		Spec: appsv1.DeploymentSpec{Replicas: new(int32(2)), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
@@ -307,10 +307,10 @@ func (w *world) work(servers ...*Fixer) {
 }
 
 // again works the fix out once more.
-func (w *world) again(servers ...*Fixer) *Fix {
+func (w *world) again() *Fix {
 	w.Helper()
 	w.exec("UPDATE jobs SET run_at = now() WHERE kind = $1", jobKind)
-	w.work(servers...)
+	w.work()
 	return w.fix()
 }
 
@@ -334,7 +334,7 @@ func (w *world) propose(f *Fixer, who, version string) (*history.Change, error) 
 	return f.Propose(actor.Into(w.Context(), actor.Actor{Kind: actor.APIKey, ID: who, Name: who}), alertID, version)
 }
 
-func (w *world) file(branch string) string {
+func (w *world) file() string {
 	w.Helper()
 	content, ok := w.git.File(branch, "web.yaml")
 	require.True(w, ok, branch)
@@ -373,7 +373,7 @@ func TestFix_OutOfMemory(t *testing.T) {
 	prs := w.git.PullRequests()
 	require.Len(t, prs, 1)
 	assert.Equal(t, prs[0].URL, c.Record.PRUrl)
-	content := w.file(branch)
+	content := w.file()
 	assert.Contains(t, limitOf(content), "memory: 615Mi")
 	assert.Equal(t, 2, strings.Count(content, "cpu: 500m"), "nothing is lowered:\n%s", content)
 	body := w.git.Body(1)
@@ -409,7 +409,7 @@ func TestFix_Throttling(t *testing.T) {
 	assert.Contains(t, x.Message, "60%")
 	_, err := w.propose(w.Fixer, "somebody", x.Version)
 	require.NoError(t, err)
-	content := w.file(branch)
+	content := w.file()
 	assert.Contains(t, limitOf(content), "cpu: 750m")
 	assert.Equal(t, 2, strings.Count(content, "memory: 512Mi"))
 }
@@ -431,7 +431,7 @@ func TestFix_Blocked(t *testing.T) {
 			later: func(w *world) { w.policy(`{"priority": 1, "guardrails": {"maxMemory": "512Mi"}}`) }, state: NotPossible, reason: engine.ReasonGuardrailLimit,
 		},
 		"has more already": {
-			later: func(w *world) { w.workload = deployment("1Gi", "500m"); w.east.Send(w.T, w.objects()...) }, state: NotPossible, reason: engine.ReasonEnoughAlready,
+			later: func(w *world) { w.workload = deployment("1Gi"); w.east.Send(w.T, w.objects()...) }, state: NotPossible, reason: engine.ReasonEnoughAlready,
 		},
 		"more than any node has": {later: func(w *world) {
 			node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "a"}, Status: corev1.NodeStatus{
@@ -500,7 +500,7 @@ func TestFix_MaxChange(t *testing.T) {
 // TestFix_ChangedMeanwhile has a fix that somebody has read, and then something changes.
 func TestFix_ChangedMeanwhile(t *testing.T) {
 	for name, change := range map[string]func(*world){
-		"the workload": func(w *world) { w.workload = deployment("600Mi", "500m"); w.east.Send(w.T, w.objects()...) },
+		"the workload": func(w *world) { w.workload = deployment("600Mi"); w.east.Send(w.T, w.objects()...) },
 		"the settings": func(w *world) { w.policy(`{"priority": 1, "guardrails": {"maxChangePercent": 10}}`) },
 		"the recommendation": func(w *world) {
 			w.mu.Lock()
@@ -642,7 +642,7 @@ func TestFix_GitAway(t *testing.T) {
 			require.Len(t, w.git.PullRequests(), 1, done.Message)
 			assert.Equal(t, "OOMKilled", done.Reason)
 			assert.Equal(t, []string{"somebody"}, w.texts("SELECT requested_by->>'name' FROM changes"))
-			assert.Contains(t, limitOf(w.file(branch)), "memory: 615Mi")
+			assert.Contains(t, limitOf(w.file()), "memory: 615Mi")
 		})
 	}
 }
@@ -670,7 +670,7 @@ func TestFix_EarlierChange(t *testing.T) {
 	assert.Equal(t, AlreadyOpen, done.State, done.Message)
 	require.Len(t, w.git.PullRequests(), 1)
 	assert.Equal(t, []string{"somebody"}, w.texts("SELECT requested_by->>'name' FROM changes"))
-	assert.Contains(t, limitOf(w.file(branch)), "memory: 615Mi")
+	assert.Contains(t, limitOf(w.file()), "memory: 615Mi")
 }
 
 // TestFix_OpenPullRequest has one of the normal analysis, which wants less cpu.
@@ -679,7 +679,7 @@ func TestFix_OpenPullRequest(t *testing.T) {
 	w.analyze()
 	require.Len(t, w.git.PullRequests(), 1)
 
-	before := w.file(branch)
+	before := w.file()
 	require.Contains(t, before, "cpu: 250m", "it lowers the request")
 	w.mu.Lock()
 	w.signals["oom_kills"], w.signals["oom_events"] = 1, 1
@@ -689,7 +689,7 @@ func TestFix_OpenPullRequest(t *testing.T) {
 	c, err := w.propose(w.Fixer, "somebody", x.Version)
 	require.NoError(t, err)
 	require.Len(t, w.git.PullRequests(), 1, "there is only one for a workload")
-	after := w.file(branch)
+	after := w.file()
 	assert.Contains(t, limitOf(after), "memory: 615Mi")
 	cpu := func(content string) string { return content[strings.Index(content, "cpu:"):][:12] }
 	assert.Equal(t, cpu(before), cpu(after), "the rest of it stays")
@@ -805,7 +805,7 @@ func TestFix_LiveFirst(t *testing.T) {
 	c, err := w.propose(w.Fixer, "somebody", w.ready().Version)
 	require.NoError(t, err)
 	w.git.MergePR(1, time.Now(), "abc")
-	w.workload = deployment("615Mi", "500m")
+	w.workload = deployment("615Mi")
 	w.east.Send(w.T, w.objects()...)
 	x := w.again()
 	assert.Equal(t, AlreadyOpen, x.State, x.Message)
@@ -852,7 +852,7 @@ func TestFix_AgentAway(t *testing.T) {
 	w.agents.Disconnect("east")
 	assert.Equal(t, Ready, w.fix().State, "what was worked out before still counts")
 	// It can be connected to another server by now.
-	w.Fixer.wait = time.Second
+	w.wait = time.Second
 	_, err := w.propose(w.Fixer, "somebody", x.Version)
 	require.ErrorIs(t, err, ErrBusy)
 	assert.Empty(t, w.git.PullRequests())

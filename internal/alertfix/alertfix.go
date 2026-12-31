@@ -185,6 +185,9 @@ const (
 	// sendTimeout is how long one try can take, with the wait for an analysis.
 	sendTimeout = 3 * time.Minute
 
+	// sending is the reason while somebody waits for the pull request.
+	sending = "Sending"
+
 	// near is how far apart two values are that are the same to people.
 	near = 0.05
 
@@ -240,7 +243,7 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 		ComputedAt: &r.computed,
 	}
 	if p.Asked.running(a.now) {
-		fix.State, fix.Reason, fix.Message = Pending, "Sending", p.Asked.By.Name+" asked for this fix, and Sartor is sending it to Git"
+		fix.State, fix.Reason, fix.Message = Pending, sending, p.Asked.By.Name+" asked for this fix, and Sartor is sending it to Git"
 		return fix, nil, nil
 	}
 	if r.change != "" {
@@ -256,7 +259,7 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 		fix.State = Ready // Its pull request was closed, or is gone.
 	}
 	if p.Asked.waits(a.now) {
-		fix.State, fix.Reason, fix.Message = Pending, "Sending", p.Asked.By.Name+" asked for this fix, and Sartor tries to send it to Git"
+		fix.State, fix.Reason, fix.Message = Pending, sending, p.Asked.By.Name+" asked for this fix, and Sartor tries to send it to Git"
 		return fix, nil, nil
 	}
 	if a.over() && r.state != NotPossible {

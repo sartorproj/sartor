@@ -234,17 +234,9 @@ func main() {
 				DB: db, Integrations: integrations.Set, Alerts: received, PublicURL: publicURL, TargetKinds: targetKinds,
 				Log: setupLog.WithName("alerts"),
 			}))
-			var fixer *alertfix.Fixer
-			if analyses != nil {
-				fixer = alertfix.New(alertfix.Options{
-					DB: db, Fleet: analyses, Evidence: watcher.Evidence, Audit: auditLog, Log: setupLog.WithName("fixes"),
-					Prices: func(ctx context.Context) (prices pricing.Prices) {
-						apiHandler.Service().AddDefaultPrices(ctx, &prices)
-						return prices
-					},
-				})
-			}
-			err := useDatabase(background, db, auditLog, agentServer, analyses, alertLogs, watcher, fixer, setupLog, atStart, kinds...)
+			fixer := newFixer(db, analyses, watcher, auditLog, apiHandler, setupLog)
+			err := useDatabase(background, db, auditLog, agentServer, analyses, alertLogs, watcher, fixer,
+				setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
@@ -501,6 +493,23 @@ func newAlertLogs(db *database.DB, sealer *seal.Sealer, agents *agentServer, log
 		o.Agents = agents.hub
 	}
 	return alertlogs.New(o)
+}
+
+// newFixer returns nil when this server analyzes nothing.
+func newFixer(
+	db *database.DB, analyses *fleet.Fleet, watcher *troubleshoot.Troubleshooter, auditLog *audit.Log,
+	handler *api.Handler, log logr.Logger,
+) *alertfix.Fixer {
+	if analyses == nil {
+		return nil
+	}
+	return alertfix.New(alertfix.Options{
+		DB: db, Fleet: analyses, Evidence: watcher.Evidence, Audit: auditLog, Log: log.WithName("fixes"),
+		Prices: func(ctx context.Context) (prices pricing.Prices) {
+			handler.Service().AddDefaultPrices(ctx, &prices)
+			return prices
+		},
+	})
 }
 
 // useDatabase waits until the database is ready, and then does the jobs until ctx
