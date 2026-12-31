@@ -115,6 +115,7 @@ func TestCut(t *testing.T) {
 func TestHeading(t *testing.T) {
 	assert.Equal(t, "[Firing, critical] t", Heading(integration.Message{Title: "t", State: integration.Firing, Severity: integration.Critical}))
 	assert.Equal(t, "[Resolved, unknown severity] t", Heading(integration.Message{Title: "t", State: integration.Resolved, Severity: integration.UnknownSeverity}))
+	assert.Equal(t, "[State unknown] t", Heading(integration.Message{Title: "t", State: integration.UnknownState}))
 	assert.Equal(t, "t", Heading(integration.Message{Title: "t"}))
 }
 

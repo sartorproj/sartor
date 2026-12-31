@@ -14,7 +14,7 @@ The server needs a [database](database.md) to send messages, because they wait t
 
 Each can also be read from a file, for example a mounted Secret: add `_FILE` to the name and set it to the path. Restart the server after a change. A wrong setting only turns off the chat it belongs to.
 
-`GET /api/v2/integrations` shows what is set up, and never the values. The server has to reach `slack.com`, or the host in the URL of the workflow, on port 443.
+`GET /api/v2/integrations` shows what is set up and whether it works, and never the values. The server has to reach `slack.com`, or the host in the URL of the workflow, on port 443.
 
 ## Slack
 
@@ -43,7 +43,7 @@ Sartor posts through a workflow, because Microsoft has turned off the older conn
 
 Treat the URL like a password: whoever has it can post to the channel.
 
-There is no test, because a workflow can only be asked to post something. Some things work differently than in Slack:
+There is no test, because a workflow can only be asked to post something. `GET /api/v2/integrations/teams` shows whether the last message worked, and `Nothing was sent yet` before the first one. Some things work differently than in Slack:
 
 - **A message can't be changed.** When the state changes, for example from firing to resolved, there is a second one.
 - **There are no threads.** Details that would be in one are left out.
