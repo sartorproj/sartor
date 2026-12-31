@@ -121,6 +121,8 @@ type Recorder struct {
 	// lookSince is since when to look for rollouts, or nil when there is no need.
 	lookSince  *time.Time
 	backfilled bool
+	// knownAt is when the last change that the server has happened, or the zero time.
+	knownAt time.Time
 }
 
 // New returns a recorder that also watches the collectors of workloads and autoscalers

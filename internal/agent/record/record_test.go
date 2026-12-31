@@ -1090,6 +1090,34 @@ func TestRecorder_BackfillKeepsOrder(t *testing.T) {
 	assert.Equal(t, []string{"02-27 00:00 2 db:2", "02-27 00:00 3 db:1 " + timeUnknown}, r.backfilled(since))
 }
 
+// A rollback that happened while no agent ran is after the rollout that the agent saw
+// live, which has the time when it was seen.
+func TestRecorder_BackfillRollbackAfterRestart(t *testing.T) {
+	known := time.Date(2026, 3, 1, 12, 10, 0, 700_000_000, time.UTC)
+	at := func(left ...runtime.Object) (out map[string]time.Time) {
+		r := newTester(t, false)
+		r.client = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds(), left...)
+		r.Backfill(&known)
+		require.NotNil(t, r.lookSince)
+		require.True(t, r.backfill(t.Context(), *r.lookSince))
+		out = map[string]time.Time{}
+		for _, c := range r.take() {
+			if c.GetKind() == rollout {
+				out[c.GetRevision()] = c.GetAt().AsTime()
+			}
+		}
+		return out
+	}
+	rollback := replicaSet(t, "web-1", "3", "1", "web:1", "2026-03-01T12:00:00Z")
+	second := replicaSet(t, "web-2", "2", "", "web:2", "2026-03-01T12:10:00Z")
+	times := at(rollback, second)
+	assert.Equal(t, known, times["3"], "not before the rollout that is stored")
+	assert.Equal(t, time.Date(2026, 3, 1, 12, 10, 0, 0, time.UTC), times["2"])
+
+	times = at(rollback, second, replicaSet(t, "web-4", "4", "", "web:4", "2026-03-01T12:10:00Z"))
+	assert.Equal(t, time.Date(2026, 3, 1, 12, 10, 0, 0, time.UTC), times["3"], "the next one is older than the last stored change")
+}
+
 func listKinds() map[schema.GroupVersionResource]string {
 	return map[schema.GroupVersionResource]string{
 		{Group: "apps", Version: "v1", Resource: "controllerrevisions"}: "ControllerRevisionList", {Group: "apps", Version: "v1", Resource: "replicasets"}: "ReplicaSetList",

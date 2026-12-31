@@ -64,8 +64,11 @@ func (r *Recorder) Backfill(known *time.Time) {
 		return
 	}
 	since := r.now().Add(-backfillFor)
-	if known != nil && known.Add(-backfillAgain).After(since) {
-		since = known.Add(-backfillAgain)
+	if known != nil {
+		r.knownAt = *known
+		if known.Add(-backfillAgain).After(since) {
+			since = known.Add(-backfillAgain)
+		}
 	}
 	r.look(since)
 	r.backfilled = true
@@ -75,7 +78,7 @@ func (r *Recorder) Backfill(known *time.Time) {
 // missed. It returns false when it has to be tried again.
 func (r *Recorder) backfill(ctx context.Context, since time.Time) (ok bool) {
 	r.mu.Lock()
-	missing := r.missed
+	missing, knownAt := r.missed, r.knownAt
 	r.missed = map[string]missed{}
 	r.mu.Unlock()
 	defer func() {
@@ -113,7 +116,17 @@ func (r *Recorder) backfill(ctx context.Context, since time.Time) (ok bool) {
 	}
 	var found []*agentv1.RecordedChange
 	for _, list := range owners {
-		for _, a := range activations(list) {
+		acts := activations(list)
+		for i := range acts {
+			// One whose time isn't known was after the one before it. That one may be
+			// stored with the time when the agent saw it, which is later than when it
+			// was made, so this one is at least that of the last stored change.
+			if a := &acts[i]; a.after && !knownAt.IsZero() && a.at.Before(knownAt) &&
+				!(i+1 < len(acts) && acts[i+1].at.Before(knownAt)) {
+				a.at = knownAt
+			}
+		}
+		for _, a := range acts {
 			c := a.change()
 			if m, ok := missing[c.GetId()]; ok {
 				c.Fields = m.change.GetFields() // They have what was replaced too.
