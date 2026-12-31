@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -276,4 +277,147 @@ func (l *mergingLog) Read(ctx context.Context, read func() error) error {
 		f()
 	}
 	return err
+}
+
+// A pull request that changes only the trigger has no sizes to verify.
+func TestVerifyChanges_Trigger(t *testing.T) {
+	ctx := t.Context()
+	p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+	e, tl, c := triggerEngine(t, p, nil, addWish())
+	now := e.Now()
+	e.Now = func() time.Time { return now }
+	var seen TriggerSeen
+	e.TriggerSeen = func(_ context.Context, _ *autoscalingv1alpha1.Tailoring, name string) (TriggerSeen, error) {
+		assert.Equal(t, "api", name)
+		return seen, nil
+	}
+	identity := tl.TargetIdentity()
+	tl.Status.ObservedTarget = &identity
+	verify := func() *autoscalingv1alpha1.ChangeRecord {
+		e.verifyChanges(ctx, nil, tl, analysis.Input{Now: e.Now, View: *c.view}, logr.Discard())
+		return &tl.Status.Changes[0]
+	}
+	merge := func() {
+		now = now.Add(time.Hour)
+		tl.Status.PRState = autoscalingv1alpha1.PRStateMerged
+		RecordPullRequestState(&tl.Status, &provider.PullRequest{
+			Number: tl.Status.PRNumber, URL: tl.Status.PRUrl, State: provider.StateMerged, MergedAt: &now,
+		}, "github")
+	}
+
+	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+	require.Len(t, tl.Status.Changes, 1)
+	trigger := tl.Status.Changes[0].Trigger
+	require.NotNil(t, trigger)
+	assert.Equal(t, autoscalingv1alpha1.ChangeTrigger{
+		ScaledObject: "api", Action: autoscalingv1alpha1.ChangeTriggerAdded, URL: addWish().URL, FallbackReplicas: new(int32(2)),
+	}, *trigger)
+	assert.True(t, tl.Status.Changes[0].OnlyTrigger())
+
+	merge()
+	got := verify()
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerNotApplied, got.Trigger.Result)
+	assert.Nil(t, got.RolledOutAt)
+
+	now = now.Add(30 * 24 * time.Hour)
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerNotApplied, verify().Trigger.Result, "however long that takes")
+
+	seen = TriggerSeen{Has: true, URL: addWish().URL, Fallback: new(int32(2))}
+	got = verify()
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerApplied, got.Trigger.Result)
+	require.NotNil(t, got.RolledOutAt)
+	assert.Equal(t, now, got.RolledOutAt.Time)
+
+	now = now.Add(10 * time.Minute)
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerNotRead, verify().Trigger.Result)
+
+	read := now
+	seen.LastReadAt = &read
+	got = verify()
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerRead, got.Trigger.Result)
+	assert.Nil(t, got.Verification)
+	assert.Nil(t, meta.FindStatusCondition(tl.Status.Conditions, ConditionTypeSavingsVerified))
+
+	seen = TriggerSeen{}
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerRead, verify().Trigger.Result, "what comes later isn't about this one")
+}
+
+func TestVerifyChanges_TriggerUpdatedAndRemoved(t *testing.T) {
+	now := time.Date(2026, 3, 12, 8, 0, 0, 0, time.UTC)
+	seen := TriggerSeen{Has: true, URL: "u", Fallback: new(int32(2)), LastReadAt: &now}
+	e := &Engine{
+		Now: func() time.Time { return now },
+		TriggerSeen: func(context.Context, *autoscalingv1alpha1.Tailoring, string) (TriggerSeen, error) {
+			return seen, nil
+		},
+	}
+	tl := wbTailoring("500m")
+	target := tl.TargetIdentity()
+	change := func(trigger autoscalingv1alpha1.ChangeTrigger) *autoscalingv1alpha1.ChangeRecord {
+		return &autoscalingv1alpha1.ChangeRecord{
+			Target: &target, State: provider.StateMerged, MergedAt: &metav1.Time{Time: now.Add(-time.Hour)}, Trigger: &trigger,
+		}
+	}
+	follow := func(c *autoscalingv1alpha1.ChangeRecord, newer ...autoscalingv1alpha1.ChangeRecord) autoscalingv1alpha1.ChangeTriggerResult {
+		e.followTrigger(t.Context(), tl, c, newer, logr.Discard())
+		return c.Trigger.Result
+	}
+
+	updated := change(autoscalingv1alpha1.ChangeTrigger{Action: autoscalingv1alpha1.ChangeTriggerUpdated, URL: "u", FallbackReplicas: new(int32(3))})
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerNotApplied, follow(updated), "the old fallback is still live")
+	seen.Fallback = new(int32(3))
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerApplied, follow(updated), "KEDA read the old one")
+	later := now.Add(time.Minute)
+	seen.LastReadAt = &later
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerRead, follow(updated))
+
+	removed := change(autoscalingv1alpha1.ChangeTrigger{Action: autoscalingv1alpha1.ChangeTriggerRemoved})
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerNotApplied, follow(removed))
+	added := change(autoscalingv1alpha1.ChangeTrigger{Action: autoscalingv1alpha1.ChangeTriggerAdded, URL: "u"})
+	assert.Empty(t, follow(added, *removed), "a newer merged one decides what is there")
+	seen = TriggerSeen{}
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerApplied, follow(removed))
+	assert.NotNil(t, removed.RolledOutAt)
+}
+
+// Sizes are verified with or without the trigger, and an old change without values
+// still ends as Inconclusive.
+func TestVerifyChanges_TriggerWithSizesAndOld(t *testing.T) {
+	now := time.Date(2026, 3, 12, 8, 0, 0, 0, time.UTC)
+	e := &Engine{
+		Now: func() time.Time { return now },
+		TriggerSeen: func(context.Context, *autoscalingv1alpha1.Tailoring, string) (TriggerSeen, error) {
+			return TriggerSeen{Has: true, URL: "u", LastReadAt: &now}, nil
+		},
+	}
+	tl := wbTailoring("500m")
+	target := tl.TargetIdentity()
+	values := autoscalingv1alpha1.ResourceRequirements{Requests: &autoscalingv1alpha1.ResourceValues{CPU: q("1")}}
+	merged := &metav1.Time{Time: now.Add(-time.Hour)}
+	trigger := func() *autoscalingv1alpha1.ChangeTrigger {
+		return &autoscalingv1alpha1.ChangeTrigger{ScaledObject: "api", Action: autoscalingv1alpha1.ChangeTriggerAdded, URL: "u"}
+	}
+	tl.Status.Changes = []autoscalingv1alpha1.ChangeRecord{
+		{PRNumber: 3, Target: &target, State: provider.StateMerged, MergedAt: merged, Trigger: trigger()},
+		{
+			PRNumber: 2, Target: &target, State: provider.StateMerged, MergedAt: merged, Trigger: trigger(),
+			Written:  []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "api", ResourceRequirements: values}},
+			Baseline: []autoscalingv1alpha1.ContainerSignals{{Name: "api"}},
+		},
+		{PRNumber: 1, Target: &target, State: provider.StateMerged, MergedAt: merged},
+	}
+	in := analysis.Input{Now: e.Now, View: analysis.WorkloadView{Current: map[string]autoscalingv1alpha1.ResourceRequirements{"api": values}}}
+	e.verifyChanges(t.Context(), nil, tl, in, logr.Discard())
+
+	only, both, old := tl.Status.Changes[0], tl.Status.Changes[1], tl.Status.Changes[2]
+	assert.Nil(t, only.Verification)
+	assert.Equal(t, autoscalingv1alpha1.ChangeTriggerRead, only.Trigger.Result)
+	require.NotNil(t, both.Verification)
+	assert.Equal(t, autoscalingv1alpha1.VerificationObserving, both.Verification.Phase)
+	require.NotNil(t, old.Verification)
+	assert.Equal(t, autoscalingv1alpha1.VerificationInconclusive, old.Verification.Phase)
+	assert.Contains(t, old.Verification.Message, "before Sartor recorded the values")
+	condition := meta.FindStatusCondition(tl.Status.Conditions, ConditionTypeSavingsVerified)
+	require.NotNil(t, condition)
+	assert.Contains(t, condition.Message, "#2", "the condition is about the last change with sizes")
 }

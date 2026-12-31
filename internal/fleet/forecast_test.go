@@ -40,6 +40,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	sizing "github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/jobs"
@@ -799,6 +800,14 @@ func TestForecast_Trigger(t *testing.T) {
 		require.NoError(t, err)
 	}
 	answer(f.server.Now().Add(-time.Minute))
+	seen, err := f.server.triggerSeen(t.Context(), workloadOf(api, "east"), "api")
+	require.NoError(t, err)
+	assert.Equal(t, engine.TriggerSeen{
+		Has: true, URL: url, Fallback: new(int32(2)), LastReadAt: new(f.server.Now().Add(-time.Minute)),
+	}, seen)
+	seen, err = f.server.triggerSeen(t.Context(), workloadOf(api, "west"), "api")
+	require.NoError(t, err)
+	assert.Zero(t, seen, "another cluster has its own")
 	trigger = f.report("api").Trigger
 	assert.Equal(t, forecast.TriggerRead, trigger.State)
 	require.NotNil(t, trigger.LastReadAt)

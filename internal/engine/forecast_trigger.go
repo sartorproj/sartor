@@ -20,10 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
@@ -72,6 +74,81 @@ type TriggerWish struct {
 type ForecastTriggerFunc func(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, mode autoscalingv1alpha1.ForecastMode,
 ) (*TriggerWish, error)
+
+// TriggerSeen is what the cluster and the agent say about a trigger.
+type TriggerSeen struct {
+	// Has is whether the ScaledObject has it, and URL its address.
+	Has bool
+	URL string
+	// Fallback is the number of pods of its fallback, nil without one.
+	Fallback *int32
+	// LastReadAt is when KEDA last read it, at most 5 minutes late.
+	LastReadAt *time.Time
+}
+
+// triggerReadWithin is how long KEDA may take to read a trigger for the first time.
+const triggerReadWithin = 10 * time.Minute
+
+// followTrigger notes what came of the trigger in c, a merged change. newer are the
+// changes after c.
+func (e *Engine) followTrigger(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *autoscalingv1alpha1.ChangeRecord,
+	newer []autoscalingv1alpha1.ChangeRecord, logger logr.Logger,
+) {
+	trigger, now := c.Trigger, e.Clock()
+	removed := trigger.Action == autoscalingv1alpha1.ChangeTriggerRemoved
+	if e.TriggerSeen == nil || trigger.Result == autoscalingv1alpha1.ChangeTriggerRead ||
+		removed && trigger.Result == autoscalingv1alpha1.ChangeTriggerApplied {
+		return
+	}
+	if slices.ContainsFunc(newer, func(n autoscalingv1alpha1.ChangeRecord) bool {
+		return n.State == provider.StateMerged && n.Trigger != nil && SameTarget(n.Target, c.Target)
+	}) {
+		return // What is in the cluster comes from the newer one.
+	}
+	seen, err := e.TriggerSeen(ctx, t, trigger.ScaledObject)
+	if err != nil {
+		logger.Error(err, "Could not read what came of the forecast trigger", "pr", c.PRUrl)
+		return
+	}
+	applied := !seen.Has
+	if !removed {
+		applied = seen.Has && seen.URL == trigger.URL
+		if want := trigger.FallbackReplicas; want != nil {
+			live := int32(0)
+			if seen.Fallback != nil {
+				live = *seen.Fallback
+			}
+			applied = applied && live == *want
+		}
+	}
+	if applied && trigger.AppliedAt == nil {
+		trigger.AppliedAt = &metav1.Time{Time: now}
+		if c.OnlyTrigger() {
+			c.RolledOutAt = trigger.AppliedAt.DeepCopy()
+		}
+	}
+	// KEDA only reads a new trigger once it is there. It may have read an old one
+	// until the change was applied.
+	since := c.CreatedAt.Time
+	if trigger.Action == autoscalingv1alpha1.ChangeTriggerUpdated && trigger.AppliedAt != nil {
+		since = trigger.AppliedAt.Time
+	} else if c.MergedAt != nil {
+		since = c.MergedAt.Time
+	}
+	switch {
+	case !applied:
+		trigger.Result = autoscalingv1alpha1.ChangeTriggerNotApplied
+	case removed:
+		trigger.Result = autoscalingv1alpha1.ChangeTriggerApplied
+	case seen.LastReadAt != nil && seen.LastReadAt.After(since):
+		trigger.Result = autoscalingv1alpha1.ChangeTriggerRead
+	case now.Sub(trigger.AppliedAt.Time) >= triggerReadWithin:
+		trigger.Result = autoscalingv1alpha1.ChangeTriggerNotRead
+	default:
+		trigger.Result = autoscalingv1alpha1.ChangeTriggerApplied
+	}
+}
 
 // forecastTriggerStep is the step after carryOut: it writes only the trigger,
 // in its own commit and through writeToGit, so approvals see it like every
@@ -576,7 +653,7 @@ func triggerEdit(
 	body := "## Sartor forecast trigger\n\n" + writer.TargetLine(target) + "\n\n" + intro
 	return &writeback.TriggerEdit{
 		Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: wish.ScaledObject,
-		Trigger: agentlink.ForecastTrigger, Change: change, Title: title, Body: body,
+		Trigger: agentlink.ForecastTrigger, Change: change, New: !found, Title: title, Body: body,
 		CommitMessage: commit, Section: section,
 	}
 }

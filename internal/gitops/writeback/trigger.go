@@ -34,8 +34,10 @@ type TriggerEdit struct {
 	Kind autoscalingv1alpha1.AutoscalerKind
 	Name string
 	// Trigger is the name of the trigger in the file.
-	Trigger       string
-	Change        writer.TriggerChange
+	Trigger string
+	Change  writer.TriggerChange
+	// New is true when the base branch doesn't have the trigger yet.
+	New           bool
 	Title, Body   string
 	CommitMessage string
 	// Section is the part of the description between its markers, without

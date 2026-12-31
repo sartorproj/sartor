@@ -300,6 +300,53 @@ func TestChanges_PhasesInTheDatabase(t *testing.T) {
 	assert.Equal(t, PhaseVerified, one.Phase)
 }
 
+// The API tells a change of only the trigger from an old one without values, with a
+// database and without.
+func TestChanges_Trigger(t *testing.T) {
+	db := databasetest.New(t)
+	all := analyzed("", "apps", "web", "250m")
+	trigger := &autoscalingv1alpha1.ChangeTrigger{
+		ScaledObject: "web", Action: autoscalingv1alpha1.ChangeTriggerAdded, URL: "http://agent/v1/apps/web",
+		Result: autoscalingv1alpha1.ChangeTriggerRead, AppliedAt: &metav1.Time{Time: newest},
+	}
+	only, both, old := change(3, "merged", 3), change(2, "merged", 2), change(1, "merged", 1)
+	only.Before, only.Written, only.Baseline, only.Verification = nil, nil, nil, nil
+	only.Trigger, only.RolledOutAt = trigger, trigger.AppliedAt
+	both.Trigger = trigger
+	both.Verification = &autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, CheckedAt: both.MergedAt}
+	old.Before, old.Written, old.Baseline = nil, nil, nil
+	old.Verification = &autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationInconclusive, CheckedAt: old.MergedAt}
+	all.Status.Changes = append(all.Status.Changes, only, both, old)
+	record(t, db, all)
+
+	for name, c := range map[string]*tester{
+		"database": newTester(t, Options{Database: db}), "live": newTester(t, Options{}, all),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ids := history.ChangesOf(all, home)
+			var got [3]ChangeDetail
+			for i := range got {
+				c.get("/changes/"+ids[i].ID, &got[i])
+			}
+			assert.Equal(t, PhaseRolledOut, got[0].Phase)
+			assert.Nil(t, got[0].Verification)
+			assert.Empty(t, got[0].Written)
+			require.NotNil(t, got[0].Trigger)
+			assert.Equal(t, ChangeTriggerAdded, got[0].Trigger.Action)
+			require.NotNil(t, got[0].Trigger.Result)
+			assert.Equal(t, ChangeTriggerRead, *got[0].Trigger.Result)
+
+			assert.Equal(t, PhaseVerified, got[1].Phase)
+			assert.NotEmpty(t, got[1].Written)
+			assert.NotNil(t, got[1].Trigger)
+
+			assert.Equal(t, PhaseInconclusive, got[2].Phase)
+			assert.Empty(t, got[2].Written)
+			assert.Nil(t, got[2].Trigger)
+		})
+	}
+}
+
 const policyPath, overridePath = "/policies/a", eastPath + "web/override"
 
 // policyRequests are all requests that need the policies or the changes.

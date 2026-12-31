@@ -3685,7 +3685,9 @@ components:
         - `proposed`: There is no pull request yet. `waitingFor` says why.
         - `opened`: The pull request is open.
         - `merged`: The new values aren't in the cluster yet.
-        - `rolledOut`: The pods have the new values, and Sartor watches them.
+        - `rolledOut`: The pods have the new values, and Sartor watches them. For a
+          change of only the trigger for the forecast, the ScaledObject has it. That
+          is its last phase, and `trigger.result` says whether KEDA reads it.
         - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
           when the values never arrived.
         - `closed`, `ignored`: The pull request was closed without merging it.
@@ -3726,6 +3728,10 @@ components:
       description: |
         A change of the requests and limits of a workload in Git, usually a pull or
         merge request. `number`, `url` and `state` are absent until that exists.
+        With `trigger` and an empty `written`, it changes only the trigger for the
+        forecast. It has no `verification` then, and never becomes `verified`,
+        `regressed` or `inconclusive`. Without both, it is from before Sartor
+        recorded the values.
       required: [id, workload, phase, createdAt, before, written]
       properties:
         id: {type: string}
@@ -3775,6 +3781,7 @@ components:
               type: string
               format: date-time
               description: When all of them were first seen in the cluster.
+        trigger: {$ref: "#/components/schemas/ChangeTrigger"}
         baseline:
           type: array
           description: The signals of the containers before the change, to compare with those in `verification`.
@@ -3789,6 +3796,38 @@ components:
           x-go-type-import: *types
           properties:
             phase: {type: string}
+    ChangeTrigger:
+      type: object
+      description: |
+        What the change does to the trigger `sartor-forecast`, which lets KEDA scale
+        on the forecast. Absent when it changes none.
+      required: [scaledObject, action]
+      properties:
+        scaledObject: {type: string}
+        action:
+          type: string
+          enum: [added, updated, removed]
+          x-enum-varnames: [ChangeTriggerAdded, ChangeTriggerUpdated, ChangeTriggerRemoved]
+        url: {type: string, description: Where KEDA reads the forecast. Absent when the trigger is removed.}
+        fallbackReplicas:
+          type: integer
+          format: int32
+          description: |
+            The number of pods of the fallback that the change writes, 0 when it takes
+            the fallback out. Absent when it doesn't change it.
+        result:
+          type: string
+          enum: [notApplied, applied, read, notRead]
+          x-enum-varnames: [ChangeTriggerNotApplied, ChangeTriggerApplied, ChangeTriggerRead, ChangeTriggerNotRead]
+          description: |
+            What the last analysis saw after the merge. Absent before the first one.
+
+            - `notApplied`: the ScaledObject in the cluster isn't changed yet.
+            - `applied`: it is changed. For `removed` this is the end, otherwise KEDA
+              hasn't read the trigger yet.
+            - `read`: KEDA has read the trigger after the merge. This is the end too.
+            - `notRead`: KEDA hasn't read it for 10 minutes after it was applied.
+        appliedAt: {type: string, format: date-time, description: When an analysis first saw the change in the cluster.}
     ChangeDetail:
       allOf:
         - $ref: "#/components/schemas/Change"

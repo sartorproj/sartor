@@ -68,6 +68,12 @@ func (e *Engine) verifyChanges(
 		if c.State != provider.StateMerged {
 			continue
 		}
+		if c.Trigger != nil && SameTarget(c.Target, &target) {
+			e.followTrigger(ctx, t, c, t.Status.Changes[:i], logger)
+		}
+		if c.OnlyTrigger() {
+			continue
+		}
 		if newest == nil {
 			newest = c
 		}

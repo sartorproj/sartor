@@ -325,6 +325,51 @@ func (e ChangeState) Valid() bool {
 	}
 }
 
+// Defines values for ChangeTriggerAction.
+const (
+	ChangeTriggerAdded   ChangeTriggerAction = "added"
+	ChangeTriggerRemoved ChangeTriggerAction = "removed"
+	ChangeTriggerUpdated ChangeTriggerAction = "updated"
+)
+
+// Valid indicates whether the value is a known member of the ChangeTriggerAction enum.
+func (e ChangeTriggerAction) Valid() bool {
+	switch e {
+	case ChangeTriggerAdded:
+		return true
+	case ChangeTriggerRemoved:
+		return true
+	case ChangeTriggerUpdated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChangeTriggerResult.
+const (
+	ChangeTriggerApplied    ChangeTriggerResult = "applied"
+	ChangeTriggerNotApplied ChangeTriggerResult = "notApplied"
+	ChangeTriggerNotRead    ChangeTriggerResult = "notRead"
+	ChangeTriggerRead       ChangeTriggerResult = "read"
+)
+
+// Valid indicates whether the value is a known member of the ChangeTriggerResult enum.
+func (e ChangeTriggerResult) Valid() bool {
+	switch e {
+	case ChangeTriggerApplied:
+		return true
+	case ChangeTriggerNotApplied:
+		return true
+	case ChangeTriggerNotRead:
+		return true
+	case ChangeTriggerRead:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ClusterChangeType.
 const (
 	ClusterChangeConfig          ClusterChangeType = "config"
@@ -1687,6 +1732,10 @@ type CallerSubject struct {
 
 // Change A change of the requests and limits of a workload in Git, usually a pull or
 // merge request. `number`, `url` and `state` are absent until that exists.
+// With `trigger` and an empty `written`, it changes only the trigger for the
+// forecast. It has no `verification` then, and never becomes `verified`,
+// `regressed` or `inconclusive`. Without both, it is from before Sartor
+// recorded the values.
 type Change struct {
 	// Autoscaling The scaling targets that the change converts, in the same commit as the
 	// resources. Absent when it changes none.
@@ -1714,7 +1763,9 @@ type Change struct {
 	// - `proposed`: There is no pull request yet. `waitingFor` says why.
 	// - `opened`: The pull request is open.
 	// - `merged`: The new values aren't in the cluster yet.
-	// - `rolledOut`: The pods have the new values, and Sartor watches them.
+	// - `rolledOut`: The pods have the new values, and Sartor watches them. For a
+	//   change of only the trigger for the forecast, the ScaledObject has it. That
+	//   is its last phase, and `trigger.result` says whether KEDA reads it.
 	// - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
 	//   when the values never arrived.
 	// - `closed`, `ignored`: The pull request was closed without merging it.
@@ -1738,7 +1789,11 @@ type Change struct {
 
 	// Tailoring Absent when the workload has none.
 	Tailoring *TailoringRef `json:"tailoring,omitempty"`
-	URL       *string       `json:"url,omitempty"`
+
+	// Trigger What the change does to the trigger `sartor-forecast`, which lets KEDA scale
+	// on the forecast. Absent when it changes none.
+	Trigger *ChangeTrigger `json:"trigger,omitempty"`
+	URL     *string        `json:"url,omitempty"`
 
 	// Verification What was seen after the rollout, as in `status.changes` of the Tailoring.
 	Verification *autoscalingv1alpha1.ChangeVerification `json:"verification,omitempty"`
@@ -1798,7 +1853,9 @@ type ChangeDetail struct {
 	// - `proposed`: There is no pull request yet. `waitingFor` says why.
 	// - `opened`: The pull request is open.
 	// - `merged`: The new values aren't in the cluster yet.
-	// - `rolledOut`: The pods have the new values, and Sartor watches them.
+	// - `rolledOut`: The pods have the new values, and Sartor watches them. For a
+	//   change of only the trigger for the forecast, the ScaledObject has it. That
+	//   is its last phase, and `trigger.result` says whether KEDA reads it.
 	// - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
 	//   when the values never arrived.
 	// - `closed`, `ignored`: The pull request was closed without merging it.
@@ -1822,7 +1879,11 @@ type ChangeDetail struct {
 
 	// Tailoring Absent when the workload has none.
 	Tailoring *TailoringRef `json:"tailoring,omitempty"`
-	URL       *string       `json:"url,omitempty"`
+
+	// Trigger What the change does to the trigger `sartor-forecast`, which lets KEDA scale
+	// on the forecast. Absent when it changes none.
+	Trigger *ChangeTrigger `json:"trigger,omitempty"`
+	URL     *string        `json:"url,omitempty"`
 
 	// Verification What was seen after the rollout, as in `status.changes` of the Tailoring.
 	Verification *autoscalingv1alpha1.ChangeVerification `json:"verification,omitempty"`
@@ -1848,7 +1909,9 @@ type ChangeEvent struct {
 	// - `proposed`: There is no pull request yet. `waitingFor` says why.
 	// - `opened`: The pull request is open.
 	// - `merged`: The new values aren't in the cluster yet.
-	// - `rolledOut`: The pods have the new values, and Sartor watches them.
+	// - `rolledOut`: The pods have the new values, and Sartor watches them. For a
+	//   change of only the trigger for the forecast, the ScaledObject has it. That
+	//   is its last phase, and `trigger.result` says whether KEDA reads it.
 	// - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
 	//   when the values never arrived.
 	// - `closed`, `ignored`: The pull request was closed without merging it.
@@ -1902,7 +1965,9 @@ type ChangeList struct {
 //   - `proposed`: There is no pull request yet. `waitingFor` says why.
 //   - `opened`: The pull request is open.
 //   - `merged`: The new values aren't in the cluster yet.
-//   - `rolledOut`: The pods have the new values, and Sartor watches them.
+//   - `rolledOut`: The pods have the new values, and Sartor watches them. For a
+//     change of only the trigger for the forecast, the ScaledObject has it. That
+//     is its last phase, and `trigger.result` says whether KEDA reads it.
 //   - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
 //     when the values never arrived.
 //   - `closed`, `ignored`: The pull request was closed without merging it.
@@ -1914,6 +1979,44 @@ type ChangePhase string
 
 // ChangeState defines model for ChangeState.
 type ChangeState string
+
+// ChangeTrigger What the change does to the trigger `sartor-forecast`, which lets KEDA scale
+// on the forecast. Absent when it changes none.
+type ChangeTrigger struct {
+	Action ChangeTriggerAction `json:"action"`
+
+	// AppliedAt When an analysis first saw the change in the cluster.
+	AppliedAt *time.Time `json:"appliedAt,omitempty"`
+
+	// FallbackReplicas The number of pods of the fallback that the change writes, 0 when it takes
+	// the fallback out. Absent when it doesn't change it.
+	FallbackReplicas *int32 `json:"fallbackReplicas,omitempty"`
+
+	// Result What the last analysis saw after the merge. Absent before the first one.
+	//
+	// - `notApplied`: the ScaledObject in the cluster isn't changed yet.
+	// - `applied`: it is changed. For `removed` this is the end, otherwise KEDA
+	//   hasn't read the trigger yet.
+	// - `read`: KEDA has read the trigger after the merge. This is the end too.
+	// - `notRead`: KEDA hasn't read it for 10 minutes after it was applied.
+	Result       *ChangeTriggerResult `json:"result,omitempty"`
+	ScaledObject string               `json:"scaledObject"`
+
+	// URL Where KEDA reads the forecast. Absent when the trigger is removed.
+	URL *string `json:"url,omitempty"`
+}
+
+// ChangeTriggerAction defines model for ChangeTrigger.Action.
+type ChangeTriggerAction string
+
+// ChangeTriggerResult What the last analysis saw after the merge. Absent before the first one.
+//
+//   - `notApplied`: the ScaledObject in the cluster isn't changed yet.
+//   - `applied`: it is changed. For `removed` this is the end, otherwise KEDA
+//     hasn't read the trigger yet.
+//   - `read`: KEDA has read the trigger after the merge. This is the end too.
+//   - `notRead`: KEDA hasn't read it for 10 minutes after it was applied.
+type ChangeTriggerResult string
 
 // ChangeWait What the change waits for, if Sartor can't go on at the moment.
 type ChangeWait struct {

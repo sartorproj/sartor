@@ -883,10 +883,55 @@ spec:
                       - name
                       - namespace
                       type: object
+                    trigger:
+                      description: |-
+                        Trigger is what the PR or MR does to the trigger that lets KEDA scale on
+                        the forecast. Unset when it changes none. With an empty Written, the PR or
+                        MR changes nothing else, and there is no Verification.
+                      properties:
+                        action:
+                          description: Action is added, updated or removed.
+                          enum:
+                          - added
+                          - updated
+                          - removed
+                          type: string
+                        appliedAt:
+                          description: AppliedAt is when an analysis first saw the
+                            change in the cluster.
+                          format: date-time
+                          type: string
+                        fallbackReplicas:
+                          description: |-
+                            FallbackReplicas is the number of pods of the fallback that the change
+                            writes, 0 when it takes the fallback out. Unset when it doesn't change it.
+                          format: int32
+                          type: integer
+                        result:
+                          description: Result is what the last analysis saw. Unset
+                            until the PR or MR is merged.
+                          enum:
+                          - notApplied
+                          - applied
+                          - read
+                          - notRead
+                          type: string
+                        scaledObject:
+                          description: ScaledObject is the one with the trigger.
+                          type: string
+                        url:
+                          description: URL is where KEDA reads the forecast. Unset
+                            when the trigger is removed.
+                          type: string
+                      required:
+                      - action
+                      - scaledObject
+                      type: object
                     verification:
                       description: |-
                         Verification tells whether the workload still had enough CPU and memory
-                        after the merge. Unset until the PR or MR is merged.
+                        after the merge. Unset until the PR or MR is merged, and when it changes
+                        only the trigger for the forecast.
                       properties:
                         after:
                           description: After holds the signals of the written containers

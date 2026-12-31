@@ -164,6 +164,37 @@ func (f *Fleet) liveScaled(
 	return live, found, address, nil
 }
 
+// triggerSeen returns what the agent last sent about a ScaledObject and its answers.
+func (f *Fleet) triggerSeen(ctx context.Context, w policies.Workload, name string) (engine.TriggerSeen, error) {
+	var seen engine.TriggerSeen
+	content, err := f.scaledObjectContent(ctx, w, name)
+	if err != nil || content == nil {
+		return seen, err
+	}
+	live, err := agentlink.ScaledOf(w.Namespace, content)
+	if err != nil {
+		return seen, err
+	}
+	seen.Has, seen.URL, seen.Fallback = live.Reads, live.URL, live.FallbackReplicas
+	key := agentlink.ForecastAnswerKey(w.Namespace, name)
+	var sent []byte
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&sent) },
+		`SELECT o.content FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id
+		WHERE c.name = $1 AND o.api_group = $2 AND o.kind = $3 AND o.namespace = $4 AND o.name = $5`,
+		w.Cluster, key.Group, key.Kind, key.Namespace, key.Name)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return seen, err
+	}
+	if sent != nil {
+		var answer agentlink.ForecastAnswer
+		if err := json.Unmarshal(sent, &answer); err != nil {
+			return seen, fmt.Errorf("the answer of an agent can't be read: %w", err)
+		}
+		seen.LastReadAt = answer.LastReadAt
+	}
+	return seen, nil
+}
+
 // resolveForecast resolves the mode of another Tailoring, for which the
 // engine doesn't know the decided one.
 func (f *Fleet) resolveForecast(

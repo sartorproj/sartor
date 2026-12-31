@@ -66,6 +66,8 @@ type Scaled struct {
 	Min, Max int32
 	// Reads is true when it has the trigger, and Fallback when it has a fallback.
 	Reads, Fallback bool
+	// FallbackReplicas is the number of pods of the fallback, nil without one.
+	FallbackReplicas *int32
 	// Only is true when all other triggers are for cpu or memory.
 	Only bool
 	// URL is the one of the trigger.
@@ -90,7 +92,9 @@ func ScaledOf(namespace string, content []byte) (Scaled, error) {
 					URL string `json:"url"`
 				} `json:"metadata"`
 			} `json:"triggers"`
-			Fallback *struct{} `json:"fallback"`
+			Fallback *struct {
+				Replicas int32 `json:"replicas"`
+			} `json:"fallback"`
 		} `json:"spec"`
 	}
 	if err := json.Unmarshal(content, &o); err != nil {
@@ -101,6 +105,9 @@ func ScaledOf(namespace string, content []byte) (Scaled, error) {
 	out := Scaled{
 		Workload: Key{Group: group, Kind: cmp.Or(ref.Kind, "Deployment"), Namespace: namespace, Name: ref.Name},
 		Min:      1, Max: 100, Only: true, Fallback: o.Spec.Fallback != nil,
+	}
+	if o.Spec.Fallback != nil {
+		out.FallbackReplicas = &o.Spec.Fallback.Replicas
 	}
 	if m := o.Spec.MinReplicaCount; m != nil {
 		out.Min = *m

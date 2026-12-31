@@ -525,6 +525,11 @@ func (f *Fleet) prepare(
 		) (*engine.TriggerWish, error) {
 			return f.forecastWish(ctx, run, home.Name, t, mode)
 		}
+		run.engine.TriggerSeen = func(
+			ctx context.Context, t *autoscalingv1alpha1.Tailoring, scaledObject string,
+		) (engine.TriggerSeen, error) {
+			return f.triggerSeen(ctx, workloadOf(t, home.Name), scaledObject)
+		}
 		if lease != nil {
 			if err := git.findUnfinished(ctx, t); err != nil {
 				return nil, nil, err

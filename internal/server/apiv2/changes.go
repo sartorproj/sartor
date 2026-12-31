@@ -238,7 +238,7 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, Message: c.Message, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
 		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
 		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
-		Before: c.Before, Written: c.Written, Autoscaling: c.Autoscaling, Verification: c.Verification, Events: eventsOf(changes[0], proposed, turns),
+		Before: c.Before, Written: c.Written, Autoscaling: c.Autoscaling, Trigger: c.Trigger, Verification: c.Verification, Events: eventsOf(changes[0], proposed, turns),
 	}, nil
 }
 
@@ -306,6 +306,15 @@ func (h *handler) changeOf(c history.Change) Change {
 		change.Autoscaling = &ChangeAutoscaling{Path: a.Path, Targets: make([]AutoscalingTarget, 0, len(a.Targets)), LiveAt: timeOf(a.LiveAt)}
 		for i := range a.Targets {
 			change.Autoscaling.Targets = append(change.Autoscaling.Targets, targetOf(&a.Targets[i]))
+		}
+	}
+	if r.Trigger != nil {
+		change.Trigger = &ChangeTrigger{
+			ScaledObject: r.Trigger.ScaledObject, Action: ChangeTriggerAction(r.Trigger.Action),
+			URL: optional(r.Trigger.URL), FallbackReplicas: r.Trigger.FallbackReplicas, AppliedAt: timeOf(r.Trigger.AppliedAt),
+		}
+		if r.Trigger.Result != "" {
+			change.Trigger.Result = new(ChangeTriggerResult(r.Trigger.Result))
 		}
 	}
 	if w := c.Withdrawn; w != nil {

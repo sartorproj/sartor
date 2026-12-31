@@ -105,6 +105,9 @@ type Engine struct {
 	// scale on the forecast. Only a server sets it; without it, the trigger
 	// step does nothing.
 	ForecastTrigger ForecastTriggerFunc
+	// TriggerSeen tells what came of the trigger in a ScaledObject of the
+	// workload of t. It is nil where ForecastTrigger is.
+	TriggerSeen func(ctx context.Context, t *autoscalingv1alpha1.Tailoring, scaledObject string) (TriggerSeen, error)
 
 	// Now returns the current time; defaults to time.Now.
 	Now func() time.Time
