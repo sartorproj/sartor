@@ -40,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
@@ -205,7 +206,7 @@ func main() {
 		go func() {
 			defer close(databaseDone)
 			kinds := messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()
-			kinds = append(kinds, recorder.Job(), sender.Job(), received.Job(), received.PlaceJob())
+			kinds = append(kinds, recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(), clusterchanges.Job())
 			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")

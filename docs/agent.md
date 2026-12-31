@@ -8,8 +8,8 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 
 | | |
 |---|---|
-| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods |
-| **Never sends** | Environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
+| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, and with [`--record-changes`](#recorded-changes) what changes |
+| **Never sends** | The values of environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
 | **Writes** | The status of Tailorings. The server can't make it change a workload |
 
 With `--enable-oom-patching`, the agent also raises memory limits after OOM kills, as the controller does with the same flag. It decides that itself, and needs `config/agent/oom_role.yaml` for it.
@@ -40,6 +40,46 @@ Apply this file by itself: it has a Role in `kube-system`, which the kustomizati
 **Without some of the permissions,** the agent sends the rest, and the server lists the missing ones in `missingCollectors` of the cluster in the [API v2](api-v2.md). It can't send anything without `pods` and `nodes`. It looks for new permissions every 5 to 10 minutes, without a restart. If the Cluster Autoscaler has another namespace or `--status-config-map-name`, the Role must name that ConfigMap instead.
 
 When it is turned off, the server deletes the snapshot. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB.
+
+### Recorded changes
+
+With `--record-changes`, the agent records what changes in the cluster, whoever changes it. It is off by default. The [API v2](api-v2.md) has it under `/cluster-changes`.
+
+| What | What is sent |
+|------|--------------|
+| Rollouts | Images, revision, replicas, and whether it was completed or took too long |
+| Settings of workloads, HorizontalPodAutoscalers and ScaledObjects | Values before and after of images, replicas, requests, limits, the numbers of probes, the update strategy, and the bounds and targets of autoscalers. Of everything else only which field changed |
+| Warnings of Kubernetes | Those about pods, workloads, autoscalers and nodes: reason, message and how often. The same within 5 minutes is one record. Messages are cut to 512 bytes, and what looks like a credential is removed |
+| Memory that the agent raised after an OOM kill | Before and after |
+| Nodes | When one came, went, was cordoned, or has a problem |
+| ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value |
+
+Values of environment variables, commands and arguments are never sent, and the agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
+
+To turn it on, apply the permissions, and then add `--record-changes` to the arguments of the agent, and `--record-config` if you want that too:
+
+```bash
+kubectl apply -f config/agent/recorder_role.yaml
+kubectl apply -f config/agent/config_role.yaml # only for --record-config
+```
+
+Kubernetes has no permission for only the names of keys, so with `config_role.yaml` the agent can read the content of all ConfigMaps.
+
+**Gaps.** An empty list doesn't mean that nothing happened. `gaps` in the answer has the times in which something can be missing, and why. If only some types of changes can be missing, `types` names them.
+
+| Reason | Meaning |
+|--------|---------|
+| `off` | Recording is turned off, or only that of ConfigMaps |
+| `noAgent`, `agentTooOld` | The cluster has no agent, or one that can't record |
+| `agentAway` | The agent didn't run, or hasn't been heard for 3 minutes. If it only lost its connection, it sends what it recorded when it is back, and the gap is gone |
+| `watchFailed` | The agent ran, but got no changes from Kubernetes for some time |
+| `forbidden` | The agent lacks the permission |
+| `bufferFull` | The agent was away from the server for so long that it had to drop some. It keeps 5,000 changes or 8 MiB, and drops warnings of Kubernetes first |
+| `expired` | Too old, or too many |
+
+After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind, and neither does going back to an earlier revision.
+
+The server keeps changes for 30 days, and at most 200,000 for each cluster. Then it deletes the oldest warnings of Kubernetes first, and rollouts last. Pods that are evicted through the API, for example by `kubectl drain`, aren't recorded, because Kubernetes doesn't warn about them. The cordoned node is.
 
 ## Prepare the server
 
@@ -200,6 +240,8 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--target-kinds-config` | | [Your own target kinds](target-kinds.md). Add them to the permissions of the agent too |
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
+| `--record-changes` | `false` | Record [what changes](#recorded-changes). Needs `config/agent/recorder_role.yaml` |
+| `--record-config` | `false` | Also record which keys of ConfigMaps change. Needs `--record-changes` and `config/agent/config_role.yaml` |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
 With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once. The limits are the same for ClickHouse.
@@ -300,4 +342,7 @@ The log of the agent says why (`kubectl logs -n sartor-agent deploy/sartor-agent
 | `sartor_agent_node_collections_total` | How often nodes and pods were read, by `result`: `complete`, `partial`, `forbidden` or `failed` |
 | `sartor_agent_node_snapshot_bytes` | The size of the last snapshot of them, compressed |
 | `sartor_agent_node_collection_duration_seconds` | How long it took |
+| `sartor_agent_recorded_changes_total` | Recorded changes, by `kind` |
+| `sartor_agent_recorded_changes_waiting` | Those that the server hasn't confirmed yet |
+| `sartor_agent_recorded_changes_dropped_total` | Those there was no room for |
 | `sartor_agent_certificate_expiry_timestamp_seconds` | When the certificate expires |

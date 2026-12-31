@@ -112,17 +112,29 @@ func (r *Runner) read(ctx context.Context, c *Collector) agentv1.CollectorState 
 
 	resource := r.Client.Resource(schema.GroupVersionResource{Group: c.Group, Version: version, Resource: c.Resource})
 	source := cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) { return resource.List(ctx, o) },
+		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
+			o.FieldSelector = c.selector
+			return resource.List(ctx, o)
+		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-			return resource.Watch(ctx, o)
+			o.FieldSelector = c.selector
+			w, err := resource.Watch(ctx, o)
+			if c.observer != nil && o.SendInitialEvents == nil {
+				c.observer.Watching(err == nil)
+			}
+			return w, err
 		},
 	}, r.Client)
 	reflector := cache.NewReflectorWithOptions(source, &unstructured.Unstructured{}, store{c}, cache.ReflectorOptions{
 		Name: resourceName(c), TypeDescription: resourceName(c),
 	})
+	reflector.WatchListPageSize = c.pageSize
 	for wait := r.Retry; ; {
 		began := time.Now()
 		err := reflector.ListAndWatchWithContext(ctx)
+		if c.observer != nil && ctx.Err() == nil {
+			c.observer.Watching(false)
+		}
 		switch {
 		case ctx.Err() != nil:
 			return failed
