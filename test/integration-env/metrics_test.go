@@ -209,7 +209,7 @@ func TestAlertStory(t *testing.T) {
 		}
 	})
 
-	// Alertmanager repeats every 15 seconds. Sartor counts one in a minute.
+	// Alertmanager repeats every 15 seconds.
 	eventually(t, "the alerts were repeated to the new server", 4*time.Minute, func(ctx context.Context) error {
 		found, err := s.alerts(ctx, alertFiring, changed)
 		if err != nil {
