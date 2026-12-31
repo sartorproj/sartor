@@ -71,7 +71,7 @@ EOF
 
 Signing out ends the session in Sartor, and then the browser goes to the identity provider to end the one there. `redirectTo` in the answer of `POST /auth/logout` has the address.
 
-- It contains the ID token of the session as `id_token_hint`, so that the provider doesn't ask again. The token has the name, the email and the groups of the person. Pages must not log the address or send it anywhere else.
+- It contains the ID token of the session as `id_token_hint`, so that the provider doesn't ask again. The token has the name, the email and the groups of the person. Pages must not log the address or send it anywhere else. It stays in the history of the browser, as with every sign-out with OpenID Connect that sends this hint.
 - Sartor keeps the token encrypted with `cookie-key` and deletes it with the session. After that key was changed, or if the address would be longer than 4000 characters, the token is left out, and the provider may ask the person.
 - If the provider doesn't answer within 3 seconds, `redirectTo` can be missing. The session in Sartor has ended anyway.
 
