@@ -33,6 +33,8 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/crewjam/saml/x/samlsp"
 	"sigs.k8s.io/yaml"
 )
 
@@ -99,13 +101,27 @@ type ProviderConfig struct {
 	ClientSecretFile string `json:"clientSecretFile"`
 	// Scopes are asked for besides openid.
 	Scopes []string `json:"scopes"`
-	// SubjectClaim never changes for a person.
+	// SubjectClaim never changes for a person. With SAML it is not used: the NameID or SubjectAttribute is.
 	SubjectClaim string `json:"subjectClaim"`
 	GroupsClaim  string `json:"groupsClaim"`
 	SCIM         SCIM   `json:"scim"`
+	SAML         SAML
 
 	clientSecret string
 	scimTokens   []string
+	// metadata is the content of SAML.MetadataFile, for a provider with type saml.
+	metadata []byte
+}
+
+// SAML is how a provider speaks SAML instead of OpenID Connect.
+type SAML struct {
+	// MetadataFile is the name of a file in the directory with the secrets, with the
+	// metadata of the provider as XML. It has the address to sign in and the certificate
+	// that signs the answers. Issuer must be its entity ID.
+	MetadataFile string `json:"metadataFile,omitempty"`
+	// SubjectAttribute is the name of an attribute whose value identifies a person, for
+	// every sign-in. Empty means that the persistent NameID does.
+	SubjectAttribute string `json:"subjectAttribute,omitempty"`
 }
 
 // SCIM lets an identity provider send people and groups. Then nobody else and nothing else from it counts.
@@ -180,6 +196,17 @@ func load(file, dir string) (*settings, error) {
 	}
 	for i := range s.Providers {
 		p := &s.Providers[i]
+		if p.Type == "saml" {
+			metadata, err := readSecret(dir, p.SAML.MetadataFile)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := samlsp.ParseMetadata(metadata, samlsp.WithIdentityProviderEntityID(p.Issuer)); err != nil {
+				return nil, fmt.Errorf("%s: %w", filepath.Join(dir, p.SAML.MetadataFile), err)
+			}
+			p.metadata = metadata
+			continue
+		}
 		secret, err := readSecret(dir, p.ClientSecretFile)
 		if err != nil {
 			return nil, err
@@ -229,6 +256,10 @@ func Check(ctx context.Context, file, dir string) (warnings []string, err error)
 	}
 	client := newClient()
 	for _, c := range s.Providers {
+		if c.Type == "saml" {
+			// The metadata was checked while loading.
+			continue
+		}
 		if c.SCIM.Enabled {
 			warnings = append(warnings, fmt.Sprintf("the identity provider %q has scim: only the people and groups that it sends over SCIM "+
 				"count, and access rules for a \"group\" of it have no effect. docs/sign-in.md has the order of the steps", c.ID))
@@ -323,6 +354,9 @@ func (c *Config) checkMCP() error {
 	if i < 0 {
 		return fmt.Errorf("mcp.provider: there is no provider %q", m.Provider)
 	}
+	if c.Providers[i].Type != "oidc" {
+		return errors.New("mcp.provider must speak oidc, because SAML has no tokens for MCP clients")
+	}
 	m.Resource = cmp.Or(m.Resource, c.PublicURL+"/mcp")
 	m.Audience = cmp.Or(m.Audience, m.Resource)
 	m.AuthorizationServer = cmp.Or(m.AuthorizationServer, c.Providers[i].Issuer)
@@ -352,39 +386,74 @@ func (d *duration) within(name string, normal, least, most time.Duration) error 
 }
 
 func (p *ProviderConfig) check() error {
+	switch p.Type {
+	case "":
+		p.Type = "oidc"
+	case "oidc", "saml":
+	default:
+		return errors.New("type must be oidc or saml")
+	}
 	issuer, err := secureURL(p.Issuer)
 	switch {
 	case !providerRE.MatchString(p.ID):
 		return errors.New("id has from 1 to 32 lowercase letters, digits and hyphens, and starts and ends with a letter or digit")
-	case p.Type != "oidc":
-		return errors.New("type must be oidc")
-	case err != nil:
+	case p.Type == "oidc" && err != nil:
 		return fmt.Errorf("issuer: %w", err)
-	case issuer.RawQuery != "" || issuer.Fragment != "":
+	case p.Type == "oidc" && (issuer.RawQuery != "" || issuer.Fragment != ""):
 		return errors.New("issuer can't have a query or a fragment")
-	case p.ClientID == "":
+	case p.Type == "saml" && (p.Issuer == "" || len(p.Issuer) > 1024 || plain(p.Issuer, 1024) != p.Issuer):
+		return errors.New("issuer is empty, too long, or has characters that are not printable: with SAML it is the entity ID of the provider")
+	case p.Type == "oidc" && p.ClientID == "":
 		return errors.New("clientID is empty")
-	case !fileRE.MatchString(p.ClientSecretFile):
+	case p.Type == "saml" && p.ClientID != "":
+		return errors.New("clientID is only for oidc")
+	case p.Type == "oidc" && !fileRE.MatchString(p.ClientSecretFile):
 		return errors.New("clientSecretFile must be the name of a file in the directory with the secrets")
-	case p.ClientSecretFile == CookieKeyFile || p.ClientSecretFile == RecoveryKeyFile:
+	case p.Type == "oidc" && (p.ClientSecretFile == CookieKeyFile || p.ClientSecretFile == RecoveryKeyFile):
 		return fmt.Errorf("clientSecretFile can't be %s", p.ClientSecretFile)
+	case p.Type == "saml" && p.ClientSecretFile != "":
+		return errors.New("clientSecretFile is only for oidc")
+	case p.Type == "saml" && len(p.Scopes) > 0:
+		return errors.New("scopes is only for oidc")
 	case slices.ContainsFunc(p.Scopes, func(s string) bool { return s == "" || strings.ContainsAny(s, " \t\r\n") }):
 		return errors.New("scopes has one that is empty or has a space")
 	}
 	if err := p.SCIM.check(); err != nil {
 		return fmt.Errorf("scim: %w", err)
 	}
+	if p.Type == "saml" {
+		if err := p.SAML.check(); err != nil {
+			return fmt.Errorf("saml: %w", err)
+		}
+	} else if p.SAML.MetadataFile != "" || p.SAML.SubjectAttribute != "" {
+		return errors.New("saml is only for a provider with type saml")
+	}
 	if p.Name == "" {
 		p.Name = p.ID
 	}
-	if p.Scopes == nil {
-		p.Scopes = []string{"profile", "email"}
-	}
-	if p.SubjectClaim == "" {
-		p.SubjectClaim = "sub"
+	if p.Type == "oidc" {
+		if p.Scopes == nil {
+			p.Scopes = []string{"profile", "email"}
+		}
+		if p.SubjectClaim == "" {
+			p.SubjectClaim = "sub"
+		}
 	}
 	if p.GroupsClaim == "" {
 		p.GroupsClaim = "groups"
+	}
+	return nil
+}
+
+// check tells whether the SAML settings can be used. The metadata itself is checked while loading.
+func (s *SAML) check() error {
+	switch {
+	case !fileRE.MatchString(s.MetadataFile):
+		return errors.New("metadataFile must be the name of a file in the directory with the secrets")
+	case s.MetadataFile == CookieKeyFile || s.MetadataFile == RecoveryKeyFile:
+		return fmt.Errorf("metadataFile can't be %s", s.MetadataFile)
+	case len(s.SubjectAttribute) > 255 || plain(s.SubjectAttribute, 255) != s.SubjectAttribute || strings.ContainsAny(s.SubjectAttribute, " \t\""):
+		return errors.New("subjectAttribute has characters that can't be in the name of an attribute")
 	}
 	return nil
 }

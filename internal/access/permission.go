@@ -141,6 +141,8 @@ var V2 = map[string]Permission{
 	"GetSession":  {SignIn, Anywhere},
 	"StartLogin":  {SignIn, Anywhere},
 	"FinishLogin": {SignIn, Anywhere},
+	"FinishSAMLLogin": {SignIn, Anywhere},
+	"GetSAMLMetadata": {SignIn, Anywhere},
 	"Logout":      {SignIn, Anywhere},
 	"Recover":     {SignIn, Anywhere},
 

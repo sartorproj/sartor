@@ -43,10 +43,11 @@ const (
 	None access.Role = "none"
 )
 
-// PathLogin and PathCallback are below PathV2, with the id of an identity provider behind them.
+// PathLogin, PathCallback and PathSAML are below PathV2, with the id of an identity provider behind them.
 const (
 	PathLogin    = PathV2 + "/auth/login/"
 	PathCallback = PathV2 + "/auth/callback/"
+	PathSAML     = PathV2 + "/saml/"
 )
 
 // public are the paths for who hasn't signed in yet.
@@ -61,7 +62,27 @@ func isPublic(path string) bool {
 			return id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
 		}
 	}
-	return false
+	_, _, saml := samlRoute(path)
+	return saml
+}
+
+// samlRoute splits a path below PathSAML into the provider and acs or metadata.
+func samlRoute(path string) (id, kind string, ok bool) {
+	rest, found := strings.CutPrefix(path, PathSAML)
+	if !found {
+		return "", "", false
+	}
+	id, kind, found = strings.Cut(rest, "/")
+	if !found || id == "" || id == "." || id == ".." || (kind != "acs" && kind != "metadata") {
+		return "", "", false
+	}
+	return id, kind, true
+}
+
+// isSAMLACS tells whether path is where a SAML identity provider sends its answer.
+func isSAMLACS(path string) bool {
+	_, kind, ok := samlRoute(path)
+	return ok && kind == "acs"
 }
 
 // Keys says which API keys are valid. The zero value means that no request
@@ -360,7 +381,8 @@ func (k Keys) signedIn(r *http.Request) (Caller, *refusal) {
 		sessions = nil
 	}
 	switch {
-	case (len(sessions) > 0 || isV2(r) && isPublic(r.URL.Path)) && !access.Reading(r.Method) && !k.sameOrigin(r):
+	// The answer of a SAML identity provider comes from another address by design.
+	case (len(sessions) > 0 || isV2(r) && isPublic(r.URL.Path)) && !access.Reading(r.Method) && !k.sameOrigin(r) && !isSAMLACS(r.URL.Path):
 		return Caller{}, &refusal{http.StatusForbidden, CodeCrossOrigin, "Only a page of " + k.SignIn.PublicURL() + " can do this"}
 	case len(sessions)+others > 1:
 		return Caller{}, &refusal{http.StatusBadRequest, CodeSeveralCredentials,

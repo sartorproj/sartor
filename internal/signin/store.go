@@ -537,6 +537,7 @@ func Prune() jobs.Kind {
 				"DELETE FROM sessions WHERE expires_at <= now()",
 				"DELETE FROM personal_tokens WHERE expires_at <= now()",
 				"DELETE FROM recovery_attempts WHERE at < now() - interval '1 hour'",
+				"DELETE FROM saml_replay WHERE expires_at <= now()",
 			} {
 				if _, err := tx.Exec(ctx, statement); err != nil {
 					return err

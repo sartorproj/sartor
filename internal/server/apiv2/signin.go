@@ -31,7 +31,7 @@ func (h *handler) GetSession(ctx context.Context, _ GetSessionRequestObject) (Ge
 	if h.SignIn != nil {
 		out.SignIn.Enabled, out.SignIn.Recovery = true, h.SignIn.HasRecovery()
 		for _, p := range h.SignIn.Providers() {
-			out.SignIn.Providers = append(out.SignIn.Providers, IdentityProvider{ID: p.ID, Name: p.Name, Scim: p.SCIM})
+			out.SignIn.Providers = append(out.SignIn.Providers, IdentityProvider{ID: p.ID, Name: p.Name, Scim: p.SCIM, Type: p.Type})
 		}
 	}
 	if auth.CallerOf(ctx).Authenticated {
@@ -70,8 +70,9 @@ func (r redirect) visit(w http.ResponseWriter) error {
 	return nil
 }
 
-func (r redirect) VisitStartLoginResponse(w http.ResponseWriter) error  { return r.visit(w) }
-func (r redirect) VisitFinishLoginResponse(w http.ResponseWriter) error { return r.visit(w) }
+func (r redirect) VisitStartLoginResponse(w http.ResponseWriter) error      { return r.visit(w) }
+func (r redirect) VisitFinishLoginResponse(w http.ResponseWriter) error     { return r.visit(w) }
+func (r redirect) VisitFinishSAMLLoginResponse(w http.ResponseWriter) error { return r.visit(w) }
 
 func (h *handler) StartLogin(ctx context.Context, r StartLoginRequestObject) (StartLoginResponseObject, error) {
 	if h.SignIn == nil {
@@ -93,6 +94,38 @@ func (h *handler) FinishLogin(ctx context.Context, r FinishLoginRequestObject) (
 		return nil, signInProblem(err)
 	}
 	return redirect(next), nil
+}
+
+func (h *handler) FinishSAMLLogin(ctx context.Context, r FinishSAMLLoginRequestObject) (FinishSAMLLoginResponseObject, error) {
+	if h.SignIn == nil {
+		return nil, signInProblem(signin.ErrProvider)
+	}
+	next, err := h.SignIn.FinishSAML(requestOf(ctx).WithContext(ctx), r.Provider)
+	if err != nil {
+		return nil, signInProblem(err)
+	}
+	return redirect(next), nil
+}
+
+// samlMetadata is the metadata of Sartor for a SAML identity provider.
+type samlMetadata []byte
+
+func (m samlMetadata) VisitGetSAMLMetadataResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/samlmetadata+xml")
+	w.WriteHeader(http.StatusOK)
+	_, err := w.Write(m)
+	return err
+}
+
+func (h *handler) GetSAMLMetadata(ctx context.Context, r GetSAMLMetadataRequestObject) (GetSAMLMetadataResponseObject, error) {
+	if h.SignIn == nil {
+		return nil, signInProblem(signin.ErrProvider)
+	}
+	metadata, err := h.SignIn.SAMLMetadata(ctx, r.Provider)
+	if err != nil {
+		return nil, signInProblem(err)
+	}
+	return samlMetadata(metadata), nil
 }
 
 // loggedOut is the answer of Logout with a cookie.

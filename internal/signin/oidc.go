@@ -73,8 +73,10 @@ var algorithms = []string{
 type provider struct {
 	ProviderConfig
 	callback string
-	client   *http.Client
-	now      func() time.Time
+	// samlEntityID and samlACS are the addresses of this server for a provider with type saml.
+	samlEntityID, samlACS string
+	client                *http.Client
+	now                   func() time.Time
 
 	mu     sync.Mutex
 	found  *discovered
@@ -117,7 +119,9 @@ func newClient() *http.Client {
 }
 
 func newProvider(c ProviderConfig, publicURL string, client *http.Client, now func() time.Time) *provider {
-	return &provider{ProviderConfig: c, callback: publicURL + "/api/v2/auth/callback/" + c.ID, client: client, now: now}
+	return &provider{ProviderConfig: c, callback: publicURL + "/api/v2/auth/callback/" + c.ID,
+		samlEntityID: publicURL + "/api/v2/saml/" + c.ID + "/metadata",
+		samlACS:      publicURL + "/api/v2/saml/" + c.ID + "/acs", client: client, now: now}
 }
 
 // discover returns what the provider says about itself. While it doesn't answer, what it
@@ -292,6 +296,9 @@ func (p *provider) leftOut(claims map[string]any) bool {
 // logoutURL returns where to go to end the session at the provider too, or "". With idToken, which
 // can be empty or have expired, the provider doesn't ask the person first.
 func (p *provider) logoutURL(ctx context.Context, publicURL, idToken string) string {
+	if p.Type != "oidc" {
+		return "" // SAML has no single logout here.
+	}
 	ctx, cancel := context.WithTimeout(ctx, logoutPeriod)
 	defer cancel()
 	// A server that has just started doesn't know the address yet.

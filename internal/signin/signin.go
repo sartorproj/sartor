@@ -139,12 +139,14 @@ func (s *Service) Settings() map[string]any {
 type Provider struct {
 	ID, Name, Issuer string
 	SCIM             bool
+	// Type is oidc or saml.
+	Type string
 }
 
 // Providers returns the identity providers in the order of the settings.
 func (s *Service) Providers() (list []Provider) {
 	for _, p := range s.current.Load().Providers {
-		list = append(list, Provider{p.ID, p.Name, p.Issuer, p.SCIM.Enabled})
+		list = append(list, Provider{p.ID, p.Name, p.Issuer, p.SCIM.Enabled, p.Type})
 	}
 	return list
 }
@@ -206,6 +208,9 @@ func (s *Service) Start(r *http.Request, id, back string) (Redirect, error) {
 	case !localPath(back):
 		return Redirect{}, ErrReturn
 	}
+	if p.Type == "saml" {
+		return s.startSAML(ctx, c, p, r, back)
+	}
 	found, err := p.discover(ctx)
 	if err != nil {
 		return s.refuse(ctx, c, p, "", refusedAway, err), nil
@@ -226,7 +231,7 @@ func (s *Service) Start(r *http.Request, id, back string) (Redirect, error) {
 func (s *Service) Finish(r *http.Request, id string) (Redirect, error) {
 	ctx, c := r.Context(), s.current.Load()
 	p := c.providers[id]
-	if p == nil {
+	if p == nil || p.Type != "oidc" {
 		return Redirect{}, ErrProvider
 	}
 	answer := r.URL.Query()

@@ -1,0 +1,229 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package signin
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/crewjam/saml"
+	"github.com/crewjam/saml/x/samlsp"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sartorproj/sartor/internal/database"
+)
+
+const (
+	// maxSAMLResponse is the largest answer of a SAML identity provider.
+	maxSAMLResponse = 1 << 20
+	// samlSkew is how much the clocks of the server and an identity provider can differ.
+	samlSkew = time.Minute
+)
+
+// replayStore records the answers that were used already, in the database, so that
+// each counts once on all servers together.
+type replayStore struct{ db *database.DB }
+
+// Consume records key until expiresAt, or fails with saml.ErrAssertionReplayed.
+func (s replayStore) Consume(ctx context.Context, key []byte, expiresAt time.Time) error {
+	var used []byte
+	err := s.db.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&used) },
+		`INSERT INTO saml_replay (key, expires_at) VALUES ($1, $2)
+			ON CONFLICT (key) DO UPDATE SET expires_at = EXCLUDED.expires_at
+			WHERE saml_replay.expires_at <= now() RETURNING key`, key, expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return saml.ErrAssertionReplayed
+	}
+	return err
+}
+
+// samlConfig is the SAML service provider for p. It needs the database for the replay record.
+func (s *Service) samlConfig(p *provider) (*samlsp.Config, error) {
+	options := []samlsp.Option{
+		samlsp.WithACSURL(p.samlACS),
+		samlsp.WithReplayState(replayStore{s.db}),
+		samlsp.WithClockSkew(samlSkew),
+	}
+	if p.SAML.SubjectAttribute == "" {
+		// Without an attribute that identifies people, only a persistent NameID does.
+		options = append(options, samlsp.WithNameIDFormat(saml.PersistentNameIDFormat))
+	}
+	return samlsp.New(p.samlEntityID, samlsp.StaticMetadataBytes(p.metadata,
+		samlsp.WithIdentityProviderEntityID(p.Issuer)), options...)
+}
+
+// startSAML returns the way to the identity provider, with the ID of the request in the cookie.
+func (s *Service) startSAML(ctx context.Context, c *state, p *provider, r *http.Request, back string) (Redirect, error) {
+	cfg, err := s.samlConfig(p)
+	if err != nil {
+		return s.refuse(ctx, c, p, "", refusedFailed, err), nil
+	}
+	begun := newPending(back, s.now())
+	msg, err := cfg.AuthnRequest(ctx, begun.State, samlsp.WithBinding(saml.HTTPRedirectBinding))
+	if err != nil || msg.RedirectURL() == nil {
+		if err == nil {
+			err = errors.New("the identity provider has no redirect sign-in")
+		}
+		return s.refuse(ctx, c, p, "", refusedFailed, err), nil
+	}
+	begun.RequestID = msg.ID
+	sealed, err := c.seal(p.ID, begun)
+	if err != nil {
+		return Redirect{}, err
+	}
+	name := pendingCookie(begun.State)
+	// The answer comes from the address of the identity provider, so the browser
+	// only sends this cookie with SameSite=None. The session cookie stays Lax.
+	cookie := c.cookie(name, sealed, loginPeriod)
+	cookie.SameSite, cookie.Secure = http.SameSiteNoneMode, true
+	return Redirect{Location: msg.RedirectURL().String(),
+		Cookies: append(c.tooMany(r, len(c.cookieName(name))+len(sealed), s.now()), cookie)}, nil
+}
+
+// FinishSAML takes the answer of a SAML identity provider, which a browser brings.
+func (s *Service) FinishSAML(r *http.Request, id string) (Redirect, error) {
+	ctx, c := r.Context(), s.current.Load()
+	p := c.providers[id]
+	if p == nil || p.Type != "saml" {
+		return Redirect{}, ErrProvider
+	}
+	if r.ContentLength > maxSAMLResponse || r.Body == nil {
+		return s.refuse(ctx, c, p, "", refusedFailed, errors.New("the answer is missing or too long")), nil
+	}
+	r.Body = io.NopCloser(io.LimitReader(r.Body, maxSAMLResponse))
+	if err := r.ParseForm(); err != nil {
+		return s.refuse(ctx, c, p, "", refusedFailed, errors.New("the answer can't be read")), nil
+	}
+	state := r.Form.Get("RelayState")
+	if state == "" || len(state) > 80 {
+		return s.refuse(ctx, c, p, "", refusedExpired, errNotPending), nil
+	}
+	begun, err := c.find(r, id, state, s.now())
+	if err != nil {
+		// Whoever sends a foreign RelayState must not end a sign-in that this browser has begun.
+		return s.refuse(ctx, c, p, "", refusedExpired, errNotPending), nil
+	}
+	done := pendingCookie(begun.State)
+	if begun.RequestID == "" {
+		return s.refuse(ctx, c, p, done, refusedExpired, errNotPending), nil
+	}
+	cfg, err := s.samlConfig(p)
+	if err != nil {
+		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
+	}
+	// Only an answer to the request of this browser, from this provider, counts.
+	// The library checks the signature, the times, the audience and the recipient,
+	// and records the assertion so that it can't be used twice.
+	assertion, err := cfg.ParseResponse(ctx, r, samlsp.WithRequestID(begun.RequestID),
+		samlsp.WithExpectedIssuer(p.Issuer))
+	if err != nil {
+		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
+	}
+	who, err := p.samlProfile(assertion)
+	if err != nil {
+		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
+	}
+	secret, err := s.begin(ctx, c.settings, p, who, s.oldSession(r))
+	if errors.Is(err, errNotProvisioned) {
+		return s.refuse(ctx, c, p, done, refusedUnknown, err), nil
+	}
+	if err != nil {
+		return Redirect{}, err
+	}
+	return Redirect{Location: c.PublicURL + begun.Return, Cookies: []*http.Cookie{
+		c.cookie(sessionCookie, secret, time.Duration(c.Session.MaxAge)), c.cookie(done, "", 0),
+	}}, nil
+}
+
+// SAMLMetadata returns the metadata of this server for the provider with this ID.
+func (s *Service) SAMLMetadata(ctx context.Context, id string) ([]byte, error) {
+	p := s.current.Load().providers[id]
+	if p == nil || p.Type != "saml" {
+		return nil, ErrProvider
+	}
+	cfg, err := s.samlConfig(p)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.MetadataXML(ctx)
+}
+
+// samlProfile is who a SAML answer says signed in.
+func (p *provider) samlProfile(a *samlsp.Assertion) (profile, error) {
+	subject := a.Subject
+	if p.SAML.SubjectAttribute != "" {
+		values := samlValues(a, p.SAML.SubjectAttribute)
+		if len(values) != 1 {
+			return profile{}, errors.New("the answer has no usable subject")
+		}
+		subject = values[0]
+	} else if a.NameID.Format != string(saml.PersistentNameIDFormat) {
+		// A transient NameID changes with every sign-in, so it can't identify a person.
+		return profile{}, errors.New("the answer has no persistent NameID")
+	}
+	if subject == "" || len(subject) > maxSubject || plain(subject, maxSubject) != subject {
+		return profile{}, errors.New("the answer has no usable subject")
+	}
+	text := func(names ...string) string {
+		for _, name := range names {
+			if values := samlValues(a, name); len(values) > 0 {
+				if value := plain(values[0], maxPersonName); value != "" {
+					return value
+				}
+			}
+		}
+		return ""
+	}
+	email := text("email", "mail", "urn:oid:0.9.2342.19200300.100.1.3")
+	userName := text("preferred_username", "userName", "uid", "urn:oid:0.9.2342.19200300.100.1.1")
+	out := profile{subject: subject, userName: userName, email: email,
+		name: text("name", "displayName", "cn", "urn:oid:2.5.4.3", "preferred_username", "userName")}
+	if out.name == "" {
+		out.name = plain(email, maxPersonName)
+	}
+	if out.name == "" {
+		out.name = plain(subject, maxPersonName)
+	}
+	for _, g := range samlValues(a, p.GroupsClaim) {
+		if g != "" && len(g) <= maxGroup && storable(g) {
+			out.groups = append(out.groups, g)
+		}
+	}
+	slices.Sort(out.groups)
+	out.groups = slices.Compact(out.groups)
+	switch {
+	case len(out.groups) > maxGroups:
+		out.groups, out.groupsProblem = nil, TooManyGroups
+	case len(out.groups) == 0 && !p.SCIM.Enabled:
+		out.groupsProblem = NoGroups
+	}
+	return out, nil
+}
+
+// samlValues returns the values of an attribute, by its name or its friendly name.
+func samlValues(a *samlsp.Assertion, name string) (values []string) {
+	for _, at := range a.Attributes {
+		if at.Name == name || at.FriendlyName == name {
+			values = append(values, at.Values...)
+		}
+	}
+	return values
+}

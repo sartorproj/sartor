@@ -1207,6 +1207,47 @@ paths:
             Location: {schema: {type: string}}
         default: {$ref: "#/components/responses/Problem"}
 
+  /saml/{provider}/acs:
+    post:
+      operationId: finishSAMLLogin
+      tags: [sign-in]
+      summary: Where a SAML identity provider sends people back to
+      description: |
+        The browser brings the form fields `SAMLResponse` and `RelayState` from the identity
+        provider. Only an answer to a sign-in that Sartor began in this browser counts, and
+        each answer counts once. It needs no credentials, and is the one cross-site POST that
+        the server accepts: the cookie of the begun sign-in is sent because it has
+        `SameSite=None`.
+      security: [{}]
+      parameters:
+        - $ref: "#/components/parameters/ProviderPath"
+      responses:
+        "302":
+          description: To `return` with a new session, or to `/sign-in` of the UI
+          headers:
+            Location: {schema: {type: string}}
+        default: {$ref: "#/components/responses/Problem"}
+
+  /saml/{provider}/metadata:
+    get:
+      operationId: getSAMLMetadata
+      tags: [sign-in]
+      summary: The metadata of Sartor for a SAML identity provider
+      description: |
+        What the identity provider needs to sign in people: the entity ID of Sartor and the
+        address above. It has no certificate, because Sartor doesn't sign its requests and
+        takes no encrypted assertions.
+      security: [{}]
+      parameters:
+        - $ref: "#/components/parameters/ProviderPath"
+      responses:
+        "200":
+          description: The metadata as XML
+          content:
+            application/samlmetadata+xml:
+              schema: {type: string, format: binary}
+        default: {$ref: "#/components/responses/Problem"}
+
   /auth/logout:
     post:
       operationId: logout
@@ -2115,10 +2156,13 @@ components:
           description: Whether the server has a recovery key. That should only be for a short time.
     IdentityProvider:
       type: object
-      required: [id, name, scim]
+      required: [id, name, scim, type]
       properties:
         id: {type: string}
         name: {type: string, description: For the button.}
+        type:
+          type: string
+          description: "`oidc` or `saml`. Both are used by opening `/auth/login/{id}`."
         scim:
           type: boolean
           description: |

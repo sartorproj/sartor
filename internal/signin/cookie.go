@@ -54,11 +54,13 @@ const (
 // pending is a sign-in that isn't finished. It is only in a cookie of the browser, so
 // that nobody can fill the database without signing in.
 type pending struct {
-	State    string    `json:"s"`
-	Nonce    string    `json:"n"`
-	Verifier string    `json:"v"`
-	Return   string    `json:"r"`
-	Ends     time.Time `json:"e"`
+	State    string `json:"s"`
+	Nonce    string `json:"n"`
+	Verifier string `json:"v"`
+	// RequestID is the ID of a SAML AuthnRequest, for a provider with type saml.
+	RequestID string    `json:"i,omitempty"`
+	Return    string    `json:"r"`
+	Ends      time.Time `json:"e"`
 }
 
 func (s *settings) secure() bool { return strings.HasPrefix(s.PublicURL, "https://") }
