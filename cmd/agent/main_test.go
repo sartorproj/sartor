@@ -50,6 +50,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/nodes"
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
@@ -100,6 +101,10 @@ func TestFlags(t *testing.T) {
 	o, err = parse(t, server, "--measure-pod-starts").options()
 	require.NoError(t, err)
 	assert.True(t, slices.ContainsFunc(o.Collectors, measuresStarts))
+	assert.False(t, parse(t, server).servesForecasts())
+	_, err = parse(t, server, "--forecast-bind-address=:8082",
+		"--forecast-address=http://sartor-forecast.other.svc:8082").options()
+	require.NoError(t, err)
 	assert.False(t, parse(t, server).collectNodes)
 	assert.True(t, parse(t, server, "--collect-nodes").collectNodes)
 
@@ -130,6 +135,13 @@ func TestFlags(t *testing.T) {
 		"target kinds":        {[]string{server, "--" + targetkind.ConfigFlag + "=" + broken}, "--" + targetkind.ConfigFlag},
 		"prometheus":          {[]string{server, "--prometheus-url=prometheus:9090"}, "--prometheus-url: "},
 		"clickhouse":          {[]string{server, "--clickhouse-config=" + broken}, "--clickhouse-config: "},
+		"address of nothing": {
+			[]string{server, "--forecast-address=http://a:8082"}, "--forecast-address needs --forecast-bind-address",
+		},
+		"forecast address": {
+			[]string{server, "--forecast-bind-address=:8082", "--forecast-address=sartor-forecast:8082"},
+			"--forecast-address must look like",
+		},
 		"both": {
 			[]string{server, "--clickhouse-config=" + clickhouse, "--prometheus-url=http://prometheus:9090"},
 			"can't both be set",
@@ -234,6 +246,23 @@ func TestPermissions_PodStarts(t *testing.T) {
 	}}, rulesOf(t, "pod_starts_role.yaml", "ClusterRole"))
 }
 
+// With --forecast-bind-address, the agent can only read and change its own ConfigMaps.
+func TestPermissions_Forecasts(t *testing.T) {
+	rules := rulesOf(t, "forecast.yaml", "Role")
+	assert.Equal(t, []rbacv1.PolicyRule{
+		{
+			APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "update"},
+			ResourceNames: forecast.ConfigMaps(),
+		},
+		{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create"}},
+	}, rules)
+	service := manifests(t, "forecast.yaml")[2]
+	assert.Equal(t, forecast.ServiceName, service.GetName())
+	ports, _, err := unstructured.NestedSlice(service.Object, "spec", "ports")
+	require.NoError(t, err)
+	assert.EqualValues(t, forecast.Port, ports[0].(map[string]any)["port"])
+}
+
 // testNodes reads the nodes without and then with the permissions for it.
 func testNodes(t *testing.T, admin client.Client, restricted *rest.Config) {
 	t.Helper()
@@ -302,9 +331,9 @@ func TestRun(t *testing.T) {
 	t.Cleanup(func() { _ = env.Stop() })
 	admin, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
-	for _, file := range []string{"namespace.yaml", "rbac.yaml"} {
+	for _, file := range []string{"namespace.yaml", "rbac.yaml", "forecast.yaml"} {
 		for _, u := range manifests(t, file) {
-			if slices.Contains([]string{"ServiceAccount", "Role", "RoleBinding"}, u.GetKind()) {
+			if slices.Contains([]string{"ServiceAccount", "Role", "RoleBinding", "Service"}, u.GetKind()) {
 				u.SetNamespace(namespace)
 			}
 			require.NoError(t, admin.Create(t.Context(), u))
@@ -318,7 +347,8 @@ func TestRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(token, []byte("sbt_a_b"), 0o600))
 	require.NoError(t, os.WriteFile(hash, []byte("sha256:"+strings.Repeat("ab", 32)), 0o600))
 	f := parse(t, "--server=grpcs://127.0.0.1:1", "--token-file="+token, "--server-ca-hash-file="+hash,
-		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0", "--collect-nodes")
+		"--health-probe-bind-address=0", "--metrics-bind-address=127.0.0.1:0", "--collect-nodes",
+		"--forecast-bind-address=127.0.0.1:0")
 	o, err := f.options()
 	require.NoError(t, err)
 

@@ -79,6 +79,8 @@ const (
 	// CapabilityNodes is that of an agent that can collect nodes and pods, also when
 	// that is turned off, and of a server that stores them.
 	CapabilityNodes = "collector.nodes/v1"
+	// CapabilityForecast is that of an agent that answers KEDA with forecasts.
+	CapabilityForecast = "forecast.serve/v1"
 )
 
 const (

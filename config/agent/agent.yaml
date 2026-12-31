@@ -34,6 +34,8 @@ spec:
         ports:
         - name: probes
           containerPort: 8081
+        - name: forecast
+          containerPort: 8082
         livenessProbe:
           httpGet:
             path: /healthz

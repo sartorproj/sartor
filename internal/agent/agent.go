@@ -42,6 +42,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
@@ -79,6 +80,10 @@ type Options struct {
 	// Queries is nil when the server reaches the metrics itself.
 	Queries *query.Proxy
 	Status  StatusWriter
+	// Forecasts answer KEDA, which finds them at ForecastAddress. Nil means that this is
+	// turned off.
+	Forecasts       *forecast.Store
+	ForecastAddress string
 	// Leases reads those of the controller, without a cache. Nil means that the
 	// agent doesn't look for a controller.
 	Leases client.Reader
@@ -432,9 +437,13 @@ func (a *Agent) describe() *agentv1.Agent {
 	if a.options.OOMPatching {
 		capabilities = append(capabilities, agentlink.CapabilityOOMPatching)
 	}
+	address := ""
+	if a.options.Forecasts != nil {
+		capabilities, address = append(capabilities, agentlink.CapabilityForecast), a.options.ForecastAddress
+	}
 	return &agentv1.Agent{
 		Version: a.options.Version, ClusterUid: a.options.ClusterUID, Instance: a.options.Instance,
-		KubernetesVersion: a.options.KubernetesVersion, Capabilities: capabilities,
+		KubernetesVersion: a.options.KubernetesVersion, Capabilities: capabilities, ForecastAddress: address,
 	}
 }
 

@@ -18,12 +18,16 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
+	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,6 +49,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agent"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agent/forecast"
 	"github.com/sartorproj/sartor/internal/agent/query"
 	"github.com/sartorproj/sartor/internal/controller"
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
@@ -73,6 +78,7 @@ type flags struct {
 	clickhouseConfig, clickhouseCreds    string
 	prometheusInsecure, oomPatching      bool
 	collectNodes, measurePodStarts       bool
+	forecastAddr, forecastURL            string
 	metricsAddr, probeAddr               string
 	metricsSecure                        bool
 }
@@ -117,6 +123,12 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
 		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
 			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
+	fs.StringVar(&f.forecastAddr, "forecast-bind-address", "0",
+		"The address where KEDA reads how many pods workloads need soon, such as :8082, or 0 to turn it off. "+
+			"Requires the permissions and the Service in forecast.yaml.")
+	fs.StringVar(&f.forecastURL, "forecast-address", "",
+		"The address of that Service, which pull requests put into ScaledObjects. "+
+			"The default is http://"+forecast.ServiceName+".<namespace of the agent>.svc:8082.")
 	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to, or 0 to turn it off.")
 	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,
@@ -152,6 +164,9 @@ func (f *flags) options() (agent.Options, error) {
 			return o, fmt.Errorf("--server-ca-file: %s has no certificates", f.serverCAFile)
 		}
 	}
+	if err := f.checkForecasts(); err != nil {
+		return o, err
+	}
 	if f.identitySecret == "" {
 		return o, errors.New("--identity-secret is empty")
 	}
@@ -181,6 +196,37 @@ func (f *flags) options() (agent.Options, error) {
 	o.TokenFile, o.PinFile, o.OOMPatching = f.tokenFile, f.caHashFile, f.oomPatching
 	o.Version, o.Log = version, ctrl.Log.WithName("agent")
 	return o, nil
+}
+
+func (f *flags) servesForecasts() bool { return f.forecastAddr != "0" && f.forecastAddr != "" }
+
+func (f *flags) checkForecasts() error {
+	if f.forecastURL == "" {
+		return nil
+	}
+	if !f.servesForecasts() {
+		return errors.New("--forecast-address needs --forecast-bind-address")
+	}
+	u, err := url.Parse(f.forecastURL)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(u.Path, "/") {
+		return errors.New("--forecast-address must look like http://host:port")
+	}
+	return nil
+}
+
+// addForecasts lets KEDA read forecasts from this pod.
+func addForecasts(mgr manager.Manager, direct client.Client, namespace string, f flags, o *agent.Options) error {
+	o.Forecasts = forecast.New(forecast.Options{
+		Client: direct, Namespace: namespace, Collectors: o.Collectors, Elected: mgr.Elected(),
+		Log: ctrl.Log.WithName("forecast"),
+	})
+	o.ForecastAddress = cmp.Or(f.forecastURL, forecast.Address(namespace))
+	o.Collectors = append(slices.Clone(o.Collectors), o.Forecasts.Answers)
+	if err := mgr.Add(o.Forecasts); err != nil {
+		return err
+	}
+	return mgr.Add(forecast.Server{Store: o.Forecasts, Address: f.forecastAddr})
 }
 
 func main() {
@@ -256,6 +302,12 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 			return err
 		}
 		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
+	}
+
+	if f.servesForecasts() {
+		if err := addForecasts(mgr, direct, namespace, f, &o); err != nil {
+			return err
+		}
 	}
 
 	runner := collect.NewRunner(dyn, disco, ctrl.Log.WithName("collect"))

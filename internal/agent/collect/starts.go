@@ -215,7 +215,7 @@ func (s *starts) publish(pod *startingPod, start agentlink.PodStart) error {
 	if err != nil {
 		return err
 	}
-	item, err := itemWith(key, "v1alpha1", content)
+	item, err := itemWith(key, ownVersion, content)
 	if err != nil {
 		return err
 	}

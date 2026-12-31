@@ -53,6 +53,9 @@ message Agent {
   string kubernetes_version = 4;
   // capabilities are what the agent can do, such as query.promql/v1.
   repeated string capabilities = 5;
+  // forecast_address is where KEDA reads forecasts from the agent, such as
+  // http://sartor-forecast.sartor.svc:8082. It ends up in Git.
+  string forecast_address = 6;
 }
 
 message ConnectRequest {
@@ -86,6 +89,7 @@ message ConnectResponse {
     TailoringStatus tailoring_status = 10;
     Reconnect reconnect = 11;
     SetMark set_mark = 12;
+    Forecasts forecasts = 13;
   }
 }
 
@@ -154,7 +158,10 @@ message Heartbeat {
   bytes digest = 1;
 }
 
-message HeartbeatReply {}
+message HeartbeatReply {
+  // time is that of the server.
+  google.protobuf.Timestamp time = 1;
+}
 
 // ResyncRequest asks for a snapshot.
 message ResyncRequest {
@@ -286,6 +293,45 @@ message SetMark {
 }
 
 // CertificateRequest asks for a certificate that replaces the one in use.
+// Forecasts are what the agent answers KEDA. It uses them without the server until
+// they expire.
+message Forecasts {
+  uint64 id = 1;
+  repeated Forecast forecasts = 2;
+  // complete is set once the server has sent all it has since the connection began.
+  // The agent then forgets the others.
+  bool complete = 3;
+}
+
+message Forecast {
+  string namespace = 1;
+  string scaled_object = 2;
+  // start is when the first run begins, and step how long each of its steps is.
+  google.protobuf.Timestamp start = 3;
+  google.protobuf.Duration step = 4;
+  // runs are the pods to have, which already include how long new ones take to be
+  // ready. There are none with withheld.
+  repeated PodRun runs = 5;
+  google.protobuf.Timestamp valid_until = 6;
+  ForecastWithheld withheld = 7;
+  // inputs is what agentlink.ScalingInputs returned when the usage per pod was
+  // worked out. While that has another result, the forecast doesn't count.
+  string inputs = 8;
+}
+
+message PodRun {
+  int32 steps = 1;
+  int32 pods = 2;
+}
+
+// ForecastWithheld says why there is nothing to scale on.
+enum ForecastWithheld {
+  FORECAST_WITHHELD_UNSPECIFIED = 0;
+  // It was turned off, or the workload can't have one any more.
+  FORECAST_WITHHELD_OFF = 1;
+  FORECAST_WITHHELD_NOT_ACCURATE = 2;
+}
+
 message CertificateRequest {
   // certificate_request is a PKCS #10 request in DER. Only its key counts.
   bytes certificate_request = 1;
