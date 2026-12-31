@@ -54,7 +54,7 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server clusters create sh
 kubectl exec -n sartor-system deploy/sartor-server -- /server clusters token shop
 ```
 
-   When your metrics have a [cluster label](configuration.md#prometheusconfig), use its value as the name.
+   A new name has at most 63 lower case letters, digits, `-` and `.`. A cluster that Sartor already knows, for example from `spec.target.cluster` of a Tailoring, keeps its name, whatever that is. When your metrics have a [cluster label](configuration.md#prometheusconfig), use its value as the name, or set it with `server clusters metrics NAME --label VALUE`.
 
 2. In the other cluster, store the token and the hash for the agent:
 

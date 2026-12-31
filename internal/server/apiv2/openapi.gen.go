@@ -1247,8 +1247,11 @@ type NewCluster struct {
 	// takes the agent if it has a backend.
 	MetricsSource *MetricsSource `json:"metricsSource,omitempty"`
 
-	// Name How Sartor calls the cluster. It can't be changed. If your metrics have a
-	// cluster label, use its value.
+	// Name How Sartor calls the cluster. It can't be changed. At most 63 lower case
+	// letters, digits, `-` and `.`, beginning and ending with a letter or digit.
+	// A cluster that Sartor already knows, for example from a Tailoring, keeps
+	// its name, whatever that is. If your metrics have a cluster label with
+	// another value, set `metricsLabel`.
 	Name string `json:"name"`
 
 	// TokenMinutes For how many minutes the token can be used.

@@ -55,6 +55,9 @@ func TestCreateCluster(t *testing.T) {
 	assert.Equal(t, access.Servers, r.Servers)
 	assert.WithinDuration(t, time.Now().Add(5*time.Minute), r.TokenExpiresAt, time.Minute)
 	require.Len(t, r.Commands, 3)
+	for _, command := range r.Commands {
+		assert.NotContains(t, command.Command, "shop", "the token says which cluster it is")
+	}
 	assert.Contains(t, r.Commands[1].Command, r.Token)
 	assert.Contains(t, r.Commands[2].Command, "config/agent?ref=v1.2.3")
 	assert.Contains(t, r.Commands[2].Command, "#--server=grpcs://sartor.test:8443,wss://sartor.test#")
@@ -69,7 +72,9 @@ func TestCreateCluster(t *testing.T) {
 	assert.NotEqual(t, r.Token, again.Token)
 
 	refused("/clusters", `{"name": "shop"}`, admin, http.StatusConflict, auth.CodeClusterExists)
-	refused("/clusters", `{"name": " x"}`, admin, http.StatusBadRequest, auth.CodeInvalidParameter)
+	for _, name := range []string{"", " x", "BAD!", "Prod", "a b", "it's", "$(id)", "a/b", "..", strings.Repeat("x", 64)} {
+		refused("/clusters", `{"name": "`+name+`"}`, admin, http.StatusBadRequest, auth.CodeInvalidParameter)
+	}
 	refused("/clusters", `{"name": "x", "tokenMinutes": 0}`, admin, http.StatusBadRequest, auth.CodeInvalidParameter)
 	refused("/clusters", `{"name": "x", "tokenMinutes": 10081}`, admin, http.StatusBadRequest, auth.CodeInvalidParameter)
 	refused("/clusters", `{"name": "x", "metricsSource": "none"}`, admin, http.StatusBadRequest, auth.CodeInvalidParameter)
