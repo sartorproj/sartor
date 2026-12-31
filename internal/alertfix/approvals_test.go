@@ -442,7 +442,9 @@ func TestFix_ApprovalOfOtherWorkload(t *testing.T) {
 	assert.Equal(t, c.ID, a.request().ChangeID)
 	assert.Zero(t, a.git.Commits())
 	a.saysEnded("The workload has other values now")
-	assert.Contains(t, a.again().Message, "An earlier request for a fix ended: The workload has other values now. ", "also when there is no fix")
+	x := a.again()
+	assert.Equal(t, NotPossible, x.State)
+	assert.NotContains(t, x.Message, "ended", "there is no other fix to ask for")
 }
 
 // saysEnded checks that people hear why the request for the fix ended.
@@ -501,6 +503,73 @@ func TestFix_ApprovalOfClosedPullRequest(t *testing.T) {
 	a.apply()
 	a.offersAgain("The pull request of the workload changed after the approval")
 	require.Len(t, a.git.PullRequests(), 2)
+}
+
+// TestFix_FiresAgainBeforeApproval has a fix that still waits for an approval when the alert fires
+// again, and when another alert is about the same workload.
+func TestFix_FiresAgainBeforeApproval(t *testing.T) {
+	a := newApproving(t)
+	c := a.ask(person(ann))
+	asked := a.request()
+	waits := func(x *Fix) {
+		t.Helper()
+		assert.Equal(t, AlreadyOpen, x.State, x.Message)
+		assert.Equal(t, "WaitingForApproval", x.Reason)
+		assert.Equal(t, c.ID, x.Change)
+	}
+	a.refire()
+	waits(a.fix())
+	waits(a.again())
+	assert.Equal(t, 2, a.number("SELECT (proposal->>'generation')::int FROM alert_fixes"))
+	waits(a.again())
+	again, err := a.Propose(actor.Into(t.Context(), person(bob)), alertID, a.fix().Version)
+	require.NoError(t, err)
+	assert.Equal(t, c.ID, again.ID)
+	now := a.request()
+	assert.Equal(t, asked.ID, now.ID)
+	assert.Equal(t, asked.Digest, now.Digest)
+	assert.Equal(t, asked.Actors, now.Actors, "nobody else has asked for it")
+
+	a.alert("other", time.Minute)
+	a.exec("UPDATE alerts SET generation = 2")
+	a.exec("UPDATE alert_watches SET generation = 2")
+	a.exec("UPDATE alert_evidence SET generation = 2")
+	a.work()
+	other, err := a.Fix(t.Context(), "other")
+	require.NoError(t, err)
+	waits(other)
+
+	require.NoError(t, a.decide(bob, true), "bob hasn't asked for it")
+	a.apply()
+	require.Len(t, a.git.PullRequests(), 1)
+	assert.Equal(t, "OOMKilled", a.again().Reason)
+}
+
+// TestFix_ApprovalBelowThreshold has a new policy, and a workload that needs nothing else by itself.
+func TestFix_ApprovalBelowThreshold(t *testing.T) {
+	a := newApproving(t)
+	a.ask(person(ann))
+	a.exec("DELETE FROM policies")
+	a.policy(`{"priority": 5, "settings": {"minChangePercent": 100}, "guardrails": {"approval": {"required": true}}}`)
+	a.analyze()
+	require.Contains(t, a.texts("SELECT status::text FROM tailoring_status")[0], "Resource changes below threshold")
+	a.offersAgain("The policies or the override of the workload changed")
+}
+
+// TestFix_BlockedAfterApproval has a request for a fix that ended, and may not be asked for again.
+func TestFix_BlockedAfterApproval(t *testing.T) {
+	a := newApproving(t)
+	a.ask(person(ann))
+	a.exec("UPDATE approvals SET expires_at = now()")
+	require.NoError(t, approval.Sweep(t.Context(), a.db))
+	a.exec("DELETE FROM policies")
+	a.policy(`{"priority": 5, "mode": "recommend"}`)
+	x := a.again()
+	assert.Equal(t, Blocked, x.State)
+	assert.NotContains(t, x.Message, "ended")
+	a.exec("DELETE FROM policies")
+	a.policy(askFirst)
+	assert.Contains(t, a.ready().Message, "An earlier request for a fix ended: ")
 }
 
 func TestFix_Rejected(t *testing.T) {

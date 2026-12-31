@@ -308,6 +308,19 @@ func (w *world) work(servers ...*Fixer) {
 	running.Wait()
 }
 
+// refire makes the alert fire again, and lets nobody look into it yet.
+func (w *world) refire() {
+	w.Helper()
+	w.exec("UPDATE alerts SET generation = generation + 1")
+	w.exec("UPDATE alert_watches SET generation = generation + 1, started_at = now() - interval '1 minute'")
+	w.exec("UPDATE alert_evidence SET generation = generation + 1")
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	e := *w.evidence
+	e.Generation++
+	w.evidence = &e
+}
+
 // again works the fix out once more.
 func (w *world) again() *Fix {
 	w.Helper()
@@ -497,13 +510,11 @@ func TestFix_AlertEnded(t *testing.T) {
 	x := w.ready()
 	w.exec("UPDATE alerts SET state = 'resolved', ended_at = now()")
 	assert.Equal(t, Ready, w.fix().State, "the next kill comes")
-	_, err := w.propose(w.Fixer, "somebody", x.Version)
-	require.NoError(t, err)
 
 	// It starts again: what was found out about the last time doesn't count.
 	w.exec("UPDATE alerts SET state = 'firing', ended_at = NULL, generation = 2")
 	assert.Equal(t, Pending, w.fix().State)
-	_, err = w.propose(w.Fixer, "somebody", x.Version)
+	_, err := w.propose(w.Fixer, "somebody", x.Version)
 	require.ErrorIs(t, err, ErrChanged)
 }
 
@@ -757,8 +768,81 @@ func TestFix_AlreadyInGit(t *testing.T) {
 	// Something else was deployed, and the container still has too little.
 	w.workload.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")}
 	w.east.Send(t, w.objects()...)
-	x = w.again()
-	assert.Equal(t, Ready, x.State, "%s: %s", x.Reason, x.Message)
+	assert.Equal(t, "AlreadyInGit", w.again().Reason)
+	w.git.SetFile("main", "web.yaml", manifest)
+	x = w.ready()
+	w.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 2Gi"))
+	assert.Equal(t, "AlreadyInGit", w.again().Reason, "nobody has to ask for it to find that out")
+	_, err = w.propose(w.Fixer, "somebody", x.Version)
+	require.ErrorAs(t, err, &not)
+}
+
+// TestFix_LimitInGit has a higher memory limit in Git that isn't live yet.
+func TestFix_LimitInGit(t *testing.T) {
+	var git *faulty
+	w := newWorld(t, func(w *world) { git = &faulty{Provider: w.git}; w.provider = git })
+	all := w.ready()
+	require.NotNil(t, all.After[0].Limits)
+	requests, limits, _ := strings.Cut(manifest, "limits:")
+	w.git.SetFile("main", "web.yaml", requests+"limits:"+strings.ReplaceAll(limits, "memory: 512Mi", "memory: 2Gi"))
+	onlyRequest := func(x *Fix) {
+		t.Helper()
+		require.Len(t, x.After, 1)
+		require.Len(t, x.Before, 1)
+		assert.Nil(t, x.After[0].Limits)
+		assert.Nil(t, x.Before[0].Limits)
+		assert.Equal(t, "615Mi", x.After[0].Requests.Memory.String())
+		assert.Equal(t, "512Mi", x.Before[0].Requests.Memory.String())
+		assert.Contains(t, x.Message, "a memory request of 615Mi")
+		assert.Contains(t, x.Message, "The memory limit of the container app is high enough in Git already")
+	}
+	x := w.ready()
+	onlyRequest(x)
+	assert.NotEqual(t, all.Version, x.Version, "people have read something else")
+	_, err := w.propose(w.Fixer, "somebody", all.Version)
+	require.ErrorIs(t, err, ErrChanged)
+
+	git.set(&net.OpError{Op: "dial", Err: errors.New("connection refused")})
+	w.exec("UPDATE alert_fixes SET computed_at = now()")
+	onlyRequest(w.ready())
+	git.set(nil)
+
+	_, err = w.propose(w.Fixer, "somebody", w.fix().Version)
+	require.NoError(t, err)
+	assert.Contains(t, limitOf(w.file()), "memory: 2Gi")
+	assert.Contains(t, w.file(), "memory: 615Mi")
+	for _, x := range []*Fix{w.fix(), w.again()} {
+		assert.Equal(t, AlreadyOpen, x.State)
+		onlyRequest(x)
+	}
+}
+
+// TestFix_FiresAgain has an open pull request with the fix when the alert fires again.
+func TestFix_FiresAgain(t *testing.T) {
+	w := newWorld(t)
+	c, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+	require.NoError(t, err)
+	w.refire()
+	early := *w.evidence
+	early.Cause, early.Usage.CollectedAt = troubleshoot.Cause{}, new(time.Now())
+	known := w.evidence
+	for _, e := range []*troubleshoot.Evidence{&early, known} {
+		w.mu.Lock()
+		w.evidence = e
+		w.mu.Unlock()
+		for _, x := range []*Fix{w.fix(), w.again()} {
+			assert.Equal(t, AlreadyOpen, x.State, x.Message)
+			assert.Equal(t, c.ID, x.Change)
+		}
+	}
+	assert.Equal(t, 2, w.number("SELECT (proposal->>'generation')::int FROM alert_fixes"))
+
+	w.refire()
+	w.git.SetPRState(1, provider.StateClosed, false)
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+	w.track("closed")
+	assert.Equal(t, Pending, w.fix().State)
+	assert.Equal(t, Ready, w.again().State)
 }
 
 // TestFix_HigherInPullRequest has an open pull request in which somebody wrote more.
@@ -794,6 +878,12 @@ func TestFix_HigherInPullRequest(t *testing.T) {
 			_, err = w.propose(w.Fixer, "another", w.fix().Version)
 			require.NoError(t, err)
 			assert.Equal(t, commits, w.git.Commits())
+
+			w.refire()
+			for _, x := range []*Fix{w.fix(), w.again(), w.again()} {
+				assert.Equal(t, AlreadyOpen, x.State, x.Message)
+				assert.Equal(t, c.ID, x.Change)
+			}
 
 			w.git.SetPRState(1, provider.StateClosed, false)
 			w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")

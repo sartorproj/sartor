@@ -27,12 +27,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
@@ -159,6 +162,11 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 		open = c != nil && c.Phase() == history.Opened && a.row.proposal.in(&c.Record)
 		decision = c != nil && (&Fix{}).follow(c, a.row, false) && slices.Contains([]history.Phase{history.Rejected, history.Withdrawn}, c.Phase())
 	}
+	if fix, _, err := f.earlier(ctx, a); err != nil {
+		return err
+	} else if fix != nil {
+		open = true
+	}
 	next, err := f.workOut(ctx, a, open, decision, ended)
 	if next > 0 {
 		lease.RunAgainIn(next)
@@ -181,8 +189,8 @@ func (f *Fixer) forget(ctx context.Context, id string) error {
 }
 
 // workOut works out the fix of an alert and keeps it. It returns when to try again if not
-// everything could be read. open is whether its pull request is, as far as Sartor knows, and
-// ended what became of an earlier fix.
+// everything could be read. open is whether its pull request is, as far as Sartor knows, or
+// whether that of the last start still waits or is open, and ended what became of an earlier fix.
 func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ended string) (time.Duration, error) {
 	e, found, err := f.Evidence(ctx, visible.Everything(), a.id)
 	if err != nil || !found {
@@ -210,12 +218,18 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool, ende
 			return 0, err
 		}
 	}
+	if open && r.reason == alreadyInGit {
+		return soon, nil // It was merged, and Sartor hasn't seen that yet.
+	}
 	next := time.Duration(0)
 	if unavailable {
 		next = soon
 	}
 	if a.current() && a.row.stays(r, open, decision) {
 		return next, nil
+	}
+	if open && !a.current() {
+		r.goOnFrom(a.row)
 	}
 	r.proposal.Ended = ended
 	return next, f.keep(ctx, a, r)
@@ -228,11 +242,20 @@ func (old *row) stays(r *row, open, decision bool) bool {
 	if r.state == Ready && decision && live && covers(was.After, p.After) {
 		return true
 	}
-	// Git has as much as was sent before, or more. That is only asked when it is sent.
-	if r.state == Ready && (open || old.reason == alreadyInGit && live) && was.Higher && (covers(was.After, p.After) || alike(p, was)) {
+	// Git had as much as was sent before, or more.
+	if r.state == Ready && (open || old.reason == alreadyInGit && live && !r.compared) && was.Higher && (covers(was.After, p.After) || alike(p, was)) {
 		return true
 	}
-	return r.state == old.state && r.version != "" && old.version != "" && r.change == old.change && alike(p, was) && live
+	return r.state == old.state && r.version != "" && old.version != "" && r.change == old.change && alike(p.seen(), was.seen()) && live
+}
+
+// goOnFrom links the pull request of the last start of the alert when it has what r raises, also
+// where somebody else wrote that.
+func (r *row) goOnFrom(last *row) {
+	p, was := &r.proposal, &last.proposal
+	if r.state == Ready && was.Higher && (covers(was.After, p.After) || alike(p, was)) {
+		r.state, r.change, p.Higher, p.Written = AlreadyOpen, last.change, true, was.Written
+	}
 }
 
 // keep saves r, unless the alert is about something else by now or somebody has asked for
@@ -274,11 +297,26 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 		}
 		return nil, unavailable, err
 	}
-	parts := explain(s, fix.Basis, fix.Raised)
-	cost, text := f.costOf(ctx, fix)
-	parts = append(parts, text)
+	// What Git has already isn't part of the pull request.
+	changes, shown := *fix.Raised, []autoscalingv1alpha1.ContainerResourcesRecord(nil)
+	switch {
+	case fix.Raising != nil:
+		shown = onlyIn(fix.After, *fix.Raising)
+	case a.current():
+		shown = onlyIn(fix.After, a.row.proposal.Shown)
+	}
+	nothing := fix.Raising != nil && len(shown) == 0 && fix.PullRequest == nil
+	if equality.Semantic.DeepEqual(shown, fix.After) {
+		shown = nil
+	}
+	if len(shown) > 0 {
+		changes.Before, changes.After = beforeOf(fix.Before, shown), shown
+	}
+	parts := explain(s, fix.Basis, &changes)
+	cost, text := f.costOf(ctx, fix, &changes)
+	parts = append(append(parts, inGit(fix.After, changes.After)...), text)
 	r = &row{state: Ready, reason: s.reason, message: strings.Join(parts, ". "), proposal: proposal{
-		Before: fix.Before, After: fix.After, Cost: cost, Target: targetOf(&fix.Request), Reason: s.reason,
+		Before: fix.Before, After: fix.After, Shown: shown, Cost: cost, Target: targetOf(&fix.Request), Reason: s.reason,
 	}}
 	if b := fix.Blocked; b != nil {
 		r.state, r.reason, r.message = Blocked, b.Reason, b.Message
@@ -289,14 +327,52 @@ func (f *Fixer) compute(ctx context.Context, a *alert, e *troubleshoot.Evidence)
 	if r.version, err = versionOf(fix.Raised, p.Target, p.Why); err != nil {
 		return nil, false, err
 	}
-	if c := fix.PullRequest; c != nil && c.ID != "" && covers(c.Written, fix.After) {
+	r.compared = fix.Raising != nil && fix.PullRequest == nil
+	if nothing {
+		r.state, r.reason, r.message, r.version, p.Higher = NotPossible, alreadyInGit, higherInGit, "", true
+		return r, false, nil
+	}
+	if c := fix.PullRequest; c != nil && c.ID != "" && covers(c.Written, changes.After) {
 		r.state, r.change = AlreadyOpen, c.ID
+		return r, false, nil
+	}
+	if r.change, err = f.waiting(ctx, x, fix.After); err != nil {
+		return nil, false, err
+	}
+	if r.change != "" {
+		r.state = AlreadyOpen
 	}
 	return r, false, nil
 }
 
+// waiting returns the change of a workload for which somebody has asked for these values, and which
+// still waits for an approval, or "".
+func (f *Fixer) waiting(ctx context.Context, x fleet.FixFor, after []autoscalingv1alpha1.ContainerResourcesRecord) (string, error) {
+	p, err := f.Fleet.ProposalFor(ctx, x)
+	if err != nil || p == nil {
+		return "", err
+	}
+	asked, err := approval.Of(ctx, f.DB, []string{p.ID})
+	if err != nil {
+		return "", err
+	}
+	if r := asked[p.ID]; r == nil || !r.Open() || !r.Content.OnlyRaises {
+		return "", nil
+	}
+	c, err := f.change(ctx, p.ID)
+	if err != nil || c == nil || !undecided(c) || !coversBut(c.Record.Written, after, near) {
+		return "", err
+	}
+	return c.ID, nil
+}
+
 // covers tells whether a pull request has all these values, or higher ones.
 func covers(written, after []autoscalingv1alpha1.ContainerResourcesRecord) bool {
+	return coversBut(written, after, 0)
+}
+
+// coversBut is covers, where a value can be lower by this share.
+func coversBut(written, after []autoscalingv1alpha1.ContainerResourcesRecord, less float64) bool {
 	enough := func(has, want *autoscalingv1alpha1.ResourceValues) bool {
 		if want == nil {
 			return true
@@ -304,7 +380,9 @@ func covers(written, after []autoscalingv1alpha1.ContainerResourcesRecord) bool 
 		if has == nil {
 			has = &autoscalingv1alpha1.ResourceValues{}
 		}
-		high := func(has, want *resource.Quantity) bool { return want == nil || has != nil && has.Cmp(*want) >= 0 }
+		high := func(has, want *resource.Quantity) bool {
+			return want == nil || has != nil && has.AsApproximateFloat64() >= want.AsApproximateFloat64()*(1-less)
+		}
 		return high(has.CPU, want.CPU) && high(has.Memory, want.Memory)
 	}
 	for _, a := range after {
@@ -325,18 +403,18 @@ func targetOf(r *writeback.Request) *Target {
 }
 
 // costOf returns what the higher requests cost in a month, and says it.
-func (f *Fixer) costOf(ctx context.Context, fix *fleet.Fix) (*Cost, string) {
+func (f *Fixer) costOf(ctx context.Context, fix *fleet.Fix, changes *engine.Raised) (*Cost, string) {
 	var cores, gib float64
-	for i := range fix.After {
+	for i := range changes.After {
 		more := func(of func(*autoscalingv1alpha1.ResourceValues) *resource.Quantity) float64 {
-			if fix.After[i].Requests == nil || of(fix.After[i].Requests) == nil {
+			if changes.After[i].Requests == nil || of(changes.After[i].Requests) == nil {
 				return 0
 			}
 			was := 0.0
-			if b := fix.Before[i].Requests; b != nil && of(b) != nil {
+			if b := changes.Before[i].Requests; b != nil && of(b) != nil {
 				was = of(b).AsApproximateFloat64()
 			}
-			return of(fix.After[i].Requests).AsApproximateFloat64() - was
+			return of(changes.After[i].Requests).AsApproximateFloat64() - was
 		}
 		cores += more(func(v *autoscalingv1alpha1.ResourceValues) *resource.Quantity { return v.CPU })
 		gib += more(func(v *autoscalingv1alpha1.ResourceValues) *resource.Quantity { return v.Memory }) / (1 << 30)

@@ -219,3 +219,29 @@ func TestPreview_OnlyRaises(t *testing.T) {
 		})
 	}
 }
+
+// TestRaising has an open pull request, which doesn't count.
+func TestRaising(t *testing.T) {
+	p := fake.New("main", map[string]string{"values.yaml": helmValues}) // 100m and 128Mi
+	req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+	req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Requests: &writer.ResourceValues{CPU: q("50m"), Memory: q("256Mi")}}}
+	req.Raise = &Raise{Describe: func(Plan) string { return "" }}
+	for range 2 {
+		updates, err := Raising(t.Context(), p, req)
+		require.NoError(t, err)
+		require.Len(t, updates, 1)
+		assert.Nil(t, updates[0].Requests.CPU, "Git has more")
+		assert.Equal(t, "256Mi", updates[0].Requests.Memory.String())
+		_, err = Apply(t.Context(), p, req)
+		require.NoError(t, err)
+	}
+	req.Path = "away.yaml"
+	_, err := Raising(t.Context(), p, req)
+	require.Error(t, err)
+	req.BaseBranch = "away"
+	_, err = Raising(t.Context(), p, req)
+	require.Error(t, err)
+	req.Repository = ""
+	_, err = Raising(t.Context(), p, req)
+	require.Error(t, err)
+}

@@ -283,13 +283,16 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	return p.ask(ctx, content, asking, cmp.Or(p.changed(content), "Sartor calculated other values"))
 }
 
+// otherRules is why values that were calculated before count no longer.
+const otherRules = "The policies or the override of the workload changed"
+
 // changed says what is different since the last request, apart from the values of content, or "".
 func (p *proposal) changed(content approval.Content) string {
 	switch {
 	case !p.usable():
 		return ""
 	case !p.last.Content.Rules.Equal(p.rules):
-		return "The policies or the override of the workload changed"
+		return otherRules
 	}
 	return p.last.Content.Moved(content)
 }
@@ -603,8 +606,11 @@ func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alph
 	if p.RequestedBy != nil && !approval.ByItself(*p.RequestedBy) {
 		soon = append(soon, "BelowThreshold", engine.ReasonWriteBackSkipped)
 	}
-	if slices.Contains(soon, why.Reason) && r.Content.Rules.Equal(g.rules) {
-		return true, nil
+	if slices.Contains(soon, why.Reason) {
+		if r.Content.Rules.Equal(g.rules) {
+			return true, nil
+		}
+		why.Message = otherRules
 	}
 	return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: why.Message})
 }

@@ -42,8 +42,10 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/nodes"
+	"github.com/sartorproj/sartor/internal/redact"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/workload"
@@ -66,7 +68,12 @@ type Fix struct {
 	Live string
 	// PullRequest is the open one of the workload, or nil.
 	PullRequest *autoscalingv1alpha1.ChangeRecord
+	// Raising has the values that Git doesn't have yet. It is nil when Git can't be asked now.
+	Raising *[]autoscalingv1alpha1.ContainerResourcesRecord
 }
+
+// readTimeout is how long a fix waits for what Git has.
+const readTimeout = 30 * time.Second
 
 // ErrFixChanged means that the workload isn't what a fix was made for any more.
 var ErrFixChanged = errors.New("the workload was changed since the fix was calculated")
@@ -114,7 +121,7 @@ func (f *Fleet) FixTarget(ctx context.Context, w history.Workload, containers []
 	return store.ClusterOf(&all[0]), client.ObjectKeyFromObject(&all[0]), nil
 }
 
-// AnalyzeFix calculates a fix now. It saves nothing and doesn't ask Git. unavailable is
+// AnalyzeFix calculates a fix now. It saves nothing, and only reads from Git. unavailable is
 // true when a *engine.NoRaise is about something that can be over soon.
 func (f *Fleet) AnalyzeFix(ctx context.Context, x FixFor) (fix *Fix, unavailable bool, err error) {
 	home, err := f.home(ctx, x.Home)
@@ -154,7 +161,35 @@ func (f *Fleet) AnalyzeFix(ctx context.Context, x FixFor) (fix *Fix, unavailable
 			fix.PullRequest = &t.Status.Changes[i]
 		}
 	}
-	return fix, false, run.checkNodes(ctx, t, basis.Pod, raised)
+	if err := run.checkNodes(ctx, t, basis.Pod, raised); err != nil {
+		return nil, false, err
+	}
+	if raised.Blocked == nil {
+		if fix.Raising, err = run.raising(ctx, atelier, raised.Request); err != nil {
+			log.Info("Could not read from Git what a fix for an alert changes there", "namespace", x.Key.Namespace, "name", x.Key.Name, "reason", redact.Text(err.Error()))
+		}
+	}
+	return fix, false, ctx.Err()
+}
+
+// raising returns the values of req that Git doesn't have yet.
+func (a *analysis) raising(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, req writeback.Request) (*[]autoscalingv1alpha1.ContainerResourcesRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	var updates []writer.ResourceUpdate
+	err := a.git.Read(ctx, func() error {
+		p, err := engine.NewGitProvider(ctx, a.fleet.Kubernetes, atelier, a.fleet.Namespace, a.fleet.watchedGit(func() string { return a.git.pause.check }))
+		if err != nil {
+			return err
+		}
+		updates, err = writeback.Raising(ctx, p, req)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, written := engine.RecordsOf(updates, nil)
+	return &written, nil
 }
 
 // Written is what became of a fix.

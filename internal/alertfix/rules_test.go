@@ -129,6 +129,23 @@ func TestJudge(t *testing.T) {
 			e.Cause.Confidence, e.Usage.CollectedAt = troubleshoot.Possible, new(time.Now())
 			return e
 		}, reason: "TooEarly", says: "at the start of the alert"},
+		"other replicas so far": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed)
+			e.Cause = troubleshoot.Cause{Kind: troubleshoot.Settings, Confidence: troubleshoot.Possible, Summary: "The replicas were changed"}
+			e.Usage.CollectedAt = new(time.Now())
+			return e
+		}, reason: "TooEarly", says: "looks again in a few minutes"},
+		"no cause so far": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed)
+			e.Cause, e.Usage.CollectedAt = troubleshoot.Cause{}, new(time.Now())
+			return e
+		}, reason: "TooEarly"},
+		"certainly another cause": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed)
+			e.Cause = troubleshoot.Cause{Kind: troubleshoot.Rollout, Confidence: troubleshoot.Likely, Summary: "It was rolled out"}
+			e.Usage.CollectedAt = new(time.Now())
+			return e
+		}, reason: "OtherCause", says: "It was rolled out"},
 		"another cause": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			e := outOfMemory(killed)
 			e.Cause = troubleshoot.Cause{Kind: "rollout", Confidence: troubleshoot.Likely, Summary: "It was changed"}
@@ -372,13 +389,13 @@ func TestCostOf(t *testing.T) {
 	}
 	prices := pricing.Prices{Currency: "EUR", CPUPricePerCoreHour: new(0.04), MemPricePerGiBHour: new(0.005)}
 	f := New(Options{Prices: func(context.Context) pricing.Prices { return prices }})
-	cost, text := f.costOf(t.Context(), fix)
+	cost, text := f.costOf(t.Context(), fix, fix.Raised)
 	require.NotNil(t, cost)
 	assert.InDelta(t, 0.025*pricing.HoursPerMonth, cost.Difference, 0.001)
 	assert.Contains(t, text, "EUR more in a month, with 1 pod")
 	assert.NotContains(t, text, "pods")
 	prices.CPUPricePerCoreHour = nil
-	cost, text = f.costOf(t.Context(), fix)
+	cost, text = f.costOf(t.Context(), fix, fix.Raised)
 	assert.Nil(t, cost)
 	assert.Contains(t, text, "isn't known")
 }

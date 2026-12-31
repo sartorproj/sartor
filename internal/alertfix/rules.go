@@ -52,6 +52,8 @@ const (
 	counted = 6 * time.Minute
 
 	maxChanges = 1000
+
+	memoryLimit = "memory limit"
 )
 
 // ran is what a container ran short of.
@@ -154,7 +156,11 @@ func tooEarly(a *alert, e *troubleshoot.Evidence) bool {
 }
 
 func noShortage(a *alert, e *troubleshoot.Evidence) error {
-	switch c := e.Cause; c.Kind {
+	c := e.Cause
+	if tooEarly(a, e) && c.Kind != troubleshoot.OutOfMemory && c.Confidence != troubleshoot.Likely {
+		return no("TooEarly", "The metrics can't show yet whether a container was killed for its memory. Sartor looks again in a few minutes")
+	}
+	switch c.Kind {
 	case "":
 		if e.Usage.Status != troubleshoot.Ready && e.Usage.Status != troubleshoot.Partial {
 			return no("UsageUnknown", "Sartor can't tell whether the workload ran short of memory or CPU: %s", cmp.Or(e.Usage.Message, "its usage isn't known"))
@@ -438,6 +444,30 @@ func explain(s *shortage, b *engine.Basis, r *engine.Raised) []string {
 	return out
 }
 
+// inGit says which values of all a fix leaves alone, because Git has as much already.
+func inGit(all, changes []autoscalingv1alpha1.ContainerResourcesRecord) (out []string) {
+	for _, r := range all {
+		has := autoscalingv1alpha1.ContainerResourcesRecord{}
+		for _, c := range changes {
+			if c.Name == r.Name {
+				has = c
+			}
+		}
+		for _, v := range []struct {
+			what      string
+			all, some *resource.Quantity
+		}{
+			{memoryLimit, memory(r.Limits), memory(has.Limits)}, {"memory request", memory(r.Requests), memory(has.Requests)},
+			{"CPU limit", cpu(r.Limits), cpu(has.Limits)}, {"CPU request", cpu(r.Requests), cpu(has.Requests)},
+		} {
+			if v.all != nil && v.some == nil {
+				out = append(out, fmt.Sprintf("The %s of the container %s is high enough in Git already, and isn't live yet, so the fix doesn't change it", v.what, r.Name))
+			}
+		}
+	}
+	return out
+}
+
 func explainMemory(c *ran, b *engine.Basis, was, after *autoscalingv1alpha1.ContainerResourcesRecord) []string {
 	at := b.KilledAt[c.container]
 	text := "The container " + c.container + " was killed around " + c.killed.UTC().Format("2006-01-02 15:04 UTC") + ", because it needed more memory than it was allowed"
@@ -445,7 +475,7 @@ func explainMemory(c *ran, b *engine.Basis, was, after *autoscalingv1alpha1.Cont
 		text += " (" + at.String() + ")"
 	}
 	out := []string{text}
-	to, what := memory(after.Limits), "memory limit"
+	to, what := memory(after.Limits), memoryLimit
 	if to == nil {
 		to, what = memory(after.Requests), "memory request"
 	}
@@ -460,7 +490,7 @@ func explainMemory(c *ran, b *engine.Basis, was, after *autoscalingv1alpha1.Cont
 	if c.patched != nil && was.Limits != nil && was.Limits.Memory != nil {
 		out = append(out, "The agent has raised the limit in the cluster already. The fix makes Git agree with that, so that the next deployment doesn't take it back")
 	}
-	if want := recommended(b.Analysis, c.container); want != nil && memory(want.Limits) != nil && what == "memory limit" && memory(want.Limits).Cmp(*to) > 0 {
+	if want := recommended(b.Analysis, c.container); want != nil && memory(want.Limits) != nil && what == memoryLimit && memory(want.Limits).Cmp(*to) > 0 {
 		return append(out, "Sartor recommends "+memory(want.Limits).String()+", but the settings limit how far one change can go, so this may not be enough")
 	}
 	return append(out, "Its usage can't show how much it needs, because it was stopped before it could use more. The value is based on what it had when it was killed. "+

@@ -125,8 +125,10 @@ type proposal struct {
 	Place      string                                         `json:"place"`
 	Before     []autoscalingv1alpha1.ContainerResourcesRecord `json:"before,omitempty"`
 	After      []autoscalingv1alpha1.ContainerResourcesRecord `json:"after,omitempty"`
-	Cost       *Cost                                          `json:"cost,omitempty"`
-	Target     *Target                                        `json:"target,omitempty"`
+	// Shown are the values of After that the pull request changes when Git has the others already.
+	Shown  []autoscalingv1alpha1.ContainerResourcesRecord `json:"shown,omitempty"`
+	Cost   *Cost                                          `json:"cost,omitempty"`
+	Target *Target                                        `json:"target,omitempty"`
 
 	// The rest is only there when it can be sent.
 	For    *fleet.FixFor `json:"for,omitempty"`
@@ -146,6 +148,16 @@ type proposal struct {
 
 	// Ended says what became of an earlier fix that isn't in Git, until somebody asks for one again.
 	Ended string `json:"ended,omitempty"`
+}
+
+// seen returns p with only the values that people see.
+func (p *proposal) seen() *proposal {
+	if len(p.Shown) == 0 {
+		return p
+	}
+	s := *p
+	s.Before, s.After = beforeOf(p.Before, p.Shown), p.Shown
+	return &s
 }
 
 // in tells whether a change has what the fix raises, or more.
@@ -172,6 +184,8 @@ type row struct {
 	state                            State
 	computed                         time.Time
 	proposal                         proposal
+	// compared is set when Git was just asked for its values, and no pull request can have others.
+	compared bool
 }
 
 // alert is what matters here of one.
@@ -253,13 +267,13 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 	case !a.current() && a.over():
 		return over(), nil, nil
 	case !a.current():
+		if fix, c, err := f.earlier(ctx, a); err != nil || fix != nil {
+			return fix, c, err
+		}
 		return &Fix{State: Pending, Message: "Sartor is still looking into it"}, nil, nil
 	}
 	r, p := a.row, &a.row.proposal
-	fix := &Fix{
-		State: r.state, Version: r.version, Reason: r.reason, Message: r.message, Before: p.Before, After: p.After, Cost: p.Cost, Target: p.Target,
-		ComputedAt: &r.computed,
-	}
+	fix := r.fix()
 	if p.Asked.running(a.now) {
 		fix.State, fix.Reason, fix.Message = Pending, sending, p.Asked.By.Name+" asked for this fix, and Sartor is sending it to Git"
 		return fix, nil, nil
@@ -289,10 +303,39 @@ func (f *Fixer) fixOf(ctx context.Context, a *alert) (*Fix, *history.Change, err
 	if a.over() && r.state != NotPossible {
 		return over(), nil, nil
 	}
-	if p.Ended != "" {
+	if p.Ended != "" && fix.State == Ready {
 		fix.Message = p.Ended + ". " + fix.Message
 	}
 	return fix, nil, nil
+}
+
+func (r *row) fix() *Fix {
+	p := r.proposal.seen()
+	return &Fix{
+		State: r.state, Version: r.version, Reason: r.reason, Message: r.message, Before: p.Before, After: p.After, Cost: p.Cost, Target: p.Target,
+		ComputedAt: &r.computed,
+	}
+}
+
+// earlier returns the fix from before the alert fired again while its change still waits or its pull
+// request is open, or nil. It stays until a new one is worked out.
+func (f *Fixer) earlier(ctx context.Context, a *alert) (*Fix, *history.Change, error) {
+	if a.row == nil || a.current() || a.row.proposal.Place != a.place || a.row.change == "" {
+		return nil, nil, nil
+	}
+	c, err := f.change(ctx, a.row.change)
+	if err != nil || c == nil || c.Phase() != history.Proposed && c.Phase() != history.Opened {
+		return nil, nil, err
+	}
+	ended, err := f.ended(ctx, a.row, c)
+	if err != nil || ended != "" && undecided(c) {
+		return nil, nil, err
+	}
+	fix := a.row.fix()
+	if !fix.follow(c, a.row, a.row.proposal.Asked.waits(a.now)) {
+		return nil, nil, nil
+	}
+	return fix, c, nil
 }
 
 // ended says why the last request for an approval of the fix in r ended without a decision, or why
@@ -328,6 +371,10 @@ func over() *Fix {
 func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 	link := func(state State, reason, message string) bool {
 		x.State, x.Reason, x.Message, x.Change = state, reason, message, c.ID
+		// The pull request can have less, because Git had the rest.
+		if after := onlyIn(r.proposal.After, c.Record.Written); c.Phase() != history.Proposed && len(after) > 0 {
+			x.Before, x.After = beforeOf(r.proposal.Before, after), after
+		}
 		return true
 	}
 	phase := c.Phase()
@@ -379,6 +426,49 @@ func (x *Fix) follow(c *history.Change, r *row, waits bool) bool {
 	var text string
 	x.Outcome, text = outcomeOf(&c.Record, r.proposal.After)
 	return link(NotPossible, "FixMerged", text)
+}
+
+// onlyIn returns the values of records that by has values for.
+func onlyIn(records, by []autoscalingv1alpha1.ContainerResourcesRecord) (out []autoscalingv1alpha1.ContainerResourcesRecord) {
+	for _, r := range records {
+		i := slices.IndexFunc(by, func(b autoscalingv1alpha1.ContainerResourcesRecord) bool { return b.Name == r.Name })
+		if i < 0 {
+			continue
+		}
+		r.Requests, r.Limits = valuesIn(r.Requests, by[i].Requests), valuesIn(r.Limits, by[i].Limits)
+		if r.Requests != nil || r.Limits != nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// beforeOf returns what was there before for each of after.
+func beforeOf(before, after []autoscalingv1alpha1.ContainerResourcesRecord) []autoscalingv1alpha1.ContainerResourcesRecord {
+	out := make([]autoscalingv1alpha1.ContainerResourcesRecord, len(after))
+	for i, a := range after {
+		out[i].Name = a.Name
+		for _, b := range before {
+			if b.Name == a.Name {
+				out[i].Requests, out[i].Limits = valuesIn(b.Requests, a.Requests), valuesIn(b.Limits, a.Limits)
+			}
+		}
+	}
+	return out
+}
+
+func valuesIn(v, by *autoscalingv1alpha1.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+	out := &autoscalingv1alpha1.ResourceValues{}
+	if cpu(by) != nil {
+		out.CPU = cpu(v)
+	}
+	if memory(by) != nil {
+		out.Memory = memory(v)
+	}
+	if out.CPU == nil && out.Memory == nil {
+		return nil
+	}
+	return out
 }
 
 // carries tells whether a change still has what the fix raises. The normal analysis writes to

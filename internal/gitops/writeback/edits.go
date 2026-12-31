@@ -123,6 +123,24 @@ func commit(
 	return p.Commit(ctx, to)
 }
 
+// Raising returns the values of a request that only raises them which are higher than those in the
+// base branch: what its pull request changes in the end, also when one is open already.
+func Raising(ctx context.Context, p provider.Provider, req Request) ([]writer.ResourceUpdate, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	base, err := p.GetBranchSHA(ctx, req.Repository, req.BaseBranch)
+	if err != nil {
+		return nil, err
+	}
+	files, err := readFiles(ctx, p, req, base, req.BaseBranch)
+	if err != nil {
+		return nil, err
+	}
+	raising, _, err := req.onlyRaising(files[req.Path])
+	return raising.Updates, err
+}
+
 // Preview returns every value that Apply would change in Git now, and writes nothing. With
 // closing, the open pull request is about to be closed, which can fail.
 func Preview(ctx context.Context, p provider.Provider, req Request, closing bool) ([]FileEdit, error) {
