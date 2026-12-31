@@ -58,6 +58,12 @@ func TestBeforeTheLoad(t *testing.T) {
 	w.setLoad(quiet, cart, orders, mails, twin)
 	end := time.Now()
 	for _, name := range []string{cart, orders, mails, twin} {
+		w.wantPods(east, "the load is gone", name, lowest, lowest+1)
+	}
+	t.Logf("nearly all pods were gone %s after the load", time.Since(end).Round(time.Second))
+	// The forecast has steps of 5 minutes, and the one after the load can have a part of it.
+	time.Sleep(time.Until(end.Add(8 * time.Minute)))
+	for _, name := range []string{cart, orders, mails, twin} {
 		w.wantPods(east, "the load is gone", name, lowest, lowest)
 	}
 	short := map[string]time.Duration{}
@@ -71,7 +77,7 @@ func TestBeforeTheLoad(t *testing.T) {
 	}
 	t.Logf("too few ready pods for the load: %s with a forecast, %s without", short[cart].Round(time.Second), short[twin].Round(time.Second))
 	assert.Less(t, short[cart], short[twin])
-	t.Logf("the pods were gone %s after the load", time.Since(end).Round(time.Second))
+	t.Logf("all pods were gone %s after the load", time.Since(end).Round(time.Second))
 	w.neverFewer(start, forecasted...)
 }
 
