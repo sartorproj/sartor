@@ -235,6 +235,10 @@ func TestSessions_Command(t *testing.T) {
 	assert.Equal(t, 0, runSessions(t.Context(), []string{"help"}, "", &said))
 
 	said.Reset()
+	assert.Equal(t, 1, runSessions(t.Context(), []string{"end-all", "--force"}, "", &said))
+	assert.Contains(t, said.String(), "--force needs --restored")
+
+	said.Reset()
 	assert.Equal(t, 1, runSessions(t.Context(), []string{"end-all"}, "", &said))
 	assert.Contains(t, said.String(), "SARTOR_DATABASE_URL")
 }

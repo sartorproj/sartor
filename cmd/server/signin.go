@@ -22,6 +22,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/go-logr/logr"
 
@@ -113,7 +114,7 @@ const sessionsCommand = "sessions"
 
 const sessionsUsage = `Manage the sessions of people in the database of ` + database.URLVariable + `.
 
-  server sessions end-all [--restored]
+  server sessions end-all [--restored [--force]]
 
 "end-all" ends all sessions and personal tokens. Use it after the database was restored from
 a backup, which can have some that were ended since. Approvals that weren't used yet don't
@@ -121,6 +122,8 @@ count any more. API keys stay valid.
 
 Add --restored then. It also removes everybody from the groups that an identity provider sent over
 SCIM, because the backup can have people who have left. Let the provider send everything again.
+If the server has handled this restore already, the groups stay as they are, because the provider
+can have sent them since. Add --force to remove everybody from them anyway.
 `
 
 func runSessions(ctx context.Context, args []string, url string, errOut io.Writer) int {
@@ -130,6 +133,7 @@ func runSessions(ctx context.Context, args []string, url string, errOut io.Write
 func sessions(ctx context.Context, args []string, url string, errOut io.Writer) error {
 	fs := newCommand(sessionsCommand, sessionsUsage, errOut)
 	restored := fs.Bool("restored", false, "The database was restored from a backup.")
+	force := fs.Bool("force", false, "With --restored, remove everybody from the groups also if this restore was handled already.")
 	command, args := subcommand(args)
 	if command != "end-all" {
 		return noSuchCommand(fs, command)
@@ -137,13 +141,28 @@ func sessions(ctx context.Context, args []string, url string, errOut io.Writer) 
 	if _, err := parseCommand(fs, args, 0); err != nil {
 		return err
 	}
-	return withDatabase(ctx, url, func(ctx context.Context, db *database.DB) error {
+	if *force && !*restored {
+		return errors.New("--force needs --restored")
+	}
+	return withDatabase(ctx, url, func(ctx context.Context, db *database.DB) (err error) {
 		by := actor.Actor{Kind: actor.System, Name: "server sessions", Origin: actor.OriginCommand}
-		ended, tokens, err := signin.EndAll(ctx, db, by, *restored)
+		var ended, tokens int64
+		var handled *time.Time
+		if *restored && !*force {
+			ended, tokens, handled, err = signin.EndAllRestored(ctx, db, by)
+		} else {
+			ended, tokens, err = signin.EndAll(ctx, db, by, *restored)
+		}
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(errOut, "Ended %d sessions and %d personal tokens\n", ended, tokens)
+		said := fmt.Sprintf("Ended %d sessions and %d personal tokens\n", ended, tokens)
+		if handled != nil {
+			said += fmt.Sprintf("The groups from SCIM stay as they are, because a restore was handled already at %s. "+
+				"If the database was restored again after that, or to remove everybody from the groups anyway, "+
+				"run it with --restored --force\n", handled.UTC().Format(time.RFC3339))
+		}
+		_, err = fmt.Fprint(errOut, said)
 		return err
 	})
 }

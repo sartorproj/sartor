@@ -35,14 +35,29 @@ type FileEdit struct {
 	// OpenPullRequest means that only the open pull request has the value From. It is closed
 	// before, but gets the change if that isn't possible.
 	OpenPullRequest bool `json:"openPullRequest,omitempty"`
+	// OtherObject is set when the value is for something else than the workload of the request,
+	// for example because both use the same YAML anchor.
+	OtherObject *OtherObject `json:"otherObject,omitempty"`
+}
+
+// OtherObject is a resource next to the workload. What the file doesn't say is empty.
+type OtherObject struct {
+	Kind string `json:"kind,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Namespace is empty when nobody can tell where it is.
+	Namespace string `json:"namespace,omitempty"`
 }
 
 func (e FileEdit) same(o FileEdit) bool {
 	return e.Path == o.Path && ptr.Equal(e.Object, o.Object) && e.Document == o.Document && e.Field == o.Field &&
-		ptr.Equal(e.From, o.From) && ptr.Equal(e.To, o.To)
+		ptr.Equal(e.From, o.From) && ptr.Equal(e.To, o.To) && ptr.Equal(e.OtherObject, o.OtherObject)
 }
 
+// String doesn't name other resources, because not everybody who reads it may know them.
 func (e FileEdit) String() string {
+	if e.OtherObject != nil {
+		return "a value of something else than the workload in " + e.Path
+	}
 	value := func(v *string) string {
 		if v == nil {
 			return "nothing"
@@ -75,7 +90,7 @@ func NotCovered(approved, edits []FileEdit) *FileEdit {
 }
 
 // editsOf returns every value that changes replace in files.
-func editsOf(files map[string][]byte, changes []provider.FileChange) ([]FileEdit, error) {
+func (r Request) editsOf(files map[string][]byte, changes []provider.FileChange) ([]FileEdit, error) {
 	out := []FileEdit{}
 	for _, c := range changes {
 		edits, err := writer.Compare(files[c.Path], c.Content)
@@ -86,6 +101,7 @@ func editsOf(files map[string][]byte, changes []provider.FileChange) ([]FileEdit
 			out = append(out, FileEdit{Path: c.Path, Edit: e})
 		}
 	}
+	r.markOthers(out)
 	return out, nil
 }
 
@@ -95,7 +111,7 @@ func commit(
 	ctx context.Context, p provider.Provider, req Request, files map[string][]byte, changes []provider.FileChange, to provider.CommitRequest,
 ) (string, error) {
 	if req.Approved != nil {
-		edits, err := editsOf(files, changes)
+		edits, err := req.editsOf(files, changes)
 		if err != nil {
 			return "", err
 		}
@@ -134,7 +150,7 @@ func Preview(ctx context.Context, p provider.Provider, req Request, closing bool
 		if err != nil {
 			return nil, err
 		}
-		if out, err = editsOf(files, r.changes); err != nil {
+		if out, err = req.editsOf(files, r.changes); err != nil {
 			return nil, err
 		}
 	}
@@ -164,5 +180,5 @@ func previewOpen(ctx context.Context, p provider.Provider, req Request, open *pr
 	if err != nil {
 		return nil, err
 	}
-	return editsOf(files, r.changes)
+	return req.editsOf(files, r.changes)
 }

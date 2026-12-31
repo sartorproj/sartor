@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -735,6 +736,113 @@ func TestAttack_SCIMRestored_Noticed(t *testing.T) {
 	events := s.events(audit.Query{Action: string(audit.SCIMRemoveMembers)})
 	require.Len(t, events, 1)
 	assert.Equal(t, "edge", events[0].Details["noticedBy"])
+}
+
+// TestAttack_SCIMRestored_Again runs "server sessions end-all --restored" for a restore that was handled
+// already, and for one that wasn't. The groups lose the members that the provider has sent since only
+// for the second. The sessions, tokens and approvals end each time.
+func TestAttack_SCIMRestored_Again(t *testing.T) {
+	address := databasetest.URL(t)
+	p := &signedIn{main: signintest.NewProvider(t, "main"), other: signintest.NewProvider(t, "other")}
+	p.settings = signintest.NewSettings(t, p.main, p.other)
+	p.settings.UseSCIM(t, p.main, p.other)
+	p.guarded = newGuardedOn(t, databasetest.Connect(t, address), &p.settings, testKeys)
+	s := &provisioned{p}
+	_, alice, admins := s.admin()
+
+	const handled = "was handled already at"
+	run := func(args ...string) string {
+		t.Helper()
+		var said bytes.Buffer
+		require.Zero(t, runSessions(t.Context(), append([]string{"end-all"}, args...), address, &said), said.String())
+		return said.String()
+	}
+	noticed := func(issued time.Time) (ended bool) {
+		t.Helper()
+		require.NoError(t, s.db.InTx(t.Context(), func(tx pgx.Tx) (err error) {
+			ended, err = signin.EndRestored(t.Context(), tx, "edge", issued)
+			return err
+		}))
+		return ended
+	}
+	restoredAt := func() (at time.Time) {
+		t.Helper()
+		require.NoError(t, s.db.Query(t.Context(), scanInto(&at), "SELECT restored_at FROM sign_in"))
+		return at
+	}
+	sent := func() { // The provider sends the members again, and alice signs in.
+		t.Helper()
+		require.Equal(t, http.StatusNoContent, s.patch("/Groups/"+admins, addMember(alice)).Code)
+		b := s.as(map[string]any{"sub": "alice"})
+		require.Equal(t, "admin", s.role(b))
+		s.token(b, "read")
+	}
+	members := func() (n int) {
+		t.Helper()
+		require.NoError(t, s.db.Query(t.Context(), scanInto(&n), "SELECT count(*) FROM scim_group_members"))
+		return n
+	}
+	stays := func(name, said string) {
+		t.Helper()
+		assert.Contains(t, said, "Ended 1 sessions and 1 personal tokens", name)
+		assert.Contains(t, said, handled+" "+restoredAt().UTC().Format(time.RFC3339), name)
+		assert.Contains(t, said, "--restored --force", name)
+		assert.Equal(t, 1, members(), name)
+		var approvals bool
+		require.NoError(t, s.db.Query(t.Context(), scanInto(&approvals), "SELECT approvals_ended_at > restored_at AND ended_at > restored_at FROM sign_in"))
+		assert.True(t, approvals, name)
+		assert.Equal(t, "admin", s.role(s.as(map[string]any{"sub": "alice"})), name)
+		s.exec("DELETE FROM sessions")
+	}
+	emptied := func(name, said string) {
+		t.Helper()
+		assert.Contains(t, said, "Ended 1 sessions and 1 personal tokens", name)
+		assert.NotContains(t, said, handled, name)
+		assert.Zero(t, members(), name)
+	}
+	s.exec("DELETE FROM sessions")
+
+	require.True(t, noticed(time.Now()))
+	require.Zero(t, members())
+	sent()
+	at := restoredAt()
+	stays("noticed by an agent", run("--restored"))
+	assert.Equal(t, at, restoredAt())
+	assert.Len(t, s.events(audit.Query{Action: string(audit.SCIMRemoveMembers)}), 1)
+
+	sent()
+	emptied("forced", run("--restored", "--force"))
+	assert.True(t, restoredAt().After(at))
+	sent()
+	stays("by the command", run("--restored"))
+	assert.False(t, noticed(at), "an agent notices the same restore later")
+	assert.Equal(t, 1, members())
+
+	// The backups below have the time of the restore before.
+	sent()
+	s.exec("CREATE TABLE loaded (LIKE sign_in INCLUDING ALL)")
+	s.exec("INSERT INTO loaded SELECT * FROM sign_in")
+	s.exec("DROP TABLE sign_in")
+	s.exec("ALTER TABLE loaded RENAME TO sign_in")
+	emptied("tables made again", run("--restored"))
+	sent()
+	stays("handled in these tables", run("--restored"))
+
+	sent()
+	s.exec("UPDATE sign_in SET restored_at = pg_postmaster_start_time() - interval '1 minute'")
+	emptied("started with the files of a backup", run("--restored"))
+
+	sent()
+	s.exec("UPDATE sign_in SET restored_in = NULL")
+	emptied("nobody knows where it was handled", run("--restored"))
+
+	sent()
+	at = restoredAt()
+	assert.Contains(t, run(), "Ended 1 sessions and 1 personal tokens\n")
+	assert.Equal(t, 1, members(), "there was no restore")
+	assert.Equal(t, at, restoredAt())
+	require.True(t, noticed(time.Now().Add(time.Second)), "an agent notices a later one")
+	assert.Zero(t, members())
 }
 
 // TestAttack_SCIMRestored_Meanwhile restores while the provider replaces the members of a group. They are

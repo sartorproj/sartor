@@ -559,11 +559,34 @@ func (s *Service) EndUser(ctx context.Context, scope access.Scope, user string) 
 
 const whyRestored = "The database was restored from a backup"
 
+const (
+	// thisTable is another one after pg_restore, also into the same database.
+	thisTable = "(SELECT oid::text FROM pg_database WHERE datname = current_database()) || '.' || 'sign_in'::regclass::oid"
+	// setRestored says in sign_in that a restore is handled now.
+	setRestored = "restored_at = clock_timestamp(), restored_in = " + thisTable
+	// restoreHandled is whether restored_at was written after the last restore, and isn't from the
+	// backup. A copy of the files, such as a snapshot of the volume, has the same table, but PostgreSQL had to start
+	// with it.
+	restoreHandled = "(restored_in = " + thisTable + " AND restored_at > pg_postmaster_start_time())"
+)
+
 // EndAll ends all sessions and personal tokens, and returns how many there were. restored tells
 // that the database was restored from a backup. Then nobody is in a group from SCIM any more until the
 // identity provider sends it again, and no agent that notices such a restore later ends the sessions
 // once more.
 func EndAll(ctx context.Context, db *database.DB, by actor.Actor, restored bool) (sessions, tokens int64, err error) {
+	sessions, tokens, _, err = end(ctx, db, by, restored, true)
+	return sessions, tokens, err
+}
+
+// EndAllRestored is EndAll after a restore, but leaves the groups alone if this restore was handled
+// already, by an agent that noticed it or by this command. handled is then when that was. If the
+// database can't tell which restore that was, it counts as another one.
+func EndAllRestored(ctx context.Context, db *database.DB, by actor.Actor) (sessions, tokens int64, handled *time.Time, err error) {
+	return end(ctx, db, by, true, false)
+}
+
+func end(ctx context.Context, db *database.DB, by actor.Actor, restored, force bool) (sessions, tokens int64, handled *time.Time, err error) {
 	err = db.InTx(ctx, func(tx pgx.Tx) (err error) {
 		if err := lockAll(ctx, tx); err != nil {
 			return err
@@ -573,16 +596,21 @@ func EndAll(ctx context.Context, db *database.DB, by actor.Actor, restored bool)
 			sessions, tokens, err = endAll(ctx, tx, map[string]any{})
 			return err
 		}
-		if _, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp()"); err != nil {
-			return err
+		if !force {
+			if err := tx.QueryRow(ctx, "SELECT CASE WHEN "+restoreHandled+" THEN restored_at END FROM sign_in").Scan(&handled); err != nil {
+				return err
+			}
 		}
 		details := map[string]any{"why": whyRestored}
-		if sessions, tokens, err = endAll(ctx, tx, maps.Clone(details)); err != nil {
+		if sessions, tokens, err = endAll(ctx, tx, maps.Clone(details)); err != nil || handled != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE sign_in SET "+setRestored); err != nil {
 			return err
 		}
 		return removeMembers(ctx, tx, details)
 	})
-	return sessions, tokens, err
+	return sessions, tokens, handled, err
 }
 
 // EndRestored is EndAll after the agent of cluster has proved that the database was restored
@@ -595,7 +623,7 @@ func EndRestored(ctx context.Context, tx pgx.Tx, cluster string, issued time.Tim
 		return false, err
 	}
 	var already bool
-	err := tx.QueryRow(ctx, `UPDATE sign_in SET restored_at = clock_timestamp() WHERE restored_at IS NULL OR restored_at < $1
+	err := tx.QueryRow(ctx, `UPDATE sign_in SET `+setRestored+` WHERE restored_at IS NULL OR restored_at < $1
 		RETURNING coalesce(ended_at >= $1, false)`, issued).Scan(&already)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
