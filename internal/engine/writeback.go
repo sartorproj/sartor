@@ -334,10 +334,10 @@ func buildWriteBackRequest(
 	if component := tailoring.TargetIdentity().Component; component != "" {
 		title += " (" + component + ")"
 	}
-	branch := tailoring.Namespace + "/" + tailoring.Name
+	branch := controllerBranch(tailoring, atelier)
 	if cluster != "" {
 		title += " in " + cluster
-		branch = branchOf(cluster, writer.TargetName{
+		branch = prefix + branchOf(cluster, writer.TargetName{
 			Kind: target.Kind, Name: target.Name, Namespace: ns, Component: tailoring.TargetIdentity().Component,
 		})
 	}
@@ -345,7 +345,7 @@ func buildWriteBackRequest(
 		Provider:      string(gp.Type),
 		Repository:    repo,
 		BaseBranch:    base,
-		Branch:        prefix + branch,
+		Branch:        branch,
 		Cluster:       cluster,
 		Path:          wb.Path,
 		Type:          wb.Type,

@@ -27,6 +27,11 @@ const MaxChangeRecords = 10
 // ChangeRecord is one pull or merge request (PR or MR) Sartor opened for the
 // workload: the resources it changes and what became of it.
 type ChangeRecord struct {
+	// ID is what a Sartor server calls the change, already before there is a PR or
+	// MR. The controller doesn't set it.
+	// +optional
+	ID string `json:"id,omitempty"`
+
 	// Target is the workload the PR or MR changes. It can differ from
 	// spec.target when that was changed later. Unset when it is not known.
 	// +optional

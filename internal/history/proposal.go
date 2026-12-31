@@ -45,44 +45,46 @@ const (
 	WaitUnavailable = "gitUnavailable"
 	WaitRefused     = "gitRefused"
 	WaitCluster     = "clusterUnavailable"
+	WaitController  = "controllerPullRequest"
 )
 
 // JobRef names the job a proposal belongs to.
 type JobRef struct{ Kind, Key string }
 
 // Propose saves c, a change without a pull request, before Git is asked for
-// anything. There is one for each job. It returns when the write began that left one
-// for the same branch behind, or the zero time.
-func Propose(ctx context.Context, tx pgx.Tx, job JobRef, c Change, repository, branch string) (unfinished time.Time, err error) {
+// anything. There is one for each job, which keeps its id. It returns that, and when
+// the write began that left one for the same branch behind, or the zero time.
+func Propose(ctx context.Context, tx pgx.Tx, job JobRef, c Change, repository, branch string) (id string, unfinished time.Time, err error) {
 	workload, err := workloadID(ctx, tx, c.Workload)
 	if err != nil {
-		return time.Time{}, err
+		return "", time.Time{}, err
 	}
 	record, err := json.Marshal(c.Record)
 	if err != nil {
-		return time.Time{}, err
+		return "", time.Time{}, err
 	}
 	by, err := json.Marshal(cmp.Or(c.RequestedBy, new(actor.From(ctx))))
 	if err != nil {
-		return time.Time{}, err
+		return "", time.Time{}, err
 	}
 	err = tx.QueryRow(ctx, `SELECT p.created_at FROM change_proposals p JOIN jobs j ON j.id = p.job_id
 		WHERE j.kind = $1 AND j.key = $2 AND p.repository = $3 AND p.branch = $4`, job.Kind, job.Key, repository, branch).Scan(&unfinished)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, err
+		return "", time.Time{}, err
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO change_proposals AS old (job_id, id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name,
+	err = tx.QueryRow(ctx, `INSERT INTO change_proposals AS old (job_id, id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name,
 			repository, branch, record, requested_by)
 		SELECT id, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb FROM jobs WHERE kind = $1 AND key = $2
 		ON CONFLICT (job_id) DO UPDATE SET record = excluded.record, requested_by = excluded.requested_by, waiting_for = NULL,
 			workload_id = excluded.workload_id, repository = excluded.repository, branch = excluded.branch,
-			created_at = CASE WHEN (old.repository, old.branch) = (excluded.repository, excluded.branch) THEN old.created_at ELSE now() END`,
+			created_at = CASE WHEN (old.repository, old.branch) = (excluded.repository, excluded.branch) THEN old.created_at ELSE now() END
+		RETURNING id`,
 		job.Kind, job.Key, "chg_"+strings.ToLower(rand.Text()), workload, c.TailoringCluster, c.Tailoring.Namespace, c.Tailoring.Name,
-		repository, branch, string(record), string(by))
-	if err == nil && tag.RowsAffected() == 0 {
+		repository, branch, string(record), string(by)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
 		err = fmt.Errorf("the Tailoring %s isn't analyzed here any more", c.Tailoring)
 	}
-	return unfinished, err
+	return id, unfinished, err
 }
 
 // Settle ends the proposal of the job, or says what it waits for.
@@ -100,18 +102,20 @@ func Settle(ctx context.Context, tx pgx.Tx, job JobRef, wait *Wait) error {
 	return err
 }
 
+// proposed tells whether q can select changes without a pull request.
+func (q *ChangeQuery) proposed() bool {
+	if q.State != "" {
+		return false
+	}
+	return q.Phases == nil && !q.PullRequests || slices.Contains(q.Phases, Proposed)
+}
+
 // proposals returns the changes without a pull request that q selects, the newest first.
 func (r *Reader) proposals(ctx context.Context, q ChangeQuery) (changes []Change, err error) {
-	if q.State != "" || q.Phases == nil && q.PullRequests || q.Phases != nil && !slices.Contains(q.Phases, Proposed) {
+	if !q.proposed() {
 		return nil, nil
 	}
-	where := q.conditions()
-	if q.ID != "" {
-		where.add("h.id = %s", q.ID)
-	}
-	if q.After != nil {
-		where.add(`(h.created_at < %s OR h.created_at = %s AND h.id > %s)`, q.After.CreatedAt, q.After.CreatedAt, q.After.ID)
-	}
+	where := q.where()
 	err = r.db.Query(ctx, func(rows pgx.Rows) error {
 		c := Change{Proposed: true}
 		var record, by, wait []byte
@@ -132,8 +136,7 @@ func (r *Reader) proposals(ctx context.Context, q ChangeQuery) (changes []Change
 		changes = append(changes, c)
 		return nil
 	}, "SELECT "+workloadColumns+`, h.id, h.tailoring_cluster, h.tailoring_namespace, h.tailoring_name, h.created_at, h.record, h.requested_by, h.waiting_for
-		FROM change_proposals h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id
-		WHERE `+where.String()+fmt.Sprintf(` ORDER BY h.created_at DESC, h.id LIMIT %d`, q.Limit), where.args...)
+		FROM change_proposals`+joinWorkloads+where.String()+fmt.Sprintf(` ORDER BY h.created_at DESC, h.id LIMIT %d`, q.Limit), where.args...)
 	return changes, err
 }
 

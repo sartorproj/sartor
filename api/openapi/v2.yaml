@@ -430,7 +430,8 @@ paths:
         Tailoring.
 
         Changes without a pull request are only in the list when `phase` asks for
-        them. A change gets another id when its pull request is opened.
+        them. A change keeps its id when its pull request is opened. One that
+        only updates an open pull request is gone once that is done.
       parameters:
         - $ref: "#/components/parameters/ClusterFilter"
         - name: namespace
@@ -458,6 +459,14 @@ paths:
               type: string
               enum: [all, proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn]
               x-enum-varnames: [AnyPhase, OnlyProposed, OnlyOpened, OnlyMerged, OnlyRolledOut, OnlyVerified, OnlyRegressed, OnlyInconclusive, OnlyClosed, OnlyIgnored, OnlyWithdrawn]
+        - name: since
+          in: query
+          description: Only changes created at this time or later.
+          schema: {type: string, format: date-time}
+        - name: before
+          in: query
+          description: Only changes created before this time.
+          schema: {type: string, format: date-time}
         - $ref: "#/components/parameters/PageSize"
         - $ref: "#/components/parameters/PageToken"
       responses:
@@ -1229,8 +1238,7 @@ components:
             `internal_error`, `database_required`, `encryption_key_required`,
             `request_too_large`, `revision_mismatch`, `webhook_disabled`,
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
-            `agents_required`, `cluster_exists` or `cluster_revoked`. There can
-            be others.
+            `agents_required` or `cluster_exists`. There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -1267,7 +1275,7 @@ components:
       properties:
         feature:
           type: string
-          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents` or `webhooks`."
+          description: "`apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`."
         reason: {type: string}
     Caller:
       type: object
@@ -2114,8 +2122,9 @@ components:
         code:
           type: string
           description: |
-            `gitRateLimit`, `gitUnavailable`, `gitRefused` or `clusterUnavailable`.
-            There can be others.
+            `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`, or
+            `controllerPullRequest` while one that a controller opened is still
+            open. There can be others.
         message: {type: string}
         until:
           type: string
@@ -2200,8 +2209,13 @@ components:
         limits: {$ref: "#/components/schemas/ResourceValues"}
     ChangeList:
       type: object
-      required: [items]
+      required: [items, total, phases]
       properties:
+        total: {type: integer, description: How many changes match on all pages.}
+        phases:
+          type: object
+          description: How many of them are in each phase. Phases without any are left out.
+          additionalProperties: {type: integer}
         items:
           type: array
           items: {$ref: "#/components/schemas/Change"}

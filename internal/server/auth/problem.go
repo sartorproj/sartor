@@ -49,6 +49,8 @@ const (
 	CodeTooManyPolicies     = "too_many_policies"
 	CodeRevisionMismatch    = "revision_mismatch"
 	CodeRevisionRequired    = "revision_required"
+	CodeClusterExists       = "cluster_exists"
+	CodeAgentsRequired      = "agents_required"
 	CodeRequestTooLarge     = "request_too_large"
 )
 

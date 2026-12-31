@@ -307,9 +307,9 @@ type watchedLog struct {
 
 func (w watchedLog) Begin(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool,
-) (time.Time, error) {
-	unfinished, err := w.gitLog.Begin(ctx, t, req, correction)
-	return unfinished, w.interrupted.note(ctx, err)
+) (engine.Begun, error) {
+	begun, err := w.gitLog.Begin(ctx, t, req, correction)
+	return begun, w.interrupted.note(ctx, err)
 }
 
 // runJob analyzes one Tailoring if that is due.

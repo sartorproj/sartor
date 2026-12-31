@@ -284,6 +284,36 @@ func (p faulty) GetFileContent(ctx context.Context, repository, path, ref string
 	return p.Provider.GetFileContent(ctx, repository, path, ref)
 }
 
+// TestGit_ControllerPullRequest has one that a controller opened before the server took over.
+func TestGit_ControllerPullRequest(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	require.NoError(t, git.CreateBranch(t.Context(), "", "sartor/payments/api", "main"))
+	_, err := git.CreatePullRequest(t.Context(), provider.CreatePRRequest{HeadBranch: "sartor/payments/api", BaseBranch: "main"})
+	require.NoError(t, err)
+	east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	f.sync(server)
+	stop := f.analyze(server)
+	ready := readyCondition(t, f.waitFor(east, "api"))
+	stop()
+	assert.Equal(t, engine.ReasonControllerPullRequest, ready.Reason)
+	assert.Contains(t, ready.Message, "Merge or close it")
+	assert.Zero(t, git.Commits())
+	require.Len(t, f.proposals(), 1)
+	proposal := f.proposals()[0]
+	assert.Equal(t, history.WaitController, proposal.WaitingFor.Code)
+
+	git.SetPRState(1, provider.StateClosed, false)
+	server = f.server(f.db)
+	server.Now = func() time.Time { return time.Now().Add(7 * time.Hour) }
+	f.exec("UPDATE jobs SET run_at = now()")
+	f.analyze(server)
+	assert.Equal(t, 2, f.waitForPR(east).PRNumber)
+	assert.Equal(t, []string{proposal.ID}, f.texts("SELECT id FROM changes"), "it is the same change")
+	assert.Equal(t, []string{proposal.ID}, f.texts("SELECT object->>'id' FROM audit_events WHERE action = 'change.opened'"))
+}
+
 func TestGit_RateLimit(t *testing.T) {
 	f := newFixture(t)
 	git := faulty{f.git(), &atomic.Pointer[error]{}, &atomic.Int32{}}

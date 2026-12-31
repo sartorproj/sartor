@@ -244,11 +244,17 @@ func TestReader_Changes(t *testing.T) {
 		"quotes":          {ChangeQuery{Filter: Filter{Name: "' OR true --"}}, 0},
 		"state":           {ChangeQuery{State: "closed"}, 3},
 		"except":          {ChangeQuery{Except: ids(all)[:4]}, 2},
+		"since":           {ChangeQuery{Since: new(at(-1, 0).Time)}, 4},
+		"before":          {ChangeQuery{Before: new(at(-1, 0).Time)}, 2},
 	} {
 		test.query.Limit = 100
 		found, err := reader.Changes(t.Context(), test.query)
 		require.NoError(t, err, name)
 		assert.Len(t, found, test.want, name)
+		test.query.Limit = 1
+		counts, err := reader.CountChanges(t.Context(), test.query)
+		require.NoError(t, err, name)
+		assert.Equal(t, test.want, counts[Opened]+counts[Closed], name)
 		for _, c := range found {
 			assert.True(t, test.query.Matches(c.Workload), name)
 		}

@@ -373,15 +373,18 @@ func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Value  [2]any            `json:"value"`
 		Values [][2]any          `json:"values,omitempty"`
 	}
-	kind, end := "vector", r.FormValue("end")
-	if end != "" {
+	kind := "vector"
+	if r.FormValue("end") != "" {
 		kind = "matrix"
 	}
 	samples := []sample{}
 	add := func(labels map[string]string, value float64) {
 		s := sample{Metric: labels, Value: [2]any{time.Now().Unix(), strconv.FormatFloat(value, 'f', -1, 64)}}
-		if at, err := strconv.ParseFloat(end, 64); err == nil {
-			s.Values = [][2]any{{at, s.Value[1]}}
+		number := func(name string) float64 { v, _ := strconv.ParseFloat(r.FormValue(name), 64); return v }
+		if step := number("step"); step > 0 {
+			for at := number("start"); at <= number("end"); at += step {
+				s.Values = append(s.Values, [2]any{at, s.Value[1]})
+			}
 		}
 		samples = append(samples, s)
 	}

@@ -198,7 +198,8 @@ func event(action audit.Action, cluster string, by actor.Actor, details map[stri
 	return audit.Event{Actor: by, Action: action, Object: audit.Object{Type: audit.TypeCluster, Cluster: cluster, Name: cluster}, Details: details}
 }
 
-func checkName(name string) error {
+// CheckName tells why a cluster can't have this name.
+func CheckName(name string) error {
 	if name == "" || len(name) > maxNameLength || strings.TrimSpace(name) != name || strings.ContainsFunc(name, unicode.IsControl) {
 		return fmt.Errorf("a cluster needs a name of at most %d characters, without spaces around it", maxNameLength)
 	}
@@ -208,7 +209,7 @@ func checkName(name string) error {
 // Create makes a cluster known, so that an agent can register it. A cluster that
 // only has history can be created too, and goes on with it.
 func (s *Store) Create(ctx context.Context, name string, by actor.Actor) error {
-	if err := checkName(name); err != nil {
+	if err := CheckName(name); err != nil {
 		return err
 	}
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
@@ -218,6 +219,45 @@ func (s *Store) Create(ctx context.Context, name string, by actor.Actor) error {
 		}
 		return err
 	})
+}
+
+// New is a cluster to add.
+type New struct {
+	Name string
+	// Source is nil for MetricsAuto.
+	Source *MetricsSource
+	// Label is that of the cluster in the central metrics, or "" for its name.
+	Label         string
+	TokenLifetime time.Duration
+}
+
+// Add is Create, SetMetrics and CreateToken in one.
+func (s *Store) Add(ctx context.Context, n New, by actor.Actor) (token string, expires time.Time, err error) {
+	if err := errors.Join(CheckName(n.Name), checkLifetime(n.TokenLifetime)); err != nil {
+		return "", time.Time{}, err
+	}
+	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
+		created, err := create(ctx, tx, n.Name, by)
+		if err == nil && !created {
+			err = ErrExists
+		}
+		if err == nil && (n.Source != nil || n.Label != "") {
+			err = setMetrics(ctx, tx, n.Name, n.Source, &n.Label, by)
+		}
+		if err != nil {
+			return err
+		}
+		id, err := lockCluster(ctx, tx, n.Name)
+		if err != nil {
+			return err
+		}
+		token, expires, err = createToken(ctx, tx, id, n.Name, by, false, n.TokenLifetime)
+		return err
+	})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return token, expires, nil
 }
 
 func create(ctx context.Context, tx pgx.Tx, name string, by actor.Actor) (created bool, err error) {

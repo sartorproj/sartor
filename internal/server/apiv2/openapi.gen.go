@@ -738,6 +738,12 @@ type ChangeList struct {
 
 	// NextPageToken Absent on the last page.
 	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Phases How many of them are in each phase. Phases without any are left out.
+	Phases map[string]int `json:"phases"`
+
+	// Total How many changes match on all pages.
+	Total int `json:"total"`
 }
 
 // ChangePhase How far a change is.
@@ -760,8 +766,9 @@ type ChangeState string
 
 // ChangeWait What the change waits for, if Sartor can't go on at the moment.
 type ChangeWait struct {
-	// Code `gitRateLimit`, `gitUnavailable`, `gitRefused` or `clusterUnavailable`.
-	// There can be others.
+	// Code `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`, or
+	// `controllerPullRequest` while one that a controller opened is still
+	// open. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 
@@ -1206,7 +1213,7 @@ type MetricsSource string
 
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents` or `webhooks`.
+	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
@@ -2093,8 +2100,14 @@ type ListChangesParams struct {
 	State     *ChangeState    `form:"state,omitempty" json:"state,omitempty"`
 
 	// Phase How far the change is. Can be repeated. `all` is for every phase.
-	Phase    *[]ListChangesParamsPhase `form:"phase,omitempty" json:"phase,omitempty"`
-	PageSize *PageSize                 `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	Phase *[]ListChangesParamsPhase `form:"phase,omitempty" json:"phase,omitempty"`
+
+	// Since Only changes created at this time or later.
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+
+	// Before Only changes created before this time.
+	Before   *time.Time `form:"before,omitempty" json:"before,omitempty"`
+	PageSize *PageSize  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
 
 	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
 	// have to be the same as there.
@@ -2928,6 +2941,32 @@ func (siw *ServerInterfaceWrapper) ListChanges(w http.ResponseWriter, r *http.Re
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "phase"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "phase", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "since" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "since", r.URL.Query(), &params.Since, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "since"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "since", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
 		}
 		return
 	}

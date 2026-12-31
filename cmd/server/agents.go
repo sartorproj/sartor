@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,14 +36,17 @@ import (
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/agents"
+	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/tunnel"
 )
 
 // agentFlags say whether agents can connect.
 type agentFlags struct {
 	caDir, addr string
-	analysis    bool
-	interval    time.Duration
+	// addresses are for the commands that install an agent.
+	addresses []string
+	analysis  bool
+	interval  time.Duration
 	// writeToGit and checkInterval are only used with analysis.
 	writeToGit    bool
 	checkInterval time.Duration
@@ -56,6 +60,22 @@ func (f *agentFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.addr, "agent-addr", ":8443",
 		"The address for direct connections of agents with TLS, or \"\" for none. "+
 			"Agents can always connect with WebSocket on "+tunnel.Path+" of --addr. Only used with --agent-ca-dir.")
+	fs.Func("agent-server-addresses",
+		"The addresses under which agents reach this server, separated by commas, such as "+
+			"grpcs://sartor.example.com:8443 or wss://sartor.example.com. They are only shown to those who add a cluster.",
+		func(value string) error {
+			f.addresses = nil
+			for address := range strings.SplitSeq(value, ",") {
+				if address = strings.TrimSpace(address); address == "" {
+					continue
+				}
+				if !apiv2.ServerAddress.MatchString(address) {
+					return fmt.Errorf("%q must look like grpcs://host:port or wss://host", address)
+				}
+				f.addresses = append(f.addresses, address)
+			}
+			return nil
+		})
 	fs.BoolVar(&f.analysis, "enable-analysis", false,
 		"Analyze the Tailorings of the clusters with an agent, and keep the results in the database. "+
 			"It writes nothing to Git without --enable-git-writeback. It needs --agent-ca-dir. "+
@@ -63,7 +83,8 @@ func (f *agentFlags) bind(fs *flag.FlagSet) {
 	fs.DurationVar(&f.interval, "analysis-interval", engine.DefaultAnalysisInterval,
 		"The minimum time between two analyses of a Tailoring. Only used with --enable-analysis.")
 	fs.BoolVar(&f.writeToGit, "enable-git-writeback", false,
-		"Open pull requests with the recommendations for the clusters with an agent. It needs --enable-analysis.")
+		"Open pull requests with the recommendations for the clusters with an agent. It needs --enable-analysis. "+
+			"Nothing is written for a workload while a pull request that a controller opened for it is open.")
 	fs.DurationVar(&f.checkInterval, "pr-check-interval", engine.PRCheckInterval,
 		"How often the state of an open pull request is checked. At least 1m. Only used with --enable-analysis.")
 }
@@ -88,6 +109,7 @@ type agentServer struct {
 	listener net.Listener // nil without direct connections
 	tunnel   *tunnel.Listener
 	log      logr.Logger
+	access   apiv2.AgentAccess
 	serving  sync.WaitGroup
 }
 
@@ -125,6 +147,7 @@ func (f *agentFlags) start(db *database.DB, log logr.Logger) (*agentServer, erro
 	}
 	a := &agentServer{db: db, store: clusters.NewStore(db), tunnel: tunnel.NewListener(), log: log.WithName("agents")}
 	a.hub = agents.NewHub(agents.Options{Store: a.store, Authority: authority, Name: name, Version: version, Log: a.log})
+	a.access = apiv2.AgentAccess{CAHash: authority.Pin(), Servers: f.addresses}
 	if f.addr != "" {
 		if a.listener, err = net.Listen("tcp", f.addr); err != nil {
 			return nil, fmt.Errorf("--agent-addr: %w", err)

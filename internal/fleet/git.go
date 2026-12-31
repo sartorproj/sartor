@@ -103,46 +103,46 @@ type gitLog struct {
 // Begin implements engine.GitLog.
 func (g *gitLog) Begin(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool,
-) (unfinished time.Time, err error) {
+) (begun engine.Begun, err error) {
 	g.wait = nil
 	unavailable, err := g.unavailable(ctx)
 	if err != nil {
-		return time.Time{}, err
+		return engine.Begun{}, err
 	}
 	decided, err := g.again(ctx)
 	if err != nil {
-		return time.Time{}, err
+		return engine.Begun{}, err
 	}
 	if decided.Blocked != nil {
-		return time.Time{}, &engine.NotAllowedError{Blocked: *decided.Blocked}
+		return engine.Begun{}, &engine.NotAllowedError{Blocked: *decided.Blocked}
 	}
 	err = g.results.inTx(ctx, func(tx pgx.Tx) error {
 		if correction {
 			return nil
 		}
-		unfinished, err = history.Propose(ctx, tx, g.job, history.Change{
+		begun.ChangeID, begun.Unfinished, err = history.Propose(ctx, tx, g.job, history.Change{
 			Workload: history.In(g.home, req.Workload), Record: engine.ProposedChange(req, g.fleet.Now()),
 			Tailoring: client.ObjectKeyFromObject(t), TailoringCluster: g.home,
 		}, req.Repository, req.Branch)
 		return err
 	})
 	if err != nil {
-		return time.Time{}, err
+		return engine.Begun{}, err
 	}
 	if unavailable != "" {
 		g.wait = &history.Wait{Code: history.WaitCluster, Message: unavailable}
-		return time.Time{}, &engine.NotAllowedError{Blocked: engine.Blocked{
+		return engine.Begun{}, &engine.NotAllowedError{Blocked: engine.Blocked{
 			Reason: "ClusterUnavailable", Message: "Recommendations calculated but nothing written to Git: " + unavailable,
 		}}
 	}
 	until, err := g.pause.Until(ctx)
 	if err != nil {
-		return time.Time{}, err
+		return engine.Begun{}, err
 	}
 	if g.fleet.Now().Before(until) {
-		return time.Time{}, &provider.RateLimitError{ResetAt: until, Err: errors.New("waiting until the Git provider accepts requests again")}
+		return engine.Begun{}, &provider.RateLimitError{ResetAt: until, Err: errors.New("waiting until the Git provider accepts requests again")}
 	}
-	return unfinished, nil
+	return begun, nil
 }
 
 // unavailable says why the cluster of the Tailoring can't be relied on. When the one
@@ -174,7 +174,11 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 		limited *provider.RateLimitError
 	)
 	switch {
-	case err == nil, errors.As(err, &refused):
+	case err == nil:
+	case errors.As(err, &refused):
+		if refused.Reason == engine.ReasonControllerPullRequest {
+			g.wait = &history.Wait{Code: history.WaitController, Message: refused.Message}
+		}
 	case errors.As(err, &limited):
 		again = g.fleet.tracker(g.results, g.pause).PauseUntil(limited.ResetAt)
 		if err := g.pause.Pause(ctx, again, limited); err != nil {

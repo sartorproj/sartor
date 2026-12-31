@@ -110,13 +110,18 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 		phases = append(phases, history.Phase(phase))
 	}
 	// One more tells whether there is another page.
-	changes, err := h.changes(ctx, history.ChangeQuery{
-		Filter: filter, State: string(value(p.State, "")), Phases: phases, PullRequests: pullRequests, After: last, Limit: size + 1,
+	changes, counts, err := h.changes(ctx, history.ChangeQuery{
+		Filter: filter, State: string(value(p.State, "")), Phases: phases, PullRequests: pullRequests,
+		Since: p.Since, Before: p.Before, After: last, Limit: size + 1,
 	})
 	if err != nil {
 		return nil, err
 	}
-	list := ListChanges200JSONResponse{Items: []Change{}}
+	list := ListChanges200JSONResponse{Items: []Change{}, Phases: map[string]int{}}
+	for phase, n := range counts {
+		list.Phases[string(phase)] = n
+		list.Total += n
+	}
 	if len(changes) > size {
 		changes = changes[:size]
 		end := changes[size-1]
@@ -132,18 +137,23 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 }
 
 // changes returns the changes in the status of the Tailorings and, if there is a
-// database, those that are only there.
-func (h *handler) changes(ctx context.Context, q history.ChangeQuery) ([]history.Change, error) {
+// database, those that are only there. counts has how many there are on all pages.
+func (h *handler) changes(ctx context.Context, q history.ChangeQuery) (changes []history.Change, counts map[history.Phase]int, err error) {
 	items, err := h.tailorings(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var changes []history.Change
+	counts = map[history.Phase]int{}
+	all := q
+	all.After = nil
 	for i := range items {
 		for _, c := range history.ChangesOf(&items[i], store.ClusterOf(&items[i])) {
 			// The database can be behind the status, so it is not asked about any
 			// of these, also not about those that don't match.
 			q.Except = append(q.Except, c.ID)
+			if all.Selects(&c) {
+				counts[c.Phase()]++
+			}
 			if q.Selects(&c) {
 				changes = append(changes, c)
 			}
@@ -152,13 +162,20 @@ func (h *handler) changes(ctx context.Context, q history.ChangeQuery) ([]history
 	if h.history != nil {
 		saved, err := h.history.Changes(ctx, q)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		changes = append(changes, saved...)
+		more, err := h.history.CountChanges(ctx, q)
+		if err != nil {
+			return nil, nil, err
+		}
+		for phase, n := range more {
+			counts[phase] += n
+		}
 	}
 	slices.SortFunc(changes, history.CompareChanges)
 	changes = changes[:min(len(changes), q.Limit)]
-	return changes, h.setRequestedBy(ctx, changes)
+	return changes, counts, h.setRequestedBy(ctx, changes)
 }
 
 // setRequestedBy adds what only the database has.
@@ -187,7 +204,7 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 	if err != nil {
 		return nil, err
 	}
-	changes, err := h.changes(ctx, history.ChangeQuery{Filter: history.Filter{Clusters: clusters}, ID: r.Change, Limit: 1})
+	changes, _, err := h.changes(ctx, history.ChangeQuery{Filter: history.Filter{Clusters: clusters}, ID: r.Change, Limit: 1})
 	if err != nil {
 		return nil, err
 	}

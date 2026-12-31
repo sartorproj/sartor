@@ -61,6 +61,8 @@ type Options struct {
 	Database *database.DB
 	// Agents are the clusters with an agent, or nil if none can connect.
 	Agents *clusters.Store
+	// AgentAccess is for new agents.
+	AgentAccess AgentAccess
 	// Fleet has the results of the clusters that are analyzed here, or is nil if
 	// none is.
 	Fleet *fleet.Fleet
@@ -224,6 +226,9 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	}
 	if h.Agents == nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "agents", Reason: "Agents in other clusters can't connect, because the server has no certificate authority for them"})
+	}
+	if h.Fleet != nil && !h.Fleet.WriteToGit {
+		info.Missing = append(info.Missing, MissingFeature{Feature: "gitWriteback", Reason: "The server only recommends for the clusters with an agent, because it was started without --enable-git-writeback"})
 	}
 	if _, err := h.Service.Discovery(); err != nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "discovery", Reason: "Workloads without a Tailoring aren't looked for: " + err.Error()})
