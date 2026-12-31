@@ -92,6 +92,23 @@ func TestHub_Changes(t *testing.T) {
 	assert.Equal(t, now.Add(-time.Minute), a.recorderSettings().GetKnownUntil().AsTime())
 }
 
+// One change that the database can't keep doesn't stop the others, or the agent would send
+// it forever.
+func TestHub_LeavesOutChangesThatAreRefused(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	a := f.connect(r, f.register(r, "shop"), false, helloOf("shop", "1.4.0", agentlink.CapabilityChanges))
+	a.welcome()
+	a.recorderSettings()
+	_, err := f.db.Exec(t.Context(), "ALTER TABLE cluster_changes ADD CHECK (object_name <> 'refused')")
+	require.NoError(t, err)
+	now := time.Now()
+	a.store(batchOf(now.Add(-time.Hour), recorded("a", now.Add(-time.Minute)), recorded("refused", now.Add(-2*time.Minute)), recorded("b", now.Add(-3*time.Minute))))
+	assert.Equal(t, []string{"a", "b"}, f.changes())
+	a.store(batchOf(now.Add(-time.Hour), recorded("c", now.Add(-4*time.Minute))))
+	assert.Equal(t, []string{"a", "b", "c"}, f.changes())
+}
+
 func TestHub_ChangesDuringDatabaseOutage(t *testing.T) {
 	proxy := databasetest.NewProxy(t, databasetest.URL(t))
 	f := newFixture(t, proxy.URL)

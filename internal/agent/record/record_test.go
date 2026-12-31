@@ -17,20 +17,27 @@ limitations under the License.
 package record
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	discoveryfake "k8s.io/client-go/discovery/fake"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
@@ -513,6 +520,23 @@ func TestRecorder_Gaps(t *testing.T) {
 	assert.Equal(t, []string{"watchFailed 270-270 node"}, r.gapsSent(10), "nothing was missed after all")
 	r.Confirmed(10)
 	assert.Empty(t, r.gaps)
+
+	// Watches that end together and have to list again are one gap, from the first that ended.
+	sets.Watching(false)
+	pass(10 * time.Second)
+	deployments.Watching(false)
+	pass(10 * time.Second)
+	deployments.Listed(nil)
+	pass(10 * time.Second)
+	sets.Listed(nil)
+	assert.Equal(t, []string{"watchFailed 330-360 rollout spec"}, r.gapsSent(11))
+	r.Confirmed(11)
+
+	nodes.Watching(false)
+	pass(brokenFor)
+	r.openGaps()
+	nodes.Watching(true)
+	assert.Empty(t, r.gapsSent(12), "the server never heard of it, and nothing was missed")
 }
 
 func TestRecorder_GapWithoutConfigMaps(t *testing.T) {
@@ -520,4 +544,403 @@ func TestRecorder_GapWithoutConfigMaps(t *testing.T) {
 	r.since = time.Time{}
 	r.settle()
 	assert.True(t, r.since.IsZero(), "not everything was read yet")
+}
+
+// StatefulSets and DaemonSets have no revision, so it comes from their ControllerRevisions.
+func TestRecorder_ControllerRevisions(t *testing.T) {
+	const workload = `{apiVersion: apps/v1, kind: %s, metadata: {name: db, namespace: shop, uid: d, generation: %d}, spec: {%s
+		template: {spec: {containers: [{name: db, image: "db:%d"}]}}}, status: {observedGeneration: %d, %s}}`
+	revision := func(kind, image string, number int) *unstructured.Unstructured {
+		return parse(t, fmt.Sprintf(`{apiVersion: apps/v1, kind: ControllerRevision, metadata: {name: db-%d, namespace: shop,
+			ownerReferences: [{apiVersion: apps/v1, kind: %s, name: db, uid: d, controller: true}]}, revision: %d,
+			data: {spec: {template: {spec: {containers: [{name: db, image: %q}]}}}}}`, number, kind, number, image))
+	}
+	for _, tt := range []struct{ kind, spec, old, rolling, done, completed string }{
+		{
+			"StatefulSet", "replicas: 2,", "currentRevision: a, updateRevision: a, readyReplicas: 2",
+			"currentRevision: a, updateRevision: b, readyReplicas: 2", "currentRevision: b, updateRevision: b, readyReplicas: 2, availableReplicas: 2",
+			"rollout db Completed 2 availableReplicas=>2 replicas=2>2",
+		},
+		{
+			"DaemonSet", "", "desiredNumberScheduled: 3, updatedNumberScheduled: 3, numberAvailable: 3",
+			"desiredNumberScheduled: 3, updatedNumberScheduled: 1, numberAvailable: 3", "desiredNumberScheduled: 3, updatedNumberScheduled: 3, numberAvailable: 3",
+			"rollout db Completed 2 numberAvailable=>3",
+		},
+	} {
+		t.Run(tt.kind, func(t *testing.T) {
+			at := func(version int, status string) *unstructured.Unstructured {
+				return parse(t, fmt.Sprintf(workload, tt.kind, version, tt.spec, version, version, status))
+			}
+			r := newTester(t, false)
+			first := revision(tt.kind, "db:1", 1)
+			r.listed(at(1, tt.old), first)
+			r.see(at(2, tt.old))
+			assert.Equal(t, []string{"spec db image=db:1>db:2"}, r.lines())
+			second := revision(tt.kind, "db:2", 2)
+			r.see(second)
+			started := r.lines()
+			require.Len(t, started, 1)
+			assert.Contains(t, started[0], "rollout db Started 2 image=db:1>db:2")
+			r.see(second)
+			r.see(at(2, tt.rolling))
+			assert.Empty(t, r.lines(), "it goes on")
+			r.see(at(2, tt.done))
+			assert.Equal(t, []string{tt.completed}, r.lines())
+
+			foreign := revision(tt.kind, "db:9", 9)
+			foreign.SetOwnerReferences(nil)
+			r.see(foreign)
+			assert.Empty(t, r.lines(), "it belongs to nothing")
+			unknown := revision(tt.kind, "other:1", 1)
+			unknown.SetName("other-1")
+			unknown.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "apps/v1", Kind: tt.kind, Name: "other", UID: "o", Controller: new(true)}})
+			r.see(unknown)
+			assert.Equal(t, []string{"rollout other Started 1 image=>other:1"}, r.lines(), "its workload comes later")
+			r.of("ControllerRevision").Listed(nil)
+			assert.Empty(t, r.revisions)
+			assert.Empty(t, r.lines(), "old revisions are cleaned up all the time")
+		})
+	}
+}
+
+func TestRecorder_CreatedAndDeleted(t *testing.T) {
+	const hpa = `{apiVersion: autoscaling/v2, kind: HorizontalPodAutoscaler, metadata: {name: web, namespace: shop, generation: 1},
+		spec: {minReplicas: 1, maxReplicas: 3, scaleTargetRef: {kind: Deployment, name: web}, behavior: {scaleDown: {policies: [{type: Pods, value: 7}]}}}}`
+	const config = `{apiVersion: v1, kind: ConfigMap, metadata: {name: settings, namespace: shop}, data: {a: hunter2}}`
+	r := newTester(t, true)
+	r.listed()
+	created := parse(t, web)
+	created.SetCreationTimestamp(metav1.NewTime(r.clock.Add(-time.Second)))
+	r.see(created)
+	changes := r.take()
+	require.Len(t, changes, 3)
+	assert.Equal(t, r.clock.Add(-time.Second), changes[0].GetAt().AsTime())
+	assert.Equal(t, "Created", changes[0].GetReason())
+	assert.Equal(t, "Started", changes[1].GetReason())
+	assert.Equal(t, "Completed", changes[2].GetReason())
+	assert.Nil(t, changes[1].GetFields()[0].Before, "nothing was there before") //nolint:protogetter // It has to be absent.
+
+	r.see(parse(t, hpa))
+	assert.Equal(t, []string{"spec web Created maxReplicas=>3 minReplicas=>1"}, r.lines(), "only what has a value")
+	r.see(parse(t, config))
+	assert.Equal(t, []string{"config settings Created"}, r.lines())
+
+	stale := edit(t, web, "replicas: 2\n", "replicas: 9\n", "generation: 1", "generation: 9")
+	stale.SetResourceVersion("1")
+	r.of("Deployment").Seen(stale)
+	assert.Empty(t, r.lines(), "an older version")
+	r.see(edit(t, hpa, "maxReplicas: 3", "maxReplicas: 4"))
+	assert.Empty(t, r.lines(), "the generation is the same")
+
+	for _, o := range []*unstructured.Unstructured{parse(t, web), parse(t, hpa), parse(t, config)} {
+		r.of(o.GetKind()).Deleted(keyOf(o))
+		lines := r.lines()
+		require.Len(t, lines, 1, o.GetKind())
+		assert.Contains(t, lines[0], "Deleted")
+		r.of(o.GetKind()).Deleted(keyOf(o))
+		assert.Empty(t, r.lines(), "it is gone already")
+	}
+	r.of("Node").Deleted(nodeKey("none"))
+	assert.Empty(t, r.lines())
+}
+
+func TestRecorder_AutoscalerOfKEDA(t *testing.T) {
+	const scaled = `{apiVersion: keda.sh/v1alpha1, kind: ScaledObject, metadata: {name: web, namespace: shop, generation: 1}, spec: {maxReplicaCount: 3,
+		scaleTargetRef: {apiVersion: v1, kind: Thing, name: web}, triggers: [{type: prometheus, name: load, metadata: {threshold: "5", query: hunter2}}]}}`
+	r := newTester(t, false)
+	r.listed(parse(t, scaled))
+	next := edit(t, scaled, "generation: 1", "generation: 2", `"5"`, `"6.5"`, "hunter2", "secret3")
+	at := metav1.NewTime(r.clock.Add(-time.Minute))
+	next.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "helm", Time: &at}})
+	r.see(next)
+	changes := r.take()
+	require.Len(t, changes, 1)
+	assert.Equal(t, "helm", changes[0].GetManager())
+	assert.Equal(t, at.UTC(), changes[0].GetAt().AsTime())
+	assert.Empty(t, changes[0].GetWorkload().GetGroup())
+	assert.Equal(t, "Thing", changes[0].GetWorkload().GetKind())
+	require.Len(t, changes[0].GetFields(), 2)
+	assert.True(t, changes[0].GetFields()[0].GetValueWithheld(), "a query can have anything in it")
+	assert.Equal(t, "6.5", changes[0].GetFields()[1].GetAfter())
+	next.SetGeneration(3)
+	r.see(next)
+	assert.Empty(t, r.take())
+}
+
+func TestRecorder_ConfigMapOfManyWorkloads(t *testing.T) {
+	const config = `{apiVersion: v1, kind: ConfigMap, metadata: {name: settings, namespace: shop}, data: {a: "1", "b.yaml": "1"}}`
+	r := newTester(t, true)
+	objects := make([]*unstructured.Unstructured, 0, 8)
+	objects = append(objects, parse(t, config))
+	for i := range 7 {
+		o := parse(t, web)
+		o.SetName(fmt.Sprint("web-", i))
+		objects = append(objects, o)
+	}
+	r.listed(objects...)
+	next := edit(t, config, `a: "1"`, `a: "2"`)
+	at := metav1.NewTime(r.clock.Add(-time.Second))
+	next.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "helm", Time: &at}})
+	r.see(next)
+	changes := r.take()
+	require.Len(t, changes, 1)
+	assert.Nil(t, changes[0].GetWorkload())
+	assert.Equal(t, "Used by Deployment web-0, Deployment web-1, Deployment web-2, Deployment web-3, Deployment web-4 and 2 others", changes[0].GetMessage())
+	assert.Equal(t, at.UTC(), changes[0].GetAt().AsTime())
+
+	// Those that change again and again are one record, with every key.
+	r.see(edit(t, config, `a: "1"`, `a: "3"`))
+	r.see(edit(t, config, `a: "1"`, `a: "3"`, `"b.yaml": "1"`, `"b.yaml": "2"`))
+	assert.Empty(t, r.take())
+	r.clock = r.clock.Add(repeatWithin)
+	r.flush()
+	changes = r.take()
+	require.Len(t, changes, 1)
+	assert.EqualValues(t, 2, changes[0].GetCount())
+	require.Len(t, changes[0].GetFields(), 2)
+	assert.Equal(t, "data.a", changes[0].GetFields()[0].GetPath())
+	assert.Equal(t, "data[b.yaml]", changes[0].GetFields()[1].GetPath())
+
+	own := parse(t, `{apiVersion: v1, kind: ConfigMap, metadata: {name: kube-root-ca.crt, namespace: new}, data: {a: b}}`)
+	leader := parse(t, `{apiVersion: v1, kind: ConfigMap, metadata: {name: lock, namespace: shop, annotations: {control-plane.alpha.kubernetes.io/leader: x}}}`)
+	r.see(own)
+	r.see(leader)
+	assert.Empty(t, r.take())
+}
+
+// Warnings belong to the workload of the pod, as far as its name tells.
+func TestRecorder_EventsOfWorkloads(t *testing.T) {
+	r := newTester(t, false)
+	named := func(kind, name string) *unstructured.Unstructured {
+		o := parse(t, web)
+		o.SetKind(kind)
+		o.SetName(name)
+		return o
+	}
+	job := named("CronJob", "report")
+	job.SetAPIVersion("batch/v1")
+	r.listed(parse(t, web), named("StatefulSet", "db"), named("DaemonSet", "log"), job, parse(t,
+		`{apiVersion: autoscaling/v2, kind: HorizontalPodAutoscaler, metadata: {name: scaler, namespace: shop}, spec: {scaleTargetRef: {kind: Deployment, name: web}}}`))
+	number := 0
+	for _, tt := range []struct{ group, kind, name, want string }{
+		{"", "Pod", "web-7d9c5b8f6d-x2x4z", "Deployment/web"},
+		{"", "Pod", "db-0", "StatefulSet/db"},
+		{"", "Pod", "log-x2x4z", "DaemonSet/log"},
+		{"", "Pod", "report-29384756-x2x4z", "CronJob/report"},
+		{"", "Pod", "alone", "/"},
+		{"", "Pod", "other-x2x4z", "/"},
+		{"apps/v1", "ReplicaSet", "web-7d9c5b8f6d", "Deployment/web"},
+		{"batch/v1", "Job", "report-29384756", "CronJob/report"},
+		{"batch/v1", "Job", "once", "Job/once"},
+		{"autoscaling/v2", "HorizontalPodAutoscaler", "scaler", "Deployment/web"},
+		{"", "Node", "node-a", "/"},
+		{"", "Service", "web", "none"},
+	} {
+		number++
+		r.see(parse(t, fmt.Sprintf(`{apiVersion: v1, kind: Event, metadata: {name: e%d, namespace: shop}, reason: Reason%d, message: no,
+			lastTimestamp: "2026-03-01T11:59:00Z", series: {count: 3}, involvedObject: {apiVersion: %q, kind: %s, namespace: shop, name: %s}}`, number, number, tt.group, tt.kind, tt.name)))
+		changes := r.take()
+		if tt.want == "none" {
+			assert.Empty(t, changes, tt.name)
+			continue
+		}
+		require.Len(t, changes, 1, tt.name)
+		c := changes[0]
+		assert.Equal(t, tt.want, c.GetWorkload().GetKind()+"/"+c.GetWorkload().GetName(), tt.name)
+		assert.EqualValues(t, 3, c.GetCount())
+		assert.Equal(t, r.clock.Add(-time.Minute), c.GetAt().AsTime())
+	}
+	r.of("Event").Listed(nil)
+	assert.Empty(t, r.events)
+	assert.Empty(t, r.take(), "Kubernetes deletes them after an hour")
+}
+
+func TestRecorder_NodeComesAndIsUpdated(t *testing.T) {
+	const fresh = `{apiVersion: v1, kind: Node, metadata: {name: b}, spec: {unschedulable: true}}`
+	const ready = `{apiVersion: v1, kind: Node, metadata: {name: b}, status: {nodeInfo: {kubeletVersion: v1.36.0},
+		conditions: [{type: Ready, status: "True", lastTransitionTime: "2026-03-01T11:58:00Z"}, {type: DiskPressure, status: "False"}]}}`
+	r := newTester(t, false)
+	r.listed()
+	r.see(parse(t, fresh))
+	assert.Equal(t, []string{"node b Added"}, r.lines())
+	r.see(parse(t, ready))
+	changes := r.take()
+	require.Len(t, changes, 2)
+	assert.Equal(t, "Ready", changes[0].GetReason())
+	assert.Equal(t, r.clock.Add(-2*time.Minute), changes[0].GetAt().AsTime(), "when Kubernetes says that it was")
+	assert.Equal(t, "Uncordoned", changes[1].GetReason())
+	r.see(edit(t, ready, "v1.36.0", "v1.37.0"))
+	assert.Equal(t, []string{"node b Updated kubeletVersion=v1.36.0>v1.37.0"}, r.lines())
+}
+
+func TestRecorder_OOMPatched(t *testing.T) {
+	r := newTester(t, false)
+	r.OOMPatched("shop", "Deployment", "web", "app", "1Gi", "1536Mi")
+	r.OOMPatched("shop", "Deployment", "web", "app", "", "1536Mi")
+	assert.Equal(t, []string{"oomPatch web OOMKilled memory=1Gi>1536Mi", "oomPatch web OOMKilled memory=>1536Mi"}, r.lines())
+}
+
+func TestRecorder_ManyFields(t *testing.T) {
+	object := func(value string, n int) *unstructured.Unstructured {
+		o := parse(t, web)
+		labels := map[string]any{}
+		for i := range n {
+			labels[fmt.Sprintf("l%04d", i)] = value
+		}
+		require.NoError(t, unstructured.SetNestedMap(o.Object, labels, "spec", "template", "metadata", "labels"))
+		o.SetGeneration(int64(len(value)))
+		return o
+	}
+	r := newTester(t, false)
+	r.listed(object("a", maxFields+7))
+	r.see(object("bb", maxFields+7))
+	changes := r.take()
+	require.Len(t, changes, 1)
+	assert.Len(t, changes[0].GetFields(), maxFields)
+	assert.Equal(t, "7 other fields changed too", changes[0].GetMessage())
+	r.see(object("ccc", maxKept+1))
+	r.take()
+	r.see(object("dddd", maxKept+1))
+	changes = r.take()
+	require.Len(t, changes, 1)
+	require.Len(t, changes[0].GetFields(), 1, "so many aren't told apart")
+	assert.Equal(t, "spec", changes[0].GetFields()[0].GetPath())
+	assert.True(t, changes[0].GetFields()[0].GetValueWithheld())
+}
+
+func TestFields(t *testing.T) {
+	h := newHasher()
+	spec := func(text string) []field {
+		return h.fieldsOf("Deployment", "spec", parse(t, "{kind: X, apiVersion: v1, spec: "+text+"}").Object["spec"])
+	}
+	lines := func(before, after string) (out []string) {
+		for _, f := range diff(spec(before), spec(after)) {
+			line := f.GetPath() + " " + f.GetBefore() + ">" + f.GetAfter()
+			if f.GetValueWithheld() {
+				line += "?"
+			}
+			out = append(out, line)
+		}
+		return out
+	}
+	for name, tt := range map[string]struct {
+		before, after string
+		want          []string
+	}{
+		"added and removed": {"{replicas: 1}", "{minReplicas: 2}", []string{"spec.minReplicas >2", "spec.replicas 1>"}},
+		"removed last":      {"{minReplicas: 2, replicas: 1}", "{minReplicas: 2}", []string{"spec.replicas 1>"}},
+		"strategy": {
+			"{strategy: {type: Recreate, note: a}}", "{strategy: {type: RollingUpdate, note: b, rollingUpdate: {maxSurge: 25%, maxUnavailable: 1}}}",
+			[]string{"spec.strategy.note >?", "spec.strategy.rollingUpdate.maxSurge >25%", "spec.strategy.rollingUpdate.maxUnavailable >1", "spec.strategy.type Recreate>RollingUpdate"},
+		},
+		"a fraction":             {"{replicas: 1}", "{replicas: 1.5}", []string{"spec.replicas 1>1.5"}},
+		"text instead of number": {"{replicas: 1}", "{replicas: hunter2}", []string{"spec.replicas >?"}},
+		"objects without names":  {"{rules: [{a: 1}, {a: 2}]}", "{rules: [{a: 1}, {a: 3}]}", []string{"spec.rules[1].a >?"}},
+		"names twice": {
+			"{template: {spec: {containers: [{name: a, image: x}, {name: a, image: 'a:1'}]}}}", "{template: {spec: {containers: [{name: a, image: x}, {name: a, image: 'a:2'}]}}}",
+			[]string{"spec.template.spec.containers[1].image a:1>a:2"},
+		},
+		"other lists": {"{args: [a]}", "{args: [a, b]}", []string{"spec.args >?"}},
+		"mixed lists": {"{l: [{a: 1}, b]}", "{l: [{a: 1}, c]}", []string{"spec.l >?"}},
+		"empty":       {"{a: {}, b: null, c: [a]}", "{c: [a]}", []string{"spec.a >?"}},
+	} {
+		assert.Equal(t, tt.want, lines(tt.before, tt.after), name)
+	}
+}
+
+func TestRecorder_BackfillFails(t *testing.T) {
+	alone := parse(t, `{apiVersion: apps/v1, kind: ReplicaSet, metadata: {name: alone, namespace: shop, creationTimestamp: "2026-03-01T11:30:00Z"}}`)
+	new := parse(t, `{apiVersion: apps/v1, kind: ReplicaSet, metadata: {name: web-1, namespace: shop, creationTimestamp: "2026-03-01T11:30:00Z",
+		ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: u, controller: true}]}}`)
+	revision := parse(t, `{apiVersion: apps/v1, kind: ControllerRevision, metadata: {name: db-1, namespace: shop, creationTimestamp: "2026-03-01T11:30:00Z",
+		ownerReferences: [{apiVersion: apps/v1, kind: StatefulSet, name: db, uid: d, controller: true}]}, revision: 3}`)
+	r := newTester(t, false, alone, new, revision)
+	client := r.client.(*dynamicfake.FakeDynamicClient)
+	var fail error
+	client.PrependReactor("list", "replicasets", func(k8stesting.Action) (bool, runtime.Object, error) { return fail != nil, nil, fail })
+	since := r.clock.Add(-time.Hour)
+	fail = errors.New("away")
+	assert.False(t, r.backfill(t.Context(), since), "it is tried again")
+	assert.Empty(t, r.take())
+	fail = apierrors.NewForbidden(schema.GroupResource{Resource: "replicasets"}, "", errors.New("no"))
+	assert.True(t, r.backfill(t.Context(), since))
+	assert.Len(t, r.take(), 1, "that of the other kind")
+	fail = nil
+	assert.True(t, r.backfill(t.Context(), since))
+	assert.Len(t, r.take(), 1, "one without a workload or a revision says nothing")
+
+	r.Backfill(nil)
+	r.lookSince = nil
+	r.Backfill(nil)
+	assert.Nil(t, r.lookSince, "once for a process")
+}
+
+// The runner says why something can't be watched, and that is what the server hears.
+func TestRecorder_GapsOfTheRunner(t *testing.T) {
+	r := newTester(t, true)
+	r.since = time.Time{}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Version: "v1", Resource: "configmaps"}: "ConfigMapList", {Version: "v1", Resource: "nodes"}: "NodeList",
+	})
+	client.PrependReactor("list", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no"))
+	})
+	client.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("away") })
+	disco := &discoveryfake.FakeDiscovery{Fake: &k8stesting.Fake{Resources: []*metav1.APIResourceList{
+		{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "configmaps"}, {Name: "nodes"}}},
+	}}}
+	runner := collect.NewRunner(client, disco, logr.Discard())
+	all := make([]*collect.Collector, 0, len(r.watches))
+	for _, w := range r.watches {
+		all = append(all, w.collector)
+	}
+	go runner.Run(t.Context(), all)
+	require.Eventually(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.settle()
+		return !r.since.IsZero()
+	}, 10*time.Second, 5*time.Millisecond)
+	assert.Equal(t, []string{"forbidden 0- config", "watchFailed 0- node"}, sorted(r.gapsSent(1)), "kinds that aren't installed are no gap")
+}
+
+func TestRecorder_LongMessages(t *testing.T) {
+	r := newTester(t, false)
+	r.listed(parse(t, web))
+	event := parse(t, `{apiVersion: v1, kind: Event, metadata: {name: e, namespace: shop}, reason: Failed, involvedObject: {kind: Pod, namespace: shop, name: web-7d9c5b8f6d-x2x4z}}`)
+	event.Object["message"] = "Failed " + strings.Repeat("\u20ac", 10<<10)
+	r.see(event)
+	changes := r.take()
+	require.Len(t, changes, 1)
+	message := changes[0].GetMessage()
+	assert.LessOrEqual(t, len(message), maxText)
+	assert.True(t, utf8.ValidString(message), "it isn't cut inside a character")
+	assert.True(t, strings.HasPrefix(message, "Failed \u20ac"))
+}
+
+// Run looks again until it could read the revisions.
+func TestRecorder_RunTriesBackfillAgain(t *testing.T) {
+	revision := parse(t, `{apiVersion: apps/v1, kind: ReplicaSet, metadata: {name: web-1, namespace: shop, creationTimestamp: "2026-03-01T11:30:00Z",
+		annotations: {deployment.kubernetes.io/revision: "2"}, ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, uid: u, controller: true}]}}`)
+	old := parse(t, `{apiVersion: apps/v1, kind: ControllerRevision, metadata: {name: db-1, namespace: shop, creationTimestamp: "2026-01-01T00:00:00Z"}}`)
+	r := newTester(t, false, revision, old)
+	r.tick = time.Millisecond
+	var tries atomic.Int32
+	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "replicasets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return tries.Add(1) < 3, nil, errors.New("away")
+	})
+	since := r.clock.Add(-time.Hour)
+	r.Backfill(&since)
+	go r.Run(t.Context())
+	require.Eventually(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.buffer.changes) == 1
+	}, 10*time.Second, time.Millisecond)
+	assert.EqualValues(t, 3, tries.Load())
+}
+
+func sorted(s []string) []string {
+	slices.Sort(s)
+	return s
 }
