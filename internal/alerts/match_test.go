@@ -485,3 +485,143 @@ func TestMatch_SignalsFromElsewhere(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotFound)
 	}
 }
+
+// An alert without a workload ended, and the one of the workload fires when it comes back.
+func TestMatch_FiresAgainInAnother(t *testing.T) {
+	f := newFixture(t)
+	about := labels("cluster", "east", "namespace", "shop", "deployment", "web")
+	f.alertmanager(amBody("g", amAlert{"f1", about, 2 * time.Hour, firing}))
+	f.alertmanager(amBody("g", amAlert{"f1", about, 2 * time.Hour, 5 * time.Minute}))
+	id := f.one().ID
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.alertmanager(amBody("g", amAlert{"f2", about, time.Hour, firing}))
+	f.alertmanager(amBody("g", amAlert{"f1", about, time.Minute, firing}))
+	require.Len(t, f.list(), 2)
+	for _, a := range f.list() {
+		if a.ID == id {
+			assert.Equal(t, "resolved", a.State)
+			continue
+		}
+		assert.Equal(t, []string{"firing", "web"}, []string{a.State, a.Name})
+		assert.Equal(t, 2, a.SignalCount)
+	}
+}
+
+// When there is no room for another alert, the signals stay where they are.
+func TestMatch_KnownLater_TooMany(t *testing.T) {
+	f := newFixture(t)
+	about := func(deployment string) map[string]string {
+		return labels("cluster", "east", "namespace", "shop", "deployment", deployment)
+	}
+	f.alertmanager(amBody("g", amAlert{"f1", about("web"), time.Hour, firing}, amAlert{"f2", about("web"), time.Hour, firing}, amAlert{"f3", about("api"), time.Hour, firing}))
+	id := f.one().ID
+	f.exec(`INSERT INTO alerts (id, receiver, group_key, state, severity, title, unmatched, opened_at, last_seen_at)
+		SELECT 'other' || i, 'alertmanager', sha256(i::text::bytea), 'firing', 'info', 'x', $1, now(), now() FROM generate_series(2, $2) i`, unmatchedWatchdog, maxOpen)
+	f.agent("east", true)
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.object(groupApps, "v1", kindDeployment, "shop", "api", nil, nil)
+	f.placed()
+	d := f.detail(id)
+	assert.Equal(t, []string{"firing", "web"}, []string{d.State, d.Name})
+	assert.Equal(t, 3, d.SignalCount, "none is lost")
+}
+
+// crowded adds so many labels that not all are kept. By name they are before the others.
+func crowded(labels map[string]string) map[string]string {
+	for i := range 2 * maxLabels {
+		labels[fmt.Sprintf("a_%03d", i)] = "x"
+	}
+	return labels
+}
+
+// A signal with too many labels isn't taken for one of the default cluster.
+func TestMatch_TooManyLabels(t *testing.T) {
+	const label, cluster = "SARTOR_ALERTMANAGER_CLUSTER_LABEL", "SARTOR_ALERTMANAGER_CLUSTER"
+	for name, c := range map[string]struct {
+		before string // the setting with the label when the signals came
+		other  map[string]string
+		want   []string
+	}{
+		"named by its label":           {"zone", labels("zone", "west"), []string{"shop"}},
+		"in the same cluster":          {"zone", labels("zone", "east"), []string{"other", "shop"}},
+		"the label is another one now": {"cluster", labels("zone", "west"), []string{"shop"}},
+		"no label":                     {"zone", labels(), []string{"shop"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := databasetest.New(t)
+			f := fixtureFor(t, db, label, c.before, cluster, "east")
+			shop := amAlert{"shop", labels("namespace", "shop", "deployment", "web"), time.Hour, firing}
+			other := amAlert{"other", crowded(c.other), time.Hour, firing}
+			other.labels["namespace"], other.labels["deployment"] = "shop", "web"
+			f.alertmanager(amBody("g", shop))
+			id := f.one().ID
+			f.alertmanager(amBody("g", shop, other))
+			// Both have to be in the same alert, whatever was known when they came.
+			f.exec("UPDATE alert_signals SET alert_id = $1", id)
+			f.exec("UPDATE alert_signals SET state = 'resolved', ends_at = now() WHERE fingerprint = 'other'")
+			f.exec("DELETE FROM alerts WHERE id <> $1", id)
+			f.agent("east", true)
+			f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+			f = fixtureFor(t, db, label, "zone", cluster, "east")
+			f.placed()
+			require.Equal(t, "east", f.detail(id).Cluster)
+
+			for _, scope := range []visible.Scope{
+				visible.Exactly([]string{"east"}), access.In(access.Place{Clusters: []string{"east"}, Namespaces: []string{"shop"}}),
+			} {
+				d, err := f.Get(t.Context(), scope, id)
+				require.NoError(t, err)
+				var got []string
+				for _, s := range d.Signals {
+					got = append(got, s.Fingerprint)
+				}
+				assert.ElementsMatch(t, c.want, got)
+				assert.Equal(t, len(c.want), d.SignalCount)
+			}
+			assert.Equal(t, 2, f.detail(id).SignalCount)
+		})
+	}
+}
+
+// The labels that say what an alert is about are kept, so it gets its workload, at once and later.
+func TestMatch_TooManyLabels_Workload(t *testing.T) {
+	for _, later := range []bool{false, true} {
+		f := newFixture(t)
+		know := func() {
+			f.agent("east", true)
+			f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+		}
+		if !later {
+			know()
+		}
+		f.alertmanager(amBody("g", amAlert{"f", crowded(labels("cluster", "east", "namespace", "shop", "deployment", "web")), time.Hour, firing}))
+		if later {
+			know()
+			f.placed()
+		}
+		a := f.one()
+		assert.Equal(t, []string{"east", "shop", "web"}, []string{a.Cluster, a.Namespace, a.Name})
+		assert.Len(t, a.Signals[0].Labels, maxLabels)
+	}
+}
+
+func TestMatch_TooManyLabels_NotSure(t *testing.T) {
+	db := databasetest.New(t)
+	f := fixtureFor(t, db)
+	f.alertmanager(amBody("g", amAlert{"f", crowded(labels("zone", "west")), time.Hour, firing}))
+	f.agent("east", true)
+	f = fixtureFor(t, db, "SARTOR_ALERTMANAGER_CLUSTER_LABEL", "zone", "SARTOR_ALERTMANAGER_CLUSTER", "east")
+	f.placed()
+	assert.Empty(t, f.one().Cluster, "it can't be known that the alert has no such label")
+}
+
+func TestCleanLabels(t *testing.T) {
+	f := newFixture(t)
+	assert.Equal(t, map[string]string{"cluster": "west", "zone": "…", "empty": ""}, cleanLabels(map[string]string{
+		"cluster": "west", "cluster\x00": "east", "\u202ecluster": "east", "zone": "\x00", "empty": " ",
+	}, f.locatorOf(am)))
+	assert.Len(t, cleanLabels(crowded(labels("cluster", "west")), nil), maxLabels)
+	assert.Nil(t, f.locatorOf(signed))
+	assert.Nil(t, f.locatorOf("nobody"))
+}
