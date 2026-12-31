@@ -30,8 +30,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
 )
@@ -244,4 +246,48 @@ func TestGit_PausedAnalysesSpread(t *testing.T) {
 		times[at] = true
 	}
 	assert.Greater(t, len(times), 1)
+}
+
+// TestGit_PauseBeforeCompare has a pause that begins between two questions to Git. The
+// one that isn't asked doesn't make it longer.
+func TestGit_PauseBeforeCompare(t *testing.T) {
+	l := newLimitedGit(t, noJitter)
+	end := l.now.Load().Add(30 * time.Second)
+	s, home := l.servers[0], l.clusters[0]
+	results := NewStore(l.db, home.ID, nil, s.Own)
+	tl, err := results.Tailoring(t.Context(), types.NamespacedName{Namespace: appNamespace, Name: "api"})
+	require.NoError(t, err)
+	pause := s.pauseOf(l.atelier)
+	require.NoError(t, pause.Pause(t.Context(), end, errors.New("too many requests")))
+
+	g := &gitLog{fleet: s, results: results, pause: pause, tailoring: tl, target: home.Name}
+	err = g.compare(t.Context(), tl, writeback.Request{Branch: "sartor/new"}, engine.Begun{})
+	var limited *provider.RateLimitError
+	require.NotErrorAs(t, err, &limited)
+	assert.WithinDuration(t, end, g.End(t.Context(), err), time.Millisecond)
+	require.NotNil(t, g.wait)
+	assert.Equal(t, history.WaitRateLimit, g.wait.Code)
+	assert.WithinDuration(t, end, l.pausedUntil(), time.Millisecond, "the pause has another end")
+	assert.Zero(t, l.git.asked.Load())
+}
+
+// TestRestored_RateLimitReached reaches the limit while everything is compared after a
+// restore. All wait, and don't go on at the same moment.
+func TestRestored_RateLimitReached(t *testing.T) {
+	l := newLimitedGit(t, nil)
+	for _, c := range l.clusters {
+		c.Restored(t)
+	}
+	end := l.now.Load().Add(20 * time.Minute)
+	l.refuse(end)
+	l.sync(l.servers[0])
+	l.track(l.servers[0])
+	l.eventually(func() bool {
+		return l.count("jobs WHERE kind = '"+trackingKind+"' AND run_at > now() + interval '10 minutes'") == len(l.clusters)
+	}, "a comparison didn't wait")
+	assert.NotZero(t, l.git.asked.Load())
+	assert.WithinDuration(t, end, l.pausedUntil(), time.Millisecond)
+	assert.Zero(t, l.count("jobs WHERE failures > 0"))
+	assert.Greater(t, l.count("(SELECT DISTINCT date_trunc('second', run_at) FROM jobs WHERE kind = '"+trackingKind+"') t"), 1)
+	assert.True(t, l.restoredProblem())
 }

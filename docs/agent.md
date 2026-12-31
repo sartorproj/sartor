@@ -111,6 +111,8 @@ Results are kept in the database. The agent writes the recommended values to `st
 server clusters metrics shop --source central --label shop-production
 ```
 
+If the usage can't be read, or the central metrics have none for the label, the cluster has the problem `metricsUnavailable`. Central metrics are checked every 10 minutes, and every minute while something is wrong.
+
 **The cluster of the server** can have an agent too. It is then analyzed like the others, and the API v1 and MCP show the results from the database. That starts once no controller runs there any more.
 
 An analysis needs a connected agent and all of its objects. While the agent is away, the last recommendation stays, and the analysis follows when it is back.
@@ -126,7 +128,7 @@ With `--enable-git-writeback`, the server opens and updates pull requests for th
 
 The provider, its token and `prSettings` come from the [Atelier](configuration.md) in the cluster of the server, whose Secret the server must be able to read. The repository and the file come from the Tailoring. Agents know nothing about Git.
 
-- **The branch** is `sartor/<cluster>_<namespace>_<kind>_<name>`, where `sartor/` is `prSettings.branchPrefix`. If a name is too long or has other characters than lower case letters, digits, `-` and `.`, it ends with a hash. The title and the text name the cluster, so several clusters can share a repository.
+- **The branch** is `sartor/<cluster>_<namespace>_<kind>_<name>`, where `sartor/` is `prSettings.branchPrefix`. In a cluster that had a controller it [stays the old one](#changing-from-a-controller-to-the-server). If a name is too long or has other characters than lower case letters, digits, `-` and `.`, it ends with a hash. The title and the text name the cluster, so several clusters can share a repository.
 - **One pull request for each workload.** If several Tailorings select it, only one counts: the one in the cluster of the workload, or else the oldest. The others have the reason `Superseded` in their `Ready` condition.
 - **Who may stop it.** [Policies, overrides and annotations](policies.md#who-may-write-to-git), `spec.paused`, and the label `sartor-ignore` on a closed pull request.
 - **The state** of each one is in the API v2 under `/changes`: `proposed`, `opened`, `merged`, `rolledOut`, and then `verified`, `regressed` or `inconclusive`. A `proposed` one waits, and `waitingFor` says for what. The server judges a change by the pods in the cluster, not by the merge.
@@ -137,11 +139,17 @@ The provider, its token and `prSettings` come from the [Atelier](configuration.m
 
 ### Changing from a controller to the server
 
-1. Merge or close the pull requests of the controller. While one is open for a workload, the server opens none for it, and says `controllerPullRequest`.
-2. Stop the controller, install the agent, and start the server with `--enable-analysis`. Look at the recommendations.
-3. Before you add `--enable-git-writeback`, look for the reason `Superseded`, and for pull requests that were closed with `sartor-ignore`. The server doesn't know what was ignored while the controller ran: set `spec.paused` or an override for these workloads.
+Follow the [steps for the move](#move-from-the-controller-to-the-server), first without `--enable-git-writeback`. Look at the recommendations and for the reason `Superseded`, and then add the flag. Open pull requests don't have to be merged or closed before:
 
-In a cluster with an agent, `/changes` only has the pull requests of the server after this change. Those that the controller opened before are not in it, even while one is still open: `waitingFor` of the new change then names it.
+- **What the controller opened** goes on. The server updates it on its old branch, `/changes` shows it with the same id as before, and it is followed until it is merged or closed.
+- **What was closed with `sartor-ignore`,** and cooldowns, count as before.
+- **Before the first write** for a Tailoring, the server compares what it knows with Git. If it finds a pull request that the status didn't mention, or another state, it writes nothing in this analysis. It says `PullRequestFound`, and analyzes again at once with that.
+
+**The branch stays the old one** in a cluster that had a controller, `sartor/<namespace>/<name>`, also for later pull requests. So you can go back.
+
+**Clusters that share names.** Old branches don't name the cluster. If Tailorings with the same name in several clusters use the same repository, new pull requests get the branch with the cluster, and the server only takes over a pull request that is in the status of the Tailoring. A cluster that finds another one on the old branch waits with `controllerPullRequest` until that is merged or closed, or until the cluster it belongs to has updated it.
+
+**A pull request stays unknown** as long as it isn't in the status that the controller left and nothing is to be written for the workload, for example because it is only recommended. It isn't in `/changes` then. The same is true if it is on a branch with an earlier `branchPrefix`.
 
 ## Flags of the agent
 
@@ -151,7 +159,7 @@ In a cluster with an agent, `/changes` only has the pull requests of the server 
 | `--server-ca-hash`, `--server-ca-hash-file` | `/var/run/secrets/sartor-agent/ca-hash` (file) | The hash of the server's authority. Only used to register |
 | `--token-file` | `/var/run/secrets/sartor-agent/token` | The token. It can appear later: the agent looks every 5 seconds |
 | `--server-ca-file` | those of the system | Authorities for the certificate of a `wss://` address |
-| `--identity-secret` | `sartor-agent-identity` | Where the agent keeps its certificate and key |
+| `--identity-secret` | `sartor-agent-identity` | Where the agent keeps its certificate and key, and what tells it that the database was [restored from a backup](database.md) |
 | `--prometheus-url` | | A Prometheus-compatible API that the server queries through the agent |
 | `--prometheus-credentials-dir` | | A directory with `username` and `password`, or `token`. They never leave the cluster |
 | `--prometheus-insecure-skip-verify` | `false` | Don't verify the certificate of `--prometheus-url` |
@@ -200,7 +208,19 @@ The user needs the same [grants](configuration.md#clickhouse) as for an Atelier.
 
 **Several replicas** of the server work without further settings, and share the analyses. Each agent is connected to one of them. If the metrics of a cluster come from its agent, usage charts and forecasts work only on that replica; the others answer `503` with `agent_unavailable`.
 
-**A controller in the same cluster.** The controller and the server would analyze the same Tailorings. So the agent looks for the controller's Lease in all namespaces, and while there is one, the server doesn't analyze the cluster and shows the problem `controllerRunning`. The analysis starts within about 3 minutes after the controller is gone. The agent can't see a controller that runs without `--leader-elect`: stop it yourself. If the agent may not read the Lease, the problem is `controllerUnknown`, and the server does analyze the cluster.
+**A controller in the same cluster.** The controller and the server would analyze the same Tailorings. So the agent looks for the controller's Lease in all namespaces, and while there is one, the server doesn't analyze the cluster and shows the problem `controllerRunning`. The analysis starts within about 3 minutes after the controller is gone, see [below](#move-from-the-controller-to-the-server). The agent can't see a controller that runs without `--leader-elect`: stop it yourself. If the agent may not read the Lease, the problem is `controllerUnknown`, and the server does analyze the cluster.
+
+### Move from the controller to the server
+
+1. Install the agent. While the controller runs, nothing changes, and `server clusters list` shows `controllerRunning`.
+2. Stop the controller. Within about 3 minutes the server takes over what the controller has left in the status of each Tailoring: the last recommendation, the daily history, the pull requests, whether the last one was ignored with `sartor-ignore`, cooldowns and failed analyses. The next analysis is when that of the controller would have been.
+3. The agent then removes `status.lastAnalysis` of the controller and sets the condition `HistoryImported`. The recommendation is in `status.summary` from then on. Everything else in the status stays as the controller left it and isn't updated any more.
+
+This can be interrupted and repeated at any time, also with several servers. The agent needs at least the version of the server for it. With an older agent the server starts without the history.
+
+**Going back:** stop the writes of the server first, by starting it without `--enable-git-writeback`. Then uninstall the agent and start the controller. It goes on with the history and pull requests in the status, and analyzes everything within about 10 minutes, or a tenth of `--analysis-interval` if that is shorter. It removes `status.summary` and `HistoryImported` then. A controller of an older version than the agent leaves both in place: they are out of date from then on, and it doesn't use them. What the server found out in between stays in its database. If you move to the server again, it adds what the controller did in the meantime.
+
+The controller finds open pull requests of the server on the old branches. It doesn't know those on branches that name the cluster: merge or close them before, or it opens another one next to them. What was closed with `sartor-ignore` while the server was in charge isn't ignored any more: set `spec.paused` for these workloads.
 
 **The database is away.** Connections stay open, and agents send again what wasn't stored. Agents that aren't connected have to wait.
 

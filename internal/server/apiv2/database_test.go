@@ -179,6 +179,47 @@ func TestClosedChange(t *testing.T) {
 	assert.Equal(t, []ChangePhase{PhaseOpened, PhaseClosed, PhaseOpened, PhaseIgnored}, phases)
 }
 
+// TestChangeOfServer has a change of a server whose pull request a controller in its
+// cluster goes on with.
+func TestChangeOfServer(t *testing.T) {
+	db := databasetest.New(t)
+	web := analyzed("web", "apps", "web", "250m")
+	status := func(id string, changes ...int) {
+		web.Status.Changes = nil
+		for _, number := range changes {
+			web.Status.Changes = append(web.Status.Changes, change(number, "open", number))
+		}
+		web.Status.Changes[0].ID = id
+	}
+	status("chg_1", 1)
+	record(t, db, web)
+	other := web.DeepCopy()
+	other.Name, other.Status.Changes[0].ID = "other", "chg_other"
+	record(t, db, other)
+	other.Status.Changes = nil
+
+	status("", 1, 2)
+	c := newTester(t, Options{Database: db}, web)
+	ids := func() (ids []string) {
+		var list ChangeList
+		c.get("/changes", &list)
+		assert.Equal(t, len(list.Items), list.Total)
+		for _, item := range list.Items {
+			if item.Tailoring.Name == "web" {
+				ids = append(ids, item.ID)
+			}
+		}
+		return ids
+	}
+	before := ids()
+	require.Len(t, before, 2)
+	assert.Contains(t, before, "chg_1")
+	record(t, db, web)
+	assert.Equal(t, before, ids())
+	c = newTester(t, Options{Database: db})
+	assert.Equal(t, before, ids(), "the database has the same")
+}
+
 func TestDatabaseAway(t *testing.T) {
 	proxy := databasetest.NewProxy(t, databasetest.URL(t))
 	db := databasetest.Connect(t, proxy.URL)

@@ -19,6 +19,7 @@ package fleettest
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -101,7 +102,7 @@ func NewCluster(t testing.TB, db *database.DB, name string, objects ...client.Ob
 	require.NoError(t, err)
 	c.session, err = store.Open(t.Context(), clusters.SessionStart{
 		Certificate: r.Certificate, ClusterUID: name, Instance: "one",
-		Capabilities: []string{agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityStatus},
+		Capabilities: []string{agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityStatus, agentlink.CapabilityMark},
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&c.ID) },
@@ -170,6 +171,13 @@ func (c *Cluster) Results(t testing.TB, tailorings ...*autoscalingv1alpha1.Tailo
 		require.NoError(t, err)
 		require.EqualValues(t, 1, saved, "the cluster has no Tailoring %s/%s", item.Namespace, item.Name)
 	}
+}
+
+// Restored tells the server that the agent keeps a mark that isn't in the database.
+func (c *Cluster) Restored(t testing.TB) {
+	t.Helper()
+	_, err := clusters.NewStore(c.db).NewMark(t.Context(), c.session, rand.Text())
+	require.NoError(t, err)
 }
 
 // Report says where a controller runs in the cluster; "" for nowhere. The agent
@@ -263,11 +271,17 @@ type Agents struct {
 	runners map[string]clickhouse.Runner
 	results map[string][]*agentv1.TailoringStatus
 	refuse  error
+	// secured is how often Secure was called for each cluster.
+	secured      map[string]int
+	refuseSecure error
 }
 
 // NewAgents returns agents without a connection.
 func NewAgents() *Agents {
-	return &Agents{metrics: map[string]string{}, runners: map[string]clickhouse.Runner{}, results: map[string][]*agentv1.TailoringStatus{}}
+	return &Agents{
+		metrics: map[string]string{}, runners: map[string]clickhouse.Runner{}, results: map[string][]*agentv1.TailoringStatus{},
+		secured: map[string]int{},
+	}
 }
 
 // Connect connects the agent of a cluster, with the address of its metrics
@@ -320,6 +334,31 @@ func (a *Agents) RefuseResults(err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.refuse = err
+}
+
+// RefuseSecure lets Secure fail with this error, or not.
+func (a *Agents) RefuseSecure(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refuseSecure = err
+}
+
+// Secured returns how often Secure was called for a cluster.
+func (a *Agents) Secured(cluster string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.secured[cluster]
+}
+
+// Secure implements fleet.Agents.
+func (a *Agents) Secure(_ context.Context, cluster string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.metrics[cluster]; !ok {
+		return agents.ErrNotConnected
+	}
+	a.secured[cluster]++
+	return a.refuseSecure
 }
 
 // Results returns what a cluster was sent.
@@ -443,10 +482,22 @@ func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	type sample struct {
 		Metric map[string]string `json:"metric"`
 		Value  [2]any            `json:"value"`
+		Values [][2]any          `json:"values,omitempty"`
+	}
+	kind := "vector"
+	if r.FormValue("end") != "" {
+		kind = "matrix"
 	}
 	samples := []sample{}
 	add := func(labels map[string]string, value float64) {
-		samples = append(samples, sample{labels, [2]any{time.Now().Unix(), strconv.FormatFloat(value, 'f', -1, 64)}})
+		s := sample{Metric: labels, Value: [2]any{time.Now().Unix(), strconv.FormatFloat(value, 'f', -1, 64)}}
+		number := func(name string) float64 { v, _ := strconv.ParseFloat(r.FormValue(name), 64); return v }
+		if step := number("step"); step > 0 {
+			for at := number("start"); at <= number("end"); at += step {
+				s.Values = append(s.Values, [2]any{at, s.Value[1]})
+			}
+		}
+		samples = append(samples, s)
 	}
 	usage := 0.0
 	switch {
@@ -464,5 +515,5 @@ func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": samples}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": kind, "result": samples}})
 }

@@ -36,10 +36,14 @@ const TokenPrefix = "sbt_"
 // TokenID returns the part of a bootstrap token that isn't secret.
 func TokenID(secret string) (string, bool) { return token.ID(TokenPrefix, secret) }
 
-// What agents can do. A server uses only what an agent has.
 // ControllerLease is the name of the Lease that the leader of the controllers holds.
 const ControllerLease = "fd3f361c.sartorproj.io"
 
+// KindTailoringStatus is the kind of the objects with what a controller has left
+// in the status of a Tailoring. They have the name of the Tailoring.
+const KindTailoringStatus = "TailoringStatus"
+
+// What agents can do. A server uses only what an agent has.
 const (
 	CapabilitySnapshot    = "snapshot/v1"
 	CapabilityPromQL      = "query.promql/v1"
@@ -47,6 +51,8 @@ const (
 	CapabilityStatus      = "tailoring-status/v1"
 	CapabilityCertificate = "certificate-renewal/v1"
 	CapabilityOOMPatching = "oom-patching/v1"
+	// CapabilityMark is to keep a mark of the database.
+	CapabilityMark = "database-mark/v1"
 )
 
 const (

@@ -509,7 +509,7 @@ type AgentMetricsSource string
 
 // AgentMetrics Where the usage of the workloads comes from when this server analyzes them.
 type AgentMetrics struct {
-	// CheckedAt When the backend was last asked through the agent.
+	// CheckedAt When Sartor last checked whether the usage can be read.
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
 
 	// Configured `auto`, `agent` or `central`. With `auto` it is that of the agent if it has one.
@@ -540,7 +540,7 @@ type AgentCollector struct {
 
 // AgentProblem defines model for AgentProblem.
 type AgentProblem struct {
-	// Code `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when a controller in the cluster keeps the server from analyzing it, or `controllerUnknown` when the agent can't tell whether there is one.
+	// Code `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when a controller in the cluster keeps the server from analyzing it, `controllerUnknown` when the agent can't tell whether there is one, `metricsUnavailable` when the usage of the workloads can't be read, for example because the metrics label is wrong, or `databaseRestored` when the database is older than what Sartor did last for the cluster. It then compares each Tailoring with Git before it writes, and removes the problem when that is done.
 	Code    string    `json:"code"`
 	Count   int64     `json:"count"`
 	FirstAt time.Time `json:"firstAt"`
@@ -662,7 +662,8 @@ type ChangeDetail struct {
 
 	// Events What happened to it, the oldest first. `closed`, `ignored` and an
 	// `opened` after them have the time when Sartor noticed it, and are
-	// missing without a database or if that was before it had audit events.
+	// missing without a database, if that was before it had audit events, or if a
+	// controller that the server has replaced knew it first.
 	Events      []ChangeEvent `json:"events"`
 	ID          string        `json:"id"`
 	MergeCommit *string       `json:"mergeCommit,omitempty"`

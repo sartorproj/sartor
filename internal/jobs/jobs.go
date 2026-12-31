@@ -186,6 +186,10 @@ func backoff(failures int, every time.Duration) time.Duration {
 	return min(minBackoff<<min(failures, 10), maxBackoff, every)
 }
 
+// taking is the context for the statement that takes a job. When a server stops while
+// the database executes it, nobody would know of the lease, and all would wait for its end.
+func taking(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
+
 // take returns nil when the job is not due or another server does it.
 func (r *Runner) take(ctx context.Context, kind Kind) (*Lease, error) {
 	if _, err := r.db.Exec(ctx, "INSERT INTO jobs (kind) SELECT $1 WHERE NOT EXISTS (SELECT FROM jobs WHERE kind = $1) "+
@@ -193,7 +197,7 @@ func (r *Runner) take(ctx context.Context, kind Kind) (*Lease, error) {
 		return nil, err
 	}
 	var lease *Lease
-	err := r.db.Query(ctx, func(rows pgx.Rows) error {
+	err := r.db.Query(taking(ctx), func(rows pgx.Rows) error {
 		lease = &Lease{db: r.db}
 		return rows.Scan(&lease.id, &lease.attempt, &lease.failures)
 	}, `UPDATE jobs SET attempt = attempt + 1, leased_until = now() + $2
@@ -230,7 +234,7 @@ var (
 // for another server, which is ErrBusy.
 func Now(ctx context.Context, db *database.DB, kind, key string, timeout time.Duration, fn func(context.Context, *Lease) error) error {
 	var lease *Lease
-	err := db.Query(ctx, func(rows pgx.Rows) error {
+	err := db.Query(taking(ctx), func(rows pgx.Rows) error {
 		lease = &Lease{db: db}
 		return rows.Scan(&lease.id, &lease.attempt, &lease.failures, &lease.version, &lease.Key, &lease.Cluster)
 	}, `UPDATE jobs SET attempt = attempt + 1, leased_until = now() + $3

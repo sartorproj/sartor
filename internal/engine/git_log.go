@@ -86,7 +86,7 @@ const ReasonControllerPullRequest = "ControllerPullRequest"
 func (e *Engine) checkController(
 	ctx context.Context, p provider.Provider, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request,
 ) error {
-	if e.ClusterName == "" {
+	if e.ClusterName == "" || req.Branch == controllerBranch(t, atelier) {
 		return nil
 	}
 	pr, err := p.FindOpenPullRequest(ctx, req.Repository, controllerBranch(t, atelier), req.BaseBranch)
