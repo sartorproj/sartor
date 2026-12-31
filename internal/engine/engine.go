@@ -81,6 +81,14 @@ type Engine struct {
 	// that of spec.target.cluster. Defaults to the same one.
 	MetricsCluster func(string) string
 
+	// Secrets reads the Git credentials; defaults to Cluster.
+	Secrets client.Reader
+	// GitLog is told about writes to Git. Nil for none.
+	GitLog GitLog
+	// ClusterName is the cluster of the target, for the texts and the branch of a
+	// pull request. It is empty when a controller writes to Git.
+	ClusterName string
+
 	// Decide returns what the policies of a server decide about the Tailoring. Nil
 	// means that there are none. An engine with it is for one Tailoring only.
 	Decide  DecideFunc

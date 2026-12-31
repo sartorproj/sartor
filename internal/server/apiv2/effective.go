@@ -177,7 +177,10 @@ func (h *handler) blocks(ctx context.Context, cluster string) ([]policies.Block,
 		return []policies.Block{{Code: policies.BlockControllerRunning,
 			Message: "A controller analyzes this workload. Policies and overrides only count once the agent of the cluster has replaced it"}}, nil
 	}
-	out := []policies.Block{{Code: policies.BlockWritesDisabled, Message: "This server doesn't write to Git"}}
+	var out []policies.Block
+	if h.Fleet == nil || !h.Fleet.WriteToGit {
+		out = append(out, policies.Block{Code: policies.BlockWritesDisabled, Message: "This server doesn't write to Git"})
+	}
 	if !place.Complete || !place.Connected {
 		out = append(out, policies.Block{Code: policies.BlockClusterUnavailable,
 			Message: "The agent of the cluster isn't connected, or hasn't sent everything yet"})
@@ -209,7 +212,7 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 	for _, p := range resolved.Policies {
 		out.Policies = append(out.Policies, AppliedPolicy{Name: p.Name, Priority: p.Priority, Mode: optional(p.Mode)})
 	}
-	blocks := slices.Concat(resolved.Blocks, others)
+	blocks := append(append([]policies.Block{}, resolved.Blocks...), others...)
 	out.Writes = EffectiveWrites{
 		Enabled: len(blocks) == 0, BlockedBy: blocks, WriteBack: resolved.WriteBack, WriteBackSource: resolved.WriteBackSource,
 	}

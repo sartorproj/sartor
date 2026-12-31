@@ -91,6 +91,10 @@ func (e *Engine) nextAnalysisAt(t *autoscalingv1alpha1.Tailoring) time.Time {
 		due = t.Status.NextAnalysisTime.Time
 	case last != nil && !last.Timestamp.IsZero():
 		due = last.Timestamp.Add(e.analysisInterval() + scale(e.analysisInterval()/10, o))
+		// Git can have asked to try again sooner.
+		if next := t.Status.NextAnalysisTime; e.GitLog != nil && next != nil && next.Time.Before(due) {
+			due = next.Time
+		}
 	default:
 		due = t.CreationTimestamp.Add(scale(e.startupSpread(), o))
 	}

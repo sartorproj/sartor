@@ -143,8 +143,10 @@ type ChangeQuery struct {
 	State string
 	// ID is that of the only one, or "" for all.
 	ID string
-	// Phases are nil for all.
-	Phases []Phase
+	// Phases are nil for all. PullRequests leaves out what has none yet, unless Phases
+	// asks for that.
+	Phases       []Phase
+	PullRequests bool
 	// After is the last change of the page before.
 	After *Position
 	// Except has the ids of changes that are left out.
@@ -177,8 +179,11 @@ func (p Position) Before(c Change) bool {
 	return created.Before(p.CreatedAt) || created.Equal(p.CreatedAt) && c.ID > p.ID
 }
 
-// Changes returns pull requests, the newest first.
+// Changes returns pull requests, and the changes that wait for one, the newest first.
 func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, err error) {
+	if changes, err = r.proposals(ctx, q); err != nil {
+		return nil, err
+	}
 	where := q.conditions()
 	if q.State != "" {
 		where.add("h.state = %s", q.State)
@@ -207,5 +212,6 @@ func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, 
 	}, "SELECT "+workloadColumns+`, h.id, h.tailoring_cluster, h.tailoring_namespace, h.tailoring_name, h.record
 		FROM changes h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id
 		WHERE `+where.String()+fmt.Sprintf(` ORDER BY h.created_at DESC, h.id LIMIT %d`, q.Limit), where.args...)
-	return changes, err
+	slices.SortFunc(changes, CompareChanges)
+	return changes[:min(len(changes), q.Limit)], err
 }

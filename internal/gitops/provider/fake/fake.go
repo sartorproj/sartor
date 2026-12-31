@@ -53,6 +53,9 @@ type Provider struct {
 	// and report this error in its Warning.
 	LabelErr error
 
+	// ReportCreatedAt makes new pull requests say when they were opened.
+	ReportCreatedAt bool
+
 	// Connection and ConnectionErr are returned by CheckConnection.
 	Connection    provider.Connection
 	ConnectionErr error
@@ -316,6 +319,9 @@ func (p *Provider) CreatePullRequest(_ context.Context, req provider.CreatePRReq
 		},
 		head: req.HeadBranch,
 		base: req.BaseBranch,
+	}
+	if p.ReportCreatedAt {
+		pr.CreatedAt = new(time.Now())
 	}
 	p.prs = append(p.prs, pr)
 	if p.CreatePRErr != nil {

@@ -61,6 +61,9 @@ type Store struct {
 	inTx func(context.Context, func(pgx.Tx) error) error
 	// saving returns the context for saving; nil for that of the caller.
 	saving func(context.Context) (context.Context, error)
+	// record keeps the history in the transaction that saves a status; nil for not
+	// doing that. analysis tells whether it is the result of one.
+	record func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, analysis bool) error
 }
 
 var _ store.Store = (*Store)(nil)
@@ -230,16 +233,20 @@ func (s *Store) saveOnce(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 			return conflict("the Tailoring was edited")
 		}
 		var revision int64
-		err = tx.QueryRow(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status) VALUES ($1, $2, $3, $4, $5)
+		err = tx.QueryRow(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status, pull_request) VALUES ($1, $2, $3, $4, $5, $7)
 			ON CONFLICT (cluster_id, namespace, name) DO UPDATE SET uid = excluded.uid, status = excluded.status, updated_at = now(),
+				pull_request = excluded.pull_request,
 				revision = old.revision + 1, send_after = now(), send_failures = 0
 			WHERE old.uid <> excluded.uid OR old.revision = $6
-			RETURNING revision`, s.cluster, t.Namespace, t.Name, uid, string(status), readRevision).Scan(&revision)
+			RETURNING revision`, s.cluster, t.Namespace, t.Name, uid, string(status), readRevision, tracked(t)).Scan(&revision)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conflict("another result was saved")
 		}
 		version = resourceVersion(hash, &revision)
-		return err
+		if err != nil || s.record == nil {
+			return err
+		}
+		return s.record(ctx, tx, t, edited)
 	})
 	if err == nil {
 		t.ResourceVersion = version

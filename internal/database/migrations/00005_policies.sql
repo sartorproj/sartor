@@ -40,3 +40,37 @@ CREATE TABLE workload_overrides (
     updated_by jsonb NOT NULL,
     PRIMARY KEY (cluster, namespace, kind, name, component, api_group)
 );
+
+-- Who asked for the change, or null if Sartor doesn't know.
+ALTER TABLE changes ADD COLUMN requested_by jsonb;
+
+-- The pull request of the Tailoring that has to be checked, or empty.
+ALTER TABLE tailoring_status ADD COLUMN pull_request text NOT NULL DEFAULT '';
+
+-- The changes that servers are about to write to Git, or couldn't write yet. Each
+-- belongs to the job that analyzes the Tailoring and goes with it.
+CREATE TABLE change_proposals (
+    job_id              bigint PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
+    id                  text COLLATE "C" NOT NULL UNIQUE,
+    workload_id         bigint NOT NULL REFERENCES workloads (id) ON DELETE CASCADE,
+    tailoring_cluster   text NOT NULL,
+    tailoring_namespace text NOT NULL,
+    tailoring_name      text NOT NULL,
+    repository          text NOT NULL,
+    branch              text NOT NULL,
+    created_at          timestamptz NOT NULL DEFAULT now(),
+    record              jsonb NOT NULL,
+    requested_by        jsonb NOT NULL,
+    -- Why it isn't written yet, or null while a server does that.
+    waiting_for         jsonb
+);
+CREATE INDEX change_proposals_workload ON change_proposals (workload_id);
+
+-- How long no server may ask a Git provider for anything.
+CREATE TABLE git_provider_state (
+    provider     text NOT NULL,
+    base_url     text NOT NULL,
+    paused_until timestamptz NOT NULL,
+    reason       text NOT NULL,
+    PRIMARY KEY (provider, base_url)
+);

@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/store"
@@ -118,7 +119,9 @@ func (r *Recorder) record(ctx context.Context, lease *jobs.Lease) error {
 		err := lease.InTx(ctx, func(tx pgx.Tx) error {
 			for _, t := range part {
 				// One Tailoring that can't be saved must not stop the others.
-				err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return recordTailoring(ctx, tx, t, cmp.Or(store.ClusterOf(t), r.ownCluster)) })
+				err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
+					return RecordTailoring(ctx, tx, t, cmp.Or(store.ClusterOf(t), r.ownCluster), nil)
+				})
 				switch {
 				case database.Refused(err):
 					r.log.Error(err, "Could not record the history of a Tailoring", "namespace", t.Namespace, "name", t.Name)
@@ -142,7 +145,9 @@ func keyOf(t *autoscalingv1alpha1.Tailoring) recordedKey {
 	return recordedKey{store.ClusterOf(t), t.UID}
 }
 
-func recordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string) error {
+// RecordTailoring saves the history in the status of t, a Tailoring in cluster. by is
+// who asked for a pull request that is new, or nil if that isn't known.
+func RecordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string, by *actor.Actor) error {
 	workload, points := PointsOf(t, cluster)
 	if len(points) > 0 {
 		id, err := workloadID(ctx, tx, workload)
@@ -169,6 +174,7 @@ func recordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tail
 		}
 	}
 	for _, change := range ChangesOf(t, cluster) {
+		change.RequestedBy = by
 		id, err := workloadID(ctx, tx, change.Workload)
 		if err != nil {
 			return err
@@ -192,8 +198,12 @@ func workloadID(ctx context.Context, tx pgx.Tx, w Workload) (id int64, err error
 	if _, err := tx.Exec(ctx, "INSERT INTO clusters (name) VALUES ($1) ON CONFLICT DO NOTHING", w.Cluster); err != nil {
 		return 0, err
 	}
-	err = tx.QueryRow(ctx, `INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component)
-		SELECT id, $2, $3, $4, $5, $6 FROM clusters WHERE name = $1 RETURNING id`, key...).Scan(&id)
+	if _, err = tx.Exec(ctx, `INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component)
+		SELECT id, $2, $3, $4, $5, $6 FROM clusters WHERE name = $1 ON CONFLICT DO NOTHING`, key...); err != nil {
+		return 0, err
+	}
+	// Another server can have added it in the meantime.
+	err = tx.QueryRow(ctx, find, key...).Scan(&id)
 	return id, err
 }
 
@@ -210,7 +220,8 @@ func prune(ctx context.Context, lease *jobs.Lease, before time.Time) error {
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM workloads w
 			WHERE NOT EXISTS (SELECT FROM recommendation_points WHERE workload_id = w.id)
-			AND NOT EXISTS (SELECT FROM changes WHERE workload_id = w.id)`)
+			AND NOT EXISTS (SELECT FROM changes WHERE workload_id = w.id)
+			AND NOT EXISTS (SELECT FROM change_proposals WHERE workload_id = w.id)`)
 		return err
 	})
 }

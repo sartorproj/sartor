@@ -98,6 +98,9 @@ func (e *statusError) Error() string {
 	return withDetail(fmt.Sprintf("GitLab answered with status %d", e.status), e.message)
 }
 
+// HTTPStatus is for provider.Unavailable.
+func (e *statusError) HTTPStatus() int { return e.status }
+
 func withDetail(text, detail string) string {
 	if detail == "" {
 		return text

@@ -107,13 +107,10 @@ func (e *Engine) WriteBack(
 		}
 	}
 
-	gitProvider, err := e.GitProvider(ctx, atelier)
-	if err != nil {
-		fail(err)
+	result, err := e.ApplyToGit(ctx, tailoring, atelier, req)
+	if e.recordNotAllowed(tailoring, err) {
 		return nil
 	}
-
-	result, err := writeback.Apply(ctx, gitProvider, req)
 	if errors.Is(err, writeback.ErrOtherTarget) {
 		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonOtherTargetPullRequest,
 			"Recommendations calculated, but nothing written to Git: "+err.Error())
@@ -171,7 +168,7 @@ func (e *Engine) prepareWriteBack(
 		return writeback.Request{}, writeback.Plan{}, fmt.Errorf("the last analysis is of %s, not of %s",
 			tailoring.Status.ObservedTarget, tailoring.TargetIdentity())
 	}
-	req, err := buildWriteBackRequest(tailoring, atelier)
+	req, err := buildWriteBackRequest(tailoring, atelier, e.ClusterName)
 	if err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
 	}
@@ -272,7 +269,11 @@ func containerRoles(a *autoscalingv1alpha1.AnalysisResult) map[string]autoscalin
 // GitProvider creates the Git provider from the credentials Secret that the
 // Atelier references, read from the controller namespace only.
 func (e *Engine) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (provider.Provider, error) {
-	return NewGitProvider(ctx, e.Cluster, atelier, e.ControllerNamespace, e.NewGitProvider)
+	reader := e.Secrets
+	if reader == nil {
+		reader = e.Cluster
+	}
+	return NewGitProvider(ctx, reader, atelier, e.ControllerNamespace, e.NewGitProvider)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring
@@ -302,10 +303,12 @@ func (e *Engine) RecordWriteBack(tailoring *autoscalingv1alpha1.Tailoring, req w
 	recordWrittenChange(&tailoring.Status, req, result, e.Clock())
 }
 
-// buildWriteBackRequest validates the Tailoring's writeBack spec without contacting Git.
+// buildWriteBackRequest validates the Tailoring's writeBack spec without contacting
+// Git. cluster is Engine.ClusterName.
 func buildWriteBackRequest(
 	tailoring *autoscalingv1alpha1.Tailoring,
 	atelier *autoscalingv1alpha1.Atelier,
+	cluster string,
 ) (writeback.Request, error) {
 	wb := tailoring.Spec.WriteBack
 	gp := atelier.Spec.GitProvider
@@ -331,11 +334,19 @@ func buildWriteBackRequest(
 	if component := tailoring.TargetIdentity().Component; component != "" {
 		title += " (" + component + ")"
 	}
+	branch := tailoring.Namespace + "/" + tailoring.Name
+	if cluster != "" {
+		title += " in " + cluster
+		branch = branchOf(cluster, writer.TargetName{
+			Kind: target.Kind, Name: target.Name, Namespace: ns, Component: tailoring.TargetIdentity().Component,
+		})
+	}
 	req := writeback.Request{
 		Provider:      string(gp.Type),
 		Repository:    repo,
 		BaseBranch:    base,
-		Branch:        prefix + tailoring.Namespace + "/" + tailoring.Name,
+		Branch:        prefix + branch,
+		Cluster:       cluster,
 		Path:          wb.Path,
 		Type:          wb.Type,
 		HelmValuePath: wb.HelmValuePath,
@@ -475,6 +486,7 @@ func prDescriptionOptions(tailoring *autoscalingv1alpha1.Tailoring, plan writeba
 		TargetKind:       target.Kind,
 		TargetGroup:      target.Group,
 		Component:        target.Component,
+		Cluster:          target.Cluster,
 		Namespace:        target.Namespace,
 		CurrentResources: plan.Current,
 		CurrentLimits:    plan.CurrentLimits,

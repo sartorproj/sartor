@@ -301,6 +301,8 @@ type PRDescriptionOptions struct {
 	TargetGroup string
 	// Component is the part of the workload the changes are for, if any.
 	Component string
+	// Cluster is TargetName.Cluster.
+	Cluster string
 	// Namespace is the workload namespace.
 	Namespace string
 	// CurrentResources and CurrentLimits map container names to their current
@@ -343,6 +345,8 @@ type TargetName struct {
 	// stay as in the pull requests of earlier versions.
 	Group                            string
 	Kind, Name, Namespace, Component string
+	// Cluster is empty when a pull request doesn't say in which cluster it is.
+	Cluster string
 }
 
 // TargetText is how a PR description names the workload.
@@ -354,6 +358,9 @@ func TargetText(t TargetName) string {
 	text := fmt.Sprintf("`%s/%s` in namespace `%s`", kind, t.Name, t.Namespace)
 	if t.Component != "" {
 		text += fmt.Sprintf(", component `%s`", t.Component)
+	}
+	if t.Cluster != "" {
+		text += fmt.Sprintf(", cluster `%s`", t.Cluster)
 	}
 	return text
 }
@@ -367,6 +374,16 @@ func DescribedTarget(body string) string {
 		}
 	}
 	return ""
+}
+
+// SameTarget tells whether described, a DescribedTarget, can be t. One without a
+// cluster is from before pull requests named it.
+func SameTarget(described string, t TargetName) bool {
+	if described == "" || described == TargetText(t) {
+		return true
+	}
+	t.Cluster = ""
+	return described == TargetText(t)
 }
 
 // GeneratePRDescription generates a PR description for the changes.
@@ -386,7 +403,7 @@ func GeneratePRDescriptionDetailed(updates []ResourceUpdate, opts PRDescriptionO
 	// Summary section
 	buf.WriteString("### Summary\n\n")
 	if opts.TargetName != "" {
-		buf.WriteString(targetPrefix + TargetText(TargetName{opts.TargetGroup, opts.TargetKind, opts.TargetName, opts.Namespace, opts.Component}) + "\n")
+		buf.WriteString(targetPrefix + TargetText(TargetName{opts.TargetGroup, opts.TargetKind, opts.TargetName, opts.Namespace, opts.Component, opts.Cluster}) + "\n")
 	}
 	fmt.Fprintf(&buf, "- **Analysis window:** %s\n", opts.AnalysisWindow)
 	if len(opts.Confidence) > 0 {

@@ -430,7 +430,7 @@ paths:
         Tailoring.
 
         Changes without a pull request are only in the list when `phase` asks for
-        them.
+        them. A change gets another id when its pull request is opened.
       parameters:
         - $ref: "#/components/parameters/ClusterFilter"
         - name: namespace

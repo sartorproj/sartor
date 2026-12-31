@@ -270,6 +270,7 @@ func tailoring(cluster, namespace, name string) *autoscalingv1alpha1.Tailoring {
 		Spec: autoscalingv1alpha1.TailoringSpec{
 			Target:        autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: name, Cluster: cluster},
 			FitProfileRef: autoscalingv1alpha1.FitProfileRef{Name: "balanced"},
+			WriteBack:     autoscalingv1alpha1.WriteBackConfig{Type: autoscalingv1alpha1.WriteBackTypeRaw},
 		},
 	}
 }

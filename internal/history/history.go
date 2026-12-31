@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
@@ -46,7 +47,7 @@ func In(cluster string, i autoscalingv1alpha1.TargetIdentity) Workload {
 // Point is the recommendation of one UTC day.
 type Point = autoscalingv1alpha1.RecommendationPoint
 
-// Change is a pull request that Sartor opened.
+// Change is a pull request that Sartor opened, or wants to open.
 type Change struct {
 	ID       string
 	Workload Workload
@@ -58,10 +59,20 @@ type Change struct {
 	Record           autoscalingv1alpha1.ChangeRecord
 	// Ignored is true when it was closed with the label sartor-ignore.
 	Ignored bool
+
+	// RequestedBy is who asked for it, or nil if that isn't known.
+	RequestedBy *actor.Actor
+	// Proposed is true before there is a pull request, and WaitingFor says then what
+	// it waits for, if anything.
+	Proposed   bool
+	WaitingFor *Wait
 }
 
 // Phase returns how far c is.
 func (c *Change) Phase() Phase {
+	if c.Proposed {
+		return Proposed
+	}
 	if c.Ignored && c.Record.State == provider.StateClosed {
 		return Ignored
 	}

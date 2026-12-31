@@ -268,10 +268,11 @@ func main() {
 	setupLog.Info("server stopped")
 }
 
-// tailoringsOf returns what lists the Tailorings of all clusters. analyses can be nil.
+// tailoringsOf returns what lists the Tailorings that a controller analyzes. analyses,
+// which keeps the history of the others itself, can be nil.
 func tailoringsOf(own store.Store, analyses *fleet.Fleet) history.Lister {
 	if analyses != nil {
-		return analyses.Tailorings
+		return analyses.Unrecorded
 	}
 	return func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
 		return own.Tailorings(ctx, store.Filter{})

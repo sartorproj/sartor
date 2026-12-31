@@ -104,6 +104,7 @@ type MergeRequest struct {
 	SHA             string         `json:"sha"`
 	MergeCommitSHA  *string        `json:"merge_commit_sha"`
 	SquashCommitSHA *string        `json:"squash_commit_sha"`
+	CreatedAt       time.Time      `json:"created_at"`
 	MergedAt        *time.Time     `json:"merged_at"`
 	UpdatedAt       time.Time      `json:"updated_at"`
 	MergeStatus     string         `json:"merge_status"`
@@ -447,7 +448,7 @@ func (p *Project) create(w http.ResponseWriter, r *http.Request, base string) {
 	mr := &MergeRequest{
 		IID: len(p.MergeRequests) + 1, ID: 9000 + len(p.MergeRequests), ProjectID: p.ID, SourceProjectID: p.ID, TargetProjectID: p.ID,
 		SourceBranch: in.SourceBranch, TargetBranch: in.TargetBranch, State: stateOpened, Title: in.Title, Labels: []string{},
-		SHA: p.Head(in.SourceBranch), MergeStatus: "can_be_merged",
+		SHA: p.Head(in.SourceBranch), MergeStatus: "can_be_merged", CreatedAt: time.Now(),
 	}
 	p.MergeRequests = append(p.MergeRequests, mr)
 	mr.addLabels(in.Labels)

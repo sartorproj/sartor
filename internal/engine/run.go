@@ -208,6 +208,7 @@ func (e *Engine) recordAnalysis(ctx context.Context, t *autoscalingv1alpha1.Tail
 	t.Status.ObservedGeneration = t.Generation
 	t.Status.ConsecutiveFailures = 0
 	e.verifyChanges(ctx, c.metrics, t, a.input, logger)
+	t.Status.NextAnalysisTime = nil
 	t.Status.NextAnalysisTime = &metav1.Time{Time: e.nextAnalysisAt(t)}
 	switch {
 	case a.settings.fallback != "":
