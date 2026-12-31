@@ -227,10 +227,13 @@ func (u *update) apply(ctx context.Context, signals []placed) error {
 		if u.outdated(s.Signal, p) {
 			continue
 		}
+		keepText := false
 		if a, ok := relocated[s.Fingerprint]; ok {
 			p.alert = a
 		} else if p.moved(s) {
 			p.alert = nil
+		} else {
+			keepText = p.alert != nil && s.silent(p.about)
 		}
 		alert, err := u.alertOf(ctx, s, p, changes)
 		if err != nil {
@@ -241,7 +244,7 @@ func (u *update) apply(ctx context.Context, signals []placed) error {
 			continue
 		}
 		u.touched[alert.id] = true
-		if err := u.save(changes, alert, s.Signal); err != nil {
+		if err := u.save(changes, alert, s.Signal, keepText); err != nil {
 			return err
 		}
 	}
@@ -408,7 +411,9 @@ func (u *update) countOpen(ctx context.Context) error {
 	return u.tx.QueryRow(ctx, "SELECT count(*) FROM alerts WHERE receiver = $1 AND ended_at IS NULL", u.receiver).Scan(&u.opened)
 }
 
-func (u *update) save(changes *pgx.Batch, a *alert, s integration.Signal) error {
+// save changes a signal of an alert. With keepText, one that is there already keeps its
+// title, description and link.
+func (u *update) save(changes *pgx.Batch, a *alert, s integration.Signal, keepText bool) error {
 	labels := s.Labels
 	if labels == nil {
 		labels = map[string]string{}
@@ -434,9 +439,10 @@ func (u *update) save(changes *pgx.Batch, a *alert, s integration.Signal) error 
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (alert_id, fingerprint) DO UPDATE SET
 			longest_gap = CASE WHEN s.state = 'firing' AND $3 = 'firing' THEN greatest(s.longest_gap, $12 - s.last_seen_at) ELSE s.longest_gap END,
-			state = $3, severity = $4, title = $5, description = $6, labels = $7, source_url = $8,
+			state = $3, severity = $4, labels = $7, title = CASE WHEN $13 THEN s.title ELSE $5 END,
+			description = CASE WHEN $13 THEN s.description ELSE $6 END, source_url = CASE WHEN $13 THEN s.source_url ELSE $8 END,
 			starts_at = coalesce($9, s.starts_at), ends_at = $10, state_at = $11, last_seen_at = $12, seen_count = s.seen_count + 1`,
-		a.id, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.Description, encoded, s.SourceURL, s.StartsAt, ends, at, u.now)
+		a.id, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.Description, encoded, s.SourceURL, s.StartsAt, ends, at, u.now, keepText)
 	return nil
 }
 

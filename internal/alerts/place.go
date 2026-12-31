@@ -62,9 +62,8 @@ type about struct {
 // better tells whether an alert should be about what this signal of it is about. It never
 // is because less is known, so that nothing goes back and forth when an agent is away. While
 // the signal fires, it can also turn out to be about something else: settings are
-// corrected, and some services change the labels of an alert. The cluster of the alert is
-// known, so a signal without one is from elsewhere, and who may see that cluster may not
-// see the signal. Only what is private or about a heartbeat doesn't say that.
+// corrected, and some services change the labels of an alert. If it names a cluster that
+// isn't known, it isn't about the one of its alert either.
 func (p placed) better(than about, fires bool) bool {
 	known := p.workload.Name != ""
 	if p.cluster != nil && than.cluster == 0 || known && than.workload.Name == "" && p.cluster != nil && *p.cluster == than.cluster {
@@ -74,11 +73,18 @@ func (p placed) better(than about, fires bool) bool {
 		return false
 	}
 	if p.cluster == nil {
-		return than.cluster != 0 && p.unmatched != unmatchedRestricted && p.unmatched != unmatchedWatchdog
+		return than.cluster != 0 && p.Cluster != ""
 	}
 	namespace := subjectOf(p.Labels).namespace
 	return *p.cluster != than.cluster || than.workload.Name != "" &&
 		(known && p.workload != than.workload || !known && namespace != "" && namespace != than.workload.Namespace)
+}
+
+// silent tells whether a signal doesn't say any more that it is about the same as its alert,
+// or about something else. It stays there, but its text can be about anything now, and who
+// may see the alert may not see that.
+func (p placed) silent(is about) bool {
+	return !p.Restricted && is.cluster != 0 && (p.Cluster == "" || is.workload.Name != "" && subjectOf(p.Labels).namespace == "")
 }
 
 // relocate writes down what alerts are about, now that it is known: the cluster was added
@@ -304,8 +310,8 @@ func (a *Alerts) placeAgain(ctx context.Context, do inTx) error {
 			}
 			after = ids[len(ids)-1]
 			// This takes a while, so it is done before others have to wait.
-			certain := signals[:0]
-			for _, s := range signals {
+			for i := range signals {
+				s := &signals[i]
 				cluster, sure := clusterOf(locator, s.Labels)
 				if !sure {
 					continue
@@ -314,14 +320,13 @@ func (a *Alerts) placeAgain(ctx context.Context, do inTx) error {
 				if s.place, err = m.match(ctx, s.Signal); err != nil {
 					return err
 				}
-				certain = append(certain, s)
 			}
 			err = do(ctx, func(tx pgx.Tx) error {
 				u, err := a.begin(ctx, tx, receiver)
 				if err != nil {
 					return err
 				}
-				return u.placeAgain(ctx, ids, certain)
+				return u.placeAgain(ctx, ids, signals)
 			})
 			if err != nil {
 				return err

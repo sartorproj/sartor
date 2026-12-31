@@ -355,6 +355,38 @@ func TestIncidentIO_ClusterChanges(t *testing.T) {
 	assert.Equal(t, "[]", h.shown(eastOnly))
 }
 
+// When only the attributes are gone, the alert stays, with its old text.
+func TestIncidentIO_AttributesGone(t *testing.T) {
+	for _, gone := range []string{"Cluster", "Namespace"} {
+		t.Run(gone, func(t *testing.T) {
+			h := newHosted(t, ioSettings("SARTOR_INCIDENTIO_API_KEY", inventedAPIKey))
+			h.agent("east", true)
+			h.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+			h.hook("east", "east")
+			alert := func(status, title string, updated time.Duration, without string) object {
+				a, list := ioAlert(status, updated), []object{}
+				for name, value := range map[string]string{"Cluster": "east", "Namespace": "shop", "Deployment": "web"} {
+					if name != without {
+						list = append(list, object{"attribute": object{"name": name}, "value": object{"literal": value}})
+					}
+				}
+				a["title"], a["attributes"] = title, list
+				return a
+			}
+			require.NoError(t, h.io(ioSecret(1), "m1", time.Now(), "public_alert.alert_created_v1", alert("firing", "Checkout is slow", time.Hour, "")))
+			require.Equal(t, "web", h.one().Name)
+			h.objects["/v2/alerts/SAME1"] = answerOf("alert", alert("firing", "Ledger is slow", 30*time.Minute, gone))
+			assert.Len(t, h.questions(incidentIO), 1)
+			assert.Contains(t, h.shown(shopOnly), "firing unknown Checkout is slow")
+			assert.NotContains(t, h.shown(shopOnly), "Ledger")
+			require.NoError(t, h.io(ioSecret(1), "m2", time.Now(), "public_alert.alert_resolved_v1", alert("resolved", "Ledger is slow", time.Minute, gone)))
+			assert.Contains(t, h.shown(shopOnly), "resolved unknown Checkout is slow")
+			assert.NotContains(t, h.shown(shopOnly), "Ledger")
+			assert.Equal(t, []string{"alert.fired east firing Checkout is slow", "alert.resolved east resolved Checkout is slow"}, h.sent("east"))
+		})
+	}
+}
+
 // Without a key for the API, everything that is sent is still there.
 func TestHosted_WithoutAPI(t *testing.T) {
 	h := newHosted(t, ioSettings())
