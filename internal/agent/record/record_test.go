@@ -983,6 +983,8 @@ func TestWarningOf(t *testing.T) {
 		{"Failed", `Failed to pull image "web:2": not found`, `Failed to pull image "web:2": not found`},
 		{"BackOff", "Back-off restarting failed container app in pod web-1_shop(u)", "Back-off restarting failed container app in pod web-1_shop(u)"},
 		{"FailedMount", `MountVolume.SetUp failed for volume "login" : secret "db-login" not found`, `MountVolume.SetUp failed for volume "login" : secret "db-login" not found`},
+		{"FailedMount", `MountVolume.SetUp failed for volume "settings" : configmap references non-existent config key: app.yaml`, `MountVolume.SetUp failed for volume "settings" : configmap references non-existent config key: app.yaml`},
+		{"FailedMount", `MountVolume.SetUp failed for volume "login" : secret references non-existent secret key: password`, `MountVolume.SetUp failed for volume "login" : secret references non-existent secret key: password`},
 		{"FailedMount", "MountVolume.SetUp failed for volume \"nfs\" : mount failed: exit status 32\nMounting command: mount\nMounting arguments: -o password=hunter2 a b\nOutput: mount: permission denied hunter2\n",
 			`MountVolume.SetUp failed for volume "nfs": exit code 32, permission denied` + left},
 		{"InvalidEnvironmentVariableNames", "Keys [hunter2] from the EnvFrom secret shop/a were skipped", "(details left out)"},
