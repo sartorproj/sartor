@@ -1192,6 +1192,7 @@ paths:
         - `denied`: the identity provider refused, or the person cancelled.
         - `expired`: it took longer than 10 minutes, or began in another browser.
         - `provider_unavailable`: the identity provider doesn't answer.
+        - `metadata_expired`: the server has metadata of the SAML provider that is too old.
         - `not_provisioned`: the identity provider hasn't sent this person to Sartor over SCIM,
           or has disabled them.
         - `failed`: anything else. The log of the server has the reason.
@@ -2756,6 +2757,14 @@ components:
           description: |
             Whether it sends people and groups over SCIM. Then only those groups count, as
             `scimGroup`, and rules for a `group` of it have no effect.
+        problem:
+          type: string
+          description: |
+            Why nobody can sign in with it at the moment. Absent when nothing is known to be wrong.
+            There can be others.
+
+            - `metadata_expired`: the SAML metadata of the provider is too old. An admin has to
+              replace the file.
     LogoutResult:
       type: object
       properties:

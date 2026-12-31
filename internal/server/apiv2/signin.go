@@ -31,7 +31,11 @@ func (h *handler) GetSession(ctx context.Context, _ GetSessionRequestObject) (Ge
 	if h.SignIn != nil {
 		out.SignIn.Enabled, out.SignIn.Recovery = true, h.SignIn.HasRecovery()
 		for _, p := range h.SignIn.Providers() {
-			out.SignIn.Providers = append(out.SignIn.Providers, IdentityProvider{ID: p.ID, Name: p.Name, Scim: p.SCIM, Type: p.Type})
+			provider := IdentityProvider{ID: p.ID, Name: p.Name, Scim: p.SCIM, Type: p.Type}
+			if p.Problem != "" {
+				provider.Problem = &p.Problem
+			}
+			out.SignIn.Providers = append(out.SignIn.Providers, provider)
 		}
 	}
 	if auth.CallerOf(ctx).Authenticated {

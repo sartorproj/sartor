@@ -75,6 +75,9 @@ func (s *Service) samlConfig(p *provider) (*samlsp.Config, error) {
 
 // startSAML returns the way to the identity provider, with the ID of the request in the cookie.
 func (s *Service) startSAML(ctx context.Context, c *state, p *provider, r *http.Request, back string) (Redirect, error) {
+	if p.expired(s.now()) {
+		return s.refuse(ctx, c, p, "", ProblemMetadataExpired, errors.New(p.expiredText())), nil
+	}
 	cfg, err := s.samlConfig(p)
 	if err != nil {
 		return s.refuse(ctx, c, p, "", refusedFailed, err), nil
@@ -107,6 +110,9 @@ func (s *Service) FinishSAML(r *http.Request, id string) (Redirect, error) {
 	p := c.providers[id]
 	if p == nil || p.Type != providerSAML {
 		return Redirect{}, ErrProvider
+	}
+	if p.expired(s.now()) {
+		return s.refuse(ctx, c, p, "", ProblemMetadataExpired, errors.New(p.expiredText())), nil
 	}
 	if r.ContentLength > maxSAMLResponse || r.Body == nil {
 		return s.refuse(ctx, c, p, "", refusedFailed, errors.New("the answer is missing or too long")), nil

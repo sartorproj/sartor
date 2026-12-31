@@ -35,6 +35,8 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 
 	"github.com/crewjam/saml/x/samlsp"
+	dsig "github.com/russellhaering/goxmldsig"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -111,6 +113,19 @@ type ProviderConfig struct {
 	scimTokens   []string
 	// metadata is the content of SAML.MetadataFile, for a provider with type saml.
 	metadata []byte
+	// validUntil is when the metadata expires, or zero.
+	validUntil time.Time
+}
+
+// expired tells whether the metadata of a SAML provider is too old. Nobody can sign in with it then,
+// but it stops no server: people still need API keys, the recovery key and the other providers.
+func (p *ProviderConfig) expired(now time.Time) bool {
+	return !p.validUntil.IsZero() && !now.Before(p.validUntil)
+}
+
+func (p *ProviderConfig) expiredText() string {
+	return fmt.Sprintf("the metadata of the identity provider %q in %s expired at %s, so nobody can sign in with it. "+
+		"Get new metadata from the provider and replace the file", p.ID, p.SAML.MetadataFile, p.validUntil.UTC().Format(time.RFC3339))
 }
 
 // SAML is how a provider speaks SAML instead of OpenID Connect.
@@ -201,7 +216,7 @@ func load(file, dir string) (*settings, error) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := samlsp.ParseMetadata(metadata, samlsp.WithIdentityProviderEntityID(p.Issuer)); err != nil {
+			if p.validUntil, err = checkMetadata(metadata, p.Issuer); err != nil {
 				return nil, fmt.Errorf("%s: %w", filepath.Join(dir, p.SAML.MetadataFile), err)
 			}
 			p.metadata = metadata
@@ -218,6 +233,28 @@ func load(file, dir string) (*settings, error) {
 		return nil, err
 	}
 	return &s, s.loadTokens(dir, recovery)
+}
+
+// checkMetadata returns when the metadata expires, which can be in the past, or zero.
+func checkMetadata(metadata []byte, issuer string) (validUntil time.Time, err error) {
+	// With this clock nothing has expired, so the rest of an old file is checked too.
+	never := samlsp.WithClock(dsig.NewFakeClockAt(time.Unix(0, 0)))
+	found, err := samlsp.ParseMetadata(metadata, samlsp.WithIdentityProviderEntityID(issuer), never)
+	if err != nil {
+		return time.Time{}, err
+	}
+	times := []time.Time{found.ValidUntil}
+	for _, role := range found.IDPSSODescriptors {
+		times = append(times, ptr.Deref(role.ValidUntil, time.Time{}))
+	}
+	for _, role := range found.AttributeAuthorityDescriptors {
+		times = append(times, ptr.Deref(role.ValidUntil, time.Time{}))
+	}
+	times = slices.DeleteFunc(times, time.Time.IsZero)
+	if len(times) == 0 {
+		return time.Time{}, nil
+	}
+	return slices.MinFunc(times, time.Time.Compare), nil
 }
 
 // loadTokens reads the tokens for SCIM. Each is for one identity provider and nothing else.
@@ -256,13 +293,15 @@ func Check(ctx context.Context, file, dir string) (warnings []string, err error)
 	}
 	client := newClient()
 	for _, c := range s.Providers {
-		if c.Type == providerSAML {
-			// The metadata was checked while loading.
-			continue
-		}
 		if c.SCIM.Enabled {
 			warnings = append(warnings, fmt.Sprintf("the identity provider %q has scim: only the people and groups that it sends over SCIM "+
 				"count, and access rules for a \"group\" of it have no effect. docs/sign-in.md has the order of the steps", c.ID))
+		}
+		if c.Type == providerSAML {
+			if c.expired(time.Now()) {
+				warnings = append(warnings, c.expiredText())
+			}
+			continue // The rest of the metadata was checked while loading, and nothing asks the provider.
 		}
 		_, err := newProvider(c, s.PublicURL, client, time.Now).ask(ctx)
 		var other *oidc.IssuerMismatchError

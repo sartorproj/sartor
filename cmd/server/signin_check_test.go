@@ -92,6 +92,20 @@ func TestSignIn_Check(t *testing.T) {
 			"mcp: {provider: main, scope: sartor, resource: 'http://sartor.example.com/mcp'}\nproviders:"), 1, "mcp.resource"},
 		"empty client secret": {func(s signintest.Settings) { s.Write(t, "main-client-secret", "\n") }, 1, "is empty"},
 		"SAML":                {samlChange(t, ""), 0, "The server can start"},
+		"SAML with SCIM": {func(s signintest.Settings) {
+			samlChange(t, ", scim: {enabled: true, tokenFiles: [main-scim-token]}")(s)
+			s.Write(t, "main-scim-token", signintest.SCIMToken("main"))
+		}, 0, `Warning: the identity provider "main" has scim`},
+		"SAML with metadata that has expired": {func(s signintest.Settings) {
+			samlChange(t, "")(s)
+			s.Write(t, "main-saml-metadata.xml", strings.Replace(samlMetadataExample(t, "https://idp.example.com/metadata"),
+				" entityID=", ` validUntil="2020-01-02T03:04:05Z" entityID=`, 1))
+		}, 0, `Warning: the metadata of the identity provider "main" in main-saml-metadata.xml expired at 2020-01-02T03:04:05Z`},
+		"SAML with expired metadata from another issuer": {func(s signintest.Settings) {
+			samlChange(t, "")(s)
+			s.Write(t, "main-saml-metadata.xml", strings.Replace(samlMetadataExample(t, "https://other.example.com/metadata"),
+				" entityID=", ` validUntil="2020-01-02T03:04:05Z" entityID=`, 1))
+		}, 1, "invalid identity provider metadata"},
 		"SAML from another issuer": {func(s signintest.Settings) {
 			s.Write(t, "main-saml-metadata.xml", samlMetadataExample(t, "https://other.example.com/metadata"))
 			s.WriteFile(t, "publicURL: "+signintest.PublicURL+"\n"+

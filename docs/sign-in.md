@@ -83,6 +83,10 @@ Sartor sends an unsigned request by redirect, and only accepts signed answers th
 
 A person counts by a persistent NameID, or by the attribute from `saml.subjectAttribute` when that is set. A transient NameID changes with every sign-in and is refused. The groups of a person come from the attribute with the name of `groupsClaim` (default `groups`); their values are the ids that access rules use, as with OIDC. With SCIM, the `externalId` of a person must be the persistent NameID, or the value of `saml.subjectAttribute`.
 
+**When the metadata expires.** Metadata can have a time in `validUntil`. After it, nobody can sign in with this provider, and every answer from it is refused. The server still starts and runs: API keys, sessions, personal tokens, the recovery key and other providers work. It says so in the log, in `server sign-in check` and in `problem` of the provider in `GET /api/v2/auth/session`. Replace the file, and the server uses it within about 30 seconds.
+
+**When the provider changes its certificate.** The server accepts answers signed with any certificate in the metadata. Put in metadata with the old and the new one before the change, and metadata with only the new one after it.
+
 Signing out ends the session at Sartor only. There is no single logout with SAML here, so the session at the identity provider goes on.
 
 ## Rights

@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -96,8 +97,9 @@ func (s *Service) use(loaded *settings) {
 // Run reads the settings again and again until ctx ends, and calls changed when they are others.
 // Settings that can't be used change nothing.
 func (s *Service) Run(ctx context.Context, changed func(context.Context)) {
-	problem, warned := "", ""
+	problem, warned, expired := "", "", ""
 	for {
+		expired = s.warnExpired(expired)
 		warned = s.warn(ctx, warned)
 		s.renewKeys(ctx)
 		select {
@@ -107,6 +109,19 @@ func (s *Service) Run(ctx context.Context, changed func(context.Context)) {
 		}
 		problem = s.reload(ctx, problem, changed)
 	}
+}
+
+// warnExpired logs which metadata has expired, when that isn't known already.
+func (s *Service) warnExpired(known string) (now string) {
+	for _, p := range s.current.Load().Providers {
+		if p.expired(s.now()) {
+			now += p.expiredText() + "\n"
+		}
+	}
+	if now != "" && now != known {
+		s.log.Info("Warning: SAML sign-in is off for some identity providers. API keys, sessions and the recovery key still work", "error", strings.TrimSpace(now))
+	}
+	return now
 }
 
 // reload returns what is wrong with the settings, which is only logged when it is new.
@@ -141,12 +156,21 @@ type Provider struct {
 	SCIM             bool
 	// Type is oidc or saml.
 	Type string
+	// Problem is why nobody can sign in with it at the moment, such as ProblemMetadataExpired, or empty.
+	Problem string
 }
+
+// ProblemMetadataExpired is for a SAML provider whose metadata is too old.
+const ProblemMetadataExpired = "metadata_expired"
 
 // Providers returns the identity providers in the order of the settings.
 func (s *Service) Providers() (list []Provider) {
 	for _, p := range s.current.Load().Providers {
-		list = append(list, Provider{p.ID, p.Name, p.Issuer, p.SCIM.Enabled, p.Type})
+		found := Provider{ID: p.ID, Name: p.Name, Issuer: p.Issuer, SCIM: p.SCIM.Enabled, Type: p.Type}
+		if p.expired(s.now()) {
+			found.Problem = ProblemMetadataExpired
+		}
+		list = append(list, found)
 	}
 	return list
 }

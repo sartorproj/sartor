@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -41,10 +42,16 @@ import (
 
 	"github.com/beevik/etree"
 	"github.com/crewjam/saml"
+	"github.com/go-logr/logr/funcr"
 	dsig "github.com/russellhaering/goxmldsig"
-	"github.com/sartorproj/sartor/internal/signin/signintest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
+
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/server/apiv2"
+	"github.com/sartorproj/sartor/internal/signin/signintest"
 )
 
 // fakeSAML is an identity provider for SAML tests.
@@ -468,6 +475,164 @@ func TestSAML_SignIn(t *testing.T) {
 	assert.Empty(t, role)
 }
 
+// restarted is one more server with the same database and the settings as they are now.
+func (s *samlServer) restarted(t *testing.T) *samlServer {
+	t.Helper()
+	next := *s
+	next.g = newGuardedOn(t, s.g.db, &s.settings, testKeys)
+	next.srv = httptest.NewTLSServer(next.g.Handler)
+	t.Cleanup(next.srv.Close)
+	return &next
+}
+
+// problem returns what the server says is wrong with a provider, for who hasn't signed in.
+func (s *samlServer) problem(t *testing.T, provider string) string {
+	t.Helper()
+	rec := do(s.g, http.MethodGet, "/api/v2/auth/session", nil, "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	var session apiv2.Session
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &session))
+	for _, p := range session.SignIn.Providers {
+		if p.ID == provider {
+			return ptr.Deref(p.Problem, "")
+		}
+	}
+	t.Fatalf("there is no provider %s", provider)
+	return ""
+}
+
+func writeMetadata(t *testing.T, s *samlServer, md *saml.EntityDescriptor) {
+	t.Helper()
+	data, err := xml.Marshal(md)
+	require.NoError(t, err)
+	s.settings.Write(t, "main-saml-metadata.xml", string(data))
+}
+
+// TestAttack_SAML_OldMetadata has metadata that has expired, before a server starts and while it runs.
+func TestAttack_SAML_OldMetadata(t *testing.T) {
+	s := newSAMLServer(t)
+	s.settings.Write(t, "recovery-key", strings.Repeat("r", 32))
+	client := samlClient(t)
+	form, acs := s.begin(t, client, "main", s.f)
+	signedIn := samlClient(t)
+	firstForm, _ := s.begin(t, signedIn, "main", s.f)
+	samlSignedIn(t, s.post(t, signedIn, acs, firstForm))
+	here, err := url.Parse(s.srv.URL)
+	require.NoError(t, err)
+	cookies := client.Jar.Cookies(here)
+	assert.Empty(t, s.problem(t, "main"))
+
+	for name, change := range map[string]func(md *saml.EntityDescriptor){
+		"provider": func(md *saml.EntityDescriptor) { md.ValidUntil = time.Now().Add(-time.Hour) },
+		"role": func(md *saml.EntityDescriptor) {
+			md.IDPSSODescriptors[0].ValidUntil = new(time.Now().Add(-time.Hour))
+		},
+		"while it runs": func(md *saml.EntityDescriptor) { md.ValidUntil = time.Now().Add(time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			md := s.f.idp.Metadata()
+			change(md)
+			writeMetadata(t, s, md)
+			old := s.restarted(t)
+			require.Eventually(t, func() bool { return old.problem(t, "main") == "metadata_expired" }, 10*time.Second, 50*time.Millisecond)
+			assert.Empty(t, old.problem(t, "other"))
+
+			refused := func(resp *http.Response) {
+				t.Helper()
+				defer func() { _ = resp.Body.Close() }()
+				assert.Equal(t, http.StatusFound, resp.StatusCode)
+				assert.Equal(t, refusedWith("metadata_expired"), resp.Header.Get("Location"))
+				for _, c := range resp.Cookies() {
+					assert.NotEqual(t, sessionCookie, c.Name)
+				}
+			}
+			resp, err := samlClient(t).Get(old.srv.URL + "/api/v2/auth/login/main")
+			require.NoError(t, err)
+			refused(resp)
+			// This answer is right in everything else.
+			browser := samlClient(t)
+			there, err := url.Parse(old.srv.URL)
+			require.NoError(t, err)
+			browser.Jar.SetCookies(there, cookies)
+			refused(old.post(t, browser, acs, form))
+
+			resp, err = samlClient(t).Get(old.srv.URL + "/api/v2/saml/main/metadata")
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode, "an admin can need it for the new metadata")
+
+			assert.Equal(t, http.StatusOK, do(old.g, http.MethodGet, "/api/v2/clusters", bearer(testAPIKey), "").Code)
+			assert.Equal(t, http.StatusOK, do(old.g, http.MethodGet, "/api/v2/clusters",
+				bearer(old.g.key(apikey.Key{Role: access.Viewer})), "").Code)
+			recovered := signintest.NewBrowser(old.g)
+			require.Equal(t, http.StatusNoContent,
+				recovered.Send(http.MethodPost, "/api/v2/auth/recovery", `{"key": "`+strings.Repeat("r", 32)+`"}`).Code)
+			assert.Equal(t, http.StatusOK, recovered.Send(http.MethodGet, "/api/v2/users", "").Code)
+			signedIn.Jar.SetCookies(there, signedIn.Jar.Cookies(here))
+			role, _ := old.callerOf2(t, signedIn)
+			assert.Equal(t, "admin", role, "sessions go on")
+			other := samlClient(t)
+			otherForm, otherACS := old.begin(t, other, "other", s.other)
+			samlSignedIn(t, old.post(t, other, otherACS, otherForm))
+
+			var said strings.Builder
+			var mu sync.Mutex
+			flags := signInFlags{config: s.settings.File, secrets: s.settings.Dir}
+			people, err := flags.start(s.g.db, s.g.log, funcr.New(func(_, args string) {
+				mu.Lock()
+				defer mu.Unlock()
+				said.WriteString(args)
+			}, funcr.Options{}))
+			require.NoError(t, err)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			go people.Run(ctx, func(context.Context) {})
+			assert.Eventually(t, func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return strings.Contains(said.String(), "SAML sign-in is off") && strings.Contains(said.String(), "main-saml-metadata.xml expired at")
+			}, 10*time.Second, 20*time.Millisecond)
+		})
+	}
+
+	writeMetadata(t, s, s.f.idp.Metadata())
+	renewed := s.restarted(t)
+	assert.Empty(t, renewed.problem(t, "main"))
+	client = samlClient(t)
+	form, acs = renewed.begin(t, client, "main", s.f)
+	samlSignedIn(t, renewed.post(t, client, acs, form))
+}
+
+// TestAttack_SAML_NewCertificate changes the certificate of a provider: first both are in its
+// metadata, and then only the new one.
+func TestAttack_SAML_NewCertificate(t *testing.T) {
+	s := newSAMLServer(t)
+	next := newFakeSAML(t)
+	*next.idp = *s.f.idp
+	next.idp.Key, next.idp.Certificate, next.spBase = next.key, next.cert, s.srv.URL
+	try := func(s *samlServer, idp *fakeSAML) *http.Response {
+		client := samlClient(t)
+		form, acs := s.begin(t, client, "main", idp)
+		return s.post(t, client, acs, form)
+	}
+	samlSignedIn(t, try(s, s.f))
+	samlRefused(t, try(s, next))
+
+	both := s.f.idp.Metadata()
+	both.IDPSSODescriptors[0].KeyDescriptors = append(both.IDPSSODescriptors[0].KeyDescriptors,
+		next.idp.Metadata().IDPSSODescriptors[0].KeyDescriptors...)
+	writeMetadata(t, s, both)
+	during := s.restarted(t)
+	samlSignedIn(t, try(during, s.f))
+	samlSignedIn(t, try(during, next))
+	assert.Equal(t, 1, s.usersWith(t, "alice-persistent-id"), "it is the same person")
+
+	writeMetadata(t, s, next.idp.Metadata())
+	after := s.restarted(t)
+	samlRefused(t, try(after, s.f))
+	samlSignedIn(t, try(after, next))
+}
+
 func TestAttack_SAML(t *testing.T) {
 	s := newSAMLServer(t)
 	entity := signintest.PublicURL + "/api/v2/saml/main/metadata"
@@ -626,6 +791,22 @@ func TestAttack_SAML(t *testing.T) {
 			client := samlClient(t)
 			form, acs, text := answer(t, client)
 			samlRefused(t, s.post(t, client, acs, withXML(form, resign(t, text, s.f.key, s.f.cert, change))))
+		})
+	}
+
+	for name, late := range map[string]string{"not valid yet": "Conditions", "not confirmed yet": "SubjectConfirmationData"} {
+		t.Run(name, func(t *testing.T) {
+			client := samlClient(t)
+			form, acs, text := answer(t, client)
+			change := func(from time.Duration) func(a *etree.Element) {
+				return func(a *etree.Element) {
+					findTag(a, late).CreateAttr("NotBefore", time.Now().Add(from).UTC().Format(time.RFC3339))
+				}
+			}
+			samlRefused(t, s.post(t, client, acs, withXML(form, resign(t, text, s.f.key, s.f.cert, change(30*time.Minute)))))
+			client = samlClient(t)
+			form, acs, text = answer(t, client)
+			samlSignedIn(t, s.post(t, client, acs, withXML(form, resign(t, text, s.f.key, s.f.cert, change(-time.Minute)))))
 		})
 	}
 
