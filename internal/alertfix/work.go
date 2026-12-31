@@ -152,11 +152,8 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 		if err != nil {
 			return err
 		}
-		if c != nil && ended == "" && undecided(c) && carries(&c.Record, a.row.proposal.After) {
-			return nil // Somebody has to decide about it.
-		}
-		if c != nil && (c.Record.MergedAt != nil && a.row.proposal.in(&c.Record) || c.Phase() == history.Ignored || ended == "" && c.Phase() == history.Proposed && a.row.proposal.Asked != nil) {
-			return nil // What became of it is read from the change.
+		if c != nil && a.row.goesOn(c, ended != "") {
+			return nil
 		}
 		open = c != nil && c.Phase() == history.Opened && a.row.proposal.in(&c.Record)
 		decision = c != nil && (&Fix{}).follow(c, a.row, false) && slices.Contains([]history.Phase{history.Rejected, history.Withdrawn}, c.Phase())
@@ -166,6 +163,15 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 		lease.RunAgainIn(next)
 	}
 	return err
+}
+
+// goesOn tells whether what comes of the fix is read from its change c, and nothing has to be worked
+// out: somebody has to decide about it, or it was merged. over is whether its request has ended.
+func (r *row) goesOn(c *history.Change, over bool) bool {
+	if c.Record.MergedAt != nil && r.proposal.in(&c.Record) || c.Phase() == history.Ignored {
+		return true
+	}
+	return !over && c.Phase() == history.Proposed && (r.proposal.Asked != nil || undecided(c) && carries(&c.Record, r.proposal.After))
 }
 
 func (f *Fixer) forget(ctx context.Context, id string) error {
