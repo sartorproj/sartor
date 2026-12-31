@@ -87,7 +87,7 @@ Each entry of `GET /api/v1/tailorings` carries, besides the target, FitProfile, 
 | `autoscalerKinds` | Autoscaler kinds detected at the last analysis, from `status.autoscalers`: `HPA`, `KEDA` and `VPA`, in this order (`[]` when none). An HPA owned by a KEDA ScaledObject (`managedBy` set) counts as `KEDA`, not `HPA`; unknown kinds are left out. |
 | `autoscalerConflicts` | Number of entries in `status.scaling.conflicts` (`0` when none) |
 | `provisioning` | `underProvisioned`, `overProvisioned`, `ok` or `unknown`, from `status.provisioning` ([OOM kills and throttling](#oom-kills-and-throttling)); absent before the first analysis and when the target was not found |
-| `oomKills` | OOM kills in the last analysis window, summed over the containers for which they are known; absent when unknown for all |
+| `oomKills` | OOM kills in the last analysis window, summed over the containers for which they are known, or [at least that many](#oom-kills-and-throttling); absent when unknown for all |
 | `maxCpuThrottledPercent` | Highest share of throttled cpu periods of any container for which it is known, in the last analysis window; absent when unknown for all, `0` when no container has a cpu limit |
 | `noCPULimit` | `true` when no container has a cpu limit, so none can be throttled; absent when one has a limit or it is not known |
 | `signalsUnknown` | `true` when the OOM kills or the throttling of at least one container are unknown, so `oomKills` and `maxCpuThrottledPercent` can be too low; absent otherwise and before the first analysis |
@@ -157,7 +157,8 @@ status:
 |-------|-------------|
 | `cpuThrottledPercent` | Share of the cpu periods in which the container was throttled, over all its pods. Absent means unknown, also when the counters cover too little of the window ([ClickHouse](configuration.md#clickhouse-throttling)); a container with a cpu limit then gets a [warning](configuration.md#throttling-not-detected). A container without a cpu limit cannot be throttled, so it has `0` together with `noCPULimit: true` |
 | `noCPULimit` | `true` when neither the container nor a LimitRange default sets a cpu limit |
-| `oomKills`, `lastOOMKill` | Restarts after an OOM kill, and when the last one was seen. Absent means unknown |
+| `oomKills`, `lastOOMKill` | Restarts after an OOM kill, and when the last one was, to within five minutes with Prometheus unless kube-state-metrics reports the exact time. Absent means unknown |
+| `oomKillsAtLeast` | `true` when there can be more than `oomKills`: the container restarted several times within a few minutes, and not each time because of memory. Absent otherwise |
 | `restarts` | All container restarts |
 
 `status.provisioning` compares the workload with its recommendation. The first that applies:
@@ -371,7 +372,7 @@ Once a pull or merge request is merged, every analysis checks whether the worklo
 
 - An OOM kill counts right away. Throttling is only judged at the end of the observation, because pods use more cpu while they start.
 - The result is final: nothing that happens later changes it. `after` holds the signals since the rollout that it is based on.
-- It is `Inconclusive` when the values are not live 7 days after the merge, a newer merged pull request replaced them before they were, they changed again or old pods were still running during the observation, OOM kills or throttling are not known before or after the change, or the metrics backend failed for a day after the observation.
+- It is `Inconclusive` when the values are not live 7 days after the merge, a newer merged pull request replaced them before they were, they changed again or old pods were still running during the observation, OOM kills or throttling are not known before or after the change, only the least number of OOM kills is known and doesn't tell whether there were more than before, or the metrics backend failed for a day after the observation.
 - For [jobs](target-kinds.md#jobs) a run with the new values also has to end. When none has by 7 days after `observeUntil`, it is `Inconclusive`.
 - Sartor reports a regression but does not revert the change. The next recommendation takes the OOM kills and the throttling into account.
 - A merge is only seen with `--track-pull-requests`. Pull requests merged before the upgrade are checked as well, but end as `Inconclusive` because there is no baseline.

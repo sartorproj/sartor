@@ -322,12 +322,19 @@ func (r *restarts) killed(key podContainer, step int) bool {
 	if step+1 < len(points) {
 		return oom[points[step+1].end]
 	}
+	return oom[end] && !r.mixed(key, step)
+}
+
+// mixed tells whether a step also has another reason than memory. Then it isn't known
+// how many of several restarts were because of memory.
+func (r *restarts) mixed(key podContainer, step int) bool {
+	end := r.counts[key].points[step].end
 	for reason, s := range r.reasons[key] {
 		if reason != oomKilled && ends(s)[end] {
-			return false
+			return true
 		}
 	}
-	return oom[end]
+	return false
 }
 
 func (c *Client) terminations(ctx context.Context, scope string, window time.Duration, out map[string]metrics.SafetySignals) error {
@@ -338,6 +345,7 @@ func (c *Client) terminations(ctx context.Context, scope string, window time.Dur
 	type tally struct {
 		restarts, kills float64
 		explained       bool
+		atLeast         bool
 	}
 	all, killed := map[string]*tally{}, map[podContainer][]int64{}
 	for key := range r.counts {
@@ -352,6 +360,9 @@ func (c *Client) terminations(ctx context.Context, scope string, window time.Dur
 		r.each(key, func(step int, n float64) {
 			t.restarts += n
 			if r.killed(key, step) {
+				if n > 1 && r.mixed(key, step) {
+					n, t.atLeast = 1, true
+				}
 				t.kills += n
 				killed[key] = append(killed[key], r.counts[key].points[step].end)
 			}
@@ -365,7 +376,7 @@ func (c *Client) terminations(ctx context.Context, scope string, window time.Dur
 		s.Restarts = count(t.restarts)
 		// Restarts without any reason mean that it is not known, not that memory was enough.
 		if t.restarts == 0 || t.explained {
-			s.OOMKills = count(t.kills)
+			s.OOMKills, s.OOMKillsAtLeast = count(t.kills), t.atLeast
 		}
 		out[name] = s
 	}
