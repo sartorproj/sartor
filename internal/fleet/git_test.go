@@ -42,6 +42,7 @@ import (
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 const manifest = `apiVersion: apps/v1
@@ -116,7 +117,12 @@ func (f *fixture) texts(sql string) (list []string) {
 
 func (f *fixture) proposals() []history.Change {
 	f.t.Helper()
-	list, err := history.NewReader(f.db).Changes(f.t.Context(), history.ChangeQuery{Phases: []history.Phase{history.Proposed}, Limit: 10})
+	return f.changes(history.Proposed)
+}
+
+func (f *fixture) changes(phase history.Phase) []history.Change {
+	f.t.Helper()
+	list, err := history.NewReader(f.db).Changes(f.t.Context(), history.ChangeQuery{Phases: []history.Phase{phase}, Limit: 10})
 	require.NoError(f.t, err)
 	return list
 }
@@ -314,6 +320,40 @@ func TestGit_ControllerPullRequest(t *testing.T) {
 	assert.Equal(t, []string{proposal.ID}, f.texts("SELECT object->>'id' FROM audit_events WHERE action = 'change.opened'"))
 }
 
+// A controller has left a pull request in the cluster of the server, which has no
+// agent there. The agent that comes later doesn't make it disappear.
+func TestFleet_ChangesWithoutAgent(t *testing.T) {
+	f := newFixture(t)
+	f.git()
+	api := written("api", "server.yaml")
+	api.UID = "api"
+	api.Status = autoscalingv1alpha1.TailoringStatus{
+		PRNumber: 1, PRUrl: "https://github.com/acme/apps/pull/1", PRState: autoscalingv1alpha1.PRStateOpen,
+		Changes: []autoscalingv1alpha1.ChangeRecord{{
+			Provider: "github", PRNumber: 1, PRUrl: "https://github.com/acme/apps/pull/1", State: provider.StateOpen, CreatedAt: metav1.Now(),
+		}},
+	}
+	f.own = append(f.own, api)
+	f.cluster("east", nil, deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	list, err := server.Unrecorded(t.Context())
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.NoError(t, f.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		return history.RecordTailoring(t.Context(), tx, &list[0], store.ClusterOf(&list[0]), nil)
+	}))
+	want := []string{history.ChangesOf(api, "server")[0].ID}
+	assert.Equal(t, want, f.texts("SELECT id FROM changes"))
+
+	f.cluster("server", nil, written("api", "server.yaml"), deployment("api"), namespaceObject())
+	list, err = server.Unrecorded(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, list)
+	opened := f.changes(history.Opened)
+	require.Len(t, opened, 1)
+	assert.Equal(t, want[0], opened[0].ID)
+}
+
 func TestGit_RateLimit(t *testing.T) {
 	f := newFixture(t)
 	git := faulty{f.git(), &atomic.Pointer[error]{}, &atomic.Int32{}}
@@ -386,7 +426,7 @@ func TestGit_NotAllowedAnyMore(t *testing.T) {
 		reason string
 	}{
 		"a policy":    {func(f *fixture, _ *fleettest.Cluster) { f.policy("all", `{"priority": 1, "mode": "recommend"}`) }, "RecommendOnly"},
-		"an override": {func(f *fixture, _ *fleettest.Cluster) { f.override("east", "api", `{"paused": true}`) }, "Paused"},
+		"an override": {func(f *fixture, _ *fleettest.Cluster) { f.override(`{"paused": true}`) }, "Paused"},
 		"an older Tailoring": {func(f *fixture, c *fleettest.Cluster) {
 			older := written("older", "east.yaml")
 			older.Spec.Target.Name = "api"
@@ -506,6 +546,49 @@ func TestGit_OpenPullRequest(t *testing.T) {
 	assert.Zero(t, f.count("jobs"))
 	assert.Equal(t, 1, f.count("changes"), "it is still in the history")
 	assert.Equal(t, provider.StateOpen, git.PullRequests()[0].State)
+}
+
+// TestGit_ByPeople has people who change or close a pull request.
+func TestGit_ByPeople(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	metrics := usage(0.1)
+	east := f.cluster("east", metrics, written("api", "east.yaml"), deployment("api"), namespaceObject())
+	var later atomic.Int64
+	server := f.server(f.db)
+	server.Now = func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
+	f.syncAlways(server)
+	f.analyze(server)
+	f.track(server)
+	again := func() {
+		t.Helper()
+		later.Add(int64(30 * 24 * time.Hour))
+		before := f.status(east, "api").LastAnalysis.Timestamp
+		f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'analyze' AND leased_until IS NULL")
+		f.eventually(func() bool { return f.status(east, "api").LastAnalysis.Timestamp != before }, "no analysis")
+	}
+	branch := f.waitForPR(east).BranchName
+	git.SetFile(branch, "east.yaml", strings.Replace(manifest, "name: api", "name: api\n  labels: {by: a-person}", 1))
+	metrics.CPU = 0.05
+	again()
+	content, _ := git.File(branch, "east.yaml")
+	assert.Contains(t, content, "by: a-person", "what people changed stays")
+	assert.Len(t, git.PullRequests(), 1)
+	assert.Equal(t, 1, f.count("changes"))
+
+	git.SetPRState(1, provider.StateClosed, false, engine.SartorIgnoreLabel)
+	f.eventually(func() bool {
+		f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request' AND leased_until IS NULL")
+		return f.status(east, "api").Ignored
+	}, "nobody noticed")
+	commits := git.Commits()
+	metrics.CPU = 0.02
+	for range 2 {
+		again()
+		assert.True(t, f.status(east, "api").Ignored)
+	}
+	assert.Len(t, git.PullRequests(), 1, "it was closed for good")
+	assert.Equal(t, commits, git.Commits())
 }
 
 func TestGit_Verified(t *testing.T) {

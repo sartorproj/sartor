@@ -196,3 +196,37 @@ func TestRunner_GoesOnAfterAnOutage(t *testing.T) {
 	require.Eventually(t, func() bool { return runs.Load() > before+1 }, 10*time.Second, 10*time.Millisecond)
 	assert.Less(t, logged.Load(), int32(10), "an outage doesn't fill the log")
 }
+
+func TestNow(t *testing.T) {
+	db := databasetest.New(t)
+	_, err := db.Exec(t.Context(), `WITH c AS (INSERT INTO clusters (name) VALUES ('east') RETURNING id)
+		INSERT INTO agents (cluster_id, created_by) SELECT id, '{}' FROM c`)
+	require.NoError(t, err)
+	_, err = db.Exec(t.Context(), `INSERT INTO jobs (kind, key, cluster_id, run_at, failures)
+		SELECT 'test', 'a', id, now() + interval '1 hour', 2 FROM clusters`)
+	require.NoError(t, err)
+	refused := errors.New("no")
+	err = Now(t.Context(), db, "test", "a", time.Minute, func(ctx context.Context, lease *Lease) error {
+		assert.Equal(t, "a", lease.Key)
+		require.NoError(t, lease.InTx(ctx, func(pgx.Tx) error { return nil }))
+		again := Now(ctx, db, "test", "a", time.Minute, func(context.Context, *Lease) error { t.Error("two at once"); return nil })
+		require.ErrorIs(t, again, ErrBusy)
+		return refused
+	})
+	require.ErrorIs(t, err, refused)
+	due, failures, leased := jobRow(t, db)
+	assert.InDelta(t, time.Hour, due, float64(time.Minute), "it is due as before")
+	assert.Equal(t, 2, failures)
+	assert.False(t, leased)
+	require.ErrorIs(t, Now(t.Context(), db, "test", "b", time.Minute, nil), ErrMissing)
+
+	// A server that lost the job can't save anything.
+	err = Now(t.Context(), db, "test", "a", time.Minute, func(ctx context.Context, lease *Lease) error {
+		_, err := db.Exec(ctx, "UPDATE jobs SET attempt = attempt + 1, leased_until = now() + interval '1 hour'")
+		require.NoError(t, err)
+		return lease.InTx(ctx, func(pgx.Tx) error { t.Error("it saves"); return nil })
+	})
+	require.Error(t, err)
+	_, _, leased = jobRow(t, db)
+	assert.True(t, leased, "the other one keeps it")
+}

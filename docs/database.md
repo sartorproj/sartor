@@ -62,7 +62,9 @@ There is no flag for it, since the arguments of a process are visible to others.
 
 **Backup.** Back it up like any other database, and keep [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) somewhere else. After a restore, check the API keys: one that was revoked after the backup is valid again. Recommendations and pull requests that are still in the status of a Tailoring are copied again.
 
-For clusters with an [agent](agent.md), Sartor notices by itself that the database is older than what it did last. Such a cluster has the problem `databaseRestored`, and Sartor writes nothing to Git for it. It can't notice this if the agent was reinstalled without its Secret `sartor-agent-identity`. An agent that registered after the backup needs a new token.
+For clusters with an [agent](agent.md), Sartor notices by itself that the database is older than what it did last. Such a cluster has the problem `databaseRestored`. Sartor then compares each of its Tailorings with Git, and writes nothing for one before that. Pull requests that were opened, merged or closed after the backup, also with `sartor-ignore`, are found that way. The problem goes away by itself when everything is compared, which needs `--enable-analysis` and access to Git. Policies, overrides and revoked certificates are those of the backup.
+
+It can't notice this if the agent was reinstalled without its Secret `sartor-agent-identity`, or is older than the server. An agent that registered after the backup needs a new token.
 
 **Going back.** Remove `SARTOR_DATABASE_URL`. The keys in the database stop working then. If there are no keys in the Secret either, the API is open again.
 
@@ -95,6 +97,6 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdef
 
 - **The first key turns authentication on,** and so do [agents](agent.md). From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
 - **A revoked or expired key** is refused at once by all replicas.
-- **A key for some clusters** only works with the API v2, which leaves out all other clusters. The API v1 and MCP answer `403`.
+- **A key for some clusters** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out all other clusters. The API v1 answers `403`.
 - **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.
 - **A proxy that adds a key to requests** can limit it with the header `X-Sartor-Max-Role: viewer`. The header can only take rights away. Make the proxy overwrite one that the client sent.

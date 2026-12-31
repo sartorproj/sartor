@@ -24,13 +24,11 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
-	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -238,26 +236,9 @@ func (s ownStore) Tailorings(ctx context.Context, f store.Filter) ([]autoscaling
 	var out []autoscalingv1alpha1.Tailoring
 	for _, key := range order {
 		t := items[key].tailoring
-		if key.cluster == own && (f.Namespace == "" || f.Namespace == key.Namespace) &&
-			(f.Labels == nil || f.Labels.Matches(labels.Set(t.Labels))) {
+		if key.cluster == own && f.Matches(t) {
 			out = append(out, *t.DeepCopy())
 		}
 	}
 	return out, nil
-}
-
-// CheckWrites implements service.WriteChecker.
-func (s ownStore) CheckWrites(ctx context.Context) error {
-	return s.fleet.CheckWrites(ctx, s.fleet.Cluster)
-}
-
-// CheckWrites returns a *service.RecommendOnlyError when the Tailorings in this
-// cluster are analyzed here.
-func (f *Fleet) CheckWrites(ctx context.Context, cluster string) error {
-	if cluster == f.Cluster {
-		if _, _, own, err := f.known(ctx); err != nil || own == 0 {
-			return err
-		}
-	}
-	return &service.RecommendOnlyError{Cluster: cluster}
 }

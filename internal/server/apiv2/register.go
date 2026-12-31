@@ -19,6 +19,7 @@ package apiv2
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -66,6 +67,9 @@ func (h *handler) registrar(ctx context.Context, cluster string) error {
 }
 
 func clusterProblem(err error) error {
+	if wrong := (*clusters.NameError)(nil); errors.As(err, &wrong) {
+		return invalid(strings.ToUpper(err.Error()[:1]) + err.Error()[1:])
+	}
 	return knownProblem(err, []known{
 		{clusters.ErrExists, http.StatusConflict, auth.CodeClusterExists},
 		{clusters.ErrUnknown, http.StatusNotFound, auth.CodeNotFound},
@@ -83,9 +87,6 @@ func lifetimeOf(minutes *int) (time.Duration, error) {
 func (h *handler) CreateCluster(ctx context.Context, r CreateClusterRequestObject) (CreateClusterResponseObject, error) {
 	if err := h.registrar(ctx, ""); err != nil {
 		return nil, err
-	}
-	if err := clusters.CheckName(r.Body.Name); err != nil {
-		return nil, invalid(strings.ToUpper(err.Error()[:1]) + err.Error()[1:])
 	}
 	if source := r.Body.MetricsSource; source != nil && !source.Valid() {
 		return nil, invalid("metricsSource must be central or agent")

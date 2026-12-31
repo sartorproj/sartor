@@ -41,6 +41,9 @@ type Handler struct {
 	client     client.Client
 	calculator *recommender.Calculator
 	audit      *audit.Log
+	// fleet has the Tailorings of all clusters for MCP. The API v1 knows only the
+	// cluster the server runs in. It is nil without server mode.
+	fleet *fleet.Fleet
 }
 
 // NewHandler creates a new API Handler that reads the cluster of c.
@@ -56,10 +59,11 @@ func NewHandler(c client.Client) *Handler {
 // with its caches and limits.
 func (h *Handler) Service() *service.Service { return h.service }
 
-// SetFleet takes the Tailorings from where f keeps them, unless it is nil.
+// SetFleet takes the Tailorings from where f keeps them, unless it is nil. Call it
+// before MCPHandler.
 func (h *Handler) SetFleet(f *fleet.Fleet) {
 	if f != nil {
-		h.service.Store = f.OwnStore()
+		h.service.Store, h.fleet = f.OwnStore(), f
 	}
 }
 

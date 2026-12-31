@@ -37,6 +37,11 @@ type Filter struct {
 	Labels    labels.Selector
 }
 
+// Matches tells whether f selects t.
+func (f Filter) Matches(t *autoscalingv1alpha1.Tailoring) bool {
+	return (f.Namespace == "" || f.Namespace == t.Namespace) && (f.Labels == nil || f.Labels.Matches(labels.Set(t.Labels)))
+}
+
 // Store is where the state of Sartor is kept. For an error of a method that
 // reads one object, apierrors.IsNotFound tells whether the object is missing.
 type Store interface {

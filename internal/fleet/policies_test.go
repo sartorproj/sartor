@@ -42,11 +42,12 @@ func (f *fixture) policy(name, body string) {
 	require.NoError(f.t, err)
 }
 
-func (f *fixture) override(cluster, name, body string) {
+// override saves one for the workload api in the cluster east.
+func (f *fixture) override(body string) {
 	f.t.Helper()
 	var c policies.OverrideContent
 	require.NoError(f.t, json.Unmarshal([]byte(body), &c), body)
-	w := policies.Workload{Cluster: cluster, Namespace: appNamespace, Group: groupApps, Kind: "Deployment", Name: name}
+	w := policies.Workload{Cluster: "east", Namespace: appNamespace, Group: groupApps, Kind: "Deployment", Name: "api"}
 	_, _, err := policies.NewStore(f.db).PutOverride(f.t.Context(), w, policies.Condition{}, c)
 	require.NoError(f.t, err)
 }
@@ -156,7 +157,7 @@ func TestPolicies_Settings(t *testing.T) {
 				objects = append(objects, tt.profile)
 			}
 			if tt.override != "" {
-				f.override("east", "api", tt.override)
+				f.override(tt.override)
 			}
 			s := f.analyzedOnce(objects...)
 			assert.Equal(t, tt.cpu, cpuRequest(t, s))
@@ -199,7 +200,7 @@ func TestPolicies_Blocks(t *testing.T) {
 				f.policy(name, body)
 			}
 			if tt.override != "" {
-				f.override("east", "api", tt.override)
+				f.override(tt.override)
 			}
 			s := f.analyzedOnce(append(tt.objects, tailoring("api"))...)
 			c := readyCondition(t, s)

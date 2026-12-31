@@ -218,3 +218,41 @@ func (l *Lease) release(ctx context.Context, next time.Duration) error {
 	}
 	return err
 }
+
+// Errors of Now.
+var (
+	ErrBusy    = errors.New("a server does this job at the moment")
+	ErrMissing = errors.New("there is no such job")
+)
+
+// Now runs fn as the only one who has the job of this kind with key. When the job
+// is due doesn't change. It doesn't wait for another server, which is ErrBusy.
+func Now(ctx context.Context, db *database.DB, kind, key string, timeout time.Duration, fn func(context.Context, *Lease) error) error {
+	var lease *Lease
+	err := db.Query(ctx, func(rows pgx.Rows) error {
+		lease = &Lease{db: db}
+		return rows.Scan(&lease.id, &lease.attempt, &lease.failures, &lease.version, &lease.Key, &lease.Cluster)
+	}, `UPDATE jobs SET attempt = attempt + 1, leased_until = now() + $3
+		WHERE kind = $1 AND key = $2 AND cluster_id IS NOT NULL AND (leased_until IS NULL OR leased_until <= now())
+		RETURNING id, attempt, failures, version, key, cluster_id`, kind, key, timeout)
+	if err != nil {
+		return err
+	}
+	if lease == nil {
+		found := false
+		err := db.Query(ctx, func(pgx.Rows) error { found = true; return nil }, "SELECT FROM jobs WHERE kind = $1 AND key = $2", kind, key)
+		switch {
+		case err != nil:
+			return err
+		case found:
+			return ErrBusy
+		}
+		return ErrMissing
+	}
+	err = run(ctx, Kind{Timeout: timeout, Run: fn}, lease)
+	give, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	// If that fails, others wait until the time of the lease is over. What fn did is done.
+	_, _ = db.Exec(give, "UPDATE jobs SET leased_until = NULL WHERE id = $1 AND attempt = $2", lease.id, lease.attempt)
+	return err
+}

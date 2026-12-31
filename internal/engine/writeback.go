@@ -169,7 +169,7 @@ func (e *Engine) prepareWriteBack(
 			tailoring.Status.ObservedTarget, tailoring.TargetIdentity())
 	}
 	cluster, open := e.ClusterName, ""
-	if e.GitLog != nil {
+	if e.ClusterName != "" {
 		open = openBranch(tailoring, atelier)
 	}
 	if e.LikeController && (open == "" || open == controllerBranch(tailoring, atelier)) {

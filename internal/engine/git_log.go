@@ -200,24 +200,25 @@ const (
 )
 
 var (
-	notInBranch = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
-	badInBranch = regexp.MustCompile(`\.\.|\.lock$|\.$`)
+	notInBranch = regexp.MustCompile(`[^a-z0-9._-]+`)
+	badInBranch = regexp.MustCompile(`^[.-]|\.\.|\.lock$|\.$`)
 )
 
 // branchOf returns the branch for the workload t in a cluster, without the prefix
-// of the Atelier. The names in it can't have an underscore, so no two workloads
-// have the same one. One that Git would refuse is shortened and gets a hash.
+// of the Atelier. No two workloads have the same one, also where upper and lower case
+// are the same. What isn't clear or would be refused by Git gets a hash.
 func branchOf(cluster string, t writer.TargetName) string {
 	parts := []string{cluster, t.Namespace, strings.ToLower(t.Kind), t.Name}
 	if t.Component != "" {
 		parts = append(parts, t.Component)
 	}
 	whole := strings.Join(parts, "_")
-	name := notInBranch.ReplaceAllString(whole, "-")
-	if name == whole && len(name) <= maxBranch && !badInBranch.MatchString(name) {
+	name := notInBranch.ReplaceAllString(strings.ToLower(whole), "-")
+	if name == whole && len(name) <= maxBranch && !badInBranch.MatchString(name) && strings.Count(name, "_") == len(parts)-1 {
 		return name
 	}
-	sum := sha256.Sum256([]byte(whole))
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	name = strings.ReplaceAll(name[:min(len(name), maxBranch-branchHash-1)], "..", "-")
+	name = strings.TrimLeft(name, ".-")
 	return name + "-" + hex.EncodeToString(sum[:])[:branchHash]
 }

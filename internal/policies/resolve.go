@@ -92,6 +92,7 @@ const (
 	BlockWritesDisabled     = "writesDisabled"
 	BlockClusterUnavailable = "clusterUnavailable"
 	BlockControllerRunning  = "controllerRunning"
+	BlockNoTailoring        = "noTailoring"
 )
 
 // AnnotationWriteBack on a workload or its namespace stops all pull requests for

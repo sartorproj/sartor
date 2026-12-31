@@ -1423,7 +1423,7 @@ components:
             a controller in the cluster keeps the server from analyzing it, `controllerUnknown` when the agent can't
             tell whether there is one, `metricsUnavailable` when the usage of the workloads can't be read, for example because
             the metrics label is wrong, or `databaseRestored` when the database is older than what Sartor did last for the
-            cluster, which keeps it from writing to Git.
+            cluster. It then compares each Tailoring with Git before it writes, and removes the problem when that is done.
         message: {type: string}
         count: {type: integer, format: int64}
         firstAt: {type: string, format: date-time}
@@ -1470,8 +1470,11 @@ components:
         name:
           type: string
           description: |
-            How Sartor calls the cluster. It can't be changed. If your metrics have a
-            cluster label, use its value.
+            How Sartor calls the cluster. It can't be changed. At most 63 lower case
+            letters, digits, `-` and `.`, beginning and ending with a letter or digit.
+            A cluster that Sartor already knows, for example from a Tailoring, keeps
+            its name, whatever that is. If your metrics have a cluster label with
+            another value, set `metricsLabel`.
         metricsSource: {$ref: "#/components/schemas/MetricsSource"}
         metricsLabel:
           type: string
@@ -1888,7 +1891,11 @@ components:
           description: Whether it can be written to Git now.
         notApplicableReason:
           type: string
-          description: Such as `paused`, or `recommendOnly` when the server analyzes the cluster, which doesn't write to Git yet.
+          description: |
+            Such as `paused`, or `recommendOnly` when the server analyzes the cluster and
+            doesn't write to Git. What stopped the last analysis from writing is also
+            here: `optedOut`, `guardrailConflict`, `namespaceUnknown`, `superseded` or
+            `controllerPullRequest`.
         notApplicableMessage: {type: string}
         pullRequest: {$ref: "#/components/schemas/PullRequest"}
         explanation:
@@ -2683,6 +2690,7 @@ components:
                       `paused` by its Tailoring or override, `recommendOnly` by a
                       policy, `guardrailConflict` when no value fits all guardrails,
                       `noFile` when Sartor doesn't know the file in Git,
+                      `noTailoring` because only workloads with one are analyzed,
                       `writesDisabled` for this server, `ignored` by the label
                       of the last pull request, `clusterUnavailable`,
                       or `controllerRunning` while a controller in a cluster does the

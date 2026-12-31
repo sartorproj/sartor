@@ -35,7 +35,6 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
-	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -161,7 +160,7 @@ func TestOwnStore(t *testing.T) {
 		assert.Empty(t, item.Spec.Target.Cluster)
 		return item.Status.PRUrl
 	}
-	writes := own.(service.WriteChecker)
+	writes := server.AllStore(func(context.Context, *autoscalingv1alpha1.Tailoring) bool { return true })
 	assert.Equal(t, "of the controller", message())
 	require.NoError(t, writes.CheckWrites(t.Context()))
 
@@ -203,5 +202,5 @@ func TestOwnStore_DatabaseAway(t *testing.T) {
 	require.ErrorIs(t, err, database.ErrUnavailable)
 	_, err = own.Tailoring(t.Context(), types.NamespacedName{Namespace: appNamespace, Name: "api"})
 	require.ErrorIs(t, err, database.ErrUnavailable)
-	require.ErrorIs(t, own.(service.WriteChecker).CheckWrites(t.Context()), database.ErrUnavailable)
+	require.ErrorIs(t, own.(ownStore).fleet.CheckWrites(t.Context(), "server"), database.ErrUnavailable)
 }

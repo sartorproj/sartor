@@ -540,7 +540,7 @@ type AgentCollector struct {
 
 // AgentProblem defines model for AgentProblem.
 type AgentProblem struct {
-	// Code `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when a controller in the cluster keeps the server from analyzing it, `controllerUnknown` when the agent can't tell whether there is one, `metricsUnavailable` when the usage of the workloads can't be read, for example because the metrics label is wrong, or `databaseRestored` when the database is older than what Sartor did last for the cluster, which keeps it from writing to Git.
+	// Code `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when a controller in the cluster keeps the server from analyzing it, `controllerUnknown` when the agent can't tell whether there is one, `metricsUnavailable` when the usage of the workloads can't be read, for example because the metrics label is wrong, or `databaseRestored` when the database is older than what Sartor did last for the cluster. It then compares each Tailoring with Git before it writes, and removes the problem when that is done.
 	Code    string    `json:"code"`
 	Count   int64     `json:"count"`
 	FirstAt time.Time `json:"firstAt"`
@@ -1247,8 +1247,11 @@ type NewCluster struct {
 	// takes the agent if it has a backend.
 	MetricsSource *MetricsSource `json:"metricsSource,omitempty"`
 
-	// Name How Sartor calls the cluster. It can't be changed. If your metrics have a
-	// cluster label, use its value.
+	// Name How Sartor calls the cluster. It can't be changed. At most 63 lower case
+	// letters, digits, `-` and `.`, beginning and ending with a letter or digit.
+	// A cluster that Sartor already knows, for example from a Tailoring, keeps
+	// its name, whatever that is. If your metrics have a cluster label with
+	// another value, set `metricsLabel`.
 	Name string `json:"name"`
 
 	// TokenMinutes For how many minutes the token can be used.
@@ -1457,7 +1460,10 @@ type Recommendation struct {
 	Explanation          *autoscalingv1alpha1.RecommendationExplanation `json:"explanation,omitempty"`
 	NotApplicableMessage *string                                        `json:"notApplicableMessage,omitempty"`
 
-	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster, which doesn't write to Git yet.
+	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster and
+	// doesn't write to Git. What stopped the last analysis from writing is also
+	// here: `optedOut`, `guardrailConflict`, `namespaceUnknown`, `superseded` or
+	// `controllerPullRequest`.
 	NotApplicableReason *string `json:"notApplicableReason,omitempty"`
 
 	// PullRequest The last pull or merge request for the workload.

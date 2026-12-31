@@ -401,6 +401,9 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
 	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil}
+	if opts.fleet != nil {
+		keys.ByCluster = mcpPath
+	}
 	return api.WrapHandler(mux, keys, opts.corsOrigins)
 }
 
