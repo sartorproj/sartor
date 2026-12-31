@@ -1,0 +1,351 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package apply
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"sync"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
+
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+)
+
+const (
+	maxClockDifference = 5 * time.Minute
+	maxStartBefore     = 24 * time.Hour
+	maxContainers      = 50
+	maxWorkloads       = 200
+	// maxRecord keeps a record small enough for Kubernetes and for the server.
+	maxRecord  = 512 * 1024
+	maxName    = 200
+	maxMessage = 500
+)
+
+var (
+	idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+	// patience is how often a record is written again that somebody else has changed. A
+	// stop has to get through.
+	patience = wait.Backoff{Steps: 30, Duration: 10 * time.Millisecond, Factor: 1.3, Jitter: 0.5, Cap: time.Second}
+)
+
+// modify changes a record, and starts again if somebody else was faster.
+func (a *Applier) modify(ctx context.Context, namespace string, change func(*autoscalingv1alpha1.AppliedResources) error) error {
+	err := retry.RetryOnConflict(patience, func() error {
+		record, err := a.record(ctx, namespace)
+		if err != nil {
+			return err
+		}
+		if err := change(record); err != nil {
+			return err
+		}
+		if data, err := json.Marshal(record); err != nil || len(data) > maxRecord {
+			return cmp.Or(err, errors.New("the namespace has too many changes"))
+		}
+		return a.save(ctx, record)
+	})
+	a.nudge()
+	return err
+}
+
+func (a *Applier) forUs(clusterUID, namespace string) error {
+	switch {
+	case clusterUID != a.ClusterUID:
+		return errors.New("the message is for another cluster")
+	case !slices.Contains(a.Namespaces, namespace):
+		return fmt.Errorf("the agent doesn't change pods in the namespace %.64q", namespace)
+	}
+	return nil
+}
+
+func checkRef(r *agentv1.WorkloadRef) error {
+	switch {
+	case !slices.Contains([]string{kindDeployment, kindStatefulSet, kindDaemonSet}, r.GetKind()):
+		return fmt.Errorf("workloads of the kind %.64q can't be changed", r.GetKind())
+	case len(r.GetName()) > maxName || len(validation.IsDNS1123Subdomain(r.GetName())) > 0:
+		return errors.New("the name of the workload isn't valid, or too long")
+	case r.GetUid() == "" || len(r.GetUid()) > 64:
+		return errors.New("the message has no valid uid of the workload")
+	}
+	return nil
+}
+
+// Apply stores a change, and answers before anything happens. The server isn't trusted
+// more than necessary: all that can be checked here is checked again.
+func (a *Applier) Apply(ctx context.Context, m *agentv1.ApplyChange) error {
+	ref := m.GetWorkload()
+	if err := errors.Join(a.forUs(m.GetClusterUid(), ref.GetNamespace()), checkRef(ref)); err != nil {
+		return err
+	}
+	if p := a.problem(ref.GetNamespace()); p != nil {
+		return errors.New(p.Message)
+	}
+	now := a.now()
+	if err := checkTimes(m, now); err != nil {
+		return err
+	}
+	if !idPattern.MatchString(m.GetChange()) || m.GetRevision() <= 0 {
+		return errors.New("the change has no valid id or revision")
+	}
+	w, err := a.workload(ctx, ref.GetKind(), ref.GetNamespace(), ref.GetName())
+	if err != nil {
+		return err
+	}
+	if w == nil || string(w.uid) != ref.GetUid() {
+		return errors.New("the workload doesn't exist any more")
+	}
+	cs, err := a.containers(w, m.GetContainers())
+	if err != nil {
+		return err
+	}
+	if o, err := a.readObstacle(ctx, w); err != nil {
+		return err
+	} else if o != nil {
+		return errors.New(o.message)
+	}
+	entry := autoscalingv1alpha1.AppliedWorkload{
+		UID: ref.GetUid(), Change: m.GetChange(), Revision: m.GetRevision(),
+		Phase: autoscalingv1alpha1.AppliedChecking, Since: metav1.NewTime(now), StartBefore: metav1.NewTime(m.GetStartBefore().AsTime()),
+		Containers: cs,
+	}
+	return a.modify(ctx, ref.GetNamespace(), func(r *autoscalingv1alpha1.AppliedResources) error {
+		switch {
+		case r.Stopped:
+			return errors.New("all changes in this namespace are stopped")
+		case r.Paused:
+			return errors.New("all changes in this namespace are paused")
+		}
+		old, exists := r.Workloads[w.key()]
+		switch {
+		case !exists && len(r.Workloads) >= maxWorkloads:
+			return fmt.Errorf("the namespace already has %d changed workloads", maxWorkloads)
+		case !exists:
+		case old.Change == entry.Change && old.Revision == entry.Revision:
+			return repeated(&old, &entry)
+		default:
+			if err := replace(&old, &entry); err != nil {
+				return err
+			}
+		}
+		if r.Workloads == nil {
+			r.Workloads = map[string]autoscalingv1alpha1.AppliedWorkload{}
+		}
+		r.Workloads[w.key()] = *entry.DeepCopy()
+		return nil
+	})
+}
+
+func checkTimes(m *agentv1.ApplyChange, now time.Time) error {
+	if m.GetSentAt().CheckValid() != nil || m.GetStartBefore().CheckValid() != nil {
+		return errors.New("the message has no valid times")
+	}
+	before := m.GetStartBefore().AsTime()
+	switch d := now.Sub(m.GetSentAt().AsTime()); {
+	case d.Abs() > maxClockDifference:
+		return fmt.Errorf("the message is from %s ago: it is too old, or a clock is wrong", d.Round(time.Second))
+	case !before.After(now):
+		return errors.New("the time in which the change could begin is over")
+	case before.Sub(now) > maxStartBefore+maxClockDifference:
+		return fmt.Errorf("a change has to begin within %s", maxStartBefore)
+	}
+	return nil
+}
+
+// containers checks the values of a change against the workload and the limits.
+func (a *Applier) containers(w *workload, changes []*agentv1.ContainerChange) (containers, error) {
+	if len(changes) == 0 || len(changes) > maxContainers {
+		return nil, fmt.Errorf("a change has to be for 1 to %d containers", maxContainers)
+	}
+	out := containers{}
+	var errs []error
+	for _, c := range changes {
+		name := c.GetName()
+		live, ok := templateValues(&w.template, name)
+		if _, twice := out[name]; !ok || twice {
+			return nil, fmt.Errorf("the workload has no container %.64q, or it is there twice", name)
+		}
+		template, err1 := parse(c.GetTemplate())
+		from, err2 := parse(c.GetFrom())
+		to, err3 := parse(c.GetTo())
+		if err := errors.Join(err1, err2, err3); err != nil {
+			errs = append(errs, fmt.Errorf("container %s: %w", name, err))
+			continue
+		}
+		if !equal(template, live) {
+			errs = append(errs, fmt.Errorf("container %s: the workload has other values now: %s", name, text(live)))
+			continue
+		}
+		template = effective(live, w.ranges)
+		to = filled(to, template)
+		if err := a.Limits.check(from, to); err != nil {
+			errs = append(errs, fmt.Errorf("container %s: %w", name, err))
+		}
+		out[name] = autoscalingv1alpha1.AppliedContainer{Template: template, From: from, To: to}
+	}
+	return out, errors.Join(errs...)
+}
+
+// repeated is the answer to a change that is there already.
+func repeated(old, entry *autoscalingv1alpha1.AppliedWorkload) error {
+	if old.Phase != autoscalingv1alpha1.AppliedUndoing && old.Phase != autoscalingv1alpha1.AppliedUndone && !sameContainers(old.Containers, entry.Containers) {
+		return errors.New("the change is there already, with other values")
+	}
+	return nil
+}
+
+// replace prepares a change that comes after another one of the same workload. New pods
+// keep getting the values from before until the new ones have been tried.
+func replace(old, entry *autoscalingv1alpha1.AppliedWorkload) error {
+	switch {
+	case entry.Revision <= old.Revision:
+		return fmt.Errorf("the workload has a change with the revision %d already", old.Revision)
+	case !final(old.Phase) && old.Phase != autoscalingv1alpha1.AppliedWaiting && old.Phase != autoscalingv1alpha1.AppliedWatching:
+		return fmt.Errorf("the change %s of the workload isn't finished", old.Change)
+	case old.UID != entry.UID:
+		return nil
+	}
+	carry := old.Active
+	for name, o := range old.Containers {
+		c, ok := entry.Containers[name]
+		if !ok {
+			if old.Active {
+				return fmt.Errorf("the change has to include the container %s, which has other values than the workload", name)
+			}
+			continue
+		}
+		carry = carry && equal(c.Template, o.Template)
+		c.Earlier = remember(o.Earlier, o.From, o.To)
+		entry.Containers[name] = c
+	}
+	if !carry {
+		return nil
+	}
+	entry.Active = true
+	for name, c := range entry.Containers {
+		c.NewPods = cmp.Or(old.Containers[name].NewPods, &c.Template).DeepCopy()
+		entry.Containers[name] = c
+	}
+	return nil
+}
+
+// Undo takes a change back.
+func (a *Applier) Undo(ctx context.Context, m *agentv1.UndoChange) error {
+	ref := m.GetWorkload()
+	if err := errors.Join(a.forUs(m.GetClusterUid(), ref.GetNamespace()), checkRef(ref)); err != nil {
+		return err
+	}
+	return a.modify(ctx, ref.GetNamespace(), func(r *autoscalingv1alpha1.AppliedResources) error {
+		k := key(ref.GetKind(), ref.GetName())
+		e, ok := r.Workloads[k]
+		if !ok || e.Change != m.GetChange() || e.UID != ref.GetUid() {
+			return errors.New("the workload has no such change")
+		}
+		undo(&e, m.GetOnlyMore(), cmp.Or(short(m.GetMessage()), "The change was undone."), a.now())
+		r.Workloads[k] = e
+		return nil
+	})
+}
+
+func short(s string) string {
+	if r := []rune(s); len(r) > maxMessage {
+		return string(r[:maxMessage])
+	}
+	return s
+}
+
+func undo(e *autoscalingv1alpha1.AppliedWorkload, onlyMore bool, message string, now time.Time) {
+	switch e.Phase {
+	case autoscalingv1alpha1.AppliedSuperseded:
+		return // The workload has its own values.
+	case autoscalingv1alpha1.AppliedUndoing, autoscalingv1alpha1.AppliedUndone:
+		if onlyMore || !e.OnlyMore {
+			return // It is done, or going on.
+		}
+	}
+	reason := reasonPersonUndo
+	if onlyMore {
+		reason = reasonServerUndo
+	}
+	began := e.StartedAt != nil
+	takeBack(e, onlyMore, false)
+	e.Phase, e.Since, e.Reason, e.Message = autoscalingv1alpha1.AppliedUndoing, metav1.NewTime(now), reason, message
+	if !began {
+		e.Phase = autoscalingv1alpha1.AppliedUndone
+	}
+}
+
+// Brake pauses, stops, or lets changes go on.
+func (a *Applier) Brake(ctx context.Context, m *agentv1.SetBrake) error {
+	namespaces := []string{m.GetNamespace()}
+	if m.GetNamespace() == "" {
+		namespaces = a.Namespaces
+	}
+	if err := a.forUs(m.GetClusterUid(), namespaces[0]); err != nil {
+		return err
+	}
+	if !idPattern.MatchString(m.GetBrakeId()) || m.GetBrakeId() == pausedByAgent {
+		return errors.New("the message has no valid id")
+	}
+	set := map[agentv1.Brake]func(*autoscalingv1alpha1.AppliedResources){
+		agentv1.Brake_BRAKE_NONE: func(r *autoscalingv1alpha1.AppliedResources) {
+			r.Paused, r.PausedBy, r.UndoneAt = false, "", nil
+		},
+		agentv1.Brake_BRAKE_PAUSE: func(r *autoscalingv1alpha1.AppliedResources) {
+			r.Paused, r.PausedBy = true, m.GetBrakeId()
+		},
+		agentv1.Brake_BRAKE_STOP: func(r *autoscalingv1alpha1.AppliedResources) {
+			if !r.Stopped {
+				r.Stopped, r.StoppedBy = true, m.GetBrakeId()
+			}
+		},
+	}[m.GetBrake()]
+	if set == nil {
+		return errors.New("the agent doesn't know what to do")
+	}
+	errs := make([]error, len(namespaces))
+	var wg sync.WaitGroup
+	for i, namespace := range namespaces {
+		wg.Go(func() {
+			err := a.modify(ctx, namespace, func(r *autoscalingv1alpha1.AppliedResources) error {
+				if m.GetBrake() != agentv1.Brake_BRAKE_STOP && r.StoppedBy != "" {
+					r.Stopped, r.StoppedBy = false, ""
+				}
+				set(r)
+				if m.GetBrake() != agentv1.Brake_BRAKE_STOP && r.Stopped {
+					errs[i] = fmt.Errorf("%s: somebody has stopped the changes in the cluster, and only they can end that", namespace)
+				}
+				return nil
+			})
+			if err != nil {
+				errs[i] = fmt.Errorf("%s: %w", namespace, err)
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}

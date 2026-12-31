@@ -1,0 +1,239 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package apply
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const (
+	kindDeployment  = "Deployment"
+	kindStatefulSet = "StatefulSet"
+	kindDaemonSet   = "DaemonSet"
+)
+
+// workload is one as it is in the cluster now.
+type workload struct {
+	kind, namespace, name string
+	uid                   types.UID
+	annotations           map[string]string
+	template              corev1.PodSpec
+	selector              *metav1.LabelSelector
+	// wanted is how many pods there should be.
+	wanted int32
+	// rolling is true while a new version of it is rolled out.
+	rolling bool
+	// rejected says since when pods can't be created, and why.
+	rejected       time.Time
+	rejectedReason string
+	// missing is true when there are fewer pods than there should be, and nothing is
+	// known to be in their way.
+	missing bool
+	pods    []corev1.Pod
+	ranges  []corev1.LimitRange
+	// failing are nodes that don't work, as far as the agent can see them.
+	failing map[string]bool
+	// quotas and obstacle are only read before a change begins.
+	quotas   []corev1.ResourceQuota
+	obstacle *obstacle
+}
+
+// obstacle is why a change can't begin. When it is final, waiting doesn't help.
+type obstacle struct {
+	reason, message string
+	final           bool
+}
+
+// key is the name in the record, which the admission policy finds as well.
+func key(kind, name string) string { return kind + "/" + name }
+
+func (w *workload) key() string { return key(w.kind, w.name) }
+
+// effective returns what a new pod gets without a change.
+func (w *workload) effective(container string) (values, bool) {
+	v, ok := templateValues(&w.template, container)
+	return effective(v, w.ranges), ok
+}
+
+// revision is that of the pods, or empty when they have different ones.
+func (w *workload) revision() string {
+	var out string
+	for i := range w.pods {
+		r := podRevision(&w.pods[i])
+		if out != "" && r != out {
+			return ""
+		}
+		out = r
+	}
+	return out
+}
+
+func podRevision(p *corev1.Pod) string {
+	return cmp.Or(p.Labels[appsv1.DefaultDeploymentUniqueLabelKey], p.Labels[appsv1.ControllerRevisionHashLabelKey])
+}
+
+// reader reads what there is now. It has no cache, because a decision needs the latest.
+type reader struct{ client.Client }
+
+func byName(name string) client.ListOption {
+	return client.MatchingFields{metav1.ObjectNameField: name}
+}
+
+// workload returns nil when there is none. It is a list, because the agent has no
+// permission to read a single one.
+func (r reader) workload(ctx context.Context, kind, namespace, name string) (*workload, error) {
+	in := []client.ListOption{client.InNamespace(namespace), byName(name)}
+	w := &workload{kind: kind, namespace: namespace, name: name}
+	switch kind {
+	case kindDeployment:
+		var list appsv1.DeploymentList
+		if err := r.List(ctx, &list, in...); err != nil || len(list.Items) == 0 {
+			return nil, err
+		}
+		w.fromDeployment(&list.Items[0])
+	case kindStatefulSet:
+		var list appsv1.StatefulSetList
+		if err := r.List(ctx, &list, in...); err != nil || len(list.Items) == 0 {
+			return nil, err
+		}
+		w.fromStatefulSet(&list.Items[0])
+	case kindDaemonSet:
+		var list appsv1.DaemonSetList
+		if err := r.List(ctx, &list, in...); err != nil || len(list.Items) == 0 {
+			return nil, err
+		}
+		w.fromDaemonSet(&list.Items[0])
+	default:
+		return nil, fmt.Errorf("workloads of the kind %.64q can't be changed", kind)
+	}
+	var ranges corev1.LimitRangeList
+	if err := r.List(ctx, &ranges, client.InNamespace(namespace)); err != nil {
+		return nil, err
+	}
+	w.ranges = ranges.Items
+	return w, nil
+}
+
+func (w *workload) from(o *metav1.ObjectMeta, selector *metav1.LabelSelector, template *corev1.PodSpec) {
+	w.uid, w.annotations, w.selector, w.template = o.UID, o.Annotations, selector, *template
+}
+
+func (w *workload) fromDeployment(d *appsv1.Deployment) {
+	w.from(&d.ObjectMeta, d.Spec.Selector, &d.Spec.Template.Spec)
+	w.wanted = ptr.Deref(d.Spec.Replicas, 1)
+	w.rolling = d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedReplicas < d.Status.Replicas
+	for _, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {
+			w.rejected, w.rejectedReason = c.LastTransitionTime.Time, c.Message
+		}
+	}
+}
+
+func (w *workload) fromStatefulSet(s *appsv1.StatefulSet) {
+	w.from(&s.ObjectMeta, s.Spec.Selector, &s.Spec.Template.Spec)
+	w.wanted = ptr.Deref(s.Spec.Replicas, 1)
+	w.rolling = s.Status.ObservedGeneration < s.Generation || s.Status.CurrentRevision != s.Status.UpdateRevision
+	w.missing = s.Status.Replicas < w.wanted && s.Status.ReadyReplicas == s.Status.Replicas
+}
+
+func (w *workload) fromDaemonSet(d *appsv1.DaemonSet) {
+	w.from(&d.ObjectMeta, d.Spec.Selector, &d.Spec.Template.Spec)
+	w.wanted = d.Status.DesiredNumberScheduled
+	w.rolling = d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedNumberScheduled < w.wanted
+	w.missing = d.Status.CurrentNumberScheduled < w.wanted
+}
+
+// readPods adds the pods that the workload has made and that aren't on their way out.
+func (r reader) readPods(ctx context.Context, w *workload) error {
+	selector, err := metav1.LabelSelectorAsSelector(w.selector)
+	if err != nil {
+		return err
+	}
+	if selector.Empty() {
+		selector = labels.Nothing()
+	}
+	var list corev1.PodList
+	if err := r.List(ctx, &list, client.InNamespace(w.namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return err
+	}
+	w.pods = slices.DeleteFunc(list.Items, func(p corev1.Pod) bool { return !w.owns(&p) || finished(&p) || p.DeletionTimestamp != nil })
+	slices.SortFunc(w.pods, func(a, b corev1.Pod) int { return comparePods(a.Name, b.Name) })
+	return nil
+}
+
+func finished(p *corev1.Pod) bool {
+	return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+}
+
+// owns tells the pods of the workload from others with the same labels.
+func (w *workload) owns(p *corev1.Pod) bool {
+	c := metav1.GetControllerOf(p)
+	if c == nil {
+		return false
+	}
+	if w.kind == kindDeployment {
+		hash := p.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
+		return c.Kind == "ReplicaSet" && hash != "" && c.Name == w.name+"-"+hash
+	}
+	return c.Kind == w.kind && c.UID == w.uid
+}
+
+// comparePods puts the pod with the highest number first, which is the first that a
+// StatefulSet replaces.
+func comparePods(a, b string) int {
+	return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(b, a))
+}
+
+var vpas = schema.GroupVersionKind{Group: "autoscaling.k8s.io", Version: "v1", Kind: "VerticalPodAutoscalerList"}
+
+// autoscaler returns the name of a VerticalPodAutoscaler that changes the pods too.
+func (r reader) autoscaler(ctx context.Context, w *workload) (string, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(vpas)
+	if err := r.List(ctx, list, client.InNamespace(w.namespace)); err != nil {
+		if meta.IsNoMatchError(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	for _, v := range list.Items {
+		get := func(path ...string) string {
+			s, _, _ := unstructured.NestedString(v.Object, append([]string{"spec"}, path...)...)
+			return s
+		}
+		if get("targetRef", "kind") == w.kind && get("targetRef", "name") == w.name && get("updatePolicy", "updateMode") != "Off" {
+			return v.GetName(), nil
+		}
+	}
+	return "", nil
+}

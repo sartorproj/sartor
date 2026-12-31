@@ -63,16 +63,16 @@ spec:
       && (has(c.resources) && has(c.resources.limits) && 'memory' in c.resources.limits
         ? has(variables.changes[n].template.memoryLimit) && quantity(string(c.resources.limits['memory'])).compareTo(quantity(string(variables.changes[n].template.memoryLimit))) == 0
         : !has(variables.changes[n].template.memoryLimit))))
-  # What isn't set in "to" stays, so it has to be there or not be needed.
+  # What isn't set in "newPods" stays, so it has to be there or not be needed.
   - name: valid
     expression: >-
-      variables.changes.all(n,
-      (!has(variables.changes[n].to.cpuRequest) || quantity(string(variables.changes[n].to.cpuRequest)).isGreaterThan(quantity('0')))
-      && (!has(variables.changes[n].to.memoryRequest) || quantity(string(variables.changes[n].to.memoryRequest)).isGreaterThan(quantity('0')))
-      && (!has(variables.changes[n].to.cpuLimit) ? !has(variables.changes[n].template.cpuLimit)
-        : has(variables.changes[n].to.cpuRequest) && quantity(string(variables.changes[n].to.cpuRequest)).compareTo(quantity(string(variables.changes[n].to.cpuLimit))) <= 0)
-      && (!has(variables.changes[n].to.memoryLimit) ? !has(variables.changes[n].template.memoryLimit)
-        : has(variables.changes[n].to.memoryRequest) && quantity(string(variables.changes[n].to.memoryRequest)).compareTo(quantity(string(variables.changes[n].to.memoryLimit))) <= 0))
+      variables.changes.all(n, has(variables.changes[n].newPods)
+      && (!has(variables.changes[n].newPods.cpuRequest) || quantity(string(variables.changes[n].newPods.cpuRequest)).isGreaterThan(quantity('0')))
+      && (!has(variables.changes[n].newPods.memoryRequest) || quantity(string(variables.changes[n].newPods.memoryRequest)).isGreaterThan(quantity('0')))
+      && (!has(variables.changes[n].newPods.cpuLimit) ? !has(variables.changes[n].template.cpuLimit)
+        : has(variables.changes[n].newPods.cpuRequest) && quantity(string(variables.changes[n].newPods.cpuRequest)).compareTo(quantity(string(variables.changes[n].newPods.cpuLimit))) <= 0)
+      && (!has(variables.changes[n].newPods.memoryLimit) ? !has(variables.changes[n].template.memoryLimit)
+        : has(variables.changes[n].newPods.memoryRequest) && quantity(string(variables.changes[n].newPods.memoryRequest)).compareTo(quantity(string(variables.changes[n].newPods.memoryLimit))) <= 0))
   mutations:
   - patchType: ApplyConfiguration
     applyConfiguration:
@@ -84,12 +84,12 @@ spec:
             name: c.name,
             resources: Object.spec.containers.resources{
               requests: {
-                ?'cpu': has(variables.changes[c.name].to.cpuRequest) ? optional.of(string(variables.changes[c.name].to.cpuRequest)) : optional.none(),
-                ?'memory': has(variables.changes[c.name].to.memoryRequest) ? optional.of(string(variables.changes[c.name].to.memoryRequest)) : optional.none()
+                ?'cpu': has(variables.changes[c.name].newPods.cpuRequest) ? optional.of(string(variables.changes[c.name].newPods.cpuRequest)) : optional.none(),
+                ?'memory': has(variables.changes[c.name].newPods.memoryRequest) ? optional.of(string(variables.changes[c.name].newPods.memoryRequest)) : optional.none()
               },
               limits: {
-                ?'cpu': has(variables.changes[c.name].to.cpuLimit) ? optional.of(string(variables.changes[c.name].to.cpuLimit)) : optional.none(),
-                ?'memory': has(variables.changes[c.name].to.memoryLimit) ? optional.of(string(variables.changes[c.name].to.memoryLimit)) : optional.none()
+                ?'cpu': has(variables.changes[c.name].newPods.cpuLimit) ? optional.of(string(variables.changes[c.name].newPods.cpuLimit)) : optional.none(),
+                ?'memory': has(variables.changes[c.name].newPods.memoryLimit) ? optional.of(string(variables.changes[c.name].newPods.memoryLimit)) : optional.none()
               }
             }
           })}

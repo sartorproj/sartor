@@ -42,6 +42,11 @@ type stream = grpc.BidiStreamingClient[agentv1.ConnectRequest, agentv1.ConnectRe
 const (
 	// maxResults is how many results can wait to be written into a status.
 	maxResults = 64
+	// maxChanges is how many changes of pods can wait, and maxBrakes how many pauses and
+	// stops can be stored at once.
+	maxChanges, maxBrakes = 64, 16
+	// changeTime is how long storing one of them can take.
+	changeTime = time.Minute
 	// flushTime is how long the last answers have to leave when the agent stops.
 	flushTime = 2 * time.Second
 )
@@ -76,6 +81,10 @@ type session struct {
 	issued   chan *agentv1.CertificateIssued
 	marks    chan *agentv1.SetMark
 	results  chan *agentv1.TailoringStatus
+	// changes has what is done one after the other, and brakes has room for what can't
+	// wait for that.
+	changes chan func()
+	brakes  chan struct{}
 
 	mu      sync.Mutex
 	queries map[uint64]context.CancelFunc
@@ -94,6 +103,8 @@ func (a *Agent) serve(
 		resync:         make(chan struct{}, 1), settings: make(chan *agentv1.Settings, 1),
 		issued: make(chan *agentv1.CertificateIssued, 1), marks: make(chan *agentv1.SetMark, 1),
 		results:   make(chan *agentv1.TailoringStatus, maxResults),
+		changes:   make(chan func(), maxChanges),
+		brakes:    make(chan struct{}, maxBrakes),
 		queries:   map[uint64]context.CancelFunc{},
 		withNodes: a.options.Nodes != nil && slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityNodes),
 	}
@@ -108,7 +119,7 @@ func (a *Agent) serve(
 	defer a.presence.disconnected()
 
 	var wg sync.WaitGroup
-	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepIdentity, s.writeResults, s.collectNodes} {
+	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepIdentity, s.writeResults, s.collectNodes, s.makeChanges} {
 		wg.Go(func() {
 			if err := fn(); err != nil {
 				s.cancel(err)
@@ -179,6 +190,12 @@ func (s *session) receive(m *agentv1.ConnectResponse) error {
 		default:
 			go s.answerCommand(m.TailoringStatus.GetId(), errors.New("the agent has too many results to write"))
 		}
+	case *agentv1.ConnectResponse_ApplyChange:
+		s.change(m.ApplyChange.GetId(), func(ctx context.Context) error { return s.options.Changes.Apply(ctx, m.ApplyChange) })
+	case *agentv1.ConnectResponse_UndoChange:
+		s.change(m.UndoChange.GetId(), func(ctx context.Context) error { return s.options.Changes.Undo(ctx, m.UndoChange) })
+	case *agentv1.ConnectResponse_SetBrake:
+		s.brake(m.SetBrake)
 	}
 	return nil // Others are from a newer server.
 }
@@ -290,6 +307,59 @@ func (s *session) answerCommand(id uint64, err error) {
 		result.Error = err.Error()
 	}
 	_ = s.send(&agentv1.ConnectRequest{Message: &agentv1.ConnectRequest_CommandResult{CommandResult: result}})
+}
+
+var (
+	errNoChanges = errors.New("the agent doesn't change pods: set --apply-namespaces")
+	errBusy      = errors.New("the agent has too much to do, try again later")
+)
+
+// change stores a change after those that came before.
+func (s *session) change(id uint64, fn func(context.Context) error) {
+	if s.options.Changes == nil {
+		go s.answerCommand(id, errNoChanges)
+		return
+	}
+	select {
+	case s.changes <- func() { s.answerCommand(id, s.finish(fn)) }:
+	default:
+		go s.answerCommand(id, errBusy)
+	}
+}
+
+// brake pauses or stops at once, also when many changes wait.
+func (s *session) brake(m *agentv1.SetBrake) {
+	if s.options.Changes == nil {
+		go s.answerCommand(m.GetId(), errNoChanges)
+		return
+	}
+	select {
+	case s.brakes <- struct{}{}:
+		go func() {
+			defer func() { <-s.brakes }()
+			s.answerCommand(m.GetId(), s.finish(func(ctx context.Context) error { return s.options.Changes.Brake(ctx, m) }))
+		}()
+	default:
+		go s.answerCommand(m.GetId(), errBusy)
+	}
+}
+
+// finish lets something end that has begun, also when the connection is lost.
+func (s *session) finish(fn func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), changeTime)
+	defer cancel()
+	return fn(ctx)
+}
+
+func (s *session) makeChanges() error {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return nil
+		case fn := <-s.changes:
+			fn()
+		}
+	}
 }
 
 func (s *session) writeResults() error {

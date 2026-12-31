@@ -72,40 +72,22 @@ func quantityOf(s string) *resource.Quantity {
 	return &q
 }
 
-// values are "cpu request/cpu limit/memory request/memory limit".
-func values(s string) autoscalingv1alpha1.AppliedValues {
+// parsed reads "cpu request/cpu limit/memory request/memory limit".
+func parsed(s string) values {
 	p := strings.Split(s, "/")
-	return autoscalingv1alpha1.AppliedValues{
-		CPURequest: quantityOf(p[0]), CPULimit: quantityOf(p[1]), MemoryRequest: quantityOf(p[2]), MemoryLimit: quantityOf(p[3]),
-	}
+	return values{CPURequest: quantityOf(p[0]), CPULimit: quantityOf(p[1]), MemoryRequest: quantityOf(p[2]), MemoryLimit: quantityOf(p[3])}
 }
 
-func resourcesOf(s string) corev1.ResourceRequirements {
-	v := values(s)
-	out := corev1.ResourceRequirements{Requests: corev1.ResourceList{}, Limits: corev1.ResourceList{}}
-	set := func(l corev1.ResourceList, name corev1.ResourceName, q *resource.Quantity) {
-		if q != nil {
-			l[name] = *q
-		}
-	}
-	set(out.Requests, corev1.ResourceCPU, v.CPURequest)
-	set(out.Requests, corev1.ResourceMemory, v.MemoryRequest)
-	set(out.Limits, corev1.ResourceCPU, v.CPULimit)
-	set(out.Limits, corev1.ResourceMemory, v.MemoryLimit)
-	return out
-}
+func resourcesOf(s string) corev1.ResourceRequirements { return requirements(parsed(s)) }
 
-func text(r corev1.ResourceRequirements) string {
-	get := func(l corev1.ResourceList, name corev1.ResourceName) string {
-		if q, ok := l[name]; ok {
-			return q.String()
+func brief(v values) string {
+	show := func(q *resource.Quantity) string {
+		if q == nil {
+			return ""
 		}
-		return ""
+		return q.String()
 	}
-	return strings.Join([]string{
-		get(r.Requests, corev1.ResourceCPU), get(r.Limits, corev1.ResourceCPU),
-		get(r.Requests, corev1.ResourceMemory), get(r.Limits, corev1.ResourceMemory),
-	}, "/")
+	return strings.Join([]string{show(v.CPURequest), show(v.CPULimit), show(v.MemoryRequest), show(v.MemoryLimit)}, "/")
 }
 
 // podOf is a pod as the controller of a workload makes it. containers are name=values.
@@ -133,7 +115,8 @@ func entryOf(change string, containers map[string][2]string) autoscalingv1alpha1
 		Containers: map[string]autoscalingv1alpha1.AppliedContainer{},
 	}
 	for name, v := range containers {
-		e.Containers[name] = autoscalingv1alpha1.AppliedContainer{Template: values(v[0]), From: values(v[0]), To: values(v[1])}
+		to := parsed(v[1])
+		e.Containers[name] = autoscalingv1alpha1.AppliedContainer{Template: parsed(v[0]), From: parsed(v[0]), To: to, NewPods: &to}
 	}
 	return e
 }
@@ -164,7 +147,7 @@ func created(t *testing.T, c client.Client, pod *corev1.Pod, want []string, chan
 		defer func() { _ = c.Delete(context.Background(), p, client.GracePeriodSeconds(0)) }()
 		got := make([]string, 0, len(p.Spec.Containers))
 		for _, c := range p.Spec.Containers {
-			got = append(got, text(c.Resources))
+			got = append(got, brief(valuesOf(c.Resources)))
 		}
 		assert.Equal(t, want, got)
 		assert.Equal(t, change, p.Annotations[AnnotationChange])
@@ -298,7 +281,7 @@ func TestPolicy_BrokenRecords(t *testing.T) {
 	t.Run("unreadable", func(t *testing.T) {
 		require.NoError(t, put(t, entryOf("c", map[string][2]string{"app": {before, before}})))
 		record := &autoscalingv1alpha1.AppliedResources{ObjectMeta: metav1.ObjectMeta{Name: "applied", Namespace: "shop"}}
-		bad := `{"workloads":{"Deployment/cart":{"containers":{"app":{"to":{"cpuRequest":"a lot"}}}}}}`
+		bad := `{"workloads":{"Deployment/cart":{"containers":{"app":{"newPods":{"cpuRequest":"a lot"}}}}}}`
 		assert.Error(t, c.Patch(t.Context(), record, client.RawPatch("application/merge-patch+json", []byte(bad))))
 	})
 	t.Run("too many", func(t *testing.T) {

@@ -1,0 +1,118 @@
+# What --apply-namespaces needs besides the permissions in apply_role.yaml. Apply it with
+# "kubectl apply -f".
+# Gives new pods the requests and limits in the AppliedResources of their namespace. It
+# runs inside the Kubernetes API, version 1.36 or newer, also while the agent is away.
+#
+# It changes nothing but the cpu and memory of containers that are named there, and only
+# while the pod has exactly the values the change was made for. In every other case the
+# pod starts as it is.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: sartor-applied-resources
+spec:
+  paramKind:
+    apiVersion: autoscaling.sartorproj.io/v1alpha1
+    kind: AppliedResources
+  # A pod never waits for this. It only covers errors, so what the expressions produce
+  # also has to be a valid pod.
+  failurePolicy: Ignore
+  # A webhook that runs later can add containers. The second time the values are no
+  # longer those in the template, and nothing happens twice.
+  reinvocationPolicy: IfNeeded
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: [v1]
+      operations: [CREATE]
+      resources: [pods]
+  matchConditions:
+  - name: not-stopped
+    expression: "!(has(params.stopped) && params.stopped)"
+  - name: made-by-a-controller
+    expression: "has(object.metadata.generateName) && has(object.metadata.labels)"
+  variables:
+  # Deployment/cart, for example. Only the name and the labels of a pod can be read here.
+  - name: workload
+    expression: >-
+      'pod-template-hash' in object.metadata.labels
+      ? (object.metadata.generateName.endsWith('-' + object.metadata.labels['pod-template-hash'] + '-')
+        ? 'Deployment/' + object.metadata.generateName.substring(0, size(object.metadata.generateName) - size(object.metadata.labels['pod-template-hash']) - 2)
+        : '')
+      : ('controller-revision-hash' in object.metadata.labels && object.metadata.generateName.endsWith('-')
+        ? ('statefulset.kubernetes.io/pod-name' in object.metadata.labels ? 'StatefulSet/' : 'DaemonSet/')
+          + object.metadata.generateName.substring(0, size(object.metadata.generateName) - 1)
+        : '')
+  - name: applies
+    expression: >-
+      has(params.workloads) && variables.workload in params.workloads
+      && has(params.workloads[variables.workload].active) && params.workloads[variables.workload].active
+  - name: changes
+    expression: "variables.applies ? params.workloads[variables.workload].containers : {}"
+  # Every container has what the template had. That covers values that aren't set too.
+  - name: unchanged
+    expression: >-
+      size(variables.changes) > 0 && variables.changes.all(n, object.spec.containers.exists(c, c.name == n
+      && (has(c.resources) && has(c.resources.requests) && 'cpu' in c.resources.requests
+        ? has(variables.changes[n].template.cpuRequest) && quantity(string(c.resources.requests['cpu'])).compareTo(quantity(string(variables.changes[n].template.cpuRequest))) == 0
+        : !has(variables.changes[n].template.cpuRequest))
+      && (has(c.resources) && has(c.resources.requests) && 'memory' in c.resources.requests
+        ? has(variables.changes[n].template.memoryRequest) && quantity(string(c.resources.requests['memory'])).compareTo(quantity(string(variables.changes[n].template.memoryRequest))) == 0
+        : !has(variables.changes[n].template.memoryRequest))
+      && (has(c.resources) && has(c.resources.limits) && 'cpu' in c.resources.limits
+        ? has(variables.changes[n].template.cpuLimit) && quantity(string(c.resources.limits['cpu'])).compareTo(quantity(string(variables.changes[n].template.cpuLimit))) == 0
+        : !has(variables.changes[n].template.cpuLimit))
+      && (has(c.resources) && has(c.resources.limits) && 'memory' in c.resources.limits
+        ? has(variables.changes[n].template.memoryLimit) && quantity(string(c.resources.limits['memory'])).compareTo(quantity(string(variables.changes[n].template.memoryLimit))) == 0
+        : !has(variables.changes[n].template.memoryLimit))))
+  # What isn't set in "newPods" stays, so it has to be there or not be needed.
+  - name: valid
+    expression: >-
+      variables.changes.all(n, has(variables.changes[n].newPods)
+      && (!has(variables.changes[n].newPods.cpuRequest) || quantity(string(variables.changes[n].newPods.cpuRequest)).isGreaterThan(quantity('0')))
+      && (!has(variables.changes[n].newPods.memoryRequest) || quantity(string(variables.changes[n].newPods.memoryRequest)).isGreaterThan(quantity('0')))
+      && (!has(variables.changes[n].newPods.cpuLimit) ? !has(variables.changes[n].template.cpuLimit)
+        : has(variables.changes[n].newPods.cpuRequest) && quantity(string(variables.changes[n].newPods.cpuRequest)).compareTo(quantity(string(variables.changes[n].newPods.cpuLimit))) <= 0)
+      && (!has(variables.changes[n].newPods.memoryLimit) ? !has(variables.changes[n].template.memoryLimit)
+        : has(variables.changes[n].newPods.memoryRequest) && quantity(string(variables.changes[n].newPods.memoryRequest)).compareTo(quantity(string(variables.changes[n].newPods.memoryLimit))) <= 0))
+  mutations:
+  - patchType: ApplyConfiguration
+    applyConfiguration:
+      expression: >-
+        variables.applies && variables.unchanged && variables.valid
+        ? Object{
+          metadata: Object.metadata{annotations: {'sartor.sartorproj.io/applied-change': string(params.workloads[variables.workload].change)}},
+          spec: Object.spec{containers: object.spec.containers.filter(c, c.name in variables.changes).map(c, Object.spec.containers{
+            name: c.name,
+            resources: Object.spec.containers.resources{
+              requests: {
+                ?'cpu': has(variables.changes[c.name].newPods.cpuRequest) ? optional.of(string(variables.changes[c.name].newPods.cpuRequest)) : optional.none(),
+                ?'memory': has(variables.changes[c.name].newPods.memoryRequest) ? optional.of(string(variables.changes[c.name].newPods.memoryRequest)) : optional.none()
+              },
+              limits: {
+                ?'cpu': has(variables.changes[c.name].newPods.cpuLimit) ? optional.of(string(variables.changes[c.name].newPods.cpuLimit)) : optional.none(),
+                ?'memory': has(variables.changes[c.name].newPods.memoryLimit) ? optional.of(string(variables.changes[c.name].newPods.memoryLimit)) : optional.none()
+              }
+            }
+          })}
+        }
+        : Object{}
+---
+# Put the namespaces of --apply-namespaces here. The agent changes nothing while they
+# differ. Without this object new pods get the values of their workload again, in the
+# whole cluster.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: sartor-applied-resources
+spec:
+  policyName: sartor-applied-resources
+  paramRef:
+    name: applied
+    parameterNotFoundAction: Allow
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values: [shop]

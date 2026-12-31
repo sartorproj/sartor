@@ -66,13 +66,17 @@ type AppliedValues struct {
 
 // AppliedContainer is what a change does to a container.
 type AppliedContainer struct {
-	// Template is what a new pod has without the change. New pods only get To while
-	// that is so.
+	// Template is what a new pod has without the change. New pods only get other values
+	// while that is so.
 	Template AppliedValues `json:"template"`
 	// From is what running pods had before the change.
 	From AppliedValues `json:"from"`
-	// To is what pods get.
+	// To is what running pods get.
 	To AppliedValues `json:"to"`
+	// NewPods is what new pods get while the change is active. It is the same as To once
+	// one running pod has done well with it, and that of the change before until then.
+	// +optional
+	NewPods *AppliedValues `json:"newPods,omitempty"`
 	// Earlier are other values that running pods can still have, from changes before.
 	// +optional
 	// +kubebuilder:validation:MaxItems=10
@@ -103,10 +107,10 @@ type AppliedWorkload struct {
 	Change string `json:"change"`
 	// Revision grows with each change of the workload.
 	Revision int64 `json:"revision"`
-	// Active is true while new pods get To.
+	// Active is true while new pods get other values than those of the workload.
 	// +optional
 	Active bool `json:"active,omitempty"`
-	// ActiveAt is when that began.
+	// ActiveAt is since when they get those of this change.
 	// +optional
 	ActiveAt *metav1.Time `json:"activeAt,omitempty"`
 

@@ -115,6 +115,11 @@ func (in *AppliedContainer) DeepCopyInto(out *AppliedContainer) {
 	in.Template.DeepCopyInto(&out.Template)
 	in.From.DeepCopyInto(&out.From)
 	in.To.DeepCopyInto(&out.To)
+	if in.NewPods != nil {
+		in, out := &in.NewPods, &out.NewPods
+		*out = new(AppliedValues)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Earlier != nil {
 		in, out := &in.Earlier, &out.Earlier
 		*out = make([]AppliedValues, len(*in))

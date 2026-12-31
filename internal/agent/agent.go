@@ -17,7 +17,8 @@ limitations under the License.
 // Package agent connects a cluster to a Sartor server. It sends what an analysis
 // needs to know about the cluster, answers queries for metrics, and writes short
 // results into the status of Tailorings. Nothing the server can say makes it
-// change a workload.
+// change a workload. Where that is turned on, it can be asked to change the cpu and
+// memory of pods.
 package agent
 
 import (
@@ -78,6 +79,8 @@ type Options struct {
 	// Queries is nil when the server reaches the metrics itself.
 	Queries *query.Proxy
 	Status  StatusWriter
+	// Changes is nil unless the agent may change pods.
+	Changes Changes
 	// Leases reads those of the controller, without a cache. Nil means that the
 	// agent doesn't look for a controller.
 	Leases client.Reader
@@ -90,6 +93,13 @@ type StatusWriter interface {
 	Write(ctx context.Context, result *agentv1.TailoringStatus) error
 	// Connected says whether results come from the server at the moment.
 	Connected(ctx context.Context, connected bool, message string) error
+}
+
+// Changes makes the changes of pods that the server asks for.
+type Changes interface {
+	Apply(ctx context.Context, m *agentv1.ApplyChange) error
+	Undo(ctx context.Context, m *agentv1.UndoChange) error
+	Brake(ctx context.Context, m *agentv1.SetBrake) error
 }
 
 // timing is different in tests.
@@ -427,6 +437,9 @@ func (a *Agent) describe() *agentv1.Agent {
 	}
 	if a.options.OOMPatching {
 		capabilities = append(capabilities, agentlink.CapabilityOOMPatching)
+	}
+	if a.options.Changes != nil {
+		capabilities = append(capabilities, agentlink.CapabilityApply, collect.CapabilityApplied)
 	}
 	return &agentv1.Agent{
 		Version: a.options.Version, ClusterUid: a.options.ClusterUID, Instance: a.options.Instance,

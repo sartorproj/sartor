@@ -55,6 +55,9 @@ const (
 	// CapabilityTailoringStatus is what a controller has left in the status.
 	CapabilityTailoringStatus = "collector.tailoring-status/v1"
 	CapabilityNamespace       = "collector.namespace/v1"
+	// CapabilityApplied is about changes in the cluster. Only an agent that makes them
+	// has it.
+	CapabilityApplied = "collector.applied/v1"
 )
 
 // Capabilities are all of them.
@@ -152,6 +155,12 @@ func All(registry *targetkind.Registry) []*Collector {
 		out = append(out, newCollector(k, CapabilityFlux, flux))
 	}
 	return out
+}
+
+// Applied returns the collector for what the agent has changed in the cluster.
+func Applied() *Collector {
+	return newCollector(targetkind.Object{Group: groupSartor, Kind: "AppliedResources", Resource: "appliedresources", Versions: []string{"v1alpha1"}},
+		CapabilityApplied, fields("stopped", "stoppedBy", "paused", "pausedBy", "undoneAt", "notices", "workloads"))
 }
 
 func newCollector(o targetkind.Object, capability string, reduce func(*unstructured.Unstructured) reduced) *Collector {

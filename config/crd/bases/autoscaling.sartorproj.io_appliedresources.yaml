@@ -109,10 +109,11 @@ spec:
               description: AppliedWorkload is the last change of a workload.
               properties:
                 active:
-                  description: Active is true while new pods get To.
+                  description: Active is true while new pods get other values than
+                    those of the workload.
                   type: boolean
                 activeAt:
-                  description: ActiveAt is when that began.
+                  description: ActiveAt is since when they get those of this change.
                   format: date-time
                   type: string
                 change:
@@ -186,10 +187,40 @@ spec:
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
                         type: object
+                      newPods:
+                        description: |-
+                          NewPods is what new pods get while the change is active. It is the same as To once
+                          one running pod has done well with it, and that of the change before until then.
+                        properties:
+                          cpuLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          cpuRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        type: object
                       template:
                         description: |-
-                          Template is what a new pod has without the change. New pods only get To while
-                          that is so.
+                          Template is what a new pod has without the change. New pods only get other values
+                          while that is so.
                         properties:
                           cpuLimit:
                             anyOf:
@@ -217,7 +248,7 @@ spec:
                             x-kubernetes-int-or-string: true
                         type: object
                       to:
-                        description: To is what pods get.
+                        description: To is what running pods get.
                         properties:
                           cpuLimit:
                             anyOf:
