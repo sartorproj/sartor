@@ -65,6 +65,9 @@ type Options struct {
 	// connected to this server and can be asked for metrics.
 	Clusters  *clusters.Store
 	Connected func() []string
+	// Logs says whether there are logs of an alert, and never what is in them. It is nil in
+	// versions that don't collect any. Only Evidence needs it.
+	Logs func(ctx context.Context, alert string) (Logs, error)
 	// TargetKinds can be nil.
 	TargetKinds *targetkind.Registry
 	Log         logr.Logger
@@ -198,6 +201,16 @@ type Promotions struct {
 	Items []Promotion `json:"items"`
 }
 
+// Logs says whether there are logs.
+type Logs struct {
+	Part
+	Lines     int
+	ExpiresAt *time.Time
+}
+
+// NoLogs is what is said about logs in a version that doesn't collect any.
+const NoLogs = "This version of Sartor doesn't collect logs"
+
 // Evidence is what is known about the time around the start of an alert.
 type Evidence struct {
 	Generation int32
@@ -208,9 +221,8 @@ type Evidence struct {
 	Sizing     Sizing
 	Sartor     SartorChanges
 	Promotions Promotions
-	// Logs are never there yet.
-	Logs  Part
-	Cause Cause
+	Logs       Logs
+	Cause      Cause
 }
 
 const (
@@ -238,7 +250,7 @@ type querier interface {
 
 // evidenceOf returns what was collected about an alert.
 func evidenceOf(ctx context.Context, q querier, a *subject) (*Evidence, error) {
-	e := &Evidence{Generation: a.generation, Logs: Part{Status: Off, Message: "This version of Sartor doesn't collect logs"}}
+	e := &Evidence{Generation: a.generation, Logs: Logs{Part: Part{Status: Off, Message: NoLogs}}}
 	parts := e.parts()
 	for _, p := range parts {
 		*p.part() = Part{Status: Pending}
@@ -300,6 +312,7 @@ func (t *Troubleshooter) Evidence(ctx context.Context, scope visible.Scope, aler
 		return err
 	})
 	if e != nil {
+		t.addLogs(ctx, alert, e)
 		e.Promotions.limit(scope)
 		for i := range e.Changes.Gaps {
 			// How many are missing in the whole cluster is only for who sees all of it.
@@ -309,6 +322,20 @@ func (t *Troubleshooter) Evidence(ctx context.Context, scope visible.Scope, aler
 		}
 	}
 	return e, found, err
+}
+
+// addLogs says whether there are logs. The rest of the evidence is there without that too.
+func (t *Troubleshooter) addLogs(ctx context.Context, alert string, e *Evidence) {
+	if t.Logs == nil {
+		return
+	}
+	logs, err := t.Logs(ctx, alert)
+	if err != nil {
+		t.Log.Error(err, "Unable to find out whether there are logs of an alert", "alert", alert)
+		logs = Logs{Part: Part{Status: Unavailable, Message: "Sartor couldn't find out whether there are logs"}}
+	}
+	e.Logs = logs
+	e.Complete = e.Complete && logs.Status != Pending
 }
 
 // limit leaves out what isn't in scope. The message is the same whether there is any, so

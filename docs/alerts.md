@@ -41,7 +41,7 @@ A change counts if it was at most 30 minutes before the alert. **Not everything 
 | `sizing` | The last recommendation for the workload |
 | `sartorChanges` | Sartor's pull requests that are open, or went live within a day before. At most 5 |
 | `promotions` | Those of [Kargo](agent.md#kargo) for the workload |
-| `logs` | Always `off` in this version. Messages never have logs in them |
+| `logs` | Only whether there are logs, how many lines and until when, never what is in them. `off` in versions that don't collect logs. Messages never have logs in them |
 
 Each part has a `status`. Only `ready` means that everything is there. The others say what is wrong, and one that fails doesn't stop the rest.
 

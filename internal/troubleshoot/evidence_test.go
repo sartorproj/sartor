@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/server/agents"
+	"github.com/sartorproj/sartor/internal/visible"
 )
 
 const (
@@ -134,6 +135,11 @@ func TestCause(t *testing.T) {
 			w.signals(s)
 			w.change(clusterchanges.Spec, 20*time.Minute, "", "", lowers)
 		}, Likely, OutOfMemory, "Its memory limit was lowered 10 minutes before the alert", ""},
+		"an OOM kill at the start": {func(w *world) {
+			s := quiet()
+			s.OOMKills, s.LastOOMKill = new(int32(1)), new(time.Now().Add(-10*time.Minute))
+			w.signals(s)
+		}, Likely, OutOfMemory, "It was killed around the start of the alert", "about"},
 		"throttling": {func(w *world) {
 			s := quiet()
 			s.ThrottledPercent = new(60.0)
@@ -173,6 +179,56 @@ func TestCause(t *testing.T) {
 			assert.True(t, strings.Contains(w.content(firstMessage).Text, text), "people read the same")
 		})
 	}
+}
+
+func TestCovered_Gaps(t *testing.T) {
+	at := time.Now()
+	var gaps []clusterchanges.Gap
+	for i := range 5 {
+		from, to := at.Add(-time.Duration(2*i+1)*time.Hour), at.Add(-time.Duration(2*i)*time.Hour)
+		gaps = append(gaps, clusterchanges.Gap{From: &from, To: &to, Reason: clusterchanges.AgentAway})
+	}
+	_, four := covered(gaps[:4], true)
+	assert.True(t, strings.HasSuffix(four, ". 1 more gap"), four)
+	_, five := covered(gaps, true)
+	assert.True(t, strings.HasSuffix(five, ". 2 more gaps"), five)
+}
+
+// TestEvidence_Logs checks that it follows what the server knows about logs.
+func TestEvidence_Logs(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.investigated()
+	read := func() *Evidence {
+		t.Helper()
+		e, found, err := w.Evidence(t.Context(), visible.Everything(), "a")
+		require.NoError(t, err)
+		require.True(t, found)
+		return e
+	}
+	e := read()
+	assert.Equal(t, Off, e.Logs.Status)
+	assert.Equal(t, NoLogs, e.Logs.Message)
+	complete := e.Complete
+
+	expires := time.Now().Add(time.Hour)
+	logs := Logs{Part: Part{Status: Ready}, Lines: 12, ExpiresAt: &expires}
+	var err error
+	w.Logs = func(_ context.Context, alert string) (Logs, error) {
+		assert.Equal(t, "a", alert)
+		return logs, err
+	}
+	assert.Equal(t, logs, read().Logs)
+	assert.Equal(t, complete, read().Complete)
+	logs = Logs{Part: Part{Status: Pending}}
+	assert.False(t, read().Complete)
+	logs = Logs{Part: Part{Status: AgentTooOld, Message: "Too old"}}
+	assert.Equal(t, logs, read().Logs)
+	err = errors.New("no")
+	e = read()
+	assert.Equal(t, Unavailable, e.Logs.Status)
+	assert.Equal(t, complete, e.Complete)
+	assert.NotEmpty(t, e.Cause.Summary)
 }
 
 // TestIncomplete checks that what isn't known is named, and never looks healthy.

@@ -199,10 +199,14 @@ func (r *rules) memory() *Cause {
 	if at.IsZero() || old && r.trigger != nil && r.trigger.At.After(at) {
 		return nil
 	}
+	when := "about " + apart(at, r.a.started)
+	if at.Sub(r.a.started).Abs() < time.Minute {
+		when = "around the start of the alert"
+	}
 	c := &Cause{
 		Confidence: Likely, Kind: OutOfMemory,
 		Summary: "The container " + name + " needed more memory than its limit and was killed",
-		Reasons: []string{"It was killed about " + apart(at, r.a.started)}, Change: patched,
+		Reasons: []string{"It was killed " + when}, Change: patched,
 	}
 	if old {
 		c.Confidence = Possible
