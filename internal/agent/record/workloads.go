@@ -130,6 +130,12 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 			if all, _, _ := unstructured.NestedInt64(o.Object, "status", "replicas"); k.Kind == kindDeployment && all > updated {
 				next.rolling = next.revision
 			}
+			// The images can be those of a rollout that has not started yet. Which ones it
+			// replaces isn't known then.
+			observed, _, _ := unstructured.NestedInt64(o.Object, "status", "observedGeneration")
+			if paused, _, _ := unstructured.NestedBool(o.Object, "spec", "paused"); paused || observed < o.GetGeneration() {
+				next.rolledOut = nil
+			}
 			return
 		}
 		next.rolledOut = nil
@@ -353,12 +359,13 @@ func conditionOf(o *unstructured.Unstructured, name string) map[string]any {
 // maxText is how long a message can be.
 const maxText = 512
 
-// textOf returns a message without what may be a credential.
+// textOf returns a message without what may be a credential or personal. Names of Secrets
+// stay: a missing one is often why a rollout fails.
 func textOf(message string) string {
 	if len(message) > 8<<10 {
 		message = message[:8<<10]
 	}
-	message = redact.Text(strings.ToValidUTF8(message, "\uFFFD"))
+	message, _ = redact.Log(strings.ToValidUTF8(message, "\uFFFD"))
 	if len(message) <= maxText {
 		return message
 	}

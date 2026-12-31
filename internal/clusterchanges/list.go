@@ -130,10 +130,10 @@ type recorderState struct {
 	since, last                *time.Time
 }
 
-// Gaps returns the times from since to before in which something in these clusters isn't
-// recorded. Nil means all clusters, also own, the one of the
-// server. With types, only gaps that these can be missing in count.
-func Gaps(ctx context.Context, db *database.DB, clusters []string, own string, types []Kind, since, before, now time.Time) ([]Gap, error) {
+// Gaps returns the times in which something that q asks for isn't recorded, in the
+// clusters of which its scope has a part. own is the cluster of the server.
+func Gaps(ctx context.Context, db *database.DB, q Query, own string, now time.Time) ([]Gap, error) {
+	clusters, since, before := q.Clusters, q.Since, q.Before
 	names := slices.Clone(clusters)
 	if clusters == nil {
 		names = append(names, own)
@@ -155,7 +155,7 @@ func Gaps(ctx context.Context, db *database.DB, clusters []string, own string, t
 		return nil, err
 	}
 	slices.Sort(names)
-	names = slices.Compact(names)
+	names = slices.DeleteFunc(slices.Compact(names), func(name string) bool { return !q.Scope.Some(name) })
 
 	var out []Gap
 	add := func(g Gap) {
@@ -174,7 +174,7 @@ func Gaps(ctx context.Context, db *database.DB, clusters []string, own string, t
 		return err
 	}, `SELECT c.name, g.from_at, g.to_at, g.reason, g.dropped, g.kinds FROM recorder_gaps g JOIN clusters c ON c.id = g.cluster_id
 		WHERE c.name = ANY($1) AND g.from_at < $2 AND (g.to_at IS NULL OR g.to_at > $3)
-			AND (g.kinds = '{}' OR $4::text[] IS NULL OR g.kinds && $4)`, names, before, since, types)
+			AND (g.kinds = '{}' OR $4::text[] IS NULL OR g.kinds && $4)`, names, before, since, q.Types)
 	if err != nil {
 		return nil, err
 	}
