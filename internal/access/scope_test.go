@@ -173,3 +173,11 @@ func TestReadLogs(t *testing.T) {
 		assert.Equal(t, may, role.May(ReadLogs), role)
 	}
 }
+
+// Approvers read the logs of alerts, but only who may write proposes fixes.
+func TestV2_FixesOfAlerts(t *testing.T) {
+	assert.True(t, Approver.May(V2["GetAlertLogs"].Action))
+	for role, may := range map[Role]bool{Viewer: false, Approver: false, Operator: true, Admin: true, "other": false} {
+		assert.Equal(t, may, role.May(V2["ProposeAlertFix"].Action), role)
+	}
+}
