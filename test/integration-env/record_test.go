@@ -120,6 +120,7 @@ func (s *sartor) recordAlerts(t *testing.T, prometheusAddress string, since time
 		"alerts":          "ALERTS" + pods,
 		"active-since":    "ALERTS_FOR_STATE" + pods,
 		"reasons":         "kube_pod_container_status_last_terminated_reason" + pods,
+		"exit-codes":      "kube_pod_container_status_last_terminated_exitcode" + pods,
 		"restarts":        "kube_pod_container_status_restarts_total" + pods,
 		"scrapes":         "up" + window,
 		"scrape-duration": "scrape_duration_seconds" + window,

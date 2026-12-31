@@ -138,7 +138,7 @@ The cluster has its own kubeconfig, `bin/integration.kubeconfig`. The tests use 
 
 `up.sh sartor` changes the DNS of the test cluster: `slack.com` leads to the fake there. Sartor only trusts the CA of the tests, so it can never reach the real Slack. The part `messages` puts its messages into the database as the server does it, to test what no alert leads to.
 
-The part `metrics` keeps how its alerts went in `bin/integration-records`: every delivery of Alertmanager with its times, the samples of the rules and of the scrapes in Prometheus, and the alerts, signals and events in Sartor. When it fails in CI, they are the artifact `records-metrics` of the run.
+The part `metrics` keeps how its alerts went in `bin/integration-records`: every delivery of Alertmanager with its times, the samples of the rules and of the scrapes in Prometheus, and the alerts, signals and events in Sartor. When it fails in CI, they are the artifact `records-metrics` of the run. `TestAlertStory` needs a new installation: Sartor remembers the alerts and changes of a run just before, so the same alert would fire again instead of being new.
 
 `test/integration-env/versions.env` pins all versions. Every Monday the workflow also runs with the newest releases. When only that run fails, a tool changed: update the version, fix what broke, and commit both.
 
