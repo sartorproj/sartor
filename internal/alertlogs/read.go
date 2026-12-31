@@ -35,6 +35,9 @@ import (
 // maxReads is how many logs are read for an alert, so that each has room for some lines.
 const maxReads = 12
 
+// worthwhile is how many more lines are worth asking again.
+const worthwhile = 10
+
 // maxNames is how many containers a message names.
 const maxNames = 5
 
@@ -141,7 +144,13 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 		}
 		asks = asks[:maxReads]
 	}
-	since, until := a.started.Add(-before), a.started.Add(after)
+	query := func(n name, lines, size int) *agentv1.PodLogsQuery {
+		return &agentv1.PodLogsQuery{
+			Namespace: a.Namespace, Pod: n.pod, Container: n.container, Previous: n.previous,
+			Since: timestamppb.New(a.started.Add(-before)), Until: timestamppb.New(a.started.Add(after)),
+			MaxLines: int32(max(lines, 1)), MaxBytes: int32(max(size, 1)), //nolint:gosec // They are small.
+		}
+	}
 	slow := ""
 	for n, ask := range asks {
 		if ask.pod == slow {
@@ -149,16 +158,11 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 			continue
 		}
 		left := len(asks) - n
-		q := &agentv1.PodLogsQuery{
-			Namespace: a.Namespace, Pod: ask.pod, Container: ask.container, Previous: ask.previous,
-			Since: timestamppb.New(since), Until: timestamppb.New(until),
-			MaxLines: int32(max(lines/left, 1)), MaxBytes: int32(max(size/left, 1)), //nolint:gosec // They are small.
-		}
 		if lines <= 0 || size <= 0 {
 			r.problems = append(r.problems, problem{ask, reasonNoRoom})
 			continue
 		}
-		logs, err := s.Agents.PodLogs(ctx, a.Cluster, background, q)
+		logs, err := s.Agents.PodLogs(ctx, a.Cluster, background, query(ask, lines/left, size/left))
 		if err != nil {
 			reason := reasonOf(ctx, err)
 			if reason == reasonGone && ask.previous {
@@ -182,6 +186,31 @@ func (s *Store) read(ctx context.Context, a Alert, there []Item, background bool
 		i := itemOf(ask, logs, s.now())
 		lines, size = lines-len(i.Lines), size-i.size()
 		r.items = append(r.items, i)
+	}
+
+	// Many containers write little, which leaves room for those that wrote more.
+	var cut []int
+	for n := len(there); n < len(r.items); n++ {
+		if r.items[n].Truncated {
+			cut = append(cut, n)
+		}
+	}
+	for n, at := range cut {
+		i := &r.items[at]
+		moreLines, moreSize := lines/(len(cut)-n), size/(len(cut)-n)
+		if moreLines < worthwhile || moreSize < worthwhile*integration.MaxLogLine/10 {
+			break
+		}
+		logs, err := s.Agents.PodLogs(ctx, a.Cluster, background, query(i.name(), len(i.Lines)+moreLines, i.size()+moreSize))
+		if err != nil {
+			break // What is there is enough.
+		}
+		longer := itemOf(i.name(), logs, s.now())
+		if len(longer.Lines) < len(i.Lines) {
+			continue // It has been restarted since.
+		}
+		lines, size = lines+len(i.Lines)-len(longer.Lines), size+i.size()-longer.size()
+		*i = longer
 	}
 	return r, nil
 }

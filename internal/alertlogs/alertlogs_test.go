@@ -469,6 +469,17 @@ func TestStore_Limits(t *testing.T) {
 	}
 	assert.Equal(t, 200, n)
 
+	// What the others leave is for the one that wrote more.
+	f.cluster.set(pod+"/a", slices.Repeat([]string{"x"}, 500))
+	f.alert("more", time.Minute, labels(pod, ""))
+	f.work()
+	assert.Len(t, f.cluster.asked(), 2*maxContainers+1)
+	logs = f.get("more")
+	require.Len(t, logs.Items, 1)
+	assert.Len(t, logs.Items[0].Lines, 200)
+	assert.True(t, logs.Items[0].Truncated)
+	f.cluster.set(pod+"/a", nil)
+
 	// The time is that around the start.
 	f.alert("b", 2*time.Hour, labels(pod, "a"))
 	f.work()
