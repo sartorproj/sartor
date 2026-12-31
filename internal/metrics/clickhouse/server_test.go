@@ -369,6 +369,10 @@ func newTestClient(t testing.TB, cfg Config) *Client {
 	c, err := NewClient(cfg)
 	require.NoError(t, err)
 	c.now = func() time.Time { return testNow }
+	if cfg.URL == serverURL(t) {
+		direct := *c
+		c.remote = bothWays{t, &direct, cfg}
+	}
 	return c
 }
 

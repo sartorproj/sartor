@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package query answers the server's queries for metrics from a Prometheus that
-// only the agent can reach. The server never gets the credentials for it.
+// Package query answers the server's queries for metrics from a Prometheus or
+// ClickHouse that only the agent can reach. The server never gets the credentials.
 package query
 
 import (
@@ -34,11 +34,12 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/redact"
 )
 
-// Proxy sends queries to a Prometheus.
+// Proxy sends queries to a Prometheus or, after NewClickHouse, to a ClickHouse.
 type Proxy struct {
 	// URL is its address, which can have a path and parameters.
 	URL string
@@ -48,6 +49,7 @@ type Proxy struct {
 	InsecureSkipVerify bool
 	Log                logr.Logger
 
+	clickhouse *clickhouse.Executor
 	// maxResult is agentlink.MaxQueryResult except in tests.
 	maxResult int
 }
@@ -94,7 +96,7 @@ func (p *Proxy) Run(ctx context.Context, q *agentv1.Query, send func(*agentv1.Qu
 	defer cancel()
 	began := time.Now()
 	err := p.run(limited, q, send)
-	p.Log.V(1).Info("Answered a query", "id", q.GetId(), "query", q.GetPromql().GetQuery(), "duration", time.Since(began), "error", err)
+	p.Log.V(1).Info("Answered a query", "id", q.GetId(), "query", q.GetPromql().GetQuery()+q.GetClickhouse().GetName(), "duration", time.Since(began), "error", err)
 	if err == nil || ctx.Err() != nil {
 		return
 	}
@@ -110,20 +112,16 @@ func (p *Proxy) Run(ctx context.Context, q *agentv1.Query, send func(*agentv1.Qu
 }
 
 func (p *Proxy) run(ctx context.Context, q *agentv1.Query, send func(*agentv1.QueryResult) error) error {
-	path, form, err := formOf(q.GetPromql())
+	status, body, err := p.ask(ctx, q)
 	if err != nil {
 		return err
 	}
-	resp, err := p.post(ctx, path, form)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { _ = body.Close() }()
 
-	part := &agentv1.QueryResult{Id: q.GetId(), Status: int32(resp.StatusCode)}
+	part := &agentv1.QueryResult{Id: q.GetId(), Status: int32(status)}
 	for total := 0; ; {
 		data := make([]byte, agentlink.QueryChunk)
-		n, err := io.ReadFull(resp.Body, data)
+		n, err := io.ReadFull(body, data)
 		if total += n; total > p.maxResult {
 			return fail(agentv1.QueryError_QUERY_ERROR_TOO_LARGE, "the answer is larger than %d MiB", p.maxResult>>20)
 		}
@@ -137,6 +135,24 @@ func (p *Proxy) run(ctx context.Context, q *agentv1.Query, send func(*agentv1.Qu
 		}
 		part = &agentv1.QueryResult{Id: q.GetId()}
 	}
+}
+
+func (p *Proxy) ask(ctx context.Context, q *agentv1.Query) (status int, body io.ReadCloser, err error) {
+	if p.clickhouse != nil {
+		return p.askClickHouse(ctx, q.GetClickhouse())
+	}
+	if q.GetClickhouse() != nil {
+		return 0, nil, fail(agentv1.QueryError_QUERY_ERROR_UNSUPPORTED, "the metrics of this agent aren't in ClickHouse")
+	}
+	path, form, err := formOf(q.GetPromql())
+	if err != nil {
+		return 0, nil, err
+	}
+	resp, err := p.post(ctx, path, form)
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, resp.Body, nil
 }
 
 func formOf(q *agentv1.PromQLQuery) (path string, form url.Values, err error) {
@@ -160,7 +176,8 @@ func formOf(q *agentv1.PromQLQuery) (path string, form url.Values, err error) {
 
 func (p *Proxy) post(ctx context.Context, path string, form url.Values) (*http.Response, error) {
 	config := prometheus.Config{URL: p.URL, InsecureSkipVerify: p.InsecureSkipVerify}
-	if err := p.readCredentials(&config); err != nil {
+	var err error
+	if config.Username, config.Password, config.Token, err = readCredentials(p.CredentialsDir); err != nil {
 		return nil, err
 	}
 	endpoint, client, err := prometheus.HTTPClient(config)
@@ -187,14 +204,14 @@ func (p *Proxy) post(ctx context.Context, path string, form url.Values) (*http.R
 }
 
 // readCredentials reads them for every query, because they can be replaced.
-func (p *Proxy) readCredentials(c *prometheus.Config) error {
-	if p.CredentialsDir == "" {
-		return nil
+func readCredentials(dir string) (username, password, token string, err error) {
+	if dir == "" {
+		return "", "", "", nil
 	}
-	for name, field := range map[string]*string{"username": &c.Username, "password": &c.Password, "token": &c.Token} {
-		data, err := os.ReadFile(filepath.Join(p.CredentialsDir, name))
+	for name, field := range map[string]*string{"username": &username, "password": &password, "token": &token} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return errors.New("the credentials for the metrics can't be read")
+			return "", "", "", errors.New("the credentials for the metrics can't be read")
 		}
 		if name == "password" {
 			*field = strings.TrimRight(string(data), "\r\n") // It can begin or end with a space.
@@ -202,8 +219,8 @@ func (p *Proxy) readCredentials(c *prometheus.Config) error {
 			*field = strings.TrimSpace(string(data))
 		}
 	}
-	if c.Username == "" && c.Token == "" {
-		return errors.New("there are no credentials for the metrics: neither a username nor a token")
+	if username == "" && token == "" {
+		return "", "", "", errors.New("there are no credentials for the metrics: neither a username nor a token")
 	}
-	return nil
+	return username, password, token, nil
 }

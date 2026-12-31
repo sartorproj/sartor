@@ -29,10 +29,13 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 )
 
 // ErrNotConnected means that the agent of a cluster isn't connected to this server.
@@ -188,6 +191,8 @@ const (
 	instantPath = "/api/v1/query"
 	rangePath   = "/api/v1/query_range"
 	maxForm     = agentlink.MaxMessage / 2
+	// maxClickHouse leaves room for the rest of the message.
+	maxClickHouse = agentlink.MaxMessage - 64<<10
 )
 
 // Connected returns the clusters whose agents are connected to this server and
@@ -224,21 +229,7 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := t.hub.session(t.cluster, agentlink.CapabilityPromQL)
-	if err != nil {
-		return nil, err
-	}
-	if t.background {
-		if err := acquire(r.Context(), s, s.calls.background); err != nil {
-			return nil, err
-		}
-		defer func() { <-s.calls.background }()
-	}
-	if err := acquire(r.Context(), s, s.calls.slots); err != nil {
-		return nil, err
-	}
-	defer func() { <-s.calls.slots }()
-	answer, err := s.query(r.Context(), query)
+	answer, err := t.hub.ask(r.Context(), t.cluster, agentlink.CapabilityPromQL, t.background, &agentv1.Query{Query: &agentv1.Query_Promql{Promql: query}})
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +238,57 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		Header: http.Header{"Content-Type": {"application/json"}}, Request: r,
 		Body: io.NopCloser(&answer.data), ContentLength: int64(answer.data.Len()),
 	}, nil
+}
+
+// ClickHouse returns what runs the queries of a ClickHouse client at the agent of a
+// cluster, like Transport.
+func (h *Hub) ClickHouse(cluster string, background bool) clickhouse.Runner {
+	return &runner{hub: h, cluster: cluster, background: background}
+}
+
+type runner struct {
+	hub        *Hub
+	cluster    string
+	background bool
+}
+
+// RunQuery implements clickhouse.Runner.
+func (r *runner) RunQuery(ctx context.Context, q clickhouse.Query) (int, []byte, error) {
+	query, err := q.Proto()
+	if err != nil {
+		return 0, nil, err
+	}
+	if proto.Size(query) > maxClickHouse {
+		return 0, nil, errors.New("the query is too long for an agent")
+	}
+	answer, err := r.hub.ask(ctx, r.cluster, agentlink.CapabilityClickHouse, r.background, &agentv1.Query{Query: &agentv1.Query_Clickhouse{Clickhouse: query}})
+	if e := (*QueryError)(nil); errors.As(err, &e) && e.Reason == agentv1.QueryError_QUERY_ERROR_UNSUPPORTED {
+		// The analysis goes on without what it doesn't need.
+		return 0, nil, fmt.Errorf("%w: %w", err, metrics.ErrNotSupported)
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	return answer.status, answer.data.Bytes(), nil
+}
+
+// ask sends a query to the agent of a cluster when it has room for it.
+func (h *Hub) ask(ctx context.Context, cluster, capability string, background bool, q *agentv1.Query) (*pendingQuery, error) {
+	s, err := h.session(cluster, capability)
+	if err != nil {
+		return nil, err
+	}
+	if background {
+		if err := acquire(ctx, s, s.calls.background); err != nil {
+			return nil, err
+		}
+		defer func() { <-s.calls.background }()
+	}
+	if err := acquire(ctx, s, s.calls.slots); err != nil {
+		return nil, err
+	}
+	defer func() { <-s.calls.slots }()
+	return s.query(ctx, q)
 }
 
 func acquire(ctx context.Context, s *session, slots chan struct{}) error {
@@ -293,7 +335,8 @@ func queryOf(r *http.Request) (*agentv1.PromQLQuery, error) {
 	}, nil
 }
 
-func (s *session) query(ctx context.Context, q *agentv1.PromQLQuery) (*pendingQuery, error) {
+// query sends q, whose id and timeout are set here.
+func (s *session) query(ctx context.Context, q *agentv1.Query) (*pendingQuery, error) {
 	timeout := agentlink.MaxQueryTime
 	if deadline, ok := ctx.Deadline(); ok {
 		timeout = min(timeout, time.Until(deadline))
@@ -304,9 +347,8 @@ func (s *session) query(ctx context.Context, q *agentv1.PromQLQuery) (*pendingQu
 	if err != nil {
 		return nil, err
 	}
-	err = s.send(ctx, &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_Query{Query: &agentv1.Query{
-		Id: id, Query: &agentv1.Query_Promql{Promql: q}, Timeout: durationpb.New(timeout),
-	}}})
+	q.Id, q.Timeout = id, durationpb.New(timeout)
+	err = s.send(ctx, &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_Query{Query: q}})
 	if err == nil {
 		select {
 		case err = <-pending.done:

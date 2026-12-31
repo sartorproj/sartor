@@ -1,0 +1,33 @@
+containerUsage 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workloads -> container cpu_p95 cpu_p99 mem_p95 mem_p99 oldest_sample
+fleetRequests 1: allWorkloads clusterAttribute clusters end lookback namespaces start step -> ts cluster cpu_request mem_request cpu_limit mem_limit cpu_unlimited mem_unlimited
+fleetUsage 1: allWorkloads clusterAttribute clusters end lookback namespaces start step -> ts cluster cpu mem
+gpuClusters 1: clusterAttribute end lookback start step -> labels value
+gpuDevices 1: cluster clusterAttribute end lookback start step -> labels value
+gpuInitContainers 1: cluster clusterAttribute end lookback namespaces start step -> labels value
+gpuNodePods 1: cluster clusterAttribute end lookback start step -> labels value
+gpuNodes 1: cluster clusterAttribute end lookback nodeLabels start step -> labels value
+gpuOwners 1: cluster clusterAttribute end lookback namespaces start step -> labels value
+gpuPods 1: busyShare cluster clusterAttribute end idleMemoryShare lookback start step -> labels value
+gpuRequests 1: cluster clusterAttribute end lookback start step -> labels value
+gpuRoom 1: cluster clusterAttribute end lookback start step -> labels value
+gpuRunning 1: cluster clusterAttribute end lookback namespaces start step -> labels value
+gpuStates 1: cluster clusterAttribute end lookback namespaces start step -> labels value
+gpuUsage 1: busyShare cluster clusterAttribute end lookback start step -> labels value
+nodeMemory 1: cluster clusterAttribute end lookback start step -> value
+peakPodMemory 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy quantile start step workloads -> container value
+podCounts 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workloads -> min_replicas median_replicas max_replicas
+podHistory 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy replicaSets shortLifetime start step workload workloads -> last_rollout oldest_pod pods short_lived_pods
+replicaHistory 1: cluster clusterAttribute end kind lookback namespace start step workload -> min_replicas median_replicas max_replicas
+replicas 1: cluster clusterAttribute end kind lookback namespace start step workload -> value
+restarts 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workloads -> container restarts oom_kills oom_events last_oom oom_memory terminations
+runJobs 1: cluster clusterAttribute end jobRegex kind lookback namespace podsBy start step workloads -> job created state
+runOOMKills 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workloads -> container oom_kills last_oom oom_memory known
+runPods 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workloads -> pod owner_kind owner created
+runUsage 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workloads -> pod container first_sample last_sample samples cpu mem
+runUsageSeries 1: aggregation cluster clusterAttribute container end every kind lookback namespace podRegex podsBy recent resource start step workloads -> ts value pods resumed
+sampledSteps 1: cluster clusterAttribute container end kind lookback namespace podRegex podsBy resource start step workloads -> ts
+scalingSignals 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workloads -> container cpu_p50 cpu_max cpu_total_p50 mem_p50 mem_max mem_total_p50
+throttling 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workloads -> container throttled_percent coverage cpu_limit oldest_sample requested
+usageHistory 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workloads -> container ts cpu mem
+usageSeries 1: aggregation cluster clusterAttribute container end kind lookback namespace podRegex podsBy resource start step workloads -> ts value pods
+workloadState 1: cluster clusterAttribute end kind lookback namespace podRegex podsBy start step workload workloads -> metric labels value

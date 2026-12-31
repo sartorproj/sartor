@@ -232,7 +232,7 @@ func (s *session) query(q *agentv1.Query) {
 		go func() { _ = s.sendResult(query.Failed(q.GetId(), reason, message)) }()
 	}
 	if s.options.Queries == nil {
-		refuse(agentv1.QueryError_QUERY_ERROR_UNSUPPORTED, "the agent has no address for metrics: set --prometheus-url")
+		refuse(agentv1.QueryError_QUERY_ERROR_UNSUPPORTED, "the agent has no address for metrics: set --prometheus-url or --clickhouse-config")
 		return
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
