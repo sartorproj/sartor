@@ -133,6 +133,9 @@ func TestSpecification(t *testing.T) {
 
 	var forecast Forecast
 	c.get(webPath+"/forecast?container=app&resource=cpu&horizon=6h", &forecast)
+	var scaling ScalingForecastSeries
+	c.get(webPath+"/scaling-forecast", &scaling)
+	assert.Empty(t, scaling.Forecast)
 	assert.NotEmpty(t, forecast.History)
 	assert.InDelta(t, 0.95, forecast.Level, 1e-9)
 
