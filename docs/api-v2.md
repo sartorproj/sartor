@@ -39,8 +39,11 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
+| `/alerts`, `/alerts/{alert}` | [Alerts](alertmanager.md) that Sartor received, the newest first, with their cluster and workload or why these aren't known |
+| `/incidents`, `/incidents/{incident}` | Incidents that Sartor was told about |
+| `POST /alert-receivers/{receiver}` | Where services send alerts. It needs no API key, but what the settings of the receiver say |
 
-The document also describes `/alert-receivers`, `/alerts`, `/incidents`, `/alert-routes`, `/messages`, `/cluster-changes`, `/promotion-stages` and `/promotions`. They answer `501` until they are in `features` of `/server-info`.
+The document also describes `/alerts/{alert}/evidence`, `/alerts/{alert}/logs`, `/alerts/{alert}/fix`, `/alert-routes`, `/messages`, `/cluster-changes`, `/promotion-stages` and `/promotions`. They answer `501` in this version.
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
@@ -91,4 +94,4 @@ When the database is away, `/clusters` still answers, but without what the datab
 
 ## Without a database
 
-Everything works, except for `/audit-events`, `/webhooks`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.
+Everything works, except for `/alerts`, `/incidents`, `/audit-events`, `/webhooks`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.

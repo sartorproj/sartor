@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -177,6 +178,10 @@ func main() {
 		webhookStore = webhook.NewStore(db, webhookSealer, webhookNetworks)
 	}
 	integrations := wireIntegrations(webhookNetworks, db, setupLog)
+	var received *alerts.Alerts
+	if db != nil {
+		received = alerts.New(alerts.Options{DB: db, Integrations: integrations.Set, TargetKinds: targetKinds, Log: setupLog})
+	}
 	agentServer, err := agentSettings.start(db, ctrl.Log)
 	if err != nil {
 		setupLog.Error(err, "unable to accept agents")
@@ -198,7 +203,8 @@ func main() {
 		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
-			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, recorder.Job(), sender.Job())
+			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog,
+				recorder.Job(), sender.Job(), received.Job())
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
@@ -210,7 +216,8 @@ func main() {
 	go integrations.Run(background)
 	handler := &swapHandler{}
 	options := handlerOptions{
-		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName, integrations: integrations,
+		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName,
+		integrations: integrations, alerts: received,
 	}
 	if db != nil {
 		options.useDatabase(db, auditLog, webhookStore)
@@ -321,6 +328,8 @@ type handlerOptions struct {
 	webhooks *webhook.Store
 	// integrations is nil in tests without any.
 	integrations *checks.Checks
+	// alerts is nil without a database.
+	alerts *alerts.Alerts
 	// agents are the clusters with an agent, or nil if none can connect. What
 	// they sent is not for everybody, so an API key is always needed then.
 	agents      *clusters.Store
@@ -400,7 +409,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
-		Integrations: opts.integrations,
+		Integrations: opts.integrations, Alerts: opts.alerts,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)

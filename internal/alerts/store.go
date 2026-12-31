@@ -1,0 +1,484 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+package alerts
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/checks"
+)
+
+// repeatAfter is how long after a delivery the same one is a repetition by the service,
+// and not a second attempt.
+const repeatAfter = time.Minute
+
+// placed is a signal and what it is about.
+type placed struct {
+	integration.Signal
+	place
+}
+
+// store saves a delivery completely or not at all. After an error the service has to send
+// it again.
+func (a *Alerts) store(ctx context.Context, receiver string, d integration.Delivery) error {
+	signals := clean(d.Signals, time.Now())
+	m := a.newMatcher()
+	if door := a.doors[receiver]; door != nil {
+		if p, ok := door.receiver.(Placer); ok {
+			m.defaultCluster, m.defaultSetting = p.DefaultCluster()
+		}
+	}
+	list := make([]placed, 0, len(signals))
+	for _, s := range signals {
+		p := place{}
+		if s.Type == integration.AlertSignal {
+			var err error
+			if p, err = m.match(ctx, s); err != nil {
+				return err
+			}
+		}
+		list = append(list, placed{s, p})
+	}
+	return a.DB.InTx(ctx, func(tx pgx.Tx) error {
+		u, err := a.begin(ctx, tx, receiver)
+		if err != nil {
+			return err
+		}
+		if err := checks.Signal(ctx, tx, receiver); err != nil {
+			return err
+		}
+		again, err := u.seenBefore(ctx, identifier(d.ID, maxDeliveryID))
+		if err != nil || again == sameAttempt {
+			return err
+		}
+		var alerts []placed
+		for _, s := range list {
+			switch {
+			case again == repetition && !s.At.IsZero():
+				// The time says that it is still the same news.
+			case s.Type == integration.IncidentSignal:
+				if err := u.incident(ctx, s.Signal); err != nil {
+					return err
+				}
+			case s.Type == integration.AlertSignal:
+				alerts = append(alerts, s)
+			}
+		}
+		if alerts, err = u.heartbeats(ctx, alerts); err != nil {
+			return err
+		}
+		return u.apply(ctx, alerts)
+	})
+}
+
+// update changes what is known about one receiver, in one transaction. No other server
+// does that for the same receiver at the same time.
+type update struct {
+	*Alerts
+
+	tx       pgx.Tx
+	receiver string
+	// now is by the clock of the database, which is the same for all servers.
+	now time.Time
+
+	alerts map[string]*alert
+	// open and recent are the alerts by group: those that fire, and those that ended
+	// so recently that they can fire again.
+	open, recent map[string]*alert
+	touched      map[string]bool
+	// opened is how many fire, or -1 before they were counted.
+	opened int
+}
+
+// alert is a row, as far as it matters here.
+type alert struct {
+	id, key string
+	ended   *time.Time
+}
+
+func (a *Alerts) begin(ctx context.Context, tx pgx.Tx, receiver string) (*update, error) {
+	u := &update{
+		Alerts: a, tx: tx, receiver: receiver, opened: -1,
+		alerts: map[string]*alert{}, open: map[string]*alert{}, recent: map[string]*alert{}, touched: map[string]bool{},
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('alerts of ' || $1, 0))", receiver); err != nil {
+		return nil, err
+	}
+	// Not now(), which is before the wait for the lock.
+	return u, tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&u.now)
+}
+
+type seen int
+
+const (
+	never seen = iota
+	sameAttempt
+	repetition
+)
+
+// seenBefore records a delivery and tells whether it was there already.
+func (u *update) seenBefore(ctx context.Context, id string) (seen, error) {
+	// Those of heartbeats are in the same table.
+	id = strings.Replace(id, heartbeatPrefix, "service-"+heartbeatPrefix, 1)
+	var before *time.Time
+	err := u.tx.QueryRow(ctx, `WITH before AS (SELECT received_at FROM alert_deliveries WHERE receiver = $1 AND delivery_id = $2),
+		saved AS (INSERT INTO alert_deliveries AS d (receiver, delivery_id, received_at) VALUES ($1, $2, $3)
+			ON CONFLICT (receiver, delivery_id) DO UPDATE SET received_at = $3 WHERE d.received_at < $4)
+		SELECT (SELECT received_at FROM before)`, u.receiver, id, u.now, u.now.Add(-repeatAfter)).Scan(&before)
+	switch {
+	case err != nil || before == nil:
+		return never, err
+	case before.Before(u.now.Add(-repeatAfter)):
+		return repetition, nil
+	}
+	return sameAttempt, nil
+}
+
+// previous is what is known about a fingerprint.
+type previous struct {
+	alert         *alert
+	state         string
+	stateAt, ends *time.Time
+	lastSeen      time.Time
+}
+
+// apply changes alerts by what the signals say. There is at most one of each fingerprint.
+func (u *update) apply(ctx context.Context, signals []placed) error {
+	if len(signals) == 0 {
+		return nil
+	}
+	before, err := u.load(ctx, signals)
+	if err != nil {
+		return err
+	}
+	changes := &pgx.Batch{}
+	dropped := 0
+	for _, s := range signals {
+		p := before[s.Fingerprint]
+		if u.outdated(s.Signal, p) {
+			continue
+		}
+		alert, err := u.alertOf(ctx, s, p, changes)
+		if err != nil {
+			return err
+		}
+		if alert == nil {
+			dropped++
+			continue
+		}
+		u.touched[alert.id] = true
+		if err := u.save(changes, alert, s.Signal); err != nil {
+			return err
+		}
+	}
+	if dropped > 0 {
+		u.Log.Info("Too many alerts of a receiver are firing, so that new ones are left out", "receiver", u.receiver, "limit", maxOpen, "leftOut", dropped)
+	}
+	if changes.Len() > 0 {
+		if err := u.tx.SendBatch(ctx, changes).Close(); err != nil {
+			return err
+		}
+	}
+	return u.finish(ctx)
+}
+
+// load reads the alerts that the signals can be in.
+func (u *update) load(ctx context.Context, signals []placed) (map[string]previous, error) {
+	fingerprints, keys := make([]string, 0, len(signals)), make([][]byte, 0, len(signals))
+	for _, s := range signals {
+		fingerprints, keys = append(fingerprints, s.Fingerprint), append(keys, []byte(groupKey(u.receiver, s)))
+	}
+	before := map[string]previous{}
+	rows, err := u.tx.Query(ctx, `SELECT DISTINCT ON (s.fingerprint) s.fingerprint, s.state, s.state_at, s.ends_at, s.last_seen_at, a.id, a.group_key, a.ended_at
+		FROM alert_signals s JOIN alerts a ON a.id = s.alert_id
+		WHERE a.receiver = $1 AND s.fingerprint = ANY($2)
+		ORDER BY s.fingerprint, a.ended_at IS NULL DESC, a.ended_at DESC, a.id`, u.receiver, fingerprints)
+	if err != nil {
+		return nil, err
+	}
+	var fingerprint, id string
+	var key []byte
+	var ended *time.Time
+	var p previous
+	_, err = pgx.ForEachRow(rows, []any{&fingerprint, &p.state, &p.stateAt, &p.ends, &p.lastSeen, &id, &key, &ended}, func() error {
+		p.alert = u.known(id, string(key), ended)
+		keys = append(keys, []byte(p.alert.key))
+		before[fingerprint] = p
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	rows, err = u.tx.Query(ctx, `SELECT id, group_key, ended_at FROM alerts
+		WHERE receiver = $1 AND group_key = ANY($2) AND (ended_at IS NULL OR ended_at > $3)`, u.receiver, keys, u.now.Add(-ReopenWithin))
+	if err != nil {
+		return nil, err
+	}
+	_, err = pgx.ForEachRow(rows, []any{&id, &key, &ended}, func() error {
+		u.known(id, string(key), ended)
+		return nil
+	})
+	return before, err
+}
+
+func (u *update) known(id, key string, ended *time.Time) *alert {
+	a := u.alerts[id]
+	if a == nil {
+		a = &alert{id: id, key: key}
+		if ended != nil {
+			a.ended = new(*ended)
+		}
+		u.alerts[id] = a
+	}
+	switch other := u.recent[key]; {
+	case a.ended == nil:
+		u.open[key] = a
+	case u.canReopen(a) && (other == nil || other.ended.Before(*a.ended)):
+		u.recent[key] = a
+	}
+	return a
+}
+
+func (u *update) canReopen(a *alert) bool {
+	return a.ended != nil && a.ended.After(u.now.Add(-ReopenWithin))
+}
+
+// outdated tells whether something newer is known already.
+func (u *update) outdated(s integration.Signal, p previous) bool {
+	at := stateTime(s)
+	switch {
+	case p.alert == nil:
+		return false
+	case !s.At.IsZero() || s.State == integration.Resolved:
+		return p.stateAt != nil && !at.IsZero() && at.Before(*p.stateAt)
+	case p.state != string(integration.Resolved) || s.StartsAt == nil || p.ends == nil:
+		return false
+	}
+	// It only says since when it fires, and that is before the end that is known. Either it
+	// was on its way for long, or some part of the service doesn't know of the end. Only
+	// that part repeats it.
+	return !s.StartsAt.After(*p.ends) && u.now.Sub(p.lastSeen) < repeatAfter
+}
+
+// alertOf returns the alert that a signal belongs to, or nil if there are too many.
+func (u *update) alertOf(ctx context.Context, s placed, p previous, changes *pgx.Batch) (*alert, error) {
+	key := groupKey(u.receiver, s)
+	// A signal stays in its alert, also when its group or its workload is another one now.
+	if p.alert != nil {
+		if p.alert.ended == nil || s.State != integration.Firing {
+			return p.alert, nil
+		}
+		if u.canReopen(p.alert) {
+			key = p.alert.key
+		}
+	}
+	existing := cmp.Or(u.open[key], u.recent[key])
+	if existing != nil {
+		if s.State == integration.Firing && existing.ended != nil {
+			existing.ended, u.open[key] = nil, existing
+			if u.opened >= 0 {
+				u.opened++
+			}
+		}
+		return existing, nil
+	}
+	if u.opened < 0 {
+		if err := u.tx.QueryRow(ctx, "SELECT count(*) FROM alerts WHERE receiver = $1 AND ended_at IS NULL", u.receiver).Scan(&u.opened); err != nil {
+			return nil, err
+		}
+	}
+	if s.State == integration.Firing {
+		if u.opened >= maxOpen {
+			return nil, nil
+		}
+		u.opened++
+	}
+	a := &alert{id: "alt_" + strings.ToLower(rand.Text()), key: key}
+	opened := u.now
+	if s.StartsAt != nil && s.StartsAt.Before(opened) {
+		opened = *s.StartsAt
+	}
+	if s.State == integration.Firing {
+		u.open[key] = a
+	} else {
+		// Only its end came. It is kept, so that its beginning isn't news when it comes late.
+		a.ended = &u.now
+		u.recent[key] = a
+	}
+	u.alerts[a.id] = a
+	// Generation 0 is one that never fired yet. finish does the rest for all alerts.
+	changes.Queue(`INSERT INTO alerts (id, receiver, group_key, cluster_id, namespace, api_group, kind, name, unmatched,
+			state, severity, title, generation, opened_at, ended_at, last_seen_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'resolved', $10, $11, 0, $12, $12, $13)`,
+		a.id, u.receiver, []byte(key), s.cluster, s.workload.Namespace, s.workload.Group, s.workload.Kind, s.workload.Name, s.unmatched,
+		s.Severity, s.Title, opened, u.now)
+	return a, nil
+}
+
+func (u *update) save(changes *pgx.Batch, a *alert, s integration.Signal) error {
+	labels := s.Labels
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	encoded, err := json.Marshal(labels)
+	if err != nil {
+		return err
+	}
+	var at *time.Time
+	if t := stateTime(s); !t.IsZero() {
+		at = &t
+	}
+	if s.Restricted {
+		// Nothing of what was known before may stay.
+		changes.Queue("UPDATE alerts SET severity = $2, title = $3, description = '', source_url = '' WHERE id = $1", a.id, string(s.Severity), s.Title)
+	}
+	ends := s.EndsAt
+	if s.State == integration.Resolved && ends == nil {
+		ends = cmp.Or(at, &u.now)
+	}
+	changes.Queue(`INSERT INTO alert_signals AS s (alert_id, fingerprint, state, severity, title, description, labels, source_url,
+			starts_at, ends_at, state_at, last_seen_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		ON CONFLICT (alert_id, fingerprint) DO UPDATE SET
+			longest_gap = CASE WHEN s.state = 'firing' AND $3 = 'firing' THEN greatest(s.longest_gap, $12 - s.last_seen_at) ELSE s.longest_gap END,
+			state = $3, severity = $4, title = $5, description = $6, labels = $7, source_url = $8,
+			starts_at = coalesce($9, s.starts_at), ends_at = $10, state_at = $11, last_seen_at = $12, seen_count = s.seen_count + 1`,
+		a.id, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.Description, encoded, s.SourceURL, s.StartsAt, ends, at, u.now)
+	return nil
+}
+
+// finish makes the alerts that were touched agree with their signals.
+func (u *update) finish(ctx context.Context) error {
+	if len(u.touched) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(u.touched))
+	for id := range u.touched {
+		ids = append(ids, id)
+	}
+	_, err := u.tx.Exec(ctx, `DELETE FROM alert_signals s USING (
+			SELECT alert_id, fingerprint, row_number() OVER (PARTITION BY alert_id ORDER BY state = 'firing' DESC, last_seen_at DESC, fingerprint) AS n
+			FROM alert_signals WHERE alert_id = ANY($1)
+		) o WHERE s.alert_id = o.alert_id AND s.fingerprint = o.fingerprint AND o.n > $2`, ids, maxSignals)
+	if err != nil {
+		return err
+	}
+	// The worst signal gives the alert its title. Of an alert that ended, the last one stays.
+	rows, err := u.tx.Query(ctx, `WITH old AS (SELECT * FROM alerts WHERE id = ANY($1)),
+		signals AS (
+			SELECT alert_id, bool_or(state = 'firing') AS firing, bool_or(state = 'lost') AS lost, max(last_seen_at) AS seen,
+				max(ends_at) AS ended
+			FROM alert_signals WHERE alert_id = ANY($1) GROUP BY alert_id
+		), worst AS (
+			SELECT DISTINCT ON (alert_id) alert_id, severity, title, description, source_url FROM alert_signals WHERE alert_id = ANY($1)
+			ORDER BY alert_id, state = 'firing' DESC, array_position(ARRAY['critical', 'warning', 'unknown', 'info'], severity), starts_at, fingerprint
+		)
+		UPDATE alerts a SET
+			state = CASE WHEN s.firing THEN 'firing' WHEN s.lost THEN 'lost' ELSE 'resolved' END,
+			ended_at = CASE WHEN s.firing THEN NULL WHEN old.ended_at IS NOT NULL AND old.generation > 0 THEN old.ended_at
+				WHEN s.lost THEN $2 ELSE greatest(least(coalesce(s.ended, $2), $2), old.opened_at) END,
+			generation = CASE WHEN s.firing AND old.ended_at IS NOT NULL THEN old.generation + 1 ELSE greatest(old.generation, 1) END,
+			last_seen_at = s.seen,
+			severity = CASE WHEN s.firing OR old.generation = 0 THEN w.severity ELSE old.severity END,
+			title = CASE WHEN s.firing OR old.generation = 0 THEN w.title ELSE old.title END,
+			description = CASE WHEN s.firing OR old.generation = 0 THEN w.description ELSE old.description END,
+			source_url = CASE WHEN s.firing OR old.generation = 0 THEN w.source_url ELSE old.source_url END
+		FROM old JOIN signals s ON s.alert_id = old.id JOIN worst w ON w.alert_id = old.id LEFT JOIN clusters c ON c.id = old.cluster_id
+		WHERE a.id = old.id
+		RETURNING a.id, a.state, a.title, a.severity, a.generation, coalesce(c.name, ''), a.namespace, a.api_group, a.kind, a.name,
+			s.firing AND old.ended_at IS NOT NULL, NOT s.firing AND old.ended_at IS NULL`, ids, u.now)
+	if err != nil {
+		return err
+	}
+	var events []audit.Event
+	var id, state, title, severity string
+	var generation int
+	var o audit.Object
+	var fired, ended bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &state, &title, &severity, &generation, &o.Cluster, &o.Namespace, &o.Group, &o.Kind, &o.Name, &fired, &ended}, func() error {
+		if !fired && !ended {
+			return nil
+		}
+		o.Type, o.ID = audit.TypeAlert, id
+		e := audit.Event{
+			Actor: actor.Actor{Kind: actor.System, Name: "sartor", Origin: actor.OriginAPI}, Action: audit.AlertFired, Object: o, Result: audit.Succeeded,
+			Details: map[string]any{"receiver": u.receiver, "title": title, "severity": severity, "state": state, "generation": generation},
+		}
+		if ended {
+			e.Action = audit.AlertResolved
+		}
+		events = append(events, e)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		if err := audit.Record(ctx, u.tx, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// groupKey is the same for signals that belong together.
+func groupKey(receiver string, s placed) string {
+	group := cmp.Or(s.GroupKey, s.Labels[labelAlertName], s.Title)
+	if s.Restricted {
+		group = s.Fingerprint
+	}
+	cluster := int64(0)
+	if s.cluster != nil {
+		cluster = *s.cluster
+	}
+	hash := sha256.Sum256(fmt.Appendf(nil, "%q %q %d %q %q %q %q", receiver, group, cluster,
+		s.workload.Namespace, s.workload.Group, s.workload.Kind, s.workload.Name))
+	return string(hash[:])
+}
+
+func (u *update) incident(ctx context.Context, s integration.Signal) error {
+	var at *time.Time
+	if t := stateTime(s); !t.IsZero() {
+		at = &t
+	}
+	started := cmp.Or(s.StartsAt, at, &u.now)
+	var ended *time.Time
+	if s.State == integration.Resolved {
+		ended = cmp.Or(s.EndsAt, at, &u.now)
+	}
+	_, err := u.tx.Exec(ctx, `INSERT INTO incidents AS i (id, receiver, external_id, state, severity, title, source_url, restricted,
+			started_at, ended_at, state_at, last_seen_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		ON CONFLICT (receiver, external_id) DO UPDATE SET
+			state = $4, severity = $5, title = $6, source_url = $7, restricted = $8,
+			started_at = least(i.started_at, $9), ended_at = $10, state_at = $11, last_seen_at = $12
+		WHERE i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 >= i.state_at`,
+		"inc_"+strings.ToLower(rand.Text()), u.receiver, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.SourceURL, s.Restricted,
+		started, ended, at, u.now)
+	return err
+}

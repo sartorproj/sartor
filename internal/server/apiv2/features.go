@@ -63,6 +63,7 @@ var features = []feature{
 		return ""
 	}},
 	{"integrations", func(*handler) string { return "" }},
+	{"alerts", needsDatabaseFor("Alerts need a PostgreSQL database")},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {
