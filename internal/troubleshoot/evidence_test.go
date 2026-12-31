@@ -547,7 +547,11 @@ func TestMovedWhileCollecting(t *testing.T) {
 	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "Workload", Value: "Deployment shop/cart"})
 	w.signal("a", "third", 0)
 	w.look()
-	assert.Contains(t, w.waiting(), firstMessage+"/reply/1/signals-2: There are 2 alerts in this group now")
+	assert.Equal(t, []string{firstMessage + ": firing a is wrong"}, w.waiting(), "people heard of two")
+	w.signal("a", "fourth", 0)
+	w.signal("a", "fifth", 0)
+	w.look()
+	assert.Contains(t, w.waiting(), firstMessage+"/reply/1/signals-4: There are 4 alerts in this group now")
 }
 
 func TestParsePublicURL(t *testing.T) {

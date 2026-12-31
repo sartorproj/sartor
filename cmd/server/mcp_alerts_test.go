@@ -113,7 +113,7 @@ func TestMCP_Alerts(t *testing.T) {
 		alert = api.MCPAlertDetail{}
 		require.NoError(t, json.Unmarshal([]byte(a.tool("get_alert", map[string]any{"id": id})), &alert))
 	}
-	get(east, "1")
+	get(all, "1")
 	assert.Equal(t, "web", alert.Workload.Name)
 	require.Len(t, alert.Signals, 1)
 	assert.Equal(t, 1, alert.SignalCount)
