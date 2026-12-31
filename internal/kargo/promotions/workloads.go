@@ -229,7 +229,8 @@ func isDefault(branch, base string) bool {
 }
 
 // Select returns the stages that somebody may see and asks for. matches is about the
-// workloads, and nil for all. Workloads out of the scope are left out. A stage whose
+// workloads, and nil for all. Workloads out of the scope are left out. The project of a
+// stage, which is a namespace, has to be in the scope too. A stage whose
 // workloads aren't known is only for who sees everything, and asks for nothing else.
 func Select(stages []Stage, scope visible.Scope, matches func(history.Workload) bool) []Stage {
 	if scope.All() && matches == nil {

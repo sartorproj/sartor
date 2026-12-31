@@ -105,6 +105,8 @@ It can only read `stages` and `promotions`. When it is turned off, the server de
 
 **Which workloads a stage changes** comes from the Applications of Argo CD that its steps update, in all clusters with an agent, if Argo CD tracks resources by annotation. Without any, it comes from the files: a workload belongs to the stage if `spec.writeBack` of its Tailoring is in a path that the stage writes to. If neither tells, the list is empty. That is also so when Applications of several Argo CDs have the same name and none of them is in the cluster of Kargo.
 
+**Who sees a stage:** callers whose role reaches the project of the stage, which is a namespace in the cluster of Kargo, and at least one of its workloads. Other workloads are left out of it. A stage without known workloads is only shown to those who see everything.
+
 **When Kargo and Sartor write to the same file,** most promotions do no harm: they change the image or the version of a chart in the newest commit. Sartor warns only if a step replaces the file, such as `helm-template` or `copy`, or sets a value below `resources`. The warning is in `status.gitOps` of the Tailoring and in the pull request. If Sartor can't tell what a step does, for example one of your own, `status.gitOps.note` says so.
 
 It works with Kargo 1.x and doesn't need its events.
