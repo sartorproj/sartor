@@ -66,3 +66,11 @@ jobs:
         run: ./test/integration-env/logs.sh
         env:
           SARTOR_INTEGRATION_KUBECONFIG: bin/integration.kubeconfig
+
+      - name: Keep the records of the tests
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: records-${{ matrix.test }}
+          path: bin/integration-records/
+          if-no-files-found: ignore

@@ -23,6 +23,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,10 +127,13 @@ func TestMetricsSources(t *testing.T) {
 // TestAlertStory follows a bad rollout through the real tools: the container is
 // OOM-killed, Prometheus fires, Alertmanager delivers to Sartor, which finds the
 // workload, and both metrics backends know about the kill and the rollout before
-// it. Sartor is replaced while the alerts fire, and is away when they end.
+// it. People get one message in Slack for each alert, with the change that caused
+// it, and can read the logs of the container that was killed. Sartor is replaced
+// while the alerts fire, and is away when they end.
 func TestAlertStory(t *testing.T) {
 	c := cluster(t)
-	s := newSartor(t, c)
+	s := newSartor(t, c, "--role", "viewer")
+	chat := newFakeChat(t, c, s.token, s.workflow)
 	t.Cleanup(func() { s.checkLogs() })
 
 	require.NoError(t, client.IgnoreAlreadyExists(c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: storyNamespace}})))
@@ -142,6 +146,8 @@ func TestAlertStory(t *testing.T) {
 	rolledOut(t, c, key)
 
 	changed := time.Now().Truncate(time.Second)
+	prometheusAddress := nodePort(t, c, 30090)
+	t.Cleanup(func() { s.recordAlerts(t, prometheusAddress, changed) })
 	require.NoError(t, deploy(t.Context(), c, name, 48, "24Mi"))
 	fired := map[string]alert{}
 	eventually(t, "both alerts arrived", 3*time.Minute, func(ctx context.Context) error {
@@ -177,6 +183,11 @@ func TestAlertStory(t *testing.T) {
 	var receiver integrationStatus
 	require.NoError(t, s.request(t.Context(), http.MethodGet, "/api/v2/integrations/alertmanager", &receiver))
 	assert.Equal(t, "connected", receiver.State, receiver.Message)
+
+	for _, a := range fired {
+		chat.told(t, a, s.explained(t, a, changed))
+	}
+	s.checkLogsOfWorker(t, fired[outOfMemory])
 
 	s.checkLogs() // They go with the pod.
 	s.replace(t)
@@ -230,7 +241,7 @@ func TestAlertStory(t *testing.T) {
 	require.NoError(t, deploy(t.Context(), c, name, 8, "64Mi"))
 	rolledOut(t, c, key)
 	eventually(t, "nothing fires in Prometheus", 3*time.Minute, func(ctx context.Context) error {
-		return quiet(ctx, nodePort(t, c, 30090))
+		return quiet(ctx, prometheusAddress)
 	})
 	time.Sleep(15 * time.Second) // Alertmanager's attempts now all fail.
 	s.scale(t, 1)
@@ -252,6 +263,9 @@ func TestAlertStory(t *testing.T) {
 		}
 		return nil
 	})
+	for _, a := range fired {
+		chat.over(t, a)
+	}
 	still, err := s.alerts(t.Context(), alertFiring, changed)
 	require.NoError(t, err)
 	assert.Empty(t, still)
@@ -263,6 +277,153 @@ func TestAlertStory(t *testing.T) {
 	for _, a := range all.Items {
 		assert.NotContains(t, a.Title, "Watchdog", "it always fires and isn't about anything")
 	}
+}
+
+// chatChannel is SARTOR_SLACK_CHANNEL of sartor/server.yaml.
+const chatChannel = "C0EXAMPLE9"
+
+// workerLog is in the log of the container that is killed, followed by a password.
+const (
+	workerLog      = "Reading the whole input at once"
+	workerPassword = "invented-for-this-test"
+)
+
+type evidence struct {
+	Cause struct {
+		Confidence string `json:"confidence"`
+		Summary    string `json:"summary"`
+		Change     string `json:"change"`
+	} `json:"cause"`
+	Changes struct {
+		Items []recordedChange `json:"items"`
+	} `json:"changes"`
+	Logs struct {
+		Status string `json:"status"`
+		Lines  int    `json:"lines"`
+	} `json:"logs"`
+}
+
+type recordedChange struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	At       time.Time        `json:"at"`
+	Workload workloadIdentity `json:"workload"`
+	Fields   []struct {
+		Path   string `json:"path"`
+		Before string `json:"before"`
+		After  string `json:"after"`
+	} `json:"fields"`
+}
+
+// explained checks that the evidence says that the rollout after changed is the
+// likely cause, and returns how it says so.
+func (s *sartor) explained(t *testing.T, a alert, changed time.Time) string {
+	t.Helper()
+	var e evidence
+	eventually(t, a.Title+" has a likely cause and logs", 3*time.Minute, func(ctx context.Context) error {
+		e = evidence{}
+		err := s.request(ctx, http.MethodGet, "/api/v2/alerts/"+a.ID+"/evidence", &e)
+		if err == nil && (e.Cause.Confidence != "likely" || e.Cause.Change == "" || e.Logs.Status != "ready") {
+			err = fmt.Errorf("the evidence is %+v", e)
+		}
+		return err
+	})
+	assert.Positive(t, e.Logs.Lines)
+	i := slices.IndexFunc(e.Changes.Items, func(c recordedChange) bool { return c.ID == e.Cause.Change })
+	require.GreaterOrEqual(t, i, 0, "the change is among %+v", e.Changes.Items)
+	change := e.Changes.Items[i]
+	assert.Equal(t, "spec", change.Type)
+	assert.Equal(t, a.Workload, change.Workload)
+	assert.False(t, change.At.Before(changed), "it is the bad rollout, not the one before")
+	limit := map[string]string{}
+	for _, f := range change.Fields {
+		if strings.HasSuffix(f.Path, "limits.memory") {
+			limit[f.Before] = f.After
+		}
+	}
+	assert.Equal(t, map[string]string{"64Mi": "24Mi"}, limit, "%+v", change.Fields)
+	return e.Cause.Summary
+}
+
+// alert returns the messages about an alert, and what was said in their threads.
+func (f *fakeChat) alert(a alert) (posts, answers []chatRequest) {
+	for _, r := range f.about(a.Title) {
+		if r.channel == chatChannel && r.path == slackPost && r.thread == "" {
+			posts = append(posts, r)
+		}
+	}
+	for _, r := range f.about(chatChannel) {
+		if r.path == slackPost && slices.ContainsFunc(posts, func(p chatRequest) bool { return p.ts == r.thread }) {
+			answers = append(answers, r)
+		}
+	}
+	return posts, answers
+}
+
+// told waits until the message about an alert names its cause. It can be sent
+// before the cause is known, and changes then.
+func (f *fakeChat) told(t *testing.T, a alert, cause string) {
+	t.Helper()
+	eventually(t, "people know the cause of "+a.Title, time.Minute, func(context.Context) error {
+		for _, r := range f.about(a.Title) {
+			if r.channel == chatChannel && r.thread == "" && strings.Contains(r.body, "Likely cause: ") && strings.Contains(r.body, cause) {
+				return nil
+			}
+		}
+		return fmt.Errorf("%q isn't in %+v", cause, f.about(a.Title))
+	})
+}
+
+// over checks, at the end, that there was one message about an alert and one
+// answer to it, which says that it is over.
+func (f *fakeChat) over(t *testing.T, a alert) {
+	t.Helper()
+	eventually(t, "people heard once of "+a.Title, time.Minute, func(context.Context) error {
+		if posts, answers := f.alert(a); len(posts) != 1 || len(answers) != 1 || !strings.Contains(answers[0].body, "It is over") {
+			return fmt.Errorf("the messages are %+v, and the answers %+v", posts, answers)
+		}
+		return nil
+	})
+	for _, r := range f.about(a.Title) {
+		assert.NotContains(t, r.body, workerLog, "logs are never in messages")
+	}
+}
+
+// checkLogsOfWorker reads the logs of the container that was killed.
+func (s *sartor) checkLogsOfWorker(t *testing.T, a alert) {
+	t.Helper()
+	path := "/api/v2/alerts/" + a.ID + "/logs"
+	assert.ErrorContains(t, s.request(t.Context(), http.MethodGet, path, nil), "403", "a viewer can't read logs")
+	var logs struct {
+		Status string `json:"status"`
+		Items  []struct {
+			Pod       string `json:"pod"`
+			Container string `json:"container"`
+			Redacted  int    `json:"redacted"`
+			Lines     []struct {
+				Text string `json:"text"`
+			} `json:"lines"`
+		} `json:"items"`
+	}
+	// While Kubernetes waits to start the container again, its current log is that
+	// of the one that was killed. After that it is the previous one.
+	require.NoError(t, s.with(newKey(t, "--role", "operator")).request(t.Context(), http.MethodGet, path, &logs))
+	assert.Equal(t, "ready", logs.Status)
+	killed := false
+	for _, item := range logs.Items {
+		assert.Equal(t, "worker", item.Container)
+		var text strings.Builder
+		for _, line := range item.Lines {
+			text.WriteString(line.Text + "\n")
+		}
+		assert.NotContains(t, text.String(), workerPassword)
+		if strings.Contains(text.String(), workerLog) {
+			killed = true
+			assert.Contains(t, a.Signals[0].Labels["pod"]+a.Title, item.Pod)
+			assert.Positive(t, item.Redacted)
+		}
+	}
+	assert.True(t, killed, "the log of the killed container is among %+v", logs.Items)
 }
 
 const (
@@ -399,9 +560,10 @@ func deploy(ctx context.Context, c client.Client, name string, megabytes int, li
 				Spec: corev1.PodSpec{
 					TerminationGracePeriodSeconds: new(int64),
 					Containers: []corev1.Container{{
-						Name:      "worker",
-						Image:     base.Spec.Template.Spec.Containers[0].Image,
-						Command:   []string{"sh", "-c", fmt.Sprintf("while dd if=/dev/zero of=/dev/null bs=%dM count=1; do sleep 2; done; exit 1", megabytes)},
+						Name:  "worker",
+						Image: base.Spec.Template.Spec.Containers[0].Image,
+						Command: []string{"sh", "-c", fmt.Sprintf(
+							"echo '%s, password=%s'; while dd if=/dev/zero of=/dev/null bs=%dM count=1; do sleep 2; done; exit 1", workerLog, workerPassword, megabytes)},
 						Resources: corev1.ResourceRequirements{Requests: memory, Limits: memory},
 					}},
 				},

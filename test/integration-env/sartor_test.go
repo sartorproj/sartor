@@ -52,15 +52,51 @@ type sartor struct {
 	store *messages.Store
 }
 
-func newSartor(t *testing.T, c client.Client) *sartor {
+// newSartor uses an API key with these options of "server keys create".
+func newSartor(t *testing.T, c client.Client, access ...string) *sartor {
 	t.Helper()
 	rolledOut(t, c, client.ObjectKey{Namespace: namespace, Name: serverName})
 	return &sartor{
-		t: t, c: c, address: nodePort(t, c, 30080), key: secretValue(t, c, "sartor-api-keys", "api-key"),
+		t: t, c: c, address: nodePort(t, c, 30080), key: newKey(t, access...),
 		alertToken: credential(t, c, "alertmanager-token"),
 		token:      secretValue(t, c, "sartor", "slack-token"), workflow: secretValue(t, c, "sartor", "teams-url"),
 		run: time.Now().UTC().Format("150405"),
 	}
+}
+
+// newKey creates an API key that is revoked after the test.
+func newKey(t *testing.T, access ...string) string {
+	t.Helper()
+	keys := func(ctx context.Context, args ...string) (out, said string, err error) {
+		cmd := exec.CommandContext(ctx, "kubectl", append([]string{
+			"--kubeconfig", os.Getenv(kubeconfigEnv), "--namespace", namespace,
+			"exec", "deployment/" + serverName, "--container=server", "--", "/server", "keys",
+		}, args...)...)
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err = cmd.Run()
+		return strings.TrimSpace(stdout.String()), stderr.String(), err
+	}
+	key, said, err := keys(t.Context(), append([]string{"create", "--name", "integration-env", "--expires-in", "1d"}, access...)...)
+	require.NoError(t, err, said)
+	require.NotEmpty(t, key)
+	_, id, _ := strings.Cut(said, "Created key ")
+	id, _, _ = strings.Cut(id, " ")
+	require.NotEmpty(t, id, said)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, said, err := keys(ctx, "revoke", id, "--allow-no-admin")
+		assert.NoError(t, err, said)
+	})
+	return key
+}
+
+// with returns the same server for another API key.
+func (s *sartor) with(key string) *sartor {
+	other := *s
+	other.key = key
+	return &other
 }
 
 func (s *sartor) request(ctx context.Context, method, path string, into any) error {

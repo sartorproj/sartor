@@ -188,7 +188,7 @@ type promotionStage struct {
 
 // testPromotions checks what Sartor says about the promotions of TestKargo.
 func testPromotions(t *testing.T, c client.Client) {
-	s := newSartor(t, c)
+	s := newSartor(t, c, "--role", "viewer")
 	stages := map[string]promotionStage{}
 	eventually(t, "Sartor knows the promotions", 2*time.Minute, func(ctx context.Context) error {
 		var list struct {
@@ -237,6 +237,30 @@ func testPromotions(t *testing.T, c client.Client) {
 		if assert.GreaterOrEqual(t, i, 0, "the promotion of %s is in the list", name) {
 			assert.Equal(t, *stage.Last, list.Items[i])
 		}
+	}
+
+	// The project of a stage is a namespace too, so a key needs both.
+	for _, limited := range []struct {
+		namespaces, stages []string
+	}{
+		{[]string{"example-kargo"}, nil},
+		{[]string{kargoProject}, nil},
+		{[]string{"example-kargo", kargoProject}, []string{"test"}},
+	} {
+		access := make([]string, 0, 4+2*len(limited.namespaces))
+		access = append(access, "--role", "viewer", "--cluster", testCluster)
+		for _, name := range limited.namespaces {
+			access = append(access, "--namespace", name)
+		}
+		var seen struct {
+			Items []promotionStage `json:"items"`
+		}
+		require.NoError(t, s.with(newKey(t, access...)).request(t.Context(), http.MethodGet, "/api/v2/promotion-stages?pageSize=100", &seen))
+		names := make([]string, 0, len(seen.Items))
+		for _, stage := range seen.Items {
+			names = append(names, stage.Name)
+		}
+		assert.ElementsMatch(t, limited.stages, names, "with a key for %v", limited.namespaces)
 	}
 
 	// Only now, so that the first analysis already knows the stages.

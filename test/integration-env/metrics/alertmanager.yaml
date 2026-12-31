@@ -19,6 +19,9 @@ data:
         send_resolved: true
         http_config:
           authorization: {credentials_file: /etc/credentials/alertmanager-token}
+      # Keeps the deliveries for when a test fails.
+      - url: http://otel-collector:8088/deliveries
+        send_resolved: true
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -38,6 +41,8 @@ spec:
         args:
         - --config.file=/etc/alertmanager/alertmanager.yml
         - --cluster.listen-address=
+        # Each delivery, for when a test fails.
+        - --log.level=debug
         ports:
         - containerPort: 9093
         readinessProbe:

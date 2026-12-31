@@ -109,9 +109,15 @@ spec:
             secretKeyRef: {name: sartor, key: database-password}
         - name: SARTOR_DATABASE_URL
           value: postgres://sartor:$(DATABASE_PASSWORD)@postgresql.integration-env:5432/sartor?sslmode=disable
+        # Without it, the server doesn't store the logs of alerts.
+        - name: SARTOR_ENCRYPTION_KEY
+          valueFrom:
+            secretKeyRef: {name: sartor, key: encryption-key}
         - name: SARTOR_SLACK_BOT_TOKEN
           valueFrom:
             secretKeyRef: {name: sartor, key: slack-token}
+        # Where alerts go, because there are no routes.
+        - {name: SARTOR_SLACK_CHANNEL, value: C0EXAMPLE9}
         - name: SARTOR_ALERTMANAGER_TOKEN
           valueFrom:
             secretKeyRef: {name: credentials, key: alertmanager-token}

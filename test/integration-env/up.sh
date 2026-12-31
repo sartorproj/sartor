@@ -105,6 +105,9 @@ case "$part" in
   kargo)
     cert_manager=$(manifest "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER_VERSION/cert-manager.yaml" "$CERT_MANAGER_SHA256")
     argocd=$(manifest "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/core-install.yaml" "$ARGOCD_SHA256")
+    # The same image from Docker Hub: this mirror refuses runners that share an
+    # address with too many others.
+    sed -i 's|public.ecr.aws/docker/library/|docker.io/library/|' "$argocd"
     kubectl apply -f "$cert_manager" >/dev/null
     kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     # The CRDs are too large for client-side apply.
@@ -125,6 +128,7 @@ case "$part" in
     kubectl -n integration-env get secret sartor >/dev/null 2>&1 ||
       kubectl -n integration-env create secret generic sartor \
         --from-literal=database-password="$(random)" --from-literal=slack-token="xoxb-$(random)" \
+        --from-literal=encryption-key="$(head -c 32 /dev/urandom | base64)" \
         --from-literal=teams-url="https://$teams_host/workflows/example/triggers/manual/paths/invoke?api-version=1&sig=$(random)"
     kubectl -n integration-env get secret sartor-api-keys >/dev/null 2>&1 ||
       kubectl -n integration-env create secret generic sartor-api-keys --from-literal=api-key="$(random)"
@@ -143,7 +147,9 @@ case "$part" in
     kubectl -n integration-env rollout status deployment/sartor-server --timeout=5m
     kubectl -n integration-env exec deployment/sartor-server -c server -- /server clusters setup test-cluster \
       --ca-dir /etc/sartor/agent-ca --token-secret sartor-agent/sartor-agent-token
-    kubectl apply --server-side --force-conflicts -f ../../config/agent/kargo_role.yaml >/dev/null
+    for role in kargo recorder logs; do
+      kubectl apply --server-side --force-conflicts -f "../../config/agent/${role}_role.yaml" >/dev/null
+    done
     kubectl apply --server-side --force-conflicts -k sartor/agent >/dev/null
     ready sartor-agent ;;
   *)

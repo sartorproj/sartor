@@ -120,9 +120,9 @@ A weekly workflow runs them with the newest releases. When it fails, an operator
 
 | Part | Tools | What it tests |
 |------|-------|---------------|
-| `metrics` | Prometheus, Alertmanager, ClickHouse, and Sartor's server and agent | Sartor's Prometheus and ClickHouse clients. A rollout with too little memory: the alerts arrive in Sartor with their workload, also one without a cluster label. They stay the same ones when Alertmanager repeats them and when Sartor is replaced, and are resolved although Sartor is away at that time. The kill, memory and rollout time are in both backends |
-| `messages` | Sartor's server and agent, with fakes of Slack and Microsoft Teams | What Sartor sends, answers and changes, what it does when a service refuses, limits or is away, and that a replaced or killed server goes on |
-| `kargo` | Kargo, Argo CD, cert-manager, and Sartor's server and agent | The fields of Kargo that Sartor reads. Sartor shows a promotion through Git and a failed one, with their workloads. It warns when a stage replaces a file that Sartor changes, and doesn't when a stage only changes the image |
+| `metrics` | Prometheus, Alertmanager, ClickHouse, and Sartor's server and agent | Sartor's Prometheus and ClickHouse clients. A rollout with too little memory: the alerts arrive in Sartor with their workload, also one without a cluster label. Each leads to one message, which names the rollout as the likely cause, and the evidence shows what it changed. An operator can read the log of the killed container, a viewer can't, and a password in it is removed. The alerts stay the same ones when Alertmanager repeats them and when Sartor is replaced, and are resolved although Sartor is away at that time, with one answer in the chat. The kill, memory and rollout time are in both backends |
+| `messages` | Sartor's server and agent, with fakes of Slack and Microsoft Teams | What Sartor sends, answers and changes, what it does when a service refuses, limits or is away, that a replaced or killed server goes on, and that only an admin for all clusters sees the messages |
+| `kargo` | Kargo, Argo CD, cert-manager, and Sartor's server and agent | The fields of Kargo that Sartor reads. Sartor shows a promotion through Git and a failed one, with their workloads. It warns when a stage replaces a file that Sartor changes, and doesn't when a stage only changes the image. A key for some namespaces shows a stage only if it also has the namespace of the Kargo project |
 
 With Docker on Linux:
 
@@ -136,7 +136,9 @@ make integration-cluster-down
 
 The cluster has its own kubeconfig, `bin/integration.kubeconfig`. The tests use another cluster if you set `SARTOR_INTEGRATION_KUBECONFIG` and run `up.sh` and `go test` directly; without the variable they are skipped. Only use a cluster without anything of value. Its pods have to reach the ports 18080, 18443 and 18444 of the machine that runs the tests, and its nodes need the images `sartor-server:integration` and `sartor-agent:integration`.
 
-`up.sh sartor` changes the DNS of the test cluster: `slack.com` leads to the fake there. Sartor only trusts the CA of the tests, so it can never reach the real Slack. Nothing in the API sends messages yet, so the tests put them into the database as the server will do it.
+`up.sh sartor` changes the DNS of the test cluster: `slack.com` leads to the fake there. Sartor only trusts the CA of the tests, so it can never reach the real Slack. The part `messages` puts its messages into the database as the server does it, to test what no alert leads to.
+
+The part `metrics` keeps how its alerts went in `bin/integration-records`: every delivery of Alertmanager with its times, the samples of the rules and of the scrapes in Prometheus, and the alerts, signals and events in Sartor. When it fails in CI, they are the artifact `records-metrics` of the run.
 
 `test/integration-env/versions.env` pins all versions. Every Monday the workflow also runs with the newest releases. When only that run fails, a tool changed: update the version, fix what broke, and commit both.
 

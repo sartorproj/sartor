@@ -61,10 +61,17 @@ const (
 // because one that is limited or refused affects the others.
 func TestMessages(t *testing.T) {
 	c := cluster(t)
-	s := newSartor(t, c)
+	s := newSartor(t, c, "--role", "admin")
 	s.openStore()
 	chat := newFakeChat(t, c, s.token, s.workflow)
 	t.Cleanup(func() { s.checkLogs() })
+
+	t.Run("only for admins of everything", func(t *testing.T) {
+		for _, access := range [][]string{{"--role", "operator"}, {"--role", "admin", "--cluster", testCluster}} {
+			err := s.with(newKey(t, access...)).request(t.Context(), http.MethodGet, "/api/v2/messages", nil)
+			assert.ErrorContains(t, err, "403", access)
+		}
+	})
 
 	t.Run("sends, answers and changes", func(t *testing.T) {
 		const channel = "C0EXAMPLE1"
