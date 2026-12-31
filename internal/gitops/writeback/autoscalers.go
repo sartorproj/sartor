@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
@@ -99,13 +100,20 @@ func AlignedShift(aligned []string, updates []writer.ResourceUpdate, current map
 	return strings.Join(parts, ". ")
 }
 
+// FixedReplicas reports whether an autoscaler can't change the number of pods,
+// so its targets have no effect.
+func FixedReplicas(a *autoscalingv1alpha1.DetectedAutoscaler) bool {
+	return a.MaxReplicas != nil && *a.MaxReplicas == ptr.Deref(a.MinReplicas, 1)
+}
+
 // ShiftedHPAs returns the HPAs whose cpu/memory Utilization target is
 // relative to a changed request, so the same percentage now means a different
-// absolute usage. HPAs managed by a ScaledObject listed in keptBy are excluded.
+// absolute usage. HPAs managed by a ScaledObject listed in keptBy are excluded,
+// and those that always run the same number of pods.
 func ShiftedHPAs(detected []autoscalingv1alpha1.DetectedAutoscaler, changed []string, keptBy map[string]bool) map[string][]string {
 	out := map[string][]string{}
 	for _, a := range detected {
-		if a.Kind != autoscalingv1alpha1.AutoscalerKindHPA {
+		if a.Kind != autoscalingv1alpha1.AutoscalerKindHPA || FixedReplicas(&a) {
 			continue
 		}
 		if a.ManagedBy != "" && keptBy[a.ManagedBy] {

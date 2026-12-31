@@ -23,8 +23,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
 func TestSetConflictCondition(t *testing.T) {
@@ -51,6 +53,38 @@ func TestSetConflictCondition(t *testing.T) {
 	tl.Status.Scaling = &autoscalingv1alpha1.ScalingSummary{}
 	r.setConflictCondition(tl)
 	assert.Nil(t, condition(tl, ConditionTypeAutoscalerConflict), "removed without autoscalers")
+}
+
+func TestSetScalingPointCondition_FixedReplicas(t *testing.T) {
+	recs := []strategy.Recommendation{{ContainerName: "app", Requests: strategy.ResourceValues{CPU: ptr.To(resource.MustParse("100m"))}}}
+	current := map[string]autoscalingv1alpha1.ResourceRequirements{"app": {Requests: &autoscalingv1alpha1.ResourceValues{CPU: ptr.To(resource.MustParse("200m"))}}}
+	hpa := func(name string, minimum *int32, maximum int32) autoscalingv1alpha1.DetectedAutoscaler {
+		return autoscalingv1alpha1.DetectedAutoscaler{
+			Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: name, UtilizationResources: []string{"cpu"}, MinReplicas: minimum, MaxReplicas: &maximum,
+		}
+	}
+	for name, tt := range map[string]struct {
+		hpas []autoscalingv1alpha1.DetectedAutoscaler
+		want metav1.ConditionStatus
+		text string
+	}{
+		"same minimum and maximum": {[]autoscalingv1alpha1.DetectedAutoscaler{hpa("web", ptr.To(int32(3)), 3)}, metav1.ConditionFalse, "have no effect"},
+		"at most one pod":          {[]autoscalingv1alpha1.DetectedAutoscaler{hpa("web", nil, 1)}, metav1.ConditionFalse, "have no effect"},
+		"can scale":                {[]autoscalingv1alpha1.DetectedAutoscaler{hpa("web", ptr.To(int32(3)), 4)}, metav1.ConditionTrue, "HPA web (cpu)"},
+		"one of two can scale": {
+			[]autoscalingv1alpha1.DetectedAutoscaler{hpa("still", ptr.To(int32(3)), 3), hpa("web", nil, 4)}, metav1.ConditionTrue, "HPA web (cpu):",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tl := &autoscalingv1alpha1.Tailoring{}
+			tl.Status.Autoscalers = tt.hpas
+			(&Engine{}).setScalingPointCondition(tl, recs, current, nil)
+			c := condition(tl, ConditionTypeScalingPointShifted)
+			require.NotNil(t, c)
+			assert.Equal(t, tt.want, c.Status)
+			assert.Contains(t, c.Message, tt.text)
+		})
+	}
 }
 
 func TestVPAWriteBackBounds(t *testing.T) {

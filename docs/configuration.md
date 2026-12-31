@@ -611,10 +611,21 @@ Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the res
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `utilizationTargets` | `keep` | `keep`: the percentage stays, and requests are sized for it. `convert`: the percentage is replaced with the amount it stands for, so that a lower request doesn't change when pods are added |
+| `utilizationTargets` | `keep` | `keep`: the percentage stays, and requests are sized for it. `convert`: the percentage is replaced with the amount it stands for, so that a lower request doesn't make the workload scale earlier. **This can raise the recommendation**, see [below](#converting-can-recommend-more) |
 | `cpuRequestFloor` | `scalingPoint` | For workloads with a fixed cpu target. `scalingPoint`: the cpu request doesn't go below the usage at which pods are added, but it is never raised for it. `usage`: the cpu request is sized from the usage only |
 
 A [policy](policies.md) can set both for many workloads.
+
+#### Converting can recommend more
+
+`convert` is for workloads that shouldn't scale earlier because of a lower request. It isn't always the way to save more. With the default `cpuRequestFloor: scalingPoint`, the cpu request doesn't go below the usage at which pods are added. `keep` has no such limit: it can go lower, but then pods are added earlier. Nearly idle workloads therefore often save less with `convert`. For example, with a target of 60% and 70%:
+
+| Request now | Target | Pods are added at | `keep` recommends | and adds pods at | `convert` recommends | and adds pods at |
+|-------------|--------|-------------------|-------------------|------------------|----------------------|------------------|
+| `1000m` | 60% | `600m` | `201m` | `121m` | `600m` | `600m` |
+| `500m` | 70% | `350m` | `258m` | `181m` | `350m` | `350m` |
+
+Compare `containers` and `savings` in `autoscaling` of the workload with its recommendation and savings before you turn it on. `cpuRequestFloor: usage` allows a lower request with the same scaling, but pods can then use more cpu than they are guaranteed before others are added.
 
 ### WriteBackConfig
 
