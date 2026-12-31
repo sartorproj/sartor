@@ -97,8 +97,8 @@ func ioSecret(n int) string {
 	return "whsec_" + base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "an invented signing secret %d", n))
 }
 
-func ioSettings(n int, more ...string) map[string]string {
-	out := map[string]string{"SARTOR_INCIDENTIO_SIGNING_SECRET": ioSecret(n), "SARTOR_PAGERDUTY_SIGNING_SECRET": fmt.Sprint("invented-secret-", n)}
+func ioSettings(more ...string) map[string]string {
+	out := map[string]string{"SARTOR_INCIDENTIO_SIGNING_SECRET": ioSecret(1), "SARTOR_PAGERDUTY_SIGNING_SECRET": "invented-secret-1"}
 	for i := 0; i < len(more); i += 2 {
 		out[more[i]] = more[i+1]
 	}
@@ -159,7 +159,7 @@ func answerOf(name string, content object) string {
 }
 
 func TestIncidentIO(t *testing.T) {
-	h := newHosted(t, ioSettings(1, "SARTOR_INCIDENTIO_SIGNING_SECRET_PREVIOUS", ioSecret(0), "SARTOR_INCIDENTIO_API_KEY", inventedAPIKey))
+	h := newHosted(t, ioSettings("SARTOR_INCIDENTIO_SIGNING_SECRET_PREVIOUS", ioSecret(0), "SARTOR_INCIDENTIO_API_KEY", inventedAPIKey))
 	now := time.Now()
 	const updated, created = "public_incident.incident_updated_v2", "public_incident.incident_created_v2"
 	require.ErrorIs(t, h.io(ioSecret(2), "m0", now, created, ioIncident("live", 0)), ErrRefused, "forged")
@@ -208,7 +208,7 @@ func TestIncidentIO(t *testing.T) {
 }
 
 func TestPagerDuty(t *testing.T) {
-	h := newHosted(t, ioSettings(1, "SARTOR_PAGERDUTY_API_KEY", inventedAPIKey))
+	h := newHosted(t, ioSettings("SARTOR_PAGERDUTY_API_KEY", inventedAPIKey))
 	const secret = "invented-secret-1"
 	incident := func(status string) object {
 		return object{
@@ -239,9 +239,45 @@ func TestPagerDuty(t *testing.T) {
 
 // Without a key for the API, everything that is sent is still there.
 func TestHosted_WithoutAPI(t *testing.T) {
-	h := newHosted(t, ioSettings(1))
+	h := newHosted(t, ioSettings())
 	assert.Empty(t, h.asking)
 	require.NoError(t, h.io(ioSecret(1), "m1", time.Now(), "public_incident.incident_created_v2", ioIncident("triage", 0)))
 	assert.Equal(t, "firing", h.incidents()["SAME1"].State)
 	assert.Empty(t, h.asked)
+}
+
+// The service sends an alert once, so its cluster has to be found again without it.
+func TestIncidentIO_PlacedLater(t *testing.T) {
+	h := newHosted(t, ioSettings("SARTOR_INCIDENTIO_CLUSTER_LABEL", "Kubernetes cluster", "SARTOR_INCIDENTIO_CLUSTER", "home"))
+	alert := func(id string, attributes ...string) object {
+		a, list := ioAlert("firing", time.Hour), []object{}
+		for i := 0; i < len(attributes); i += 2 {
+			list = append(list, object{"attribute": object{"name": attributes[i]}, "value": object{"literal": attributes[i+1]}})
+		}
+		a["id"], a["title"], a["attributes"] = id, "Alert "+id, list
+		return a
+	}
+	const created = "public_alert.alert_created_v1"
+	require.NoError(t, h.io(ioSecret(1), "m1", time.Now(), created, alert("NAMED", "Kubernetes cluster", "east", "Namespace", "shop", "Deployment", "web")))
+	require.NoError(t, h.io(ioSecret(1), "m2", time.Now(), created, alert("DEFAULT", "Namespace", "shop")))
+	require.NoError(t, h.io(ioSecret(1), "m3", time.Now(), "private_alert.alert_created_v1", object{"id": "PRIVATE"}))
+	before := map[string]string{}
+	for _, a := range h.list() {
+		assert.Empty(t, a.Cluster)
+		before[a.Title] = a.ID
+	}
+	require.Len(t, before, 3)
+
+	h.exec("INSERT INTO clusters (name) VALUES ('east'), ('home')")
+	h.exec("INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters")
+	h.placed()
+	places := map[string]string{}
+	for _, a := range h.list() {
+		assert.Equal(t, before[a.Title], a.ID)
+		places[a.Title] = a.Cluster
+	}
+	assert.Equal(t, map[string]string{"Alert NAMED": "east", "Alert DEFAULT": "home", "Restricted alert": ""}, places)
+	named := h.detail(before["Alert NAMED"])
+	assert.Equal(t, "web", named.Name)
+	assert.Empty(t, named.Unmatched)
 }

@@ -146,6 +146,11 @@ func (i *instance) Check(ctx context.Context) error {
 // DefaultCluster is that of alerts without the attribute. See alerts.Placer.
 func (i *instance) DefaultCluster() (cluster, setting string) { return i.cluster, varCluster }
 
+// ClusterOf implements alerts.Locator.
+func (i *instance) ClusterOf(labels map[string]string) string {
+	return hosted.First(labels[i.clusterLabel], i.cluster)
+}
+
 // Verify implements integration.Receiver, as in https://www.standardwebhooks.com.
 func (i *instance) Verify(h http.Header, body []byte, now time.Time) error {
 	for _, name := range []string{headerID, headerTime, headerSignature} {
@@ -344,7 +349,7 @@ func (i *instance) alertSignal(a alert, sent time.Time) integration.Signal {
 		Type: integration.AlertSignal, Fingerprint: a.ID, State: integration.Firing, Labels: labels,
 		Severity: hosted.SeverityOf(hosted.First(labels["severity"], labels["priority"])),
 		Title:    hosted.First(a.Title, "Alert without a name"), Description: a.Description,
-		Cluster: hosted.First(labels[i.clusterLabel], i.cluster), SourceURL: hosted.Secure(a.SourceURL),
+		Cluster: i.ClusterOf(labels), SourceURL: hosted.Secure(a.SourceURL),
 		StartsAt: a.CreatedAt.Time, At: firstTime(sent, a.UpdatedAt, a.CreatedAt),
 	}
 	if a.Status == resolved {
