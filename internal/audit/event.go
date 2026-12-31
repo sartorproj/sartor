@@ -74,7 +74,7 @@ const (
 	GroupCreate         Action = "group.create"
 	GroupUpdate         Action = "group.update"
 	GroupDelete         Action = "group.delete"
-	SCIMConfirmSync     Action = "scim.confirm_sync"
+	SCIMRemoveMembers   Action = "scim.remove_members"
 	ClusterCreate       Action = "cluster.create"
 	ClusterUpdate       Action = "cluster.update"
 	ClusterRevoke       Action = "cluster.revoke"
@@ -123,7 +123,7 @@ var Actions = []Action{
 	AccessRefused, LogExport, LogPrune, SettingsUpdate,
 	APIKeyCreate, APIKeyRevoke, AccessRuleCreate, AccessRuleUpdate, AccessRuleDelete,
 	SessionCreate, SessionRecover, SessionRefused, SessionEnd, SessionEndAll, PersonalTokenCreate, PersonalTokenRevoke, UserEndSessions,
-	UserCreate, UserUpdate, UserDisable, UserEnable, UserDelete, GroupCreate, GroupUpdate, GroupDelete, SCIMConfirmSync,
+	UserCreate, UserUpdate, UserDisable, UserEnable, UserDelete, GroupCreate, GroupUpdate, GroupDelete, SCIMRemoveMembers,
 	ClusterCreate, ClusterUpdate, ClusterRevoke, ClusterRemove, ClusterRegister, ClusterTokenCreate,
 	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,

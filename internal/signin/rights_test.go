@@ -131,7 +131,6 @@ var scimRemovals = map[string]string{
 	"the group is deleted":             "WITH g AS (UPDATE scim_groups SET deleted_at = now() WHERE id = 'grp_shop') DELETE FROM scim_group_members",
 	"bob is disabled":                  "UPDATE users SET active = false",
 	"bob is deleted":                   "UPDATE users SET deleted_at = now()",
-	"the database was restored":        "UPDATE sign_in SET restored_at = clock_timestamp()",
 	"bob and his groups are gone":      "DELETE FROM users",
 	"the group is one of another kind": "UPDATE access_rules SET subject_type = 'group'",
 }

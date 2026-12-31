@@ -18,7 +18,6 @@ package apiv2
 
 import (
 	"context"
-	"errors"
 
 	"github.com/sartorproj/sartor/internal/signin"
 )
@@ -66,8 +65,8 @@ func (h *handler) ListScimProviders(ctx context.Context, _ ListScimProvidersRequ
 		if p.LastRequestAt != nil {
 			item.LastRequestAt = utc(*p.LastRequestAt)
 		}
-		if p.LimitedSince != nil {
-			item.LimitedSince = utc(*p.LimitedSince)
+		if p.SyncNeededSince != nil {
+			item.SyncNeededSince = utc(*p.SyncNeededSince)
 		}
 		if p.AdminGroup != nil {
 			item.AdminGroupProblem = &AdminGroupProblem{Code: p.AdminGroup.Code, Message: p.AdminGroup.Message}
@@ -75,15 +74,4 @@ func (h *handler) ListScimProviders(ctx context.Context, _ ListScimProvidersRequ
 		out.Items = append(out.Items, item)
 	}
 	return out, nil
-}
-
-func (h *handler) ConfirmScimSync(ctx context.Context, r ConfirmScimSyncRequestObject) (ConfirmScimSyncResponseObject, error) {
-	err := h.SignIn.ConfirmSync(ctx, permitted(ctx), r.Provider)
-	if errors.Is(err, signin.ErrNoSCIM) {
-		return nil, notFound("There is no identity provider " + r.Provider + " that uses SCIM")
-	}
-	if err != nil {
-		return nil, err
-	}
-	return ConfirmScimSync204Response{}, nil
 }

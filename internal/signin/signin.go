@@ -56,6 +56,8 @@ type Service struct {
 	client    *http.Client
 	now       func() time.Time
 	current   atomic.Pointer[state]
+	// largeBody has room for one, see maxSCIMBody.
+	largeBody chan struct{}
 }
 
 // state is what changes with the settings.
@@ -66,7 +68,8 @@ type state struct {
 
 // New reads the settings. No identity provider has to be there.
 func New(o Options) (*Service, error) {
-	s := &Service{db: o.DB, audit: o.Audit, log: o.Log.WithName("sign-in"), file: o.File, dir: o.Dir, client: newClient(), now: time.Now}
+	s := &Service{db: o.DB, audit: o.Audit, log: o.Log.WithName("sign-in"), file: o.File, dir: o.Dir, client: newClient(), now: time.Now,
+		largeBody: make(chan struct{}, 1)}
 	loaded, err := load(o.File, o.Dir)
 	if err != nil {
 		return nil, err

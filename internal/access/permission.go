@@ -155,7 +155,6 @@ var V2 = map[string]Permission{
 	"EndUserSessions":   {Administer, Everywhere},
 	"ListGroups":        {Administer, Everywhere},
 	"ListScimProviders": {Administer, Everywhere},
-	"ConfirmScimSync":   {Administer, Everywhere},
 	"ListAPIKeys":       {Administer, Everywhere},
 	"ListAccessRules":   {Administer, Everywhere},
 	"GetAccessRule":     {Administer, Everywhere},

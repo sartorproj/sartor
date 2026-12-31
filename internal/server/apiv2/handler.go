@@ -321,15 +321,6 @@ func (h *handler) callerOf(ctx context.Context) Caller {
 	if i.NoAccess != "" {
 		out.NoAccess = &NoAccess{Code: i.NoAccess, Message: noAccess[i.NoAccess]}
 	}
-	if i.Limited != "" {
-		message := "Some of your rights are reduced to viewer until an admin confirms that the identity " +
-			"provider has sent everybody again, because this database was restored from a backup."
-		if h.SignIn != nil && h.SignIn.HasRecovery() {
-			message += " The recovery key can confirm this."
-		}
-		message += " An admin whose rights don't come from a SCIM group can confirm this too."
-		out.Limited = &Limited{Code: LimitedCode(i.Limited), Message: message}
-	}
 	return out
 }
 

@@ -18,26 +18,21 @@ package signin
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sartorproj/sartor/internal/access"
-	"github.com/sartorproj/sartor/internal/audit"
 )
-
-// ErrNoSCIM means that an identity provider doesn't exist or doesn't use SCIM.
-var ErrNoSCIM = errors.New("there is no such identity provider with scim")
 
 // SCIMStatus is what an identity provider has sent, and what doesn't count because of it.
 type SCIMStatus struct {
 	ID, Name, BaseURL string
 	Users, Groups     int
 	LastRequestAt     *time.Time
-	// LimitedSince is when the database was restored, if nobody has confirmed a sync since.
-	LimitedSince *time.Time
+	// SyncNeededSince is when the database was restored, if its groups are still without any member.
+	SyncNeededSince *time.Time
 	// IdleRules are the access rules for groups from the sign-in, which have no effect.
 	IdleRules int
 	// AdminGroup is what is wrong with the group in the settings, or nil.
@@ -62,7 +57,7 @@ var adminGroupProblems = map[string]string{
 	AdminGroupDeleted: "The identity provider has deleted the admin group %q. Name another one in the settings of the sign-in",
 	AdminGroupRecreated: "The identity provider has deleted the admin group %q and created another one with the same id, which doesn't become admin by itself. " +
 		"If it is the right one, name it by the id that GET /groups has",
-	AdminGroupEmpty: "Nobody active is in the admin group %q. Add somebody at the identity provider",
+	AdminGroupEmpty: "Nobody active is in the admin group %q. Add somebody at the identity provider. After a restore of the database, let it send everything again",
 }
 
 // UsesSCIM tells whether an identity provider sends people and groups.
@@ -87,10 +82,12 @@ func (s *Service) SCIMProviders(ctx context.Context) (list []SCIMStatus, err err
 		}
 		status := SCIMStatus{ID: p.ID, Name: p.Name, BaseURL: current.PublicURL + PathSCIM + p.ID}
 		err := s.db.Query(ctx, func(rows pgx.Rows) error {
-			return rows.Scan(&status.Users, &status.Groups, &status.LastRequestAt, &status.LimitedSince, &status.IdleRules)
+			return rows.Scan(&status.Users, &status.Groups, &status.LastRequestAt, &status.SyncNeededSince, &status.IdleRules)
 		}, `SELECT (SELECT count(*) FROM users WHERE provider = $1 AND issuer = $2 AND deleted_at IS NULL AND scim_profile IS NOT NULL),
 				(SELECT count(*) FROM scim_groups WHERE provider = $1 AND issuer = $2 AND deleted_at IS NULL),
-				(SELECT last_request_at FROM scim_providers WHERE provider = $1), `+limitedSince("$1")+`,
+				(SELECT last_request_at FROM scim_providers WHERE provider = $1),
+				(SELECT restored_at FROM sign_in WHERE EXISTS (SELECT FROM scim_groups WHERE provider = $1 AND issuer = $2 AND deleted_at IS NULL)
+					AND NOT EXISTS (SELECT FROM scim_group_members m JOIN scim_groups g ON g.id = m.group_id WHERE g.provider = $1 AND g.issuer = $2)),
 				(SELECT count(*) FROM access_rules WHERE subject_type = '`+ruleGroup+`' AND subject_provider = $1)`, p.ID, p.Issuer)
 		if err != nil {
 			return nil, err
@@ -139,29 +136,6 @@ func (s *Service) adminGroupProblem(ctx context.Context, c *settings, p *Provide
 		return nil, nil
 	}
 	return &AdminGroupProblem{code, fmt.Sprintf(adminGroupProblems[code], c.AdminGroup.ID) + adminGroupWayOut}, nil
-}
-
-// ConfirmSync gives the groups of an identity provider their full rights again after the database was
-// restored. scope has to be everything.
-func (s *Service) ConfirmSync(ctx context.Context, scope access.Scope, id string) error {
-	p := s.current.Load().providers[id]
-	if p == nil || !p.SCIM.Enabled || !scope.All() {
-		return ErrNoSCIM
-	}
-	return s.db.InTx(ctx, func(tx pgx.Tx) error {
-		var since *time.Time
-		if err := tx.QueryRow(ctx, "SELECT "+limitedSince("$1"), id).Scan(&since); err != nil || since == nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO scim_providers (provider, confirmed_at) VALUES ($1, clock_timestamp())
-			ON CONFLICT (provider) DO UPDATE SET confirmed_at = excluded.confirmed_at`, id); err != nil {
-			return err
-		}
-		return audit.Record(ctx, tx, audit.Event{
-			Action: audit.SCIMConfirmSync, Object: audit.Object{Type: audit.TypeSCIMProvider, ID: id, Name: p.Name},
-			Details: map[string]any{"restoredAt": since.UTC()},
-		})
-	})
 }
 
 // SCIMGroup is a group that can be in an access rule.
@@ -221,7 +195,7 @@ func (s *Service) warn(ctx context.Context, known string) string {
 		if p.AdminGroup != nil {
 			code = p.AdminGroup.Code
 		}
-		now += fmt.Sprintln(p.ID, p.IdleRules, code, p.LimitedSince)
+		now += fmt.Sprintln(p.ID, p.IdleRules, code, p.SyncNeededSince)
 	}
 	if now == known {
 		return known
@@ -234,9 +208,9 @@ func (s *Service) warn(ctx context.Context, known string) string {
 		if p.AdminGroup != nil {
 			s.log.Info("Warning: the admin group in the settings of the sign-in doesn't count. "+p.AdminGroup.Message, "provider", p.ID, "code", p.AdminGroup.Code)
 		}
-		if p.LimitedSince != nil {
-			s.log.Info("Warning: the database was restored from a backup, so groups from SCIM give at most the role viewer. "+
-				"Let the identity provider send everything again, and confirm that in the settings", "provider", p.ID, "since", p.LimitedSince.UTC())
+		if p.SyncNeededSince != nil {
+			s.log.Info("Warning: the database was restored from a backup, so nobody is in a group from SCIM. "+
+				"Let the identity provider send everything again, not only changes", "provider", p.ID, "since", p.SyncNeededSince.UTC())
 		}
 	}
 	return now

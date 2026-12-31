@@ -1,9 +1,9 @@
 -- +goose Up
 
 -- People can now be sent by their identity provider before they sign in, disabled and deleted.
+-- Servers of the version before sign people in at the same time, so the default and the constraint stay.
 ALTER TABLE users
     ALTER COLUMN last_sign_in_at DROP NOT NULL,
-    ALTER COLUMN last_sign_in_at DROP DEFAULT,
     -- What the identity provider sent over SCIM, or NULL for who only signed in.
     ADD COLUMN scim_profile jsonb,
     ADD COLUMN active boolean NOT NULL DEFAULT true,
@@ -11,9 +11,7 @@ ALTER TABLE users
     ADD COLUMN credentials_not_before timestamptz,
     ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now(),
     -- Somebody deleted keeps the id, for the audit log and old access rules, and nothing else.
-    ADD COLUMN deleted_at timestamptz,
-    DROP CONSTRAINT users_provider_issuer_subject_key;
-CREATE UNIQUE INDEX users_subject ON users (provider, issuer, subject) WHERE deleted_at IS NULL;
+    ADD COLUMN deleted_at timestamptz;
 CREATE UNIQUE INDEX users_scim_user_name ON users (provider, issuer, lower(user_name)) WHERE deleted_at IS NULL AND scim_profile IS NOT NULL;
 
 -- Groups that an identity provider sent. A deleted one stays, so that another one with the same
@@ -39,11 +37,10 @@ CREATE TABLE scim_group_members (
 );
 CREATE INDEX scim_group_members_user ON scim_group_members (user_id);
 
--- When each identity provider last used SCIM, and since when what it sent is complete.
+-- When each identity provider last used SCIM.
 CREATE TABLE scim_providers (
     provider        text PRIMARY KEY,
-    last_request_at timestamptz NOT NULL DEFAULT now(),
-    confirmed_at    timestamptz NOT NULL DEFAULT now()
+    last_request_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- Tokens of identity providers from before that time don't count, for everybody.

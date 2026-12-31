@@ -257,7 +257,7 @@ func TestSignIn_WebhooksWhileSessionsEnd(t *testing.T) {
 			rec := admin.Send(http.MethodDelete, "/api/v2/users/"+id+"/sessions", "")
 			assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body)
 		} else {
-			_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System})
+			_, _, err := signin.EndAll(t.Context(), s.db, actor.Actor{Kind: actor.System}, false)
 			assert.NoError(t, err)
 		}
 		wg.Wait()

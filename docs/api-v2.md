@@ -42,7 +42,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |
 | `/access-rules`, `/access-rules/{rule}` | [Access rules](database.md#access-rules), which give API keys, people and groups roles. `PUT` creates or changes one, `DELETE` removes it |
 | `/auth/…` | [Signing in](sign-in.md) and out, who is signed in, and personal tokens |
-| `/groups`, `/scim-providers`, `/scim-providers/{provider}/confirm-sync` | [Groups that an identity provider sent over SCIM](sign-in.md#people-and-groups-over-scim), and what of that doesn't count |
+| `/groups`, `/scim-providers` | [Groups that an identity provider sent over SCIM](sign-in.md#people-and-groups-over-scim), and what of that doesn't count |
 | `/users`, `/users/{user}/sessions` | People who have signed in or were sent over SCIM. `DELETE` ends their sessions and personal tokens |
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |

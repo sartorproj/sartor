@@ -1408,24 +1408,6 @@ paths:
               schema: {$ref: "#/components/schemas/ScimProviderList"}
         default: {$ref: "#/components/responses/Problem"}
 
-  /scim-providers/{provider}/confirm-sync:
-    post:
-      operationId: confirmScimSync
-      tags: [access]
-      summary: Confirm that an identity provider has sent everything again
-      description: |
-        After the database was restored from a backup, somebody can be in a group again that they
-        have left since. So groups from SCIM give no more than the role `viewer` until an
-        admin confirms here that the identity provider has sent all people and groups again,
-        which has to be started there. If nobody is admin without these groups, use the
-        recovery key. Confirming when nothing is limited changes nothing.
-      parameters:
-        - $ref: "#/components/parameters/ProviderPath"
-      responses:
-        "204":
-          description: The groups give their full rights again
-        default: {$ref: "#/components/responses/Problem"}
-
   /api-keys:
     get:
       operationId: listApiKeys
@@ -2622,11 +2604,6 @@ components:
             type `scimGroup` if that provider has `scim`, or else `group`.
           items: {type: string}
         groupDetails: {$ref: "#/components/schemas/GroupDetails"}
-        limited:
-          $ref: "#/components/schemas/Limited"
-          description: |
-            Why this caller's rights are reduced. Absent when they have all of them. The UI says
-            `message` and offers what it names to whoever can confirm the sync.
         noAccess: {$ref: "#/components/schemas/NoAccess"}
     GroupDetails:
       type: array
@@ -2638,19 +2615,6 @@ components:
       properties:
         id: {type: string}
         name: {type: string, description: "What it is called now. Absent for a group from the sign-in, of which only the id is known."}
-    Limited:
-      type: object
-      description: Why a caller's rights are reduced, and who can give them back.
-      required: [code, message]
-      properties:
-        code:
-          type: string
-          enum: [scim_sync_unconfirmed]
-          description: |
-            `scim_sync_unconfirmed`: the database was restored, and nobody has confirmed since that
-            the identity provider has sent everybody again. Rights from its SCIM groups are viewer
-            until then.
-        message: {type: string}
     NoAccess:
       type: object
       description: Why somebody who signed in has no rights.
@@ -2806,7 +2770,7 @@ components:
             The `id` in the subject of an access rule for a `scimGroup`. Sartor makes it, and
             no other group ever gets it, also not one with the same name or `externalId`.
         provider: {type: string}
-        name: {type: string, description: What it is called now. Two groups can have the same.}
+        name: {type: string, description: What it is called now. Two groups can have the same, unless both have an `externalId` when the second one is sent.}
         externalId: {type: string, description: Its id at the identity provider. Absent when that sent none.}
         members: {type: integer, description: How many people in it are active.}
         adminGroup:
@@ -2834,12 +2798,14 @@ components:
           type: string
           format: date-time
           description: When it last sent or asked for something, to about a minute. Absent when it never did.
-        limitedSince:
+        syncNeededSince:
           type: string
           format: date-time
           description: |
-            Since when its groups give no more than the role `viewer`, because the database was
-            restored from a backup. Absent when they give their full rights.
+            When the database was restored from a backup, if nobody is in any of its groups since. They
+            lose their members then, because somebody can have left since the backup. Let the identity
+            provider send everything again, not only changes. Absent as soon as one member has
+            arrived, so the others can still be missing.
         groupRulesWithoutEffect:
           type: integer
           description: How many access rules are for a `group` of it. They have no effect, because only a `scimGroup` counts.
@@ -6038,8 +6004,8 @@ components:
               all sessions and personal tokens of the person.
             - `group.create`, `group.update` and `group.delete`: The same for groups.
               `details.added` and `details.removed` have the ids of the first 100 people who came and went.
-            - `scim.confirm_sync`: An admin confirmed that everything was sent again after the
-              database was restored.
+            - `scim.remove_members`: The database was restored, so nobody is in a group that this
+              identity provider sent, until it sends the members again. `details.members` counts them.
             - `access.refused`: Somebody tried to change something without the
               right to. `object.name` is the operation. The same one is
               recorded once a minute, and `details.attempts` counts the others.

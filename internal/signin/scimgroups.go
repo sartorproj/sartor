@@ -109,13 +109,26 @@ func (s *Service) scimGroup(ctx context.Context, p *provider, id string, members
 	return g, err
 }
 
-// createGroup adds a group. It never has anything to do with another one, whatever that was called.
+// createGroup adds a group. It never has anything to do with one that was there before.
 func (s *Service) createGroup(ctx context.Context, p *provider, g scimGroup) (scimGroup, error) {
 	if err := g.check(); err != nil {
 		return g, err
 	}
 	members := g.Members
 	err := s.db.InTx(ctx, func(tx pgx.Tx) error {
+		// New groups wait for each other here, because the names are compared. Some providers look for a
+		// group by its name, and would take another one with the same name for it.
+		if _, err := tx.Exec(ctx, "SELECT FROM scim_providers WHERE provider = $1 FOR NO KEY UPDATE", p.ID); err != nil {
+			return err
+		}
+		var used bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM scim_groups WHERE provider = $1 AND issuer = $2 AND deleted_at IS NULL
+			AND lower(name) = lower($3) AND $4 <> '' AND external_id <> $4)`, p.ID, p.Issuer, g.Name, g.ExternalID).Scan(&used); err != nil {
+			return err
+		}
+		if used {
+			return scimError(scimerrors.ScimErrorUniqueness, "There is already a group with this displayName and another externalId. Give each group a name of its own")
+		}
 		err := tx.QueryRow(ctx, "INSERT INTO scim_groups (id, provider, issuer, external_id, name) VALUES ($1, $2, $3, nullif($4, ''), $5) RETURNING "+scimGroupColumns,
 			groupPrefix+strings.ToLower(rand.Text()), p.ID, p.Issuer, g.ExternalID, g.Name).Scan(g.fields()...)
 		if err != nil {
@@ -134,6 +147,11 @@ func (s *Service) createGroup(ctx context.Context, p *provider, g scimGroup) (sc
 // wait for each other.
 func (s *Service) changeGroup(ctx context.Context, p *provider, id string, change func(*scimGroup) error) (g scimGroup, err error) {
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
+		// Whoever removes all members after a restore locks this table first, so either both the old
+		// members and the new ones are there, or none.
+		if _, err := tx.Exec(ctx, "LOCK TABLE users IN ROW SHARE MODE"); err != nil {
+			return err
+		}
 		old, err := p.scimGroupIn(ctx, tx, id, "FOR UPDATE")
 		if err != nil {
 			return err
@@ -254,7 +272,7 @@ func (s *Service) scimGroups(ctx context.Context, p *provider, conditions []cond
 			where += " AND external_id = " + n
 		case attrDisplayName:
 			where += " AND lower(name) = lower(" + n + ")"
-		case "members", "members.value":
+		case attrMembers, "members.value":
 			where += " AND EXISTS (SELECT FROM scim_group_members m WHERE m.group_id = scim_groups.id AND m.user_id = " + n + ")"
 		default:
 			return nil, 0, scimError(scimerrors.ScimErrorInvalidFilter, "Groups can be found by id, externalId, displayName and members.value")
