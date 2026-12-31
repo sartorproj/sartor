@@ -97,10 +97,10 @@ With `--enable-analysis`, the server analyzes the Tailorings of all clusters wit
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--enable-analysis` | `false` | Analyze the clusters with an agent. Needs `--agent-ca-dir` |
-| `--analysis-interval` | `6h` | The time between two analyses of a Tailoring. One that was changed is analyzed within seconds |
+| `--analysis-interval` | `6h` | The least time between two analyses of a Tailoring, which also pick up its changes. New ones are analyzed within 10 minutes |
 | `--auto-discover` | `false` | Also scan these clusters for workloads without a Tailoring, and `--auto-discover-interval` says how often. The results are in the API v2 under `/discovery` |
 
-Results are kept in the database. The agent writes a summary to the status of the Tailoring: the conditions and the recommended values. **The server only recommends:** it never writes to Git, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
+Results are kept in the database. The agent writes the recommended values to `status.summary` of the Tailoring. **The server only recommends:** it never writes to Git, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
 
 **Metrics** come from the backend of the agent if it has `--prometheus-url`, or else from the central one in the Atelier, which must have a [cluster label](configuration.md#prometheusconfig). To choose one, or if the label has another value than the name of the cluster:
 
