@@ -122,7 +122,7 @@ func (r *Recorder) backfill(ctx context.Context, since time.Time) (ok bool) {
 			// stored with the time when the agent saw it, which is later than when it
 			// was made, so this one is at least that of the last stored change.
 			if a := &acts[i]; a.after && !knownAt.IsZero() && a.at.Before(knownAt) &&
-				!(i+1 < len(acts) && acts[i+1].at.Before(knownAt)) {
+				(i+1 == len(acts) || !acts[i+1].at.Before(knownAt)) {
 				a.at = knownAt
 			}
 		}
