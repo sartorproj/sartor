@@ -135,12 +135,35 @@ func (u *update) lose(ctx context.Context) error {
 type heartbeat struct {
 	hash    string
 	cluster int64
-	gap     time.Duration
-	at      time.Time
+	// gap is the longest interval that is taken for a regular one.
+	gap time.Duration
+	at  time.Time
+	// age is for how long it had been firing at that time, or 0 if that isn't known.
+	age time.Duration
+	// late is the last interval that was too long, and lateAge how long it was over then.
+	late, lateAge time.Duration
 }
 
 func (h heartbeat) id() string {
-	return fmt.Sprintf("%s%s/%d/%d", heartbeatPrefix, h.hash, h.cluster, int64(h.gap/time.Second))
+	return fmt.Sprintf("%s%s/%d/%d/%d/%d/%d", heartbeatPrefix, h.hash, h.cluster,
+		h.gap/time.Second, h.age/time.Microsecond, h.late/time.Second, h.lateAge/time.Second)
+}
+
+// next is the heartbeat after it came again. One interval that is too long is an outage.
+// A second one of about the same length, soon after the first, is how often it comes: the
+// intervals before were shorter because something else in its group changed.
+func (h heartbeat) next(now time.Time) heartbeat {
+	interval := now.Sub(h.at)
+	n := heartbeat{hash: h.hash, cluster: h.cluster, gap: h.gap, at: now, late: h.late, lateAge: h.lateAge + interval}
+	if !h.missing(now) {
+		n.gap = max(h.gap, min(interval, longestInterval))
+		return n
+	}
+	if h.late > 0 && h.lateAge <= h.late && 2*max(interval, h.late) <= 3*min(interval, h.late) {
+		n.gap = max(h.gap, min(interval, h.late, longestInterval))
+	}
+	n.late, n.lateAge = interval, 0
+	return n
 }
 
 func (u *update) readHeartbeats(ctx context.Context, prefix string) (list []heartbeat, err error) {
@@ -152,12 +175,17 @@ func (u *update) readHeartbeats(ctx context.Context, prefix string) (list []hear
 	var at time.Time
 	_, err = pgx.ForEachRow(rows, []any{&id, &at}, func() error {
 		parts := strings.Split(strings.TrimPrefix(id, heartbeatPrefix), "/")
-		if len(parts) != 3 {
+		if len(parts) != 6 {
 			return nil
 		}
-		cluster, _ := strconv.ParseInt(parts[1], 10, 64)
-		gap, _ := strconv.ParseInt(parts[2], 10, 64)
-		list = append(list, heartbeat{hash: parts[0], cluster: cluster, gap: time.Duration(gap) * time.Second, at: at})
+		var n [6]int64
+		for i := 1; i < len(parts); i++ {
+			n[i], _ = strconv.ParseInt(parts[i], 10, 64)
+		}
+		list = append(list, heartbeat{
+			hash: parts[0], cluster: n[1], at: at, gap: time.Duration(n[2]) * time.Second, age: time.Duration(n[3]) * time.Microsecond,
+			late: time.Duration(n[4]) * time.Second, lateAge: time.Duration(n[5]) * time.Second,
+		})
 		return nil
 	})
 	return list, err
@@ -177,18 +205,33 @@ func (u *update) heartbeats(ctx context.Context, signals []placed) ([]placed, er
 		}
 		hash := sha256.Sum256([]byte(s.Fingerprint))
 		h := heartbeat{hash: hex.EncodeToString(hash[:16]), at: u.now}
-		if s.cluster != nil {
-			h.cluster = *s.cluster
-		}
 		before, err := u.readHeartbeats(ctx, heartbeatPrefix+h.hash+"/")
 		if err != nil {
 			return nil, err
 		}
+		at := stateTime(s.Signal)
 		if len(before) > 0 {
-			h.gap = max(before[0].gap, min(u.now.Sub(before[0].at), longestInterval))
-			if before[0].missing(u.now) {
-				h.gap = before[0].gap
+			if s.State != integration.Firing && !at.IsZero() && before[0].age > 0 && at.Before(before[0].at.Add(-before[0].age)) {
+				continue // It is the end of the time before, and came late.
 			}
+			h = before[0].next(u.now)
+		}
+		h.cluster = 0
+		if s.cluster != nil {
+			h.cluster = *s.cluster
+		}
+		var gone, outdated bool
+		err = u.tx.QueryRow(ctx, `SELECT count(*) > 0, coalesce(bool_or(s.starts_at >= $3 AND s.last_seen_at > $4), false)
+			FROM alert_signals s JOIN alerts a ON a.id = s.alert_id WHERE a.receiver = $1 AND s.fingerprint = $2 AND s.state = 'firing'`,
+			u.receiver, heartbeatPrefix+h.hash, s.StartsAt, u.now.Add(-repeatAfter)).Scan(&gone, &outdated)
+		if err != nil {
+			return nil, err
+		}
+		if s.State == integration.Firing && len(before) == 0 && outdated {
+			continue // It was on its way since before the end that is known.
+		}
+		if s.StartsAt != nil {
+			h.age = max(0, u.now.Sub(*s.StartsAt))
 		}
 		if _, err := u.tx.Exec(ctx, "DELETE FROM alert_deliveries WHERE receiver = $1 AND starts_with(delivery_id, $2)", u.receiver, heartbeatPrefix+h.hash+"/"); err != nil {
 			return nil, err
@@ -197,17 +240,15 @@ func (u *update) heartbeats(ctx context.Context, signals []placed) ([]placed, er
 			if _, err := u.tx.Exec(ctx, "INSERT INTO alert_deliveries (receiver, delivery_id, received_at) VALUES ($1, $2, $3)", u.receiver, h.id(), u.now); err != nil {
 				return nil, err
 			}
-			var gone bool
-			err := u.tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM alert_signals s JOIN alerts a ON a.id = s.alert_id
-				WHERE a.receiver = $1 AND s.fingerprint = $2 AND s.state = 'firing')`, u.receiver, heartbeatPrefix+h.hash).Scan(&gone)
-			if err != nil {
-				return nil, err
-			}
 			if !gone {
 				continue
 			}
 		}
-		out = append(out, h.signal(s.State != integration.Firing, u.now))
+		news := h.signal(s.State != integration.Firing, u.now)
+		if s.State != integration.Firing && !at.IsZero() {
+			news.StartsAt = &at
+		}
+		out = append(out, news)
 	}
 	return out, nil
 }

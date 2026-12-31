@@ -123,9 +123,13 @@ func cleanLabels(all map[string]string, l Locator) map[string]string {
 		}
 		value := text(all[name], maxLabelValue)
 		switch {
+		case places(l, name):
+			// It has to stay the name of the cluster, whatever that looks like.
+			value = shorten(printable(all[name]), maxLabelValue)
 		case secretNameRE.MatchString(name):
 			value = redacted
-		case value == "" && strings.TrimSpace(all[name]) != "":
+		}
+		if value == "" && strings.TrimSpace(all[name]) != "" {
 			value = "…" // An empty one would say that there is no such label.
 		}
 		labels[shown] = value
@@ -210,7 +214,9 @@ func link(address string) string {
 	u.User = nil
 	if address = u.String(); redact.HasSecret(address) {
 		u.RawQuery, u.Fragment, u.RawFragment = "", "", ""
-		address = u.String()
+		if address = u.String(); redact.HasSecret(address) {
+			return "" // It is in what looks like the path or the host.
+		}
 	}
 	return address
 }

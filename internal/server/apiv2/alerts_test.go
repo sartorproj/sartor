@@ -106,10 +106,10 @@ func TestAlertReceivers(t *testing.T) {
 	c.problemOf(c.sendBody(http.MethodPost, "/alert-receivers/other", "{}"), "other", http.StatusNotFound, auth.CodeNotFound)
 	c.deliver(delivery("large", "east", "firing") + strings.Repeat(" ", maxBody))
 
-	key := newKey(t, db, access.Admin)
-	rawKey := strings.TrimPrefix(key[1], "Bearer ")
+	key, admin := newKey(t, db, access.Viewer), newKey(t, db, access.Admin)
+	rawKey := strings.TrimPrefix(admin[1], "Bearer ")
 	for name, h := range map[string][]string{
-		"API key":         key,
+		"API key":         admin,
 		"X-API-Key":       {"X-API-Key", rawKey},
 		"session cookie":  {"Cookie", "__Host-sartor_session=" + rawKey, "Origin", "https://evil.example.com", "Sec-Fetch-Site", "cross-site"},
 		"token in cookie": {"Cookie", "a=" + senderToken},
@@ -123,7 +123,7 @@ func TestAlertReceivers(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c.ServeHTTP(rec, req)
 			c.problemOf(rec, name, http.StatusUnauthorized, auth.CodeForbidden)
-			assert.Zero(t, b.reads, "%s: body must not be read", name)
+			assert.Zero(t, b.reads, "%s: nothing is read", name)
 		}
 	}
 	var list AlertList
