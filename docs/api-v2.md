@@ -29,12 +29,13 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The same analytics as in the API v1, for all or some clusters and namespaces |
 | `/discovery` | The last scan of each cluster, which also covers workloads without a Tailoring: totals, prices, warnings and GPUs |
 | `/discovery/workloads`, `/discovery/skipped` | The workloads of the scans, and those that could not be analyzed |
+| `/consolidation`, `/consolidation/blockers`, `/consolidation/nodes` | [What keeps nodes from being removed](consolidation.md), and what they cost, for clusters whose agent has `--collect-nodes` |
 | `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
 | `/strategies`, `/strategies/{name}` | Strategies and their parameters |
 | `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |
 | `/integrations`, `/integrations/{integration}` | The services that Sartor can work with, such as sources of metrics: which are set up, where, and whether they work. Settings are only `set` or not, and never have a value |
 | `POST /integrations/{integration}/test` | Asks the service now. Needs the role `admin` for all clusters |
-| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials |
+| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials. When the server analyzes, `metricsSource` also says who checked the metrics and how it is in each cluster, and has no `connected` as long as nobody knows |
 | `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
 | `/audit-events:export` | All of them that match, as JSON lines or CSV |
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |
@@ -61,6 +62,7 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" \
 - **Lists** have at most `pageSize` items (default 50, at most 1000). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
 - **Workloads can be up to 5 seconds old.** Requests in that time share what was read, because reading thousands of Tailorings takes most of the time of a request.
 - **Costs** come from OpenCost, for everything it knows. It has its own names for clusters, so keys for some clusters or namespaces get `403`.
+- **Nodes** have workloads of any namespace, so `/consolidation` and what is below it need rights for whole clusters, and leave out the others. Keys for some namespaces get `403`.
 - **Scans** need `--auto-discover`. They cover the cluster the server runs in and, with `--enable-analysis`, all clusters with an agent. The `state` of others is `off`. `--auto-discover-namespaces` counts for all of them. After a failed scan the last result stays, and `failedAt` is set.
 - **Keys for some clusters** can read `/strategies` and `/settings`, which are the same for all clusters. They don't see the GPUs in `/discovery`, because the metrics can cover other clusters, and `targetKinds` in `/settings` only if they are for the cluster the server runs in.
 - **Keys for some namespaces** see only the policies and Fit Profiles that matter for these, without the names of other places. In totals, `coverage` has the number of clusters and namespaces they are for.

@@ -54,8 +54,8 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 9)
-	assert.Equal(t, []string{"accessRules", "agents", "apiKeys", "auditEvents", "discovery", "gitWriteback", "integrations", "longHistory", "messages", "policies", "webhooks"}, *info.Features)
+	assert.Len(t, info.Missing, 10)
+	assert.Equal(t, []string{"accessRules", "agents", "apiKeys", "auditEvents", "consolidation", "discovery", "gitWriteback", "integrations", "longHistory", "messages", "policies", "webhooks"}, *info.Features)
 	assert.Equal(t, Caller{Role: "admin", Grants: []Grant{{Role: access.Admin}}}, info.Caller)
 
 	var clusters ClusterList
@@ -235,6 +235,11 @@ func TestSpecification(t *testing.T) {
 	var now CurrentCosts
 	c.get("/costs/current", &now)
 	assert.NotEmpty(t, now.Nodes)
+
+	for _, path := range []string{"/consolidation", "/consolidation/blockers", "/consolidation/nodes"} {
+		var nothing map[string]any // TestConsolidation has more.
+		c.get(path, &nothing)
+	}
 
 	for path, item := range c.spec.Paths.Map() {
 		// The others need a database: see TestWebhooks and TestPolicies.
