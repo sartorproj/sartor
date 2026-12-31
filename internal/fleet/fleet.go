@@ -152,6 +152,7 @@ func (f *Fleet) Run(ctx context.Context) {
 	defer running.Wait()
 	running.Go(func() { f.repeat(ctx, "find the Tailorings of the clusters", syncEvery, f.syncJobs) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).Run(ctx, f.selection()) })
+	running.Go(func() { f.repeat(ctx, "let Tailorings take over from deleted ones", syncEvery, f.handOver) })
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
 	running.Go(func() { f.repeat(ctx, "find out whether analyses are late", checkEvery, f.checkLate) })

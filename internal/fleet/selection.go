@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -355,9 +354,12 @@ func (f *Fleet) adopt(ctx context.Context, results *Store, home *clusters.Place,
 			return false, err // That one gets it.
 		}
 	}
-	moved := false
+	return f.moveFrom(ctx, results, home, from, t)
+}
+
+func (f *Fleet) moveFrom(ctx context.Context, results *Store, home *clusters.Place, from *former, t *autoscalingv1alpha1.Tailoring) (moved bool, err error) {
 	err = results.inTx(ctx, func(tx pgx.Tx) error {
-		moved, err = f.move(ctx, tx, home, from, t, w)
+		moved, err = f.move(ctx, tx, home, from, t, workloadOf(t, home.Name))
 		return err
 	})
 	return moved, err
@@ -378,8 +380,7 @@ func (f *Fleet) formerOf(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	}
 	_, revision, err := parseVersion(t.ResourceVersion)
 	// While there were two Tailorings, the other one opened the pull requests.
-	second := !store.WithoutTailoring(t) &&
-		(t.Status.LastAnalysis == nil || meta.IsStatusConditionTrue(t.Status.Conditions, engine.ConditionTypeSuperseded))
+	second := !store.WithoutTailoring(t) && (t.Status.LastAnalysis == nil || superseded(t))
 	if err != nil || revision != 0 && !second {
 		return nil, err // It has a result of its own, and nobody else had one since.
 	}
