@@ -350,7 +350,7 @@ func TestReal(t *testing.T) {
 	}
 	for _, real := range []string{
 		`xo` + `xb-1`, `glp` + `at-abc`, `AK` + `IAABCDEFGHIJKL`, "Bearer " + "abcdefghijklmnopqrst",
-		`https://ac` + `me.pager` + `duty.com/x`, `https:\/\/ac` + `me.io\/x`, `somebody@ac` + `me.io`, `https://user@ac` + `me.io`, `https://example.com.acme.io`,
+		`https://acme.pagerduty.com/x`, `https:\/\/acme.io\/x`, `somebody@acme.io`, `https://user@acme.io`, `https://example.com.acme.io`,
 	} {
 		assert.NotEmpty(t, Real(real), real)
 	}
