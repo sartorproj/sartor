@@ -51,7 +51,7 @@ If the comments of the values, or an error of Helm, say that the modes need newe
 | `agent.record.changes` | Records what changes in the cluster | off |
 | `agent.record.config` | Also which keys of ConfigMaps changed (needs `agent.record.changes`). **The agent can then read all of them** | off |
 | `agent.logs.enabled` | **Logs of pods** for alerts | off |
-| `agent.logs.namespaces` | Only the logs of these namespaces | all |
+| `agent.logs.namespaces` | The namespaces whose pod logs the agent may read. Required when `agent.logs.enabled` is on; there is no default. `[]` or `["*"]` means every namespace, and gives the agent a ClusterRole for pod logs, so ask separately and recommend named namespaces | — |
 | `agent.collectKargo.enabled` | Promotions of Kargo | off |
 | `agent.collectNodes.enabled` | What keeps nodes running | off |
 | `agent.oomPatching.enabled` | **Raises the memory of workloads** that ran out of it. The agent can then change all of them | off |
@@ -72,6 +72,10 @@ What the chart values set. Only needed to find something in a log, or for an ins
 | `--pod-log-namespaces` | agent | `agent.logs.namespaces` |
 | `--collect-kargo` | agent | `agent.collectKargo.enabled` |
 | `--collect-nodes` | agent | `agent.collectNodes.enabled` |
+
+## NetworkPolicy
+
+The chart creates no NetworkPolicy. If the cluster has one, follow [what the chart README says to allow](https://github.com/sartorproj/sartorproj-helm#networkpolicy). Don't ask for a policy to be loosened without showing the change.
 
 ## Secrets and their keys
 

@@ -114,7 +114,7 @@ They are settings of the agent, without a token. Each gives it more rights, so a
 | | Say before |
 |-|------------|
 | [Recorded changes](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#recorded-changes) | Without them, Sartor can't say what was changed before an alert. Recommended with alerts. With ConfigMaps, the agent can read all of them, also passwords that somebody put there |
-| [Logs for alerts](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#logs-for-alerts) | Logs can have personal data and secrets. Sartor removes what it recognizes, and **that is never everything**. Suggest only some namespaces |
+| [Logs for alerts](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#logs-for-alerts) | Logs can have personal data and secrets. Sartor removes what it recognizes, and **that is never everything**. `agent.logs.enabled` requires named `agent.logs.namespaces`; `["*"]` gives a ClusterRole for pod logs in every namespace, so ask for that separately and recommend named namespaces |
 | [Kargo](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#kargo) | Only in the cluster where Kargo runs. It reads stages and promotions |
 
 Way back: remove the value and upgrade. The rights go with it.
