@@ -312,6 +312,6 @@ func TestPausedByAnnotation(t *testing.T) {
 		{map[string]string{"autoscaling.keda.sh/paused-replicas": "0"}, true},
 		{map[string]string{"autoscaling.keda.sh/paused-scale-in": "true"}, false},
 	} {
-		assert.Equal(t, tc.want, pausedByAnnotation(tc.annotations), "%v", tc.annotations)
+		assert.Equal(t, tc.want, PausedByKEDA(tc.annotations), "%v", tc.annotations)
 	}
 }

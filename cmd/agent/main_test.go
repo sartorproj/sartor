@@ -74,6 +74,8 @@ func parse(t *testing.T, args ...string) *flags {
 	return f
 }
 
+func measuresStarts(c *collect.Collector) bool { return c.Capability == collect.CapabilityPodStart }
+
 func TestFlags(t *testing.T) {
 	const server = "--server=grpcs://sartor.example.com:8443,wss://sartor.example.com"
 	pin := "sha256:" + strings.Repeat("ab", 32)
@@ -94,6 +96,10 @@ func TestFlags(t *testing.T) {
 	assert.Nil(t, o.OuterCAs)
 	assert.False(t, o.OOMPatching)
 	assert.NotEmpty(t, o.Collectors)
+	assert.False(t, slices.ContainsFunc(o.Collectors, measuresStarts))
+	o, err = parse(t, server, "--measure-pod-starts").options()
+	require.NoError(t, err)
+	assert.True(t, slices.ContainsFunc(o.Collectors, measuresStarts))
 	assert.False(t, parse(t, server).collectNodes)
 	assert.True(t, parse(t, server, "--collect-nodes").collectNodes)
 
@@ -234,6 +240,13 @@ func TestPermissions_Logs(t *testing.T) {
 	assert.Equal(t, []rbacv1.PolicyRule{{
 		APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"},
 	}}, rulesOf(t, "logs_role.yaml", "ClusterRole"))
+}
+
+// With --measure-pod-starts, the agent can only read pods.
+func TestPermissions_PodStarts(t *testing.T) {
+	assert.Equal(t, []rbacv1.PolicyRule{{
+		APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list", "watch"},
+	}}, rulesOf(t, "pod_starts_role.yaml", "ClusterRole"))
 }
 
 // testNodes reads the nodes without and then with the permissions for it.
