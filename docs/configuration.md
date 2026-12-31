@@ -1,6 +1,6 @@
 # Configuration Reference
 
-For the optional PostgreSQL database of the server, see [Database](database.md), and for sending events to other systems [Webhooks](webhooks.md).
+For the optional PostgreSQL database of the server, see [Database](database.md), and for sending events to other systems [Webhooks](webhooks.md) and for chats [Messages](messages.md).
 
 Complete reference for Sartor configuration options.
 
@@ -12,8 +12,8 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `prometheus` | PrometheusConfig | Unless `metricsSource.type` is `clickhouse` | Prometheus connection settings |
-| `metricsSource` | MetricsSourceConfig | No | Metrics backend; without it, usage is read from `prometheus`. See [ClickHouse](#clickhouse) |
+| `prometheus` | PrometheusConfig | Unless `metricsSource.type` is `clickhouse` or `datadog` | Prometheus connection settings |
+| `metricsSource` | MetricsSourceConfig | No | Metrics backend; without it, usage is read from `prometheus`. See [ClickHouse](#clickhouse) and [Datadog](#datadog) |
 | `gitProvider` | GitProviderConfig | Yes | Git provider configuration |
 | `safetyRails` | SafetyRailsConfig | No | Resource limits and constraints |
 | `prSettings` | PRSettingsConfig | No | Pull request behavior settings |
@@ -252,6 +252,22 @@ A query can use these parameters, written as `{name:Type}` and bound by ClickHou
 The fleet queries also get a table `workloads` with the columns `cluster`, `namespace`, `kind`, `name` and `container` (empty for all containers). It lists the workloads to count, unless `allWorkloads` is true.
 
 `{{.Database}}`, `{{.GaugeTable}}`, `{{.SumTable}}`, `{{.SamplesTable}}` and `{{.TimeSeriesTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
+
+### Datadog
+
+Usage can be read from Datadog instead of Prometheus:
+
+```yaml
+metricsSource:
+  type: datadog
+  datadog:
+    site: datadoghq.eu
+    secretRef:                       # Optional: api-key and app-key; without it, from the environment of Sartor
+      name: datadog
+    clusterTag: kube_cluster_name    # Recommended; required when the organization has the metrics of several clusters
+```
+
+All metrics need the tag `kube_cluster_name`, also if there is only one cluster, so set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent if it is missing. Set `clusterTag` also for a single cluster: without it, Sartor stops reading while any metrics lack the name, such as the first ones of a new node, or when a second cluster appears. Workloads with short bursts of CPU get higher CPU requests than with Prometheus. Kinds other than Deployments, StatefulSets, DaemonSets and Argo Rollouts, `--workload-source=metrics`, Discovery and GPU metrics don't work with it. [Datadog](datadog.md) has the fields, the rights of the keys, and what is unknown.
 
 ### GPU metrics
 
@@ -556,7 +572,7 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 | OOM kills | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason` and `kube_pod_created` (kube-state-metrics), or `container_oom_events_total` (cAdvisor) where it counts more; the memory at the OOM kill from `kube_pod_container_resource_limits` and `kube_pod_container_resource_requests` |
 | No cpu limit (metrics-only mode) | `kube_pod_container_resource_requests` without a cpu limit series |
 
-With ClickHouse the metrics depend on the [preset](#clickhouse).
+With ClickHouse the metrics depend on the [preset](#clickhouse). With Datadog they are [those of its Agent](datadog.md#what-sartor-can-tell).
 
 <a id="throttling-not-detected"></a>**Throttling not detected.** When a container has a cpu limit and the metrics source has no usable throttling counters for it, Sartor still recommends, and may lower its cpu, but it warns that throttling was not detected due to lack of signal. If the limit throttles the container, its measured cpu usage is too low, and so is the recommendation. The warning is in:
 
@@ -564,7 +580,7 @@ With ClickHouse the metrics depend on the [preset](#clickhouse).
 - `status.lastAnalysis.explanation.containers[].warnings`,
 - `status.profileRecommendation.reason`.
 
-It is the same for Prometheus and ClickHouse and with either `fitProfileMode`. There is no warning for a container without a cpu limit, which can't be throttled. To get rid of it, provide the metrics above; for the ClickHouse presets `otel` and `signoz`, see [CPU throttling](#clickhouse-throttling).
+It is the same for Prometheus, ClickHouse and Datadog and with either `fitProfileMode`. There is no warning for a container without a cpu limit, which can't be throttled. To get rid of it, provide the metrics above; for the ClickHouse presets `otel` and `signoz`, see [CPU throttling](#clickhouse-throttling).
 
 An OOM kill in a pod that is deleted before the metrics backend scrapes the restart is not seen. See the [API reference](api-reference.md#oom-kills-and-throttling) for the status fields.
 
@@ -594,7 +610,7 @@ The score is about the containers of the workload's spec; injected sidecars don'
 
 From 80 points on the confidence is high, from 50 medium, and below that low. **While it is low, the controller lowers no request or limit**, and doesn't write VPA bounds for a resource it keeps; raises are still written when they reach `minChangePercent`. The `LowConfidence` condition says why, the `Ready` condition (reason `WriteBackSkipped` when nothing was written) and the pull request name the values that stay. A pull request that was opened before keeps its values, but doesn't get lower ones. `apply_recommendations` of the [MCP server](../README.md#connecting-an-mcp-client) is an explicit request and writes the decreases anyway. That also helps when usage dropped for good, for example after an optimization: the 30 days before keep the confidence low until they are mostly past.
 
-Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. With ClickHouse one query reads both resources and calculates the percentiles, and which signals are known depends on the [preset](#clickhouse). See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
+Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. With ClickHouse one query reads both resources and calculates the percentiles, and which signals are known depends on the [preset](#clickhouse). With Datadog the number of requests is [different](datadog.md#requests), and `RecentRollout` goes by the oldest pod. See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
 
 **Runtime memory caps.** Only the containers of the pod template are read; init containers are ignored. Each container's caps only affect its own recommendation.
 
@@ -657,7 +673,7 @@ target:
   name: my-app
   component: ""        # Part of the workload, for kinds that run several
   namespace: my-namespace  # Optional: defaults to the Tailoring's namespace; used in queries and write-back
-  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute
+  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel, metricsSource.clickhouse.clusterAttribute or metricsSource.datadog.clusterTag
 ```
 
 Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the resources of operators, such as a `Rollout` or a `RabbitmqCluster`. See [Target kinds](target-kinds.md) for the kinds, for `component`, and for adding your own.

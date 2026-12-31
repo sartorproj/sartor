@@ -8,8 +8,8 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 
 | | |
 |---|---|
-| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, and with [`--collect-kargo`](#kargo) stages and promotions |
-| **Never sends** | Environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
+| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, with [`--collect-kargo`](#kargo) stages and promotions, and with [`--record-changes`](#recorded-changes) what changes |
+| **Never sends** | The values of environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
 | **Writes** | The status of Tailorings. The server can't make it change a workload |
 
 With `--enable-oom-patching`, the agent also raises memory limits after OOM kills, as the controller does with the same flag. It decides that itself, and needs `config/agent/oom_role.yaml` for it.
@@ -98,6 +98,59 @@ A filter for workloads only finds what is certain.
 If Sartor can't tell, `status.gitOps.note` says that it is unknown. Examples are a step of your own, a step with a condition, `copy` or `helm-template` into a folder that isn't cleared before, a branch that only one side names, and a value below `resources` in a manifest or in a list, where only the file tells which container it is for. A setting is only compared if its name has `resources`, `limits` or `requests` in it.
 
 It works with Kargo 1.x and doesn't need its events.
+
+### Recorded changes
+
+With `--record-changes`, the agent records what changes in the cluster, whoever changes it. It is off by default. The [API v2](api-v2.md) has it under `/cluster-changes`.
+
+| What | What is sent |
+|------|--------------|
+| Rollouts | Images, revision, replicas, and whether it was completed or took too long |
+| Settings of workloads, HorizontalPodAutoscalers and ScaledObjects | Values before and after of images, replicas, requests, limits, the numbers of probes, the update strategy, and the bounds and targets of autoscalers. Of everything else only which field changed |
+| Warnings of Kubernetes | Those about pods, workloads, autoscalers and nodes: reason, message and how often. The same within 5 minutes is one record. Of messages about probes, hooks, failed starts and mounts, only the known parts are sent: what failed, the exit code, the time limit, and common causes such as `connection refused`. They end with `(details left out)`. From all others, what looks like a credential, an email address or a card number is removed. They are cut to 512 bytes |
+| Memory that the agent raised after an OOM kill | Before and after |
+| Nodes | When one came, went, was cordoned, or has a problem |
+| ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value |
+
+Values of environment variables, commands, their arguments and their output are never sent, also not from warnings of Kubernetes. The exception is text that an admission policy or a webhook writes into a warning itself, such as why it refused something: the agent can't tell what of it is a value, so it can be sent unless it looks like a credential. The agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
+
+To turn it on, apply the permissions, and then add `--record-changes` to the arguments of the agent, and `--record-config` if you want that too:
+
+```bash
+kubectl apply -f config/agent/recorder_role.yaml
+kubectl apply -f config/agent/config_role.yaml # only for --record-config
+```
+
+Kubernetes has no permission for only the names of keys, so with `config_role.yaml` the agent can read the content of all ConfigMaps.
+
+**Memory.** With 5,000 workloads and 5,000 ConfigMaps, the agent needed 150 MiB when idle and up to 185 MiB after a start with both switches, and 84 and 90 MiB without. For clusters with clearly more workloads, raise its limit from 256 MiB to 512 MiB.
+
+The content of ConfigMaps doesn't stay in memory: the agent reads them 10 at a time, and keeps a hash of each key. Of ConfigMaps with more than 2,000 keys, or above 200,000 keys in the cluster, it only keeps one hash. Then it records that such a ConfigMap changed, but not which key. In a cluster with nothing else, the most that the agent needed was:
+
+| ConfigMaps | Kubernetes 1.33 | Kubernetes 1.37 | Without `--record-config` |
+|------------|-----------------|-----------------|---------------------------|
+| 1,000 of 60 KB | 54 MiB | 60 MiB | 50 MiB |
+| 250 of 500 KB | 85 MiB | 68 MiB | 50 MiB |
+| 300 of 1 MB, the largest that Kubernetes allows | 107 MiB | 78 MiB | 50 MiB |
+
+**Gaps.** An empty list doesn't mean that nothing happened. `gaps` in the answer has the times in which something can be missing, and why. If only some types of changes can be missing, `types` names them.
+
+| Reason | Meaning |
+|--------|---------|
+| `off` | Recording is turned off, or only that of ConfigMaps |
+| `noAgent`, `agentTooOld` | The cluster has no agent, or one that can't record |
+| `agentAway` | The agent didn't run, or hasn't been heard for 3 minutes. If it only lost its connection, it sends what it recorded when it is back, and the gap is gone. If it stopped before it had sent everything, there is one more from the first change that is missing, with its `types` |
+| `watchFailed` | The agent ran, but got no changes from Kubernetes for some time. For warnings, only after 30 minutes, because Kubernetes keeps them for an hour |
+| `forbidden` | The agent lacks the permission |
+| `bufferFull` | The agent was away from the server for so long that it had to drop some. It keeps 5,000 changes or 8 MiB, and drops warnings of Kubernetes first |
+| `refused` | The database couldn't store them, for example because a name is far too long |
+| `expired` | Too old, or too many. `types` names what was deleted because there was too much |
+
+After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind, and neither does a workload that is gone.
+
+Somebody who goes back to an earlier revision gives it a new number, but Kubernetes keeps the time when it was made first. Such a rollout has the time of the one before it, and its message says that only the order is known. If the one before it was before the time that the agent looks at, it isn't found. A rollout during a broken watch of which nothing is left has the time when the watch broke, with the same message.
+
+The server keeps changes for 30 days, and at most 200,000 for each cluster. Then it deletes the oldest warnings of Kubernetes first, and rollouts last. Pods that are evicted through the API, for example by `kubectl drain`, aren't recorded, because Kubernetes doesn't warn about them. The cordoned node is.
 
 ## Prepare the server
 
@@ -259,7 +312,12 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
 | `--measure-pod-starts` | `false` | Measure [how long new pods take to be ready](#start-times-of-pods). Needs `config/agent/pod_starts_role.yaml` |
+<<<<<<< HEAD
 | `--collect-kargo` | `false` | Send the stages and promotions of [Kargo](#kargo). Needs `config/agent/kargo_role.yaml` |
+=======
+| `--record-changes` | `false` | Record [what changes](#recorded-changes). Needs `config/agent/recorder_role.yaml` |
+| `--record-config` | `false` | Also record which keys of ConfigMaps change. Needs `--record-changes` and `config/agent/config_role.yaml` |
+>>>>>>> 092ebf7f8d49a4726dec6312543a7e1d824900dd
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
 With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once. The limits are the same for ClickHouse.
@@ -360,4 +418,7 @@ The log of the agent says why (`kubectl logs -n sartor-agent deploy/sartor-agent
 | `sartor_agent_node_collections_total` | How often nodes and pods were read, by `result`: `complete`, `partial`, `forbidden` or `failed` |
 | `sartor_agent_node_snapshot_bytes` | The size of the last snapshot of them, compressed |
 | `sartor_agent_node_collection_duration_seconds` | How long it took |
+| `sartor_agent_recorded_changes_total` | Recorded changes, by `kind` |
+| `sartor_agent_recorded_changes_waiting` | Those that the server hasn't confirmed yet |
+| `sartor_agent_recorded_changes_dropped_total` | Those there was no room for |
 | `sartor_agent_certificate_expiry_timestamp_seconds` | When the certificate expires |

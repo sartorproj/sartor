@@ -128,9 +128,9 @@ func (h *Handler) containerQuery(ctx context.Context, req service.ContainerReque
 	switch scope := auth.CallerOf(ctx).Scope(access.Read); {
 	case scope.Includes(cluster, req.Namespace):
 	case scope.Some(cluster):
-		return service.ContainerQuery{}, fmt.Errorf("this API key can't be used for the namespace %q in the cluster %q", req.Namespace, cluster)
+		return service.ContainerQuery{}, fmt.Errorf("you have no rights for the namespace %q in the cluster %q", req.Namespace, cluster)
 	default:
-		return service.ContainerQuery{}, fmt.Errorf("this API key can't be used for the cluster %q", cluster)
+		return service.ContainerQuery{}, fmt.Errorf("you have no rights for the cluster %q", cluster)
 	}
 	view, err := h.fleet.View(ctx)
 	if err != nil {

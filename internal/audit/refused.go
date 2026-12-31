@@ -18,6 +18,8 @@ package audit
 
 import (
 	"context"
+	"maps"
+	"net/netip"
 	"time"
 
 	"github.com/sartorproj/sartor/internal/actor"
@@ -28,6 +30,8 @@ const (
 	refusedEvery = time.Minute
 	// maxRefusals limits what is kept in memory.
 	maxRefusals = 10000
+	// maxAddresses is how many addresses are told apart when nobody can sign in from them.
+	maxAddresses = 100
 )
 
 // refusalKey is who tried what.
@@ -48,12 +52,50 @@ func (l *Log) Refused(ctx context.Context, operation string) {
 		return
 	}
 	by := actor.From(ctx)
-	key := refusalKey{string(by.Kind), by.ID, by.Name, operation}
-	from := RequestOf(ctx)
-	e := Event{
-		Actor: by, Action: AccessRefused, Object: Object{Type: TypeOperation, Name: operation}, Result: Failed,
-		Reason: "The caller has no right to do this", RequestID: from.ID, Address: from.Address,
+	l.refuse(ctx, refusalKey{string(by.Kind), by.ID, by.Name, operation}, Event{
+		Actor: by, Action: AccessRefused, Object: Object{Type: TypeOperation, Name: operation},
+		Reason: "The caller has no right to do this",
+	})
+}
+
+// SignInRefused records that somebody couldn't sign in with this way of signing in. Attempts with the
+// same one from the same address are counted, and those from many addresses together.
+func (l *Log) SignInRefused(ctx context.Context, way, reason string, details map[string]any) {
+	if l == nil {
+		return
 	}
+	key := refusalKey{kind: string(SessionRefused), id: network(RequestOf(ctx).Address), operation: way}
+	l.mu.Lock()
+	known := 0
+	for other := range l.refusals {
+		if other.kind == key.kind && other.operation == way {
+			known++
+		}
+	}
+	if l.refusals[key] == nil && known >= maxAddresses {
+		key.id = "others"
+	}
+	l.mu.Unlock()
+	l.refuse(ctx, key, Event{
+		Actor: actor.Actor{Kind: actor.System, Name: "anonymous", Origin: actor.OriginUI}, Action: SessionRefused,
+		Object: Object{Type: TypeSession}, Reason: reason, Details: details,
+	})
+}
+
+// network returns address, or for IPv6 the network that a single person usually has.
+func network(address string) string {
+	ip, err := netip.ParseAddr(address)
+	if err != nil || ip.Is4() {
+		return address
+	}
+	prefix, _ := ip.Prefix(64)
+	return prefix.String()
+}
+
+// refuse records e, or counts it when there was one with this key within the last minute.
+func (l *Log) refuse(ctx context.Context, key refusalKey, e Event) {
+	from := RequestOf(ctx)
+	e.Result, e.RequestID, e.Address = Failed, from.ID, from.Address
 	now := time.Now()
 	l.mu.Lock()
 	last := l.refusals[key]
@@ -65,10 +107,10 @@ func (l *Log) Refused(ctx context.Context, operation string) {
 		l.mu.Unlock()
 		return
 	case last != nil && last.others > 0:
-		e.Details = attempts(last.others)
+		e.Details = attempts(e.Details, last.others)
 	case last == nil && len(l.refusals) >= maxRefusals:
 		l.mu.Unlock()
-		l.log.Info("Too many refusals to record them all", "operation", operation, "actor", by.Name)
+		l.log.Info("Too many refusals to record them all", "operation", key.operation, "actor", key.name)
 		return
 	}
 	if l.refusals == nil {
@@ -79,7 +121,11 @@ func (l *Log) Refused(ctx context.Context, operation string) {
 	l.After(ctx, e)
 }
 
-func attempts(others int) map[string]any { return map[string]any{"attempts": others} }
+func attempts(details map[string]any, others int) map[string]any {
+	all := map[string]any{"attempts": others}
+	maps.Copy(all, details)
+	return all
+}
 
 // flushRefusals records the attempts that no other one followed, all of them at the end.
 func (l *Log) flushRefusals(ctx context.Context, now time.Time, all bool) {
@@ -92,7 +138,7 @@ func (l *Log) flushRefusals(ctx context.Context, now time.Time, all bool) {
 		if r.others > 0 {
 			// The last one is the event itself.
 			if r.others > 1 {
-				r.event.Details = attempts(r.others - 1)
+				r.event.Details = attempts(r.event.Details, r.others-1)
 			}
 			due = append(due, r.event)
 		}

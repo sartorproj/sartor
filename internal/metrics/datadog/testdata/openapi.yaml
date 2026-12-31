@@ -1,0 +1,509 @@
+# Part of the specification of the Datadog API, for the fake server of the tests.
+#
+# Copyright 2019-Present Datadog, Inc.
+# Licensed under the Apache License, Version 2.0: www.apache.org/licenses/LICENSE-2.0
+#
+# Source: github.com/DataDog/datadog-api-client-go, .generator/schemas/v2/openapi.yaml
+# at 41056348366d3a078c38039299a85e61a546aa8b.
+# Changed: only two operations and what they refer to are left. Queries can only be
+# about metrics. Security requirements, examples and most descriptions are gone.
+components:
+  responses:
+    BadRequestResponse:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/APIErrorResponse'
+      description: Bad Request
+    ForbiddenResponse:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/APIErrorResponse'
+      description: Forbidden
+    NotAuthorizedResponse:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/APIErrorResponse'
+      description: Not Authorized
+    TooManyRequestsResponse:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/JSONAPIErrorResponse'
+      description: Too many requests
+      headers:
+        X-RateLimit-Limit:
+          description: Number of requests allowed in the rate-limit period.
+          schema:
+            format: int64
+            type: integer
+        X-RateLimit-Period:
+          description: Length of the rate-limit period in seconds.
+          schema:
+            format: int64
+            type: integer
+        X-RateLimit-Remaining:
+          description: Number of requests remaining in the current rate-limit period.
+          schema:
+            format: int64
+            type: integer
+        X-RateLimit-Reset:
+          description: Number of seconds until the current rate-limit period resets.
+          schema:
+            format: int64
+            type: integer
+    UnauthorizedResponse:
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/APIErrorResponse'
+      description: Unauthorized
+  schemas:
+    APIErrorResponse:
+      properties:
+        errors:
+          items:
+            type: string
+          type: array
+      required:
+      - errors
+      type: object
+    FormulaLimit:
+      properties:
+        count:
+          format: int32
+          maximum: 2147483647
+          type: integer
+        order:
+          $ref: '#/components/schemas/QuerySortOrder'
+      type: object
+    GroupTags:
+      items:
+        type: string
+      type: array
+    JSONAPIErrorItem:
+      properties:
+        code:
+          type: string
+        detail:
+          type: string
+        meta:
+          additionalProperties: {}
+          type: object
+        source:
+          $ref: '#/components/schemas/JSONAPIErrorItemSource'
+        status:
+          type: string
+        title:
+          type: string
+      type: object
+    JSONAPIErrorItemSource:
+      properties:
+        header:
+          type: string
+        parameter:
+          type: string
+        pointer:
+          type: string
+      type: object
+    JSONAPIErrorResponse:
+      properties:
+        errors:
+          items:
+            $ref: '#/components/schemas/JSONAPIErrorItem'
+          type: array
+      required:
+      - errors
+      type: object
+    Log:
+      properties:
+        attributes:
+          $ref: '#/components/schemas/LogAttributes'
+        id:
+          type: string
+        type:
+          $ref: '#/components/schemas/LogType'
+      type: object
+    LogAttributes:
+      properties:
+        attributes:
+          additionalProperties: {}
+          type: object
+        host:
+          type: string
+        message:
+          type: string
+        service:
+          type: string
+        status:
+          type: string
+        tags:
+          items:
+            type: string
+          type: array
+        timestamp:
+          format: date-time
+          type: string
+      type: object
+    LogType:
+      default: log
+      enum:
+      - log
+      type: string
+      x-enum-varnames:
+      - LOG
+    LogsAggregateResponseStatus:
+      enum:
+      - done
+      - timeout
+      type: string
+      x-enum-varnames:
+      - DONE
+      - TIMEOUT
+    LogsListRequest:
+      properties:
+        filter:
+          $ref: '#/components/schemas/LogsQueryFilter'
+        options:
+          $ref: '#/components/schemas/LogsQueryOptions'
+        page:
+          $ref: '#/components/schemas/LogsListRequestPage'
+        sort:
+          $ref: '#/components/schemas/LogsSort'
+      type: object
+    LogsListRequestPage:
+      properties:
+        cursor:
+          type: string
+        limit:
+          default: 10
+          format: int32
+          maximum: 5000
+          type: integer
+      type: object
+    LogsListResponse:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/Log'
+          type: array
+        links:
+          $ref: '#/components/schemas/LogsListResponseLinks'
+        meta:
+          $ref: '#/components/schemas/LogsResponseMetadata'
+      type: object
+    LogsListResponseLinks:
+      properties:
+        next:
+          type: string
+      type: object
+    LogsQueryFilter:
+      properties:
+        from:
+          default: now-15m
+          type: string
+        indexes:
+          default:
+          - '*'
+          items:
+            type: string
+          type: array
+        query:
+          default: '*'
+          type: string
+        storage_tier:
+          $ref: '#/components/schemas/LogsStorageTier'
+        to:
+          default: now
+          type: string
+      type: object
+    LogsQueryOptions:
+      deprecated: true
+      properties:
+        timeOffset:
+          format: int64
+          type: integer
+        timezone:
+          default: UTC
+          type: string
+      type: object
+    LogsResponseMetadata:
+      properties:
+        elapsed:
+          format: int64
+          type: integer
+        page:
+          $ref: '#/components/schemas/LogsResponseMetadataPage'
+        request_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/LogsAggregateResponseStatus'
+        warnings:
+          items:
+            $ref: '#/components/schemas/LogsWarning'
+          type: array
+      type: object
+    LogsResponseMetadataPage:
+      properties:
+        after:
+          type: string
+      type: object
+    LogsSort:
+      enum:
+      - timestamp
+      - -timestamp
+      type: string
+      x-enum-varnames:
+      - TIMESTAMP_ASCENDING
+      - TIMESTAMP_DESCENDING
+    LogsStorageTier:
+      default: indexes
+      enum:
+      - indexes
+      - online-archives
+      - flex
+      type: string
+      x-enum-varnames:
+      - INDEXES
+      - ONLINE_ARCHIVES
+      - FLEX
+    LogsWarning:
+      properties:
+        code:
+          type: string
+        detail:
+          type: string
+        title:
+          type: string
+      type: object
+    MetricsDataSource:
+      default: metrics
+      enum:
+      - metrics
+      - cloud_cost
+      type: string
+      x-enum-varnames:
+      - METRICS
+      - CLOUD_COST
+    MetricsTimeseriesQuery:
+      properties:
+        data_source:
+          $ref: '#/components/schemas/MetricsDataSource'
+        name:
+          type: string
+        query:
+          type: string
+      required:
+      - data_source
+      - query
+      type: object
+    QueryFormula:
+      properties:
+        formula:
+          type: string
+        limit:
+          $ref: '#/components/schemas/FormulaLimit'
+      required:
+      - formula
+      type: object
+    QuerySortOrder:
+      default: desc
+      enum:
+      - asc
+      - desc
+      type: string
+      x-enum-varnames:
+      - ASC
+      - DESC
+    TimeseriesFormulaQueryRequest:
+      properties:
+        data:
+          $ref: '#/components/schemas/TimeseriesFormulaRequest'
+      required:
+      - data
+      type: object
+    TimeseriesFormulaQueryResponse:
+      properties:
+        data:
+          $ref: '#/components/schemas/TimeseriesResponse'
+        errors:
+          type: string
+      type: object
+    TimeseriesFormulaRequest:
+      properties:
+        attributes:
+          $ref: '#/components/schemas/TimeseriesFormulaRequestAttributes'
+        type:
+          $ref: '#/components/schemas/TimeseriesFormulaRequestType'
+      required:
+      - type
+      - attributes
+      type: object
+    TimeseriesFormulaRequestAttributes:
+      properties:
+        formulas:
+          items:
+            $ref: '#/components/schemas/QueryFormula'
+          type: array
+        from:
+          format: int64
+          type: integer
+        interval:
+          format: int64
+          type: integer
+        queries:
+          $ref: '#/components/schemas/TimeseriesFormulaRequestQueries'
+        to:
+          format: int64
+          type: integer
+      required:
+      - to
+      - from
+      - queries
+      type: object
+    TimeseriesFormulaRequestQueries:
+      items:
+        $ref: '#/components/schemas/TimeseriesQuery'
+      type: array
+    TimeseriesFormulaRequestType:
+      default: timeseries_request
+      enum:
+      - timeseries_request
+      type: string
+      x-enum-varnames:
+      - TIMESERIES_REQUEST
+    TimeseriesFormulaResponseType:
+      default: timeseries_response
+      enum:
+      - timeseries_response
+      type: string
+      x-enum-varnames:
+      - TIMESERIES_RESPONSE
+    TimeseriesQuery:
+      oneOf:
+      - $ref: '#/components/schemas/MetricsTimeseriesQuery'
+    TimeseriesResponse:
+      properties:
+        attributes:
+          $ref: '#/components/schemas/TimeseriesResponseAttributes'
+        type:
+          $ref: '#/components/schemas/TimeseriesFormulaResponseType'
+      type: object
+    TimeseriesResponseAttributes:
+      properties:
+        series:
+          $ref: '#/components/schemas/TimeseriesResponseSeriesList'
+        times:
+          $ref: '#/components/schemas/TimeseriesResponseTimes'
+        values:
+          $ref: '#/components/schemas/TimeseriesResponseValuesList'
+      type: object
+    TimeseriesResponseSeries:
+      properties:
+        group_tags:
+          $ref: '#/components/schemas/GroupTags'
+        query_index:
+          format: int32
+          maximum: 2147483647
+          type: integer
+        unit:
+          items:
+            $ref: '#/components/schemas/Unit'
+          nullable: true
+          type: array
+      type: object
+    TimeseriesResponseSeriesList:
+      items:
+        $ref: '#/components/schemas/TimeseriesResponseSeries'
+      type: array
+    TimeseriesResponseTimes:
+      items:
+        format: int64
+        type: integer
+      type: array
+    TimeseriesResponseValues:
+      items:
+        format: double
+        nullable: true
+        type: number
+      type: array
+    TimeseriesResponseValuesList:
+      items:
+        $ref: '#/components/schemas/TimeseriesResponseValues'
+      type: array
+    Unit:
+      nullable: true
+      properties:
+        family:
+          type: string
+        name:
+          type: string
+        plural:
+          type: string
+        scale_factor:
+          format: double
+          type: number
+        short_name:
+          type: string
+      type: object
+info:
+  license:
+    name: Apache-2.0
+  title: Extract of the Datadog API v2
+  version: '1.0'
+openapi: 3.0.0
+paths:
+  /api/v2/logs/events/search:
+    post:
+      operationId: ListLogs
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogsListRequest'
+        required: false
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogsListResponse'
+          description: OK
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '403':
+          $ref: '#/components/responses/NotAuthorizedResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsResponse'
+      summary: Search logs (POST)
+      tags:
+      - Logs
+  /api/v2/query/timeseries:
+    post:
+      operationId: QueryTimeseriesData
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TimeseriesFormulaQueryRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimeseriesFormulaQueryResponse'
+          description: OK
+        '400':
+          $ref: '#/components/responses/BadRequestResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenResponse'
+        '429':
+          $ref: '#/components/responses/TooManyRequestsResponse'
+      summary: Query timeseries data across multiple products
+      tags:
+      - Metrics
