@@ -148,6 +148,9 @@ func (l Load) until(i int) Load {
 	return Load{Start: l.Time(from), Values: l.Values[from:i]}
 }
 
+// Empty reports whether no step has a value.
+func (l Load) Empty() bool { return l.known() == 0 }
+
 func (l Load) known() (n int) {
 	for _, v := range l.Values {
 		if !math.IsNaN(v) {

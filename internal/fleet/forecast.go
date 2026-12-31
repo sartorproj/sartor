@@ -87,6 +87,8 @@ type forecastData struct {
 	Basis *forecastBasis `json:"basis,omitempty"`
 	// Check is the last one that tested the load.
 	Check *forecast.Result `json:"check,omitempty"`
+	// Missing is what Check waits for, and is looked for at every run.
+	Missing historyGap `json:"missing,omitempty"`
 	// Measured is the load of the last day, Next the forecast after it, and Before what
 	// was forecast early enough for the time of Measured.
 	Measured forecast.Load        `json:"measured"`
@@ -236,10 +238,9 @@ func (j *forecastJob) forecast(ctx context.Context, src metrics.Source, w metric
 	var checkedAt *time.Time
 	due := true
 	if j.last != nil {
-		data.Check, data.Starts = j.last.data.Check, j.last.data.Starts
+		data.Check, data.Missing, data.Starts = j.last.data.Check, j.last.data.Missing, j.last.data.Starts
 		same := j.last.data.Basis != nil && basis.equal(*j.last.data.Basis) && data.Check != nil
-		due = !same || j.last.report.CheckedAt == nil || j.now.Sub(*j.last.report.CheckedAt) >= checkForecastEvery ||
-			waitingForHistory(data.Check)
+		due = !same || j.last.report.CheckedAt == nil || j.now.Sub(*j.last.report.CheckedAt) >= checkForecastEvery
 		if at := j.last.report.ForecastAt; !due && at != nil {
 			// Something else was edited.
 			if wait := at.Add(forecast.Every).Sub(j.now); wait > forecast.Every/6 {
@@ -263,11 +264,23 @@ func (j *forecastJob) forecast(ctx context.Context, src metrics.Source, w metric
 			"New pods take %d minutes to be ready. A forecast helps up to an hour", lead.Minutes), data.Starts, &lead)
 	}
 
-	history := forecast.History
-	if due {
-		history = forecast.CheckHistory
+	key := loadKey{j.workload, basis.Container}
+	var load forecast.Load
+	var err error
+	if !due && data.Missing != "" {
+		if due, err = data.Missing.filled(ctx, src, w, key, j.now); err == nil && !due {
+			report := j.report(*data.Check)
+			report.CheckedAt, report.Lead = checkedAt, &lead
+			return forecast.Every, j.save(ctx, report, data, untested)
+		}
 	}
-	load, err := j.fleet.loads.read(ctx, src, w, loadKey{j.workload, basis.Container}, history, j.now)
+	if err == nil {
+		history := forecast.History
+		if due {
+			history = forecast.CheckHistory
+		}
+		load, err = j.fleet.loads.read(ctx, src, w, key, history, j.now)
+	}
 	switch {
 	case errors.Is(err, metrics.ErrNotSupported):
 		return forecast.Every, j.notNow(ctx, forecast.Not(forecast.StateNotCovered, forecast.AgentTooOld,
@@ -288,7 +301,10 @@ func (j *forecastJob) forecast(ctx context.Context, src metrics.Source, w metric
 		if err != nil {
 			return 0, err
 		}
-		data.Check, checkedAt = &result, &j.now
+		data.Check, data.Missing, checkedAt = &result, "", &j.now
+		if waitingForHistory(data.Check) {
+			data.Missing = gapIn(load)
+		}
 	}
 	report := j.report(*data.Check)
 	report.CheckedAt, report.Lead = checkedAt, &lead

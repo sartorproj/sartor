@@ -104,7 +104,7 @@ func (j *forecastJob) notNow(ctx context.Context, r forecast.Result, starts []ag
 	report.Lead = lead
 	data := forecastData{}
 	if j.last != nil {
-		data.Basis, data.Check, data.Starts = j.last.data.Basis, j.last.data.Check, j.last.data.Starts
+		data.Basis, data.Check, data.Missing, data.Starts = j.last.data.Basis, j.last.data.Check, j.last.data.Missing, j.last.data.Starts
 		report.CheckedAt = j.last.report.CheckedAt
 	}
 	if starts != nil {
@@ -321,10 +321,6 @@ type cachedLoad struct {
 func (c *loadCache) read(
 	ctx context.Context, src metrics.Source, w metrics.Workload, key loadKey, history time.Duration, now time.Time,
 ) (forecast.Load, error) {
-	reader, ok := src.(metrics.LoadReader)
-	if !ok {
-		return forecast.Load{}, metrics.ErrNotSupported
-	}
 	load := forecast.NewLoad(now.Truncate(forecast.Step).Add(-history), now)
 	from := load.Start
 	c.mu.Lock()
@@ -336,15 +332,8 @@ func (c *loadCache) read(
 		}
 		from = maxTime(from, cached.start.Add(time.Duration(len(cached.values))*forecast.Step-lateSamples))
 	}
-	for end := load.End(); from.Before(end); from = from.Add(readAtOnce) {
-		points, err := reader.GetCPULoad(ctx, key.workload.Namespace, w, key.container, from, minTime(from.Add(readAtOnce), end))
-		if err != nil {
-			return forecast.Load{}, err
-		}
-		for _, p := range points {
-			// Its value is for the step that ends then.
-			load.Set(time.Unix(p.Timestamp, 0).Add(-forecast.Step), p.Value)
-		}
+	if err := readLoad(ctx, src, w, key, from, load); err != nil {
+		return forecast.Load{}, err
 	}
 	recent := load.Since(load.End().Add(-forecast.History))
 	cached = cachedLoad{start: recent.Start, values: make([]float32, len(recent.Values)), used: now}
@@ -358,6 +347,70 @@ func (c *loadCache) read(
 	}
 	c.loads[key] = cached
 	return load, nil
+}
+
+// readLoad reads load from a time on.
+func readLoad(ctx context.Context, src metrics.Source, w metrics.Workload, key loadKey, from time.Time, load forecast.Load) error {
+	reader, ok := src.(metrics.LoadReader)
+	if !ok {
+		return metrics.ErrNotSupported
+	}
+	for end := load.End(); from.Before(end); from = from.Add(readAtOnce) {
+		points, err := reader.GetCPULoad(ctx, key.workload.Namespace, w, key.container, from, minTime(from.Add(readAtOnce), end))
+		if err != nil {
+			return err
+		}
+		for _, p := range points {
+			// Its value is for the step that ends then.
+			load.Set(time.Unix(p.Timestamp, 0).Add(-forecast.Step), p.Value)
+		}
+	}
+	return nil
+}
+
+// historyGap says which part of the load was missing when there wasn't enough of it.
+type historyGap string
+
+const (
+	// noLoad means that there was none at all.
+	noLoad historyGap = "all"
+	// shortLoad means that it started later than forecast.MinHistory ago.
+	shortLoad historyGap = "start"
+)
+
+// gapIn returns which part of load has to appear before a new check is worth it. When
+// only some of it is missing in between, that is the daily one.
+func gapIn(load forecast.Load) historyGap {
+	if load.Empty() {
+		return noLoad
+	}
+	oldest := oldestNeeded(load.End())
+	for at := oldest.Start; at.Before(oldest.End()); at = at.Add(forecast.Step) {
+		if !math.IsNaN(load.At(at)) {
+			return ""
+		}
+	}
+	return shortLoad
+}
+
+// oldestNeeded is the hour that has some load when there is enough of it at a time.
+func oldestNeeded(now time.Time) forecast.Load {
+	end := now.Truncate(forecast.Step).Add(forecast.Step - forecast.MinHistory)
+	return forecast.NewLoad(end.Add(-forecast.Every), end)
+}
+
+// filled reports whether what was missing is there now. It reads an hour of the load
+// instead of three weeks, which matters with thousands of new workloads.
+func (g historyGap) filled(ctx context.Context, src metrics.Source, w metrics.Workload, key loadKey, now time.Time) (bool, error) {
+	load := oldestNeeded(now)
+	switch g {
+	case "":
+		return false, nil
+	case noLoad:
+		load = forecast.NewLoad(now.Truncate(forecast.Step).Add(-forecast.Every), now)
+	}
+	err := readLoad(ctx, src, w, key, load.Start, load)
+	return !load.Empty(), err
 }
 
 // forget removes what wasn't used for a while.

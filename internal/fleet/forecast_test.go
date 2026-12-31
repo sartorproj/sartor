@@ -554,31 +554,78 @@ func TestForecast_SameWorkload(t *testing.T) {
 	assert.Len(t, f.series().Checks, 1)
 }
 
-// TestForecast_HistoryArrives checks again on the next hourly run while history is missing.
+// TestForecast_HistoryArrives looks every hour for what is missing, but only reads all of
+// the load when that is there.
 func TestForecast_HistoryArrives(t *testing.T) {
+	const day = 24 * time.Hour
 	f := newForecaster(t)
-	var ready atomic.Bool
+	start := time.Unix(f.now.Load(), 0)
+	var since atomic.Pointer[time.Time]
+	from := func(at time.Time) { since.Store(&at) }
 	f.metrics.Load = func(at time.Time) float64 {
-		if !ready.Load() {
+		f.points.Add(1)
+		if at.Before(*since.Load()) {
 			return math.NaN()
 		}
+		return officeHours(at)
+	}
+	from(start.Add(day))
+	w := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
+	f.cluster("east", f.metrics, w, deployment("api"), scaledObjectFor("api")).Results(t, w)
+
+	step := func(state forecast.State, message string, all bool) {
+		t.Helper()
+		points := f.points.Load()
+		f.forecastAll()
+		report := f.report("api")
+		require.NotNil(t, report)
+		require.Equal(t, state, report.State, "%+v", report.Reasons)
+		if message != "" {
+			assert.Contains(t, report.Reasons[0].Message, message)
+			assert.Equal(t, forecast.NotEnoughHistory, report.Reasons[0].Code)
+		}
+		if got := f.points.Load() - points; all {
+			assert.Greater(t, got, int64(6000))
+		} else {
+			assert.Less(t, got, int64(20))
+		}
+		f.later(forecast.Every)
+	}
+	step(forecast.StateWaiting, "There is no cpu usage", true)
+	step(forecast.StateWaiting, "There is no cpu usage", false)
+
+	from(start.Add(-10 * day)) // Somebody corrected the label of the cluster.
+	step(forecast.StateWaiting, "There are 10 of the 14 days", true)
+	step(forecast.StateWaiting, "There are 10 of the 14 days", false)
+	f.broken.Store(true)
+	step(forecast.StateWaiting, "", false)
+	assert.Equal(t, forecast.MetricsUnavailable, f.report("api").Reasons[0].Code)
+	f.broken.Store(false)
+	step(forecast.StateWaiting, "There are 10 of the 14 days", false)
+
+	f.later(4*day - 7*forecast.Every)
+	step(forecast.StateWaiting, "There are 13 of the 14 days", true) // The daily check.
+	step(forecast.StateReady, "", true)
+	step(forecast.StateReady, "", false)
+}
+
+// TestForecast_Gap waits for the daily check, because nothing says when a gap is filled.
+func TestForecast_Gap(t *testing.T) {
+	f := newForecaster(t)
+	now := time.Unix(f.now.Load(), 0)
+	f.metrics.Load = func(at time.Time) float64 {
 		f.points.Add(1)
+		if at.After(now.Add(-10*24*time.Hour)) && at.Before(now.Add(-5*24*time.Hour)) {
+			return math.NaN()
+		}
 		return officeHours(at)
 	}
 	w := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
 	f.cluster("east", f.metrics, w, deployment("api"), scaledObjectFor("api")).Results(t, w)
-
-	f.forecastAll()
-	report := f.report("api")
-	require.NotNil(t, report)
-	require.Equal(t, forecast.StateWaiting, report.State)
-	require.Equal(t, forecast.NotEnoughHistory, report.Reasons[0].Code)
-
-	ready.Store(true)
-	f.later(forecast.Every)
-	f.exec("UPDATE jobs SET run_at = now() - interval '1 second' WHERE kind = 'forecast'")
-	f.forecastAll()
-	report = f.report("api")
-	require.NotNil(t, report)
-	assert.Equal(t, forecast.StateReady, report.State)
+	for range 3 {
+		f.forecastAll()
+		require.Equal(t, forecast.NotEnoughHistory, f.report("api").Reasons[0].Code)
+		f.later(forecast.Every)
+	}
+	assert.Less(t, f.points.Load(), int64(6100))
 }
