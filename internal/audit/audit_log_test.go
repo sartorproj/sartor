@@ -22,6 +22,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -324,6 +325,24 @@ func TestRefused(t *testing.T) {
 	l.Run(stopped)
 	assert.Len(t, refused(), 7, "nothing is lost when the server stops")
 	(*Log)(nil).Refused(ctx, "putPolicy")
+}
+
+// TestAttack_Refusals_Memory has more callers than are told apart.
+func TestAttack_Refusals_Memory(t *testing.T) {
+	l := NewLog(databasetest.New(t), "home", logr.Discard())
+	for i := range maxAddresses + 5 {
+		l.SignInRefused(WithRequest(t.Context(), Request{Address: fmt.Sprintf("192.0.2.%d", i)}), "no", nil)
+	}
+	l.SignInRefused(WithRequest(t.Context(), Request{Address: "2001:db8::1"}), "no", nil)
+	assert.Len(t, l.refusals, maxAddresses+1, "the others are counted together")
+	assert.Equal(t, 5, l.refusals[refusalKey{kind: string(SessionRefused), id: "others"}].others)
+
+	for i := len(l.refusals); i < maxRefusals; i++ {
+		l.refusals[refusalKey{id: strconv.Itoa(i)}] = &refusal{recorded: time.Now()}
+	}
+	l.Refused(actor.Into(t.Context(), somebody), "putPolicy")
+	assert.Len(t, l.refusals, maxRefusals)
+	assert.Empty(t, eventsOf(t, l, Query{Scope: access.Everything(), Action: string(AccessRefused)}))
 }
 
 func TestRecordSettings(t *testing.T) {

@@ -20,11 +20,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,6 +76,7 @@ func TestConfig_Validation(t *testing.T) {
 		"publicURL with path":         {baseConfigYAML("https://sartor.example.com", "https://sartor.example.com/app"), "can't have a path"},
 		"no providers":                {baseConfigYAML("providers:\n  - {id: main, name: Main, type: oidc, issuer: https://idp.example.com, clientID: sartor, clientSecretFile: main-client-secret}", "providers: []"), "providers is empty"},
 		"bad session maxAge format":   {baseConfigYAML("adminGroup:", "session: {maxAge: not-a-time}\nadminGroup:"), "a time must be a text"},
+		"maxAge without a unit":       {baseConfigYAML("adminGroup:", "session: {maxAge: 8}\nadminGroup:"), "a time must be a text"},
 		"session maxAge too short":    {baseConfigYAML("adminGroup:", "session: {maxAge: 1m}\nadminGroup:"), "session.maxAge must be from"},
 		"session maxAge too long":     {baseConfigYAML("adminGroup:", "session: {maxAge: 48h}\nadminGroup:"), "session.maxAge must be from"},
 		"personalTokens maxAbsence":   {baseConfigYAML("adminGroup:", "personalTokens: {maxAbsence: 100d}\nadminGroup:"), "personalTokens.maxAbsence must be from"},
@@ -210,7 +213,25 @@ func TestStore_EndAllAndPrune(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	count := func(sql string) (n int) {
+		require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&n) }, sql))
+		return n
+	}
+	// When the last statement fails, the ones before it have no effect, and the job runs again.
+	for _, sql := range []string{
+		"CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$",
+		"CREATE TRIGGER refuse BEFORE DELETE ON recovery_attempts FOR EACH STATEMENT EXECUTE FUNCTION refuse()",
+	} {
+		_, err = db.Exec(t.Context(), sql)
+		require.NoError(t, err)
+	}
 	go jobs.NewRunner(db, logr.Discard()).Run(ctx, Prune())
+	require.Eventually(t, func() bool { return count("SELECT count(*) FROM jobs WHERE failures > 0") == 1 }, 10*time.Second, 20*time.Millisecond)
+	assert.Equal(t, 1, count("SELECT count(*) FROM sessions"))
+	for _, sql := range []string{"DROP TRIGGER refuse ON recovery_attempts", "UPDATE jobs SET run_at = now()"} {
+		_, err = db.Exec(t.Context(), sql)
+		require.NoError(t, err)
+	}
 
 	require.Eventually(t, func() bool {
 		var remaining int
@@ -219,7 +240,7 @@ func TestStore_EndAllAndPrune(t *testing.T) {
 			return false
 		}
 		return remaining == 0
-	}, 5*time.Second, 20*time.Millisecond)
+	}, 30*time.Second, 20*time.Millisecond)
 	cancel()
 }
 
@@ -268,4 +289,93 @@ func TestService_ProviderAndDatabaseErrors(t *testing.T) {
 	assert.Error(t, err)
 	_, _, err = EndAll(t.Context(), db, actor.Actor{Kind: actor.System})
 	assert.Error(t, err)
+}
+
+func TestProvider_Profile(t *testing.T) {
+	p := newProvider(ProviderConfig{ID: "main", SubjectClaim: "sub", GroupsClaim: "groups"}, "", nil, time.Now)
+	many := make([]any, maxGroups+1)
+	for i := range many {
+		many[i] = fmt.Sprint("group-", i)
+	}
+	for name, tt := range map[string]struct {
+		claims  map[string]any
+		groups  []string
+		problem string
+	}{
+		"one group as a text":    {map[string]any{"groups": "shop"}, []string{"shop"}, ""},
+		"twice":                  {map[string]any{"groups": []any{"shop", "bank", "shop"}}, []string{"bank", "shop"}, ""},
+		"not only texts":         {map[string]any{"groups": []any{7, "shop", nil, "", "a\nb", strings.Repeat("g", maxGroup+1)}}, []string{"shop"}, ""},
+		"none":                   {map[string]any{}, nil, NoGroups},
+		"not a list":             {map[string]any{"groups": map[string]any{"shop": true}}, nil, NoGroups},
+		"too many":               {map[string]any{"groups": many}, nil, TooManyGroups},
+		"left out":               {map[string]any{"hasgroups": true}, nil, TooManyGroups},
+		"somewhere else":         {map[string]any{"_claim_names": map[string]any{"groups": "src1"}}, nil, TooManyGroups},
+		"other claims elsewhere": {map[string]any{"_claim_names": map[string]any{"roles": "src1"}}, nil, NoGroups},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.claims["sub"] = "anna"
+			who := p.profileOf(tt.claims)
+			assert.Equal(t, "anna", who.name)
+			assert.ElementsMatch(t, tt.groups, who.groups)
+			assert.Equal(t, tt.problem, who.groupsProblem)
+		})
+	}
+	who := p.profileOf(map[string]any{"sub": "anna", "name": strings.Repeat("é", maxPersonName+1)})
+	assert.Equal(t, strings.Repeat("é", maxPersonName), who.name)
+}
+
+// TestProvider_Discover has a provider that is away after it has answered once.
+func TestProvider_Discover(t *testing.T) {
+	var down atomic.Bool
+	var asked atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		if down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": srv.URL, "authorization_endpoint": srv.URL + "/authorize",
+			"token_endpoint": srv.URL + "/token", "jwks_uri": srv.URL + "/keys", "end_session_endpoint": srv.URL + "/logout"})
+	}))
+	defer srv.Close()
+	now := time.Now()
+	p := newProvider(ProviderConfig{ID: "main", Issuer: srv.URL, ClientID: "sartor"}, "https://sartor.example.com", newClient(), func() time.Time { return now })
+
+	// A request that ends early says nothing about the provider.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := p.discover(canceled)
+	require.ErrorIs(t, err, context.Canceled)
+	first, err := p.discover(t.Context())
+	require.NoError(t, err)
+
+	down.Store(true)
+	now = now.Add(discoverEvery)
+	before := asked.Load()
+	again, err := p.discover(t.Context())
+	require.NoError(t, err)
+	assert.Same(t, first, again)
+	assert.Greater(t, asked.Load(), before)
+
+	// The hint is left out when the address would get too long for a proxy.
+	assert.Contains(t, p.logoutURL(t.Context(), p.callback, "token"), "id_token_hint=token")
+	long := p.logoutURL(t.Context(), p.callback, strings.Repeat("t", maxLogoutURL))
+	assert.Contains(t, long, srv.URL+"/logout?")
+	assert.NotContains(t, long, "id_token_hint")
+}
+
+// TestService_KeepsProviders changes only the group of the admins, so the provider isn't asked again.
+func TestService_KeepsProviders(t *testing.T) {
+	file, dir := writeSignInFiles(t, baseConfigYAML())
+	s, err := New(Options{File: file, Dir: dir, Log: logr.Discard()})
+	require.NoError(t, err)
+	before := s.current.Load().providers["main"]
+	require.NoError(t, os.WriteFile(file, []byte(baseConfigYAML("id: admins", "id: others")), 0o600))
+	assert.Empty(t, s.reload(t.Context(), "", func(context.Context) {}))
+	assert.Same(t, before, s.current.Load().providers["main"])
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main-client-secret"), []byte("another"), 0o600))
+	assert.Empty(t, s.reload(t.Context(), "", func(context.Context) {}))
+	assert.NotSame(t, before, s.current.Load().providers["main"])
 }

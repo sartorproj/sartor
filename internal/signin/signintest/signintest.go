@@ -65,6 +65,8 @@ type Provider struct {
 	Discovery func(map[string]any)
 	// Sign makes the ID token, instead of a valid one.
 	Sign func(claims map[string]any) string
+	// Token answers instead of the token endpoint, if it isn't nil.
+	Token http.HandlerFunc
 	// NoIssuer leaves the parameter iss out of the answers.
 	NoIssuer bool
 
@@ -141,6 +143,10 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/keys":
 		answer = jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &p.Key.PublicKey, KeyID: p.Kid, Algorithm: "RS256", Use: "sig"}}}
 	case "/token":
+		if p.Token != nil {
+			p.Token(w, r)
+			return
+		}
 		answer = p.token(w, r)
 	default:
 		http.NotFound(w, r)
