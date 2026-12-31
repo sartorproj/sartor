@@ -254,7 +254,7 @@ func TestMatch_KnownWhenItFiresAgain(t *testing.T) {
 	f := newFixture(t)
 	about := labels("cluster", "east", "namespace", "shop", "deployment", "web")
 	f.alertmanager(amBody("g", amAlert{"f1", about, 2 * time.Hour, firing}))
-	f.alertmanager(amBody("g", amAlert{"f1", about, 2 * time.Hour, time.Hour}))
+	f.alertmanager(amBody("g", amAlert{"f1", about, 2 * time.Hour, 2 * time.Minute}))
 	f.agent("east", true)
 	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
 	for range 2 {
