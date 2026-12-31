@@ -424,6 +424,27 @@ func (e EvidenceStatus) Valid() bool {
 	}
 }
 
+// Defines values for IncidentState.
+const (
+	IncidentFiring   IncidentState = "firing"
+	IncidentResolved IncidentState = "resolved"
+	IncidentUnknown  IncidentState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the IncidentState enum.
+func (e IncidentState) Valid() bool {
+	switch e {
+	case IncidentFiring:
+		return true
+	case IncidentResolved:
+		return true
+	case IncidentUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for IntegrationKind.
 const (
 	IntegrationAlerts     IntegrationKind = "alerts"
@@ -2190,11 +2211,13 @@ type Incident struct {
 	// Severity `unknown` when the service doesn't say it in a way that Sartor knows.
 	Severity  AlertSeverity `json:"severity"`
 	SourceURL *string       `json:"sourceURL,omitempty"`
-	StartedAt time.Time     `json:"startedAt"`
 
-	// State `lost` means that the service doesn't report it any more, without having said that it is resolved.
-	State AlertState `json:"state"`
-	Title string     `json:"title"`
+	// StartedAt When it began, or when Sartor first heard of it if the service doesn't say that.
+	StartedAt time.Time `json:"startedAt"`
+
+	// State `unknown` is only for incidents that are `restricted`, when the service doesn't say whether they are over. They don't count as open.
+	State IncidentState `json:"state"`
+	Title string        `json:"title"`
 }
 
 // IncidentList defines model for IncidentList.
@@ -2207,6 +2230,9 @@ type IncidentList struct {
 	// Total How many incidents match on all pages.
 	Total int `json:"total"`
 }
+
+// IncidentState `unknown` is only for incidents that are `restricted`, when the service doesn't say whether they are over. They don't count as open.
+type IncidentState string
 
 // Integration defines model for Integration.
 type Integration struct {
@@ -2260,7 +2286,7 @@ type IntegrationState string
 
 // IntegrationStatus defines model for IntegrationStatus.
 type IntegrationStatus struct {
-	// CheckedAt When it was checked last.
+	// CheckedAt When it was checked last, or when Sartor last sent something to it if that is newer. When it has several checks, the oldest of them.
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
 
 	// Clusters The clusters that the caller can see. Only for what agents read.
@@ -2656,7 +2682,7 @@ type PromotionStage struct {
 	Workloads []WorkloadIdentity `json:"workloads"`
 
 	// WritesTo The files or folders in Git that the stage writes to, as far as Sartor
-	// can tell. A change of Sartor in there is overwritten by the next promotion.
+	// can tell. A change of Sartor in there can be overwritten by the next promotion.
 	WritesTo *[]PromotionTarget `json:"writesTo,omitempty"`
 }
 
@@ -2739,12 +2765,17 @@ type RecorderGap struct {
 	From *time.Time `json:"from,omitempty"`
 
 	// Reason `off` when recording is turned off, `noAgent`, `agentTooOld`, `agentAway`
-	// when the agent didn't run, `bufferFull` when it had to drop some, or
-	// `expired` for what is older than what is kept. There can be new ones.
+	// when the agent didn't run, `bufferFull` when it had to drop some,
+	// `watchFailed` when the agent ran but got no changes from Kubernetes,
+	// `forbidden` when it lacks the permission, or `expired` for what is older
+	// than what is kept. There can be new ones.
 	Reason string `json:"reason"`
 
 	// To Absent when it goes on.
 	To *time.Time `json:"to,omitempty"`
+
+	// Types The types of changes that can be missing. Absent for all.
+	Types *[]ClusterChangeType `json:"types,omitempty"`
 }
 
 // Resource defines model for Resource.
@@ -3768,7 +3799,7 @@ type ListFitProfilesParams struct {
 // ListIncidentsParams defines parameters for ListIncidents.
 type ListIncidentsParams struct {
 	// State Can be repeated.
-	State *[]AlertState `form:"state,omitempty" json:"state,omitempty"`
+	State *[]IncidentState `form:"state,omitempty" json:"state,omitempty"`
 
 	// Since Only incidents that were still going on at this time, or began later.
 	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`

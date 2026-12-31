@@ -30,8 +30,9 @@ import (
 
 // MetricsSourceSummary is a summary of the Atelier's metrics backend.
 type MetricsSourceSummary struct {
-	// Type is prometheus or clickhouse.
-	Type      string `json:"type"`
+	// Type is that of the Atelier, such as prometheus or clickhouse.
+	Type string `json:"type"`
+	// URL is empty for a backend that has none in the Atelier.
 	URL       string `json:"url"`
 	Connected bool   `json:"connected"`
 	// Message tells why the last connection check failed, without
@@ -47,11 +48,11 @@ func MetricsSourceSummaryOf(atelier *autoscalingv1alpha1.Atelier) MetricsSourceS
 	// Until its first check the status describes the previous backend.
 	checked := atelier.Status.MetricsSourceType == t
 	out := MetricsSourceSummary{Type: string(t), Connected: checked && atelier.Status.MetricsSourceConnected}
-	if t == autoscalingv1alpha1.MetricsSourceClickHouse {
+	if t != autoscalingv1alpha1.MetricsSourcePrometheus {
 		if checked && !out.Connected {
 			out.Message = failureMessage(atelier, engine.ConditionTypeMetricsSourceConnected)
 		}
-		if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil {
+		if ch := atelier.Spec.MetricsSource.ClickHouse; ch != nil && t == autoscalingv1alpha1.MetricsSourceClickHouse {
 			out.URL, out.Preset = redact.URL(ch.URL), string(ch.Preset)
 		}
 		return out
