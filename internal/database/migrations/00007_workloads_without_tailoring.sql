@@ -18,6 +18,11 @@ CREATE VIEW tailorings AS
         WHERE kind = 'Tailoring' AND api_group = 'autoscaling.sartorproj.io'
     UNION ALL SELECT cluster_id, namespace, name, hash, content FROM policy_tailorings;
 
+-- To find the others for the same workload.
+CREATE INDEX policy_tailorings_target ON policy_tailorings ((content->'spec'->'target'->>'name'));
+CREATE INDEX cluster_objects_target ON cluster_objects ((content->'spec'->'target'->>'name'))
+    WHERE kind = 'Tailoring' AND api_group = 'autoscaling.sartorproj.io';
+
 -- When a change was proposed that has a pull request now, or null if that isn't known.
 ALTER TABLE changes ADD COLUMN proposed_at timestamptz;
 

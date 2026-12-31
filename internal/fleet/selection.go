@@ -47,6 +47,10 @@ const (
 	// selectEvery is how long a new policy or workload can wait until it is noticed.
 	selectEvery   = 15 * time.Second
 	selectTimeout = 2 * time.Minute
+
+	// maxWaiting is how many analyses can be due while workloads are added. A policy for
+	// everything can select thousands at once, and the Tailorings shouldn't wait for them.
+	maxWaiting = 200
 )
 
 // selection is the job that finds the workloads without a Tailoring to analyze. One
@@ -68,6 +72,7 @@ func (f *Fleet) selectWorkloads(ctx context.Context, inTx func(context.Context, 
 		return err
 	}
 	var gone []place
+	known := map[place]bool{}
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
 		var key place
 		var hash []byte
@@ -79,9 +84,13 @@ func (f *Fleet) selectWorkloads(ctx context.Context, inTx func(context.Context, 
 		} else if bytes.Equal(w.hash, hash) {
 			delete(wanted, key)
 		}
+		known[key] = true
 		return nil
 	}, "SELECT cluster_id, namespace, name, hash FROM policy_tailorings")
-	if err != nil || len(gone)+len(wanted) == 0 {
+	if err != nil {
+		return err
+	}
+	if err := f.limit(ctx, wanted, known); err != nil || len(gone)+len(wanted) == 0 {
 		return err
 	}
 	return inTx(ctx, func(tx pgx.Tx) error {
@@ -116,6 +125,40 @@ func (f *Fleet) selectWorkloads(ctx context.Context, inTx func(context.Context, 
 		}
 		return nil
 	})
+}
+
+// limit leaves out of wanted what has to wait for its first analysis.
+func (f *Fleet) limit(ctx context.Context, wanted map[place]selected, known map[place]bool) error {
+	added := 0
+	for key := range wanted {
+		if !known[key] {
+			added++
+		}
+	}
+	if added == 0 {
+		return nil
+	}
+	room := maxWaiting
+	err := f.DB.Query(ctx, func(rows pgx.Rows) error {
+		var due int
+		err := rows.Scan(&due)
+		room -= due
+		return err
+	}, "SELECT count(*) FROM jobs WHERE kind = $1 AND run_at <= now()", analysisKind)
+	if err != nil || added <= room {
+		return err
+	}
+	f.Log.V(1).Info("Workloads that a policy applies to wait for their first analysis", "waiting", added-max(room, 0))
+	for key := range wanted {
+		if added <= max(room, 0) {
+			break
+		}
+		if !known[key] {
+			delete(wanted, key)
+			added--
+		}
+	}
+	return nil
 }
 
 func columnsOf(keys []place) (ids []int64, namespaces, names []string) {

@@ -101,13 +101,19 @@ func (f *Fleet) known(ctx context.Context) (order []place, items map[place]liste
 	return l.order, l.items, l.own, nil
 }
 
-func (f *Fleet) refresh(ctx context.Context, l *list) error {
-	var own int64
-	err := f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&own) },
+// ownPlace returns the id of the cluster the server runs in while its Tailorings are
+// analyzed here, or else 0.
+func (f *Fleet) ownPlace(ctx context.Context) (id int64, err error) {
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&id) },
 		`SELECT a.cluster_id FROM agents a JOIN clusters c ON c.id = a.cluster_id
 		WHERE c.name = $1 AND a.registered_at IS NOT NULL AND a.revoked_at IS NULL AND a.snapshot_at IS NOT NULL
 			AND NOT EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND p.code = $2)`,
 		f.Cluster, clusters.ProblemControllerRunning)
+	return id, err
+}
+
+func (f *Fleet) refresh(ctx context.Context, l *list) error {
+	own, err := f.ownPlace(ctx)
 	if err != nil {
 		return err
 	}

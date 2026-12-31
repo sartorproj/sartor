@@ -19,9 +19,11 @@ package fleet
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -237,11 +239,11 @@ func duration(v *string) *autoscalingv1alpha1.Duration {
 // workload of t, or "". One in the cluster of the workload wins over one elsewhere,
 // and then the older one.
 func (f *Fleet) supersededBy(ctx context.Context, home string, t *autoscalingv1alpha1.Tailoring) (string, error) {
-	all, err := f.Tailorings(ctx)
+	workload := workloadOf(t, home)
+	all, err := f.targeting(ctx, workload.Name)
 	if err != nil {
 		return "", err
 	}
-	workload := workloadOf(t, home)
 	best, at := t, home
 	for i := range all {
 		o := &all[i]
@@ -254,6 +256,43 @@ func (f *Fleet) supersededBy(ctx context.Context, home string, t *autoscalingv1a
 	}
 	return fmt.Sprintf("The Tailoring %s/%s in the cluster %s is for the same workload and opens its pull requests, "+
 		"because it is in the cluster of the workload or older. Delete one of them", best.Namespace, best.Name, at), nil
+}
+
+// targeting returns the Tailorings of all clusters for workloads with this name, like
+// Tailorings but without their results. Every analysis needs it, so it doesn't read all.
+func (f *Fleet) targeting(ctx context.Context, name string) (list []autoscalingv1alpha1.Tailoring, err error) {
+	id, err := f.ownPlace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if id == 0 {
+		own, err := f.Own.Tailorings(ctx, store.Filter{})
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range own {
+			if t.Spec.Target.Name == name {
+				list = append(list, store.InCluster(t, f.Cluster))
+			}
+		}
+	}
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
+		var t autoscalingv1alpha1.Tailoring
+		var cluster string
+		var content []byte
+		if err := rows.Scan(&cluster, &content); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(content, &t); err != nil {
+			return nil // It is of no use to the others, and its own analysis fails.
+		}
+		if cluster != f.Cluster || id != 0 {
+			list = append(list, store.InCluster(t, cluster))
+		}
+		return nil
+	}, `SELECT c.name, o.content FROM tailorings o JOIN clusters c ON c.id = o.cluster_id
+		WHERE o.content->'spec'->'target'->>'name' = $1 ORDER BY o.cluster_id, o.namespace, o.name`, name)
+	return list, err
 }
 
 // Before tells whether a, a Tailoring in the cluster inA, comes before b in the
