@@ -18,7 +18,11 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/consolidation"
+	"github.com/sartorproj/sartor/internal/forecast"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -71,6 +75,78 @@ func (e AgentState) Valid() bool {
 	case AgentUnreachable:
 		return true
 	case AgentWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AlertFixState.
+const (
+	FixAlreadyOpen AlertFixState = "alreadyOpen"
+	FixBlocked     AlertFixState = "blocked"
+	FixNotPossible AlertFixState = "notPossible"
+	FixPending     AlertFixState = "pending"
+	FixReady       AlertFixState = "ready"
+)
+
+// Valid indicates whether the value is a known member of the AlertFixState enum.
+func (e AlertFixState) Valid() bool {
+	switch e {
+	case FixAlreadyOpen:
+		return true
+	case FixBlocked:
+		return true
+	case FixNotPossible:
+		return true
+	case FixPending:
+		return true
+	case FixReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AlertSeverity.
+const (
+	SeverityCritical AlertSeverity = "critical"
+	SeverityInfo     AlertSeverity = "info"
+	SeverityUnknown  AlertSeverity = "unknown"
+	SeverityWarning  AlertSeverity = "warning"
+)
+
+// Valid indicates whether the value is a known member of the AlertSeverity enum.
+func (e AlertSeverity) Valid() bool {
+	switch e {
+	case SeverityCritical:
+		return true
+	case SeverityInfo:
+		return true
+	case SeverityUnknown:
+		return true
+	case SeverityWarning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AlertState.
+const (
+	AlertFiring   AlertState = "firing"
+	AlertLost     AlertState = "lost"
+	AlertResolved AlertState = "resolved"
+)
+
+// Valid indicates whether the value is a known member of the AlertState enum.
+func (e AlertState) Valid() bool {
+	switch e {
+	case AlertFiring:
+		return true
+	case AlertLost:
+		return true
+	case AlertResolved:
 		return true
 	default:
 		return false
@@ -208,25 +284,25 @@ func (e AutoscalingTargetResource) Valid() bool {
 
 // Defines values for AutoscalingTargetState.
 const (
-	Converted      AutoscalingTargetState = "converted"
-	Convertible    AutoscalingTargetState = "convertible"
-	Fixed          AutoscalingTargetState = "fixed"
-	NotConvertible AutoscalingTargetState = "notConvertible"
-	Waiting        AutoscalingTargetState = "waiting"
+	AutoscalingTargetStateConverted      AutoscalingTargetState = "converted"
+	AutoscalingTargetStateConvertible    AutoscalingTargetState = "convertible"
+	AutoscalingTargetStateFixed          AutoscalingTargetState = "fixed"
+	AutoscalingTargetStateNotConvertible AutoscalingTargetState = "notConvertible"
+	AutoscalingTargetStateWaiting        AutoscalingTargetState = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the AutoscalingTargetState enum.
 func (e AutoscalingTargetState) Valid() bool {
 	switch e {
-	case Converted:
+	case AutoscalingTargetStateConverted:
 		return true
-	case Convertible:
+	case AutoscalingTargetStateConvertible:
 		return true
-	case Fixed:
+	case AutoscalingTargetStateFixed:
 		return true
-	case NotConvertible:
+	case AutoscalingTargetStateNotConvertible:
 		return true
-	case Waiting:
+	case AutoscalingTargetStateWaiting:
 		return true
 	default:
 		return false
@@ -299,6 +375,69 @@ func (e ChangeState) Valid() bool {
 	}
 }
 
+// Defines values for ClusterChangeType.
+const (
+	ClusterChangeConfig          ClusterChangeType = "config"
+	ClusterChangeKubernetesEvent ClusterChangeType = "kubernetesEvent"
+	ClusterChangeNode            ClusterChangeType = "node"
+	ClusterChangeOOMPatch        ClusterChangeType = "oomPatch"
+	ClusterChangeRollout         ClusterChangeType = "rollout"
+	ClusterChangeSpec            ClusterChangeType = "spec"
+)
+
+// Valid indicates whether the value is a known member of the ClusterChangeType enum.
+func (e ClusterChangeType) Valid() bool {
+	switch e {
+	case ClusterChangeConfig:
+		return true
+	case ClusterChangeKubernetesEvent:
+		return true
+	case ClusterChangeNode:
+		return true
+	case ClusterChangeOOMPatch:
+		return true
+	case ClusterChangeRollout:
+		return true
+	case ClusterChangeSpec:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ConsolidationState.
+const (
+	ConsolidationDisconnected ConsolidationState = "disconnected"
+	ConsolidationFailed       ConsolidationState = "failed"
+	ConsolidationNoAgent      ConsolidationState = "noAgent"
+	ConsolidationNoPermission ConsolidationState = "noPermission"
+	ConsolidationOff          ConsolidationState = "off"
+	ConsolidationPending      ConsolidationState = "pending"
+	ConsolidationReady        ConsolidationState = "ready"
+)
+
+// Valid indicates whether the value is a known member of the ConsolidationState enum.
+func (e ConsolidationState) Valid() bool {
+	switch e {
+	case ConsolidationDisconnected:
+		return true
+	case ConsolidationFailed:
+		return true
+	case ConsolidationNoAgent:
+		return true
+	case ConsolidationNoPermission:
+		return true
+	case ConsolidationOff:
+		return true
+	case ConsolidationPending:
+		return true
+	case ConsolidationReady:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DatabaseState.
 const (
 	DatabaseNone        DatabaseState = "none"
@@ -362,6 +501,192 @@ func (e DiscoveryState) Valid() bool {
 	case DiscoveryPending:
 		return true
 	case DiscoveryReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EvidenceStatus.
+const (
+	EvidenceAgentTooOld  EvidenceStatus = "agentTooOld"
+	EvidenceGone         EvidenceStatus = "gone"
+	EvidenceNoWorkload   EvidenceStatus = "noWorkload"
+	EvidenceNotAllowed   EvidenceStatus = "notAllowed"
+	EvidenceNotRecorded  EvidenceStatus = "notRecorded"
+	EvidenceNotSupported EvidenceStatus = "notSupported"
+	EvidenceOff          EvidenceStatus = "off"
+	EvidencePartial      EvidenceStatus = "partial"
+	EvidencePending      EvidenceStatus = "pending"
+	EvidenceReady        EvidenceStatus = "ready"
+	EvidenceUnavailable  EvidenceStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the EvidenceStatus enum.
+func (e EvidenceStatus) Valid() bool {
+	switch e {
+	case EvidenceAgentTooOld:
+		return true
+	case EvidenceGone:
+		return true
+	case EvidenceNoWorkload:
+		return true
+	case EvidenceNotAllowed:
+		return true
+	case EvidenceNotRecorded:
+		return true
+	case EvidenceNotSupported:
+		return true
+	case EvidenceOff:
+		return true
+	case EvidencePartial:
+		return true
+	case EvidencePending:
+		return true
+	case EvidenceReady:
+		return true
+	case EvidenceUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForecastMethod.
+const (
+	SameTime ForecastMethod = "sameTime"
+	Sarima   ForecastMethod = "sarima"
+)
+
+// Valid indicates whether the value is a known member of the ForecastMethod enum.
+func (e ForecastMethod) Valid() bool {
+	switch e {
+	case SameTime:
+		return true
+	case Sarima:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForecastState.
+const (
+	ForecastStateChecking      ForecastState = "checking"
+	ForecastStateNotCovered    ForecastState = "notCovered"
+	ForecastStateNotGoodEnough ForecastState = "notGoodEnough"
+	ForecastStatePaused        ForecastState = "paused"
+	ForecastStateReady         ForecastState = "ready"
+	ForecastStateWaiting       ForecastState = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the ForecastState enum.
+func (e ForecastState) Valid() bool {
+	switch e {
+	case ForecastStateChecking:
+		return true
+	case ForecastStateNotCovered:
+		return true
+	case ForecastStateNotGoodEnough:
+		return true
+	case ForecastStatePaused:
+		return true
+	case ForecastStateReady:
+		return true
+	case ForecastStateWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IncidentState.
+const (
+	IncidentFiring   IncidentState = "firing"
+	IncidentResolved IncidentState = "resolved"
+	IncidentUnknown  IncidentState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the IncidentState enum.
+func (e IncidentState) Valid() bool {
+	switch e {
+	case IncidentFiring:
+		return true
+	case IncidentResolved:
+		return true
+	case IncidentUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IntegrationKind.
+const (
+	IntegrationAlerts     IntegrationKind = "alerts"
+	IntegrationLogs       IntegrationKind = "logs"
+	IntegrationMessaging  IntegrationKind = "messaging"
+	IntegrationMetrics    IntegrationKind = "metrics"
+	IntegrationPromotions IntegrationKind = "promotions"
+)
+
+// Valid indicates whether the value is a known member of the IntegrationKind enum.
+func (e IntegrationKind) Valid() bool {
+	switch e {
+	case IntegrationAlerts:
+		return true
+	case IntegrationLogs:
+		return true
+	case IntegrationMessaging:
+		return true
+	case IntegrationMetrics:
+		return true
+	case IntegrationPromotions:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IntegrationState.
+const (
+	IntegrationConnected     IntegrationState = "connected"
+	IntegrationFailed        IntegrationState = "failed"
+	IntegrationNotChecked    IntegrationState = "notChecked"
+	IntegrationNotConfigured IntegrationState = "notConfigured"
+)
+
+// Valid indicates whether the value is a known member of the IntegrationState enum.
+func (e IntegrationState) Valid() bool {
+	switch e {
+	case IntegrationConnected:
+		return true
+	case IntegrationFailed:
+		return true
+	case IntegrationNotChecked:
+		return true
+	case IntegrationNotConfigured:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageState.
+const (
+	MessageFailed  MessageState = "failed"
+	MessagePending MessageState = "pending"
+	MessageSent    MessageState = "sent"
+)
+
+// Valid indicates whether the value is a known member of the MessageState enum.
+func (e MessageState) Valid() bool {
+	switch e {
+	case MessageFailed:
+		return true
+	case MessagePending:
+		return true
+	case MessageSent:
 		return true
 	default:
 		return false
@@ -590,6 +915,48 @@ func (e Aggregation) Valid() bool {
 	}
 }
 
+// Defines values for BlockerSort.
+const (
+	BlockerSortNodes  BlockerSort = "nodes"
+	BlockerSortSaving BlockerSort = "saving"
+	BlockerSortSince  BlockerSort = "since"
+)
+
+// Valid indicates whether the value is a known member of the BlockerSort enum.
+func (e BlockerSort) Valid() bool {
+	switch e {
+	case BlockerSortNodes:
+		return true
+	case BlockerSortSaving:
+		return true
+	case BlockerSortSince:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NodeSort.
+const (
+	NodeSortName   NodeSort = "name"
+	NodeSortPrice  NodeSort = "price"
+	NodeSortSaving NodeSort = "saving"
+)
+
+// Valid indicates whether the value is a known member of the NodeSort enum.
+func (e NodeSort) Valid() bool {
+	switch e {
+	case NodeSortName:
+		return true
+	case NodeSortPrice:
+		return true
+	case NodeSortSaving:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CostGroup.
 const (
 	Controller CostGroup = "controller"
@@ -651,8 +1018,8 @@ func (e SortOrder) Valid() bool {
 }
 
 // AccessRole - `viewer` reads.
-//   - `operator` also changes how workloads are sized, and writes to Git.
-//   - `approver` also decides about changes that wait for an approval. Only people can:
+//   - `operator` also changes how workloads are sized, writes to Git, and reads the logs around alerts.
+//   - `approver` also reads the logs around alerts, and decides about changes that wait for an approval. Only people can:
 //     an API key can never approve.
 //   - `admin` does everything. It is never limited to namespaces.
 type AccessRole = access.Role
@@ -675,8 +1042,8 @@ type AccessRule struct {
 	Revision int64 `json:"revision"`
 
 	// Role - `viewer` reads.
-	// - `operator` also changes how workloads are sized, and writes to Git.
-	// - `approver` also decides about changes that wait for an approval. Only people can:
+	// - `operator` also changes how workloads are sized, writes to Git, and reads the logs around alerts.
+	// - `approver` also reads the logs around alerts, and decides about changes that wait for an approval. Only people can:
 	//   an API key can never approve.
 	// - `admin` does everything. It is never limited to namespaces.
 	Role AccessRole `json:"role"`
@@ -824,6 +1191,321 @@ type AgentProblem struct {
 // AgentState `waiting` until an agent has registered, `disconnected` for up to 15 minutes without a connection and `unreachable` afterwards. `tooOld` agents are refused until somebody updates them. With `certificateRevoked` or `certificateExpired` the agent needs a new bootstrap token.
 type AgentState string
 
+// Alert defines model for Alert.
+type Alert struct {
+	// Cluster Absent when it isn't known.
+	Cluster *string `json:"cluster,omitempty"`
+
+	// EndedAt Absent while it is firing.
+	EndedAt *time.Time `json:"endedAt,omitempty"`
+
+	// Generation Starts with 1, and grows when it fires again.
+	Generation int32 `json:"generation"`
+
+	// ID Never changes, so `/alerts/{id}` in the UI is a permanent address for as
+	// long as the alert is kept. It stays the same when the alert fires again
+	// within 30 minutes.
+	ID         string    `json:"id"`
+	LastSeenAt time.Time `json:"lastSeenAt"`
+	OpenedAt   time.Time `json:"openedAt"`
+
+	// Receiver The `id` of the integration that it came from.
+	Receiver string `json:"receiver"`
+
+	// Severity `unknown` when the service doesn't say it in a way that Sartor knows.
+	Severity AlertSeverity `json:"severity"`
+
+	// SignalCount How many alerts of the service are in it.
+	SignalCount int `json:"signalCount"`
+
+	// SourceURL Where the service shows it.
+	SourceURL *string `json:"sourceURL,omitempty"`
+
+	// State `lost` means that the service doesn't report it any more, without having said that it is resolved.
+	State AlertState `json:"state"`
+	Title string     `json:"title"`
+
+	// Unmatched Why there is no workload or no cluster.
+	Unmatched *string `json:"unmatched,omitempty"`
+
+	// Workload Absent when it isn't about exactly one workload that Sartor knows.
+	Workload *WorkloadIdentity `json:"workload,omitempty"`
+}
+
+// AlertDetail defines model for AlertDetail.
+type AlertDetail struct {
+	// Cluster Absent when it isn't known.
+	Cluster     *string `json:"cluster,omitempty"`
+	Description *string `json:"description,omitempty"`
+
+	// EndedAt Absent while it is firing.
+	EndedAt *time.Time `json:"endedAt,omitempty"`
+
+	// Generation Starts with 1, and grows when it fires again.
+	Generation int32 `json:"generation"`
+
+	// ID Never changes, so `/alerts/{id}` in the UI is a permanent address for as
+	// long as the alert is kept. It stays the same when the alert fires again
+	// within 30 minutes.
+	ID         string    `json:"id"`
+	LastSeenAt time.Time `json:"lastSeenAt"`
+
+	// Messages One for each destination, with its last message.
+	Messages []AlertMessage `json:"messages"`
+	OpenedAt time.Time      `json:"openedAt"`
+
+	// ProposedFix What Sartor would change in Git, to read before it is sent.
+	ProposedFix AlertFix `json:"proposedFix"`
+
+	// Receiver The `id` of the integration that it came from.
+	Receiver string `json:"receiver"`
+
+	// Severity `unknown` when the service doesn't say it in a way that Sartor knows.
+	Severity AlertSeverity `json:"severity"`
+
+	// SignalCount How many alerts of the service are in it.
+	SignalCount int `json:"signalCount"`
+
+	// Signals At most 100 of them, those that fire first.
+	Signals []AlertSignal `json:"signals"`
+
+	// SourceURL Where the service shows it.
+	SourceURL *string `json:"sourceURL,omitempty"`
+
+	// State `lost` means that the service doesn't report it any more, without having said that it is resolved.
+	State AlertState `json:"state"`
+	Title string     `json:"title"`
+
+	// Unmatched Why there is no workload or no cluster.
+	Unmatched *string `json:"unmatched,omitempty"`
+
+	// Workload Absent when it isn't about exactly one workload that Sartor knows.
+	Workload *WorkloadIdentity `json:"workload,omitempty"`
+}
+
+// AlertEvidence defines model for AlertEvidence.
+type AlertEvidence struct {
+	Changes ChangeEvidence `json:"changes"`
+
+	// Complete Whether nothing is `pending` any more.
+	Complete bool `json:"complete"`
+
+	// Generation Which `generation` of the alert it is about.
+	Generation    int32                `json:"generation"`
+	Logs          LogEvidence          `json:"logs"`
+	Promotions    PromotionEvidence    `json:"promotions"`
+	SartorChanges SartorChangeEvidence `json:"sartorChanges"`
+	Sizing        SizingEvidence       `json:"sizing"`
+	Usage         UsageEvidence        `json:"usage"`
+}
+
+// AlertFix What Sartor would change in Git, to read before it is sent.
+type AlertFix struct {
+	After *[]NamedResources `json:"after,omitempty"`
+
+	// Before The resources of the containers that would change.
+	Before *[]NamedResources `json:"before,omitempty"`
+
+	// Change The `id` of the change with its pull request.
+	Change     *string    `json:"change,omitempty"`
+	ComputedAt *time.Time `json:"computedAt,omitempty"`
+
+	// CostPerMonth What the higher requests cost with the current replicas. Absent without prices.
+	CostPerMonth *AlertFixCost `json:"costPerMonth,omitempty"`
+
+	// Message The same for people.
+	Message *string `json:"message,omitempty"`
+
+	// Reason A word for programs, such as `OOMKilled` or `CPUThrottled`, or why it is
+	// `blocked` or `notPossible`. There can be new ones.
+	Reason *string `json:"reason,omitempty"`
+
+	// State - `pending`: it isn't worked out yet.
+	// - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
+	// - `alreadyOpen`: there is a pull request with these values. `change` names it.
+	// - `blocked`: Sartor knows what to change, but can't, for example because a
+	//   policy forbids it or nobody said where the values are in Git.
+	// - `notPossible`: Sartor knows no change of requests or limits that helps.
+	State AlertFixState `json:"state"`
+
+	// Target The file in Git. The repository is without credentials.
+	Target *AlertFixTarget `json:"target,omitempty"`
+
+	// Version Changes with everything else in here except `change`. Absent when there is nothing to send.
+	Version *string `json:"version,omitempty"`
+}
+
+// AlertFixCost What the higher requests cost with the current replicas. Absent without prices.
+type AlertFixCost struct {
+	Currency *string `json:"currency,omitempty"`
+
+	// Difference Positive when it costs more.
+	Difference float32 `json:"difference"`
+}
+
+// AlertFixTarget The file in Git. The repository is without credentials.
+type AlertFixTarget struct {
+	Branch     *string `json:"branch,omitempty"`
+	Path       string  `json:"path"`
+	Repository string  `json:"repository"`
+}
+
+// AlertFixRequest defines model for AlertFixRequest.
+type AlertFixRequest struct {
+	// Version `proposedFix.version` of the alert.
+	Version string `json:"version"`
+}
+
+// AlertFixState - `pending`: it isn't worked out yet.
+//   - `ready`: `POST /alerts/{alert}/fix` opens a pull request with it.
+//   - `alreadyOpen`: there is a pull request with these values. `change` names it.
+//   - `blocked`: Sartor knows what to change, but can't, for example because a
+//     policy forbids it or nobody said where the values are in Git.
+//   - `notPossible`: Sartor knows no change of requests or limits that helps.
+type AlertFixState string
+
+// AlertList defines model for AlertList.
+type AlertList struct {
+	Items []Alert `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Total How many alerts match on all pages.
+	Total int `json:"total"`
+}
+
+// AlertLogs defines model for AlertLogs.
+type AlertLogs struct {
+	Items   []ContainerLogs `json:"items"`
+	Message *string         `json:"message,omitempty"`
+
+	// Status - `pending`: it isn't there yet.
+	// - `ready`: it is complete, also when it is empty.
+	// - `partial`: something is missing, and `message` says what.
+	// - `off`: it is turned off or not set up.
+	// - `notAllowed`: the agent or the credential of the service lacks a permission.
+	// - `notRecorded`: nobody looked at that time.
+	// - `notSupported`: the source can't tell it.
+	// - `agentTooOld`: the agent of the cluster needs a newer version.
+	// - `gone`: it isn't there any more, such as the logs of a deleted pod.
+	// - `unavailable`: the source didn't answer.
+	// - `noWorkload`: the alert isn't about a known workload.
+	Status EvidenceStatus `json:"status"`
+}
+
+// AlertMatch Which alerts a route is for. All fields that are set must match, and of each
+// one value is enough. Without any it is for all alerts.
+type AlertMatch struct {
+	Clusters *[]string `json:"clusters,omitempty"`
+
+	// Labels Labels that at least one of the signals has, with exactly these values.
+	Labels     *map[string]string `json:"labels,omitempty"`
+	Namespaces *[]string          `json:"namespaces,omitempty"`
+	Receivers  *[]string          `json:"receivers,omitempty"`
+	Severities *[]AlertSeverity   `json:"severities,omitempty"`
+}
+
+// AlertMessage Where a message about the alert went.
+type AlertMessage struct {
+	// At When it was sent, when Sartor gave up, or since when it waits.
+	At time.Time `json:"at"`
+
+	// Destination Such as a channel. Absent for the one in the settings of the integration.
+	Destination *string `json:"destination,omitempty"`
+
+	// Error Why it isn't sent. Only for the role `admin`.
+	Error       *string `json:"error,omitempty"`
+	Integration string  `json:"integration"`
+
+	// State `failed` means that Sartor has given up.
+	State MessageState `json:"state"`
+}
+
+// AlertRoute defines model for AlertRoute.
+type AlertRoute struct {
+	// Continue Whether the routes after this one count too.
+	Continue  bool      `json:"continue"`
+	CreatedAt time.Time `json:"createdAt"`
+
+	// CreatedBy Who did it, as they were called at that time.
+	CreatedBy   AuditActor `json:"createdBy"`
+	Description *string    `json:"description,omitempty"`
+
+	// Destinations Where to send messages. None means that there are none about these alerts.
+	Destinations []MessageDestination `json:"destinations"`
+	Enabled      bool                 `json:"enabled"`
+
+	// Fallback Where a message goes that couldn't be sent for 5 minutes.
+	Fallback *MessageDestination `json:"fallback,omitempty"`
+
+	// Match Which alerts a route is for. All fields that are set must match, and of each
+	// one value is enough. Without any it is for all alerts.
+	Match AlertMatch `json:"match"`
+	Name  string     `json:"name"`
+
+	// Position The lowest one comes first. Each route has another one.
+	Position int32 `json:"position"`
+
+	// Revision The number in the `ETag`.
+	Revision  int64     `json:"revision"`
+	UpdatedAt time.Time `json:"updatedAt"`
+
+	// UpdatedBy Who made or last changed it.
+	UpdatedBy *AuditActor `json:"updatedBy,omitempty"`
+}
+
+// AlertRouteInput defines model for AlertRouteInput.
+type AlertRouteInput struct {
+	// Continue Whether the routes after this one count too.
+	Continue    *bool   `json:"continue,omitempty"`
+	Description *string `json:"description,omitempty"`
+
+	// Destinations Where to send messages. None means that there are none about these alerts.
+	Destinations []MessageDestination `json:"destinations"`
+	Enabled      *bool                `json:"enabled,omitempty"`
+
+	// Fallback Where a message goes that couldn't be sent for 5 minutes.
+	Fallback *MessageDestination `json:"fallback,omitempty"`
+
+	// Match Which alerts a route is for. All fields that are set must match, and of each
+	// one value is enough. Without any it is for all alerts.
+	Match *AlertMatch `json:"match,omitempty"`
+
+	// Position The lowest one comes first. Each route has another one.
+	Position int32 `json:"position"`
+}
+
+// AlertRouteList defines model for AlertRouteList.
+type AlertRouteList struct {
+	Items []AlertRoute `json:"items"`
+}
+
+// AlertSeverity `unknown` when the service doesn't say it in a way that Sartor knows.
+type AlertSeverity string
+
+// AlertSignal One alert of the service. Its texts and labels come from there. What looks like a credential was removed.
+type AlertSignal struct {
+	Description *string           `json:"description,omitempty"`
+	EndsAt      *time.Time        `json:"endsAt,omitempty"`
+	Fingerprint string            `json:"fingerprint"`
+	Labels      map[string]string `json:"labels"`
+	LastSeenAt  time.Time         `json:"lastSeenAt"`
+	SeenCount   int64             `json:"seenCount"`
+
+	// Severity `unknown` when the service doesn't say it in a way that Sartor knows.
+	Severity  AlertSeverity `json:"severity"`
+	SourceURL *string       `json:"sourceURL,omitempty"`
+	StartsAt  *time.Time    `json:"startsAt,omitempty"`
+
+	// State `lost` means that the service doesn't report it any more, without having said that it is resolved.
+	State AlertState `json:"state"`
+	Title string     `json:"title"`
+}
+
+// AlertState `lost` means that the service doesn't report it any more, without having said that it is resolved.
+type AlertState string
+
 // Amounts defines model for Amounts.
 type Amounts = service.SavingsAmounts
 
@@ -881,7 +1563,7 @@ type ApprovalPolicy struct {
 	Name      string    `json:"name"`
 	UpdatedAt time.Time `json:"updatedAt"`
 
-	// UpdatedBy Who changed the policy last. They can approve too.
+	// UpdatedBy Who changed the policy last. When it does more than to require an approval, it is in `ruleChanges` too.
 	UpdatedBy AuditActor `json:"updatedBy"`
 }
 
@@ -931,7 +1613,8 @@ type AutoscalerFilter string
 
 // Autoscaling What replacing the percentage targets for cpu and memory with fixed values
 // would allow, whether that is turned on or not. Absent when no HPA or
-// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+// ScaledObject scales the workload on cpu or memory, and before the first
+// analysis, unless there is a `forecast`. `targets` is empty then.
 type Autoscaling struct {
 	// Containers The values that the containers would get with the conversion, only for the
 	// resources whose targets are `convertible`. The recommendation has those
@@ -947,6 +1630,10 @@ type Autoscaling struct {
 	// For targets that Sartor didn't convert, `scalingPoint` only applies when it is
 	// set, or with `utilizationTargets: convert`.
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
+
+	// Forecast Whether a forecast of the cpu load could start pods early enough. Absent while
+	// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+	Forecast *ScalingForecast `json:"forecast,omitempty"`
 
 	// Message Why nothing is converted although it is turned on, such as when write-back to Git is off.
 	Message *string `json:"message,omitempty"`
@@ -1214,6 +1901,10 @@ type ChangeAutoscaling struct {
 // ChangeApproval The approval that a policy requires, or the last one there was. Absent when none was
 // ever required. New values make a new request, with another digest.
 type ChangeApproval struct {
+	// AlignedResources The resources, `cpu` or `memory`, whose requests were calculated for a percentage target of
+	// an autoscaler. The triggers of a ScaledObject for them stay as they are.
+	AlignedResources *[]string `json:"alignedResources,omitempty"`
+
 	// AllowSelf Whether those in `requesters` can approve.
 	AllowSelf bool `json:"allowSelf"`
 
@@ -1224,12 +1915,19 @@ type ChangeApproval struct {
 	// There can be others. Show the name of one you don't know, and don't call it a pull request.
 	ApplyWith ApplyWith `json:"applyWith"`
 
+	// AutoscalerFile Where the HPA or ScaledObject is, as `autoscaler` of a `WriteBack`.
+	AutoscalerFile *autoscalingv1alpha1.AutoscalerWriteBack `json:"autoscalerFile,omitempty"`
+
 	// Branch The branch that the pull request is for. Absent for the default branch of the repository.
-	Branch   *string           `json:"branch,omitempty"`
-	Decision *ApprovalDecision `json:"decision,omitempty"`
+	Branch *string `json:"branch,omitempty"`
+
+	// ContainerPaths Where the Helm values have the resources of single containers, by container.
+	ContainerPaths *map[string]string `json:"containerPaths,omitempty"`
+	Decision       *ApprovalDecision  `json:"decision,omitempty"`
 
 	// Digest Stands for the workload, all values, `applyWith`, the repository, the branch, the file,
-	// and the policies that require the approval. Send back the one of what was shown.
+	// the policies, who changed them, and everything else below that is written. Send back the
+	// one of what was shown.
 	Digest string `json:"digest"`
 
 	// EndedAt When it was used, expired or ended.
@@ -1238,6 +1936,26 @@ type ChangeApproval struct {
 	// ExpiresAt When a `pending` request ends without a decision, or an `approved` one without being
 	// used. This also goes on while the cluster is away. Absent in the other states.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+
+	// FileChanges Every value that changes in Git, in all files, also those that follow from the others,
+	// such as the bounds of a VerticalPodAutoscaler that would otherwise be in the way. Sartor
+	// writes nothing else. When the files change so that it would, it asks again. Comments
+	// and formatting aren't in it. Nobody is asked when Git has all values already, so this
+	// is only empty for a request of a version without it, or with `hiddenFileChanges`.
+	FileChanges []FileChange `json:"fileChanges"`
+
+	// Flux The HelmRelease or Kustomization of Flux in the file, as `flux` of a `WriteBack`.
+	Flux *autoscalingv1alpha1.FluxWriteBack `json:"flux,omitempty"`
+
+	// HeadBranch The branch that Sartor writes to.
+	HeadBranch *string `json:"headBranch,omitempty"`
+
+	// HelmValuePath Where the Helm values have the resources.
+	HelmValuePath *string `json:"helmValuePath,omitempty"`
+
+	// HiddenFileChanges True when `fileChanges` leaves out values of something else than the workload, which are
+	// in a namespace that the caller can't see. The `digest` stands for them too.
+	HiddenFileChanges bool `json:"hiddenFileChanges"`
 
 	// MayDecide What the caller can do about a `pending` request. Absent in the other states. It is only for
 	// showing the right buttons, and everything is checked again.
@@ -1252,6 +1970,9 @@ type ChangeApproval struct {
 	// Policies The policies that require it, the highest priority first.
 	Policies []ApprovalPolicy `json:"policies"`
 
+	// Provider `github` or `gitlab`.
+	Provider *string `json:"provider,omitempty"`
+
 	// PullRequest The open pull request that gets the new values. Absent for a new one.
 	PullRequest *ApprovalPullRequest `json:"pullRequest,omitempty"`
 
@@ -1259,15 +1980,23 @@ type ChangeApproval struct {
 	Repository  *string   `json:"repository,omitempty"`
 	RequestedAt time.Time `json:"requestedAt"`
 
-	// RequesterUnknown Whether somebody asked for the change with an API key, or another credential, of which Sartor
-	// doesn't know the person. It can be the one who looks at it now, and nothing keeps them from
+	// RequesterUnknown Whether somebody asked for the change, or changed its rules, with an API key or another
+	// credential of which Sartor doesn't know the person. It can be the one who looks at it now, and nothing keeps them from
 	// approving it. Show this before the decision. It is in the audit log too.
 	RequesterUnknown bool `json:"requesterUnknown"`
 
-	// Requesters Who asked for the change or last edited the override of the workload, and who created the
-	// API key that did. None of them can approve, unless `allowSelf` is true. Empty when
-	// Sartor proposed it on its own.
+	// Requesters Who asked for the change, everybody in `ruleChanges`, and who created the API keys that
+	// they used. None of them can approve, unless `allowSelf` is true. Sartor itself isn't
+	// among them.
 	Requesters []AuditActor `json:"requesters"`
+
+	// RuleChanges Who changed what can be the cause of these values: the last change of each policy that
+	// applies and does more than to require an approval, that of the override, and those of the
+	// last 30 days that were replaced or removed since.
+	RuleChanges []RuleChange `json:"ruleChanges"`
+
+	// ScalingTargets The targets of an HPA or ScaledObject that are replaced together with the requests.
+	ScalingTargets *[]ScalingTargetEdit `json:"scalingTargets,omitempty"`
 
 	// State - `pending`: Somebody has to decide.
 	// - `approved`: Sartor applies it as soon as it can.
@@ -1279,6 +2008,13 @@ type ChangeApproval struct {
 	//
 	// There can be others.
 	State ApprovalState `json:"state"`
+
+	// VerticalPodAutoscalers The bounds that Sartor calculated for VerticalPodAutoscalers. `fileChanges` has those that
+	// are written, also of other resources.
+	VerticalPodAutoscalers *[]VerticalPodAutoscalerBounds `json:"verticalPodAutoscalers,omitempty"`
+
+	// WriteBackType What the file at `path` is, as `type` of a `WriteBack`.
+	WriteBackType *string `json:"writeBackType,omitempty"`
 }
 
 // ApprovalPullRequest The open pull request that gets the new values. Absent for a new one.
@@ -1397,6 +2133,29 @@ type ChangeEvent struct {
 	Time  time.Time   `json:"time"`
 }
 
+// ChangeEvidence defines model for ChangeEvidence.
+type ChangeEvidence struct {
+	CollectedAt *time.Time     `json:"collectedAt,omitempty"`
+	Gaps        *[]RecorderGap `json:"gaps,omitempty"`
+
+	// Items What changed in the 2 hours before the alert, the nearest first. At most 50.
+	Items   []ClusterChange `json:"items"`
+	Message *string         `json:"message,omitempty"`
+
+	// Status - `pending`: it isn't there yet.
+	// - `ready`: it is complete, also when it is empty.
+	// - `partial`: something is missing, and `message` says what.
+	// - `off`: it is turned off or not set up.
+	// - `notAllowed`: the agent or the credential of the service lacks a permission.
+	// - `notRecorded`: nobody looked at that time.
+	// - `notSupported`: the source can't tell it.
+	// - `agentTooOld`: the agent of the cluster needs a newer version.
+	// - `gone`: it isn't there any more, such as the logs of a deleted pod.
+	// - `unavailable`: the source didn't answer.
+	// - `noWorkload`: the alert isn't about a known workload.
+	Status EvidenceStatus `json:"status"`
+}
+
 // ChangeList defines model for ChangeList.
 type ChangeList struct {
 	Items []Change `json:"items"`
@@ -1452,6 +2211,31 @@ type ChangeWait struct {
 	Until *time.Time `json:"until,omitempty"`
 }
 
+// ChangedField defines model for ChangedField.
+type ChangedField struct {
+	// After Absent when it isn't there any more.
+	After *string `json:"after,omitempty"`
+
+	// Before Absent when it wasn't there.
+	Before *string `json:"before,omitempty"`
+
+	// Path Example: spec.template.spec.containers[name=app].image
+	Path string `json:"path"`
+
+	// Withheld True when it changed, but the agent doesn't send how.
+	Withheld *bool `json:"withheld,omitempty"`
+}
+
+// ChangedObject defines model for ChangedObject.
+type ChangedObject struct {
+	Group *string `json:"group,omitempty"`
+	Kind  string  `json:"kind"`
+	Name  string  `json:"name"`
+
+	// Namespace Absent for what isn't in one.
+	Namespace *string `json:"namespace,omitempty"`
+}
+
 // Cluster defines model for Cluster.
 type Cluster struct {
 	// Agent The agent of a cluster that is registered with this server.
@@ -1469,6 +2253,81 @@ type Cluster struct {
 
 	// Workloads How many workloads in it are analyzed, with a Tailoring or because of a policy.
 	Workloads int `json:"workloads"`
+}
+
+// ClusterChange defines model for ClusterChange.
+type ClusterChange struct {
+	At time.Time `json:"at"`
+
+	// Backfilled True when nobody watched at that time and only the object is known that it made.
+	Backfilled *bool  `json:"backfilled,omitempty"`
+	Cluster    string `json:"cluster"`
+
+	// Count How often it happened.
+	Count  int32           `json:"count"`
+	Fields *[]ChangedField `json:"fields,omitempty"`
+	ID     string          `json:"id"`
+
+	// Manager The program that changed it, such as `argocd-controller`. Never a person.
+	Manager *string       `json:"manager,omitempty"`
+	Message *string       `json:"message,omitempty"`
+	Object  ChangedObject `json:"object"`
+
+	// Reason A word for programs, such as `BackOff`.
+	Reason *string `json:"reason,omitempty"`
+
+	// Revision That of a rollout.
+	Revision *string `json:"revision,omitempty"`
+
+	// Type - `rollout`: a new revision of a workload.
+	// - `spec`: another field of a workload or its autoscaler.
+	// - `config`: a ConfigMap.
+	// - `kubernetesEvent`: a warning that Kubernetes wrote.
+	// - `oomPatch`: the agent of Sartor raised the memory after an OOM kill.
+	// - `node`: a node came, went or has a problem.
+	Type ClusterChangeType `json:"type"`
+
+	// Workload What the object belongs to. Absent when there is nothing or it isn't known.
+	Workload *WorkloadIdentity `json:"workload,omitempty"`
+}
+
+// ClusterChangeList defines model for ClusterChangeList.
+type ClusterChangeList struct {
+	// Gaps For all clusters that were asked for, from `since` to `before` and not
+	// only for this page. Empty when everything was recorded. Callers who can
+	// only see some namespaces of a cluster get its gaps too.
+	Gaps  []RecorderGap   `json:"gaps"`
+	Items []ClusterChange `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
+// ClusterChangeType - `rollout`: a new revision of a workload.
+// - `spec`: another field of a workload or its autoscaler.
+// - `config`: a ConfigMap.
+// - `kubernetesEvent`: a warning that Kubernetes wrote.
+// - `oomPatch`: the agent of Sartor raised the memory after an OOM kill.
+// - `node`: a node came, went or has a problem.
+type ClusterChangeType string
+
+// ClusterConsolidation `state` is about collecting now, and the rest about the last report. So a cluster
+// whose agent is away still has its last report, and `collectedAt` is its age.
+type ClusterConsolidation struct {
+	Cluster string `json:"cluster"`
+
+	// Message Why nothing new is known, and what to do. Absent with `ready`.
+	Message *string `json:"message,omitempty"`
+
+	// Report The last report on a cluster. Absent when there is none.
+	Report *ConsolidationReport `json:"report,omitempty"`
+
+	// State `ready` when the nodes are collected, and `pending` when they are but there is no
+	// report yet. `off` when the agent doesn't collect them, because it is turned off
+	// or the agent is too old. `noPermission` when it may not list pods or nodes, and
+	// `failed` when that or the report failed. `disconnected` when the agent is away, and
+	// `noAgent` when the cluster has none.
+	State ConsolidationState `json:"state"`
 }
 
 // ClusterDiscovery All but `cluster`, `state`, `message` and `failedAt` are absent until a scan has finished.
@@ -1561,6 +2420,144 @@ type ConfidenceSummary struct {
 	Score int32  `json:"score"`
 }
 
+// Consolidation defines model for Consolidation.
+type Consolidation struct {
+	Items []ClusterConsolidation `json:"items"`
+}
+
+// ConsolidationAutoscaler defines model for ConsolidationAutoscaler.
+type ConsolidationAutoscaler = consolidation.Autoscaler
+
+// ConsolidationAutoscalerInfo defines model for ConsolidationAutoscalerInfo.
+type ConsolidationAutoscalerInfo = consolidation.AutoscalerInfo
+
+// ConsolidationBlocker defines model for ConsolidationBlocker.
+type ConsolidationBlocker = consolidation.Blocker
+
+// ConsolidationBlockerCode - `pdbNeverAllows`: a PodDisruptionBudget needs all of its pods, so none can move.
+// - `pdbNotNow`: it allows nothing at the moment, for example during a rollout.
+// - `pdbSyncFailed`: Kubernetes can't work out what it allows.
+// - `severalPDBs`: pods have more than one, and then can't be evicted.
+// - `doNotDisrupt`: pods have `karpenter.sh/do-not-disrupt`.
+// - `notSafeToEvict`: pods have `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`.
+// - `localStorage`: pods have an `emptyDir` or `hostPath` volume.
+// - `podWithoutController`: nothing would create the pod again.
+// - `customController`: the pods belong directly to an operator.
+// - `systemPod`: pods in `kube-system` have no PodDisruptionBudget.
+// - `nodeAnnotation`: the node has `karpenter.sh/do-not-disrupt` or `cluster-autoscaler.kubernetes.io/scale-down-disabled`.
+// - `consolidationOff`: the NodePool or the Cluster Autoscaler removes no nodes.
+// - `onlyEmptyNodes`: the NodePool only removes nodes without pods.
+// - `budgetZero`: a budget of the NodePool allows no disruption.
+// - `staticPool`: the NodePool has a fixed number of nodes.
+// - `pinnedToNode`: a node selector or affinity of the pods only fits this node.
+// - `volumeOnNode`: a volume of the pods can only be mounted there.
+// - `outdatedAnnotation`: pods have `karpenter.sh/do-not-evict`, which has no effect since Karpenter 1.0.
+type ConsolidationBlockerCode = consolidation.Code
+
+// ConsolidationBlockerList defines model for ConsolidationBlockerList.
+type ConsolidationBlockerList struct {
+	Items []ConsolidationBlocker `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Total How many there are on all pages.
+	Total int `json:"total"`
+}
+
+// ConsolidationBlockerRef A blocker without its details. `blocker` of `GET /consolidation/nodes` takes its `id`.
+type ConsolidationBlockerRef = consolidation.BlockerRef
+
+// ConsolidationEffect `blocks` until somebody changes something. `temporary` blockers go by themselves.
+// `mayBlock` depends on a setting that can't be read. `none` has no effect, although
+// somebody seems to expect one.
+type ConsolidationEffect = consolidation.Effect
+
+// ConsolidationNode defines model for ConsolidationNode.
+type ConsolidationNode = consolidation.Node
+
+// ConsolidationNodeList defines model for ConsolidationNodeList.
+type ConsolidationNodeList struct {
+	Items []ConsolidationNode `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Total How many there are on all pages.
+	Total int `json:"total"`
+}
+
+// ConsolidationObject defines model for ConsolidationObject.
+type ConsolidationObject = consolidation.Object
+
+// ConsolidationOutcome - `removable`: could go without its blockers. It is in the total.
+// - `goesAnyway`: nothing holds it, so the autoscaler can remove it by itself.
+// - `noRoom`: the pods fit nowhere else, so the node is needed.
+// - `tooBusy`: the pods request more than the threshold of the Cluster Autoscaler.
+// - `poolMinimum`: the pool can't get smaller.
+// - `temporary`: a blocker that goes by itself.
+// - `recent`: the node or a blocker isn't a day old.
+// - `job`: the node becomes free when a job is done.
+// - `notSure`: something about it can't be judged, as `message` says.
+// - `notManaged`: no autoscaler removes this node.
+type ConsolidationOutcome = consolidation.Outcome
+
+// ConsolidationPricing Where the prices of the nodes come from: `own` or `openCost` for the prices of the
+// Atelier, or `list` for the built-in list prices, without discounts. All amounts of
+// a cluster are in one currency.
+type ConsolidationPricing = consolidation.Pricing
+
+// ConsolidationReason Why `alone` has no amount. Absent when it has one.
+//
+// - `recent`: the blocker or its nodes aren't a day old.
+// - `otherBlockers`: other blockers, as in `otherBlockers`, hold the same nodes. `together` is what all of them cost.
+// - `noRoom`: the pods fit nowhere else.
+// - `tooBusy`: the Cluster Autoscaler leaves nodes alone whose pods request more than its threshold.
+// - `poolMinimum`: the pool can't get smaller.
+// - `temporary`: it goes by itself.
+// - `job`: the nodes become free when a job is done.
+// - `notSure`: something about the nodes can't be judged.
+// - `noPrice`: the nodes could go, but have no price.
+// - `noEffect`: it doesn't block.
+type ConsolidationReason = consolidation.Reason
+
+// ConsolidationReport The last report on a cluster. Absent when there is none.
+type ConsolidationReport struct {
+	// Autoscalers What removes nodes in the cluster. When it is empty nothing does, and there are no amounts.
+	Autoscalers []ConsolidationAutoscalerInfo `json:"autoscalers"`
+
+	// CollectedAt When the agent read the nodes and pods.
+	CollectedAt time.Time `json:"collectedAt"`
+
+	// Missing The kinds that the agent couldn't read, such as `PersistentVolume`.
+	Missing *[]string `json:"missing,omitempty"`
+	Notes   *[]string `json:"notes,omitempty"`
+
+	// Partial True when something is missing, as `missing` and `notes` say.
+	Partial bool `json:"partial"`
+
+	// Pricing Where the prices of the nodes come from: `own` or `openCost` for the prices of the
+	// Atelier, or `list` for the built-in list prices, without discounts. All amounts of
+	// a cluster are in one currency.
+	Pricing ConsolidationPricing `json:"pricing"`
+
+	// Totals Every node counts once, so `removable` isn't the sum of the blockers.
+	Totals ConsolidationTotals `json:"totals"`
+}
+
+// ConsolidationSaving Nodes that could go as a whole, and what they cost.
+type ConsolidationSaving = consolidation.Saving
+
+// ConsolidationState `ready` when the nodes are collected, and `pending` when they are but there is no
+// report yet. `off` when the agent doesn't collect them, because it is turned off
+// or the agent is too old. `noPermission` when it may not list pods or nodes, and
+// `failed` when that or the report failed. `disconnected` when the agent is away, and
+// `noAgent` when the cluster has none.
+type ConsolidationState string
+
+// ConsolidationTotals Every node counts once, so `removable` isn't the sum of the blockers.
+type ConsolidationTotals = consolidation.Totals
+
 // ContainerAllocation defines model for ContainerAllocation.
 type ContainerAllocation struct {
 	// Amount Cores or GiB.
@@ -1575,6 +2572,37 @@ type ContainerAllocation struct {
 
 // ContainerGain defines model for ContainerGain.
 type ContainerGain = service.ContainerGain
+
+// ContainerLogs defines model for ContainerLogs.
+type ContainerLogs struct {
+	Container string `json:"container"`
+
+	// ExpiresAt When they are deleted. Absent when they aren't stored.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+
+	// Lines The last ones, oldest first.
+	Lines []ContainerLogLine `json:"lines"`
+	Pod   string             `json:"pod"`
+
+	// Previous Whether it is the container before the last restart.
+	Previous bool      `json:"previous"`
+	ReadAt   time.Time `json:"readAt"`
+
+	// Redacted How many values were removed.
+	Redacted int `json:"redacted"`
+
+	// Source `agent`, or the `id` of an integration.
+	Source string `json:"source"`
+
+	// Truncated Whether there were more in this time.
+	Truncated bool `json:"truncated"`
+}
+
+// ContainerLogLine defines model for ContainerLogs.lines.
+type ContainerLogLine struct {
+	Text string     `json:"text"`
+	Time *time.Time `json:"time,omitempty"`
+}
 
 // ContainerRecommendation defines model for ContainerRecommendation.
 type ContainerRecommendation = service.ContainerResources
@@ -1815,6 +2843,72 @@ type EffectiveWrites struct {
 // EstimatedSaving The current requests minus the recommended ones, for all replicas. Negative when they go up.
 type EstimatedSaving = service.EstimatedSaving
 
+// EvidencePart defines model for EvidencePart.
+type EvidencePart struct {
+	CollectedAt *time.Time `json:"collectedAt,omitempty"`
+	Message     *string    `json:"message,omitempty"`
+
+	// Status - `pending`: it isn't there yet.
+	// - `ready`: it is complete, also when it is empty.
+	// - `partial`: something is missing, and `message` says what.
+	// - `off`: it is turned off or not set up.
+	// - `notAllowed`: the agent or the credential of the service lacks a permission.
+	// - `notRecorded`: nobody looked at that time.
+	// - `notSupported`: the source can't tell it.
+	// - `agentTooOld`: the agent of the cluster needs a newer version.
+	// - `gone`: it isn't there any more, such as the logs of a deleted pod.
+	// - `unavailable`: the source didn't answer.
+	// - `noWorkload`: the alert isn't about a known workload.
+	Status EvidenceStatus `json:"status"`
+}
+
+// EvidencePoint defines model for EvidencePoint.
+type EvidencePoint struct {
+	At time.Time `json:"at"`
+
+	// Value Absent when there is no sample.
+	Value *float32 `json:"value,omitempty"`
+}
+
+// EvidenceSizing defines model for EvidenceSizing.
+type EvidenceSizing struct {
+	Container   string              `json:"container"`
+	Current     *ContainerResources `json:"current,omitempty"`
+	Recommended *ContainerResources `json:"recommended,omitempty"`
+	Signals     *ContainerSignals   `json:"signals,omitempty"`
+}
+
+// EvidenceStatus - `pending`: it isn't there yet.
+// - `ready`: it is complete, also when it is empty.
+// - `partial`: something is missing, and `message` says what.
+// - `off`: it is turned off or not set up.
+// - `notAllowed`: the agent or the credential of the service lacks a permission.
+// - `notRecorded`: nobody looked at that time.
+// - `notSupported`: the source can't tell it.
+// - `agentTooOld`: the agent of the cluster needs a newer version.
+// - `gone`: it isn't there any more, such as the logs of a deleted pod.
+// - `unavailable`: the source didn't answer.
+// - `noWorkload`: the alert isn't about a known workload.
+type EvidenceStatus string
+
+// EvidenceUsage defines model for EvidenceUsage.
+type EvidenceUsage struct {
+	Container string `json:"container"`
+
+	// CPU In cores, of the pod that uses most.
+	CPU *[]EvidencePoint `json:"cpu,omitempty"`
+
+	// Memory In GiB, of the pod that uses most.
+	Memory *[]EvidencePoint `json:"memory,omitempty"`
+
+	// Restarts How many there were since the point before, in all pods.
+	Restarts         *[]EvidencePoint `json:"restarts,omitempty"`
+	ThrottledPercent *[]EvidencePoint `json:"throttledPercent,omitempty"`
+}
+
+// FileChange One value that changes in Git.
+type FileChange = writeback.FileEdit
+
 // FitProfile defines model for FitProfile.
 type FitProfile struct {
 	Cluster     string     `json:"cluster"`
@@ -1866,6 +2960,106 @@ type FleetResource = service.FleetResource
 // Forecast CPU is in cores, memory in MiB.
 type Forecast = service.ForecastResponse
 
+// ForecastLimits What the forecast has to keep to become `ready`. They come from the guardrails
+// of policies, or else are 20 and 15. A forecast that is `ready` becomes `paused`
+// when it is more than 10 percentage points above one of them, so above 30 or 25
+// without a policy.
+type ForecastLimits struct {
+	MaxErrorPercent         int32 `json:"maxErrorPercent"`
+	MaxExtraPodHoursPercent int32 `json:"maxExtraPodHoursPercent"`
+}
+
+// ForecastMethod How the load is forecast: `sameTime` from the same time in the last two weeks,
+// or with `sarima`. The daily check picks the one that was closer.
+type ForecastMethod string
+
+// ForecastMode `show` forecasts the cpu load of a workload that KEDA scales, and tests on
+// past load whether pods would have been ready earlier. Nothing scales on it.
+type ForecastMode = autoscalingv1alpha1.ForecastMode
+
+// ForecastReason defines model for ForecastReason.
+type ForecastReason struct {
+	// Code Such as `NoAgent`, `AgentTooOld`, `NoKeda`, `KedaTooOld`, `PlainHPA`,
+	// `ScalesToZero`, `HasFormula`, `Paused`, `SeveralAutoscalers`,
+	// `FixedReplicas`, `NoCPUTrigger`, `Constrained`, `NotEnoughHistory`,
+	// `NoRepeatingPattern`, `NotAccurate`, `NoGain`, `TooManyExtraPods`,
+	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. There can
+	// be new ones.
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ForecastReplay What the last week would have been like with the forecast, calculated from the
+// measured load. "Before" is with live load alone, and "after" with both.
+type ForecastReplay struct {
+	BadMinutesAfter int32 `json:"badMinutesAfter"`
+
+	// BadMinutesBefore Minutes with too few ready pods.
+	BadMinutesBefore int32 `json:"badMinutesBefore"`
+
+	// ExtraCost What the extra pod hours cost for the requests that the containers have now,
+	// with the prices of `pricing`. Negative when the forecast needs fewer. Absent
+	// without prices, when the requests aren't known, and in `checks`.
+	ExtraCost            *ForecastCost `json:"extraCost,omitempty"`
+	ExtraPodHoursPercent float64       `json:"extraPodHoursPercent"`
+	From                 time.Time     `json:"from"`
+	PodHoursAfter        float64       `json:"podHoursAfter"`
+	PodHoursBefore       float64       `json:"podHoursBefore"`
+	To                   time.Time     `json:"to"`
+}
+
+// ForecastCost What the extra pod hours cost for the requests that the containers have now,
+// with the prices of `pricing`. Negative when the forecast needs fewer. Absent
+// without prices, when the requests aren't known, and in `checks`.
+type ForecastCost struct {
+	// Currency Absent when the prices don't say it.
+	Currency *string `json:"currency,omitempty"`
+
+	// PerMonth A month has 730 hours.
+	PerMonth float64 `json:"perMonth"`
+}
+
+// ForecastState `checking` before the first check, `notCovered` when something about the
+// workload or its cluster has to change first, `waiting` when something is
+// missing that can come by itself, such as enough history, `notGoodEnough` when
+// the last check failed, and `ready` when all checks passed. It stays `ready` until
+// it is more than 10 percentage points above one of the `limits`. Then it is
+// `paused`, until all checks pass again.
+type ForecastState string
+
+// Freight What a stage of Kargo gets.
+type Freight struct {
+	Alias   *string          `json:"alias,omitempty"`
+	Charts  *[]FreightChart  `json:"charts,omitempty"`
+	Commits *[]FreightCommit `json:"commits,omitempty"`
+	Images  *[]FreightImage  `json:"images,omitempty"`
+	Name    string           `json:"name"`
+}
+
+// FreightChart defines model for Freight.charts.
+type FreightChart struct {
+	Name       *string `json:"name,omitempty"`
+	Repository string  `json:"repository"`
+	Version    string  `json:"version"`
+}
+
+// FreightCommit defines model for Freight.commits.
+type FreightCommit struct {
+	Branch *string `json:"branch,omitempty"`
+	ID     string  `json:"id"`
+
+	// Repository Without credentials.
+	Repository string  `json:"repository"`
+	Tag        *string `json:"tag,omitempty"`
+}
+
+// FreightImage defines model for Freight.images.
+type FreightImage struct {
+	Digest     *string `json:"digest,omitempty"`
+	Repository string  `json:"repository"`
+	Tag        *string `json:"tag,omitempty"`
+}
+
 // GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 type GitOps = autoscalingv1alpha1.GitOpsStatus
 
@@ -1879,8 +3073,8 @@ type Grant struct {
 	Namespaces *[]string `json:"namespaces,omitempty"`
 
 	// Role - `viewer` reads.
-	// - `operator` also changes how workloads are sized, and writes to Git.
-	// - `approver` also decides about changes that wait for an approval. Only people can:
+	// - `operator` also changes how workloads are sized, writes to Git, and reads the logs around alerts.
+	// - `approver` also reads the logs around alerts, and decides about changes that wait for an approval. Only people can:
 	//   an API key can never approve.
 	// - `admin` does everything. It is never limited to namespaces.
 	Role AccessRole `json:"role"`
@@ -1907,6 +3101,45 @@ type IdentityProvider struct {
 	Name string `json:"name"`
 }
 
+// Incident defines model for Incident.
+type Incident struct {
+	EndedAt *time.Time `json:"endedAt,omitempty"`
+
+	// ExternalID What the service calls it.
+	ExternalID *string   `json:"externalId,omitempty"`
+	ID         string    `json:"id"`
+	LastSeenAt time.Time `json:"lastSeenAt"`
+	Receiver   string    `json:"receiver"`
+
+	// Restricted Whether the service hides it from some people. Sartor then knows only its id, and `title` says that.
+	Restricted bool `json:"restricted"`
+
+	// Severity `unknown` when the service doesn't say it in a way that Sartor knows.
+	Severity  AlertSeverity `json:"severity"`
+	SourceURL *string       `json:"sourceURL,omitempty"`
+
+	// StartedAt When it began, or when Sartor first heard of it if the service doesn't say that.
+	StartedAt time.Time `json:"startedAt"`
+
+	// State `unknown` is only for incidents that are `restricted`, when the service doesn't say whether they are over. They don't count as open.
+	State IncidentState `json:"state"`
+	Title string        `json:"title"`
+}
+
+// IncidentList defines model for IncidentList.
+type IncidentList struct {
+	Items []Incident `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Total How many incidents match on all pages.
+	Total int `json:"total"`
+}
+
+// IncidentState `unknown` is only for incidents that are `restricted`, when the service doesn't say whether they are over. They don't count as open.
+type IncidentState string
+
 // Integration defines model for Integration.
 type Integration struct {
 	// Connected Whether the last check succeeded. Absent when it isn't enabled or never checked.
@@ -1915,6 +3148,102 @@ type Integration struct {
 
 	// URL Without credentials.
 	URL *string `json:"url,omitempty"`
+}
+
+// IntegrationCluster What the agent of a cluster says about it.
+type IntegrationCluster struct {
+	Cluster       string     `json:"cluster"`
+	LastContactAt *time.Time `json:"lastContactAt,omitempty"`
+	Message       *string    `json:"message,omitempty"`
+
+	// State `connected` after the last check worked, and `failed` after it didn't or
+	// when the settings are wrong. `notChecked` is set up, but nobody knows yet.
+	State IntegrationState `json:"state"`
+}
+
+// IntegrationKind What it is for: `messaging` posts messages, `alerts` sends alerts to Sartor,
+// `metrics` and `logs` are read, and `promotions` are read by the agents.
+type IntegrationKind string
+
+// IntegrationList defines model for IntegrationList.
+type IntegrationList struct {
+	Items []IntegrationStatus `json:"items"`
+}
+
+// IntegrationSetting One setting. Its value is never shown.
+type IntegrationSetting struct {
+	Default *string `json:"default,omitempty"`
+	Help    *string `json:"help,omitempty"`
+
+	// Name The environment variable of the server, or the field of the Atelier.
+	//
+	// Example: SARTOR_SLACK_BOT_TOKEN
+	Name     string `json:"name"`
+	Required bool   `json:"required"`
+	Secret   bool   `json:"secret"`
+
+	// Set Whether it has a value, also when that is wrong.
+	Set bool `json:"set"`
+}
+
+// IntegrationState `connected` after the last check worked, and `failed` after it didn't or
+// when the settings are wrong. `notChecked` is set up, but nobody knows yet.
+type IntegrationState string
+
+// IntegrationStatus defines model for IntegrationStatus.
+type IntegrationStatus struct {
+	// CheckedAt When it was checked last, or when Sartor last sent something to it if that is newer. When it has several checks, the oldest of them.
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+
+	// Clusters The clusters that the caller can see. Only for what agents read.
+	Clusters *[]IntegrationCluster `json:"clusters,omitempty"`
+
+	// ConfiguredBy `environment` for variables of the server, `atelier` for the Atelier, or `agent` for what agents find in their clusters. There can be others.
+	ConfiguredBy string            `json:"configuredBy"`
+	DocsURL      string            `json:"docsURL"`
+	ID           string            `json:"id"`
+	Kinds        []IntegrationKind `json:"kinds"`
+
+	// LastSignalAt When something was received from it last. Only for alerts.
+	LastSignalAt *time.Time `json:"lastSignalAt,omitempty"`
+
+	// Message Why it failed, or what is missing.
+	Message *string `json:"message,omitempty"`
+	Name    string  `json:"name"`
+
+	// Rights What its credential has to be allowed, in the words of the service.
+	Rights   *[]string            `json:"rights,omitempty"`
+	Settings []IntegrationSetting `json:"settings"`
+
+	// State `connected` after the last check worked, and `failed` after it didn't or
+	// when the settings are wrong. `notChecked` is set up, but nobody knows yet.
+	State IntegrationState `json:"state"`
+
+	// Testable Whether `/test` can check it.
+	Testable bool `json:"testable"`
+}
+
+// LogEvidence defines model for LogEvidence.
+type LogEvidence struct {
+	CollectedAt *time.Time `json:"collectedAt,omitempty"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+
+	// Lines How many lines there are.
+	Lines   *int    `json:"lines,omitempty"`
+	Message *string `json:"message,omitempty"`
+
+	// Status - `pending`: it isn't there yet.
+	// - `ready`: it is complete, also when it is empty.
+	// - `partial`: something is missing, and `message` says what.
+	// - `off`: it is turned off or not set up.
+	// - `notAllowed`: the agent or the credential of the service lacks a permission.
+	// - `notRecorded`: nobody looked at that time.
+	// - `notSupported`: the source can't tell it.
+	// - `agentTooOld`: the agent of the cluster needs a newer version.
+	// - `gone`: it isn't there any more, such as the logs of a deleted pod.
+	// - `unavailable`: the source didn't answer.
+	// - `noWorkload`: the alert isn't about a known workload.
+	Status EvidenceStatus `json:"status"`
 }
 
 // LogoutResult defines model for LogoutResult.
@@ -1937,6 +3266,48 @@ type MayDecide struct {
 	Reject  bool    `json:"reject"`
 }
 
+// Message defines model for Message.
+type Message struct {
+	// Alert The `id` of the alert it is about.
+	Alert     *string   `json:"alert,omitempty"`
+	Attempts  int       `json:"attempts"`
+	CreatedAt time.Time `json:"createdAt"`
+
+	// Destination Absent for the one in the settings of the integration.
+	Destination *string `json:"destination,omitempty"`
+
+	// Error What went wrong with the last attempt.
+	Error         *string    `json:"error,omitempty"`
+	FinishedAt    *time.Time `json:"finishedAt,omitempty"`
+	ID            string     `json:"id"`
+	Integration   string     `json:"integration"`
+	NextAttemptAt *time.Time `json:"nextAttemptAt,omitempty"`
+
+	// State `failed` means that Sartor has given up.
+	State MessageState `json:"state"`
+	Title string       `json:"title"`
+}
+
+// MessageDestination defines model for MessageDestination.
+type MessageDestination struct {
+	// Channel The id of a channel. Absent for the one in the settings of the integration.
+	Channel *string `json:"channel,omitempty"`
+
+	// Integration The `id` of an integration for `messaging`.
+	Integration string `json:"integration"`
+}
+
+// MessageList defines model for MessageList.
+type MessageList struct {
+	Items []Message `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
+// MessageState `failed` means that Sartor has given up.
+type MessageState string
+
 // MetricsSource Where the usage of the workloads is read from: from a metrics backend in the
 // cluster through its `agent`, or from the `central` one of the Atelier. `auto`
 // takes the agent if it has a backend.
@@ -1944,7 +3315,11 @@ type MetricsSource string
 
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `approvals` or `gitWriteback`.
+	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
+	// `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `approvals`,
+	// `gitWriteback`, `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
+	// `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
+	// be others.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
@@ -2218,6 +3593,97 @@ type ProfileFit struct {
 	Strategy      string `json:"strategy"`
 }
 
+// Promotion defines model for Promotion.
+type Promotion struct {
+	// Cluster The cluster that Kargo runs in.
+	Cluster    string     `json:"cluster"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+
+	// Freight What a stage of Kargo gets.
+	Freight *Freight `json:"freight,omitempty"`
+	ID      string   `json:"id"`
+	Message *string  `json:"message,omitempty"`
+	Name    *string  `json:"name,omitempty"`
+
+	// Phase `Pending`, `Running`, `Succeeded`, `Failed`, `Errored` or `Aborted`, as Kargo says it. There can be new ones.
+	Phase     string     `json:"phase"`
+	Project   string     `json:"project"`
+	Stage     string     `json:"stage"`
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+
+	// Workloads Those that the caller can see. Empty when Sartor can't tell which ones it changes.
+	Workloads []WorkloadIdentity `json:"workloads"`
+}
+
+// PromotionEvidence defines model for PromotionEvidence.
+type PromotionEvidence struct {
+	CollectedAt *time.Time  `json:"collectedAt,omitempty"`
+	Items       []Promotion `json:"items"`
+	Message     *string     `json:"message,omitempty"`
+
+	// Status - `pending`: it isn't there yet.
+	// - `ready`: it is complete, also when it is empty.
+	// - `partial`: something is missing, and `message` says what.
+	// - `off`: it is turned off or not set up.
+	// - `notAllowed`: the agent or the credential of the service lacks a permission.
+	// - `notRecorded`: nobody looked at that time.
+	// - `notSupported`: the source can't tell it.
+	// - `agentTooOld`: the agent of the cluster needs a newer version.
+	// - `gone`: it isn't there any more, such as the logs of a deleted pod.
+	// - `unavailable`: the source didn't answer.
+	// - `noWorkload`: the alert isn't about a known workload.
+	Status EvidenceStatus `json:"status"`
+}
+
+// PromotionList defines model for PromotionList.
+type PromotionList struct {
+	Items []Promotion `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
+// PromotionStage defines model for PromotionStage.
+type PromotionStage struct {
+	// Cluster The cluster that Kargo runs in.
+	Cluster          string     `json:"cluster"`
+	CurrentPromotion *Promotion `json:"currentPromotion,omitempty"`
+
+	// Freight What a stage of Kargo gets.
+	Freight *Freight `json:"freight,omitempty"`
+
+	// Health As Kargo says it, such as `Healthy`.
+	Health        *string    `json:"health,omitempty"`
+	LastPromotion *Promotion `json:"lastPromotion,omitempty"`
+	Name          string     `json:"name"`
+	Project       string     `json:"project"`
+
+	// Workloads Those that the caller can see. Empty when Sartor can't tell which ones are in it.
+	Workloads []WorkloadIdentity `json:"workloads"`
+
+	// WritesTo The files or folders in Git that the stage writes to, as far as Sartor
+	// can tell. A change of Sartor in there can be overwritten by the next promotion.
+	WritesTo *[]PromotionTarget `json:"writesTo,omitempty"`
+}
+
+// PromotionTarget defines model for PromotionStage.writesTo.
+type PromotionTarget struct {
+	Branch *string `json:"branch,omitempty"`
+	Path   *string `json:"path,omitempty"`
+
+	// Repository Without credentials.
+	Repository string `json:"repository"`
+}
+
+// PromotionStageList defines model for PromotionStageList.
+type PromotionStageList struct {
+	Items []PromotionStage `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
 // PullRequest The last pull or merge request for the workload.
 type PullRequest = service.PullRequest
 
@@ -2269,6 +3735,30 @@ type Recommendation struct {
 // RecommendationPolicy As `spec.recommendationPolicy` of a Tailoring. Each value is decided on its own.
 type RecommendationPolicy = policies.RecommendationPolicy
 
+// RecorderGap A time in which changes could happen that nobody recorded.
+type RecorderGap struct {
+	Cluster string `json:"cluster"`
+
+	// Dropped How many changes of the whole cluster are known to be missing. Absent for callers who can't see the whole cluster.
+	Dropped *int64 `json:"dropped,omitempty"`
+
+	// From Absent when it began before the time that was asked for.
+	From *time.Time `json:"from,omitempty"`
+
+	// Reason `off` when recording is turned off, `noAgent`, `agentTooOld`, `agentAway`
+	// when the agent didn't run, `bufferFull` when it had to drop some,
+	// `watchFailed` when the agent ran but got no changes from Kubernetes,
+	// `forbidden` when it lacks the permission, or `expired` for what is older
+	// than what is kept. There can be new ones.
+	Reason string `json:"reason"`
+
+	// To Absent when it goes on.
+	To *time.Time `json:"to,omitempty"`
+
+	// Types The types of changes that can be missing. Absent for all.
+	Types *[]ClusterChangeType `json:"types,omitempty"`
+}
+
 // RecoveryInput defines model for RecoveryInput.
 type RecoveryInput struct {
 	Key string `json:"key"`
@@ -2287,11 +3777,36 @@ type ResourceAmounts struct {
 // ResourceValues Kubernetes quantities, such as `250m` or `512Mi`.
 type ResourceValues = autoscalingv1alpha1.ResourceValues
 
+// RuleChange defines model for RuleChange.
+type RuleChange = policies.Edit
+
 // Runs The runs that were analyzed, for workloads whose pods end by themselves.
 type Runs = autoscalingv1alpha1.RunSummary
 
 // SafetyRails The requests that recommendations stay between, as Kubernetes quantities.
 type SafetyRails = autoscalingv1alpha1.SafetyRailsConfig
+
+// SartorChangeEvidence defines model for SartorChangeEvidence.
+type SartorChangeEvidence struct {
+	CollectedAt *time.Time `json:"collectedAt,omitempty"`
+
+	// Items The changes of Sartor that went live before the alert, the last first. At most 5.
+	Items   []Change `json:"items"`
+	Message *string  `json:"message,omitempty"`
+
+	// Status - `pending`: it isn't there yet.
+	// - `ready`: it is complete, also when it is empty.
+	// - `partial`: something is missing, and `message` says what.
+	// - `off`: it is turned off or not set up.
+	// - `notAllowed`: the agent or the credential of the service lacks a permission.
+	// - `notRecorded`: nobody looked at that time.
+	// - `notSupported`: the source can't tell it.
+	// - `agentTooOld`: the agent of the cluster needs a newer version.
+	// - `gone`: it isn't there any more, such as the logs of a deleted pod.
+	// - `unavailable`: the source didn't answer.
+	// - `noWorkload`: the alert isn't about a known workload.
+	Status EvidenceStatus `json:"status"`
+}
 
 // Savings defines model for Savings.
 type Savings = service.SavingsReport
@@ -2301,6 +3816,16 @@ type SavingsCounts = service.SavingsCounts
 
 // SavingsGroup defines model for SavingsGroup.
 type SavingsGroup = service.SavingsGroup
+
+// ScalingForecast Whether a forecast of the cpu load could start pods early enough. Absent while
+// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+type ScalingForecast = forecast.Report
+
+// ScalingForecastSeries defines model for ScalingForecastSeries.
+type ScalingForecastSeries = forecast.Series
+
+// ScalingTargetEdit defines model for ScalingTargetEdit.
+type ScalingTargetEdit = approval.Target
 
 // Series defines model for Series.
 type Series = []*float32
@@ -2315,7 +3840,23 @@ type ServerInfo struct {
 	// Database `none` when the server has no database, `unavailable` when it can't be reached or isn't ready yet.
 	Database DatabaseState `json:"database"`
 
-	// Missing What this server can't do, and why.
+	// Features What this version can do, sorted, whether it is set up or not. What isn't
+	// in here needs a newer server. Absent in versions that don't say it.
+	//
+	// In addition to the features of `MissingFeature`, these names are fixed for
+	// integrations and troubleshooting:
+	// - `integrations`: `/integrations` and testing them
+	// - `alerts`: `/alerts`, `/incidents` and `/alert-receivers/{receiver}`
+	// - `messages`: `/messages` and posting to configured messengers
+	// - `alertEvidence`: `/alerts/{alert}/evidence`
+	// - `alertLogs`: `/alerts/{alert}/logs`
+	// - `alertFixes`: `/alerts/{alert}/fix`
+	// - `alertRoutes`: `/alert-routes`
+	// - `clusterChanges`: `/cluster-changes`
+	// - `promotions`: `/promotions` and `/promotion-stages`
+	Features *[]string `json:"features,omitempty"`
+
+	// Missing What of `features` this server can't do because it is turned off or not set up, and why.
 	Missing []MissingFeature `json:"missing"`
 
 	// Problems What is wrong with the servers at the moment. Absent when nothing is known to be.
@@ -2348,11 +3889,17 @@ type SettingValue = policies.Value
 // Settings defines model for Settings.
 type Settings struct {
 	// AnalysisWindow How much usage is analyzed by default, such as `168h`.
-	AnalysisWindow *string                      `json:"analysisWindow,omitempty"`
-	ArgoCD         Integration                  `json:"argoCD"`
-	Flux           Integration                  `json:"flux"`
-	GitProvider    GitProviderSettings          `json:"gitProvider"`
-	MetricsSource  service.MetricsSourceSummary `json:"metricsSource"`
+	AnalysisWindow *string             `json:"analysisWindow,omitempty"`
+	ArgoCD         Integration         `json:"argoCD"`
+	Flux           Integration         `json:"flux"`
+	GitProvider    GitProviderSettings `json:"gitProvider"`
+
+	// MetricsSource The metrics backend of the Atelier, and whether the metrics can be read.
+	// When a controller analyzes, it's the controller that finds out. When the
+	// server does, it is the server itself (`checkedBy: server`), or the agents
+	// if all metrics come from them (`checkedBy: agents`), who can have other
+	// backends than `type` and `url` say. `clusters` tells it for each.
+	MetricsSource service.MetricsSourceSummary `json:"metricsSource"`
 
 	// Name The name of the Atelier.
 	Name     string      `json:"name"`
@@ -2375,11 +3922,25 @@ type Settings struct {
 
 // GitProviderSettings defines model for Settings.gitProvider.
 type GitProviderSettings struct {
-	Connected bool `json:"connected"`
+	// CheckedAt When a check or a real pull request last told. Absent when a controller checks it.
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+
+	// Connected Whether the credentials work. Absent when nobody knows, for example before
+	// the first check: then it isn't disconnected. Only a controller says `false`
+	// before its first check.
+	Connected *bool `json:"connected,omitempty"`
 
 	// Message Why it isn't connected, or what needs attention although it is.
 	Message *string `json:"message,omitempty"`
-	Reason  *string `json:"reason,omitempty"`
+
+	// Reason `ConnectionFailed`, `SecretNamespaceNotAllowed` or `TokenExpiresSoon`. When the
+	// server analyzes, and not a controller, also `TokenExpired`, `TokenRefused`
+	// (invalid, expired or revoked), `TokenNotAllowed` (it lacks a right that all
+	// pull requests need), `Unreachable`, and without a broken connection
+	// `RepositoryNotAllowed` (some repositories can't be used; only for callers who
+	// see everything), `RateLimited` (requests go on by themselves) and
+	// `WriteBackDisabled` (nothing is checked). There can be others.
+	Reason *string `json:"reason,omitempty"`
 
 	// Type Such as `github` or `gitlab`.
 	Type string `json:"type"`
@@ -2408,6 +3969,26 @@ type Signals struct {
 
 	// OomKills Of all containers together. Absent when unknown.
 	OomKills *int32 `json:"oomKills,omitempty"`
+}
+
+// SizingEvidence defines model for SizingEvidence.
+type SizingEvidence struct {
+	CollectedAt *time.Time       `json:"collectedAt,omitempty"`
+	Containers  []EvidenceSizing `json:"containers"`
+	Message     *string          `json:"message,omitempty"`
+
+	// Status - `pending`: it isn't there yet.
+	// - `ready`: it is complete, also when it is empty.
+	// - `partial`: something is missing, and `message` says what.
+	// - `off`: it is turned off or not set up.
+	// - `notAllowed`: the agent or the credential of the service lacks a permission.
+	// - `notRecorded`: nobody looked at that time.
+	// - `notSupported`: the source can't tell it.
+	// - `agentTooOld`: the agent of the cluster needs a newer version.
+	// - `gone`: it isn't there any more, such as the logs of a deleted pod.
+	// - `unavailable`: the source didn't answer.
+	// - `noWorkload`: the alert isn't about a known workload.
+	Status EvidenceStatus `json:"status"`
 }
 
 // SizingSettings How to size a workload. What is left out is decided by the next policy, or the Atelier.
@@ -2469,6 +4050,28 @@ type TokenMinutes = int
 // TopGains defines model for TopGains.
 type TopGains = service.TopGainsReport
 
+// UsageEvidence defines model for UsageEvidence.
+type UsageEvidence struct {
+	CollectedAt *time.Time `json:"collectedAt,omitempty"`
+
+	// Containers From 1 hour before the start until 1 hour after it.
+	Containers []EvidenceUsage `json:"containers"`
+	Message    *string         `json:"message,omitempty"`
+
+	// Status - `pending`: it isn't there yet.
+	// - `ready`: it is complete, also when it is empty.
+	// - `partial`: something is missing, and `message` says what.
+	// - `off`: it is turned off or not set up.
+	// - `notAllowed`: the agent or the credential of the service lacks a permission.
+	// - `notRecorded`: nobody looked at that time.
+	// - `notSupported`: the source can't tell it.
+	// - `agentTooOld`: the agent of the cluster needs a newer version.
+	// - `gone`: it isn't there any more, such as the logs of a deleted pod.
+	// - `unavailable`: the source didn't answer.
+	// - `noWorkload`: the alert isn't about a known workload.
+	Status EvidenceStatus `json:"status"`
+}
+
 // UsageSeries defines model for UsageSeries.
 type UsageSeries = service.UsageSeriesResponse
 
@@ -2514,9 +4117,12 @@ type UtilizationTargetMode = autoscalingv1alpha1.UtilizationTargetMode
 // VerifiedSavings defines model for VerifiedSavings.
 type VerifiedSavings = service.VerifiedSavingsReport
 
+// VerticalPodAutoscalerBounds defines model for VerticalPodAutoscalerBounds.
+type VerticalPodAutoscalerBounds = approval.Bounds
+
 // Webhook defines model for Webhook.
 type Webhook struct {
-	// Actions The only actions, or groups of them, that are sent. Absent when all are.
+	// Actions The only actions, or groups of them, that are sent. Absent when all are, except those of `alert.*`.
 	Actions *[]string `json:"actions,omitempty"`
 
 	// Clusters The only clusters whose events are sent. Absent when all events are, also those that aren't in a cluster.
@@ -2598,7 +4204,8 @@ type Workload struct {
 
 	// Autoscaling What replacing the percentage targets for cpu and memory with fixed values
 	// would allow, whether that is turned on or not. Absent when no HPA or
-	// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+	// ScaledObject scales the workload on cpu or memory, and before the first
+	// analysis, unless there is a `forecast`. `targets` is empty then.
 	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
 	Cluster     string       `json:"cluster"`
 
@@ -2691,7 +4298,8 @@ type WorkloadDetail struct {
 
 	// Autoscaling What replacing the percentage targets for cpu and memory with fixed values
 	// would allow, whether that is turned on or not. Absent when no HPA or
-	// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+	// ScaledObject scales the workload on cpu or memory, and before the first
+	// analysis, unless there is a `forecast`. `targets` is empty then.
 	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
 	Cluster     string       `json:"cluster"`
 
@@ -2862,6 +4470,12 @@ type WriteBack = autoscalingv1alpha1.WriteBackConfig
 // AccessRulePath defines model for AccessRulePath.
 type AccessRulePath = string
 
+// AlertPath defines model for AlertPath.
+type AlertPath = string
+
+// AlertRoutePath defines model for AlertRoutePath.
+type AlertRoutePath = string
+
 // AuditActionFilter defines model for AuditActionFilter.
 type AuditActionFilter = string
 
@@ -2904,6 +4518,9 @@ type ClusterPath = string
 // ComponentQuery defines model for ComponentQuery.
 type ComponentQuery = string
 
+// ConsolidationAutoscalerFilter defines model for ConsolidationAutoscalerFilter.
+type ConsolidationAutoscalerFilter = []ConsolidationAutoscaler
+
 // ContainerQuery defines model for ContainerQuery.
 type ContainerQuery = string
 
@@ -2912,6 +4529,9 @@ type IfMatch = string
 
 // IfNoneMatch defines model for IfNoneMatch.
 type IfNoneMatch = string
+
+// IntegrationPath defines model for IntegrationPath.
+type IntegrationPath = string
 
 // KindFilter defines model for KindFilter.
 type KindFilter = []string
@@ -2946,6 +4566,15 @@ type ResourceQuery = Resource
 // WebhookPath defines model for WebhookPath.
 type WebhookPath = string
 
+// WorkloadKind defines model for WorkloadKind.
+type WorkloadKind = string
+
+// WorkloadName defines model for WorkloadName.
+type WorkloadName = string
+
+// WorkloadNamespace defines model for WorkloadNamespace.
+type WorkloadNamespace = string
+
 // DeleteAccessRuleParams defines parameters for DeleteAccessRule.
 type DeleteAccessRuleParams struct {
 	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
@@ -2961,9 +4590,56 @@ type PutAccessRuleParams struct {
 	IfNoneMatch *IfNoneMatch `json:"If-None-Match,omitempty"`
 }
 
+// DeleteAlertRouteParams defines parameters for DeleteAlertRoute.
+type DeleteAlertRouteParams struct {
+	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
+	IfMatch *IfMatch `json:"If-Match,omitempty"`
+}
+
+// PutAlertRouteParams defines parameters for PutAlertRoute.
+type PutAlertRouteParams struct {
+	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
+	IfMatch *IfMatch `json:"If-Match,omitempty"`
+
+	// IfNoneMatch Only `*`, which creates something new, and is answered with `412` if it exists.
+	IfNoneMatch *IfNoneMatch `json:"If-None-Match,omitempty"`
+}
+
+// ListAlertsParams defines parameters for ListAlerts.
+type ListAlertsParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace The namespace of the workload.
+	Namespace *WorkloadNamespace `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Kind The kind of the workload, as `Kind` or `Kind.group`.
+	Kind *WorkloadKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Name The name of the workload.
+	Name *WorkloadName `form:"name,omitempty" json:"name,omitempty"`
+
+	// State Can be repeated.
+	State *[]AlertState `form:"state,omitempty" json:"state,omitempty"`
+
+	// Severity Can be repeated.
+	Severity *[]AlertSeverity `form:"severity,omitempty" json:"severity,omitempty"`
+
+	// Since Only alerts that were still firing at this time, or opened later.
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+
+	// Before Only alerts that opened before this time.
+	Before   *time.Time `form:"before,omitempty" json:"before,omitempty"`
+	PageSize *PageSize  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
 // GetFleetParams defines parameters for GetFleet.
 type GetFleetParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -2982,7 +4658,7 @@ type FleetWindow string
 
 // GetSavingsParams defines parameters for GetSavings.
 type GetSavingsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -2991,7 +4667,7 @@ type GetSavingsParams struct {
 
 // GetTopGainsParams defines parameters for GetTopGains.
 type GetTopGainsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3003,7 +4679,7 @@ type GetTopGainsParams struct {
 
 // GetVerifiedSavingsParams defines parameters for GetVerifiedSavings.
 type GetVerifiedSavingsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3105,7 +4781,7 @@ type StartLoginParams struct {
 
 // ListChangesParams defines parameters for ListChanges.
 type ListChangesParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace The namespace of the workload.
@@ -3146,6 +4822,35 @@ type ListChangesParamsApproval string
 
 // ListChangesParamsPhase defines parameters for ListChanges.
 type ListChangesParamsPhase string
+
+// ListClusterChangesParams defines parameters for ListClusterChanges.
+type ListClusterChangesParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace The namespace of the workload.
+	Namespace *WorkloadNamespace `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Kind The kind of the workload, as `Kind` or `Kind.group`.
+	Kind *WorkloadKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Name The name of the workload.
+	Name *WorkloadName `form:"name,omitempty" json:"name,omitempty"`
+
+	// Type Can be repeated.
+	Type *[]ClusterChangeType `form:"type,omitempty" json:"type,omitempty"`
+
+	// Since Only changes at this time or later. By default 24 hours before `before`.
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+
+	// Before Only changes before this time. By default now.
+	Before   *time.Time `form:"before,omitempty" json:"before,omitempty"`
+	PageSize *PageSize  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
 
 // GetWorkloadParams defines parameters for GetWorkload.
 type GetWorkloadParams struct {
@@ -3243,6 +4948,103 @@ type GetRecommendationParams struct {
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 }
 
+// GetScalingForecastParams defines parameters for GetScalingForecast.
+type GetScalingForecastParams struct {
+	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
+}
+
+// GetConsolidationParams defines parameters for GetConsolidation.
+type GetConsolidationParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+}
+
+// ListConsolidationBlockersParams defines parameters for ListConsolidationBlockers.
+type ListConsolidationBlockersParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace Only blockers of an object or a workload in this namespace. Can be repeated.
+	Namespace *[]string `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Kind Only blockers that are, or hold a pod of, an object of this kind, as `Kind` or
+	// `Kind.group`. Can be repeated. With `namespace` and `name` it finds the
+	// blockers of one workload.
+	Kind *[]string `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Name Only blockers of an object or a workload with exactly this name.
+	Name *string `form:"name,omitempty" json:"name,omitempty"`
+
+	// Search Part of the name of the object, a related object or a workload, in upper or lower
+	// case. It also finds workloads beyond the 20 that are listed.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// Code Can be repeated.
+	Code *[]ConsolidationBlockerCode `form:"code,omitempty" json:"code,omitempty"`
+
+	// Autoscaler Only what is about this autoscaler. Can be repeated.
+	Autoscaler *ConsolidationAutoscalerFilter `form:"autoscaler,omitempty" json:"autoscaler,omitempty"`
+
+	// Effect Can be repeated.
+	Effect *[]ConsolidationEffect `form:"effect,omitempty" json:"effect,omitempty"`
+
+	// Resolved `true` lists the blockers that were gone in the last 30 days instead of those
+	// that are there. They have what was known when they were last seen. What was
+	// `temporary` isn't kept.
+	Resolved *bool `form:"resolved,omitempty" json:"resolved,omitempty"`
+
+	// Sort `saving` sorts by the amount of `alone`, then by that of `together` and the
+	// number of nodes. `since` sorts by when they were first seen. Amounts are compared
+	// as plain numbers and not converted, so with clusters in different currencies
+	// the order says nothing across them: use `cluster` to compare within one.
+	Sort     *BlockerSort `form:"sort,omitempty" json:"sort,omitempty"`
+	Order    *SortOrder   `form:"order,omitempty" json:"order,omitempty"`
+	PageSize *PageSize    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// BlockerSort defines parameters for ListConsolidationBlockers.
+type BlockerSort string
+
+// ListConsolidationNodesParams defines parameters for ListConsolidationNodes.
+type ListConsolidationNodesParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Autoscaler Only what is about this autoscaler. Can be repeated.
+	Autoscaler *ConsolidationAutoscalerFilter `form:"autoscaler,omitempty" json:"autoscaler,omitempty"`
+
+	// Outcome Can be repeated.
+	Outcome *[]ConsolidationOutcome `form:"outcome,omitempty" json:"outcome,omitempty"`
+
+	// Blocker Only nodes that the blocker with this `id` holds.
+	Blocker *string `form:"blocker,omitempty" json:"blocker,omitempty"`
+
+	// Blocked Whether the node has a blocker.
+	Blocked *bool `form:"blocked,omitempty" json:"blocked,omitempty"`
+
+	// Search Part of the name of the node or its pool, in upper or lower case.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// Sort `saving` sorts by `savingPerMonth`, then by the price. Nodes without a price come
+	// last in descending order. Amounts are compared as plain numbers and not converted,
+	// so with clusters in different currencies the order says nothing across them.
+	Sort     *NodeSort  `form:"sort,omitempty" json:"sort,omitempty"`
+	Order    *SortOrder `form:"order,omitempty" json:"order,omitempty"`
+	PageSize *PageSize  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// NodeSort defines parameters for ListConsolidationNodes.
+type NodeSort string
+
 // GetCostsParams defines parameters for GetCosts.
 type GetCostsParams struct {
 	// Window A number of minutes, hours or days such as `90m`, `24h` or `7d`, or `today`,
@@ -3259,13 +5061,13 @@ type CostGroup string
 
 // GetDiscoveryParams defines parameters for GetDiscovery.
 type GetDiscoveryParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 }
 
 // ListSkippedWorkloadsParams defines parameters for ListSkippedWorkloads.
 type ListSkippedWorkloadsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3282,7 +5084,7 @@ type ListSkippedWorkloadsParams struct {
 
 // ListDiscoveredWorkloadsParams defines parameters for ListDiscoveredWorkloads.
 type ListDiscoveredWorkloadsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3310,16 +5112,48 @@ type ListDiscoveredWorkloadsParams struct {
 
 // ListFitProfilesParams defines parameters for ListFitProfiles.
 type ListFitProfilesParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only Fit Profiles in this namespace. Can be repeated.
 	Namespace *[]string `form:"namespace,omitempty" json:"namespace,omitempty"`
 }
 
+// ListIncidentsParams defines parameters for ListIncidents.
+type ListIncidentsParams struct {
+	// State Can be repeated.
+	State *[]IncidentState `form:"state,omitempty" json:"state,omitempty"`
+
+	// Since Only incidents that were still going on at this time, or began later.
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+
+	// Before Only incidents that began before this time.
+	Before   *time.Time `form:"before,omitempty" json:"before,omitempty"`
+	PageSize *PageSize  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// ListMessagesParams defines parameters for ListMessages.
+type ListMessagesParams struct {
+	// Integration Only messages of this integration.
+	Integration *string `form:"integration,omitempty" json:"integration,omitempty"`
+
+	// Alert Only messages about the alert with this `id`.
+	Alert    *string       `form:"alert,omitempty" json:"alert,omitempty"`
+	State    *MessageState `form:"state,omitempty" json:"state,omitempty"`
+	PageSize *PageSize     `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
 // ListOverridesParams defines parameters for ListOverrides.
 type ListOverridesParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3344,6 +5178,52 @@ type PutPolicyParams struct {
 
 	// IfNoneMatch Only `*`, which creates something new, and is answered with `412` if it exists.
 	IfNoneMatch *IfNoneMatch `json:"If-None-Match,omitempty"`
+}
+
+// ListPromotionStagesParams defines parameters for ListPromotionStages.
+type ListPromotionStagesParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace The namespace of the workload.
+	Namespace *WorkloadNamespace `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Kind The kind of the workload, as `Kind` or `Kind.group`.
+	Kind *WorkloadKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Name The name of the workload.
+	Name     *WorkloadName `form:"name,omitempty" json:"name,omitempty"`
+	PageSize *PageSize     `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// ListPromotionsParams defines parameters for ListPromotions.
+type ListPromotionsParams struct {
+	// Cluster Only this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace The namespace of the workload.
+	Namespace *WorkloadNamespace `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Kind The kind of the workload, as `Kind` or `Kind.group`.
+	Kind *WorkloadKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Name The name of the workload.
+	Name *WorkloadName `form:"name,omitempty" json:"name,omitempty"`
+
+	// Since Only promotions created at this time or later.
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+
+	// Before Only promotions created before this time.
+	Before   *time.Time `form:"before,omitempty" json:"before,omitempty"`
+	PageSize *PageSize  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
 }
 
 // ListUsersParams defines parameters for ListUsers.
@@ -3375,7 +5255,7 @@ type ListWebhookDeliveriesParams struct {
 
 // ListWorkloadsParams defines parameters for ListWorkloads.
 type ListWorkloadsParams struct {
-	// Cluster Only workloads in this cluster. Can be repeated.
+	// Cluster Only this cluster. Can be repeated.
 	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
 
 	// Namespace Only workloads in this namespace. Can be repeated.
@@ -3425,6 +5305,12 @@ type SortOrder string
 // PutAccessRuleJSONRequestBody defines body for PutAccessRule for application/json ContentType.
 type PutAccessRuleJSONRequestBody = AccessRuleInput
 
+// PutAlertRouteJSONRequestBody defines body for PutAlertRoute for application/json ContentType.
+type PutAlertRouteJSONRequestBody = AlertRouteInput
+
+// ProposeAlertFixJSONRequestBody defines body for ProposeAlertFix for application/json ContentType.
+type ProposeAlertFixJSONRequestBody = AlertFixRequest
+
 // RecoverJSONRequestBody defines body for Recover for application/json ContentType.
 type RecoverJSONRequestBody = RecoveryInput
 
@@ -3472,6 +5358,36 @@ type ServerInterface interface {
 	// PutAccessRule Create or replace an access rule
 	// (PUT /access-rules/{rule})
 	PutAccessRule(w http.ResponseWriter, r *http.Request, rule AccessRulePath, params PutAccessRuleParams)
+	// ListAlertRoutes Where messages about alerts are sent
+	// (GET /alert-routes)
+	ListAlertRoutes(w http.ResponseWriter, r *http.Request)
+	// DeleteAlertRoute Delete a route
+	// (DELETE /alert-routes/{route})
+	DeleteAlertRoute(w http.ResponseWriter, r *http.Request, route AlertRoutePath, params DeleteAlertRouteParams)
+	// GetAlertRoute One route
+	// (GET /alert-routes/{route})
+	GetAlertRoute(w http.ResponseWriter, r *http.Request, route AlertRoutePath)
+	// PutAlertRoute Create or replace a route
+	// (PUT /alert-routes/{route})
+	PutAlertRoute(w http.ResponseWriter, r *http.Request, route AlertRoutePath, params PutAlertRouteParams)
+	// TestAlertRoute Send a test message to the destinations of a route
+	// (POST /alert-routes/{route}/test)
+	TestAlertRoute(w http.ResponseWriter, r *http.Request, route AlertRoutePath)
+	// ListAlerts The alerts that Sartor received, and what they are about
+	// (GET /alerts)
+	ListAlerts(w http.ResponseWriter, r *http.Request, params ListAlertsParams)
+	// GetAlert One alert, with its signals, its messages and what would fix it
+	// (GET /alerts/{alert})
+	GetAlert(w http.ResponseWriter, r *http.Request, alert AlertPath)
+	// GetAlertEvidence What happened around the start of an alert
+	// (GET /alerts/{alert}/evidence)
+	GetAlertEvidence(w http.ResponseWriter, r *http.Request, alert AlertPath)
+	// ProposeAlertFix Open a pull request with the fix of an alert
+	// (POST /alerts/{alert}/fix)
+	ProposeAlertFix(w http.ResponseWriter, r *http.Request, alert AlertPath)
+	// GetAlertLogs The last lines of the containers around the start of an alert
+	// (GET /alerts/{alert}/logs)
+	GetAlertLogs(w http.ResponseWriter, r *http.Request, alert AlertPath)
 	// GetFleet Requests, limits and usage of all workloads over time
 	// (GET /analytics/fleet)
 	GetFleet(w http.ResponseWriter, r *http.Request, params GetFleetParams)
@@ -3529,6 +5445,9 @@ type ServerInterface interface {
 	// RejectChange Reject a change that waits for an approval
 	// (POST /changes/{change}/reject)
 	RejectChange(w http.ResponseWriter, r *http.Request, change ChangePath)
+	// ListClusterChanges What changed in the clusters, whoever changed it
+	// (GET /cluster-changes)
+	ListClusterChanges(w http.ResponseWriter, r *http.Request, params ListClusterChangesParams)
 	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(w http.ResponseWriter, r *http.Request)
@@ -3574,6 +5493,18 @@ type ServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetRecommendationParams)
+	// GetScalingForecast The forecast of the cpu load of all pods, and the pods it needs
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast)
+	GetScalingForecast(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetScalingForecastParams)
+	// GetConsolidation What keeps nodes from being removed, and what that costs, per cluster
+	// (GET /consolidation)
+	GetConsolidation(w http.ResponseWriter, r *http.Request, params GetConsolidationParams)
+	// ListConsolidationBlockers What keeps nodes from being removed
+	// (GET /consolidation/blockers)
+	ListConsolidationBlockers(w http.ResponseWriter, r *http.Request, params ListConsolidationBlockersParams)
+	// ListConsolidationNodes The nodes, and what holds each of them
+	// (GET /consolidation/nodes)
+	ListConsolidationNodes(w http.ResponseWriter, r *http.Request, params ListConsolidationNodesParams)
 	// GetCosts What the pods cost in a time window, from OpenCost
 	// (GET /costs)
 	GetCosts(w http.ResponseWriter, r *http.Request, params GetCostsParams)
@@ -3592,6 +5523,24 @@ type ServerInterface interface {
 	// ListFitProfiles The Fit Profiles
 	// (GET /fit-profiles)
 	ListFitProfiles(w http.ResponseWriter, r *http.Request, params ListFitProfilesParams)
+	// ListIncidents The incidents of the services that send them
+	// (GET /incidents)
+	ListIncidents(w http.ResponseWriter, r *http.Request, params ListIncidentsParams)
+	// GetIncident One incident
+	// (GET /incidents/{incident})
+	GetIncident(w http.ResponseWriter, r *http.Request, incident string)
+	// ListIntegrations The services that this version of Sartor can work with, and whether they are set up
+	// (GET /integrations)
+	ListIntegrations(w http.ResponseWriter, r *http.Request)
+	// GetIntegration One of the services
+	// (GET /integrations/{integration})
+	GetIntegration(w http.ResponseWriter, r *http.Request, integration IntegrationPath)
+	// TestIntegration Check now whether an integration works
+	// (POST /integrations/{integration}/test)
+	TestIntegration(w http.ResponseWriter, r *http.Request, integration IntegrationPath)
+	// ListMessages The messages that were sent, wait, or failed
+	// (GET /messages)
+	ListMessages(w http.ResponseWriter, r *http.Request, params ListMessagesParams)
 	// GetSpecification This document
 	// (GET /openapi.yaml)
 	GetSpecification(w http.ResponseWriter, r *http.Request)
@@ -3616,6 +5565,12 @@ type ServerInterface interface {
 	// ListPolicyPresets Settings and guardrails that come with Sartor, to start a policy from
 	// (GET /policy-presets)
 	ListPolicyPresets(w http.ResponseWriter, r *http.Request)
+	// ListPromotionStages The stages of Kargo, and what is in them
+	// (GET /promotion-stages)
+	ListPromotionStages(w http.ResponseWriter, r *http.Request, params ListPromotionStagesParams)
+	// ListPromotions The promotions of Kargo
+	// (GET /promotions)
+	ListPromotions(w http.ResponseWriter, r *http.Request, params ListPromotionsParams)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(w http.ResponseWriter, r *http.Request)
@@ -3816,6 +5771,445 @@ func (siw *ServerInterfaceWrapper) PutAccessRule(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PutAccessRule(w, r, rule, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListAlertRoutes operation middleware
+func (siw *ServerInterfaceWrapper) ListAlertRoutes(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAlertRoutes(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteAlertRoute operation middleware
+func (siw *ServerInterfaceWrapper) DeleteAlertRoute(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "route" -------------
+	var route AlertRoutePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "route", r.PathValue("route"), &route, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "route", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteAlertRouteParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteAlertRoute(w, r, route, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAlertRoute operation middleware
+func (siw *ServerInterfaceWrapper) GetAlertRoute(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "route" -------------
+	var route AlertRoutePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "route", r.PathValue("route"), &route, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "route", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAlertRoute(w, r, route)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutAlertRoute operation middleware
+func (siw *ServerInterfaceWrapper) PutAlertRoute(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "route" -------------
+	var route AlertRoutePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "route", r.PathValue("route"), &route, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "route", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutAlertRouteParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	// ------------- Optional header parameter "If-None-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-None-Match")]; found {
+		var IfNoneMatch IfNoneMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-None-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-None-Match", valueList[0], &IfNoneMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-None-Match", Err: err})
+			return
+		}
+
+		params.IfNoneMatch = &IfNoneMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutAlertRoute(w, r, route, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestAlertRoute operation middleware
+func (siw *ServerInterfaceWrapper) TestAlertRoute(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "route" -------------
+	var route AlertRoutePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "route", r.PathValue("route"), &route, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "route", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestAlertRoute(w, r, route)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListAlerts operation middleware
+func (siw *ServerInterfaceWrapper) ListAlerts(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAlertsParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "name", r.URL.Query(), &params.Name, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", r.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "severity" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "severity", r.URL.Query(), &params.Severity, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "severity"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "severity", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "since" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "since", r.URL.Query(), &params.Since, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "since"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "since", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAlerts(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAlert operation middleware
+func (siw *ServerInterfaceWrapper) GetAlert(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "alert" -------------
+	var alert AlertPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "alert", r.PathValue("alert"), &alert, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "alert", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAlert(w, r, alert)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAlertEvidence operation middleware
+func (siw *ServerInterfaceWrapper) GetAlertEvidence(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "alert" -------------
+	var alert AlertPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "alert", r.PathValue("alert"), &alert, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "alert", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAlertEvidence(w, r, alert)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ProposeAlertFix operation middleware
+func (siw *ServerInterfaceWrapper) ProposeAlertFix(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "alert" -------------
+	var alert AlertPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "alert", r.PathValue("alert"), &alert, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "alert", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ProposeAlertFix(w, r, alert)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAlertLogs operation middleware
+func (siw *ServerInterfaceWrapper) GetAlertLogs(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "alert" -------------
+	var alert AlertPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "alert", r.PathValue("alert"), &alert, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "alert", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAlertLogs(w, r, alert)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4851,6 +7245,143 @@ func (siw *ServerInterfaceWrapper) RejectChange(w http.ResponseWriter, r *http.R
 	handler.ServeHTTP(w, r)
 }
 
+// ListClusterChanges operation middleware
+func (siw *ServerInterfaceWrapper) ListClusterChanges(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListClusterChangesParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "name", r.URL.Query(), &params.Name, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "type" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "type", r.URL.Query(), &params.Type, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "type"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "type", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "since" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "since", r.URL.Query(), &params.Since, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "since"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "since", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListClusterChanges(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListClusters operation middleware
 func (siw *ServerInterfaceWrapper) ListClusters(w http.ResponseWriter, r *http.Request) {
 
@@ -5856,6 +8387,447 @@ func (siw *ServerInterfaceWrapper) GetRecommendation(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// GetScalingForecast operation middleware
+func (siw *ServerInterfaceWrapper) GetScalingForecast(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace NamespacePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "kind" -------------
+	var kind KindPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name NamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetScalingForecastParams
+
+	// ------------- Optional query parameter "component" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "component", r.URL.Query(), &params.Component, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "component"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetScalingForecast(w, r, cluster, namespace, kind, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetConsolidation operation middleware
+func (siw *ServerInterfaceWrapper) GetConsolidation(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetConsolidationParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetConsolidation(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListConsolidationBlockers operation middleware
+func (siw *ServerInterfaceWrapper) ListConsolidationBlockers(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListConsolidationBlockersParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "name", r.URL.Query(), &params.Name, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "code" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "code", r.URL.Query(), &params.Code, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "code"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "code", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "autoscaler" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "autoscaler", r.URL.Query(), &params.Autoscaler, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "autoscaler"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "autoscaler", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "effect" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "effect", r.URL.Query(), &params.Effect, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "effect"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "effect", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "resolved" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "resolved", r.URL.Query(), &params.Resolved, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "resolved"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "resolved", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", r.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sort"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sort", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", r.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "order"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "order", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListConsolidationBlockers(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListConsolidationNodes operation middleware
+func (siw *ServerInterfaceWrapper) ListConsolidationNodes(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListConsolidationNodesParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "autoscaler" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "autoscaler", r.URL.Query(), &params.Autoscaler, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "autoscaler"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "autoscaler", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "outcome" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "outcome", r.URL.Query(), &params.Outcome, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "outcome"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "outcome", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "blocker" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "blocker", r.URL.Query(), &params.Blocker, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "blocker"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "blocker", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "blocked" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "blocked", r.URL.Query(), &params.Blocked, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "blocked"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "blocked", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", r.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sort"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sort", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", r.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "order"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "order", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListConsolidationNodes(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetCosts operation middleware
 func (siw *ServerInterfaceWrapper) GetCosts(w http.ResponseWriter, r *http.Request) {
 
@@ -6230,6 +9202,268 @@ func (siw *ServerInterfaceWrapper) ListFitProfiles(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// ListIncidents operation middleware
+func (siw *ServerInterfaceWrapper) ListIncidents(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListIncidentsParams
+
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", r.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "since" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "since", r.URL.Query(), &params.Since, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "since"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "since", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListIncidents(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetIncident operation middleware
+func (siw *ServerInterfaceWrapper) GetIncident(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "incident" -------------
+	var incident string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "incident", r.PathValue("incident"), &incident, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "incident", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetIncident(w, r, incident)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListIntegrations operation middleware
+func (siw *ServerInterfaceWrapper) ListIntegrations(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListIntegrations(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetIntegration operation middleware
+func (siw *ServerInterfaceWrapper) GetIntegration(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "integration" -------------
+	var integration IntegrationPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "integration", r.PathValue("integration"), &integration, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "integration", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetIntegration(w, r, integration)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestIntegration operation middleware
+func (siw *ServerInterfaceWrapper) TestIntegration(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "integration" -------------
+	var integration IntegrationPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "integration", r.PathValue("integration"), &integration, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "integration", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestIntegration(w, r, integration)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListMessages operation middleware
+func (siw *ServerInterfaceWrapper) ListMessages(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListMessagesParams
+
+	// ------------- Optional query parameter "integration" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "integration", r.URL.Query(), &params.Integration, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "integration"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "integration", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "alert" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "alert", r.URL.Query(), &params.Alert, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "alert"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "alert", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", r.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListMessages(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetSpecification operation middleware
 func (siw *ServerInterfaceWrapper) GetSpecification(w http.ResponseWriter, r *http.Request) {
 
@@ -6494,6 +9728,228 @@ func (siw *ServerInterfaceWrapper) ListPolicyPresets(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListPolicyPresets(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListPromotionStages operation middleware
+func (siw *ServerInterfaceWrapper) ListPromotionStages(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListPromotionStagesParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "name", r.URL.Query(), &params.Name, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListPromotionStages(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListPromotions operation middleware
+func (siw *ServerInterfaceWrapper) ListPromotions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListPromotionsParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "name", r.URL.Query(), &params.Name, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "since" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "since", r.URL.Query(), &params.Since, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "since"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "since", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListPromotions(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7205,6 +10661,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/history", wrapper.GetHistory)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/metrics", wrapper.GetMetrics)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/forecast", wrapper.GetForecast)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast", wrapper.GetScalingForecast)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes", wrapper.ListChanges)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes/{change}", wrapper.GetChange)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/changes/{change}/approve", wrapper.ApproveChange)
@@ -7223,6 +10680,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/discovery", wrapper.GetDiscovery)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/discovery/workloads", wrapper.ListDiscoveredWorkloads)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/discovery/skipped", wrapper.ListSkippedWorkloads)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/consolidation", wrapper.GetConsolidation)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/consolidation/blockers", wrapper.ListConsolidationBlockers)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/consolidation/nodes", wrapper.ListConsolidationNodes)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/fit-profiles", wrapper.ListFitProfiles)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}", wrapper.GetFitProfile)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/strategies", wrapper.ListStrategies)
@@ -7253,6 +10713,25 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/webhooks/{webhook}", wrapper.PutWebhook)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/webhooks/{webhook}/test", wrapper.TestWebhook)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/webhooks/{webhook}/deliveries", wrapper.ListWebhookDeliveries)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/integrations", wrapper.ListIntegrations)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/integrations/{integration}", wrapper.GetIntegration)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/integrations/{integration}/test", wrapper.TestIntegration)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alerts", wrapper.ListAlerts)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alerts/{alert}", wrapper.GetAlert)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alerts/{alert}/evidence", wrapper.GetAlertEvidence)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alerts/{alert}/logs", wrapper.GetAlertLogs)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/alerts/{alert}/fix", wrapper.ProposeAlertFix)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/incidents", wrapper.ListIncidents)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/incidents/{incident}", wrapper.GetIncident)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-routes", wrapper.ListAlertRoutes)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/alert-routes/{route}", wrapper.DeleteAlertRoute)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/alert-routes/{route}", wrapper.GetAlertRoute)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/alert-routes/{route}", wrapper.PutAlertRoute)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/alert-routes/{route}/test", wrapper.TestAlertRoute)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/messages", wrapper.ListMessages)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/cluster-changes", wrapper.ListClusterChanges)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/promotion-stages", wrapper.ListPromotionStages)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/promotions", wrapper.ListPromotions)
 
 	return m
 }
@@ -7462,6 +10941,455 @@ type PutAccessRuledefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response PutAccessRuledefaultApplicationProblemPlusJSONResponse) VisitPutAccessRuleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAlertRoutesRequestObject struct {
+}
+
+type ListAlertRoutesResponseObject interface {
+	VisitListAlertRoutesResponse(w http.ResponseWriter) error
+}
+
+type ListAlertRoutes200JSONResponse AlertRouteList
+
+func (response ListAlertRoutes200JSONResponse) VisitListAlertRoutesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAlertRoutesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListAlertRoutesdefaultApplicationProblemPlusJSONResponse) VisitListAlertRoutesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteAlertRouteRequestObject struct {
+	Route  AlertRoutePath `json:"route"`
+	Params DeleteAlertRouteParams
+}
+
+type DeleteAlertRouteResponseObject interface {
+	VisitDeleteAlertRouteResponse(w http.ResponseWriter) error
+}
+
+type DeleteAlertRoute204Response struct {
+}
+
+func (response DeleteAlertRoute204Response) VisitDeleteAlertRouteResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteAlertRoutedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DeleteAlertRoutedefaultApplicationProblemPlusJSONResponse) VisitDeleteAlertRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertRouteRequestObject struct {
+	Route AlertRoutePath `json:"route"`
+}
+
+type GetAlertRouteResponseObject interface {
+	VisitGetAlertRouteResponse(w http.ResponseWriter) error
+}
+
+type GetAlertRoute200ResponseHeaders struct {
+	ETag *string
+}
+
+type GetAlertRoute200JSONResponse struct {
+	Body    AlertRoute
+	Headers GetAlertRoute200ResponseHeaders
+}
+
+func (response GetAlertRoute200JSONResponse) VisitGetAlertRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertRoutedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetAlertRoutedefaultApplicationProblemPlusJSONResponse) VisitGetAlertRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutAlertRouteRequestObject struct {
+	Route  AlertRoutePath `json:"route"`
+	Params PutAlertRouteParams
+	Body   *PutAlertRouteJSONRequestBody
+}
+
+type PutAlertRouteResponseObject interface {
+	VisitPutAlertRouteResponse(w http.ResponseWriter) error
+}
+
+type PutAlertRoute200ResponseHeaders struct {
+	ETag *string
+}
+
+type PutAlertRoute200JSONResponse struct {
+	Body    AlertRoute
+	Headers PutAlertRoute200ResponseHeaders
+}
+
+func (response PutAlertRoute200JSONResponse) VisitPutAlertRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutAlertRoute201ResponseHeaders struct {
+	ETag *string
+}
+
+type PutAlertRoute201JSONResponse struct {
+	Body    AlertRoute
+	Headers PutAlertRoute201ResponseHeaders
+}
+
+func (response PutAlertRoute201JSONResponse) VisitPutAlertRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutAlertRoutedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutAlertRoutedefaultApplicationProblemPlusJSONResponse) VisitPutAlertRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestAlertRouteRequestObject struct {
+	Route AlertRoutePath `json:"route"`
+}
+
+type TestAlertRouteResponseObject interface {
+	VisitTestAlertRouteResponse(w http.ResponseWriter) error
+}
+
+type TestAlertRoute202JSONResponse MessageList
+
+func (response TestAlertRoute202JSONResponse) VisitTestAlertRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestAlertRoutedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response TestAlertRoutedefaultApplicationProblemPlusJSONResponse) VisitTestAlertRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAlertsRequestObject struct {
+	Params ListAlertsParams
+}
+
+type ListAlertsResponseObject interface {
+	VisitListAlertsResponse(w http.ResponseWriter) error
+}
+
+type ListAlerts200JSONResponse AlertList
+
+func (response ListAlerts200JSONResponse) VisitListAlertsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAlertsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListAlertsdefaultApplicationProblemPlusJSONResponse) VisitListAlertsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertRequestObject struct {
+	Alert AlertPath `json:"alert"`
+}
+
+type GetAlertResponseObject interface {
+	VisitGetAlertResponse(w http.ResponseWriter) error
+}
+
+type GetAlert200JSONResponse AlertDetail
+
+func (response GetAlert200JSONResponse) VisitGetAlertResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetAlertdefaultApplicationProblemPlusJSONResponse) VisitGetAlertResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertEvidenceRequestObject struct {
+	Alert AlertPath `json:"alert"`
+}
+
+type GetAlertEvidenceResponseObject interface {
+	VisitGetAlertEvidenceResponse(w http.ResponseWriter) error
+}
+
+type GetAlertEvidence200JSONResponse AlertEvidence
+
+func (response GetAlertEvidence200JSONResponse) VisitGetAlertEvidenceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertEvidencedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetAlertEvidencedefaultApplicationProblemPlusJSONResponse) VisitGetAlertEvidenceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ProposeAlertFixRequestObject struct {
+	Alert AlertPath `json:"alert"`
+	Body  *ProposeAlertFixJSONRequestBody
+}
+
+type ProposeAlertFixResponseObject interface {
+	VisitProposeAlertFixResponse(w http.ResponseWriter) error
+}
+
+type ProposeAlertFix202JSONResponse Change
+
+func (response ProposeAlertFix202JSONResponse) VisitProposeAlertFixResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ProposeAlertFixdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ProposeAlertFixdefaultApplicationProblemPlusJSONResponse) VisitProposeAlertFixResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertLogsRequestObject struct {
+	Alert AlertPath `json:"alert"`
+}
+
+type GetAlertLogsResponseObject interface {
+	VisitGetAlertLogsResponse(w http.ResponseWriter) error
+}
+
+type GetAlertLogs200JSONResponse AlertLogs
+
+func (response GetAlertLogs200JSONResponse) VisitGetAlertLogsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAlertLogsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetAlertLogsdefaultApplicationProblemPlusJSONResponse) VisitGetAlertLogsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -8291,6 +12219,45 @@ func (response RejectChangedefaultApplicationProblemPlusJSONResponse) VisitRejec
 	return err
 }
 
+type ListClusterChangesRequestObject struct {
+	Params ListClusterChangesParams
+}
+
+type ListClusterChangesResponseObject interface {
+	VisitListClusterChangesResponse(w http.ResponseWriter) error
+}
+
+type ListClusterChanges200JSONResponse ClusterChangeList
+
+func (response ListClusterChanges200JSONResponse) VisitListClusterChangesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListClusterChangesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListClusterChangesdefaultApplicationProblemPlusJSONResponse) VisitListClusterChangesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListClustersRequestObject struct {
 }
 
@@ -8976,6 +12943,166 @@ func (response GetRecommendationdefaultApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type GetScalingForecastRequestObject struct {
+	Cluster   ClusterPath   `json:"cluster"`
+	Namespace NamespacePath `json:"namespace"`
+	Kind      KindPath      `json:"kind"`
+	Name      NamePath      `json:"name"`
+	Params    GetScalingForecastParams
+}
+
+type GetScalingForecastResponseObject interface {
+	VisitGetScalingForecastResponse(w http.ResponseWriter) error
+}
+
+type GetScalingForecast200JSONResponse ScalingForecastSeries
+
+func (response GetScalingForecast200JSONResponse) VisitGetScalingForecastResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetScalingForecastdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetScalingForecastdefaultApplicationProblemPlusJSONResponse) VisitGetScalingForecastResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetConsolidationRequestObject struct {
+	Params GetConsolidationParams
+}
+
+type GetConsolidationResponseObject interface {
+	VisitGetConsolidationResponse(w http.ResponseWriter) error
+}
+
+type GetConsolidation200JSONResponse Consolidation
+
+func (response GetConsolidation200JSONResponse) VisitGetConsolidationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetConsolidationdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetConsolidationdefaultApplicationProblemPlusJSONResponse) VisitGetConsolidationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListConsolidationBlockersRequestObject struct {
+	Params ListConsolidationBlockersParams
+}
+
+type ListConsolidationBlockersResponseObject interface {
+	VisitListConsolidationBlockersResponse(w http.ResponseWriter) error
+}
+
+type ListConsolidationBlockers200JSONResponse ConsolidationBlockerList
+
+func (response ListConsolidationBlockers200JSONResponse) VisitListConsolidationBlockersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListConsolidationBlockersdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListConsolidationBlockersdefaultApplicationProblemPlusJSONResponse) VisitListConsolidationBlockersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListConsolidationNodesRequestObject struct {
+	Params ListConsolidationNodesParams
+}
+
+type ListConsolidationNodesResponseObject interface {
+	VisitListConsolidationNodesResponse(w http.ResponseWriter) error
+}
+
+type ListConsolidationNodes200JSONResponse ConsolidationNodeList
+
+func (response ListConsolidationNodes200JSONResponse) VisitListConsolidationNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListConsolidationNodesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListConsolidationNodesdefaultApplicationProblemPlusJSONResponse) VisitListConsolidationNodesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetCostsRequestObject struct {
 	Params GetCostsParams
 }
@@ -9198,6 +13325,239 @@ type ListFitProfilesdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListFitProfilesdefaultApplicationProblemPlusJSONResponse) VisitListFitProfilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListIncidentsRequestObject struct {
+	Params ListIncidentsParams
+}
+
+type ListIncidentsResponseObject interface {
+	VisitListIncidentsResponse(w http.ResponseWriter) error
+}
+
+type ListIncidents200JSONResponse IncidentList
+
+func (response ListIncidents200JSONResponse) VisitListIncidentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListIncidentsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListIncidentsdefaultApplicationProblemPlusJSONResponse) VisitListIncidentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetIncidentRequestObject struct {
+	Incident string `json:"incident"`
+}
+
+type GetIncidentResponseObject interface {
+	VisitGetIncidentResponse(w http.ResponseWriter) error
+}
+
+type GetIncident200JSONResponse Incident
+
+func (response GetIncident200JSONResponse) VisitGetIncidentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetIncidentdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetIncidentdefaultApplicationProblemPlusJSONResponse) VisitGetIncidentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListIntegrationsRequestObject struct {
+}
+
+type ListIntegrationsResponseObject interface {
+	VisitListIntegrationsResponse(w http.ResponseWriter) error
+}
+
+type ListIntegrations200JSONResponse IntegrationList
+
+func (response ListIntegrations200JSONResponse) VisitListIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListIntegrationsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListIntegrationsdefaultApplicationProblemPlusJSONResponse) VisitListIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetIntegrationRequestObject struct {
+	Integration IntegrationPath `json:"integration"`
+}
+
+type GetIntegrationResponseObject interface {
+	VisitGetIntegrationResponse(w http.ResponseWriter) error
+}
+
+type GetIntegration200JSONResponse IntegrationStatus
+
+func (response GetIntegration200JSONResponse) VisitGetIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetIntegrationdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetIntegrationdefaultApplicationProblemPlusJSONResponse) VisitGetIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestIntegrationRequestObject struct {
+	Integration IntegrationPath `json:"integration"`
+}
+
+type TestIntegrationResponseObject interface {
+	VisitTestIntegrationResponse(w http.ResponseWriter) error
+}
+
+type TestIntegration200JSONResponse IntegrationStatus
+
+func (response TestIntegration200JSONResponse) VisitTestIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestIntegrationdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response TestIntegrationdefaultApplicationProblemPlusJSONResponse) VisitTestIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMessagesRequestObject struct {
+	Params ListMessagesParams
+}
+
+type ListMessagesResponseObject interface {
+	VisitListMessagesResponse(w http.ResponseWriter) error
+}
+
+type ListMessages200JSONResponse MessageList
+
+func (response ListMessages200JSONResponse) VisitListMessagesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMessagesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListMessagesdefaultApplicationProblemPlusJSONResponse) VisitListMessagesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -9572,6 +13932,84 @@ type ListPolicyPresetsdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListPolicyPresetsdefaultApplicationProblemPlusJSONResponse) VisitListPolicyPresetsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPromotionStagesRequestObject struct {
+	Params ListPromotionStagesParams
+}
+
+type ListPromotionStagesResponseObject interface {
+	VisitListPromotionStagesResponse(w http.ResponseWriter) error
+}
+
+type ListPromotionStages200JSONResponse PromotionStageList
+
+func (response ListPromotionStages200JSONResponse) VisitListPromotionStagesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPromotionStagesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListPromotionStagesdefaultApplicationProblemPlusJSONResponse) VisitListPromotionStagesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPromotionsRequestObject struct {
+	Params ListPromotionsParams
+}
+
+type ListPromotionsResponseObject interface {
+	VisitListPromotionsResponse(w http.ResponseWriter) error
+}
+
+type ListPromotions200JSONResponse PromotionList
+
+func (response ListPromotions200JSONResponse) VisitListPromotionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPromotionsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListPromotionsdefaultApplicationProblemPlusJSONResponse) VisitListPromotionsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -10153,6 +14591,36 @@ type StrictServerInterface interface {
 	// PutAccessRule Create or replace an access rule
 	// (PUT /access-rules/{rule})
 	PutAccessRule(ctx context.Context, request PutAccessRuleRequestObject) (PutAccessRuleResponseObject, error)
+	// ListAlertRoutes Where messages about alerts are sent
+	// (GET /alert-routes)
+	ListAlertRoutes(ctx context.Context, request ListAlertRoutesRequestObject) (ListAlertRoutesResponseObject, error)
+	// DeleteAlertRoute Delete a route
+	// (DELETE /alert-routes/{route})
+	DeleteAlertRoute(ctx context.Context, request DeleteAlertRouteRequestObject) (DeleteAlertRouteResponseObject, error)
+	// GetAlertRoute One route
+	// (GET /alert-routes/{route})
+	GetAlertRoute(ctx context.Context, request GetAlertRouteRequestObject) (GetAlertRouteResponseObject, error)
+	// PutAlertRoute Create or replace a route
+	// (PUT /alert-routes/{route})
+	PutAlertRoute(ctx context.Context, request PutAlertRouteRequestObject) (PutAlertRouteResponseObject, error)
+	// TestAlertRoute Send a test message to the destinations of a route
+	// (POST /alert-routes/{route}/test)
+	TestAlertRoute(ctx context.Context, request TestAlertRouteRequestObject) (TestAlertRouteResponseObject, error)
+	// ListAlerts The alerts that Sartor received, and what they are about
+	// (GET /alerts)
+	ListAlerts(ctx context.Context, request ListAlertsRequestObject) (ListAlertsResponseObject, error)
+	// GetAlert One alert, with its signals, its messages and what would fix it
+	// (GET /alerts/{alert})
+	GetAlert(ctx context.Context, request GetAlertRequestObject) (GetAlertResponseObject, error)
+	// GetAlertEvidence What happened around the start of an alert
+	// (GET /alerts/{alert}/evidence)
+	GetAlertEvidence(ctx context.Context, request GetAlertEvidenceRequestObject) (GetAlertEvidenceResponseObject, error)
+	// ProposeAlertFix Open a pull request with the fix of an alert
+	// (POST /alerts/{alert}/fix)
+	ProposeAlertFix(ctx context.Context, request ProposeAlertFixRequestObject) (ProposeAlertFixResponseObject, error)
+	// GetAlertLogs The last lines of the containers around the start of an alert
+	// (GET /alerts/{alert}/logs)
+	GetAlertLogs(ctx context.Context, request GetAlertLogsRequestObject) (GetAlertLogsResponseObject, error)
 	// GetFleet Requests, limits and usage of all workloads over time
 	// (GET /analytics/fleet)
 	GetFleet(ctx context.Context, request GetFleetRequestObject) (GetFleetResponseObject, error)
@@ -10210,6 +14678,9 @@ type StrictServerInterface interface {
 	// RejectChange Reject a change that waits for an approval
 	// (POST /changes/{change}/reject)
 	RejectChange(ctx context.Context, request RejectChangeRequestObject) (RejectChangeResponseObject, error)
+	// ListClusterChanges What changed in the clusters, whoever changed it
+	// (GET /cluster-changes)
+	ListClusterChanges(ctx context.Context, request ListClusterChangesRequestObject) (ListClusterChangesResponseObject, error)
 	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(ctx context.Context, request ListClustersRequestObject) (ListClustersResponseObject, error)
@@ -10255,6 +14726,18 @@ type StrictServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(ctx context.Context, request GetRecommendationRequestObject) (GetRecommendationResponseObject, error)
+	// GetScalingForecast The forecast of the cpu load of all pods, and the pods it needs
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast)
+	GetScalingForecast(ctx context.Context, request GetScalingForecastRequestObject) (GetScalingForecastResponseObject, error)
+	// GetConsolidation What keeps nodes from being removed, and what that costs, per cluster
+	// (GET /consolidation)
+	GetConsolidation(ctx context.Context, request GetConsolidationRequestObject) (GetConsolidationResponseObject, error)
+	// ListConsolidationBlockers What keeps nodes from being removed
+	// (GET /consolidation/blockers)
+	ListConsolidationBlockers(ctx context.Context, request ListConsolidationBlockersRequestObject) (ListConsolidationBlockersResponseObject, error)
+	// ListConsolidationNodes The nodes, and what holds each of them
+	// (GET /consolidation/nodes)
+	ListConsolidationNodes(ctx context.Context, request ListConsolidationNodesRequestObject) (ListConsolidationNodesResponseObject, error)
 	// GetCosts What the pods cost in a time window, from OpenCost
 	// (GET /costs)
 	GetCosts(ctx context.Context, request GetCostsRequestObject) (GetCostsResponseObject, error)
@@ -10273,6 +14756,24 @@ type StrictServerInterface interface {
 	// ListFitProfiles The Fit Profiles
 	// (GET /fit-profiles)
 	ListFitProfiles(ctx context.Context, request ListFitProfilesRequestObject) (ListFitProfilesResponseObject, error)
+	// ListIncidents The incidents of the services that send them
+	// (GET /incidents)
+	ListIncidents(ctx context.Context, request ListIncidentsRequestObject) (ListIncidentsResponseObject, error)
+	// GetIncident One incident
+	// (GET /incidents/{incident})
+	GetIncident(ctx context.Context, request GetIncidentRequestObject) (GetIncidentResponseObject, error)
+	// ListIntegrations The services that this version of Sartor can work with, and whether they are set up
+	// (GET /integrations)
+	ListIntegrations(ctx context.Context, request ListIntegrationsRequestObject) (ListIntegrationsResponseObject, error)
+	// GetIntegration One of the services
+	// (GET /integrations/{integration})
+	GetIntegration(ctx context.Context, request GetIntegrationRequestObject) (GetIntegrationResponseObject, error)
+	// TestIntegration Check now whether an integration works
+	// (POST /integrations/{integration}/test)
+	TestIntegration(ctx context.Context, request TestIntegrationRequestObject) (TestIntegrationResponseObject, error)
+	// ListMessages The messages that were sent, wait, or failed
+	// (GET /messages)
+	ListMessages(ctx context.Context, request ListMessagesRequestObject) (ListMessagesResponseObject, error)
 	// GetSpecification This document
 	// (GET /openapi.yaml)
 	GetSpecification(ctx context.Context, request GetSpecificationRequestObject) (GetSpecificationResponseObject, error)
@@ -10297,6 +14798,12 @@ type StrictServerInterface interface {
 	// ListPolicyPresets Settings and guardrails that come with Sartor, to start a policy from
 	// (GET /policy-presets)
 	ListPolicyPresets(ctx context.Context, request ListPolicyPresetsRequestObject) (ListPolicyPresetsResponseObject, error)
+	// ListPromotionStages The stages of Kargo, and what is in them
+	// (GET /promotion-stages)
+	ListPromotionStages(ctx context.Context, request ListPromotionStagesRequestObject) (ListPromotionStagesResponseObject, error)
+	// ListPromotions The promotions of Kargo
+	// (GET /promotions)
+	ListPromotions(ctx context.Context, request ListPromotionsRequestObject) (ListPromotionsResponseObject, error)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(ctx context.Context, request GetServerInfoRequestObject) (GetServerInfoResponseObject, error)
@@ -10484,6 +14991,280 @@ func (sh *strictHandler) PutAccessRule(w http.ResponseWriter, r *http.Request, r
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PutAccessRuleResponseObject); ok {
 		if err := validResponse.VisitPutAccessRuleResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListAlertRoutes operation middleware
+func (sh *strictHandler) ListAlertRoutes(w http.ResponseWriter, r *http.Request) {
+	var request ListAlertRoutesRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAlertRoutes(ctx, request.(ListAlertRoutesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAlertRoutes")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAlertRoutesResponseObject); ok {
+		if err := validResponse.VisitListAlertRoutesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteAlertRoute operation middleware
+func (sh *strictHandler) DeleteAlertRoute(w http.ResponseWriter, r *http.Request, route AlertRoutePath, params DeleteAlertRouteParams) {
+	var request DeleteAlertRouteRequestObject
+
+	request.Route = route
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteAlertRoute(ctx, request.(DeleteAlertRouteRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteAlertRoute")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteAlertRouteResponseObject); ok {
+		if err := validResponse.VisitDeleteAlertRouteResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAlertRoute operation middleware
+func (sh *strictHandler) GetAlertRoute(w http.ResponseWriter, r *http.Request, route AlertRoutePath) {
+	var request GetAlertRouteRequestObject
+
+	request.Route = route
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetAlertRoute(ctx, request.(GetAlertRouteRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAlertRoute")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAlertRouteResponseObject); ok {
+		if err := validResponse.VisitGetAlertRouteResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutAlertRoute operation middleware
+func (sh *strictHandler) PutAlertRoute(w http.ResponseWriter, r *http.Request, route AlertRoutePath, params PutAlertRouteParams) {
+	var request PutAlertRouteRequestObject
+
+	request.Route = route
+	request.Params = params
+
+	var body PutAlertRouteJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutAlertRoute(ctx, request.(PutAlertRouteRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutAlertRoute")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutAlertRouteResponseObject); ok {
+		if err := validResponse.VisitPutAlertRouteResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestAlertRoute operation middleware
+func (sh *strictHandler) TestAlertRoute(w http.ResponseWriter, r *http.Request, route AlertRoutePath) {
+	var request TestAlertRouteRequestObject
+
+	request.Route = route
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.TestAlertRoute(ctx, request.(TestAlertRouteRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestAlertRoute")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestAlertRouteResponseObject); ok {
+		if err := validResponse.VisitTestAlertRouteResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListAlerts operation middleware
+func (sh *strictHandler) ListAlerts(w http.ResponseWriter, r *http.Request, params ListAlertsParams) {
+	var request ListAlertsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAlerts(ctx, request.(ListAlertsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAlerts")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAlertsResponseObject); ok {
+		if err := validResponse.VisitListAlertsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAlert operation middleware
+func (sh *strictHandler) GetAlert(w http.ResponseWriter, r *http.Request, alert AlertPath) {
+	var request GetAlertRequestObject
+
+	request.Alert = alert
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetAlert(ctx, request.(GetAlertRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAlert")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAlertResponseObject); ok {
+		if err := validResponse.VisitGetAlertResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAlertEvidence operation middleware
+func (sh *strictHandler) GetAlertEvidence(w http.ResponseWriter, r *http.Request, alert AlertPath) {
+	var request GetAlertEvidenceRequestObject
+
+	request.Alert = alert
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetAlertEvidence(ctx, request.(GetAlertEvidenceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAlertEvidence")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAlertEvidenceResponseObject); ok {
+		if err := validResponse.VisitGetAlertEvidenceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ProposeAlertFix operation middleware
+func (sh *strictHandler) ProposeAlertFix(w http.ResponseWriter, r *http.Request, alert AlertPath) {
+	var request ProposeAlertFixRequestObject
+
+	request.Alert = alert
+
+	var body ProposeAlertFixJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ProposeAlertFix(ctx, request.(ProposeAlertFixRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ProposeAlertFix")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ProposeAlertFixResponseObject); ok {
+		if err := validResponse.VisitProposeAlertFixResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAlertLogs operation middleware
+func (sh *strictHandler) GetAlertLogs(w http.ResponseWriter, r *http.Request, alert AlertPath) {
+	var request GetAlertLogsRequestObject
+
+	request.Alert = alert
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetAlertLogs(ctx, request.(GetAlertLogsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAlertLogs")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAlertLogsResponseObject); ok {
+		if err := validResponse.VisitGetAlertLogsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -11004,6 +15785,32 @@ func (sh *strictHandler) RejectChange(w http.ResponseWriter, r *http.Request, ch
 	}
 }
 
+// ListClusterChanges operation middleware
+func (sh *strictHandler) ListClusterChanges(w http.ResponseWriter, r *http.Request, params ListClusterChangesParams) {
+	var request ListClusterChangesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListClusterChanges(ctx, request.(ListClusterChangesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListClusterChanges")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListClusterChangesResponseObject); ok {
+		if err := validResponse.VisitListClusterChangesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListClusters operation middleware
 func (sh *strictHandler) ListClusters(w http.ResponseWriter, r *http.Request) {
 	var request ListClustersRequestObject
@@ -11460,6 +16267,114 @@ func (sh *strictHandler) GetRecommendation(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// GetScalingForecast operation middleware
+func (sh *strictHandler) GetScalingForecast(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetScalingForecastParams) {
+	var request GetScalingForecastRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Kind = kind
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetScalingForecast(ctx, request.(GetScalingForecastRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetScalingForecast")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetScalingForecastResponseObject); ok {
+		if err := validResponse.VisitGetScalingForecastResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetConsolidation operation middleware
+func (sh *strictHandler) GetConsolidation(w http.ResponseWriter, r *http.Request, params GetConsolidationParams) {
+	var request GetConsolidationRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetConsolidation(ctx, request.(GetConsolidationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetConsolidation")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetConsolidationResponseObject); ok {
+		if err := validResponse.VisitGetConsolidationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListConsolidationBlockers operation middleware
+func (sh *strictHandler) ListConsolidationBlockers(w http.ResponseWriter, r *http.Request, params ListConsolidationBlockersParams) {
+	var request ListConsolidationBlockersRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListConsolidationBlockers(ctx, request.(ListConsolidationBlockersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListConsolidationBlockers")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListConsolidationBlockersResponseObject); ok {
+		if err := validResponse.VisitListConsolidationBlockersResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListConsolidationNodes operation middleware
+func (sh *strictHandler) ListConsolidationNodes(w http.ResponseWriter, r *http.Request, params ListConsolidationNodesParams) {
+	var request ListConsolidationNodesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListConsolidationNodes(ctx, request.(ListConsolidationNodesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListConsolidationNodes")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListConsolidationNodesResponseObject); ok {
+		if err := validResponse.VisitListConsolidationNodesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetCosts operation middleware
 func (sh *strictHandler) GetCosts(w http.ResponseWriter, r *http.Request, params GetCostsParams) {
 	var request GetCostsRequestObject
@@ -11607,6 +16522,160 @@ func (sh *strictHandler) ListFitProfiles(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListFitProfilesResponseObject); ok {
 		if err := validResponse.VisitListFitProfilesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListIncidents operation middleware
+func (sh *strictHandler) ListIncidents(w http.ResponseWriter, r *http.Request, params ListIncidentsParams) {
+	var request ListIncidentsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListIncidents(ctx, request.(ListIncidentsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListIncidents")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListIncidentsResponseObject); ok {
+		if err := validResponse.VisitListIncidentsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetIncident operation middleware
+func (sh *strictHandler) GetIncident(w http.ResponseWriter, r *http.Request, incident string) {
+	var request GetIncidentRequestObject
+
+	request.Incident = incident
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetIncident(ctx, request.(GetIncidentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetIncident")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetIncidentResponseObject); ok {
+		if err := validResponse.VisitGetIncidentResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListIntegrations operation middleware
+func (sh *strictHandler) ListIntegrations(w http.ResponseWriter, r *http.Request) {
+	var request ListIntegrationsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListIntegrations(ctx, request.(ListIntegrationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListIntegrations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListIntegrationsResponseObject); ok {
+		if err := validResponse.VisitListIntegrationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetIntegration operation middleware
+func (sh *strictHandler) GetIntegration(w http.ResponseWriter, r *http.Request, integration IntegrationPath) {
+	var request GetIntegrationRequestObject
+
+	request.Integration = integration
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetIntegration(ctx, request.(GetIntegrationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetIntegration")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetIntegrationResponseObject); ok {
+		if err := validResponse.VisitGetIntegrationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestIntegration operation middleware
+func (sh *strictHandler) TestIntegration(w http.ResponseWriter, r *http.Request, integration IntegrationPath) {
+	var request TestIntegrationRequestObject
+
+	request.Integration = integration
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.TestIntegration(ctx, request.(TestIntegrationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestIntegration")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestIntegrationResponseObject); ok {
+		if err := validResponse.VisitTestIntegrationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListMessages operation middleware
+func (sh *strictHandler) ListMessages(w http.ResponseWriter, r *http.Request, params ListMessagesParams) {
+	var request ListMessagesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListMessages(ctx, request.(ListMessagesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListMessages")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListMessagesResponseObject); ok {
+		if err := validResponse.VisitListMessagesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -11823,6 +16892,58 @@ func (sh *strictHandler) ListPolicyPresets(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListPolicyPresetsResponseObject); ok {
 		if err := validResponse.VisitListPolicyPresetsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListPromotionStages operation middleware
+func (sh *strictHandler) ListPromotionStages(w http.ResponseWriter, r *http.Request, params ListPromotionStagesParams) {
+	var request ListPromotionStagesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListPromotionStages(ctx, request.(ListPromotionStagesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListPromotionStages")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListPromotionStagesResponseObject); ok {
+		if err := validResponse.VisitListPromotionStagesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListPromotions operation middleware
+func (sh *strictHandler) ListPromotions(w http.ResponseWriter, r *http.Request, params ListPromotionsParams) {
+	var request ListPromotionsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListPromotions(ctx, request.(ListPromotionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListPromotions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListPromotionsResponseObject); ok {
+		if err := validResponse.VisitListPromotionsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

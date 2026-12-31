@@ -50,9 +50,15 @@ const WithPullRequest = "pullRequest"
 type Content struct {
 	Place
 	Values
+	// FileChanges is every value that changes in Git, also those that follow from Values.
+	FileChanges []writeback.FileEdit `json:"fileChanges"`
 	// Rules are what was in force when the values were calculated.
 	Rules policies.Rules `json:"rules"`
-	Texts Texts          `json:"texts"`
+	// Edits are those of policies and of the override that can be the cause.
+	Edits []policies.Edit `json:"edits,omitempty"`
+	// RequesterUnknown is that of the request, so that nobody approves without having seen it.
+	RequesterUnknown bool  `json:"requesterUnknown,omitempty"`
+	Texts            Texts `json:"texts"`
 }
 
 // Place is where the values go, and how.
@@ -125,6 +131,77 @@ func ContentOf(w history.Workload, req *writeback.Request, rules policies.Rules,
 	return out, json.Unmarshal(encoded, &out)
 }
 
+// Bounds are those of a container in the policy of a VerticalPodAutoscaler.
+type Bounds struct {
+	Name       string                              `json:"name"`
+	Container  string                              `json:"container"`
+	MinAllowed *autoscalingv1alpha1.ResourceValues `json:"minAllowed,omitempty"`
+	MaxAllowed *autoscalingv1alpha1.ResourceValues `json:"maxAllowed,omitempty"`
+}
+
+// Bounds returns those that are written to VerticalPodAutoscalers, by name and container.
+func (c Content) Bounds() (all []Bounds) {
+	values := func(v *writer.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+		if v == nil {
+			return nil
+		}
+		return &autoscalingv1alpha1.ResourceValues{CPU: v.CPU, Memory: v.Memory}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.VPABounds)) {
+		for _, container := range slices.Sorted(maps.Keys(c.VPABounds[name])) {
+			b := c.VPABounds[name][container]
+			all = append(all, Bounds{Name: name, Container: container, MinAllowed: values(b.MinAllowed), MaxAllowed: values(b.MaxAllowed)})
+		}
+	}
+	return all
+}
+
+// Target is a cpu or memory target of a HorizontalPodAutoscaler or ScaledObject that is replaced.
+type Target struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Resource  string `json:"resource"`
+	Container string `json:"container,omitempty"`
+	// From are the values that are replaced where they are found.
+	From []autoscalingv1alpha1.TargetValue `json:"from"`
+	To   autoscalingv1alpha1.TargetValue   `json:"to"`
+}
+
+// Targets returns the scaling targets that are written.
+func (c Content) Targets() (all []Target) {
+	if c.Autoscaler == nil {
+		return nil
+	}
+	value := func(t writer.ScalingTarget) (v autoscalingv1alpha1.TargetValue) {
+		if v.AverageValue = t.Value; t.Value == nil {
+			v.AverageUtilization = &t.Utilization
+		}
+		return v
+	}
+	for _, e := range c.Autoscaler.Edits {
+		t := Target{
+			Kind: string(c.Autoscaler.Kind), Name: c.Autoscaler.Name, Resource: e.To.Resource, Container: e.To.Container,
+			From: []autoscalingv1alpha1.TargetValue{}, To: value(e.To),
+		}
+		for _, from := range e.From {
+			t.From = append(t.From, value(from))
+		}
+		all = append(all, t)
+	}
+	return all
+}
+
+// OtherNamespaces returns where something else than the workload changes too, which its namespace
+// doesn't cover. An empty one stands for the whole cluster, because nobody can tell where it is.
+func (c Content) OtherNamespaces() (all []string) {
+	for _, e := range c.FileChanges {
+		if o := e.OtherObject; o != nil && o.Namespace != c.Workload.Namespace && !slices.Contains(all, o.Namespace) {
+			all = append(all, o.Namespace)
+		}
+	}
+	return all
+}
+
 // Digest stands for everything in c but the texts.
 func (c Content) Digest() (string, error) {
 	c.Texts = Texts{}
@@ -136,8 +213,9 @@ func (c Content) Digest() (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-// Fill puts the values of c into req, in place of its own.
+// Fill puts the values of c into req, in place of its own. Nothing else is written then.
 func (c Content) Fill(req writeback.Request) writeback.Request {
+	req.Approved = append([]writeback.FileEdit{}, c.FileChanges...)
 	req.Updates, req.VPABounds, req.Autoscaler, req.AlignedResources = c.Updates, c.VPABounds, c.Autoscaler, c.AlignedResources
 	req.Title, req.Body, req.CommitMessage = c.Texts.Title, c.Texts.Body, c.Texts.CommitMessage
 	// Values that nobody has approved aren't corrected on the way.
@@ -216,7 +294,7 @@ func near(field string, a, b any, percent float64) bool {
 }
 
 func within(a, b, percent float64) bool {
-	return a == b || a != 0 && 100*math.Abs(b-a)/math.Abs(a) < percent
+	return a == b || a != 0 && 100*math.Abs(b-a)/math.Abs(a)+1e-9 < percent
 }
 
 // Unusable is why an approval or a request for one doesn't count any more.
@@ -236,6 +314,9 @@ var (
 	ErrEnded = errors.New("the change doesn't wait for a decision any more")
 	// ErrForbidden means that the person can't decide there.
 	ErrForbidden = errors.New("this needs the role approver for the workload")
+	// ErrForbiddenBeside means that the change also changes something else, where the person can't
+	// approve changes.
+	ErrForbiddenBeside = errors.New("this needs the role approver for everything that changes")
 	// ErrOwn means that somebody asked for the change who can't approve it therefore.
 	ErrOwn = errors.New("whoever asked for a change can't approve it")
 )

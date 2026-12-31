@@ -64,6 +64,7 @@ const (
 	queryPeakPodMemory  = "peakPodMemory"
 	queryUsageHistory   = "usageHistory"
 	queryUsageSeries    = "usageSeries"
+	queryCPULoad        = "cpuLoad"
 	querySampledSteps   = "sampledSteps"
 	queryReplicas       = "replicas"
 	queryScalingSignals = "scalingSignals"
@@ -130,6 +131,7 @@ var resultColumns = map[string][]string{
 	queryPeakPodMemory:  {columnContainer, columnValue},
 	queryUsageHistory:   {columnContainer, "ts", columnCPU, columnMem},
 	queryUsageSeries:    {"ts", columnValue, columnPods},
+	queryCPULoad:        {"ts", columnCPU},
 	querySampledSteps:   {"ts"},
 	queryReplicas:       {columnValue},
 	queryScalingSignals: {columnContainer, "cpu_p50", "cpu_max", "cpu_total_p50", "mem_p50", "mem_max", "mem_total_p50"},

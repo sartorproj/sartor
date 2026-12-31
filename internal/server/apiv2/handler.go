@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/sartorproj/sartor/api/openapi"
@@ -40,6 +41,9 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/checks"
+	"github.com/sartorproj/sartor/internal/messages"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -54,6 +58,8 @@ const answerTimeout = 12 * time.Second
 
 // maxBody is the largest body of a request.
 const maxBody = 64 << 10
+
+var notYet = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeInternal, Detail: "This server doesn't have this yet"}
 
 // Options configure the API.
 type Options struct {
@@ -73,7 +79,9 @@ type Options struct {
 	// Audit and Webhooks are nil without a database.
 	Audit    *audit.Log
 	Webhooks *webhook.Store
-	Version  string
+	// Integrations are those that this server has settings for, or nil if none are known.
+	Integrations *checks.Checks
+	Version      string
 	// SecretKeys tells whether there are API keys in the Kubernetes Secret, which can do everything.
 	SecretKeys bool
 	// SignIn is nil when people can't sign in.
@@ -87,6 +95,8 @@ type handler struct {
 	history *history.Reader
 	// policies is nil without a database.
 	policies *policies.Store
+	// messages is nil without a database.
+	messages *messages.Store
 	// rules and keys are nil without one too.
 	rules *accessrule.Store
 	keys  *apikey.Store
@@ -103,8 +113,12 @@ func New(o Options) http.Handler {
 
 func newHandler(o Options) *handler {
 	h := &handler{Options: o, listAge: maxListAge}
+	if h.Integrations == nil {
+		h.Integrations = checks.New(&integration.Set{}, o.Database, logr.Discard())
+	}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
+		h.messages = messages.NewStore(o.Database, h.Integrations.Set)
 		h.rules, h.keys = accessrule.NewStore(o.Database, o.SecretKeys || o.SignIn != nil), apikey.NewStore(o.Database)
 	}
 	if o.SignIn != nil {
@@ -124,6 +138,8 @@ func (h *handler) routes() http.Handler {
 		RequestErrorHandlerFunc: badRequest, ResponseErrorHandlerFunc: failed,
 	}), StdHTTPServerOptions{BaseURL: auth.PathV2, BaseRouter: mux, ErrorHandlerFunc: badRequest})
 
+	mux.HandleFunc("POST "+auth.PathReceivers+"{receiver}", h.receiveAlerts)
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, route := mux.Handler(r)
 		timeout := answerTimeout
@@ -134,13 +150,32 @@ func (h *handler) routes() http.Handler {
 		case exportRoute:
 			timeout = exportTimeout
 		}
+		limit := int64(maxBody)
+		if strings.HasPrefix(route, "POST "+auth.PathReceivers) {
+			limit = maxDelivery
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		r = r.WithContext(ctx)
-		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-		mux.ServeHTTP(w, r)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		mux.ServeHTTP(&answer{ResponseWriter: w}, r)
 	})
 }
+
+// answer knows whether an answer has begun, so that no other one follows. Answers have to call
+// WriteHeader before they write, because one that only writes isn't noticed.
+type answer struct {
+	http.ResponseWriter
+	begun bool
+}
+
+func (a *answer) WriteHeader(status int) {
+	a.begun = a.begun || status >= http.StatusOK
+	a.ResponseWriter.WriteHeader(status)
+}
+
+// Unwrap lets http.ResponseController find the connection.
+func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 func noRoute(mux *http.ServeMux, w http.ResponseWriter, r *http.Request) {
 	var allowed []string
@@ -174,6 +209,11 @@ func badRequest(w http.ResponseWriter, _ *http.Request, err error) {
 
 // failed answers with the error of an operation.
 func failed(w http.ResponseWriter, r *http.Request, err error) {
+	if a, ok := w.(*answer); ok && a.begun {
+		// Mostly the client has hung up.
+		log.FromContext(r.Context()).WithName("api").Info("Could not finish an answer", "path", r.URL.Path, "requestId", audit.RequestOf(r.Context()).ID, "reason", err.Error())
+		return
+	}
 	problem := asProblem(err)
 	if problem == nil {
 		problem = problemOf(r.Context(), err)
@@ -202,6 +242,10 @@ func problemOf(ctx context.Context, err error) *auth.Problem {
 		return invalid(err.Error())
 	case errors.Is(err, database.ErrUnavailable):
 		return databaseAway
+	case errors.Is(err, signin.ErrSession):
+		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeSignInRequired, Detail: "The session has ended"}
+	case errors.Is(err, signin.ErrToken):
+		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeTokenInvalid, Detail: "The personal token was revoked or has expired"}
 	case errors.Is(err, agents.ErrNotConnected):
 		return &auth.Problem{Status: http.StatusServiceUnavailable, Code: auth.CodeAgentUnavailable, Detail: err.Error()}
 	case errors.As(err, &source):
@@ -236,35 +280,20 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	if h.SignIn == nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "signIn", Reason: "People can't sign in, because the server was started without --sign-in-config"})
 	}
-	if h.Database == nil {
-		info.Missing = append(info.Missing,
-			MissingFeature{Feature: "apiKeys", Reason: "API keys with a role and an expiry date need a PostgreSQL database"},
-			MissingFeature{Feature: "longHistory", Reason: "Without a PostgreSQL database there is only as much history as the status of a Tailoring has room for"},
-			MissingFeature{Feature: "auditEvents", Reason: "Keeping who did what needs a PostgreSQL database"},
-			MissingFeature{Feature: "accessRules", Reason: "Access rules need a PostgreSQL database"},
-			MissingFeature{Feature: "webhooks", Reason: "Webhooks need a PostgreSQL database"},
-			MissingFeature{Feature: "policies", Reason: "Policies and overrides need a PostgreSQL database"},
-		)
-	} else if h.Webhooks == nil || !h.Webhooks.HasKey() {
-		info.Missing = append(info.Missing, MissingFeature{Feature: "webhooks", Reason: "Webhooks need a key to encrypt their secrets, in " + webhook.KeyVariable})
+	known := make([]string, 0, len(features))
+	for _, f := range features {
+		known = append(known, f.name)
+		if reason := f.missing(h); reason != "" {
+			info.Missing = append(info.Missing, MissingFeature{Feature: f.name, Reason: reason})
+		}
 	}
-	if !h.canApprove() {
-		info.Missing = append(info.Missing, MissingFeature{Feature: "approvals", Reason: "Nobody can approve changes, because people can't sign in"})
-	}
-	if h.Agents == nil {
-		info.Missing = append(info.Missing, MissingFeature{Feature: "agents", Reason: "Agents in other clusters can't connect, because the server has no certificate authority for them"})
-	}
-	if h.Fleet != nil && !h.Fleet.WriteToGit {
-		info.Missing = append(info.Missing, MissingFeature{Feature: "gitWriteback", Reason: "The server only recommends for the clusters with an agent, because it was started without --enable-git-writeback"})
-	}
+	slices.Sort(known)
+	info.Features = &known
 	if h.Fleet != nil && info.Database == DatabaseReady {
 		// The rest of the answer is worth more than this.
 		if late, err := h.Fleet.Late(ctx); err == nil && late != nil {
 			info.Problems = &[]ServerProblem{{Code: "analysesLate", Message: late.String()}}
 		}
-	}
-	if _, err := h.Service.Discovery(); err != nil {
-		info.Missing = append(info.Missing, MissingFeature{Feature: "discovery", Reason: "Workloads without a Tailoring aren't looked for: " + err.Error()})
 	}
 	return info, nil
 }

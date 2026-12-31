@@ -19,6 +19,7 @@ package fleet
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -43,6 +44,13 @@ import (
 type foundError struct{ *engine.NotAllowedError }
 
 func (e foundError) Unwrap() error { return e.NotAllowedError }
+
+// outdated tells whether err means that the next analysis has to decide again at once.
+func outdated(err error) bool {
+	var found foundError
+	var refused *engine.NotAllowedError
+	return errors.As(err, &found) || errors.As(err, &refused) && refused.Outdated
+}
 
 // compare makes sure that the result was compared with Git before the first write.
 // What it finds is in the status of t afterwards, and can call for another decision.

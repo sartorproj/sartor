@@ -174,6 +174,24 @@ func (d *DB) repair(err error) {
 // Ready tells whether Prepare is done.
 func (d *DB) Ready() bool { return d.ready.Load() }
 
+type checkKey struct{}
+
+// WithCheck returns a ctx with which InTx only commits when check has no error. A nil check
+// removes the one that ctx has. check is the last in each transaction. A transaction that changes
+// what check locks, or what is locked after it by whoever ends sessions, such as webhooks for the
+// audit event, calls CheckIn before that. Otherwise the two can wait for each other.
+func WithCheck(ctx context.Context, check func(context.Context, pgx.Tx) error) context.Context {
+	return context.WithValue(ctx, checkKey{}, check)
+}
+
+// CheckIn does the check of ctx, if there is one.
+func CheckIn(ctx context.Context, tx pgx.Tx) error {
+	if check, _ := ctx.Value(checkKey{}).(func(context.Context, pgx.Tx) error); check != nil {
+		return check(ctx, tx)
+	}
+	return nil
+}
+
 // InTx runs fn in a transaction, which is committed when fn returns no error.
 // Its errors are ErrUnavailable when the database is the problem.
 func (d *DB) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -182,7 +200,12 @@ func (d *DB) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	return d.classify(pgx.BeginFunc(ctx, d.pool, fn))
+	return d.classify(pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return CheckIn(ctx, tx)
+	}))
 }
 
 // Ping asks the database whether it is there.

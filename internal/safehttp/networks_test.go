@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package webhook
+package safehttp
 
 import (
 	"context"
@@ -31,7 +31,41 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/dns/dnsmessage"
 )
+
+// fakeDNS returns a resolver that gets the IPv4 address of every name from answer.
+func fakeDNS(t *testing.T, answer func() string) *net.Resolver {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	go func() {
+		buffer := make([]byte, 1500)
+		for {
+			n, from, err := conn.ReadFrom(buffer)
+			if err != nil {
+				return
+			}
+			var m dnsmessage.Message
+			if m.Unpack(buffer[:n]) != nil {
+				continue
+			}
+			m.Response, m.Additionals = true, nil
+			if q := m.Questions[0]; q.Type == dnsmessage.TypeA {
+				m.Answers = []dnsmessage.Resource{{
+					Header: dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: q.Class},
+					Body:   &dnsmessage.AResource{A: [4]byte(net.ParseIP(answer()).To4())},
+				}}
+			}
+			packed, _ := m.Pack()
+			_, _ = conn.WriteTo(packed, from)
+		}
+	}()
+	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "udp", conn.LocalAddr().String())
+	}}
+}
 
 func networks(t *testing.T, list string) []netip.Prefix {
 	t.Helper()
@@ -76,11 +110,11 @@ func TestNetworks_Permit(t *testing.T) {
 		"255.255.255.255":        {false, true},
 		"2002:7f00:1::":          {false, true},
 	} {
-		assert.Equal(t, want.byDefault, Networks{}.permit(netip.MustParseAddr(address), schemeHTTPS), address)
-		assert.Equal(t, want.allowed, private.permit(netip.MustParseAddr(address), schemeHTTPS), address)
-		assert.False(t, Networks{}.permit(netip.MustParseAddr(address), schemeHTTP), address)
+		assert.Equal(t, want.byDefault, Networks{}.Permits(netip.MustParseAddr(address), schemeHTTPS), address)
+		assert.Equal(t, want.allowed, private.Permits(netip.MustParseAddr(address), schemeHTTPS), address)
+		assert.False(t, Networks{}.Permits(netip.MustParseAddr(address), schemeHTTP), address)
 	}
-	assert.False(t, Networks{}.permit(netip.Addr{}, schemeHTTPS))
+	assert.False(t, Networks{}.Permits(netip.Addr{}, schemeHTTPS))
 }
 
 func TestParseNetworks(t *testing.T) {
@@ -96,52 +130,67 @@ func TestParseURL(t *testing.T) {
 	loopback := Networks{Allowed: networks(t, "127.0.0.0/8")}
 	for raw, want := range map[string]struct {
 		networks Networks
-		problem  string
+		problem  error
 	}{
 		"https://hooks.example.com/a?b=hunter2":                    {},
 		"https://8.8.8.8":                                          {},
-		"http://hooks.example.com/hunter2":                         {Networks{}, "https://"},
-		"http://receiver:8080/":                                    {loopback, ""},
-		"http://127.0.0.1/hunter2":                                 {loopback, ""},
-		"https://127.0.0.1/hunter2":                                {Networks{}, "can't be sent to this address"},
-		"https://[::1]/hunter2":                                    {Networks{}, "can't be sent to this address"},
-		"https://[fe80::1%25eth0]/hunter2":                         {loopback, "can't be sent to this address"},
-		"https://169.254.169.254/hunter2":                          {loopback, "can't be sent to this address"},
-		"http://8.8.8.8/hunter2":                                   {loopback, "can't be sent to this address"},
-		"https://user:hunter2@example.com":                         {Networks{}, "user, a password"},
-		"https://example.com/#hunter2":                             {Networks{}, "fragment"},
-		"ftp://example.com/hunter2":                                {Networks{}, "https://"},
-		"hunter2":                                                  {Networks{}, "can't be read"},
-		"https:hunter2":                                            {Networks{}, "can't be read"},
-		"https:///hunter2":                                         {Networks{}, "can't be read"},
-		"https://exa mple.com/hunter2":                             {Networks{}, "can't be read"},
-		"https://example.com/" + strings.Repeat("hunter2", maxURL): {Networks{}, "longer than"},
+		"http://hooks.example.com/hunter2":                         {Networks{}, ErrUnencrypted},
+		"http://receiver:8080/":                                    {loopback, nil},
+		"http://127.0.0.1/hunter2":                                 {loopback, nil},
+		"https://127.0.0.1/hunter2":                                {Networks{}, ErrAddress},
+		"https://[::1]/hunter2":                                    {Networks{}, ErrAddress},
+		"https://[fe80::1%25eth0]/hunter2":                         {loopback, ErrAddress},
+		"https://169.254.169.254/hunter2":                          {loopback, ErrAddress},
+		"http://8.8.8.8/hunter2":                                   {loopback, ErrAddress},
+		"https://user:hunter2@example.com":                         {Networks{}, ErrURLParts},
+		"https://example.com/#hunter2":                             {Networks{}, ErrURLParts},
+		"ftp://example.com/hunter2":                                {Networks{}, ErrScheme},
+		"hunter2":                                                  {Networks{}, ErrURL},
+		"https:hunter2":                                            {Networks{}, ErrURL},
+		"https:///hunter2":                                         {Networks{}, ErrURL},
+		"https://exa mple.com/hunter2":                             {Networks{}, ErrURL},
+		"https://example.com/" + strings.Repeat("hunter2", MaxURL): {Networks{}, ErrURLTooLong},
 	} {
-		_, err := want.networks.parseURL(raw)
-		if want.problem == "" {
+		_, err := want.networks.ParseURL(raw)
+		if want.problem == nil {
 			require.NoError(t, err, raw)
 			continue
 		}
-		require.ErrorContains(t, err, want.problem, raw)
+		require.ErrorIs(t, err, want.problem, raw)
 		assert.NotContains(t, err.Error(), "hunter2")
 	}
 }
 
 func TestClient_ChecksTheNameEveryTime(t *testing.T) {
 	seen := map[string]int{}
-	serve := func(address string) string {
+	start := func(address string) (string, *http.Server, error) {
 		listener, err := net.Listen("tcp", address)
-		require.NoError(t, err)
+		if err != nil {
+			return "", nil, err
+		}
 		server := &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			seen[r.Context().Value(http.LocalAddrContextKey).(net.Addr).String()]++
 		})} //nolint:gosec // a test
 		go func() { _ = server.Serve(listener) }()
 		t.Cleanup(func() { _ = server.Close() })
-		return listener.Addr().String()
+		return listener.Addr().String(), server, nil
 	}
-	public := serve("127.0.0.2:0")
-	_, port, _ := net.SplitHostPort(public)
-	internal := serve("127.0.0.1:" + port)
+	// Both servers need the same port at two addresses. Another test binary can
+	// take that port in between, so try again with a fresh port when that happens.
+	var public, internal, port string
+	for range 50 {
+		var server *http.Server
+		var err error
+		public, server, err = start("127.0.0.2:0")
+		require.NoError(t, err)
+		_, port, _ = net.SplitHostPort(public)
+		if internal, _, err = start("127.0.0.1:" + port); err == nil {
+			break
+		}
+		_ = server.Close()
+		internal = ""
+	}
+	require.NotEmpty(t, internal, "the port was taken every time")
 
 	answers := []string{"127.0.0.2", "127.0.0.1", "169.254.169.254"}
 	resolver := fakeDNS(t, func() string {
@@ -150,7 +199,7 @@ func TestClient_ChecksTheNameEveryTime(t *testing.T) {
 		}
 		return answers[0]
 	})
-	client := Networks{Allowed: networks(t, "127.0.0.2")}.client(schemeHTTP, resolver)
+	client := Networks{Allowed: networks(t, "127.0.0.2")}.HTTPClient(schemeHTTP, resolver)
 	send := func() error {
 		answer, err := client.Get("http://rebind.example.com:" + port)
 		if err == nil {
@@ -159,14 +208,14 @@ func TestClient_ChecksTheNameEveryTime(t *testing.T) {
 		return err
 	}
 	require.NoError(t, send())
-	require.ErrorIs(t, send(), errRefusedAddress)
-	require.ErrorIs(t, send(), errRefusedAddress)
+	require.ErrorIs(t, send(), ErrAddress)
+	require.ErrorIs(t, send(), ErrAddress)
 	assert.Equal(t, map[string]int{public: 1}, seen, internal)
 }
 
 func TestDescribe(t *testing.T) {
 	for want, err := range map[string]error{
-		"The address isn't allowed":               &net.OpError{Err: errRefusedAddress},
+		"The address isn't allowed":               &net.OpError{Err: ErrAddress},
 		"There was no answer within 10s":          context.DeadlineExceeded,
 		"The name of the host can't be looked up": &net.DNSError{Name: "secret"},
 		"The certificate isn't valid":             &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}},
@@ -174,6 +223,6 @@ func TestDescribe(t *testing.T) {
 		"The connection was refused":              &net.OpError{Err: syscall.ECONNREFUSED},
 		"The connection failed":                   errors.New("secret"),
 	} {
-		assert.Equal(t, want, describe(fmt.Errorf("secret: %w", err)))
+		assert.Equal(t, want, Describe(fmt.Errorf("secret: %w", err)))
 	}
 }

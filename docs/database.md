@@ -74,11 +74,15 @@ server secrets create --database-password sartor-system/sartor-postgresql --encr
 
 **Updates.** Update as usual. A migration only adds to the tables what the previous version can ignore, so replicas of both versions work during a rollout. A server that is too old for the tables stops with an error.
 
+**Forecasts of the load.** Where the [forecast](configuration.md#forecasting-the-load) is on, each workload needs about 3 KB for the last one, and about 50 KB for the daily checks after 90 days. Older checks are deleted.
+
 **Backup.** Back it up like any other database, and keep [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) somewhere else. After a restore, check the API keys and access rules: a key that was revoked after the backup is valid again. Recommendations and pull requests that are still in the status of a Tailoring are copied again.
 
 For clusters with an [agent](agent.md), Sartor notices by itself that the database is older than what it did last. Such a cluster has the problem `databaseRestored`. Sartor then compares each of its Tailorings with Git, and writes nothing for one before that. Pull requests that were opened, merged or closed after the backup, also with `sartor-ignore`, are found that way. For each branch, Sartor finds only the last pull request. If several were opened after the backup, the earlier ones are missing in `/changes`. Those it finds get a new id, and which values they changed isn't known. The problem goes away by itself when everything is compared, which needs `--enable-analysis` and access to Git. If Git can't be read, Sartor tries again, at the latest after 10 minutes, and the problem stays. The log of the server then names the Tailoring (`Job failed` with `track-pull-request`). Tailorings that are paused don't count. Policies, overrides and revoked certificates are those of the backup.
 
 It can't notice this if the agent was reinstalled without its Secret `sartor-agent-identity`, or is older than the server. An agent that registered after the backup needs a new token.
+
+With [sign-in](sign-in.md#after-a-restore), run `server sessions end-all` after a restore.
 
 **Going back.** Remove `SARTOR_DATABASE_URL`. The keys in the database stop working then. If there are no keys in the Secret either, the API is open again.
 
@@ -114,7 +118,7 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdef
 - **The first key turns authentication on,** and so do [agents](agent.md). From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
 - **A revoked or expired key** is refused at once by all replicas.
 - **The last admin key** isn't revoked unless you add `--allow-no-admin`, because nobody could manage access over the API then. If it has leaked, create another one first, or use the flag: `server keys create` works without a key. This counts keys in the database with the role `admin` for all clusters, not those in the Secret, which the command doesn't know.
-- **A key for some clusters or namespaces** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out everything else, also in totals, and `coverage` says that a total isn't for everything. A namespace it isn't for looks like one that doesn't exist. The API v1 answers `403`, and so do costs, which OpenCost knows by other names.
+- **A key for some clusters or namespaces** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out everything else, also in totals, and `coverage` says that a total isn't for everything. A namespace it isn't for looks like one that doesn't exist. The API v1 answers `403`, and so do costs, which OpenCost knows by other names. For a key for some namespaces, so does [what keeps nodes from being removed](consolidation.md).
 - **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.
 - **A proxy that adds a key to requests** can limit it with the header `X-Sartor-Max-Role: viewer`. The header can only take rights away. Make the proxy overwrite one that the client sent.
 

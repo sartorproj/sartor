@@ -8,7 +8,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 
 | | |
 |---|---|
-| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods |
+| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, and with [`--measure-pod-starts`](#start-times-of-pods) pods |
 | **Never sends** | Environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
 | **Writes** | The status of Tailorings. The server can't make it change a workload. With [`--apply-namespaces`](#changes-of-running-pods) also the CPU and memory of pods |
 
@@ -16,7 +16,7 @@ With `--enable-oom-patching`, the agent also raises memory limits after OOM kill
 
 ### Nodes and pods
 
-With `--collect-nodes`, the agent also sends what decides whether a node can be emptied. It is off by default, needs a server that knows it, and nothing shows the result yet. The agent reads these every 10 minutes and sends them as one snapshot, of which the server keeps the last one:
+With `--collect-nodes`, the agent also sends what decides whether a node can be emptied. The server then shows [what keeps nodes from being removed](consolidation.md), and what they cost. It is off by default and needs a server that knows it. The agent reads these every 10 minutes and sends them as one snapshot, of which the server keeps the last one:
 
 | Kind | What is sent |
 |------|--------------|
@@ -39,7 +39,15 @@ Apply this file by itself: it has a Role in `kube-system`, which the kustomizati
 
 **Without some of the permissions,** the agent sends the rest, and the server lists the missing ones in `missingCollectors` of the cluster in the [API v2](api-v2.md). It can't send anything without `pods` and `nodes`. It looks for new permissions every 5 to 10 minutes, without a restart. If the Cluster Autoscaler has another namespace or `--status-config-map-name`, the Role must name that ConfigMap instead.
 
-When it is turned off, the server deletes the snapshot. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB.
+When it is turned off, the server deletes the snapshot and the report. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB. The report adds about 30 KiB for 500 nodes and 260 KiB for 5,000.
+
+### Start times of pods
+
+With `--measure-pod-starts`, the agent measures how long new pods take from their creation until they are ready, and which of them had to wait for a node. The [forecast of the load](configuration.md#forecasting-the-load) uses that to know how early pods have to start. It is off by default.
+
+The agent measures Deployments and StatefulSets that a ScaledObject scales. Only pods that are added to running ones count, not those of a rollout. It sends the times of the last 50 starts of each workload, and nothing else about the pods. The server uses those of the last 30 days.
+
+To turn it on, uncomment `pod_starts_role.yaml` in `config/agent/kustomization.yaml`, and add `--measure-pod-starts` to the arguments of the agent. The role lets it read all pods.
 
 ### Changes of running pods
 
@@ -261,6 +269,7 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--target-kinds-config` | | [Your own target kinds](target-kinds.md). Add them to the permissions of the agent too |
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
+| `--measure-pod-starts` | `false` | Measure [how long new pods take to be ready](#start-times-of-pods). Needs `config/agent/pod_starts_role.yaml` |
 | `--apply-namespaces` and other `--apply-` flags | | See [Changes of running pods](#changes-of-running-pods) |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 

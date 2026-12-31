@@ -281,7 +281,7 @@ func (s *Service) refuse(ctx context.Context, c *state, p *provider, done, code 
 		s.log.Info("An identity provider can't be used at the moment", "provider", p.ID, "error", reason)
 	} else {
 		s.log.V(1).Info("Somebody couldn't sign in", "provider", p.ID, "code", code, "error", reason, "requestId", audit.RequestOf(ctx).ID)
-		s.audit.SignInRefused(ctx, reason, map[string]any{detailProvider: p.ID, "code": code})
+		s.audit.SignInRefused(ctx, detailProvider, reason, map[string]any{detailProvider: p.ID, "code": code})
 	}
 	next := Redirect{Location: c.PublicURL + "/sign-in?" + url.Values{"error": {code}, detailProvider: {p.ID}}.Encode()}
 	if done != "" {
@@ -294,7 +294,7 @@ func (s *Service) refuse(ctx context.Context, c *state, p *provider, done, code 
 func (s *Service) Recover(r *http.Request, key string) (*http.Cookie, error) {
 	secret, err := s.recover(r.Context(), key, s.oldSession(r))
 	if errors.Is(err, ErrRecoveryKey) || errors.Is(err, ErrAttempts) {
-		s.audit.SignInRefused(r.Context(), err.Error(), map[string]any{"recovery": true})
+		s.audit.SignInRefused(r.Context(), CredentialRecovery, err.Error(), map[string]any{"recovery": true})
 	}
 	if err != nil {
 		return nil, err

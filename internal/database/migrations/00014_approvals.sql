@@ -35,6 +35,29 @@ CREATE INDEX approvals_change ON approvals (change_id, id DESC);
 CREATE INDEX approvals_rejected ON approvals (workload_id, decided_at DESC) WHERE state = 'rejected';
 CREATE INDEX approvals_workload ON approvals (workload_id);
 
+-- Who edited policies and overrides that were replaced or deleted lately. They can't approve
+-- what comes of it.
+CREATE TABLE former_rules (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    -- Empty for an override.
+    policy      text COLLATE "C" NOT NULL,
+    -- What a policy selected.
+    scope       jsonb,
+    -- What an override was for.
+    workload    jsonb,
+    edited_at   timestamptz NOT NULL,
+    edited_by   jsonb NOT NULL,
+    replaced_at timestamptz NOT NULL DEFAULT now(),
+    replaced_by jsonb NOT NULL,
+    deleted     boolean NOT NULL,
+    CHECK ((scope IS NULL) <> (workload IS NULL))
+);
+CREATE INDEX former_rules_replaced_at ON former_rules (replaced_at);
+
+ALTER TABLE sign_in
+    -- Approvals that were given before this and weren't used don't count.
+    ADD COLUMN approvals_ended_at timestamptz;
+
 ALTER TABLE change_proposals
     -- Nothing was written yet, because somebody has to approve it first.
     ADD COLUMN held boolean NOT NULL DEFAULT false;

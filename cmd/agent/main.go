@@ -76,7 +76,7 @@ type flags struct {
 	prometheusURL, prometheusCredentials string
 	clickhouseConfig, clickhouseCreds    string
 	prometheusInsecure, oomPatching      bool
-	collectNodes                         bool
+	collectNodes, measurePodStarts       bool
 	applyNamespaces                      string
 	applyFloor, applyCeiling             string
 	applyMaxDecrease                     int
@@ -121,6 +121,9 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.collectNodes, "collect-nodes", false,
 		"If set, send the nodes, the pods with what decides where they can run, disruption budgets, volumes and "+
 			"the settings of the node autoscaler every 10 minutes. Requires the permissions in nodes_role.yaml.")
+	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
+		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
+			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
 	fs.StringVar(&f.applyNamespaces, "apply-namespaces", "",
 		"The namespaces, separated by commas, in which the server may ask for other CPU and memory of pods without a change "+
 			"in Git. Empty means nowhere. Requires Kubernetes 1.36, the policy in apply_policy.yaml with the same "+
@@ -174,6 +177,9 @@ func (f *flags) options() (agent.Options, error) {
 		return o, fmt.Errorf("--%s: %w", targetkind.ConfigFlag, err)
 	}
 	o.Collectors = collect.All(kinds)
+	if f.measurePodStarts {
+		o.Collectors = append(o.Collectors, collect.StartsOf(o.Collectors))
+	}
 	if f.prometheusURL != "" && f.clickhouseConfig != "" {
 		return o, errors.New("--prometheus-url and --clickhouse-config can't both be set")
 	}

@@ -29,6 +29,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/policies"
 )
@@ -118,16 +119,19 @@ func Of(ctx context.Context, db *database.DB, changes []string) (map[string]*Req
 	return found, err
 }
 
-// RequestersOf returns who asks for a change now: by, unless that is Sartor itself, and who
-// last edited the override o, which can be nil. An API key counts for the person who created it.
-func RequestersOf(ctx context.Context, tx pgx.Tx, by actor.Actor, o *policies.Used) (r Requesters, err error) {
-	all := []actor.Actor{by}
-	if o != nil {
-		all = append(all, o.UpdatedBy)
+// ByItself tells whether a is Sartor itself, and not somebody who used it.
+func ByItself(a actor.Actor) bool { return a.Kind == actor.System && a.Origin == "" }
+
+// RequestersOf returns who asks for a change now: by, unless that is Sartor itself, and whoever
+// made these edits. An API key counts for the person who created it.
+func RequestersOf(ctx context.Context, tx pgx.Tx, by actor.Actor, edits []policies.Edit) (r Requesters, err error) {
+	all := append(make([]actor.Actor, 0, 1+len(edits)), by)
+	for _, e := range edits {
+		all = append(all, e.By)
 	}
 	for _, a := range all {
 		switch {
-		case a.Kind == actor.System && a.Origin == "":
+		case ByItself(a):
 			continue // Sartor proposes it on its own.
 		case a.Kind == actor.Person && a.ID != "":
 			r.add(a)
@@ -173,19 +177,27 @@ func (r Requesters) Include(person string) bool {
 	return slices.ContainsFunc(r.Actors, func(a actor.Actor) bool { return a.Kind == actor.Person && a.ID == person })
 }
 
-// Join adds others to those who asked for r, which is pending.
+// Join adds others to those who asked for r, which is pending. When nobody knows who one of them
+// is, whoever has looked at r before has to look at it again: it gets another digest.
 func (r *Request) Join(ctx context.Context, tx pgx.Tx, others Requesters) error {
 	all := r.And(others)
 	if len(all.Actors) == len(r.Actors) && all.Unknown == r.Unknown {
 		return nil
 	}
-	_, err := tx.Exec(ctx, "UPDATE approvals SET requesters = $2, requester_unknown = $3 WHERE id = $1", r.ID, all.Actors, all.Unknown)
-	r.Requesters = all
+	r.Requesters, r.Content.RequesterUnknown = all, all.Unknown
+	digest, err := r.Content.Digest()
+	if err != nil {
+		return err
+	}
+	r.Digest = digest
+	_, err = tx.Exec(ctx, "UPDATE approvals SET requesters = $2, requester_unknown = $3, content = $4, digest = $5 WHERE id = $1",
+		r.ID, all.Actors, all.Unknown, r.Content, r.Digest)
 	return err
 }
 
 // Ask makes a new request for the change c, whose former one has to be over, and records it.
 func Ask(ctx context.Context, tx pgx.Tx, c *history.Change, content Content, by Requesters, terms policies.Approval) (*Request, error) {
+	content.RequesterUnknown = by.Unknown
 	digest, err := content.Digest()
 	if err != nil {
 		return nil, err
@@ -214,10 +226,28 @@ func (r *Request) details() map[string]any {
 			names = append(names, p.Name)
 		}
 	}
-	return map[string]any{
-		"digest": r.Digest, "applyWith": r.Content.ApplyWith, "repository": r.Content.Repository, "branch": r.Content.BaseBranch, "path": r.Content.Path,
-		"requesters": r.Actors, "requesterUnknown": r.Unknown, "allowSelf": r.AllowSelf, "policies": names,
+	c := r.Content
+	details := map[string]any{
+		"digest": r.Digest, "applyWith": c.ApplyWith, "repository": c.Repository, "branch": c.BaseBranch, "path": c.Path, "headBranch": c.Branch,
+		"requesters": r.Actors, "requesterUnknown": r.Unknown, "allowSelf": r.AllowSelf, "policies": names, "ruleChanges": c.Edits,
+		"fileChanges": append([]writeback.FileEdit{}, c.FileChanges...),
 	}
+	if c.Edits == nil {
+		details["ruleChanges"] = []policies.Edit{}
+	}
+	if c.HelmValuePath != "" {
+		details["helmValuePath"] = c.HelmValuePath
+	}
+	if len(c.ContainerPaths) > 0 {
+		details["containerPaths"] = c.ContainerPaths
+	}
+	if bounds := c.Bounds(); len(bounds) > 0 {
+		details["verticalPodAutoscalers"] = bounds
+	}
+	if edits := c.Targets(); len(edits) > 0 {
+		details["scalingTargets"] = edits
+	}
+	return details
 }
 
 func (r *Request) record(ctx context.Context, tx pgx.Tx, c *history.Change, action audit.Action, details map[string]any) error {
@@ -247,19 +277,31 @@ type People interface {
 	May(ctx context.Context, tx pgx.Tx, user string, a access.Action, cluster, namespace string) (bool, error)
 }
 
+// mayBeside tells whether a person can approve what c changes outside of the namespace of its workload.
+func mayBeside(ctx context.Context, tx pgx.Tx, people People, person string, c Content) (bool, error) {
+	for _, namespace := range c.OtherNamespaces() {
+		if may, err := people.May(ctx, tx, person, access.Approve, c.Workload.Cluster, namespace); err != nil || !may {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+const revokedMessage = "All sessions were ended after the approval was given, for example because the database was restored from a backup"
+
 // Check returns why the approval r can't be used now, as an *Unusable. Its content and the rules
 // have to be compared too. Whoever takes the right to approve away from now on waits for tx.
 func (r *Request) Check(ctx context.Context, tx pgx.Tx, people People) error {
 	if r.DecidedAt == nil || r.State != Approved && r.State != Used {
 		return errors.New("nobody has approved the change")
 	}
-	var expired, restored bool
-	err := tx.QueryRow(ctx, "SELECT $1 <= now(), COALESCE((SELECT restored_at >= $2 FROM sign_in), false)", r.ExpiresAt, *r.DecidedAt).Scan(&expired, &restored)
+	var expired, revoked bool
+	err := tx.QueryRow(ctx, "SELECT $1 <= now(), COALESCE((SELECT approvals_ended_at >= $2 FROM sign_in), false)", r.ExpiresAt, *r.DecidedAt).Scan(&expired, &revoked)
 	if err != nil {
 		return err
 	}
-	if restored {
-		return &Unusable{Ended, "The database was restored from a backup after the approval was given"}
+	if revoked {
+		return &Unusable{Ended, revokedMessage}
 	}
 	if expired {
 		return &Unusable{Expired, "The approval wasn't used in time"}
@@ -271,6 +313,12 @@ func (r *Request) Check(ctx context.Context, tx pgx.Tx, people People) error {
 	}
 	if !may {
 		return &Unusable{Ended, fmt.Sprintf("%s, who approved the change, can't approve changes there any more", r.DecidedBy.Name)}
+	}
+	if may, err = mayBeside(ctx, tx, people, r.DecidedByID, r.Content); err != nil {
+		return err
+	}
+	if !may {
+		return &Unusable{Ended, fmt.Sprintf("%s, who approved the change, can't approve everything that it changes any more", r.DecidedBy.Name)}
 	}
 	digest, err := r.Content.Digest()
 	if err != nil {
@@ -382,6 +430,14 @@ func Decide(ctx context.Context, db *database.DB, people People, d Decision) err
 		if d.Approve && !r.AllowSelf && r.Include(d.Person) {
 			return ErrOwn
 		}
+		if d.Approve {
+			if may, err = mayBeside(ctx, tx, people, d.Person, r.Content); err != nil {
+				return err
+			}
+			if !may {
+				return ErrForbiddenBeside
+			}
+		}
 		by := actor.From(ctx)
 		details := r.details()
 		if d.Comment != "" {
@@ -412,7 +468,7 @@ func Decide(ctx context.Context, db *database.DB, people People, d Decision) err
 }
 
 // Sweep ends the open requests whose time is over, whose change is gone, or that were approved
-// before the database was restored from a backup. Their changes are given up.
+// before all sessions were ended. Their changes are given up.
 func Sweep(ctx context.Context, db *database.DB) error {
 	var changes []string
 	err := db.Query(ctx, func(rows pgx.Rows) error {
@@ -422,12 +478,12 @@ func Sweep(ctx context.Context, db *database.DB) error {
 		return err
 	}, `SELECT change_id FROM approvals a WHERE state IN ('pending', 'approved') AND (expires_at <= now()
 			OR NOT EXISTS (SELECT FROM change_proposals WHERE id = a.change_id)
-			OR state = 'approved' AND decided_at <= (SELECT restored_at FROM sign_in))
+			OR state = 'approved' AND decided_at <= (SELECT approvals_ended_at FROM sign_in))
 		ORDER BY id LIMIT 500`)
 	for _, id := range changes {
 		err = errors.Join(err, GiveUp(ctx, db, id, func(tx pgx.Tx, r *Request, proposed bool) (*Unusable, error) {
-			var over, restored bool
-			err := tx.QueryRow(ctx, "SELECT $1 <= now(), $2::timestamptz <= (SELECT restored_at FROM sign_in) IS TRUE", r.ExpiresAt, r.DecidedAt).Scan(&over, &restored)
+			var over, revoked bool
+			err := tx.QueryRow(ctx, "SELECT $1 <= now(), $2::timestamptz <= (SELECT approvals_ended_at FROM sign_in) IS TRUE", r.ExpiresAt, r.DecidedAt).Scan(&over, &revoked)
 			switch {
 			case err != nil:
 				return nil, err
@@ -437,8 +493,8 @@ func Sweep(ctx context.Context, db *database.DB) error {
 				return &Unusable{Expired, "Nobody decided about the change in time"}, nil
 			case over:
 				return &Unusable{Expired, "The approval wasn't used in time"}, nil
-			case restored && r.State == Approved:
-				return &Unusable{Ended, "The database was restored from a backup after the approval was given"}, nil
+			case revoked && r.State == Approved:
+				return &Unusable{Ended, revokedMessage}, nil
 			}
 			return nil, nil
 		}))
@@ -477,7 +533,8 @@ type Due struct {
 }
 
 // Claim returns approved changes that nobody has tried to apply for a while, for the clusters
-// with these ids.
+// with these ids. Those whose write has failed are among them, less and less often, as long as
+// the approval would count.
 func Claim(ctx context.Context, db *database.DB, clusters []int64, again time.Duration, limit int) (due []Due, err error) {
 	err = db.Query(ctx, func(rows pgx.Rows) error {
 		var d Due
@@ -489,11 +546,12 @@ func Claim(ctx context.Context, db *database.DB, clusters []int64, again time.Du
 	}, `WITH due AS (
 			SELECT a.id, p.id AS change, p.tailoring_cluster, j.kind, j.key, p.requested_by
 			FROM approvals a JOIN change_proposals p ON p.id = a.change_id JOIN jobs j ON j.id = p.job_id
-			WHERE a.state = 'approved' AND a.try_at <= now() AND a.expires_at > now() AND j.cluster_id = ANY($1)
+			WHERE (a.state = 'approved' OR a.state = 'used' AND NOT p.held AND NOT EXISTS (
+					SELECT FROM approvals n WHERE n.change_id = a.change_id AND n.id > a.id)) AND a.try_at <= now() AND a.expires_at > now() AND j.cluster_id = ANY($1)
 				AND (j.leased_until IS NULL OR j.leased_until <= now())
 			ORDER BY a.decided_at LIMIT $3 FOR UPDATE OF a SKIP LOCKED
 		)
-		UPDATE approvals a SET try_at = now() + $2::interval FROM due WHERE a.id = due.id
+		UPDATE approvals a SET try_at = now() + GREATEST($2::interval, (now() - a.ended_at) / 2) FROM due WHERE a.id = due.id
 		RETURNING due.change, due.tailoring_cluster, due.kind, due.key, due.requested_by`, clusters, again, limit)
 	return due, err
 }

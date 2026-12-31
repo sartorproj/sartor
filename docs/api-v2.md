@@ -10,7 +10,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 
 | Path | Returns |
 |------|---------|
-| `/server-info` | Version, state of the database, who the caller is and [what it may do](database.md#access-rules), what isn't available and why, and whether [analyses are late](agent.md#recommendations) |
+| `/server-info` | Version, state of the database, who the caller is and [what it may do](database.md#access-rules), which `features` this version has, which of them are `missing` here and why, and whether [analyses are late](agent.md#recommendations) |
 | `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads and open pull requests, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
 | `POST /clusters` | Adds a cluster, and returns a token and the commands that [connect](agent.md#connect-a-cluster) its agent |
 | `POST /clusters/{cluster}/bootstrap-tokens` | Another token for a cluster |
@@ -19,6 +19,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `…/recommendation` | Current and recommended requests and limits, the p95 and p99 usage behind them, and how they were calculated. `applicable` says whether they can be written to Git, or `notApplicableReason` why not |
 | `…/history` | One recommendation for each day |
 | `…/metrics`, `…/forecast` | Usage of a container, measured and expected |
+| `…/scaling-forecast` | The [forecast of the cpu load](configuration.md#forecasting-the-load) of all pods together, the pods it needs, the load of the day before, and the checks of the last 90 days. Empty unless it is turned on |
 | `…/effective-settings` | The [settings](policies.md#what-wins) of a workload, where each value comes from, and what stops pull requests |
 | `…/override`, `/overrides` | [Overrides](policies.md#overrides). `PUT` creates or changes one, `DELETE` removes it |
 | `POST …/override:preview` | What an override would change |
@@ -30,10 +31,13 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The same analytics as in the API v1, for all or some clusters and namespaces |
 | `/discovery` | The last scan of each cluster, which also covers workloads without a Tailoring: totals, prices, warnings and GPUs |
 | `/discovery/workloads`, `/discovery/skipped` | The workloads of the scans, and those that could not be analyzed |
+| `/consolidation`, `/consolidation/blockers`, `/consolidation/nodes` | [What keeps nodes from being removed](consolidation.md), and what they cost, for clusters whose agent has `--collect-nodes` |
 | `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
 | `/strategies`, `/strategies/{name}` | Strategies and their parameters |
 | `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |
-| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials |
+| `/integrations`, `/integrations/{integration}` | The services that Sartor can work with, such as sources of metrics: which are set up, where, and whether they work. Settings are only `set` or not, and never have a value |
+| `POST /integrations/{integration}/test` | Asks the service now. Needs the role `admin` for all clusters |
+| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials. When the server analyzes, `metricsSource` also says who checked the metrics and how it is in each cluster, and has no `connected` as long as nobody knows. `gitProvider` has the [reason](configuration.md#without-a-controller) why pull requests can't be opened |
 | `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
 | `/audit-events:export` | All of them that match, as JSON lines or CSV |
 | `/api-keys` | The [API keys](database.md#api-keys) in the database, without the keys themselves |
@@ -43,6 +47,9 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
 | `/webhooks/{webhook}/deliveries` | What was sent to a webhook, what waits and what went wrong |
+| `/messages` | [Messages](messages.md) to chats: what was sent, what waits and what went wrong. Needs the role `admin` for all clusters |
+
+The document also describes `/alert-receivers`, `/alerts`, `/incidents`, `/alert-routes`, `/cluster-changes`, `/promotion-stages` and `/promotions`. They answer `501` until they are in `features` of `/server-info`.
 
 `…` is `/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}`.
 
@@ -59,6 +66,7 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" \
 - **Lists** have at most `pageSize` items (default 50, at most 1000). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
 - **Workloads can be up to 5 seconds old.** Requests in that time share what was read, because reading thousands of Tailorings takes most of the time of a request.
 - **Costs** come from OpenCost, for everything it knows. It has its own names for clusters, so keys for some clusters or namespaces get `403`.
+- **Nodes** have workloads of any namespace, so `/consolidation` and what is below it need rights for whole clusters, and leave out the others. Keys for some namespaces get `403`.
 - **Scans** need `--auto-discover`. They cover the cluster the server runs in and, with `--enable-analysis`, all clusters with an agent. The `state` of others is `off`. `--auto-discover-namespaces` counts for all of them. After a failed scan the last result stays, and `failedAt` is set.
 - **Keys for some clusters** can read `/strategies` and `/settings`, which are the same for all clusters. They don't see the GPUs in `/discovery`, because the metrics can cover other clusters, and `targetKinds` in `/settings` only if they are for the cluster the server runs in.
 - **Keys for some namespaces** see only the policies and Fit Profiles that matter for these, without the names of other places. In totals, `coverage` has the number of clusters and namespaces they are for.
@@ -85,7 +93,7 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 412 | `revision_mismatch`: what you change isn't the one of the `If-Match` header any more, or exists despite `If-None-Match: *` |
 | 413 | `request_too_large` |
 | 428 | `revision_required`: a policy, an override or an access rule exists, and changing it needs `If-Match` |
-| 429 | `too_many_exports`: this server has two downloads of audit events already. `too_many_attempts`: the recovery key was tried too often |
+| 429 | `too_many_exports`: this server has two downloads of audit events already. `too_many_attempts`: too many wrong recovery keys within a minute |
 | 500 | `internal_error`, also when the metrics backend fails |
 | 501 | `database_required`, `encryption_key_required`, `sign_in_not_configured`: this server isn't set up for it |
 | 503 | `database_unavailable`. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
@@ -95,4 +103,4 @@ When the database is away, `/clusters` still answers, but without what the datab
 
 ## Without a database
 
-Everything works, except for `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.
+Everything works, except for `/audit-events`, `/api-keys`, `/access-rules`, `/webhooks`, `/messages`, `/policies` and overrides, which answer `501`. `…/history` and `/changes` then have only what the status of the Tailorings has room for, and nothing of deleted ones.

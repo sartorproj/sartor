@@ -28,6 +28,8 @@ const (
 	Read Action = "read"
 	// Write is to change how workloads are sized, and to write to Git.
 	Write Action = "write"
+	// ReadLogs is to read what workloads log, in which there can be secrets.
+	ReadLogs Action = "readLogs"
 	// Administer is to see and change what is about Sartor itself, such as who
 	// did what and where it is sent. It always needs an API key.
 	Administer Action = "administer"
@@ -44,9 +46,9 @@ const (
 // actions has what each role can do.
 var actions = map[Role][]Action{
 	Viewer:   {Read},
-	Operator: {Read, Write},
-	Approver: {Read, Approve},
-	Admin:    {Read, Write, Administer, Approve},
+	Operator: {Read, Write, ReadLogs},
+	Approver: {Read, ReadLogs, Approve},
+	Admin:    {Read, Write, ReadLogs, Administer, Approve},
 }
 
 // May tells whether r can do a.
@@ -102,18 +104,19 @@ var V2 = map[string]Permission{
 	"CreateCluster":        {Administer, Everywhere},
 	"CreateBootstrapToken": {Administer, WholeCluster},
 
-	"ListWorkloads":     {Read, Anywhere},
-	"GetWorkload":       {Read, Anywhere},
-	"GetRecommendation": {Read, Anywhere},
-	"GetHistory":        {Read, Anywhere},
-	"GetMetrics":        {Read, Anywhere},
-	"GetForecast":       {Read, Anywhere},
-	"ListChanges":       {Read, Anywhere},
-	"GetChange":         {Read, Anywhere},
-	"ApproveChange":     {Approve, Anywhere},
-	"RejectChange":      {Approve, Anywhere},
-	"ListFitProfiles":   {Read, Anywhere},
-	"GetFitProfile":     {Read, Anywhere},
+	"ListWorkloads":      {Read, Anywhere},
+	"GetWorkload":        {Read, Anywhere},
+	"GetRecommendation":  {Read, Anywhere},
+	"GetHistory":         {Read, Anywhere},
+	"GetMetrics":         {Read, Anywhere},
+	"GetForecast":        {Read, Anywhere},
+	"GetScalingForecast": {Read, Anywhere},
+	"ListChanges":        {Read, Anywhere},
+	"GetChange":          {Read, Anywhere},
+	"ApproveChange":      {Approve, Anywhere},
+	"RejectChange":       {Approve, Anywhere},
+	"ListFitProfiles":    {Read, Anywhere},
+	"GetFitProfile":      {Read, Anywhere},
 
 	"GetSavings":              {Read, Anywhere},
 	"GetTopGains":             {Read, Anywhere},
@@ -122,6 +125,10 @@ var V2 = map[string]Permission{
 	"GetDiscovery":            {Read, Anywhere},
 	"ListDiscoveredWorkloads": {Read, Anywhere},
 	"ListSkippedWorkloads":    {Read, Anywhere},
+	// Nodes have workloads of any namespace, and so have the numbers and amounts of what holds them.
+	"GetConsolidation":          {Read, WholeCluster},
+	"ListConsolidationBlockers": {Read, WholeCluster},
+	"ListConsolidationNodes":    {Read, WholeCluster},
 	// OpenCost knows clusters by other names.
 	"GetCosts":        {Read, Everywhere},
 	"GetCurrentCosts": {Read, Everywhere},
@@ -165,6 +172,31 @@ var V2 = map[string]Permission{
 	"DeleteWebhook":         {Administer, Anywhere},
 	"TestWebhook":           {Administer, Anywhere},
 	"ListWebhookDeliveries": {Administer, Anywhere},
+
+	// Which clusters are in the answer depends on the caller.
+	"ListIntegrations": {Read, Anywhere},
+	"GetIntegration":   {Read, Anywhere},
+	"TestIntegration":  {Administer, Everywhere},
+
+	"ListAlerts":       {Read, Anywhere},
+	"GetAlert":         {Read, Anywhere},
+	"GetAlertEvidence": {Read, Anywhere},
+	"GetAlertLogs":     {ReadLogs, Anywhere},
+	"ProposeAlertFix":  {Write, Anywhere},
+	// Services don't say which cluster an incident is about.
+	"ListIncidents": {Read, Everywhere},
+	"GetIncident":   {Read, Everywhere},
+	// Routes name clusters and namespaces, and messages have the texts of all alerts.
+	"ListAlertRoutes":  {Read, Everywhere},
+	"GetAlertRoute":    {Read, Everywhere},
+	"PutAlertRoute":    {Administer, Everywhere},
+	"DeleteAlertRoute": {Administer, Everywhere},
+	"TestAlertRoute":   {Administer, Everywhere},
+	"ListMessages":     {Administer, Everywhere},
+
+	"ListClusterChanges":  {Read, Anywhere},
+	"ListPromotionStages": {Read, Anywhere},
+	"ListPromotions":      {Read, Anywhere},
 }
 
 // Tools has every tool of the MCP server. One that isn't here can't be served.
@@ -175,6 +207,8 @@ var Tools = map[string]Permission{
 	"get_savings_summary":   {Read, Anywhere},
 	"list_recommendations":  {Read, Anywhere},
 	"apply_recommendations": {Write, Anywhere},
+	// As in the API v2.
+	"get_consolidation_blockers": {Read, WholeCluster},
 	// The report has every cluster in the metrics.
 	"get_gpu_report": {Read, Everywhere},
 }

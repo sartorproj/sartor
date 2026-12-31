@@ -21,7 +21,7 @@ import (
 )
 
 // MetricsSourceType is the kind of backend usage metrics are read from.
-// +kubebuilder:validation:Enum=prometheus;clickhouse
+// +kubebuilder:validation:Enum=prometheus;clickhouse;datadog
 type MetricsSourceType string
 
 const (
@@ -29,13 +29,16 @@ const (
 	MetricsSourcePrometheus MetricsSourceType = "prometheus"
 	// MetricsSourceClickHouse reads spec.metricsSource.clickhouse.
 	MetricsSourceClickHouse MetricsSourceType = "clickhouse"
+	// MetricsSourceDatadog reads spec.metricsSource.datadog.
+	MetricsSourceDatadog MetricsSourceType = "datadog"
 )
 
 // MetricsSourceConfig selects the backend usage metrics are read from.
 // +kubebuilder:validation:XValidation:rule="self.type != 'clickhouse' || has(self.clickhouse)",message="clickhouse is required when type is clickhouse"
+// +kubebuilder:validation:XValidation:rule="self.type != 'datadog' || has(self.datadog)",message="datadog is required when type is datadog"
 type MetricsSourceConfig struct {
-	// Type is the backend: prometheus reads spec.prometheus, clickhouse reads
-	// the clickhouse settings below.
+	// Type is the backend: prometheus reads spec.prometheus, clickhouse and
+	// datadog read the settings with their name below.
 	// +kubebuilder:validation:Required
 	Type MetricsSourceType `json:"type"`
 
@@ -43,6 +46,35 @@ type MetricsSourceConfig struct {
 	// type is clickhouse.
 	// +optional
 	ClickHouse *ClickHouseConfig `json:"clickhouse,omitempty"`
+
+	// Datadog defines where in Datadog the metrics are. Required when type is
+	// datadog.
+	// +optional
+	Datadog *DatadogConfig `json:"datadog,omitempty"`
+}
+
+// DatadogConfig defines how usage metrics are read from Datadog.
+type DatadogConfig struct {
+	// Site is where the organization is, as in the address of Datadog.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Enum=datadoghq.com;us3.datadoghq.com;us5.datadoghq.com;datadoghq.eu;ap1.datadoghq.com;ap2.datadoghq.com;uk1.datadoghq.com;ddog-gov.com;us2.ddog-gov.com
+	Site string `json:"site"`
+
+	// SecretRef references a Secret with the keys 'api-key' and 'app-key'. It
+	// is only read from the namespace Sartor runs in. The application key only
+	// needs the scope timeseries_query. Without it, the keys in the environment
+	// of Sartor are used, if they are for the same site.
+	// +optional
+	SecretRef *corev1.SecretReference `json:"secretRef,omitempty"`
+
+	// ClusterTag is the tag that identifies a workload's cluster, usually
+	// "kube_cluster_name". When set, every query matches it against the
+	// Tailoring's spec.target.cluster. It is required when the organization has
+	// the metrics of several clusters.
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9_./-]*$`
+	// +kubebuilder:validation:MaxLength=100
+	// +optional
+	ClusterTag string `json:"clusterTag,omitempty"`
 }
 
 // ClickHousePreset names a set of built-in queries.

@@ -149,8 +149,7 @@ func (e *Engine) WriteBack(
 	if len(plan.Skipped) > 0 {
 		message = skippedMessage(plan)
 	}
-	message += ShortfallText(result, req.Provider)
-	e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", message)
+	e.setReady(tailoring, "Ready", message, result, req.Provider)
 	return result.Autoscalers
 }
 
@@ -325,7 +324,7 @@ func (e *Engine) GitProvider(ctx context.Context, atelier *autoscalingv1alpha1.A
 func (e *Engine) RecordWritten(t *autoscalingv1alpha1.Tailoring, req writeback.Request, result *writeback.Result) {
 	e.RecordWriteBack(t, req, result)
 	RecordPRMessage(t, req, result)
-	e.setCondition(t, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated"+ShortfallText(result, req.Provider))
+	e.setReady(t, "Ready", "Recommendations calculated", result, req.Provider)
 }
 
 // RecordWriteBack records a successful write-back of req in the Tailoring

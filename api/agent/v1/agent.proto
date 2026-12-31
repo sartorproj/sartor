@@ -71,6 +71,9 @@ message ConnectRequest {
     QueryResult query_result = 9;
     CommandResult command_result = 10;
     NodeSnapshot node_snapshot = 11;
+    // Only for a server with the capability recorder.changes/v1. Others don't
+    // acknowledge it.
+    ChangeBatch change_batch = 12;
   }
 }
 
@@ -88,6 +91,7 @@ message ConnectResponse {
     TailoringStatus tailoring_status = 10;
     Reconnect reconnect = 11;
     SetMark set_mark = 12;
+    RecorderSettings recorder_settings = 13;
     // Only for an agent with the capability apply/v1.
     ApplyChange apply_change = 14;
     UndoChange undo_change = 15;
@@ -304,12 +308,14 @@ message CertificateIssued {
   string error = 2;
 }
 
-// Query asks for metrics. The agent knows where they are, the server doesn't.
+// Query asks for metrics. The agent knows where they are, the server doesn't. It can
+// also ask for the logs of a pod.
 message Query {
   uint64 id = 1;
   oneof query {
     PromQLQuery promql = 2;
     ClickHouseQuery clickhouse = 4;
+    PodLogsQuery pod_logs = 5;
   }
   // timeout is how long the server waits.
   google.protobuf.Duration timeout = 3;
@@ -366,6 +372,12 @@ enum QueryError {
   QUERY_ERROR_UNREACHABLE = 4;
   // The agent already runs as many queries as it accepts.
   QUERY_ERROR_TOO_MANY = 5;
+  // Kubernetes doesn't allow it to the agent.
+  QUERY_ERROR_FORBIDDEN = 6;
+  // The pod or the container isn't there, or not any more.
+  QUERY_ERROR_NOT_FOUND = 7;
+  // It is turned off in the agent, everywhere or for this namespace.
+  QUERY_ERROR_DISABLED = 8;
 }
 
 // QueryResult is a part of the answer to a Query. The parts come in order.
@@ -506,4 +518,123 @@ message SetBrake {
   // revision is larger for each decision about the cluster. The agent does nothing with a
   // message that is older than the last one, because messages can overtake each other.
   int64 revision = 6;
+}
+
+// ChangeBatch has what changed in the cluster. It is numbered, and what isn't
+// acknowledged is sent again with the same ids.
+message ChangeBatch {
+  // recording_since is when this process began to watch. What happened before is only
+  // known where a change is backfilled. It is missing when recording is turned off,
+  // and then there is nothing else in the batch.
+  google.protobuf.Timestamp recording_since = 1;
+  repeated RecordedChange changes = 2;
+  // dropped is how many the agent lost since the last batch, because it can only keep
+  // some while the server is away.
+  uint64 dropped = 3;
+  // dropped_from and dropped_to are when the first and the last of those happened.
+  google.protobuf.Timestamp dropped_from = 4;
+  google.protobuf.Timestamp dropped_to = 5;
+  // gaps are all that go on now, in every batch, and those that ended since the last
+  // batch that was acknowledged.
+  repeated RecordingGap gaps = 6;
+}
+
+// RecordingGap is a time in which the agent ran but couldn't see changes. The server
+// knows it again by from, kinds and reason, which stay the same.
+message RecordingGap {
+  google.protobuf.Timestamp from = 1;
+  // to is missing while it goes on.
+  google.protobuf.Timestamp to = 2;
+  // kinds are those that are missing, or empty for all.
+  repeated ChangeKind kinds = 3;
+  // reason is watchFailed, or forbidden without the permission. There can be new ones.
+  string reason = 4;
+}
+
+// RecorderSettings answers the Hello of an agent that records changes.
+message RecorderSettings {
+  // known_until is when the last change happened that the server has of this cluster.
+  // It is missing when there is none. The agent looks for rollouts since then.
+  google.protobuf.Timestamp known_until = 1;
+}
+
+enum ChangeKind {
+  CHANGE_KIND_UNSPECIFIED = 0;
+  // A new revision of a workload.
+  CHANGE_KIND_ROLLOUT = 1;
+  // Another field of a workload or its autoscaler.
+  CHANGE_KIND_SPEC = 2;
+  // A ConfigMap.
+  CHANGE_KIND_CONFIG = 3;
+  // A warning that Kubernetes wrote.
+  CHANGE_KIND_KUBERNETES_EVENT = 4;
+  // The agent raised the memory of a workload after it ran out of it.
+  CHANGE_KIND_OOM_PATCH = 5;
+  CHANGE_KIND_NODE = 6;
+}
+
+message RecordedChange {
+  // id is a UUID. The server ignores one that it has.
+  string id = 1;
+  google.protobuf.Timestamp at = 2;
+  ChangeKind kind = 3;
+  // object is what changed.
+  ObjectKey object = 4;
+  // workload is what the object belongs to, or the object itself. It is missing when
+  // there is none, or when the agent doesn't know it.
+  ObjectKey workload = 5;
+  repeated FieldChange fields = 6;
+  // reason is a word for programs, such as BackOff.
+  string reason = 7;
+  // message is for people. The agent removes what looks like a credential, and cuts
+  // it after 512 bytes.
+  string message = 8;
+  // count is how often it happened. 0 means once.
+  uint32 count = 9;
+  // manager is the field manager, such as argocd-controller. It is never a person.
+  string manager = 10;
+  // backfilled is true for what happened while nobody watched. Then at is when the
+  // object was created.
+  bool backfilled = 11;
+  // revision is that of a rollout.
+  string revision = 12;
+}
+
+message FieldChange {
+  // path is such as spec.template.spec.containers[name=app].image.
+  string path = 1;
+  // before and after are missing when the field wasn't there, isn't there any more, or
+  // when value_withheld is true.
+  optional string before = 2;
+  optional string after = 3;
+  // value_withheld is true when it changed, but the agent doesn't send how.
+  bool value_withheld = 4;
+}
+
+// PodLogsQuery asks for the last lines of a container. The data of the answer is a
+// PodLogs. The agent has its own limits, and never returns more.
+message PodLogsQuery {
+  string namespace = 1;
+  string pod = 2;
+  string container = 3;
+  // previous asks for the container before the last restart.
+  bool previous = 4;
+  google.protobuf.Timestamp since = 5;
+  google.protobuf.Timestamp until = 6;
+  int32 max_lines = 7;
+  int32 max_bytes = 8;
+}
+
+message PodLogs {
+  repeated PodLogLine lines = 1;
+  // truncated is true when there were more in this time.
+  bool truncated = 2;
+  // redacted is how many values the agent removed, because they looked like
+  // credentials or personal data.
+  int32 redacted = 3;
+}
+
+message PodLogLine {
+  google.protobuf.Timestamp time = 1;
+  string text = 2;
 }

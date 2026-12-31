@@ -56,15 +56,18 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `cluster.register` | An agent registered its cluster. With the result `failed`, it was refused, and `reason` says why: the bootstrap token was used already, or the cluster or the name is taken. Agents try again by themselves, so the same refusal is recorded again only after an hour without one |
 | `argocd.sync`, `argocd.refresh` | Argo CD was asked to do this over the API |
 | `recommendation.apply` | A recommendation was written to Git over MCP |
+| `integration.test` | Somebody checked whether an integration works. The result `failed` means that it doesn't |
 | `webhook.create`, `webhook.update`, `webhook.delete`, `webhook.test` | |
 | `policy.create`, `policy.update`, `policy.delete` | `details` has the policy, and `changed` names what is different |
 | `override.create`, `override.update`, `override.delete` | The same for the override of a workload |
-| `approval.requested` | A change waits for an [approval](policies.md#approvals). `details` has what it would write, and who asked for it. `requesterUnknown` is true when that was with a key whose person nobody knows. `operationId` is the id of the change |
+| `approval.requested` | A change waits for an [approval](policies.md#approvals). `details` has every value that would change in Git (`fileChanges`), who asked for it, and in `ruleChanges` who changed the policies and the override that can be the cause. `requesterUnknown` is true when one of them used a key whose person nobody knows. `operationId` is the id of the change. For a webhook with `clusters`, values of [other workloads in the same file](policies.md#approvals) are left out, and `hiddenFileChanges` is true |
 | `approval.approve`, `approval.reject` | Somebody decided about it |
 | `approval.ended` | A request or an approval ended without being used, for example because it expired. `details.message` says why |
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
+
+These are reserved, and nothing records them yet: `alert_route.create`, `alert_route.update`, `alert_route.delete`, `fix.propose`, `alert.fired`, `alert.resolved` and `alert.logs_read`.
 
 - **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.
 - **`changes`** has the `field` and its value `from` and `to`, for updates of policies, overrides, access rules, webhooks and settings. The URL and the secret of a webhook are named without values.
@@ -119,7 +122,7 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" http://localhost:8080/api/v2/web
 |-------|---------|-------------|
 | `url` | | Required for a new webhook. Later answers show only the part up to the host, since the rest can be secret |
 | `secret` | | Required for a new webhook. `whsec_` and 24 to 64 random bytes in base64. It is never shown |
-| `actions` | all | The only actions to send, or groups such as `change.*` |
+| `actions` | all but `alert.*` | The only actions to send, or groups such as `change.*`. There can be very many events about alerts, so they are only sent when they are named, or `alert.*` is |
 | `clusters` | all | The only clusters whose events to send. Events that aren't in a cluster, such as those about API keys, are then not sent |
 | `enabled` | `true` | Disabling a webhook also gives up on what still waits |
 
@@ -159,5 +162,7 @@ Whoever can create webhooks could otherwise reach what only the server can reach
 |------|-------------|
 | `--webhook-allowed-networks` | Networks that can be reached although they are private, such as `10.1.2.0/24` or `10.1.2.7`. Comma-separated. Also with `http://` |
 | `--webhook-denied-networks` | Networks that are always refused, such as public addresses of your own systems |
+
+Both also apply to the integrations that are set up in the server, but not to the source of the metrics.
 
 Metadata services of clouds, link-local addresses and the API server of Kubernetes are always refused. Webhooks don't use the proxy in `HTTPS_PROXY`.

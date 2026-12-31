@@ -58,17 +58,17 @@ func (l *Log) Refused(ctx context.Context, operation string) {
 	})
 }
 
-// SignInRefused records that somebody couldn't sign in. Attempts from the same address are counted,
-// and those from many addresses together.
-func (l *Log) SignInRefused(ctx context.Context, reason string, details map[string]any) {
+// SignInRefused records that somebody couldn't sign in with this way of signing in. Attempts with the
+// same one from the same address are counted, and those from many addresses together.
+func (l *Log) SignInRefused(ctx context.Context, way, reason string, details map[string]any) {
 	if l == nil {
 		return
 	}
-	key := refusalKey{kind: string(SessionRefused), id: network(RequestOf(ctx).Address)}
+	key := refusalKey{kind: string(SessionRefused), id: network(RequestOf(ctx).Address), operation: way}
 	l.mu.Lock()
 	known := 0
 	for other := range l.refusals {
-		if other.kind == key.kind {
+		if other.kind == key.kind && other.operation == way {
 			known++
 		}
 	}

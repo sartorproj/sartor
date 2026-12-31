@@ -47,6 +47,7 @@ const testAPIKey = "example-api-key"
 var toolNames = []string{
 	"list_tailorings", "get_tailoring", "get_workload_metrics", "get_savings_summary", "list_recommendations",
 	"get_gpu_report",
+	"get_consolidation_blockers",
 }
 
 const applyTool = "apply_recommendations"
