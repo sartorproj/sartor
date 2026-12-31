@@ -912,6 +912,41 @@ func TestApplier_Room(t *testing.T) {
 	})
 }
 
+// Nobody has approved a value that the message doesn't name, so the agent doesn't add it.
+func TestApplier_UnnamedValues(t *testing.T) {
+	w := newWorld(t)
+	a := w.applier(w.client())
+	w.run(a)
+	limit := &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "rules"},
+		Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+			Type: corev1.LimitTypeContainer, Default: resourcesOf("/800m//512Mi").Limits, DefaultRequest: resourcesOf("50m//64Mi/").Requests,
+		}}}}
+	require.NoError(t, w.admin.Create(t.Context(), limit))
+	for name, c := range map[string]struct{ template, from, to, missing string }{
+		"limits of a range":    {"100m//128Mi/", "100m/800m/128Mi/512Mi", "200m//256Mi/", "cpu limit, memory limit"},
+		"requests of a range":  {"///", "50m/800m/64Mi/512Mi", "/800m//512Mi", "cpu request, memory request"},
+		"requests from limits": {"/500m//256Mi", "500m/500m/256Mi/256Mi", "400m/500m//256Mi", "memory request"},
+		"template":             {"100m/800m/128Mi/512Mi", "100m/800m/128Mi/512Mi", "200m/800m/256Mi/", "memory limit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := w.deploy("shop", strings.ReplaceAll(name, " ", "-"), 1, c.template)
+			m := change(d, 1, c.template, c.to)
+			m.Containers[0].From = message(c.from)
+			require.ErrorContains(t, a.Apply(t.Context(), m), "a value that the change doesn't name: "+c.missing)
+			_, there := w.record("shop").Workloads["Deployment/"+d.Name]
+			assert.False(t, there)
+		})
+	}
+
+	d := w.deploy("shop", "all", 2, "100m//128Mi/")
+	const all = "200m/800m/256Mi/512Mi"
+	m := change(d, 1, "100m//128Mi/", all)
+	m.Containers[0].From = message("100m/800m/128Mi/512Mi")
+	require.NoError(t, a.Apply(t.Context(), m))
+	w.until("all", watching)
+	assert.Equal(t, []string{all, all}, w.values("all"))
+}
+
 // A rule of the cluster that doesn't accept the values, before, while and after they are
 // applied.
 func TestApplier_Rejected(t *testing.T) {

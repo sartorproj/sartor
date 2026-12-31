@@ -143,32 +143,6 @@ func templateValues(spec *corev1.PodSpec, name string) (values, bool) {
 	return valuesOf(spec.Containers[i].Resources), true
 }
 
-// effective returns what a pod gets from the template when nobody changes anything:
-// Kubernetes takes the limit for a missing request, and fills in the rest from the
-// LimitRanges of the namespace.
-func effective(v values, ranges []corev1.LimitRange) values {
-	fill := func(to **resource.Quantity, l corev1.ResourceList, name corev1.ResourceName) {
-		if q, ok := l[name]; ok && *to == nil {
-			*to = &q
-		}
-	}
-	own := requirements(v).Limits
-	fill(&v.CPURequest, own, corev1.ResourceCPU)
-	fill(&v.MemoryRequest, own, corev1.ResourceMemory)
-	for _, r := range ranges {
-		for _, l := range r.Spec.Limits {
-			if l.Type != corev1.LimitTypeContainer {
-				continue
-			}
-			fill(&v.CPURequest, l.DefaultRequest, corev1.ResourceCPU)
-			fill(&v.MemoryRequest, l.DefaultRequest, corev1.ResourceMemory)
-			fill(&v.CPULimit, l.Default, corev1.ResourceCPU)
-			fill(&v.MemoryLimit, l.Default, corev1.ResourceMemory)
-		}
-	}
-	return v
-}
-
 // parse reads values from a message. Kubernetes allows larger ones than any computer has.
 func parse(v *agentv1.ResourceValues) (values, error) {
 	var out values

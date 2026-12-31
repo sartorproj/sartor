@@ -34,6 +34,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 const (
@@ -82,7 +84,7 @@ func (w *workload) key() string { return key(w.kind, w.name) }
 // effective returns what a new pod gets without a change.
 func (w *workload) effective(container string) (values, bool) {
 	v, ok := templateValues(&w.template, container)
-	return effective(v, w.ranges), ok
+	return podvalues.Defaulted(v, w.ranges), ok
 }
 
 // revision is that of the pods, or empty when they have different ones.

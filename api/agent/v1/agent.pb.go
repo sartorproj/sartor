@@ -3172,7 +3172,8 @@ type ContainerChange struct {
 	Template *ResourceValues `protobuf:"bytes,2,opt,name=template,proto3" json:"template,omitempty"`
 	// from is what running pods have.
 	From *ResourceValues `protobuf:"bytes,3,opt,name=from,proto3" json:"from,omitempty"`
-	// to is what pods get. An empty value stays as in template.
+	// to is what pods get. It has all values: one that is empty, but that pods get from the
+	// template or from a LimitRange, makes the agent refuse the change.
 	To            *ResourceValues `protobuf:"bytes,4,opt,name=to,proto3" json:"to,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
