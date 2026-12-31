@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -99,7 +100,7 @@ func TestAgentServer(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- useDatabase(ctx, db, auditLog, a, nil, nil, logr.Discard()) }()
+	go func() { done <- useDatabase(ctx, db, auditLog, a, nil, nil, logr.Discard(), nothingAtStart) }()
 	proxy.Restore()
 	require.Eventually(t, db.Ready, 10*time.Second, 10*time.Millisecond)
 
@@ -111,7 +112,7 @@ func TestAgentServer(t *testing.T) {
 	assert.Equal(t, http.StatusUpgradeRequired, do(h, http.MethodGet, tunnel.Path, nil, "").Code, "agents need no API key")
 
 	require.NoError(t, a.store.Create(t.Context(), "shop", actor.Actor{Kind: actor.System}))
-	key := apikey.Key{Name: "x", Role: apikey.Viewer, CreatedBy: actor.Actor{Kind: actor.System}}
+	key := apikey.Key{Name: "x", Role: access.Viewer, CreatedBy: actor.Actor{Kind: actor.System}}
 	token, _, err := apikey.NewStore(db).Create(t.Context(), key, time.Hour)
 	require.NoError(t, err)
 	rec := do(h, http.MethodGet, "/api/v2/clusters/shop", bearer(token), "")

@@ -82,7 +82,7 @@ In that cluster and the namespace of the label `namespace`, these labels say wha
 
 `exported_namespace`, `exported_pod` and `exported_container` count before the ones without the prefix, which are then about the exporter. A workload that an [operator](target-kinds.md) made is replaced by the resource it was made from.
 
-Sartor doesn't guess. When no workload or more than one fits, the alert has none and `unmatched` says why, such as `Sartor has no cluster "shop"`. API keys for some clusters don't see alerts without a known cluster.
+Sartor doesn't guess. When no workload or more than one fits, the alert has none and `unmatched` says why, such as `Sartor has no cluster "shop"`. API keys for some clusters don't see alerts without a known cluster, and those for some namespaces don't see alerts without a known workload.
 
 Sartor fills in the cluster and the workload later when they become known: within about a minute after the agent of a cluster has sent its workloads, or after a restart with a corrected `SARTOR_ALERTMANAGER_CLUSTER`. The alert keeps its id and goes on firing. If it turns out to be about several workloads, each of the others gets an alert of its own.
 

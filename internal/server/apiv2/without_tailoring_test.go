@@ -29,7 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
-	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/fleet"
@@ -47,7 +47,7 @@ func TestWithoutTailoring(t *testing.T) {
 	east.Results(t, own)
 	fleettest.NewCluster(t, db, "west", bareDeployment("web", nil))
 	c := newPolicyTester(t, db, prometheus(t))
-	admin, limited := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Viewer, "west")
+	admin, limited := newKey(t, db, access.Admin), newKey(t, db, access.Viewer, "west")
 
 	var settings EffectiveSettings
 	c.get(eastPath+"web/effective-settings", &settings, admin...)

@@ -119,6 +119,8 @@ type Fleet struct {
 	places atomic.Pointer[[]clusters.Place]
 
 	discoveries discoveries
+	// atelierMissing is whether the last scan had no Atelier, which is logged once.
+	atelierMissing atomic.Bool
 	// late is whether the last checkLate found something.
 	late bool
 }

@@ -235,7 +235,7 @@ Recommendations take the autoscalers into account (`status.scaling`, see the [AP
 
 **Credentials**: Secrets referenced by an Atelier (`secretRef`) must live in the controller's namespace (`POD_NAMESPACE`, falling back to the service account namespace). References to other namespaces are rejected without reading the Secret and reported in the `SecretRefsValid` condition. Secrets are read directly from the API server, so the controller only needs `get` on Secrets in its own namespace.
 
-**Server database** (optional): with a [PostgreSQL database](docs/database.md), the server keeps a history of 400 days and has API keys with a role and an expiry date. It also records who changed something, and can send that to other systems with [webhooks](docs/webhooks.md). Its [API v2](docs/api-v2.md) works with and without one.
+**Server database** (optional): with a [PostgreSQL database](docs/database.md), the server keeps a history of 400 days and has API keys with a role and an expiry date, for everything or some clusters and namespaces. It also records who changed something, and can send that to other systems with [webhooks](docs/webhooks.md). Its [API v2](docs/api-v2.md) works with and without one.
 
 **Server CORS**: The API server sends no CORS headers by default. The UI calls the API same-origin through its proxy. Use `--cors-allowed-origins=https://ui.example.com` (comma-separated, `*` only if set explicitly) to allow cross-origin browsers. Preflight requests are answered before authentication.
 

@@ -15,6 +15,8 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/au
   "id": "evt_5snstxha4sup4mknp4ivrpkbls",
   "time": "2026-01-02T03:04:05Z",
   "actor": {"kind": "apiKey", "id": "abcdefghijkl", "name": "dashboard", "credentialId": "abcdefghijkl", "origin": "api"},
+  "requestId": "req_c4wi1vdt6o2mbyrr7knh5lzq3e",
+  "address": "192.0.2.7",
   "action": "argocd.sync",
   "object": {"type": "argocdApplication", "cluster": "local", "namespace": "argocd", "name": "shop"},
   "result": "succeeded",
@@ -22,29 +24,62 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/au
 }
 ```
 
+The list has these filters, which can be combined:
+
+| Parameter | Only events |
+|-----------|-------------|
+| `from`, `to` | In this time, such as `2026-01-02T00:00:00Z`. `to` itself isn't in it |
+| `action` | With this action, or a group such as `change.*` |
+| `actor`, `object` | With exactly this name or id |
+| `objectType`, `result`, `cluster`, `namespace` | With one of these. Can be repeated |
+| `operationId` | Of this operation, to find the result of one that was `started` |
+
+`/audit-events:export` takes the same ones and downloads everything that matches, with `format=jsonl` (default) or `format=csv`:
+
+```bash
+curl -fOJ -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/audit-events:export?format=csv&from=2026-01-01T00:00:00Z"
+```
+
+The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last row of `csv` starts with `complete,123`. Without it, the download was cut off. In `csv`, a `'` stands before a field that a spreadsheet would take for a formula. A download can take 10 minutes, and each server does two at once.
+
 | Action | What happened |
 |--------|---------------|
 | `api_key.create`, `api_key.revoke` | `server keys` created or revoked an API key |
+| `access_rule.create`, `access_rule.update`, `access_rule.delete` | [Access rules](database.md#access-rules) were changed |
+| `access.refused` | Somebody with an API key tried to change something without the right to. `object.name` is the operation. The same again is recorded once a minute, and `details.attempts` counts what was left out |
+| `audit_log.export`, `audit_log.prune` | Events were downloaded, or deleted because of their age |
+| `settings.update` | The server was started with other options than the last time |
 | `cluster.create`, `cluster.update`, `cluster.revoke`, `cluster.remove`, `cluster_token.create` | `server clusters` did this |
 | `cluster.register` | An agent registered its cluster. With the result `failed`, it was refused, and `reason` says why: the bootstrap token was used already, or the cluster or the name is taken. Agents try again by themselves, so the same refusal is recorded again only after an hour without one |
 | `argocd.sync`, `argocd.refresh` | Argo CD was asked to do this over the API |
 | `recommendation.apply` | A recommendation was written to Git over MCP |
+| `integration.test` | Somebody checked whether an integration works. The result `failed` means that it doesn't |
 | `webhook.create`, `webhook.update`, `webhook.delete`, `webhook.test` | |
 | `policy.create`, `policy.update`, `policy.delete` | `details` has the policy, and `changed` names what is different |
 | `override.create`, `override.update`, `override.delete` | The same for the override of a workload |
+| `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
 | `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `details` has the id, the title and the severity. When it wasn't resolved but only isn't reported any more, `state` is `lost` |
 
-These are reserved, and nothing records them yet: `integration.test`, `alert_route.create`, `alert_route.update`, `alert_route.delete`, `fix.propose` and `alert.logs_read`.
+These are reserved, and nothing records them yet: `alert_route.create`, `alert_route.update`, `alert_route.delete`, `fix.propose` and `alert.logs_read`.
 
-- **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository.
+- **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.
+- **`changes`** has the `field` and its value `from` and `to`, for updates of policies, overrides, access rules, webhooks and settings. The URL and the secret of a webhook are named without values.
+- **`address`** is what connected to the server. Behind proxies that add to `X-Forwarded-For`, set `--trusted-proxies` to their number, and it is the client's. **`requestId`** is also in the header `X-Request-Id` of the answer. `actor.client` is the MCP client or its user agent.
 - **`change.*`** events are found by looking at the Tailorings, so they can appear some minutes after their `time`. The actor is always Sartor, not who merged the pull request. Those opened before the server had audit events get no `change.opened`. `details.tailoring` has the `cluster`, `namespace` and `name` of the Tailoring, which can be in another cluster than the workload. It is absent when the workload has none.
 - **Who** did it is known as well as the API key tells. All keys in the Secret look the same, so create one in the database for each person or system. The commands `server keys` and `server clusters` can't tell who runs it.
-- **Not recorded** are requests that only read, requests to the API that were refused, bootstrap tokens that are unknown, expired or revoked, and what is done with `kubectl` or in Git without Sartor.
+- **Not recorded** are requests that only read, requests without a valid API key, bootstrap tokens that are unknown, expired or revoked, and what is done with `kubectl` or in Git without Sartor.
 - **Secrets** are never in an event. Tokens and passwords in error messages are replaced.
 - **A key for some clusters** sees only the events in them.
-- Events are kept until you delete them from the table `audit_events`.
+- **Nothing can change or delete single events** over the API.
+- **Personal data:** events have names of people as far as API keys do, and IP addresses. They are deleted after the time in `--audit-retention`.
+
+| Flag of the server | Default | Description |
+|------|---------|-------------|
+| `--audit-retention` | `400d` | How long events are kept, in days or hours, at least `1d`. `0` keeps them forever |
+| `--audit-log-stdout` | `false` | Also print each event as one line of JSON to the standard output, for example to collect it where Sartor can't delete it. An event is printed at least once and within seconds, also those from before a restart. Set it for all replicas |
+| `--trusted-proxies` | `0` | How many proxies in front of the server add to `X-Forwarded-For` |
 
 ## Webhooks
 
@@ -108,7 +143,7 @@ It is signed as in [Standard Webhooks](https://www.standardwebhooks.com), which 
 
 Check the signature with the body as it was received, and refuse a `webhook-timestamp` that is more than five minutes away.
 
-**Duplicates.** Every event is sent at least once. It can arrive twice, for example when a server stops before it has saved that the event was received. The `webhook-id` is then the same, so remember those you have handled. The order isn't guaranteed. Events with the result `started` aren't sent, because the result follows.
+**Duplicates.** Every event is sent at least once. It can arrive twice, for example when a server stops before it has saved that the event was received. The `webhook-id` is then the same, so remember those you have handled. The order isn't guaranteed. Events with the result `started` aren't sent, because the result follows. `address` is left out.
 
 **Retries.** Answer with a status from 200 to 299 within 10 seconds, and do the work afterwards. The answer itself isn't read. Otherwise Sartor tries it again after 10 seconds, 1, 5 and 15 minutes, 1, 2 and 4 hours, and twice after 8 hours, and then gives up. While one receiver is slow or away, the others still get their events. `/deliveries` shows for 14 days what became of each one.
 

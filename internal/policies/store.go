@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
@@ -66,8 +67,8 @@ type Condition struct {
 	New bool
 }
 
-// check returns why it isn't true. current is nil if there is nothing.
-func (c Condition) check(current *Revision) error {
+// Check returns why it isn't true. current is nil if there is nothing.
+func (c Condition) Check(current *Revision) error {
 	if c.New && current != nil || c.Revision != nil && (current == nil || current.Number != *c.Revision) {
 		return ErrRevision
 	}
@@ -108,10 +109,10 @@ func (s *Store) All(ctx context.Context) (list []Policy, err error) {
 	return list, err
 }
 
-// List returns the policies, the highest priority first. scope are the only clusters
-// the caller may see, or nil for all, here and in the other methods. The caller sees
-// the policies that can apply there, without the names of other clusters.
-func (s *Store) List(ctx context.Context, scope []string) ([]Policy, error) {
+// List returns the policies, the highest priority first. scope is what the
+// caller may see or change, here and in the other methods. The caller sees the policies
+// that can apply there, without the names of other clusters and namespaces.
+func (s *Store) List(ctx context.Context, scope access.Scope) ([]Policy, error) {
 	all, err := s.All(ctx)
 	if err != nil {
 		return nil, err
@@ -127,7 +128,7 @@ func (s *Store) List(ctx context.Context, scope []string) ([]Policy, error) {
 }
 
 // Get returns one policy, or ErrNotFound.
-func (s *Store) Get(ctx context.Context, scope []string, name string) (p Policy, err error) {
+func (s *Store) Get(ctx context.Context, scope access.Scope, name string) (p Policy, err error) {
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
 		p, err = getPolicy(ctx, tx, scope, name)
 		return err
@@ -135,7 +136,7 @@ func (s *Store) Get(ctx context.Context, scope []string, name string) (p Policy,
 	return p, err
 }
 
-func getPolicy(ctx context.Context, tx pgx.Tx, scope []string, name string) (p Policy, err error) {
+func getPolicy(ctx context.Context, tx pgx.Tx, scope access.Scope, name string) (p Policy, err error) {
 	err = tx.QueryRow(ctx, "SELECT "+policyColumns+" FROM policies WHERE name = $1", name).Scan(p.fields()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
@@ -163,7 +164,7 @@ func (s *Store) changePolicies(ctx context.Context, fn func(pgx.Tx) error) error
 }
 
 // Check tells whether the caller could save this policy.
-func Check(scope []string, name string, c Content) error {
+func Check(scope access.Scope, name string, c Content) error {
 	if err := c.check(name); err != nil {
 		return err
 	}
@@ -175,12 +176,12 @@ func Check(scope []string, name string, c Content) error {
 
 // Put creates or replaces the policy with this name. To replace it, the condition
 // needs its revision. Putting the same again changes nothing, and needs none.
-func (s *Store) Put(ctx context.Context, scope []string, name string, condition Condition, c Content) (p Policy, created bool, err error) {
+func (s *Store) Put(ctx context.Context, scope access.Scope, name string, condition Condition, c Content) (p Policy, created bool, err error) {
 	if err := Check(scope, name, c); err != nil {
 		return Policy{}, false, err
 	}
 	err = s.changePolicies(ctx, func(tx pgx.Tx) error {
-		old, err := getPolicy(ctx, tx, nil, name)
+		old, err := getPolicy(ctx, tx, access.Everything(), name)
 		if created = errors.Is(err, ErrNotFound); err != nil && !created {
 			return err
 		}
@@ -191,7 +192,7 @@ func (s *Store) Put(ctx context.Context, scope []string, name string, condition 
 				return ErrOtherClusters
 			}
 		}
-		if err := condition.check(current); err != nil {
+		if err := condition.Check(current); err != nil {
 			return err
 		}
 		differs := changed(old.Content, c)
@@ -229,9 +230,11 @@ func (s *Store) Put(ctx context.Context, scope []string, name string, condition 
 			return err
 		}
 		if created {
-			differs = nil
+			return audit.Record(ctx, tx, p.event(action, nil))
 		}
-		return audit.Record(ctx, tx, p.event(action, differs))
+		e := p.event(action, differs)
+		e.Changes = audit.Compare(audit.Fields(old.Content), audit.Fields(c))
+		return audit.Record(ctx, tx, e)
 	})
 	if err != nil {
 		return Policy{}, false, err
@@ -239,7 +242,7 @@ func (s *Store) Put(ctx context.Context, scope []string, name string, condition 
 	return p, created, nil
 }
 
-func checkPriority(ctx context.Context, tx pgx.Tx, scope []string, name string, priority int32) error {
+func checkPriority(ctx context.Context, tx pgx.Tx, scope access.Scope, name string, priority int32) error {
 	var other string
 	err := tx.QueryRow(ctx, "SELECT name FROM policies WHERE priority = $1 AND name <> $2", priority, name).Scan(&other)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -258,7 +261,7 @@ func checkPriority(ctx context.Context, tx pgx.Tx, scope []string, name string, 
 
 // Replaced returns all policies as they would be if the caller put c under this name,
 // or deleted that policy if c is nil.
-func (s *Store) Replaced(ctx context.Context, scope []string, name string, c *Content) (before, after []Policy, err error) {
+func (s *Store) Replaced(ctx context.Context, scope access.Scope, name string, c *Content) (before, after []Policy, err error) {
 	if c != nil {
 		if err := Check(scope, name, *c); err != nil {
 			return nil, nil, err
@@ -314,12 +317,12 @@ func withChanged(details map[string]any, changed []string) map[string]any {
 }
 
 // Delete removes a policy. If revision isn't nil, it only removes that one.
-func (s *Store) Delete(ctx context.Context, scope []string, name string, revision *int64) error {
+func (s *Store) Delete(ctx context.Context, scope access.Scope, name string, revision *int64) error {
 	return s.changePolicies(ctx, func(tx pgx.Tx) error {
 		if _, err := getPolicy(ctx, tx, scope, name); err != nil {
 			return err
 		}
-		p, err := getPolicy(ctx, tx, nil, name)
+		p, err := getPolicy(ctx, tx, access.Everything(), name)
 		switch {
 		case err != nil:
 			return err
@@ -351,18 +354,17 @@ func key(w Workload) []any {
 	return []any{w.Cluster, w.Namespace, w.Kind, w.Name, w.Component, w.Group}
 }
 
-// OverrideQuery selects overrides. Nil selects all.
+// OverrideQuery selects overrides in Scope. Nil selects all.
 type OverrideQuery struct {
-	Clusters, Namespaces []string
-	Kind, Name           *string
+	Scope      access.Scope
+	Kind, Name *string
 	// After is the last workload of the page before.
 	After *Workload
 	// Limit is 0 for all.
 	Limit int
 }
 
-// Overrides returns the overrides by workload. The clusters of the query are those
-// the caller may see.
+// Overrides returns the overrides by workload.
 func (s *Store) Overrides(ctx context.Context, q OverrideQuery) (list []Override, err error) {
 	var after Workload
 	if q.After != nil {
@@ -372,7 +374,11 @@ func (s *Store) Overrides(ctx context.Context, q OverrideQuery) (list []Override
 	if q.Limit > 0 {
 		limit = &q.Limit
 	}
-	args := append(key(after), q.After == nil, q.Clusters, q.Namespaces, q.Kind, q.Name, limit)
+	args := append(key(after), q.After == nil, q.Kind, q.Name, limit)
+	where := q.Scope.SQL("cluster", "namespace", func(arg any) string {
+		args = append(args, arg)
+		return fmt.Sprintf("$%d", len(args))
+	})
 	err = s.db.Query(ctx, func(rows pgx.Rows) error {
 		var o Override
 		if err := rows.Scan(o.fields()...); err != nil {
@@ -381,9 +387,7 @@ func (s *Store) Overrides(ctx context.Context, q OverrideQuery) (list []Override
 		list = append(list, o)
 		return nil
 	}, "SELECT "+overrideColumns+" FROM workload_overrides WHERE ($7 OR ("+workloadColumns+`) > ($1, $2, $3, $4, $5, $6))
-		AND ($8::text[] IS NULL OR cluster = ANY($8)) AND ($9::text[] IS NULL OR namespace = ANY($9))
-		AND ($10::text IS NULL OR kind = $10) AND ($11::text IS NULL OR name = $11)
-		ORDER BY `+workloadColumns+" LIMIT $12", args...)
+		AND ($8::text IS NULL OR kind = $8) AND ($9::text IS NULL OR name = $9) AND `+where+" ORDER BY "+workloadColumns+" LIMIT $10", args...)
 	return list, err
 }
 
@@ -428,7 +432,7 @@ func (s *Store) PutOverride(ctx context.Context, w Workload, condition Condition
 		if !created {
 			current = &old.Revision
 		}
-		if err := condition.check(current); err != nil {
+		if err := condition.Check(current); err != nil {
 			return err
 		}
 		differs := changed(old.OverrideContent, c)
@@ -452,7 +456,11 @@ func (s *Store) PutOverride(ctx context.Context, w Workload, condition Condition
 		if err := tx.QueryRow(ctx, query, args...).Scan(o.fields()...); err != nil {
 			return err
 		}
-		return audit.Record(ctx, tx, o.event(action, differs))
+		e := o.event(action, differs)
+		if !created {
+			e.Changes = audit.Compare(audit.Fields(old.OverrideContent), audit.Fields(c))
+		}
+		return audit.Record(ctx, tx, e)
 	})
 	if err != nil {
 		return Override{}, false, err

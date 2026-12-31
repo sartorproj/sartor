@@ -31,6 +31,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/sartorproj/sartor/api/openapi"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -54,8 +55,8 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
 	assert.Len(t, info.Missing, 13)
-	assert.Equal(t, []string{"agents", "alertEvidence", "alertRoutes", "alerts", "apiKeys", "auditEvents", "clusterChanges", "discovery", "gitWriteback", "integrations", "longHistory", "messages", "policies", "promotions", "webhooks"}, *info.Features)
-	assert.Equal(t, Caller{Role: "admin"}, info.Caller)
+	assert.Equal(t, []string{"accessRules", "agents", "alertEvidence", "alertRoutes", "alerts", "apiKeys", "auditEvents", "clusterChanges", "discovery", "gitWriteback", "integrations", "longHistory", "messages", "policies", "promotions", "webhooks"}, *info.Features)
+	assert.Equal(t, Caller{Role: "admin", Grants: []Grant{{Role: access.Admin}}}, info.Caller)
 
 	var clusters ClusterList
 	c.get("/clusters", &clusters)
@@ -237,7 +238,7 @@ func TestSpecification(t *testing.T) {
 
 	for path, item := range c.spec.Paths.Map() {
 		// The others need a database: see TestWebhooks and TestPolicies.
-		if op := item.Get; op != nil && !slices.Contains([]string{"audit", "webhooks", "policies", "alerts", "recorded"}, op.Tags[0]) {
+		if op := item.Get; op != nil && !slices.Contains([]string{"access", "audit", "webhooks", "policies", "alerts", "recorded"}, op.Tags[0]) {
 			assert.True(t, c.answered[op.OperationID], "%s was never asked for", path)
 		}
 	}
