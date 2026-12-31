@@ -1097,6 +1097,11 @@ func TestAttack_ApproveOwnRules(t *testing.T) {
 			a.policyBy(person(ann), "mine", more)
 			a.policyBy(carol, "mine", strings.Replace(more, `"4"`, `"3"`, 1))
 		}, own: true, rules: 2},
+		"an old edit that somebody else touched": {change: func(a *approving) {
+			a.policyBy(person(ann), "mine", more)
+			a.exec("UPDATE policies SET updated_at = updated_at - interval '31 days' WHERE name = 'mine'")
+			a.policyBy(carol, "mine", strings.Replace(more, `"priority": 1`, `"priority": 1, "description": "note"`, 1))
+		}, own: true, rules: 2},
 		"they deleted the one of somebody":  {change: func(a *approving) { a.policyBy(carol, "mine", more); remove(a, person(ann), "mine") }, own: true, rules: 2},
 		"theirs was deleted":                {change: func(a *approving) { a.policyBy(person(ann), "mine", more); remove(a, carol, "mine") }, own: true, rules: 2},
 		"they narrowed one":                 {change: func(a *approving) { a.policyBy(carol, "mine", more); a.policyBy(person(ann), "mine", other) }, own: true, rules: 2},

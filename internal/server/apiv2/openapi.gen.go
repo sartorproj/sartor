@@ -3099,7 +3099,8 @@ type Group struct {
 	// Members How many people in it are active.
 	Members int `json:"members"`
 
-	// Name What it is called now. Two groups can have the same
+	// Name What it is called now. Two groups can have the same name. A new group is only
+	// refused when another one has its name and both have an `externalId`.
 	Name     string `json:"name"`
 	Provider string `json:"provider"`
 }
