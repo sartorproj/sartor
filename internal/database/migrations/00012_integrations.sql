@@ -165,6 +165,7 @@ CREATE TABLE alert_routes (
     created_at    timestamptz NOT NULL DEFAULT now(),
     created_by    jsonb NOT NULL,
     updated_at    timestamptz NOT NULL DEFAULT now(),
+    updated_by    jsonb,
     -- So that two of them can change places in one transaction.
     CONSTRAINT alert_routes_position UNIQUE (position) DEFERRABLE INITIALLY DEFERRED
 );
