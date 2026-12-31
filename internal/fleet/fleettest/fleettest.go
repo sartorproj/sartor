@@ -322,7 +322,10 @@ type Agents struct {
 	results map[string][]*agentv1.TailoringStatus
 	refuse  error
 	// secured is how often Secure was called for each cluster.
-	secured      map[string]int
+	secured map[string]int
+	// sessions are the numbers of the connections, and forecasts what was sent.
+	sessions     map[string]int64
+	forecasts    map[string][]*agentv1.Forecasts
 	refuseSecure error
 }
 
@@ -330,7 +333,7 @@ type Agents struct {
 func NewAgents() *Agents {
 	return &Agents{
 		metrics: map[string]string{}, runners: map[string]clickhouse.Runner{}, results: map[string][]*agentv1.TailoringStatus{},
-		secured: map[string]int{},
+		secured: map[string]int{}, sessions: map[string]int64{}, forecasts: map[string][]*agentv1.Forecasts{},
 	}
 }
 
@@ -409,6 +412,43 @@ func (a *Agents) Secure(_ context.Context, cluster string) error {
 	}
 	a.secured[cluster]++
 	return a.refuseSecure
+}
+
+// ConnectAgain gives the agent of a cluster another connection.
+func (a *Agents) ConnectAgain(cluster string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sessions[cluster]++
+}
+
+// Session implements fleet.Agents.
+func (a *Agents) Session(cluster, _ string) (int64, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.metrics[cluster]; !ok {
+		return 0, agents.ErrNotConnected
+	}
+	return a.sessions[cluster], nil
+}
+
+// SendForecasts implements fleet.Agents.
+func (a *Agents) SendForecasts(_ context.Context, cluster string, session int64, forecasts *agentv1.Forecasts) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.metrics[cluster]; !ok || a.sessions[cluster] != session {
+		return agents.ErrNotConnected
+	}
+	a.forecasts[cluster] = append(a.forecasts[cluster], forecasts)
+	return nil
+}
+
+// Forecasts returns the forecasts that a cluster was sent since the last call.
+func (a *Agents) Forecasts(cluster string) []*agentv1.Forecasts {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := a.forecasts[cluster]
+	delete(a.forecasts, cluster)
+	return out
 }
 
 // Results returns what a cluster was sent.

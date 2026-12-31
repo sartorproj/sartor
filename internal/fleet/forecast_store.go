@@ -104,11 +104,15 @@ func (j *forecastJob) notNow(ctx context.Context, r forecast.Result, starts []ag
 	report.Lead = lead
 	data := forecastData{}
 	if j.last != nil {
+		data = forecastData{ScaledObject: j.last.data.ScaledObject, Inputs: j.last.data.Inputs, InputsSince: j.last.data.InputsSince}
 		data.Basis, data.Check, data.Missing, data.Starts = j.last.data.Basis, j.last.data.Check, j.last.data.Missing, j.last.data.Starts
 		report.CheckedAt = j.last.report.CheckedAt
 	}
 	if starts != nil {
 		data.Starts = starts
+	}
+	if j.seen.ScaledObject != "" {
+		data.ScaledObject, data.Inputs, data.InputsSince = j.seen.ScaledObject, j.seen.Inputs, j.seen.InputsSince
 	}
 	return j.save(ctx, report, data, notCovered)
 }
@@ -147,6 +151,15 @@ func forecastArgs(w policies.Workload, more ...any) []any {
 }
 
 func (j *forecastJob) save(ctx context.Context, report forecast.Report, data forecastData, day dayCheck) error {
+	served := j.serve(&report, &data)
+	var servedJSON *string
+	if served != nil {
+		content, err := json.Marshal(served)
+		if err != nil {
+			return err
+		}
+		servedJSON = new(string(content))
+	}
 	reportJSON, err := json.Marshal(report)
 	if err != nil {
 		return err
@@ -162,10 +175,10 @@ func (j *forecastJob) save(ctx context.Context, report forecast.Report, data for
 		return err
 	}
 	err = j.lease.InTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "INSERT INTO forecasts ("+forecastKey+`, cluster_id, job_key, report, data) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		_, err := tx.Exec(ctx, "INSERT INTO forecasts ("+forecastKey+`, cluster_id, job_key, report, data, served) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			ON CONFLICT (`+forecastKey+`) DO UPDATE SET cluster_id = excluded.cluster_id, job_key = excluded.job_key, report = excluded.report,
-				data = excluded.data, updated_at = now()`,
-			forecastArgs(j.workload, j.home.ID, j.lease.Key, string(reportJSON), string(dataJSON))...)
+				data = excluded.data, served = excluded.served, updated_at = now()`,
+			forecastArgs(j.workload, j.home.ID, j.lease.Key, string(reportJSON), string(dataJSON), servedJSON)...)
 		if err != nil || day == untested {
 			return err
 		}
@@ -178,7 +191,7 @@ func (j *forecastJob) save(ctx context.Context, report forecast.Report, data for
 		return err
 	})
 	if err == nil {
-		j.last = &madeForecast{report, data}
+		j.last = &madeForecast{report, data, served}
 	}
 	return err
 }
@@ -207,9 +220,12 @@ func scanForecast(rows pgx.Rows, more ...any) (*madeForecast, error) {
 
 func (f *Fleet) forecastOf(ctx context.Context, w policies.Workload) (made *madeForecast, err error) {
 	err = f.DB.Query(ctx, func(rows pgx.Rows) error {
-		made, err = scanForecast(rows)
+		var served []byte
+		if made, err = scanForecast(rows, &served); err == nil && served != nil {
+			err = json.Unmarshal(served, &made.served)
+		}
 		return err
-	}, "SELECT report, data FROM forecasts WHERE "+isForecast, forecastArgs(w)...)
+	}, "SELECT served, report, data FROM forecasts WHERE "+isForecast, forecastArgs(w)...)
 	return made, err
 }
 

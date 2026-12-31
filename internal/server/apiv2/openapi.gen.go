@@ -1564,8 +1564,8 @@ type ForecastTrigger struct {
 		// Pods 0 leaves the decision to the other triggers.
 		Pods int32 `json:"pods"`
 
-		// Reason `Forecast`, or why it is 0: `NotReceived`, `Expired`, `Off`, `NotAccurate`
-		// or `TargetChanged`. There can be new ones.
+		// Reason `Forecast`, or why it is 0: `NotReceived`, `Expired`, `Off`, `NotAccurate`,
+		// `TargetChanged` or `ClockWrong`. There can be new ones.
 		Reason string `json:"reason"`
 
 		// ValidUntil Until when the agent uses this forecast without the server.

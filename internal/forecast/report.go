@@ -204,6 +204,7 @@ const (
 	AnswerOff           AnswerReason = "Off"
 	AnswerNotAccurate   AnswerReason = "NotAccurate"
 	AnswerTargetChanged AnswerReason = "TargetChanged"
+	AnswerClockWrong    AnswerReason = "ClockWrong"
 )
 
 // Answer is what the agent answers KEDA. 0 pods leave the decision to the other

@@ -31,10 +31,12 @@ import (
 	"github.com/go-logr/logr/testr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	sizing "github.com/sartorproj/sartor/internal/analysis"
@@ -628,4 +630,173 @@ func TestForecast_Gap(t *testing.T) {
 		f.later(forecast.Every)
 	}
 	assert.Less(t, f.points.Load(), int64(6100))
+}
+
+// served returns what the agent of the cluster east was sent, by ScaledObject.
+func (f *forecaster) served() (list map[string]*agentv1.Forecast, complete bool) {
+	f.t.Helper()
+	require.NoError(f.t, f.server.sendForecasts(f.t.Context()))
+	list = map[string]*agentv1.Forecast{}
+	for _, m := range f.agents.Forecasts("east") {
+		complete = complete || m.GetComplete()
+		for _, one := range m.GetForecasts() {
+			list[one.GetScaledObject()] = one
+		}
+	}
+	return list, complete
+}
+
+func TestForecast_Sent(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	f.forecastAll()
+	list, complete := f.served()
+	assert.Empty(t, list, "it is only shown")
+	assert.True(t, complete, "the agent forgets what it had")
+
+	// Turning it on needs no other forecast.
+	f.asked.Store(0)
+	api.Spec.Autoscaling.Forecast = autoscalingv1alpha1.ForecastWrite
+	c.Send(t, api, deployment("api"), scaledObjectFor("api"))
+	f.forecastAll()
+	assert.Zero(t, f.asked.Load())
+	list, _ = f.served()
+	require.Len(t, list, 1)
+	m := list["api"]
+	assert.Equal(t, appNamespace, m.GetNamespace())
+	assert.Equal(t, f.server.Now(), m.GetStart().AsTime())
+	assert.Equal(t, forecast.Step, m.GetStep().AsDuration())
+	assert.Equal(t, f.server.Now().Add(24*time.Hour), m.GetValidUntil().AsTime())
+	assert.NotEmpty(t, m.GetInputs())
+	steps, rise := int32(0), int32(-1)
+	for _, r := range m.GetRuns() {
+		if rise < 0 && r.GetPods() > 3 {
+			rise = steps
+		}
+		steps += r.GetSteps()
+	}
+	assert.EqualValues(t, 288, steps)
+	assert.EqualValues(t, 2, rise, "at 7:40, a step and 15 minutes of lead before 8:00")
+
+	list, complete = f.served()
+	assert.Empty(t, list, "nothing is new")
+	assert.False(t, complete)
+	f.agents.ConnectAgain("east")
+	list, complete = f.served()
+	assert.Len(t, list, 1)
+	assert.True(t, complete)
+
+	// Without metrics, the last one counts until it expires.
+	f.broken.Store(true)
+	f.later(2 * time.Hour)
+	f.forecastAll()
+	list, _ = f.served()
+	assert.Empty(t, list)
+
+	// Turning it off doesn't wait for them.
+	api.Spec.Autoscaling.Forecast = autoscalingv1alpha1.ForecastShow
+	c.Send(t, api, deployment("api"), scaledObjectFor("api"))
+	f.forecastAll()
+	list, _ = f.served()
+	assert.Equal(t, agentv1.ForecastWithheld_FORECAST_WITHHELD_OFF, list["api"].GetWithheld())
+	list, _ = f.served()
+	assert.Empty(t, list)
+}
+
+func TestForecast_SentAge(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite)
+	f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api")).Results(t, api)
+	f.policy("age", `{"priority": 1, "guardrails": {"maxForecastAgeHours": 3}}`)
+	f.forecastAll()
+	list, _ := f.served()
+	assert.Equal(t, f.server.Now().Add(3*time.Hour), list["api"].GetValidUntil().AsTime())
+}
+
+func TestForecast_SentWithheld(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite)
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	f.forecastAll()
+	f.served()
+	c.Send(t, api, deployment("api"), scaledObjectFor("api", set(map[string]any{"autoscaling.keda.sh/paused": "true"}, "metadata", "annotations")))
+	f.forecastAll()
+	list, _ := f.served()
+	assert.Equal(t, agentv1.ForecastWithheld_FORECAST_WITHHELD_OFF, list["api"].GetWithheld())
+
+	c.Send(t, api, deployment("api"), scaledObjectFor("api"))
+	f.metrics.Load = func(t time.Time) float64 { return 5 + 4*math.Mod(math.Sin(float64(t.Unix()))*43758.5453, 1) }
+	f.later(25 * time.Hour)
+	f.forecastAll()
+	list, _ = f.served()
+	assert.Equal(t, agentv1.ForecastWithheld_FORECAST_WITHHELD_NOT_ACCURATE, list["api"].GetWithheld(), "%+v", f.report("api"))
+}
+
+// Another request or target counts only after an analysis with it, which comes soon.
+func TestForecast_OtherInputs(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastWrite)
+	api.Status.LastAnalysis.Timestamp = metav1.NewTime(f.server.Now())
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	f.sync(f.server)
+	f.forecastAll()
+	list, _ := f.served()
+	before := list["api"].GetInputs()
+	f.exec("UPDATE jobs SET run_at = now() + interval '5 hours' WHERE kind = 'analyze'")
+
+	f.later(10 * time.Minute)
+	other := scaledObjectFor("api", set([]any{
+		map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "50"}},
+	}, "spec", "triggers"))
+	c.Send(t, api, deployment("api"), other)
+	f.forecastAll()
+	r := f.report("api")
+	assert.Equal(t, forecast.StateWaiting, r.State)
+	assert.Equal(t, []forecast.Code{forecast.RequestNotConfirmed}, codes(r))
+	list, _ = f.served()
+	assert.Equal(t, before, list["api"].GetInputs(), "the agent sees that it isn't for this target")
+	assert.EqualValues(t, 1, f.count("jobs WHERE kind = 'analyze' AND run_at <= now()"))
+	assert.EqualValues(t, 1, f.count("tailoring_status WHERE status->>'nextAnalysisTime' = '"+f.server.Now().Format(time.RFC3339)+"'"))
+
+	f.later(time.Minute)
+	api.Status.LastAnalysis.Timestamp = metav1.NewTime(f.server.Now())
+	cpuTarget(api).After.AverageValue = new(resource.MustParse("500m"))
+	c.Results(t, api)
+	f.forecastAll()
+	assert.Equal(t, forecast.StateReady, f.report("api").State)
+	list, _ = f.served()
+	assert.NotEqual(t, before, list["api"].GetInputs())
+	assert.InDelta(t, 0.5, *f.series().CPUPerPod, 1e-9)
+}
+
+// 2,000 forecasts take several messages, of which only the last one is complete.
+func TestForecast_SentInParts(t *testing.T) {
+	f := newForecaster(t)
+	c := f.cluster("east", f.metrics)
+	served := servedForecast{ScaledObject: "x", Start: f.server.Now(), ValidUntil: f.server.Now()}
+	for i := range 288 {
+		served.Runs = append(served.Runs, podRun{1, int32(i * 1000)})
+	}
+	content, err := json.Marshal(served)
+	require.NoError(t, err)
+	_, err = f.db.Exec(t.Context(), `INSERT INTO forecasts (cluster, namespace, kind, name, component, api_group, cluster_id, job_key, report, data, served)
+		SELECT 'east', 'shop', 'Deployment', 'w' || i, '', 'apps', $1, i::text, '{}', '{}', ($2::jsonb || jsonb_build_object('scaledObject', 'w' || i))::json
+		FROM generate_series(1, 2000) i`, c.ID, string(content))
+	require.NoError(t, err)
+	require.NoError(t, f.server.sendForecasts(t.Context()))
+	messages, count := f.agents.Forecasts("east"), 0
+	require.Greater(t, len(messages), 2)
+	for i, m := range messages {
+		count += len(m.GetForecasts())
+		assert.LessOrEqual(t, proto.Size(m), maxForecastsSize+100)
+		assert.Equal(t, i == len(messages)-1, m.GetComplete())
+	}
+	assert.Equal(t, 2000, count)
+	started := time.Now()
+	require.NoError(t, f.server.sendForecasts(t.Context()))
+	t.Logf("nothing new in %s", time.Since(started))
 }

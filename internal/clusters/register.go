@@ -387,6 +387,8 @@ type SessionStart struct {
 	Capabilities      []string
 	// Mark is what the agent was last given to keep, or empty.
 	Mark string
+	// ForecastAddress is where KEDA reads forecasts from the agent, or empty.
+	ForecastAddress string
 
 	// Server identifies this server, and ServerVersion is its version.
 	Server        string
@@ -495,9 +497,9 @@ func open(ctx context.Context, tx pgx.Tx, start SessionStart) (Session, error) {
 		return Session{}, err
 	}
 	err = tx.QueryRow(ctx, `UPDATE agents SET session = nextval('agent_sessions'), server = $2, instance = $3, transport = $4, version = $5,
-			kubernetes_version = $6, capabilities = COALESCE($7::text[], '{}'), connected_at = now(), last_seen_at = now(), closed_at = NULL,
+			kubernetes_version = $6, capabilities = COALESCE($7::text[], '{}'), forecast_address = $10, connected_at = now(), last_seen_at = now(), closed_at = NULL,
 			takeovers = $8, takeovers_since = CASE WHEN $8 = 0 THEN NULL WHEN $8 = 1 AND $9::boolean THEN now() ELSE takeovers_since END
 		WHERE cluster_id = $1 RETURNING session`, session.cluster, start.Server, start.Instance, start.Transport, start.Version,
-		start.KubernetesVersion, start.Capabilities, takeovers, takeover).Scan(&session.Number)
+		start.KubernetesVersion, start.Capabilities, takeovers, takeover, start.ForecastAddress).Scan(&session.Number)
 	return session, err
 }

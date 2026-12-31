@@ -67,6 +67,10 @@ type Agents interface {
 	SendStatus(ctx context.Context, cluster string, result *agentv1.TailoringStatus) error
 	// Secure is for clusters with agentlink.CapabilityMark, before a write to Git.
 	Secure(ctx context.Context, cluster string) error
+	// Session tells one connection of an agent from the next, and SendForecasts fails
+	// when that is another one now.
+	Session(cluster, capability string) (int64, error)
+	SendForecasts(ctx context.Context, cluster string, session int64, forecasts *agentv1.Forecasts) error
 }
 
 // Options configure a Fleet.
@@ -119,6 +123,7 @@ type Fleet struct {
 
 	discoveries discoveries
 	loads       loadCache
+	sent        sentForecasts
 	// late is whether the last checkLate found something.
 	late bool
 }
@@ -163,6 +168,7 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pullRequests()) })
 	running.Go(func() { f.repeat(ctx, "find the workloads to forecast", forecastSyncEvery, f.syncForecasts) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.forecasts()) })
+	running.Go(func() { f.repeat(ctx, "send forecasts to the clusters", sendForecastsEvery, f.sendForecasts) })
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
 		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })
