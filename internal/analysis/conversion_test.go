@@ -361,6 +361,10 @@ func TestConversion_Reasons(t *testing.T) {
 		{name: "LimitRange maximum", metrics: cpu(), state: "notConvertible", reason: ReasonLimitTooLow, change: func(_ *metricstest.Source, in *Input) {
 			in.View.LimitRanges = limitRanges(corev1.LimitRangeItem{Max: corev1.ResourceList{"cpu": resource.MustParse("500m")}})
 		}},
+		{name: "LimitRange maximum above the request but below the limit it needs", metrics: cpu(), state: "notConvertible", reason: ReasonLimitTooLow, change: func(_ *metricstest.Source, in *Input) {
+			in.Policy.CPULimit, in.Policy.CPULimitRatio = autoscalingv1alpha1.CPULimitRatio, resource.MustParse("2")
+			in.View.LimitRanges = limitRanges(corev1.LimitRangeItem{Max: corev1.ResourceList{"cpu": resource.MustParse("750m")}})
+		}},
 		{name: "request for the pod", metrics: cpu(), state: "notConvertible", reason: ReasonNotLowered, change: func(_ *metricstest.Source, in *Input) {
 			in.View.PodResources.Requests = &autoscalingv1alpha1.ResourceValues{CPU: q("1")}
 		}},

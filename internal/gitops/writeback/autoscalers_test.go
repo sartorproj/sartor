@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider/fake"
@@ -203,4 +205,22 @@ func TestApplyLiveFromPodsSkipsMissingContainers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"injected-proxy"}, res.Skipped)
 	assert.Contains(t, p.Body(res.PR.Number), "`injected-proxy`: runs in the pods")
+}
+
+func TestAlignedShift(t *testing.T) {
+	values := func(cpu, memory string) *writer.ResourceValues {
+		return &writer.ResourceValues{CPU: ptr.To(resource.MustParse(cpu)), Memory: ptr.To(resource.MustParse(memory))}
+	}
+	current := map[string]*writer.ResourceValues{"app": values("200m", "100Mi"), "proxy": values("100m", "50Mi")}
+	updates := []writer.ResourceUpdate{
+		{ContainerName: "app", Requests: values("100m", "200Mi")},
+		{ContainerName: "proxy", Requests: values("150m", "50Mi")},
+		{ContainerName: "new", Requests: values("1", "1Gi")},
+	}
+	lower := "With the lower cpu request, the same percentage stands for less usage, so pods are added earlier than now"
+	higher := "With the higher memory request, the same percentage stands for more usage, so pods are added later than now"
+	assert.Equal(t, lower+". "+higher, AlignedShift([]string{"cpu", "memory"}, updates, current), "the containers are added up")
+	assert.Equal(t, higher, AlignedShift([]string{"memory"}, updates, current), "only the resources sized for the target")
+	assert.Empty(t, AlignedShift([]string{"memory"}, updates[1:2], current), "the same request")
+	assert.Empty(t, AlignedShift(nil, updates, current))
 }
