@@ -1107,7 +1107,8 @@ type ConnectResponse_RecorderSettings struct {
 }
 
 type ConnectResponse_Forecasts struct {
-	Forecasts *Forecasts `protobuf:"bytes,14,opt,name=forecasts,proto3,oneof"`
+	// 14 to 16 are taken by the changes that the agent applies in the cluster.
+	Forecasts *Forecasts `protobuf:"bytes,17,opt,name=forecasts,proto3,oneof"`
 }
 
 func (*ConnectResponse_Welcome) isConnectResponse_Message() {}
@@ -4054,7 +4055,7 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\treconnect\x18\v \x01(\v2\x1a.sartor.agent.v1.ReconnectH\x00R\treconnect\x125\n" +
 	"\bset_mark\x18\f \x01(\v2\x18.sartor.agent.v1.SetMarkH\x00R\asetMark\x12P\n" +
 	"\x11recorder_settings\x18\r \x01(\v2!.sartor.agent.v1.RecorderSettingsH\x00R\x10recorderSettings\x12:\n" +
-	"\tforecasts\x18\x0e \x01(\v2\x1a.sartor.agent.v1.ForecastsH\x00R\tforecastsB\t\n" +
+	"\tforecasts\x18\x11 \x01(\v2\x1a.sartor.agent.v1.ForecastsH\x00R\tforecastsB\t\n" +
 	"\amessage\"I\n" +
 	"\x05Hello\x12,\n" +
 	"\x05agent\x18\x01 \x01(\v2\x16.sartor.agent.v1.AgentR\x05agent\x12\x12\n" +

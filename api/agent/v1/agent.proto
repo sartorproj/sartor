@@ -93,7 +93,8 @@ message ConnectResponse {
     Reconnect reconnect = 11;
     SetMark set_mark = 12;
     RecorderSettings recorder_settings = 13;
-    Forecasts forecasts = 14;
+    // 14 to 16 are taken by the changes that the agent applies in the cluster.
+    Forecasts forecasts = 17;
   }
 }
 
