@@ -3967,7 +3967,7 @@ type Signals struct {
 	// NoCPULimit True when no container has a cpu limit, so that none can be throttled.
 	NoCPULimit *bool `json:"noCpuLimit,omitempty"`
 
-	// OomKills Of all containers together. Absent when unknown.
+	// OomKills Of all containers together, or at least that many. Absent when unknown.
 	OomKills *int32 `json:"oomKills,omitempty"`
 }
 

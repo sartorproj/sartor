@@ -32,6 +32,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/recommender/pattern"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
@@ -135,7 +136,7 @@ func (st *safetyState) containerSignals() []autoscalingv1alpha1.ContainerSignals
 	var out []autoscalingv1alpha1.ContainerSignals
 	for name, s := range st.signals {
 		c := autoscalingv1alpha1.ContainerSignals{
-			Name: name, CPUThrottledPercent: throttledPercent(s), NoCPULimit: s.NoCPULimit, OOMKills: s.OOMKills, Restarts: s.Restarts,
+			Name: name, CPUThrottledPercent: throttledPercent(s), NoCPULimit: s.NoCPULimit, OOMKills: s.OOMKills, OOMKillsAtLeast: s.OOMKillsAtLeast, Restarts: s.Restarts,
 		}
 		if s.LastOOMKill != nil {
 			c.LastOOMKill = &metav1.Time{Time: *s.LastOOMKill}
@@ -174,11 +175,7 @@ func oomText(s metricsapi.SafetySignals, window time.Duration) string {
 	if s.OOMKills == nil || *s.OOMKills == 0 {
 		return "was OOM-killed at its last termination"
 	}
-	times := fmt.Sprintf("%d times", *s.OOMKills)
-	if *s.OOMKills == 1 {
-		times = "once"
-	}
-	text := fmt.Sprintf("was OOM-killed %s in the last %s", times, windowText(window))
+	text := fmt.Sprintf("was OOM-killed %s in the last %s", pattern.Times(*s.OOMKills, s.OOMKillsAtLeast), windowText(window))
 	if s.LastOOMKill != nil {
 		text += fmt.Sprintf(" (last at %s)", s.LastOOMKill.UTC().Format("2006-01-02 15:04 UTC"))
 	}

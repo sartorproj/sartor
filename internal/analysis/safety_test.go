@@ -196,6 +196,10 @@ func TestAnalyze_Provisioning(t *testing.T) {
 			s.OOMKills, s.LastOOMKill, s.OOMKillMemory = ptr.To[int32](2), &at, ptr.To(512.0*(1<<20))
 		}), state: autoscalingv1alpha1.ProvisioningUnder, under: ptr.To(true), reason: ReasonOOMKilled,
 			message: "Container app was OOM-killed 2 times in the last 7 days (last at 2026-01-01 12:00 UTC)."},
+		{name: "OOM-killed at least once", sig: with(func(s *metricsapi.SafetySignals) {
+			s.OOMKills, s.OOMKillsAtLeast, s.LastOOMKill = ptr.To[int32](1), true, &at
+		}), state: autoscalingv1alpha1.ProvisioningUnder, under: ptr.To(true), reason: ReasonOOMKilled,
+			message: "Container app was OOM-killed at least once in the last 7 days (last at 2026-01-01 12:00 UTC)."},
 		{name: "last termination", sig: known, mutate: []func(*Input){func(in *Input) { in.View.OOMKilled = []string{"app"} }},
 			state: autoscalingv1alpha1.ProvisioningUnder, under: ptr.To(true), reason: ReasonOOMKilled, message: "was OOM-killed at its last termination"},
 	}

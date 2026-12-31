@@ -26,6 +26,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/recommender/pattern"
 )
 
 // ThrottlingRegression is by how many percentage points the throttled share of
@@ -77,13 +78,17 @@ type SignalComparison struct {
 	MoreOOMKills, MoreThrottling []string
 	// Unknown describes the signals that can't be compared.
 	Unknown []string
-	// OOMKills is the number of OOM kills after the change.
-	OOMKills int32
+	// OOMKills is the number of OOM kills after the change, and OOMKillsAtLeast
+	// whether there can be more.
+	OOMKills        int32
+	OOMKillsAtLeast bool
 }
 
 // CompareSignals compares the periods before and after a change of the named
 // containers. OOM kills are compared with as many as a period of the same
-// length had before, rounded up; none before means none are expected.
+// length had before, rounded up; none before means none are expected. When only
+// the least number is known, it is unknown whether there were more, except after
+// a change of a container that wasn't killed before.
 func CompareSignals(containers []string, before, after SignalPeriod) SignalComparison {
 	var out SignalComparison
 	for _, name := range containers {
@@ -97,9 +102,15 @@ func CompareSignals(containers []string, before, after SignalPeriod) SignalCompa
 			if before.Length > 0 {
 				expected = math.Ceil(float64(*b.OOMKills) * float64(after.Length) / float64(before.Length))
 			}
-			if float64(*a.OOMKills) > expected {
+			out.OOMKillsAtLeast = out.OOMKillsAtLeast || a.OOMKillsAtLeast
+			switch more := float64(*a.OOMKills) > expected; {
+			case more && !b.OOMKillsAtLeast:
 				out.MoreOOMKills = append(out.MoreOOMKills, fmt.Sprintf("Container %s was OOM-killed %s in the %s after the rollout and %s in the %s before the change.",
-					name, timesText(*a.OOMKills), spanText(after.Length), timesText(*b.OOMKills), spanText(before.Length)))
+					name, pattern.Times(*a.OOMKills, a.OOMKillsAtLeast), spanText(after.Length), pattern.Times(*b.OOMKills, false), spanText(before.Length)))
+			case more:
+				out.Unknown = append(out.Unknown, fmt.Sprintf("exact number of OOM kills of container %s before the change", name))
+			case a.OOMKillsAtLeast:
+				out.Unknown = append(out.Unknown, fmt.Sprintf("exact number of OOM kills of container %s after the change", name))
 			}
 		}
 		switch {
@@ -124,7 +135,7 @@ func (c SignalComparison) Result(observed time.Duration) (autoscalingv1alpha1.Ve
 	if c.OOMKills > 0 {
 		return autoscalingv1alpha1.VerificationVerified, fmt.Sprintf(
 			"OOM-killed %s in the %s after the rollout, not more often than before the change, and no added cpu throttling.",
-			timesText(c.OOMKills), spanText(observed))
+			pattern.Times(c.OOMKills, c.OOMKillsAtLeast), spanText(observed))
 	}
 	return autoscalingv1alpha1.VerificationVerified, fmt.Sprintf("No OOM kills and no added cpu throttling in the %s after the rollout.", spanText(observed))
 }
@@ -137,14 +148,4 @@ func unknownSide(before, after *int32) string {
 		return "before"
 	}
 	return "after"
-}
-
-func timesText(n int32) string {
-	switch n {
-	case 0:
-		return "not at all"
-	case 1:
-		return "once"
-	}
-	return fmt.Sprintf("%d times", n)
 }

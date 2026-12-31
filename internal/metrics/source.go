@@ -116,7 +116,12 @@ type SafetySignals struct {
 	CPULimit *float64
 	// OOMKills is the number of OOM kills, over all pods.
 	OOMKills *int32
-	// LastOOMKill is the time of the latest one, to within five minutes.
+	// OOMKillsAtLeast is true when there can be more than OOMKills, because a
+	// container restarted several times in a short time and not each time
+	// because of memory.
+	OOMKillsAtLeast bool
+	// LastOOMKill is the time of the latest one, to within five minutes, or exact
+	// if the source knows it.
 	LastOOMKill *time.Time
 	// OOMKillMemory is the highest memory limit (or request, without a
 	// limit) in bytes a pod had when it was OOM-killed. Without it the memory
