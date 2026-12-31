@@ -94,7 +94,8 @@ func parseScanFlags(args []string, stdout, stderr io.Writer) (*scanOptions, erro
 		"The provider's `region`. Needs --pricing-provider; defaults to its main region.")
 	fs.BoolVar(&o.noGPU, "no-gpu", false, "Leave out the GPUs.")
 	fs.BoolVar(&o.noConsolidation, "no-consolidation", false,
-		"Leave out what keeps Karpenter or the Cluster Autoscaler from removing nodes, for which all nodes and pods are read.")
+		"Leave out what keeps Karpenter or the Cluster Autoscaler from removing nodes. "+
+			"All nodes and pods are read for it.")
 	fs.StringVar(&o.clusterLabel, "cluster-label", "",
 		"The metrics `label` that holds the cluster, when the metrics are those of several clusters. Needs --cluster. "+
 			"GPUs are then reported for all of them.")

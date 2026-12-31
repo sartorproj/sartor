@@ -126,7 +126,7 @@ func (c *Consolidation) summary() [][2]string {
 	case r.Nodes > 0:
 		text = count(r.Nodes, "node") + " without a price can be removed"
 	}
-	var names []string
+	names := make([]string, 0, len(c.Autoscalers))
 	for _, a := range c.Autoscalers {
 		name := autoscalerTexts[a.Name]
 		if a.Version != "" {

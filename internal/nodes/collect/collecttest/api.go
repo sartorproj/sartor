@@ -211,7 +211,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusOK, status.DeepCopy())
 	case resource == "nodepools":
 		answer(w, http.StatusOK, &unstructured.UnstructuredList{
-			Object: map[string]any{"apiVersion": "karpenter.sh/v1", "kind": "NodePoolList", "metadata": map[string]any{}}, Items: pools,
+			Object: map[string]any{"apiVersion": poolVersion, "kind": "NodePoolList", "metadata": map[string]any{}}, Items: pools,
 		})
 	default:
 		a.page(w, r, resource, list)

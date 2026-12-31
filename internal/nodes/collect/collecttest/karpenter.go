@@ -30,6 +30,8 @@ import (
 	"k8s.io/utils/ptr"
 )
 
+const poolVersion = "karpenter.sh/v1"
+
 // NodesAt is a time at which the nodes of KarpenterNodes are three days old. It is
 // recent, because the server forgets what was long ago.
 var NodesAt = time.Now().UTC().Truncate(time.Hour)
@@ -86,7 +88,7 @@ func KarpenterNodes(t testing.TB, count int, held ...int) *API {
 // KarpenterPool is the NodePool of KarpenterNodes with this policy.
 func KarpenterPool(policy string) unstructured.Unstructured {
 	return unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "karpenter.sh/v1", "kind": "NodePool", "metadata": map[string]any{"name": "general"},
+		"apiVersion": poolVersion, "kind": "NodePool", "metadata": map[string]any{"name": "general"},
 		"spec": map[string]any{"disruption": map[string]any{"consolidationPolicy": policy, "consolidateAfter": "0s"}},
 	}}
 }
