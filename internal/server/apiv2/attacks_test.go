@@ -304,7 +304,7 @@ func TestAttack_CachedCharts(t *testing.T) {
 			c.problem("/costs", http.StatusForbidden, auth.CodeForbidden, key...)
 			rec := c.send(http.MethodGet, path, key...)
 			assert.NotContains(t, rec.Body.String(), hidden, path)
-			assert.NotContains(t, rec.Body.String(), "3133", path)
+			assert.NotRegexp(t, hiddenNumber, rec.Body.String(), path)
 		}
 	}
 }
