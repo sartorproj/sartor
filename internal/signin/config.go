@@ -285,10 +285,12 @@ type metadataInfo struct {
 	certificates            string
 }
 
+var errCertificate = errors.New("the metadata has a certificate for signing that Sartor can't read")
+
 // checkMetadata reads the metadata of a SAML provider and returns when it and its certificate for
-// signing expire. It refuses metadata that nobody can sign in with: without a certificate that can
-// be read for signing, or without a sign-in address with the redirect binding, every answer would
-// be refused. Whether the metadata has expired is reported, not refused, so that it can be checked
+// signing expire. It refuses metadata that nobody can sign in with: without a certificate for
+// signing, with one that can't be read, also beside others that can, or without a sign-in address with
+// the redirect binding, every answer would be refused. Whether the metadata has expired is reported, not refused, so that it can be checked
 // with a clock of its own.
 func checkMetadata(metadata []byte, issuer string) (info metadataInfo, err error) {
 	// With this clock nothing has expired, so the rest of an old file is checked too.
@@ -321,17 +323,19 @@ func checkMetadata(metadata []byte, issuer string) (info metadataInfo, err error
 			for _, data := range key.KeyInfo.X509Data.X509Certificates {
 				der, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(data.Data), ""))
 				if err != nil {
-					continue
+					return info, errCertificate
 				}
-				if cert, err := x509.ParseCertificate(der); err == nil {
-					certs = append(certs, cert)
+				cert, err := x509.ParseCertificate(der)
+				if err != nil {
+					return info, errCertificate
 				}
+				certs = append(certs, cert)
 			}
 		}
 	}
 	switch {
 	case len(certs) == 0:
-		return info, errors.New("the metadata has no certificate for signing that Sartor can read")
+		return info, errors.New("the metadata has no certificate for signing")
 	case !redirect:
 		return info, errors.New("the metadata has no sign-in address with the HTTP-Redirect binding")
 	}

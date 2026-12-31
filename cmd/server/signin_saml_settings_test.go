@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"math/big"
@@ -34,6 +35,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/beevik/etree"
@@ -42,6 +44,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
 )
 
@@ -165,6 +168,16 @@ func TestSAML_CertificateDates(t *testing.T) {
 	}, 10*time.Second, 20*time.Millisecond)
 }
 
+// alsoBroken adds a certificate for signing with this content beside the one that works.
+func alsoBroken(content string) func(md *saml.EntityDescriptor) {
+	return func(md *saml.EntityDescriptor) {
+		role := &md.IDPSSODescriptors[0]
+		broken := saml.KeyDescriptor{Use: "signing"}
+		broken.KeyInfo.X509Data.X509Certificates = []saml.X509Certificate{{Data: content}}
+		role.KeyDescriptors = append(role.KeyDescriptors, broken)
+	}
+}
+
 // TestAttack_SAML_UnusableMetadata has metadata that nobody can sign in with. The check refuses it.
 func TestAttack_SAML_UnusableMetadata(t *testing.T) {
 	for name, tt := range map[string]struct {
@@ -172,12 +185,14 @@ func TestAttack_SAML_UnusableMetadata(t *testing.T) {
 		says   string
 	}{
 		"no signing certificate": {func(md *saml.EntityDescriptor) { md.IDPSSODescriptors[0].KeyDescriptors = nil },
-			"no certificate for signing that Sartor can read"},
+			"no certificate for signing"},
 		"certificate is garbage": {func(md *saml.EntityDescriptor) {
 			for i := range md.IDPSSODescriptors[0].KeyDescriptors {
 				md.IDPSSODescriptors[0].KeyDescriptors[i].KeyInfo.X509Data.X509Certificates[0].Data = "QUJD"
 			}
-		}, "no certificate for signing that Sartor can read"},
+		}, "a certificate for signing that Sartor can't read"},
+		"one good and one broken certificate":     {alsoBroken("QUJD"), "a certificate for signing that Sartor can't read"},
+		"one good and one that isn't even base64": {alsoBroken("?"), "a certificate for signing that Sartor can't read"},
 		"no redirect sign-in": {func(md *saml.EntityDescriptor) {
 			for i := range md.IDPSSODescriptors[0].SingleSignOnServices {
 				md.IDPSSODescriptors[0].SingleSignOnServices[i].Binding = saml.HTTPPostBinding
@@ -199,34 +214,64 @@ func TestAttack_SAML_UnusableMetadata(t *testing.T) {
 	}
 }
 
-// TestAttack_SAML_BadMetadataStays writes metadata that can't be used while a server runs. The server
-// keeps the ones that work, and people still sign in.
+// watched runs the server for two minutes after change, so that it reads its settings again.
+func (s *samlServer) watched(t *testing.T, change func()) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		go watchSignIn(ctx, s.g.signIn, s.g.db, func() map[string]any { return withSignIn(map[string]any{}, s.g.signIn) })
+		time.Sleep(time.Minute)
+		change()
+		time.Sleep(time.Minute)
+		stop()
+	})
+}
+
+// TestAttack_SAML_BadMetadataStays changes the metadata of a server that runs to one without a
+// certificate, to one with a broken certificate beside the good one, and then to one with another certificate. The server keeps the last one that works, and
+// the audit log has the change of the certificate.
 func TestAttack_SAML_BadMetadataStays(t *testing.T) {
 	s := newSAMLServer(t)
-	var said strings.Builder
-	var mu sync.Mutex
-	flags := signInFlags{config: s.settings.File, secrets: s.settings.Dir}
-	people, err := flags.start(s.g.db, s.g.log, funcr.New(func(_, args string) {
-		mu.Lock()
-		defer mu.Unlock()
-		said.WriteString(args)
-	}, funcr.Options{}))
-	require.NoError(t, err)
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	go people.Run(ctx, func(context.Context) {})
+	fingerprint := func() string {
+		sum := sha256.Sum256(s.f.cert.Raw)
+		return hex.EncodeToString(sum[:])
+	}
+	changes := func() []audit.Event {
+		return s.g.events(audit.Query{Action: string(audit.SettingsUpdate)})
+	}
+	first := fingerprint()
+	require.NoError(t, recordSettings(t.Context(), s.g.db, withSignIn(map[string]any{}, s.g.signIn)))
+	known := len(changes())
 
-	md := s.f.idp.Metadata()
-	md.IDPSSODescriptors[0].KeyDescriptors = nil
-	writeMetadata(t, s, md)
-	assert.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return strings.Contains(said.String(), "can't be used, so the last ones stay")
-	}, 60*time.Second, 250*time.Millisecond)
+	for says, change := range map[string]func(md *saml.EntityDescriptor){
+		"no certificate for signing":                       func(md *saml.EntityDescriptor) { md.IDPSSODescriptors[0].KeyDescriptors = nil },
+		"a certificate for signing that Sartor can't read": alsoBroken("QUJD"),
+	} {
+		md := s.f.idp.Metadata()
+		change(md)
+		s.watched(t, func() { writeMetadata(t, s, md) })
+		assert.Contains(t, s.g.logs.String(), "can't be used, so the last ones stay")
+		assert.Contains(t, s.g.logs.String(), says)
+		assert.Len(t, changes(), known)
+		assert.Empty(t, s.problem(t, "main"))
+		_, resp := s.answered(t, func(*etree.Element) {})
+		samlSignedIn(t, resp)
+	}
+
+	s.f.cert = certWith(t, s, time.Now().Add(365*24*time.Hour))
+	s.f.idp.Certificate = s.f.cert
+	next := s.f.metadataXML(t) // Not in watched, which has another time, because it says until when it is valid.
+	s.watched(t, func() { s.settings.Write(t, "main-saml-metadata.xml", next) })
+	require.NotEqual(t, first, fingerprint())
+	events := changes()
+	require.Len(t, events, known+1)
+	text, err := json.Marshal(events[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(text), first)
+	assert.Contains(t, string(text), fingerprint())
+	assert.NotContains(t, string(text), "CERTIFICATE")
 	_, resp := s.answered(t, func(*etree.Element) {})
 	samlSignedIn(t, resp)
-	assert.Empty(t, s.problem(t, "main"))
 }
 
 // TestSAML_OldSessionEnds has somebody who signs in again with SAML while they have a session: it ends,
@@ -315,6 +360,19 @@ func TestSAML_SessionNotOnOrAfter(t *testing.T) {
 	require.NoError(t, s.g.db.Query(t.Context(), scanInto(&within),
 		"SELECT expires_at > now() + interval '1 minute' AND expires_at < now() + interval '10 minutes' FROM sessions"))
 	assert.True(t, within, "the session ends when the provider says")
+
+	// Just over, but within what clocks can differ. The page for signing in says that it failed.
+	_, resp = s.answered(t, func(a *etree.Element) {
+		st := findTag(a, "AuthnStatement")
+		st.RemoveAttr("SessionNotOnOrAfter")
+		st.CreateAttr("SessionNotOnOrAfter", time.Now().Add(-30*time.Second).UTC().Format(time.RFC3339))
+	})
+	assert.Equal(t, http.StatusFound, resp.StatusCode)
+	assert.Equal(t, refusedWith("failed"), resp.Header.Get("Location"))
+	assert.Contains(t, s.g.logs.String(), "allows for the session is over")
+	var sessions int
+	require.NoError(t, s.g.db.Query(t.Context(), scanInto(&sessions), "SELECT count(*) FROM sessions"))
+	assert.Equal(t, 1, sessions)
 }
 
 // TestSAML_MetadataParsedOnce has metadata of a federation, about 1 MiB. It is parsed once, not for

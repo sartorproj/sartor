@@ -1263,8 +1263,6 @@ paths:
         - `expired`: it took longer than 10 minutes, or began in another browser.
         - `provider_unavailable`: the identity provider doesn't answer.
         - `metadata_expired`: the server has metadata of the SAML provider that is too old.
-        - `certificate_expired` or `certificate_expiring`: the certificate of the SAML provider has
-          expired, or expires within 30 days. Sign-in still works with it.
         - `not_provisioned`: the identity provider hasn't sent this person to Sartor over SCIM,
           or has disabled them.
         - `busy`: the server checks too many other answers of SAML providers. Trying again helps.

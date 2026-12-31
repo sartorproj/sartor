@@ -179,6 +179,9 @@ func (s *Service) FinishSAML(r *http.Request, id string) (Redirect, error) {
 	if errors.Is(err, errNotProvisioned) {
 		return s.refuse(ctx, c, p, ended, refusedUnknown, err), nil
 	}
+	if errors.Is(err, errSessionOver) {
+		return s.refuse(ctx, c, p, ended, refusedFailed, err), nil
+	}
 	if err != nil {
 		return Redirect{}, err
 	}

@@ -277,7 +277,7 @@ func (s *Service) begin(ctx context.Context, c *settings, p *provider, who profi
 		}
 	}
 	if lasts <= 0 {
-		return "", errors.New("the time that the identity provider allows for the session is over")
+		return "", errSessionOver
 	}
 	// The old session ends here, so nothing depends on it.
 	err = s.db.InTx(database.WithCheck(ctx, nil), func(tx pgx.Tx) error {

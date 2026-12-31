@@ -251,6 +251,9 @@ const (
 
 var errNotProvisioned = errors.New("the identity provider hasn't sent this person over SCIM, or has disabled them")
 
+// errSessionOver is about an answer that is still taken, because clocks differ a little.
+var errSessionOver = errors.New("the time that the identity provider allows for the session is over")
+
 // Redirect is where a browser goes next, with cookies to set.
 type Redirect struct {
 	Location string
