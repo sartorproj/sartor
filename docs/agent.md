@@ -54,7 +54,7 @@ With `--record-changes`, the agent records what changes in the cluster, whoever 
 | Nodes | When one came, went, was cordoned, or has a problem |
 | ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value |
 
-Values of environment variables, commands and arguments are never sent, and the agent never reads Secrets. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
+Values of environment variables, commands and arguments are never sent, and the agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
 
 To turn it on, apply the permissions, and then add `--record-changes` to the arguments of the agent, and `--record-config` if you want that too:
 
@@ -65,17 +65,19 @@ kubectl apply -f config/agent/config_role.yaml # only for --record-config
 
 Kubernetes has no permission for only the names of keys, so with `config_role.yaml` the agent can read the content of all ConfigMaps.
 
-**Gaps.** An empty list doesn't mean that nothing happened. `gaps` in the answer has the times in which something can be missing, and why:
+**Gaps.** An empty list doesn't mean that nothing happened. `gaps` in the answer has the times in which something can be missing, and why. If only some types of changes can be missing, `types` names them.
 
 | Reason | Meaning |
 |--------|---------|
-| `off` | Recording is turned off |
+| `off` | Recording is turned off, or only that of ConfigMaps |
 | `noAgent`, `agentTooOld` | The cluster has no agent, or one that can't record |
 | `agentAway` | The agent didn't run, or hasn't been heard for 3 minutes. If it only lost its connection, it sends what it recorded when it is back, and the gap is gone |
+| `watchFailed` | The agent ran, but got no changes from Kubernetes for some time |
+| `forbidden` | The agent lacks the permission |
 | `bufferFull` | The agent was away from the server for so long that it had to drop some. It keeps 5,000 changes or 8 MiB, and drops warnings of Kubernetes first |
 | `expired` | Too old, or too many |
 
-After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind.
+After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind, and neither does going back to an earlier revision.
 
 The server keeps changes for 30 days, and at most 200,000 for each cluster. Then it deletes the oldest warnings of Kubernetes first, and rollouts last. Pods that are evicted through the API, for example by `kubectl drain`, aren't recorded, because Kubernetes doesn't warn about them. The cordoned node is.
 

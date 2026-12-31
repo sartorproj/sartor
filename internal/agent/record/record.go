@@ -89,6 +89,7 @@ type Recorder struct {
 	repeats map[string]*repeat
 	// since is when everything was being watched, or the zero time.
 	since time.Time
+	gaps  []*gap
 	// sentAt is when the last batch was sent on this connection.
 	sentAt time.Time
 
@@ -196,6 +197,17 @@ func (r *Recorder) settle() {
 	}
 	// PostgreSQL keeps no nanoseconds, and the server compares it.
 	r.since = r.now().Truncate(time.Millisecond)
+	if !r.configs {
+		r.gaps = append(r.gaps, &gap{from: r.since, kinds: []agentv1.ChangeKind{config}, reason: reasonOff})
+	}
+	for _, w := range r.watches {
+		switch {
+		case w.collector.Status().State == agentv1.CollectorState_COLLECTOR_STATE_NOT_INSTALLED:
+			w.listed, w.broken = true, time.Time{} // What comes later is new.
+		case !w.listed || !w.broken.IsZero():
+			w.broken = r.since
+		}
+	}
 	r.log.Info("Recording changes in the cluster", "configMaps", r.configs)
 }
 
@@ -221,6 +233,8 @@ type watched struct {
 	active time.Time
 	// broken is since when it doesn't, or the zero time.
 	broken time.Time
+	// gap is the one that the server is told about, or nil.
+	gap *gap
 }
 
 var _ collect.Observer = (*watched)(nil)
@@ -257,7 +271,8 @@ func (w *watched) Listed(there map[agentlink.Key]bool) {
 		}
 		w.r.look(from)
 	}
-	w.listed, w.active, w.broken = true, w.r.now(), time.Time{}
+	w.back(w.listed || w.gap != nil)
+	w.listed, w.active = true, w.r.now()
 }
 
 func (w *watched) Watching(ok bool) {
@@ -265,9 +280,10 @@ func (w *watched) Watching(ok bool) {
 	defer w.r.mu.Unlock()
 	switch {
 	case ok:
-		w.active, w.broken = w.r.now(), time.Time{}
+		w.back(false)
+		w.active = w.r.now()
 	case w.broken.IsZero():
-		w.broken = w.r.now()
+		w.broken = w.r.now().Truncate(time.Millisecond)
 	}
 }
 
@@ -367,6 +383,9 @@ func (r *Recorder) Connected() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.buffer.again()
+	for _, g := range r.gaps {
+		g.sent = 0
+	}
 	r.sentAt = time.Time{}
 }
 
@@ -375,6 +394,7 @@ func (r *Recorder) Confirmed(number uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.buffer.confirm(number)
+	r.confirmGaps(number)
 }
 
 // Next returns what to send in the message with this number, or nil if nothing is due.
@@ -386,9 +406,12 @@ func (r *Recorder) Next(size int, number uint64) (batch *agentv1.ChangeBatch, mo
 	}
 	batch = &agentv1.ChangeBatch{RecordingSince: timestamppb.New(r.since)}
 	more = r.buffer.take(batch, size, number)
-	if len(batch.GetChanges()) == 0 && batch.GetDropped() == 0 && r.now().Sub(r.sentAt) < alive {
+	gaps, news := r.takeGaps()
+	if len(batch.GetChanges()) == 0 && batch.GetDropped() == 0 && !news && r.now().Sub(r.sentAt) < alive {
 		return nil, false
 	}
+	batch.Gaps = gaps
+	r.sentGaps(number)
 	r.sentAt = r.now()
 	return batch, more
 }

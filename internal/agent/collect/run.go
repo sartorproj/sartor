@@ -132,6 +132,9 @@ func (r *Runner) read(ctx context.Context, c *Collector) agentv1.CollectorState 
 	for wait := r.Retry; ; {
 		began := time.Now()
 		err := reflector.ListAndWatchWithContext(ctx)
+		if c.observer != nil && ctx.Err() == nil {
+			c.observer.Watching(false)
+		}
 		switch {
 		case ctx.Err() != nil:
 			return failed

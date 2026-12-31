@@ -120,6 +120,8 @@ type Gap struct {
 	To      *time.Time
 	Reason  Reason
 	Dropped int64
+	// Kinds are those that can be missing, or empty for all.
+	Kinds []Kind
 }
 
 // recorderState is what is known about the agent of a cluster.
@@ -129,8 +131,9 @@ type recorderState struct {
 }
 
 // Gaps returns the times from since to before in which something in these clusters isn't
-// recorded. Nil means all clusters, also own, the one of the server.
-func Gaps(ctx context.Context, db *database.DB, clusters []string, own string, since, before, now time.Time) ([]Gap, error) {
+// recorded. Nil means all clusters, also own, the one of the
+// server. With types, only gaps that these can be missing in count.
+func Gaps(ctx context.Context, db *database.DB, clusters []string, own string, types []Kind, since, before, now time.Time) ([]Gap, error) {
 	names := slices.Clone(clusters)
 	if clusters == nil {
 		names = append(names, own)
@@ -166,11 +169,12 @@ func Gaps(ctx context.Context, db *database.DB, clusters []string, own string, s
 	}
 	err = db.Query(ctx, func(rows pgx.Rows) error {
 		var g Gap
-		err := rows.Scan(&g.Cluster, &g.From, &g.To, &g.Reason, &g.Dropped)
+		err := rows.Scan(&g.Cluster, &g.From, &g.To, &g.Reason, &g.Dropped, &g.Kinds)
 		add(g)
 		return err
-	}, `SELECT c.name, g.from_at, g.to_at, g.reason, g.dropped FROM recorder_gaps g JOIN clusters c ON c.id = g.cluster_id
-		WHERE c.name = ANY($1) AND g.from_at < $2 AND (g.to_at IS NULL OR g.to_at > $3)`, names, before, since)
+	}, `SELECT c.name, g.from_at, g.to_at, g.reason, g.dropped, g.kinds FROM recorder_gaps g JOIN clusters c ON c.id = g.cluster_id
+		WHERE c.name = ANY($1) AND g.from_at < $2 AND (g.to_at IS NULL OR g.to_at > $3)
+			AND (g.kinds = '{}' OR $4::text[] IS NULL OR g.kinds && $4)`, names, before, since, types)
 	if err != nil {
 		return nil, err
 	}

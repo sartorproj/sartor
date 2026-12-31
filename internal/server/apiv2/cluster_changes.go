@@ -78,7 +78,7 @@ func (h *handler) ListClusterChanges(ctx context.Context, r ListClusterChangesRe
 	if err != nil {
 		return nil, err
 	}
-	gaps, err := clusterchanges.Gaps(ctx, h.Database, q.Clusters, h.Cluster, q.Since, q.Before, now)
+	gaps, err := clusterchanges.Gaps(ctx, h.Database, q.Clusters, h.Cluster, q.Types, q.Since, q.Before, now)
 	if err != nil {
 		return nil, err
 	}
@@ -98,6 +98,13 @@ func (h *handler) ListClusterChanges(ctx context.Context, r ListClusterChangesRe
 		gap := RecorderGap{Cluster: g.Cluster, From: g.From, To: g.To, Reason: string(g.Reason)}
 		if g.Dropped > 0 {
 			gap.Dropped = &g.Dropped
+		}
+		if len(g.Kinds) > 0 {
+			types := make([]ClusterChangeType, 0, len(g.Kinds))
+			for _, k := range g.Kinds {
+				types = append(types, ClusterChangeType(k))
+			}
+			gap.Types = &types
 		}
 		list.Gaps = append(list.Gaps, gap)
 	}

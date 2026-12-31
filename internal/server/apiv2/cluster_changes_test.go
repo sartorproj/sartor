@@ -225,3 +225,42 @@ func TestClusterChanges_Cleanup(t *testing.T) {
 	assert.EqualValues(t, 7, *l.Gaps[0].Dropped)
 	assert.WithinDuration(t, now.Add(-7*time.Hour), *l.Gaps[0].To, time.Second)
 }
+
+func TestClusterChanges_Unwatched(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db})
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ago := func(minutes int) *time.Time { at := now.Add(-time.Duration(minutes) * time.Minute); return &at }
+	id := addAgent(t, db, "east", agentlink.CapabilityChanges)
+	gaps := func(query string) []string {
+		t.Helper()
+		var l ClusterChangeList
+		c.get("/cluster-changes?cluster=east&since="+ago(400).Format(time.RFC3339)+query, &l)
+		return gapsOf(l, now)
+	}
+	batch := func(since, received *time.Time, gaps ...clusterchanges.Unwatched) {
+		t.Helper()
+		save(t, db, id, clusterchanges.Batch{Since: since, Received: *received, Gaps: gaps})
+	}
+	off := clusterchanges.Unwatched{From: *ago(500), Kinds: []clusterchanges.Kind{clusterchanges.Config}, Reason: clusterchanges.Off}
+	watch := clusterchanges.Unwatched{From: *ago(300), Kinds: []clusterchanges.Kind{clusterchanges.Rollout, clusterchanges.Spec}, Reason: "watchFailed"}
+	batch(ago(500), ago(500), off)
+	batch(ago(500), ago(290), off, watch)
+	batch(ago(500), ago(280), off, watch)
+	assert.Equal(t, []string{"east off -", "east watchFailed 300-", "east agentAway 280-"}, gaps(""))
+	assert.Equal(t, []string{"east watchFailed 300-", "east agentAway 280-"}, gaps("&type=spec"), "those of other types don't matter")
+	ended := watch
+	ended.To = ago(250)
+	batch(ago(500), ago(240), off, ended)
+	batch(ago(500), ago(240), off, ended)
+	node := clusterchanges.Unwatched{From: *ago(230), Kinds: []clusterchanges.Kind{clusterchanges.Node}, Reason: "watchFailed"}
+	batch(ago(500), ago(220), off, node)
+	node.To = &node.From
+	batch(ago(500), ago(210), off, node)
+	batch(ago(100), &now) // another process, with ConfigMaps
+	assert.Equal(t, []string{"east off -210", "east watchFailed 300-250", "east agentAway 210-100"}, gaps(""))
+	var l ClusterChangeList
+	c.get("/cluster-changes?cluster=east&type=spec&since="+ago(400).Format(time.RFC3339), &l)
+	assert.Equal(t, []ClusterChangeType{ClusterChangeRollout, ClusterChangeSpec}, *l.Gaps[0].Types)
+	assert.Nil(t, l.Gaps[1].Types)
+}

@@ -411,3 +411,77 @@ func TestBuffer(t *testing.T) {
 	assert.Len(t, batch.GetChanges(), 1, "at least one")
 	assert.True(t, more)
 }
+
+// gapsSent takes a batch and returns its gaps in short, with seconds since the start.
+func (r *tester) gapsSent(number uint64) (out []string) {
+	r.t.Helper()
+	batch, _ := r.Next(1<<20, number)
+	seconds := func(at time.Time) int { return int(at.Sub(r.since).Round(time.Second).Seconds()) }
+	for _, g := range batch.GetGaps() {
+		s := fmt.Sprintf("%s %d-", g.GetReason(), seconds(g.GetFrom().AsTime()))
+		if g.GetTo() != nil {
+			s += fmt.Sprint(seconds(g.GetTo().AsTime()))
+		}
+		for _, k := range g.GetKinds() {
+			s += " " + kindName(k)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func TestRecorder_Gaps(t *testing.T) {
+	r := newTester(t, true)
+	r.listed()
+	require.Empty(t, r.gapsSent(1))
+	pass := func(d time.Duration) { r.clock = r.clock.Add(d) }
+	deployments, sets, nodes := r.of("Deployment"), r.of("StatefulSet"), r.of("Node")
+
+	deployments.Watching(false)
+	pass(10 * time.Second)
+	deployments.Watching(true)
+	assert.Empty(t, r.gapsSent(2), "it went on where it ended")
+
+	nodes.Watching(false)
+	pass(10 * time.Second)
+	assert.Empty(t, r.gapsSent(2), "maybe it goes on")
+	nodes.Listed(nil)
+	assert.Equal(t, []string{"watchFailed 10-20 node"}, r.gapsSent(2), "at once, because something can be missing")
+	r.Connected()
+	assert.Equal(t, []string{"watchFailed 10-20 node"}, r.gapsSent(3), "it wasn't confirmed")
+	r.Confirmed(3)
+
+	deployments.Watching(false)
+	pass(10 * time.Second)
+	sets.Watching(false)
+	pass(brokenFor)
+	open := []string{"watchFailed 20- rollout spec"}
+	assert.Equal(t, open, r.gapsSent(4), "one for both")
+	r.Confirmed(4)
+	deployments.Listed(nil)
+	pass(alive)
+	assert.Equal(t, open, r.gapsSent(5), "the other one is still away")
+	sets.Watching(true)
+	assert.Equal(t, []string{"watchFailed 20-150 rollout spec"}, r.gapsSent(6))
+	r.Confirmed(5)
+	pass(alive)
+	assert.Len(t, r.gapsSent(7), 1)
+	r.Confirmed(6)
+	pass(alive)
+	assert.Empty(t, r.gapsSent(8))
+
+	nodes.Watching(false)
+	pass(brokenFor)
+	assert.Equal(t, []string{"watchFailed 270- node"}, r.gapsSent(9))
+	nodes.Watching(true)
+	assert.Equal(t, []string{"watchFailed 270-270 node"}, r.gapsSent(10), "nothing was missed after all")
+	r.Confirmed(10)
+	assert.Empty(t, r.gaps)
+}
+
+func TestRecorder_GapWithoutConfigMaps(t *testing.T) {
+	r := newTester(t, false)
+	r.since = time.Time{}
+	r.settle()
+	assert.True(t, r.since.IsZero(), "not everything was read yet")
+}

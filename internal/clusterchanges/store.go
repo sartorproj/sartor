@@ -22,6 +22,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -67,6 +70,7 @@ const (
 	BufferFull Reason = "bufferFull"
 	// Expired: it was deleted because of its age or because there was too much.
 	Expired Reason = "expired"
+	// Agents say why they didn't see some kinds: Off, "watchFailed" or "forbidden".
 )
 
 // Field is a field that changed.
@@ -110,12 +114,25 @@ type Batch struct {
 	Changes  []Change
 	Dropped  int64
 	From, To time.Time
+	// Gaps are all that go on, and those that ended.
+	Gaps     []Unwatched
 	Received time.Time
+}
+
+// Unwatched is a time in which an agent didn't see changes of some kinds. From, Kinds and
+// Reason stay the same while it goes on.
+type Unwatched struct {
+	From time.Time
+	// To is nil while it goes on. When it is From, nothing was missed after all.
+	To     *time.Time
+	Kinds  []Kind
+	Reason Reason
 }
 
 const (
 	maxText   = 2048
 	maxFields = 200
+	maxGaps   = 200
 	// maxAhead is how much later than the clock of the server a change can have happened.
 	maxAhead = 5 * time.Minute
 )
@@ -133,8 +150,39 @@ func BatchOf(m *agentv1.ChangeBatch, received time.Time) Batch {
 		}
 		return t.AsTime().Truncate(time.Microsecond) // as PostgreSQL does
 	}
-	since := at(m.GetRecordingSince())
+	// These tell something again, so they aren't replaced by a time that is another one
+	// for every batch, also when the clock of the agent is ahead.
+	same := func(t *timestamppb.Timestamp) time.Time {
+		if t.CheckValid() != nil || t.AsTime().Year() < 2000 {
+			return time.Unix(0, 0)
+		}
+		return t.AsTime().Truncate(time.Microsecond)
+	}
+	since := same(m.GetRecordingSince())
 	b.Since = &since
+	for _, g := range m.GetGaps()[:min(len(m.GetGaps()), maxGaps)] {
+		gap := Unwatched{From: same(g.GetFrom()), Reason: Reason(clean(g.GetReason()))}
+		for _, k := range g.GetKinds() {
+			if kind := kinds[k]; kind != "" {
+				gap.Kinds = append(gap.Kinds, kind)
+			}
+		}
+		if len(g.GetKinds()) == 0 {
+			gap.Kinds = slices.Collect(maps.Values(kinds))
+		}
+		slices.Sort(gap.Kinds)
+		if gap.Kinds = slices.Compact(gap.Kinds); len(gap.Kinds) == 0 {
+			continue
+		}
+		if g.GetTo() != nil {
+			to := same(g.GetTo())
+			if to.Before(gap.From) {
+				to = gap.From
+			}
+			gap.To = &to
+		}
+		b.Gaps = append(b.Gaps, gap)
+	}
 	if m.GetDropped() > 0 {
 		b.Dropped = int64(min(m.GetDropped(), 1<<62))
 		b.From, b.To = at(m.GetDroppedFrom()), at(m.GetDroppedTo())
@@ -255,6 +303,13 @@ func (b *Batch) saveRecorder(ctx context.Context, tx pgx.Tx, cluster int64) erro
 	if err != nil {
 		return err
 	}
+	if err := b.saveGaps(ctx, tx, cluster, last); err != nil {
+		return err
+	}
+	start := b.Since
+	if start != nil && start.After(b.Received) {
+		start = &b.Received
+	}
 	gap := func(from time.Time, to *time.Time, reason Reason) error {
 		_, err := tx.Exec(ctx, "INSERT INTO recorder_gaps (cluster_id, from_at, to_at, reason) VALUES ($1, $2, $3, $4)", cluster, from, to, reason)
 		return err
@@ -262,19 +317,71 @@ func (b *Batch) saveRecorder(ctx context.Context, tx pgx.Tx, cluster int64) erro
 	switch {
 	case first:
 		// Nothing was recorded before.
-		return gap(time.Unix(0, 0), b.Since, Off)
+		return gap(time.Unix(0, 0), start, Off)
 	case since == nil && b.Since != nil:
-		_, err := tx.Exec(ctx, "UPDATE recorder_gaps SET to_at = greatest(from_at, $2) WHERE cluster_id = $1 AND to_at IS NULL", cluster, *b.Since)
+		_, err := tx.Exec(ctx, "UPDATE recorder_gaps SET to_at = greatest(from_at, $2) WHERE cluster_id = $1 AND to_at IS NULL AND kinds = '{}'", cluster, *start)
 		return err
 	case since != nil && b.Since == nil:
 		return gap(last, nil, Off)
-	case since != nil && !b.Since.Equal(*since) && !b.Since.Equal(last):
+	case since != nil && !b.Since.Equal(*since) && !start.Equal(last):
 		// Another process. Its clock can be behind that of the server.
-		from, to := last, *b.Since
+		from, to := last, *start
 		if to.Before(from) {
 			from, to = to, from
 		}
 		return gap(from, &to, AgentAway)
+	}
+	return nil
+}
+
+// saveGaps stores what the agent didn't see. Only those gaps have kinds. last is when it
+// was heard before.
+func (b *Batch) saveGaps(ctx context.Context, tx pgx.Tx, cluster int64, last time.Time) error {
+	open := make([]string, 0, len(b.Gaps))
+	id := func(g *Unwatched) string { return fmt.Sprint(g.From.UnixMicro(), g.Kinds, g.Reason) }
+	for i := range b.Gaps {
+		open = append(open, id(&b.Gaps[i]))
+	}
+	rows, err := tx.Query(ctx, "SELECT id, from_at, to_at, kinds, reason FROM recorder_gaps WHERE cluster_id = $1 AND kinds <> '{}' AND (to_at IS NULL OR to_at > $2)",
+		cluster, b.Received.Add(-Kept))
+	if err != nil {
+		return err
+	}
+	known, ended := map[string]int64{}, []int64{}
+	var row int64
+	var g Unwatched
+	_, err = pgx.ForEachRow(rows, []any{&row, &g.From, &g.To, &g.Kinds, &g.Reason}, func() error {
+		known[id(&g)] = row
+		if g.To == nil && !slices.Contains(open, id(&g)) {
+			ended = append(ended, row)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(ended) > 0 {
+		// They were those of another process.
+		if _, err := tx.Exec(ctx, "UPDATE recorder_gaps SET to_at = greatest(from_at, $2) WHERE id = ANY($1)", ended, last); err != nil {
+			return err
+		}
+	}
+	for i := range b.Gaps {
+		g := &b.Gaps[i]
+		row, ok := known[id(g)]
+		switch nothing := g.To != nil && g.To.Equal(g.From); {
+		case nothing && ok:
+			_, err = tx.Exec(ctx, "DELETE FROM recorder_gaps WHERE id = $1", row)
+		case nothing:
+		case ok:
+			_, err = tx.Exec(ctx, "UPDATE recorder_gaps SET to_at = $2 WHERE id = $1 AND to_at IS DISTINCT FROM $2", row, g.To)
+		default:
+			_, err = tx.Exec(ctx, "INSERT INTO recorder_gaps (cluster_id, from_at, to_at, kinds, reason) VALUES ($1, $2, $3, $4, $5)",
+				cluster, g.From, g.To, g.Kinds, g.Reason)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

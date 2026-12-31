@@ -47,7 +47,7 @@ func (s *server) changes() (out []string) {
 func (s *server) gaps() (out []clusterchanges.Gap) {
 	s.t.Helper()
 	now := time.Now()
-	out, err := clusterchanges.Gaps(s.t.Context(), s.db, []string{"shop"}, "", now.Add(-time.Hour), now, now)
+	out, err := clusterchanges.Gaps(s.t.Context(), s.db, []string{"shop"}, "", []clusterchanges.Kind{clusterchanges.Spec}, now.Add(-time.Hour), now, now)
 	require.NoError(s.t, err)
 	return out
 }
