@@ -43,6 +43,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/api"
@@ -202,10 +203,10 @@ func TestMCP_Fleet(t *testing.T) {
 	assert.Contains(t, east.tool("get_tailoring", web("")), `"cluster":"east"`)
 	east.refused("get_tailoring", web("west"), "no Tailoring apps/web found")
 	for _, other := range []string{"", "home", "west", "north"} {
-		east.refused("get_workload_metrics", usageIn(other), "can't be used for the cluster")
+		east.refused("get_workload_metrics", usageIn(other), "no rights for the cluster")
 	}
 	east.refused("get_workload_metrics", usageIn("east"), "the agent of the cluster is not connected")
-	east.refused("get_gpu_report", nil, "needs an API key for all clusters")
+	east.refused("get_gpu_report", nil, "needs rights for all clusters")
 	var plan service.ApplyResult
 	home, _ := as(access.Operator, "home")
 	require.NoError(t, json.Unmarshal([]byte(home.tool(applyTool, map[string]any{"workload": "web"})), &plan))
@@ -220,6 +221,24 @@ func TestMCP_Fleet(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, request)
 	assert.Equal(t, http.StatusForbidden, w.Code, "the API v1 knows no limited keys")
+}
+
+// TestMCP_Forecast has a forecast for one of two workloads.
+func TestMCP_Forecast(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Hour)
+	as, db, _ := newMCPFleet(t, analyzedWith(256, at), map[string]*autoscalingv1alpha1.Tailoring{
+		"east": analyzedWith(512, at),
+	})
+	fleettest.Forecast(t, db, "east", "apps", "Deployment", "web")
+	a, _ := as(access.Viewer)
+	detail := func(cluster string) (out api.MCPTailoringDetail) {
+		arguments := map[string]any{"namespace": "apps", "name": "web", "cluster": cluster}
+		require.NoError(t, json.Unmarshal([]byte(a.tool("get_tailoring", arguments)), &out))
+		return out
+	}
+	require.NotNil(t, detail("east").ScalingForecast)
+	assert.Equal(t, forecast.StateReady, detail("east").ScalingForecast.State)
+	assert.Nil(t, detail("home").ScalingForecast)
 }
 
 // TestMCP_FleetScope has a Tailoring in one cluster for a workload in another. Only the
@@ -257,7 +276,7 @@ func TestMCP_FleetScope(t *testing.T) {
 
 	// What needs the metrics of the cluster of the server.
 	home, _ := as(access.Viewer, "home")
-	home.refused("get_workload_metrics", usageIn("west"), "can't be used for the cluster \"west\"")
+	home.refused("get_workload_metrics", usageIn("west"), "no rights for the cluster \"west\"")
 	home.refused("get_workload_metrics", usageIn(""), "")
 	all.refused("get_workload_metrics", usageIn("nowhere"), "")
 }
@@ -284,7 +303,7 @@ func TestMCP_FleetGPUReport(t *testing.T) {
 	assert.NotContains(t, all.call("get_gpu_report", in("home")).Content[0].(*mcp.TextContent).Text, "that of east")
 	for _, cluster := range []string{"", "east", "home"} {
 		east, _ := as(access.Admin, "east")
-		east.refused("get_gpu_report", in(cluster), "needs an API key for all clusters")
+		east.refused("get_gpu_report", in(cluster), "needs rights for all clusters")
 	}
 }
 

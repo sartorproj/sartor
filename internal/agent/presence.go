@@ -50,29 +50,36 @@ func (p *presence) refused(message string) {
 	p.refusal = message
 }
 
-// state returns what the Tailorings should say. known is false while it is too
-// early to say that the server is away.
-func (p *presence) state(away time.Duration) (connected bool, message string, known bool) {
+// state returns what the Tailorings should say, and since when there is no
+// connection. known is false while it is too early to say that the server is away.
+func (p *presence) state(away time.Duration) (connected bool, message string, since time.Time, known bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
 	case p.connectedNow:
-		return true, "", true
+		return true, "", time.Time{}, true
 	case p.refusal != "":
-		return false, "The server refused the agent: " + p.refusal, true
+		return false, "The server refused the agent: " + p.refusal, p.since, true
 	case time.Since(p.since) >= away:
-		return false, fmt.Sprintf("The agent has not been connected to the server since %s.", p.since.UTC().Format(time.RFC3339)), true
+		return false, fmt.Sprintf("The agent has not been connected to the server since %s.", p.since.UTC().Format(time.RFC3339)), p.since, true
 	}
-	return false, "", false
+	return false, "", time.Time{}, false
 }
 
 func (p *presence) run(ctx context.Context, o Options, t timing) {
-	last := ""
+	// A result makes a Tailoring say that the agent is connected. So a connection
+	// between two rounds counts, even if the text is the same after it.
+	type said struct {
+		up      bool
+		message string
+		since   time.Time
+	}
+	var last *said
 	for {
-		if up, message, known := p.state(t.away); known {
-			if now := fmt.Sprint(up, message); now != last {
+		if up, message, since, known := p.state(t.away); known {
+			if now := (said{up, message, since}); last == nil || now != *last {
 				if err := o.Status.Connected(ctx, up, message); err == nil {
-					last = now
+					last = &now
 				} else if ctx.Err() == nil {
 					o.Log.Error(err, "Could not write into the Tailorings whether the server is connected")
 				}

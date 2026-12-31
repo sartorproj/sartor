@@ -78,7 +78,7 @@ func (h *handler) evidenceOf(e *troubleshoot.Evidence) AlertEvidence {
 	}
 	for i := range e.Promotions.Items {
 		p := &e.Promotions.Items[i]
-		out.Promotions.Items = append(out.Promotions.Items, *promotionOf(&p.Promotion, p.Workloads))
+		out.Promotions.Items = append(out.Promotions.Items, *promotionOf(p))
 	}
 	return out
 }

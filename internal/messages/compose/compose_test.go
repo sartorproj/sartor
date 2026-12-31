@@ -88,7 +88,7 @@ func TestFit_DoesNotChangeTheMessage(t *testing.T) {
 }
 
 func TestClean(t *testing.T) {
-	m, cut := clean(integration.Message{
+	m, _, _, cut := clean(integration.Message{
 		Title: " two\r\nlines\x00\u202e \xff", Text: strings.Repeat("line\n", 40),
 		Links: []integration.Link{
 			{Text: "no", URL: "javascript:alert(1)"}, {Text: "no", URL: "/alerts"}, {Text: "no", URL: "https://" + strings.Repeat("a", maxURL)},
@@ -100,9 +100,23 @@ func TestClean(t *testing.T) {
 	assert.Equal(t, maxLines, strings.Count(m.Text, "line"))
 	assert.Equal(t, []integration.Link{{Text: "Open", URL: "http://a.example.com"}, {Text: "b", URL: "https://b.example.com"}, {Text: "c", URL: "https://c.example.com"}}, m.Links)
 
-	m, cut = clean(integration.Message{Text: "short\n"})
+	m, _, _, cut = clean(integration.Message{Text: "short\n"})
 	assert.False(t, cut)
 	assert.NotEmpty(t, m.Title)
+}
+
+// Services refuse a message with an empty part.
+func TestFit_LeavesOutWhatSaysNothing(t *testing.T) {
+	facts := make([]integration.Fact, maxFacts, maxFacts+1)
+	changes := []integration.ChangeLine{{Text: "\u200b"}, {At: time.Now()}, {}, {}, {}, {Text: "scaled"}}
+	m := integration.Message{Title: "x", Facts: append(facts, integration.Fact{Value: "v"}), Changes: changes}
+	_, err := Fit(m, 1000, func(m integration.Message, note string) any {
+		assert.Equal(t, []integration.Fact{{Value: "v"}}, m.Facts)
+		assert.Equal(t, []integration.ChangeLine{{Text: "scaled"}}, m.Changes)
+		assert.Empty(t, note, "nothing is missing")
+		return note
+	})
+	require.NoError(t, err)
 }
 
 func TestCut(t *testing.T) {

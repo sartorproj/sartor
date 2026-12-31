@@ -128,7 +128,11 @@ var (
 // Run answers a query with calls of send. It sends nothing more after ctx is done or
 // send has failed.
 func (r *Reader) Run(ctx context.Context, q *agentv1.Query, send func(*agentv1.QueryResult) error) {
-	limited, cancel := context.WithTimeout(ctx, r.timeout)
+	timeout := r.timeout
+	if t := q.GetTimeout().AsDuration(); t > 0 {
+		timeout = min(timeout, t) // Nobody waits longer.
+	}
+	limited, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	began, ask := time.Now(), q.GetPodLogs()
 	logs, err := r.read(limited, ask, began)

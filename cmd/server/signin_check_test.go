@@ -1,0 +1,130 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sartorproj/sartor/internal/signin/signintest"
+)
+
+// TestSignIn_Check also looks for secrets in what the command prints.
+func TestSignIn_Check(t *testing.T) {
+	const secret = "hunter2-that-nobody-may-see-anywhere"
+	p := signintest.NewProvider(t, "main")
+	valid := signintest.Config(p)
+	replace := func(old, with string) func(signintest.Settings) {
+		return func(s signintest.Settings) { s.WriteFile(t, strings.Replace(valid, old, with, 1)) }
+	}
+	for name, tt := range map[string]struct {
+		change func(signintest.Settings)
+		code   int
+		says   string
+	}{
+		"valid": {func(signintest.Settings) {}, 0, "The server can start with these settings"},
+		"provider is away": {func(signintest.Settings) { p.Set(func(p *signintest.Provider) { p.Down = true }) }, 0,
+			`Warning: the identity provider "main" can't be used at the moment`},
+		"provider has moved": {replace(p.URL, "http://localhost:1"), 0, `Warning: the identity provider "main"`},
+		"another issuer":     {replace(p.URL, p.URL+"/"), 1, "but the provider calls itself"},
+		"no HTTPS": {replace(signintest.PublicURL, "http://sartor.example.com"), 1,
+			"publicURL: it must begin with https://"},
+		"unknown field":    {replace("clientID:", "clientSecret: "+secret+", clientID:"), 1, `unknown field`},
+		"secret as a time": {replace("adminGroup:", "session: {maxAge: "+secret+"}\nadminGroup:"), 1, ""},
+		"secret as a list": {replace("adminGroup:", "session: "+secret+"\nadminGroup:"), 1, "session"},
+		"not YAML":         {replace("adminGroup:", secret+"\nadminGroup:"), 1, ""},
+		"no admin group":   {replace(signintest.AdminGroup, "''"), 1, "adminGroup.id is empty"},
+		"no file":          {func(s signintest.Settings) { _ = os.Remove(s.File) }, 1, "no such file"},
+		"no client secret": {func(s signintest.Settings) { s.Remove(t, "main-client-secret") }, 1, "main-client-secret"},
+		"no cookie key":    {func(s signintest.Settings) { s.Remove(t, "cookie-key") }, 1, "cookie-key"},
+		"short cookie key": {func(s signintest.Settings) { s.Write(t, "cookie-key", secret[:20]) }, 1,
+			"fewer than 32 characters"},
+		"short recovery key": {func(s signintest.Settings) { s.Write(t, "recovery-key", secret[:20]) }, 1,
+			"fewer than 32 characters"},
+		"empty client secret": {func(s signintest.Settings) { s.Write(t, "main-client-secret", "\n") }, 1, "is empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p.Set(func(p *signintest.Provider) { p.Down = false })
+			s := signintest.NewSettings(t, p)
+			tt.change(s)
+			var said bytes.Buffer
+			code := runSignIn(t.Context(), []string{"check", "--sign-in-config", s.File, "--sign-in-secrets", s.Dir}, &said)
+			assert.Equal(t, tt.code, code, said.String())
+			assert.Contains(t, said.String(), tt.says)
+			if code != 0 {
+				assert.NotContains(t, said.String(), "can start")
+			}
+			for _, hidden := range []string{secret[:20], signintest.CookieKey, "client-secret-for-tests"} {
+				assert.NotContains(t, said.String(), hidden)
+			}
+		})
+	}
+	var said bytes.Buffer
+	file := filepath.Join(t.TempDir(), "sign-in.yaml")
+	assert.Equal(t, 1, runSignIn(t.Context(), []string{"check", "--sign-in-config", file}, &said))
+	assert.Contains(t, said.String(), "are needed")
+	assert.Equal(t, 2, runSignIn(t.Context(), nil, &said))
+	assert.Equal(t, 2, runSignIn(t.Context(), []string{"check", "--other"}, &said))
+	assert.Equal(t, 0, runSignIn(t.Context(), []string{"help"}, &said))
+}
+
+func TestSignInFlags_Start(t *testing.T) {
+	// Neither flag leaves sign-in off.
+	var empty signInFlags
+	svc, err := empty.start(nil, nil, logr.Discard())
+	require.NoError(t, err)
+	assert.Nil(t, svc)
+
+	// One flag without the other stops start with a clear message.
+	for name, flags := range map[string]signInFlags{
+		"only config":  {config: "/tmp/c.yaml"},
+		"only secrets": {secrets: "/tmp/s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := flags.start(nil, nil, logr.Discard())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "need each other")
+		})
+	}
+
+	// Both flags without a database stops start.
+	both := signInFlags{config: "/tmp/c.yaml", secrets: "/tmp/s"}
+	_, err = both.start(nil, nil, logr.Discard())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "needs a database")
+
+	// watchSignIn returns immediately when sign-in is nil.
+	watchSignIn(t.Context(), nil, nil, func() map[string]any { return nil })
+}
+
+func TestSessions_Command(t *testing.T) {
+	var said bytes.Buffer
+	assert.Equal(t, 2, runSessions(t.Context(), nil, "", &said))
+	assert.Equal(t, 2, runSessions(t.Context(), []string{"end-all", "--unknown"}, "", &said))
+	assert.Equal(t, 0, runSessions(t.Context(), []string{"help"}, "", &said))
+
+	said.Reset()
+	assert.Equal(t, 1, runSessions(t.Context(), []string{"end-all"}, "", &said))
+	assert.Contains(t, said.String(), "SARTOR_DATABASE_URL")
+}

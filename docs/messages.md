@@ -30,7 +30,7 @@ curl -X POST -H "Authorization: Bearer $SARTOR_API_KEY" http://localhost:8080/ap
 
 The test checks the token and its right, and sends no message. It can't see whether the app is in the channel.
 
-When something changes, Sartor changes the message it has sent. Details can follow in its thread.
+When something changes, Sartor changes the message it has sent. Details can follow in its thread. If Slack refuses the change, for example because somebody deleted the message, a new state such as resolved comes as a new message.
 
 ## Microsoft Teams
 
@@ -52,14 +52,16 @@ There is no test, because a workflow can only be asked to post something. `GET /
 
 ## When a message can't be sent
 
-- **The service doesn't answer or is too busy:** Sartor tries again 9 times within a day, after 10 seconds at first and 8 hours at last. If the service says how long to wait, Sartor waits at least that long.
+- **The service doesn't answer or is too busy:** Sartor tries again 9 times within a day, after 10 seconds at first and 8 hours at last. If the service says how long to wait, Sartor waits at least that long with all messages to it.
 - **The service refuses the token, the URL or the message:** Sartor gives up at once, because trying again wouldn't help.
-- **A second destination,** if there is one, gets the message after 5 minutes, or at once after a refusal. The first one is still tried, so both can get it.
+- **A second destination,** if there is one, gets the message after 5 minutes, or at once after a refusal. That is also so for a new state, such as firing again, of a message that the first one already has. The first one is still tried, so both can get it. Who got a message there also gets what follows.
 - **After more than an hour,** the message says that it is late.
 
-A message can come twice if the server stops, or the connection breaks, right after it was sent.
+When the server is stopped, it finishes the requests it has started. A message can still come twice if the server crashes, or the connection breaks, right after it was sent.
 
-Sartor sends at most one message a second to a channel of Slack, and one every 12 seconds to Teams, because a workflow can only post 25 in 5 minutes. Long texts are shortened, and the message says what is missing. Links are kept.
+If the destination of a message changes after it was sent, there is a new message at the new one.
+
+Sartor sends at most one message a second to a channel of Slack, and one every 12 seconds to Teams, because a workflow can only post 25 in 5 minutes. That is for all servers with the same database together. Long texts are shortened, and the message says what is missing. Links are kept.
 
 `GET /api/v2/messages` shows what was sent, what waits and what went wrong. It needs the role `admin` for all clusters:
 
@@ -67,4 +69,4 @@ Sartor sends at most one message a second to a channel of Slack, and one every 1
 curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/messages?state=failed"
 ```
 
-Finished messages are kept for 30 days.
+Finished messages are kept for 30 days, and longer while their alert is firing.

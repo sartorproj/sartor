@@ -73,11 +73,15 @@ server secrets create --database-password sartor-system/sartor-postgresql --encr
 
 **Updates.** Update as usual. A migration only adds to the tables what the previous version can ignore, so replicas of both versions work during a rollout. A server that is too old for the tables stops with an error.
 
+**Forecasts of the load.** Where the [forecast](configuration.md#forecasting-the-load) is on, each workload needs about 3 KB for the last one, and about 50 KB for the daily checks after 90 days. Older checks are deleted.
+
 **Backup.** Back it up like any other database, and keep [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) somewhere else. After a restore, check the API keys and access rules: a key that was revoked after the backup is valid again. Recommendations and pull requests that are still in the status of a Tailoring are copied again.
 
 For clusters with an [agent](agent.md), Sartor notices by itself that the database is older than what it did last. Such a cluster has the problem `databaseRestored`. Sartor then compares each of its Tailorings with Git, and writes nothing for one before that. Pull requests that were opened, merged or closed after the backup, also with `sartor-ignore`, are found that way. For each branch, Sartor finds only the last pull request. If several were opened after the backup, the earlier ones are missing in `/changes`. Those it finds get a new id, and which values they changed isn't known. The problem goes away by itself when everything is compared, which needs `--enable-analysis` and access to Git. If Git can't be read, Sartor tries again, at the latest after 10 minutes, and the problem stays. The log of the server then names the Tailoring (`Job failed` with `track-pull-request`). Tailorings that are paused don't count. Policies, overrides and revoked certificates are those of the backup.
 
 It can't notice this if the agent was reinstalled without its Secret `sartor-agent-identity`, or is older than the server. An agent that registered after the backup needs a new token.
+
+With [sign-in](sign-in.md#after-a-restore), run `server sessions end-all` after a restore.
 
 **Going back.** Remove `SARTOR_DATABASE_URL`. The keys in the database stop working then. If there are no keys in the Secret either, the API is open again.
 
@@ -161,4 +165,5 @@ EOF
 - **Changing a rule** needs its `ETag` as `If-Match`, so that nobody overwrites the change of somebody else.
 - **Not the last admin:** a change after which nobody would be `admin` for all clusters is refused with `409` and `last_admin`.
 - **The role `approver`** can be given, and can also read [logs for alerts](agent.md#logs-for-alerts), but an API key can never approve anything.
+- **People and groups** can have rules too when people can [sign in](sign-in.md).
 - `/server-info` tells who the caller is (`caller.subject`) and what it may do where (`caller.grants`).

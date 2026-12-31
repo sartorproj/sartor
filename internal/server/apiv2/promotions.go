@@ -42,10 +42,15 @@ func (h *handler) ListPromotionStages(ctx context.Context, r ListPromotionStages
 	if err != nil {
 		return nil, err
 	}
-	stages, _, err := h.stages(ctx, p.Cluster, p.Namespace, p.Kind, p.Name)
+	matcher, scope, err := h.kargoMatcher(ctx, p.Cluster)
 	if err != nil {
 		return nil, err
 	}
+	stages, err := promotions.Stages(ctx, h.Database)
+	if err != nil {
+		return nil, err
+	}
+	stages = matcher.Select(stages, scope, matching(p.Cluster, p.Namespace, p.Kind, p.Name))
 	slices.SortFunc(stages, func(a, b promotions.Stage) int { return compareStages(a.Key, b.Key) })
 	if last != nil {
 		stages = slices.DeleteFunc(stages, func(s promotions.Stage) bool { return compareStages(s.Key, *last) <= 0 })
@@ -76,21 +81,21 @@ func (h *handler) ListPromotions(ctx context.Context, r ListPromotionsRequestObj
 	if err != nil {
 		return nil, err
 	}
-	stages, scope, err := h.stages(ctx, p.Cluster, p.Namespace, p.Kind, p.Name)
+	matcher, scope, err := h.kargoMatcher(ctx, p.Cluster)
 	if err != nil {
 		return nil, err
 	}
-	workloads := map[promotions.Key][]history.Workload{}
-	keys := []promotions.Key{}
-	for _, s := range stages {
-		workloads[s.Key] = s.Workloads
-		keys = append(keys, s.Key)
-	}
-	if scope.All() && matching(p.Cluster, p.Namespace, p.Kind, p.Name) == nil {
-		keys = nil // Also those of stages that the agent has not sent.
-	}
+	matches := matching(p.Cluster, p.Namespace, p.Kind, p.Name)
 	// One more tells whether there is another page.
-	found, err := promotions.List(ctx, h.Database, promotions.Query{Stages: keys, Since: p.Since, Before: p.Before, After: last, Limit: size + 1})
+	var projects func(cluster, project string) bool
+	if !scope.All() {
+		projects = scope.Includes
+	}
+	found, err := promotions.List(ctx, h.Database, promotions.Query{
+		Projects: projects,
+		Keep:     func(p *promotions.Promotion) bool { return matcher.Show(p.Key, &p.Changes, scope, matches) },
+		Since:    p.Since, Before: p.Before, After: last, Limit: size + 1,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -103,13 +108,14 @@ func (h *handler) ListPromotions(ctx context.Context, r ListPromotionsRequestObj
 		}
 	}
 	for i := range found {
-		list.Items = append(list.Items, *promotionOf(&found[i], workloads[found[i].Key]))
+		list.Items = append(list.Items, *promotionOf(&found[i]))
 	}
 	return list, nil
 }
 
-// stages returns those that the caller may see and asks for, with their workloads.
-func (h *handler) stages(ctx context.Context, cluster *[]string, namespace, kind, name *string) ([]promotions.Stage, access.Scope, error) {
+// kargoMatcher finds the workloads of stages and promotions. It knows also those that the
+// caller can't see, to tell which one is meant, so it needs the scope that is returned.
+func (h *handler) kargoMatcher(ctx context.Context, cluster *[]string) (*promotions.Matcher, access.Scope, error) {
 	scope := permitted(ctx)
 	if h.Database == nil {
 		return nil, scope, needsDatabase("Promotions")
@@ -117,11 +123,6 @@ func (h *handler) stages(ctx context.Context, cluster *[]string, namespace, kind
 	if _, err := scopeOf(ctx, cluster, nil); err != nil {
 		return nil, scope, err
 	}
-	stages, err := promotions.Stages(ctx, h.Database)
-	if err != nil || len(stages) == 0 {
-		return nil, scope, err
-	}
-	// Select leaves out what they can't see. Before that, it tells which workload is meant.
 	items, err := h.tailorings(ctx, access.Everything())
 	if err != nil {
 		return nil, scope, err
@@ -138,8 +139,7 @@ func (h *handler) stages(ctx context.Context, cluster *[]string, namespace, kind
 	if err != nil {
 		return nil, scope, err
 	}
-	promotions.Match(stages, workloads, atelier)
-	return promotions.Select(stages, scope, matching(cluster, namespace, kind, name)), scope, nil
+	return promotions.NewMatcher(workloads, atelier), scope, nil
 }
 
 // matching returns the condition for a workload, or nil without filters.
@@ -165,12 +165,18 @@ func compareStages(a, b promotions.Key) int {
 func stageOf(s *promotions.Stage) PromotionStage {
 	out := PromotionStage{
 		Cluster: s.Cluster, Project: s.Project, Name: s.Stage, Health: optional(s.Health), Freight: freightOf(s.Freight),
-		LastPromotion: promotionOf(s.Last, s.Workloads), CurrentPromotion: promotionOf(s.Current, s.Workloads), Workloads: identitiesOf(s.Workloads),
+		LastPromotion: promotionOf(s.Last), CurrentPromotion: promotionOf(s.Current), Workloads: identitiesOf(s.Workloads),
+	}
+	if s.Missing {
+		out.Incomplete = new(true)
+	}
+	if !s.Whole {
+		return out
 	}
 	var targets []PromotionTarget
 	for _, w := range s.Findings.Writes {
-		if w.Unknown && w.Path == "" {
-			continue // A step that Sartor doesn't know, which may write nothing.
+		if w.Unknown && w.Path == "" || w.BranchUnknown {
+			continue // It may write nothing, or somewhere else.
 		}
 		t := PromotionTarget{Repository: w.Repository, Branch: optional(w.Branch), Path: optional(w.Path)}
 		if !slices.ContainsFunc(targets, func(o PromotionTarget) bool {
@@ -183,14 +189,25 @@ func stageOf(s *promotions.Stage) PromotionStage {
 	return out
 }
 
-func promotionOf(p *promotions.Promotion, workloads []history.Workload) *Promotion {
+// hiddenMessage is instead of one that can name what the caller can't see.
+const hiddenMessage = "Only those who see everything can read the message of Kargo"
+
+func promotionOf(p *promotions.Promotion) *Promotion {
 	if p == nil {
 		return nil
 	}
+	message := p.Message
+	if message != "" && !p.Readable && !p.Waits {
+		message = hiddenMessage
+	}
+	var incomplete *bool
+	if p.Missing {
+		incomplete = new(true)
+	}
 	return &Promotion{
-		ID: p.ID(), Cluster: p.Cluster, Project: p.Project, Stage: p.Stage, Name: optional(p.Name), Phase: p.Phase, Message: optional(p.Message),
+		ID: p.ID(), Cluster: p.Cluster, Project: p.Project, Stage: p.Stage, Name: optional(p.Name), Phase: p.Phase, Message: optional(message),
 		Freight: freightOf(p.Freight), CreatedAt: p.CreatedAt, StartedAt: utcOf(p.StartedAt), FinishedAt: utcOf(p.FinishedAt),
-		Workloads: identitiesOf(workloads),
+		Workloads: identitiesOf(p.Workloads), Incomplete: incomplete,
 	}
 }
 

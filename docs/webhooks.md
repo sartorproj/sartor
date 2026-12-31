@@ -46,6 +46,9 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 |--------|---------------|
 | `api_key.create`, `api_key.revoke` | `server keys` created or revoked an API key |
 | `access_rule.create`, `access_rule.update`, `access_rule.delete` | [Access rules](database.md#access-rules) were changed |
+| `session.create`, `session.end`, `session.refused` | Somebody [signed in](sign-in.md) or out, or was refused. Refused attempts are counted for each address |
+| `session.recover`, `session.end_all` | Somebody used the recovery key, or all sessions and personal tokens were ended |
+| `personal_token.create`, `personal_token.revoke`, `user.end_sessions` | A personal token was made or revoked, or an admin ended the sessions of a person |
 | `access.refused` | Somebody with an API key tried to change something without the right to. `object.name` is the operation. The same again is recorded once a minute, and `details.attempts` counts what was left out |
 | `audit_log.export`, `audit_log.prune` | Events were downloaded, or deleted because of their age |
 | `settings.update` | The server was started with other options than the last time |
@@ -62,7 +65,7 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
-| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `details` has the id, the title and the severity. When it wasn't resolved but only isn't reported any more, `state` is `lost` |
+| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
 
 `fix.propose` is reserved, and nothing records it yet.
 
@@ -80,7 +83,7 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | Flag of the server | Default | Description |
 |------|---------|-------------|
 | `--audit-retention` | `400d` | How long events are kept, in days or hours, at least `1d`. `0` keeps them forever |
-| `--audit-log-stdout` | `false` | Also print each event as one line of JSON to the standard output, for example to collect it where Sartor can't delete it. An event is printed at least once and within seconds, also those from before a restart. Set it for all replicas |
+| `--audit-log-stdout` | `false` | Also print each event as one line of JSON to the standard output, for example to collect it where Sartor can't delete it. An event is printed at least once and within seconds, also those from before a restart. Set it for all replicas Consider it together with [sign-in](sign-in.md) |
 | `--trusted-proxies` | `0` | How many proxies in front of the server add to `X-Forwarded-For` |
 
 ## Webhooks

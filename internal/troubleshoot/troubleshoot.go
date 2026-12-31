@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -80,6 +81,7 @@ type Troubleshooter struct {
 	timing   timing
 	// failed are the alerts that something went wrong with, and when to try them again.
 	failed map[string]time.Time
+	listed listed
 }
 
 // timing is only changed in tests.
@@ -93,6 +95,8 @@ type timing struct {
 	again []time.Duration
 	// summary is how often the summary of a storm is brought up to date.
 	summary time.Duration
+	// keep is how long a list of all Tailorings is used again.
+	keep time.Duration
 	// query is how long each part of the evidence can take.
 	query time.Duration
 }
@@ -103,7 +107,7 @@ func New(o Options) *Troubleshooter {
 		Options: o, messages: messages.NewStore(o.DB, o.Integrations), failed: map[string]time.Time{},
 		timing: timing{
 			look: 2 * time.Second, patience: 20 * time.Second, again: []time.Duration{2 * time.Minute, 10 * time.Minute},
-			summary: time.Minute, query: 40 * time.Second,
+			summary: time.Minute, keep: 5 * time.Second, query: 40 * time.Second,
 		},
 	}
 }
@@ -160,6 +164,9 @@ type ContainerUsage struct {
 	Restarts    *int32     `json:"restarts,omitempty"`
 	OOMKills    *int32     `json:"oomKills,omitempty"`
 	LastOOMKill *time.Time `json:"lastOOMKill,omitempty"`
+	// KilledBefore is one that was the last when the evidence was collected before, if it was
+	// around the start. The metrics only tell the last.
+	KilledBefore *time.Time `json:"killedBefore,omitempty"`
 }
 
 // Usage is what the containers used around the start.
@@ -189,16 +196,10 @@ type SartorChanges struct {
 	Items []history.Change `json:"items"`
 }
 
-// Promotion is one of Kargo, with the workloads that it changes.
-type Promotion struct {
-	promotions.Promotion
-	Workloads []history.Workload `json:"workloads"`
-}
-
-// Promotions are those of the stages that change the workload.
+// Promotions are those of Kargo that change the workload.
 type Promotions struct {
 	Part
-	Items []Promotion `json:"items"`
+	Items []promotions.Promotion `json:"items"`
 }
 
 // Logs says whether there are logs.
@@ -338,13 +339,17 @@ func (t *Troubleshooter) addLogs(ctx context.Context, alert string, e *Evidence)
 	e.Complete = e.Complete && logs.Status != Pending
 }
 
+// hiddenMessage is instead of a text of Kargo.
+const hiddenMessage = "Only those who see everything can read the message of Kargo"
+
 // limit leaves out what isn't in scope. The message is the same whether there is any, so
-// that it doesn't tell.
+// that it doesn't tell. As in the list of promotions, the text of Kargo is only for who sees
+// everything, because it can name anything.
 func (p *Promotions) limit(scope visible.Scope) {
-	if scope.All() || p.Status == NoWorkload || p.Status == Pending {
-		return
+	if scope.All() || slices.Contains([]Status{NoWorkload, Pending, Off, NotRecorded, Unavailable}, p.Status) {
+		return // Nothing was read, which says nothing about what there is.
 	}
-	var items []Promotion
+	var items []promotions.Promotion
 	for _, i := range p.Items {
 		if !scope.Includes(i.Cluster, i.Project) {
 			continue
@@ -355,11 +360,17 @@ func (p *Promotions) limit(scope visible.Scope) {
 				workloads = append(workloads, w)
 			}
 		}
-		i.Workloads = workloads
+		if len(workloads) == 0 {
+			continue
+		}
+		i.Workloads, i.Whole, i.Readable, i.Missing = workloads, false, false, true
+		if i.Message != "" && !i.Waits {
+			i.Message = hiddenMessage
+		}
 		items = append(items, i)
 	}
 	p.Items = items
-	p.Status, p.Message = Partial, "Only promotions in clusters that you can see are here"
+	p.Status, p.Message = Partial, fmt.Sprintf("Of the last %d promotions, only those in clusters that you can see are here", maxPromotions)
 }
 
 // subject is an alert as it is now.

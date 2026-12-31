@@ -8,7 +8,7 @@ You need three things. Without a chat, everything is still in the [API v2](api-v
 2. A chat: [Slack or Microsoft Teams](messages.md).
 3. For the changes in the cluster, an [agent that records them](agent.md#recorded-changes).
 
-Set `--public-url` of the server to the address of the UI, such as `https://sartor.example.com`. Messages then have a link to the alert. Who opens it needs access to its cluster and namespace as always.
+Set `--public-url` of the server to the address of the UI, such as `https://sartor.example.com`. Messages then have a link to the alert. When [people can sign in](sign-in.md), the `publicURL` in those settings is used unless you set another one. Who opens it needs access to its cluster and namespace as always.
 
 ## A message
 
@@ -24,8 +24,8 @@ A cause is never certain:
 
 | | When |
 |-|------|
-| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit at most 10 minutes before the alert |
-| **Possible** | A change is only near in time, or something is wrong but nothing says why |
+| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit, from 10 minutes before the alert to a minute after its start |
+| **Possible** | A change is only near in time, something is wrong but nothing says why, or something speaks against it: containers already failed before the change, failed only after the alert began, or didn't start again after a ConfigMap was changed |
 | Nothing found | Nothing that Sartor knows explains it. That doesn't mean that all is well |
 
 A change counts if it was at most 30 minutes before the alert. **Not everything is known** lists what is missing, such as recording that is turned off, a gap in it, or metrics that didn't answer. A cause can be hidden there.
@@ -41,9 +41,9 @@ A change counts if it was at most 30 minutes before the alert. **Not everything 
 | `sizing` | The last recommendation for the workload |
 | `sartorChanges` | Sartor's pull requests that are open, or went live within a day before. At most 5 |
 | `promotions` | Those of [Kargo](agent.md#kargo) for the workload |
-| `logs` | Only whether there are logs, how many lines and until when, never what is in them. The agent needs [`--allow-pod-logs`](agent.md#logs-for-alerts). `/alerts/{alert}/logs` has the logs, and messages never do |
+| `logs` | Only whether there are logs, how many lines and until when, never what is in them. When something is missing, such as the time of the alert, `status` and `message` say so. The agent needs [`--allow-pod-logs`](agent.md#logs-for-alerts). `/alerts/{alert}/logs` has the logs, and messages never do |
 
-Each part has a `status`. Only `ready` means that everything is there. The others say what is wrong, and one that fails doesn't stop the rest.
+Each part has a `status`. Only `ready` means that everything is there. The others say what is wrong or what was left out, and one that fails doesn't stop the rest.
 
 Sartor collects it right away, again after 2 and 10 minutes, and when the hour after the start is over, because changes and samples can come late. An alert without a known workload has no evidence. When its workload becomes known later, Sartor collects it then and changes the message.
 
@@ -53,10 +53,13 @@ AI agents get the same over [MCP](../README.md#connecting-an-mcp-client) with th
 
 - **One for each alert and channel.** It waits for the evidence, but at most 20 seconds. After that, Sartor changes it.
 - **In the thread** of the message, people hear when the alert is over, fires again, gets a higher severity, isn't reported any more, or has at least twice as many alerts in its group. All else changes the message in silence.
-- **An alert that comes and goes** is heard of 4 times. After that, only the message itself changes, and in Teams there are no more messages until it was quiet for 30 minutes.
-- **Microsoft Teams** can't change messages and has no threads. There is one message when it fires and one when it is over.
-- **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. Critical alerts are counted for themselves: 20 of them have their own messages, whatever else goes on. When there are more, they get a summary of their own. It comes as a new message each time more of them arrive, at most every 5 minutes, because nobody hears of a message that only changes. When it calms down, new alerts have their own messages again.
-- **Old alerts:** nobody hears of an alert that ended more than 10 minutes before Sartor saw it.
+- **An alert that comes and goes** is heard of 4 times. After that, only the message itself changes, and in Teams there are no more messages until it was quiet for 30 minutes. People still hear when its severity gets higher.
+- **An alert that becomes critical** is always told, in every chat, whatever limits apply. If it was less in between, it is told again.
+- **Microsoft Teams** can't change messages and has no threads. There is one message when it fires, one when its severity gets higher, and one when it is over.
+- **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. Critical alerts are counted for themselves: 20 of them have their own messages, whatever else goes on. When there are more, they get a summary of their own. It comes as a new message each time more of them arrive, at most every 5 minutes, because nobody hears of a message that only changes. When it calms down, new alerts have their own messages again, and the last summary goes on until none of its alerts fires any more, but for 3 hours at most. Then people hear, in the thread or in Teams as a message, which alerts are over and which still fire: all critical ones by name, and at least 20 in all. The rest is counted. Those that still fire are treated like new alerts from then on, with their own message and the same limits.
+- **Summaries in Teams** can't change. When there are more alerts, or some are over after it calmed down, there is a new summary: at most every 5 minutes for critical alerts, and every 30 minutes for others.
+- **Alerts that are already over:** nobody hears of an alert that ended before there was a message about it, for example within the first 20 seconds. It still has its evidence. Who was told that it fires hears that it is over, however late that is.
+- **An alert whose workload becomes known later** can match another route then. If the first channel isn't in that route, its message still says whether the alert fires and how severe it is, but gets no more details, such as the workload or the cause. What was already sent there can't be taken back, so send alerts without a known cluster only to channels that may see all of them.
 - **While the database is away**, nothing is sent. Senders such as Alertmanager try again, and Sartor goes on when it is back.
 
 ## Routes
@@ -78,7 +81,7 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "Content-Type: applica
 - **No destinations:** alerts of this route send nothing. They are still stored.
 - **`fallback`** gets the message if the destination doesn't [within 5 minutes](messages.md#when-a-message-cant-be-sent).
 - **No route matches:** the alert goes to the default channels.
-- **Changing a route** needs its `ETag` as `If-Match`. Who was already told about an alert still hears how it ends.
+- **Changing a route** needs its `ETag` as `If-Match`. Sartor then looks again at all alerts that fire, and channels that they go to now hear of them. Who was already told about an alert still hears how it ends.
 
 `POST /alert-routes/payments/test` sends a test message to each destination. All can see the routes with a key for all clusters, and changes need the role `admin`. They are in the [audit events](webhooks.md#audit-events).
 

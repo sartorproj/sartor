@@ -244,7 +244,7 @@ func TestMatch_KnownLater(t *testing.T) {
 			assert.Equal(t, "web", f.one().Name, "it isn't forgotten again")
 			f.alertmanager(amBody("g", amAlert{"f3", about("web"), time.Hour, firing}))
 			assert.Len(t, f.list(), 2, "nothing says anymore that this is the same")
-			assert.Equal(t, []string{"alert.fired", "cluster.create", "alert.fired"}, f.events())
+			assert.Equal(t, []string{"alert.fired", "cluster.create", "alert.fired", "alert.fired"}, f.events(), "the second one has the cluster")
 
 			f.alertmanager(amBody("g", amAlert{"f1", about("web"), time.Hour, 0}, amAlert{"f2", about("web"), time.Hour, 0}))
 			d, err := f.Get(t.Context(), visible.Everything(), id)
@@ -336,7 +336,7 @@ func TestMatch_CorrectedSetting(t *testing.T) {
 	f.placed()
 	a := f.one()
 	assert.Equal(t, []string{id, "home", "web", "firing"}, []string{a.ID, a.Cluster, a.Name, a.State})
-	assert.Equal(t, []string{"alert.fired"}, f.events())
+	assert.Equal(t, []string{"alert.fired", "alert.fired"}, f.events(), "the second one has the cluster")
 }
 
 func TestMatch_KnownWhenItFiresAgain(t *testing.T) {
@@ -508,7 +508,8 @@ func TestMatch_FiresAgainInAnother(t *testing.T) {
 	}
 }
 
-// When there is no room for another alert, the signals stay where they are.
+// When there is no room for another alert, the signals stay where they are, and the alert
+// doesn't say what it is about.
 func TestMatch_KnownLater_TooMany(t *testing.T) {
 	f := newFixture(t)
 	about := func(deployment string) map[string]string {
@@ -523,7 +524,7 @@ func TestMatch_KnownLater_TooMany(t *testing.T) {
 	f.object(groupApps, "v1", kindDeployment, "shop", "api", nil, nil)
 	f.placed()
 	d := f.detail(id)
-	assert.Equal(t, []string{"firing", "web"}, []string{d.State, d.Name})
+	assert.Equal(t, []string{"firing", ""}, []string{d.State, d.Name})
 	assert.Equal(t, 3, d.SignalCount, "none is lost")
 }
 

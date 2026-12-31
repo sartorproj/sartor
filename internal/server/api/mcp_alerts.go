@@ -103,9 +103,11 @@ type MCPAlert struct {
 // MCPAlertDetail is the get_alert result.
 type MCPAlertDetail struct {
 	MCPAlert
-	Signals  []MCPSignal `json:"signals"`
-	Cause    MCPCause    `json:"cause"`
-	Evidence MCPEvidence `json:"evidence"`
+	// SignalCount is how many there are, also when only the worst are in Signals.
+	SignalCount int         `json:"signalCount"`
+	Signals     []MCPSignal `json:"signals"`
+	Cause       MCPCause    `json:"cause"`
+	Evidence    MCPEvidence `json:"evidence"`
 }
 
 // MCPSignal is one of what the other system reports in an alert.
@@ -381,7 +383,7 @@ func (h *Handler) mcpGetAlert(ctx context.Context, _ *mcp.CallToolRequest, in ge
 		return nil, nil, missing
 	}
 	out := MCPAlertDetail{
-		MCPAlert: mcpAlertOf(&d.Alert), Signals: []MCPSignal{}, Evidence: mcpEvidenceOf(e),
+		MCPAlert: mcpAlertOf(&d.Alert), SignalCount: d.SignalCount, Signals: []MCPSignal{}, Evidence: mcpEvidenceOf(e),
 		Cause: MCPCause{Confidence: string(e.Cause.Confidence), Summary: e.Cause.Summary, Reasons: e.Cause.Reasons, Missing: e.Cause.Missing},
 	}
 	for _, s := range d.Signals {

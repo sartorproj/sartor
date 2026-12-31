@@ -58,7 +58,7 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 
 	updates := req.Updates
 	if result.Shortfall != nil {
-		updates = slices.Concat(updates, result.Shortfall.Corrections)
+		updates = slices.Concat(updates, result.Shortfall.Found, result.Shortfall.Corrections)
 	}
 	for _, u := range updates {
 		if slices.Contains(result.Skipped, u.ContainerName) {

@@ -17,7 +17,6 @@ limitations under the License.
 package record
 
 import (
-	"context"
 	"fmt"
 	"regexp"
 	"slices"
@@ -27,17 +26,13 @@ import (
 	"unique"
 
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/types/known/timestamppb"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
 	"github.com/sartorproj/sartor/internal/agentlink"
-	"github.com/sartorproj/sartor/internal/redact"
 )
 
 const (
@@ -47,14 +42,9 @@ const (
 	// maxKept is how many fields of an object are told apart. Only operators have
 	// objects with more.
 	maxKept = 2000
-
-	// backfillFor is how far back rollouts are looked for when the server has nothing of
-	// the cluster, and maxBackfill how many are sent.
-	backfillFor = 7 * 24 * time.Hour
-	maxBackfill = 2000
-	// backfillAgain is how much before the last change that the server has. The agent can
-	// have stopped before it sent an earlier one.
-	backfillAgain = time.Hour
+	// maxConfigFields is how many keys of all ConfigMaps are told apart. Of what is more,
+	// only a hash of each ConfigMap is kept.
+	maxConfigFields = 200_000
 )
 
 // workload is what is kept of a workload.
@@ -72,7 +62,28 @@ type workload struct {
 	rolledOut []field
 	// rolling is the revision that is being rolled out, or empty.
 	rolling string
+	// ruledBy is the version of the ControllerRevision that began it, or empty.
+	ruledBy string
 	late    bool
+}
+
+// early is the rollout of a workload that wasn't seen yet, because its ControllerRevision
+// came first.
+type early struct {
+	*workload
+	uid types.UID
+	at  time.Time
+}
+
+// waitFor is how long a rollout waits for its workload.
+const waitFor = time.Hour
+
+// join gives a workload that is seen for the first time the rollout that waits for it.
+func (r *Recorder) join(k agentlink.Key, o *unstructured.Unstructured, w *workload) {
+	if first, ok := r.waiting[k]; ok && first.uid == o.GetUID() {
+		w.rolledOut, w.rolling, w.ruledBy = first.rolledOut, first.rolling, first.ruledBy
+	}
+	delete(r.waiting, k)
 }
 
 type workloads struct {
@@ -127,7 +138,7 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 		if !live {
 			// The end of a rollout that goes on is still to come.
 			updated, _, _ := unstructured.NestedInt64(o.Object, "status", "updatedReplicas")
-			if all, _, _ := unstructured.NestedInt64(o.Object, "status", "replicas"); k.Kind == kindDeployment && all > updated {
+			if all, _, _ := unstructured.NestedInt64(o.Object, "status", "replicas"); k.Kind == kindDeployment && (all > updated || unfinished(o)) {
 				next.rolling = next.revision
 			}
 			// The images can be those of a rollout that has not started yet. Which ones it
@@ -136,9 +147,14 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 			if paused, _, _ := unstructured.NestedBool(o.Object, "spec", "paused"); paused || observed < o.GetGeneration() {
 				next.rolledOut = nil
 			}
+			w.join(k, o, next)
+			if next.ruledBy != "" {
+				w.progress(k, o, next)
+			}
 			return
 		}
 		next.rolledOut = nil
+		w.join(k, o, next)
 		c := changeOf(spec, w.timeOf(o.GetCreationTimestamp().Time), k, &k)
 		c.Reason, c.Manager = reasonCreated, manager
 		w.put(c)
@@ -271,6 +287,10 @@ func (r *Recorder) rollout(k agentlink.Key, uid types.UID, w *workload, revision
 	c.Id, c.Revision, c.Reason = rolloutID(uid, revision, "start"), revision, "Started"
 	c.Fields = withReplicas(imageFields(w.rolledOut, images), w.fields)
 	w.rolledOut, w.rolling, w.late = images, revision, false
+	if !r.relisting.IsZero() {
+		r.missed[c.GetId()] = missed{c, r.relisting}
+		return
+	}
 	r.put(c)
 }
 
@@ -307,6 +327,11 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 		return n
 	}
 	if w.rolling == "" || number("status", "observedGeneration") < o.GetGeneration() {
+		return
+	}
+	// The controller makes the revision before it writes the status of the rollout, and
+	// they are watched on their own. In an older object everything can still be ready.
+	if w.ruledBy != "" && !newer(o.GetResourceVersion(), w.ruledBy) {
 		return
 	}
 	wanted, done, message := number("spec", "replicas"), false, ""
@@ -346,6 +371,16 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 	}
 }
 
+// unfinished tells whether a Deployment is in a rollout. Its pods can also be unavailable
+// long after one, and then the reason is still that of its end.
+func unfinished(o *unstructured.Unstructured) bool {
+	switch conditionOf(o, "Progressing")["reason"] {
+	case "NewReplicaSetCreated", "FoundNewReplicaSet", "ReplicaSetUpdated", "ReplicaSetCreateError", deadlineExceeded:
+		return true
+	}
+	return false
+}
+
 func conditionOf(o *unstructured.Unstructured, name string) map[string]any {
 	list, _, _ := unstructured.NestedSlice(o.Object, "status", "conditions")
 	for _, item := range list {
@@ -354,23 +389,6 @@ func conditionOf(o *unstructured.Unstructured, name string) map[string]any {
 		}
 	}
 	return nil
-}
-
-// maxText is how long a message can be.
-const maxText = 512
-
-// textOf returns a message without what may be a credential or personal. Names of Secrets
-// stay: a missing one is often why a rollout fails.
-func textOf(message string) string {
-	if len(message) > 8<<10 {
-		message = message[:8<<10]
-	}
-	message, _ = redact.Log(strings.ToValidUTF8(message, "\uFFFD"))
-	if len(message) <= maxText {
-		return message
-	}
-	const more = "…"
-	return strings.ToValidUTF8(message[:maxText-len(more)], "") + more
 }
 
 // revisions are those of StatefulSets and DaemonSets, which their objects don't have.
@@ -397,9 +415,14 @@ func (w revisions) seen(o *unstructured.Unstructured, live bool) {
 	of := w.workloads[owner]
 	if of == nil {
 		of = &workload{}
+		if first, ok := w.waiting[owner]; ok && first.uid == uid {
+			of = first.workload
+		}
+		w.waiting[owner] = early{of, uid, w.now()}
 	}
 	images := imagesOf(w.hasher.fieldsOf(owner.Kind, "spec", mapAt(o.Object, "data", "spec")))
 	w.rollout(owner, uid, of, strconv.FormatInt(revision, 10), images, w.now())
+	of.ruledBy = o.GetResourceVersion()
 }
 
 func mapAt(o map[string]any, path ...string) map[string]any {
@@ -416,81 +439,6 @@ func ownerOf(o *unstructured.Unstructured) (agentlink.Key, types.UID, bool) {
 		return agentlink.Key{}, "", false
 	}
 	return agentlink.Key{Group: groupApps, Kind: ref.Kind, Namespace: o.GetNamespace(), Name: ref.Name}, ref.UID, true
-}
-
-// Backfill looks for the rollouts since the last change that the server has, once for
-// every process. known is nil when it has none.
-func (r *Recorder) Backfill(known *time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.backfilled {
-		return
-	}
-	since := r.now().Add(-backfillFor)
-	if known != nil && known.Add(-backfillAgain).After(since) {
-		since = known.Add(-backfillAgain)
-	}
-	r.look(since)
-	r.backfilled = true
-}
-
-// backfill records the rollouts since then from the objects they left. It returns false
-// when it has to be tried again.
-func (r *Recorder) backfill(ctx context.Context, since time.Time) (ok bool) {
-	var found []*agentv1.RecordedChange
-	for _, resource := range []string{"replicasets", "controllerrevisions"} {
-		client := r.client.Resource(schema.GroupVersionResource{Group: groupApps, Version: "v1", Resource: resource})
-		for next := ""; ; {
-			list, err := client.List(ctx, metav1.ListOptions{Limit: 250, Continue: next})
-			switch {
-			case apierrors.IsForbidden(err):
-				r.log.Info("Can't look for earlier rollouts: missing permission", "kind", resource)
-				list = &unstructured.UnstructuredList{}
-			case err != nil:
-				r.log.V(1).Info("Can't look for earlier rollouts, trying again", "kind", resource, "reason", err.Error())
-				return false
-			}
-			for i := range list.Items {
-				if c := r.earlier(&list.Items[i], since); c != nil {
-					found = append(found, c)
-				}
-			}
-			if next = list.GetContinue(); next == "" {
-				break
-			}
-		}
-	}
-	slices.SortFunc(found, func(a, b *agentv1.RecordedChange) int { return a.GetAt().AsTime().Compare(b.GetAt().AsTime()) })
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, c := range found[max(0, len(found)-maxBackfill):] {
-		r.put(c)
-	}
-	return true
-}
-
-func (r *Recorder) earlier(o *unstructured.Unstructured, since time.Time) *agentv1.RecordedChange {
-	at := o.GetCreationTimestamp().Time
-	owner, uid, ok := ownerOf(o)
-	if !ok || at.Before(since) {
-		return nil
-	}
-	revision, template := o.GetAnnotations()[revisionAnnotation], mapAt(o.Object, "spec", "template")
-	if o.GetKind() == "ControllerRevision" {
-		n, _, _ := unstructured.NestedInt64(o.Object, "revision")
-		revision, template = strconv.FormatInt(n, 10), mapAt(o.Object, "data", "spec", "template")
-	}
-	if revision == "" {
-		return nil
-	}
-	c := &agentv1.RecordedChange{
-		Id: rolloutID(uid, revision, "start"), At: timestamppb.New(at), Kind: rollout, Object: owner.Proto(), Workload: owner.Proto(),
-		Revision: revision, Reason: "Started", Backfilled: true,
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	c.Fields = imageFields(nil, imagesOf(r.hasher.fieldsOf(owner.Kind, "spec.template", template)))
-	return c
 }
 
 // autoscaler is what is kept of a HorizontalPodAutoscaler or ScaledObject.
@@ -583,6 +531,9 @@ func targetOf(o *unstructured.Unstructured) agentlink.Key {
 
 type configMaps struct{ *Recorder }
 
+// wholeConfig is the path of the only field of a ConfigMap of which only one hash is kept.
+var wholeConfig = unique.Make("data")
+
 // ownConfigs are ConfigMaps that Kubernetes writes itself, one for every namespace or all
 // the time.
 var ownConfigs = map[string]bool{"kube-root-ca.crt": true, "openshift-service-ca.crt": true, "cluster-autoscaler-status": true}
@@ -599,6 +550,7 @@ func (w configMaps) deleted(k agentlink.Key) {
 	if _, ok := w.configMaps[k]; !ok {
 		return
 	}
+	w.configFields -= len(w.configMaps[k])
 	delete(w.configMaps, k)
 	w.record(k, reasonDeleted, "", nil, w.now())
 }
@@ -609,8 +561,27 @@ func (w configMaps) seen(o *unstructured.Unstructured, live bool) {
 		return
 	}
 	old, known := w.configMaps[k]
-	next := append(w.hasher.fieldsOf(kindConfigMap, "binaryData", o.Object["binaryData"]), w.hasher.fieldsOf(kindConfigMap, "data", o.Object["data"])...)
-	w.configMaps[k] = next
+	var next []field
+	for _, name := range []string{"binaryData", "data"} {
+		if m := mapAt(o.Object, name); len(m) > 0 {
+			next = append(next, w.hasher.fieldsOf(kindConfigMap, name, m)...)
+		}
+	}
+	kept := next
+	w.configFields -= len(old)
+	wasWhole := len(old) == 1 && old[0].path == wholeConfig
+	tooMany := len(next) > maxKept || w.configFields+len(next) > w.maxConfigFields
+	if wasWhole || tooMany {
+		whole := []field{{path: wholeConfig, hash: w.hasher.sumOf([]any{o.Object["binaryData"], o.Object["data"]})}}
+		if wasWhole {
+			next = whole
+		}
+		if tooMany {
+			kept = whole
+		}
+	}
+	w.configMaps[k] = kept
+	w.configFields += len(kept)
 	manager, touched := managerOf(o)
 	switch {
 	case !known && live:
@@ -618,7 +589,7 @@ func (w configMaps) seen(o *unstructured.Unstructured, live bool) {
 	case known:
 		if fields := diff(old, next); len(fields) > 0 {
 			at := w.now()
-			if at.Sub(touched) < time.Minute {
+			if at.Sub(touched) < time.Minute || !w.relisting.IsZero() && !touched.Before(w.relisting.Truncate(time.Second)) {
 				at = w.timeOf(touched)
 			}
 			w.record(k, "", manager, fields, at)

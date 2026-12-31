@@ -1174,7 +1174,7 @@ func TestAtelierSummary(t *testing.T) {
 		PrometheusURL:        "http://prometheus:9090",
 		PrometheusConnected:  &connected,
 		GitProviderType:      "github",
-		GitProviderConnected: true,
+		GitProviderConnected: &connected,
 		ArgoCDEnabled:        true,
 		FluxEnabled:          true,
 		ArgoCDConnected:      true,

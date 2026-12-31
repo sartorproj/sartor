@@ -95,6 +95,9 @@ func TestMessages(t *testing.T) {
 		c.problemOf(c.send(http.MethodGet, "/messages", key...), name, http.StatusForbidden, auth.CodeForbidden)
 	}
 	c.problem("/messages", http.StatusUnauthorized, auth.CodeKeyRequired)
+	_, err := db.Exec(t.Context(), "ALTER TABLE messages RENAME TO gone")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusServiceUnavailable, c.send(http.MethodGet, "/messages", admin...).Code)
 	newTesterWithKey(t, Options{}).problem("/messages", http.StatusNotImplemented, auth.CodeDatabaseRequired)
 }
 

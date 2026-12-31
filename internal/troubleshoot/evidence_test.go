@@ -21,18 +21,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/server/agents"
@@ -104,6 +112,27 @@ func TestCause(t *testing.T) {
 			w.signals(quiet())
 			w.change(clusterchanges.Config, 15*time.Minute, "", "", `[{"path": "data.timeout", "withheld": true}]`)
 			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "Unhealthy", "Readiness probe failed", "[]")
+		}, Possible, Settings, "(data.timeout) 5 minutes before the alert", "Likely"},
+		"a probe of which only parts are known": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "Unhealthy", "Readiness probe failed: timed out after 1s (details left out)", "[]")
+		}, Likely, Rollout, "Readiness probe failed: timed out after 1s (details left out)", ""},
+		"a probe of which nothing is known": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "Unhealthy", "(details left out)", "[]")
+		}, Likely, Rollout, "Probes fail", "details"},
+		"ConfigMaps that were deleted": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "Back-off", "[]")
+			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, to_at, kinds, reason, dropped) SELECT id, to_timestamp(0), now() - interval '13 minutes', '{config}', 'expired', 5 FROM clusters")
+		}, Possible, Rollout, "wasn't recorded", "Likely"},
+		"a setting and a restart": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Config, 15*time.Minute, "", "", `[{"path": "data.timeout", "withheld": true}]`)
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "Back-off restarting failed container", "[]")
 		}, Likely, Settings, "(data.timeout) 5 minutes before the alert", ""},
 		"what fixed it": {func(w *world) {
 			w.signals(quiet())
@@ -145,6 +174,18 @@ func TestCause(t *testing.T) {
 			s.ThrottledPercent = new(60.0)
 			w.signals(s)
 		}, Possible, CPUThrottling, "slowed down in 60%", ""},
+		"throttling of two containers": {func(w *world) {
+			w.signals(quiet())
+			w.source.GetSafetySignalsFunc = func(context.Context, string, metrics.Workload, time.Duration) (map[string]metrics.SafetySignals, error) {
+				return map[string]metrics.SafetySignals{"app": {ThrottledPercent: new(30.0)}, "proxy": {ThrottledPercent: new(80.0)}}, nil
+			}
+		}, Possible, CPUThrottling, "The container proxy needs more CPU than its limit", "app"},
+		"many failures": {func(w *world) {
+			w.signals(quiet())
+			for i, reason := range []string{"BackOff", "CrashLoopBackOff", "Unhealthy", "FailedMount", "Evicted", "FailedScheduling"} {
+				w.change(clusterchanges.KubernetesEvent, time.Duration(20-i)*time.Minute, reason, "", "[]")
+			}
+		}, Possible, PodsFail, "A volume can't be mounted, first seen 7 minutes before the alert\n• 2 other things went wrong as well", "evicted"},
 		"a gap between the change and the failure": {func(w *world) {
 			w.signals(quiet())
 			w.change(clusterchanges.Spec, 25*time.Minute, "", "", image)
@@ -224,6 +265,8 @@ func TestEvidence_Logs(t *testing.T) {
 	assert.False(t, read().Complete)
 	logs = Logs{Part: Part{Status: AgentTooOld, Message: "Too old"}}
 	assert.Equal(t, logs, read().Logs)
+	logs = Logs{Part: Part{Status: Partial, Message: "The logs begin after the alert"}, Lines: 3, ExpiresAt: &expires}
+	assert.Equal(t, logs, read().Logs, "lines alone don't mean that they are about the time of the alert")
 	err = errors.New("no")
 	e = read()
 	assert.Equal(t, Unavailable, e.Logs.Status)
@@ -375,6 +418,62 @@ func TestSartorChanges(t *testing.T) {
 	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "Open pull request", Value: "Sartor's #3"})
 }
 
+// TestLeftOut has more of everything than is shown, which is always said.
+func TestLeftOut(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.signals(quiet())
+	w.exec("INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters")
+	w.exec(`INSERT INTO changes (id, workload_id, tailoring_namespace, tailoring_name, state, created_at, record)
+		SELECT n::text, w.id, 'shop', 'web', 'merged', now() - interval '3 hours',
+			jsonb_build_object('prNumber', n, 'state', 'merged', 'createdAt', now() - interval '3 hours', 'mergedAt', now() - interval '2 hours')
+		FROM workloads w, generate_series(1, 7) n`)
+	many := func(n int, message string) {
+		w.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name,
+				workload_group, workload_kind, workload_name, reason, message, fields)
+			SELECT id, gen_random_uuid(), now() - interval '15 minutes' - n * interval '1 second', 'kubernetesEvent', '', 'Pod', 'shop', 'web',
+				'apps', 'Deployment', 'web', 'BackOff', $2, '[]' FROM clusters, generate_series(1, $1::int) n`, n, message)
+	}
+	many(60, "")
+	config := func(name, message string) {
+		w.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name, workload_group, workload_kind, workload_name, reason, message, fields)
+			SELECT id, gen_random_uuid(), now() - interval '14 minutes', 'config', '', 'ConfigMap', 'shop', $1, '', '', '', '', $2, '[]' FROM clusters`, name, message)
+	}
+	config("mine", "Used by Deployment api, Deployment web and 2 others")
+	config("others", "Used by Deployment api, Deployment cart")
+	config("maybe", "Used by Deployment api, Deployment cart and 2 others")
+	w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, reason, kinds) SELECT id, now() - interval '3 hours', 'forbidden', '{node}' FROM clusters")
+	e := w.investigated()
+	assert.Equal(t, Partial, e.Changes.Status)
+	assert.Len(t, e.Changes.Items, maxChanges)
+	for _, says := range []string{
+		"Changes of nodes can be missing", "1 change of ConfigMaps that many workloads use, so it isn't known whether this one does",
+		"Left out: 11 changes that matter less or are further from the start",
+	} {
+		assert.Contains(t, e.Changes.Message, says)
+	}
+	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "More changes", Value: "45, which aren't in this message"})
+	assert.Equal(t, Part{Status: Partial, Message: "Left out: 2 more pull requests"}, Part{Status: e.Sartor.Status, Message: e.Sartor.Message})
+
+	// So many that not all are read. A text can look like an escaped character.
+	many(readChanges, `\u0000 \\u0000`)
+	w.exec("UPDATE jobs SET run_at = now()")
+	w.collect()
+	e = w.evidence("a")
+	assert.Contains(t, e.Changes.Message, "There are more than 1000 changes, and only the last ones were looked at")
+	assert.True(t, slices.ContainsFunc(e.Changes.Items, func(c clusterchanges.Change) bool { return c.Message == `\u0000 \\u0000` }))
+}
+
+func TestWithoutNUL(t *testing.T) {
+	for _, s := range []string{"a\x00b", `a\u0000b`, "\\\x00", "\x00\x00", `\\u0000`} {
+		data, err := json.Marshal(s)
+		require.NoError(t, err)
+		var got string
+		require.NoError(t, json.Unmarshal([]byte(withoutNUL(data)), &got), s)
+		assert.Equal(t, strings.ReplaceAll(s, "\x00", ""), got)
+	}
+}
+
 // TestUntrusted lets every text that others write try to be more than text.
 func TestUntrusted(t *testing.T) {
 	w := newWorld(t)
@@ -457,7 +556,11 @@ func TestMovedWhileCollecting(t *testing.T) {
 	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "Workload", Value: "Deployment shop/cart"})
 	w.signal("a", "third", 0)
 	w.look()
-	assert.Contains(t, w.waiting(), firstMessage+"/reply/1/signals-2: There are 2 alerts in this group now")
+	assert.Equal(t, []string{firstMessage + ": firing a is wrong"}, w.waiting(), "people heard of two")
+	w.signal("a", "fourth", 0)
+	w.signal("a", "fifth", 0)
+	w.look()
+	assert.Contains(t, w.waiting(), firstMessage+"/reply/1/signals-4: There are 4 alerts in this group now")
 }
 
 func TestParsePublicURL(t *testing.T) {
@@ -469,5 +572,70 @@ func TestParsePublicURL(t *testing.T) {
 	for _, in := range []string{"sartor.example.com", "javascript:alert(1)", "https://u:p@example.com", "https://example.com/?a=b", "https://example.com/#a", "https://"} {
 		_, err := ParsePublicURL(in)
 		require.Error(t, err, in)
+	}
+}
+
+// TestPromotions has a stage that changes two workloads now, and a promotion from before that
+// changed only the other one.
+func TestPromotions(t *testing.T) {
+	w := newWorld(t)
+	at := time.Now().Add(-20 * time.Minute).UTC().Truncate(time.Second)
+	deployment := func(name string) client.Object {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop", Annotations: map[string]string{
+			"argocd.argoproj.io/tracking-id": name + ":apps/Deployment:shop/" + name,
+		}}}
+	}
+	kargo := func(manifest string, args ...any) client.Object {
+		u := &unstructured.Unstructured{}
+		require.NoError(t, yaml.Unmarshal([]byte("apiVersion: kargo.akuity.io/v1alpha1\n"+fmt.Sprintf(manifest, args...)), &u.Object))
+		return u
+	}
+	promotion := func(name string, at time.Time, apps string) client.Object {
+		return kargo(`kind: Promotion
+metadata: {name: %s, namespace: store, creationTimestamp: "%s"}
+spec: {stage: prod, freight: f1, steps: [{uses: argocd-update, config: {apps: [%s]}}]}
+status: {phase: Succeeded, message: "it changed vault too", finishedAt: "%s"}`, name, at.Format(time.RFC3339), apps, at.Add(time.Minute).Format(time.RFC3339))
+	}
+	fleettest.NewCluster(t, w.db, "hub", kargo(`kind: Stage
+metadata: {name: prod, namespace: store}
+spec: {promotionTemplate: {spec: {steps: [{uses: argocd-update, config: {apps: [{name: web}, {name: api}]}}]}}}
+status: {lastPromotion: {name: both}}`),
+		promotion("both", at, "{name: web}, {name: api}"), promotion("other", at.Add(time.Second), "{name: api}"),
+	)
+	fleettest.NewCluster(t, w.db, "east", deployment("web"), deployment("api"), deployment("idle"))
+	w.signals(quiet())
+	w.alert("a", 10*time.Minute)
+	w.alert("idle", 10*time.Minute, "name = 'idle'")
+	w.look()
+	w.collect()
+
+	e := w.evidence("a")
+	require.Len(t, e.Promotions.Items, 1, "the other one didn't change it")
+	p := e.Promotions.Items[0]
+	assert.Equal(t, "both", p.Name)
+	assert.Equal(t, "it changed vault too", p.Message)
+	assert.True(t, p.Readable)
+	assert.Len(t, p.Workloads, 2)
+	assert.Equal(t, Partial, w.evidence("idle").Promotions.Status)
+	assert.Contains(t, w.evidence("idle").Promotions.Message, "doesn't know of a stage")
+
+	for name, c := range map[string]struct {
+		scope visible.Scope
+		items int
+	}{
+		"both clusters":                {visible.Exactly([]string{"east", "hub"}), 1},
+		"only that of the alert":       {visible.Exactly([]string{"east"}), 0},
+		"not the project of the stage": {access.In(access.Place{Namespaces: []string{"shop"}}), 0},
+	} {
+		e, found, err := w.Evidence(t.Context(), c.scope, "a")
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Len(t, e.Promotions.Items, c.items, name)
+		assert.Equal(t, Partial, e.Promotions.Status)
+		for _, p := range e.Promotions.Items {
+			assert.Equal(t, hiddenMessage, p.Message, "it can name anything")
+			assert.False(t, p.Readable || p.Whole)
+			assert.True(t, p.Missing)
+		}
 	}
 }

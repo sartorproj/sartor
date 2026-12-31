@@ -18,11 +18,19 @@ package podlogs
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	mrand "math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,6 +40,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -217,8 +226,8 @@ func TestReader_WholeLines(t *testing.T) {
 	assert.Equal(t, []string{"ok"}, texts(logs))
 	assert.True(t, logs.GetTruncated())
 
-	k.says(logOf(strings.Repeat("x", maxWhole)+" password=S3cret", "ok") + strings.TrimSuffix(logOf("token gh"), "\n"))
-	assert.Equal(t, []string{"[A line of 32 KiB was left out, because it is too long to be cleaned]", "ok", leftOutUnfinished}, texts(k.read()))
+	k.says(logOf(strings.Repeat("x", maxWhole)+" password=S3cret", "S3cret", "ok") + strings.TrimSuffix(logOf("token gh"), "\n"))
+	assert.Equal(t, []string{"[A line of 32 KiB was left out, because it is too long to be cleaned]", leftOutRest, "ok", leftOutUnfinished}, texts(k.read()))
 }
 
 func TestReader_Cleans(t *testing.T) {
@@ -236,14 +245,293 @@ func TestReader_Cleans(t *testing.T) {
 		"title of the window":     {[]string{"a\x1b]0;title\x07b\rc"}, []string{"ab c"}, 0},
 		"binary":                  {[]string{"a\x00b", "\x01\x02\x03\xff\xfe\xfd", "ok"}, []string{leftOutBinary, leftOutBinary, "ok"}, 0},
 		"one wrong byte":          {[]string{"a long line with one wrong byte \xff here"}, []string{"a long line with one wrong byte \uFFFD here"}, 0},
-		"a key":                   {append(key, "after it"), []string{"REDACTED", "REDACTED", "REDACTED", "-----END PRIVATE KEY-----", "after it"}, 3},
-		"the end of a key":        {key[1:], []string{"REDACTED", "REDACTED", "-----END PRIVATE KEY-----"}, 2},
-		"the beginning of a key":  {key[:3], []string{"REDACTED", "REDACTED", "REDACTED"}, 3},
+		"a key":                   {append(key, "after it"), []string{"REDACTED", leftOutKey, leftOutKey, leftOutKey, "after it"}, 4},
+		"the end of a key":        {key[1:], []string{leftOutKey, leftOutKey, leftOutKey}, 3},
+		"the beginning of a key":  {append(key[:3:3], "after it"), []string{"REDACTED", leftOutKey, leftOutKey, leftOutKey}, 4},
 	} {
 		k.says(logOf(c.lines...))
 		logs := k.read()
 		assert.Equal(t, c.want, texts(logs), name)
 		assert.Equal(t, c.redacted, logs.GetRedacted(), name)
+	}
+}
+
+// Whatever is around the lines of a private key, nothing of it gets out, also when its
+// beginning or its end is missing.
+func TestReader_PrivateKeys(t *testing.T) {
+	k := newKube(t)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	ecBytes, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	require.NoError(t, err)
+	asJSON := func(fields map[string]string) string {
+		b, err := json.Marshal(fields)
+		require.NoError(t, err)
+		return string(b)
+	}
+	wrappings := map[string]func(string) string{
+		"nothing": func(s string) string { return s },
+		"JSON":    func(s string) string { return asJSON(map[string]string{"level": "info", "msg": s, "z": "end"}) },
+		"JSON twice": func(s string) string {
+			return asJSON(map[string]string{"log": asJSON(map[string]string{"msg": s + "\n"})})
+		},
+		"logfmt":      func(s string) string { return `level=info msg="` + s + `"` },
+		"quotes":      func(s string) string { return "'" + s + `\n' +` },
+		"a list":      func(s string) string { return `  "` + s + `",` },
+		"colours":     func(s string) string { return "\x1b[32m" + s + "\x1b[0m" },
+		"a container": func(s string) string { return s + " | app-1" },
+		"a time":      func(s string) string { return "2026-12-31 12:00:00 INFO [main] " + s + " (Dump.java:42)" },
+	}
+	for kind, block := range map[string]*pem.Block{
+		"RSA": {Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}, "EC": {Type: "PRIVATE KEY", Bytes: ecBytes},
+	} {
+		key := strings.Split(strings.TrimSpace(string(pem.EncodeToMemory(block))), "\n")
+		body := key[1 : len(key)-1]
+		for name, wrap := range wrappings {
+			for part, lines := range map[string][]string{
+				"all": append(slices.Clone(key), "after"), "without its beginning": append(slices.Clone(key[1:]), "after"), "without its end": key[:len(key)-1],
+			} {
+				wrapped := []string{"before"}
+				for i, l := range lines {
+					wrapped = append(wrapped, wrap(l))
+					if i%5 == 3 {
+						wrapped = append(wrapped, "GET /healthz 200")
+					}
+				}
+				k.says(logOf(wrapped...))
+				got := texts(k.read())
+				assert.Len(t, got, len(wrapped))
+				assert.Equal(t, "before", got[0])
+				for _, l := range body {
+					assert.NotContains(t, strings.Join(got, "\n"), l[:min(len(l), 12)], "%s key %s in %s", kind, part, name)
+				}
+				if part != "without its end" {
+					assert.Contains(t, got[len(got)-1], "after", "%s key %s in %s", kind, part, name)
+				}
+			}
+		}
+	}
+
+	// It began before the lines that are wanted.
+	k.says(logOf(append([]string{"-----BEGIN PRIVATE KEY-----"}, slices.Repeat([]string{"c2hvcnQ="}, 300)...)...))
+	logs := k.read()
+	assert.Equal(t, slices.Repeat([]string{leftOutKey}, 200), texts(logs))
+
+	// What only looks like it is a sentence about one.
+	k.says(logOf("starting", "listening on 8080", "tls: failed to find -----END CERTIFICATE-----", "exit 1"))
+	assert.Equal(t, []string{"starting", "listening on 8080", "tls: failed to find -----END CERTIFICATE-----", "exit 1"}, texts(k.read()))
+}
+
+// The name of a secret can be on another line than the secret.
+func TestReader_NextLine(t *testing.T) {
+	k := newKube(t)
+	const secret = "Zq7unlikely9"
+	for name, c := range map[string]struct{ lines, want []string }{
+		"a block": {[]string{"  password: |", "    " + secret, "", "    " + secret, "  user: x"},
+			[]string{"  password: |", leftOutValue, leftOutValue, leftOutValue, "  user: x"}},
+		"JSON":           {[]string{`"password":`, `  "` + secret + `"`, "}"}, []string{`"password":`, leftOutValue, "}"}},
+		"a list":         {[]string{`"tokens": [`, `  "` + secret + `",`, `  "` + secret + `"`, `]`, "ok"}, []string{`"tokens": [`, leftOutValue, leftOutValue, leftOutValue, "ok"}},
+		"a header":       {[]string{"Authorization:", "  Bearer " + secret, "Host: x"}, []string{"Authorization:", leftOutValue, "Host: x"}},
+		"after a blank":  {[]string{"token =", "", secret, "ok"}, []string{"token =", "", leftOutValue, "ok"}},
+		"a variable":     {[]string{"- name: DB_PASSWORD", "  value: " + secret, "- name: PORT", "  value: x"}, []string{"- name: DB_PASSWORD", leftOutValue, "- name: PORT", "  value: x"}},
+		"one in JSON":    {[]string{`"name": "DB_PASSWORD",`, `"value": "` + secret + `"`}, []string{`"name": "DB_PASSWORD",`, leftOutValue}},
+		"colours":        {[]string{"\x1b[36mpassword:\x1b[0m", secret}, []string{"password:", leftOutValue}},
+		"a reference":    {[]string{"- name: DB_PASSWORD", "  valueFrom:", "    secretKeyRef:"}, []string{"- name: DB_PASSWORD", "  valueFrom:", "    secretKeyRef:"}},
+		"an object":      {[]string{"secret:", "  name: db"}, []string{"secret:", "  name: db"}},
+		"a stack trace":  {[]string{"Error: invalid token:", "    at verify (/app/token.js:12:9)", "x"}, []string{"Error: invalid token:", "    at verify (/app/token.js:12:9)", "x"}},
+		"a sentence":     {[]string{"can't refresh the token:", "the server closed the connection"}, []string{"can't refresh the token:", "the server closed the connection"}},
+		"no name at all": {[]string{"the flag needs a token", "ok"}, []string{"the flag needs a token", "ok"}},
+	} {
+		k.says(logOf(c.lines...))
+		assert.Equal(t, c.want, texts(k.read()), name)
+	}
+}
+
+// kubelet writes the parts of lines as cri-client/pkg/logs of Kubernetes 1.34 does: one
+// has a time of its own when the part before it ended with a line end.
+func kubelet(parts ...string) string {
+	var out strings.Builder
+	begins := true
+	for i, p := range parts {
+		if begins {
+			out.WriteString(time.Now().UTC().Add(time.Duration(i-1000)*time.Millisecond).Format(time.RFC3339Nano) + " ")
+		}
+		out.WriteString(p)
+		begins = strings.HasSuffix(p, "\n")
+	}
+	return out.String()
+}
+
+// The runtime cuts a long line, and another stream writes in between.
+func TestReader_CutLines(t *testing.T) {
+	k := newKube(t)
+	for _, size := range []int{8 << 10, 16 << 10} {
+		line := `{"body":"` + strings.Repeat("x ", size/2-100) + `","pad":"`
+		line += strings.Repeat("y", size-len(line)-len(`","password":"S3cretBegin-`)) + `","password":"S3cretBegin-S3cretEnd"}` + "\n"
+		k.says(kubelet(line[:size], line[size:], "next\n"))
+		got := texts(k.read())
+		assert.Len(t, got, 2, "it is one line")
+		assert.NotContains(t, strings.Join(got, ""), "S3c")
+
+		k.says(kubelet(line[:size], "warning: slow\n", line[size:], `{"body":"next"}`+"\n"))
+		got = texts(k.read())
+		require.Len(t, got, 3)
+		assert.Equal(t, []string{leftOutRest, `{"body":"next"}`}, got[1:])
+		assert.NotContains(t, strings.Join(got, ""), "S3c")
+	}
+}
+
+// What people look for in a log is still there.
+func TestReader_Useful(t *testing.T) {
+	k := newKube(t)
+	for _, text := range []string{`panic: runtime error: invalid memory address or nil pointer dereference
+[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x4a5b6c]
+
+goroutine 1 [running]:
+main.(*Server).handleToken(0xc000012345, {0x7f1234, 0x10})
+	/go/src/app/token.go:42 +0x1d`, `Exception in thread "main" java.lang.IllegalStateException: Failed to load ApplicationContext
+	at com.example.TokenService.refresh(TokenService.java:42)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+Caused by: org.postgresql.util.PSQLException: FATAL: password authentication failed for user "app"
+	... 12 more
+java.lang.OutOfMemoryError: Java heap space`, `Traceback (most recent call last):
+  File "/app/main.py", line 12, in <module>
+    client = connect(token)
+KeyError: 'DB_PASSWORD'`, `Error: connect ECONNREFUSED 127.0.0.1:6379
+    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16) {
+  errno: -111,
+  code: 'ECONNREFUSED',
+}`} {
+		lines := strings.Split(text, "\n")
+		k.says(logOf(lines...))
+		logs := k.read()
+		assert.Equal(t, lines, texts(logs))
+		assert.Zero(t, logs.GetRedacted())
+	}
+}
+
+// Nothing between the beginning and the end of a key gets out, whatever is around it.
+func FuzzTail(f *testing.F) {
+	f.Add("before", `{"msg":"`, `"}`)
+	f.Add("password:", "\x1b[1m", " | app-1")
+	f.Fuzz(func(t *testing.T, first, before, after string) {
+		const secret = "unlikely-Zq7"
+		if strings.ContainsAny(first+before+after, "\r\n\x1b") || strings.Contains(first+before+after, "PRIV") || strings.Contains(first+before+after, "MAC") {
+			t.Skip()
+		}
+		text := logOf(first, before+"-----BEGIN PRIVATE KEY-----"+after, before+secret+after, before+"-----END PRIVATE KEY-----"+after)
+		tail, err := readTail(t.Context(), strings.NewReader(text), time.Now().Add(-time.Minute), time.Now().Add(time.Minute), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		logs, err := tail.clean(t.Context(), 10, 64<<10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(texts(logs), "\n"), secret) {
+			t.Errorf("a key stays in %q", texts(logs))
+		}
+	})
+}
+
+func TestWithoutControls(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain text":         "plain text",
+		"\x1b[31mred\x1b[0m": "red",
+		"\x1b[31;1mX":        "X",
+		"\x1b[31":            "31", // No end: the ESC and the [ go, the rest stays.
+		"\x1b]0;title\x07b":  "b",
+		"\x1b]0;title":       "",
+		"\x1b]t\x1b\\b":      "b",
+		"\x1bPdata\x1b\\b":   "b",
+		"\x1bPa\x1bXb":       "", // ESC X in it is not its end, and starts one of its own.
+		"\x1b":               "",
+		"\x1bm":              "",
+		"\u009b31mX":         "X",
+		"\u009b31":           "31",
+		"a\tb\rc":            "a\tb c",
+		"a\x7fb":             "ab",
+		"a\u200bb":           "ab",
+		"a\x00b":             "ab",
+		"\x1b[31m\x1b[0mab":  "ab",
+	} {
+		assert.Equal(t, want, withoutControls(in, ""), "%q", in)
+	}
+	assert.Equal(t, " red ", withoutControls("\x1b[31mred\x1b[0m", " "))
+	assert.Equal(t, " b", withoutControls("\x1b]0;t\x07b", " "))
+}
+
+// Lines are cleaned newest first, and only so much of them. What is left is shortened,
+// not missing altogether.
+func TestReader_CleanBudget(t *testing.T) {
+	long := strings.Repeat("password=x ", 2900)
+	lines := make([]line, 0, 17)
+	at := time.Now()
+	for i := range 16 {
+		lines = append(lines, line{at: at.Add(time.Duration(i) * time.Second), text: long})
+	}
+	lines = append(lines, line{at: at.Add(16 * time.Second), text: "newest"})
+	out, err := (&tail{lines: lines}).clean(t.Context(), 200, 1<<30)
+	require.NoError(t, err)
+	assert.True(t, out.GetTruncated())
+	assert.Len(t, out.Lines, 1+(maxCleanBytes-len("newest"))/len(long))
+	assert.Equal(t, "newest", texts(out)[len(texts(out))-1], "the newest lines are there")
+	assert.NotContains(t, texts(out)[0], "password=x")
+}
+
+// When the time runs out, the newest lines are returned instead of nothing.
+func TestReader_CleanTime(t *testing.T) {
+	long := strings.Repeat("password=x ", 2900)
+	lines := slices.Repeat([]line{{at: time.Now(), text: long}}, 8)
+	lines = append(lines, line{at: time.Now(), text: "newest"})
+	// It has passed for the time to stop, but not for the context itself.
+	ctx := deadline{t.Context(), time.Now().Add(-time.Second)}
+	out, err := (&tail{lines: lines}).clean(ctx, 200, 1<<30)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"newest"}, texts(out))
+	assert.True(t, out.GetTruncated())
+}
+
+// deadline is a context that has a deadline and doesn't end.
+type deadline struct {
+	context.Context
+	at time.Time
+}
+
+func (d deadline) Deadline() (time.Time, bool) { return d.at, true }
+
+// A log that goes on and on is not read to its end.
+func TestReader_ReadCap(t *testing.T) {
+	var b strings.Builder
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	for i := 0; b.Len() <= maxRead; i++ {
+		fmt.Fprintf(&b, "%s x%d\n", stamp, i)
+	}
+	tail, err := readTail(t.Context(), strings.NewReader(b.String()), time.Now().Add(-time.Hour), time.Now().Add(time.Hour), 202)
+	require.NoError(t, err)
+	assert.True(t, tail.more)
+	assert.Len(t, tail.lines, 202)
+}
+
+// A short, fixed run of the fuzz test, so that it is part of every test run.
+func TestReader_ShortFuzz(t *testing.T) {
+	r := mrand.New(mrand.NewSource(1))
+	wraps := []string{"", " ", `{"msg":"`, `"}`, "level=info msg=\"", "\"", "'", "\x1b[31m", "\x1b[0m", " | app-1", "password=", "%3D", "&quot;", "aB3x", "Zq7"}
+	for i := range 500 {
+		secret := fmt.Sprintf("unlikely-%d", i)
+		before, after := wraps[r.Intn(len(wraps))], wraps[r.Intn(len(wraps))]
+		lines := []string{
+			before + "-----BEGIN PRIVATE KEY-----" + after,
+			before + secret + after,
+			before + "-----END PRIVATE KEY-----" + after,
+		}
+		tail, err := readTail(t.Context(), strings.NewReader(logOf(lines...)), time.Now().Add(-time.Minute), time.Now().Add(time.Minute), 10)
+		require.NoError(t, err)
+		logs, err := tail.clean(t.Context(), 10, 64<<10)
+		require.NoError(t, err)
+		assert.NotContains(t, strings.Join(texts(logs), "\n"), secret, "iteration %d: %q", i, lines)
 	}
 }
 
@@ -304,6 +592,16 @@ func TestReader_Slow(t *testing.T) {
 	}
 	_, last := k.ask(t.Context(), question())
 	assert.Equal(t, agentv1.QueryError_QUERY_ERROR_TIMEOUT, last.GetError())
+
+	// The server can wait for a shorter time than the agent would.
+	k.reader.timeout = time.Minute
+	began := time.Now()
+	k.reader.Run(t.Context(), &agentv1.Query{Timeout: durationpb.New(100 * time.Millisecond), Query: &agentv1.Query_PodLogs{PodLogs: question()}},
+		func(r *agentv1.QueryResult) error {
+			assert.Equal(t, agentv1.QueryError_QUERY_ERROR_TIMEOUT, r.GetError())
+			return nil
+		})
+	assert.Less(t, time.Since(began), 30*time.Second)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -392,14 +690,44 @@ func TestParseNamespaces(t *testing.T) {
 
 // The most that a container can make the agent clean at once.
 func BenchmarkClean(b *testing.B) {
-	for name, text := range map[string]string{
-		"words": strings.Repeat("lorem ipsum 12 ", 2<<10), "digits": strings.Repeat("4111 1111 ", 3<<10), "names": strings.Repeat("password=x ", 2<<10),
-		"base64": strings.Repeat("aB3", 10<<10), "colours": strings.Repeat("\x1b[1mtoken ", 3<<10), "capitals": strings.Repeat("DE12 ", 6<<10),
-		"dots": strings.Repeat("a.", 15<<10), "colons": strings.Repeat("a:", 15<<10), "at": strings.Repeat("a@", 15<<10), "slashes": strings.Repeat("http://", 4<<10),
-	} {
+	for name, part := range hostile {
+		text := strings.Repeat(part, (maxWhole-60)/len(part))
 		b.Run(name, func(b *testing.B) {
+			b.SetBytes(int64(len(text)))
 			for b.Loop() {
-				cleanLine(line{text: text})
+				cleanLine(text)
+			}
+		})
+	}
+}
+
+// hostile are parts of lines for which some rule has much to do.
+var hostile = map[string]string{
+	"words": "lorem ipsum 12 ", "digits": "4111 1111 ", "names": "password=x ", "base64": "aB3", "colours": "\x1b[1mtoken ", "capitals": "DE12 ",
+	"dots": "a.", "colons": "a:", "at": "a@", "slashes": "http://", "lists": "password=[", "no values": "password:", "open quotes": "password='",
+	"escaped quotes": `token\"`, "headers": "Authorization: a ", "denied": "authorization: denied ", "expired": "token: expired ", "cookies": "cookie: a ",
+	"objects": "password:{", "values": "password value:", "objects with values": `password:{value:{`, "addresses": "x://a:b ", "addresses with users": "x://a:'b@",
+	"escaped": "password%3D", "entities": "&quot;token&quot;", "keys": "-----BEGIN PRIVATE KEY-----", "ends of keys": "-----END PRIVATE KEY-----",
+	"mail": "a@b.", "quotes": `"'`, "deeper quotes": `\\"\"'`, "phrases": "passphrase: a b c ", "strange words": "password=x aB3456789 ", "one name": "secret",
+	"JWT": "eyJa.b.", "Oracle": "a/b@", "wrong characters": "é\xff", "umlauts": "ä@ö.",
+}
+
+// Slow lines must not keep the agent busy for longer than a read may take.
+func BenchmarkTail(b *testing.B) {
+	for name, part := range hostile {
+		line := strings.Repeat(part, (maxWhole-60)/len(part))
+		lines := slices.Repeat([]string{line}, maxHeld/len(line))
+		text := logOf(lines...)
+		b.Run(name, func(b *testing.B) {
+			b.SetBytes(int64(len(text)))
+			for b.Loop() {
+				tail, err := readTail(b.Context(), strings.NewReader(text), time.Now().Add(-time.Hour), time.Now().Add(time.Hour), 1000)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := tail.clean(b.Context(), 1000, 1<<30); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}

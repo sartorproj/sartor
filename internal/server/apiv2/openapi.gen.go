@@ -20,6 +20,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/consolidation"
+	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -287,25 +288,25 @@ func (e AutoscalingTargetResource) Valid() bool {
 
 // Defines values for AutoscalingTargetState.
 const (
-	Converted      AutoscalingTargetState = "converted"
-	Convertible    AutoscalingTargetState = "convertible"
-	Fixed          AutoscalingTargetState = "fixed"
-	NotConvertible AutoscalingTargetState = "notConvertible"
-	Waiting        AutoscalingTargetState = "waiting"
+	AutoscalingTargetStateConverted      AutoscalingTargetState = "converted"
+	AutoscalingTargetStateConvertible    AutoscalingTargetState = "convertible"
+	AutoscalingTargetStateFixed          AutoscalingTargetState = "fixed"
+	AutoscalingTargetStateNotConvertible AutoscalingTargetState = "notConvertible"
+	AutoscalingTargetStateWaiting        AutoscalingTargetState = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the AutoscalingTargetState enum.
 func (e AutoscalingTargetState) Valid() bool {
 	switch e {
-	case Converted:
+	case AutoscalingTargetStateConverted:
 		return true
-	case Convertible:
+	case AutoscalingTargetStateConvertible:
 		return true
-	case Fixed:
+	case AutoscalingTargetStateFixed:
 		return true
-	case NotConvertible:
+	case AutoscalingTargetStateNotConvertible:
 		return true
-	case Waiting:
+	case AutoscalingTargetStateWaiting:
 		return true
 	default:
 		return false
@@ -552,6 +553,54 @@ func (e EvidenceStatus) Valid() bool {
 	}
 }
 
+// Defines values for ForecastMethod.
+const (
+	SameTime ForecastMethod = "sameTime"
+	Sarima   ForecastMethod = "sarima"
+)
+
+// Valid indicates whether the value is a known member of the ForecastMethod enum.
+func (e ForecastMethod) Valid() bool {
+	switch e {
+	case SameTime:
+		return true
+	case Sarima:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForecastState.
+const (
+	ForecastStateChecking      ForecastState = "checking"
+	ForecastStateNotCovered    ForecastState = "notCovered"
+	ForecastStateNotGoodEnough ForecastState = "notGoodEnough"
+	ForecastStatePaused        ForecastState = "paused"
+	ForecastStateReady         ForecastState = "ready"
+	ForecastStateWaiting       ForecastState = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the ForecastState enum.
+func (e ForecastState) Valid() bool {
+	switch e {
+	case ForecastStateChecking:
+		return true
+	case ForecastStateNotCovered:
+		return true
+	case ForecastStateNotGoodEnough:
+		return true
+	case ForecastStatePaused:
+		return true
+	case ForecastStateReady:
+		return true
+	case ForecastStateWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for IncidentState.
 const (
 	IncidentFiring   IncidentState = "firing"
@@ -660,6 +709,24 @@ func (e MetricsSource) Valid() bool {
 	case MetricsAuto:
 		return true
 	case MetricsCentral:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PersonalTokenAccess.
+const (
+	PersonalTokenRead  PersonalTokenAccess = "read"
+	PersonalTokenWrite PersonalTokenAccess = "write"
+)
+
+// Valid indicates whether the value is a known member of the PersonalTokenAccess enum.
+func (e PersonalTokenAccess) Valid() bool {
+	switch e {
+	case PersonalTokenRead:
+		return true
+	case PersonalTokenWrite:
 		return true
 	default:
 		return false
@@ -992,15 +1059,21 @@ type AccessRuleList struct {
 
 // AccessSubject defines model for AccessSubject.
 type AccessSubject struct {
-	// ID The id of the API key, from `GET /api-keys` or the command `server keys list`.
+	// ID The id of the API key, from `GET /api-keys` or the command `server keys list`, or of the
+	// person, from `GET /users`. For a group it is exactly what the identity provider
+	// sends, as in `caller.groups`. Prefer providers that send ids: whoever can rename groups
+	// there could otherwise get the role.
 	ID string `json:"id"`
 
-	// Name What it is called now. Absent when it isn't there any more.
+	// Name What it is called now. Absent for a group, and when it isn't there any more.
 	Name *string `json:"name,omitempty"`
 
-	// Type Only `apiKey` for now. A rule for anything else, such as a group or a person, is
-	// refused with `400` and `invalid_parameter`, because this server has no sign-in yet.
-	// There can be others later.
+	// Provider The `id` of the identity provider of a group, which it needs. Not for an API key. For a
+	// person it can be left out.
+	Provider *string `json:"provider,omitempty"`
+
+	// Type `apiKey`, `person` or `group`. The last two are refused with `400` and
+	// `invalid_parameter` when this server has no sign-in. There can be others later.
 	Type string `json:"type"`
 }
 
@@ -1509,7 +1582,8 @@ type AutoscalerFilter string
 
 // Autoscaling What replacing the percentage targets for cpu and memory with fixed values
 // would allow, whether that is turned on or not. Absent when no HPA or
-// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+// ScaledObject scales the workload on cpu or memory, and before the first
+// analysis, unless there is a `forecast`. `targets` is empty then.
 type Autoscaling struct {
 	// Containers The values that the containers would get with the conversion, only for the
 	// resources whose targets are `convertible`. The recommendation has those
@@ -1525,6 +1599,10 @@ type Autoscaling struct {
 	// For targets that Sartor didn't convert, `scalingPoint` only applies when it is
 	// set, or with `utilizationTargets: convert`.
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
+
+	// Forecast Whether a forecast of the cpu load could start pods early enough. Absent while
+	// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+	Forecast *ScalingForecast `json:"forecast,omitempty"`
 
 	// Message Why nothing is converted although it is turned on, such as when write-back to Git is off.
 	Message *string `json:"message,omitempty"`
@@ -1647,36 +1725,61 @@ type CPURequestFloor = autoscalingv1alpha1.CPURequestFloor
 
 // Caller defines model for Caller.
 type Caller struct {
-	// Authenticated False when the server has no API keys, so that everybody can do everything.
+	// Authenticated False when the server has no API keys and no sign-in, so that everybody can do everything.
 	Authenticated bool `json:"authenticated"`
 
 	// Clusters The only clusters the caller can see something in. Absent when that is all of
 	// them. In names, `*` stands for any characters.
 	Clusters *[]string `json:"clusters,omitempty"`
 
+	// Credential How the caller showed who they are: `apiKey`, `session`, `personalToken` or
+	// `recovery`. Absent without any. There can be others. Only somebody with the `subject.type`
+	// `person` and the `credential` `session` can decide about changes that wait for an approval.
+	Credential *string `json:"credential,omitempty"`
+
+	// ExpiresAt When the session or the personal token ends.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+
 	// Grants What the caller may do, and where. They add up. A role that isn't here isn't
 	// held anywhere.
 	Grants []Grant `json:"grants"`
 
+	// Groups The ids of the groups of a person that count at the moment. A rule is also about
+	// the caller when its `subject` has the type `group`, the same `provider`, and one of these as `id`.
+	Groups *[]string `json:"groups,omitempty"`
+
+	// NoAccess Why somebody who signed in has no rights.
+	NoAccess *NoAccess `json:"noAccess,omitempty"`
+
 	// Role `viewer`, `operator`, `approver` or `admin`. The strongest one of `grants`, which can
-	// hold only in some places.
+	// hold only in some places. `none` for somebody who signed in and has no rights yet:
+	// `noAccess` says why, and everything but the operations of the tag `sign-in`
+	// and `/server-info` is refused with `403`.
 	Role string `json:"role"`
 
-	// Subject Who the caller is. Absent for a request without an API key. A rule is about the
+	// Subject Who the caller is. Absent for a request without credentials. A rule is about the
 	// caller when its `subject` has the same `type` and `id`.
 	Subject *CallerSubject `json:"subject,omitempty"`
 }
 
-// CallerSubject Who the caller is. Absent for a request without an API key. A rule is about the
+// CallerSubject Who the caller is. Absent for a request without credentials. A rule is about the
 // caller when its `subject` has the same `type` and `id`.
 type CallerSubject struct {
-	// ID Absent for a key in the Kubernetes Secret, which no rule can be for.
+	// Email Only for a person whose identity provider sends it.
+	Email *string `json:"email,omitempty"`
+
+	// ID It never changes, and nobody else ever gets it. Absent for a key in the Kubernetes
+	// Secret and for `recovery`, which no rule can be for.
 	ID *string `json:"id,omitempty"`
 
-	// Name What it is called now.
+	// Name What it is called now. Two people can have the same.
 	Name string `json:"name"`
 
-	// Type `apiKey`. There can be others later, for example for people who signed in.
+	// Provider The `id` of the identity provider of a person.
+	Provider *string `json:"provider,omitempty"`
+
+	// Type `apiKey`, `person` for somebody who signed in, also with a personal token, or
+	// `recovery` for who used the recovery key. There can be others.
 	Type string `json:"type"`
 }
 
@@ -2672,6 +2775,73 @@ type FleetResource = service.FleetResource
 // Forecast CPU is in cores, memory in MiB.
 type Forecast = service.ForecastResponse
 
+// ForecastLimits What the forecast has to keep to become `ready`. They come from the guardrails
+// of policies, or else are 20 and 15. A forecast that is `ready` becomes `paused`
+// when it is more than 10 percentage points above one of them, so above 30 or 25
+// without a policy.
+type ForecastLimits struct {
+	MaxErrorPercent         int32 `json:"maxErrorPercent"`
+	MaxExtraPodHoursPercent int32 `json:"maxExtraPodHoursPercent"`
+}
+
+// ForecastMethod How the load is forecast: `sameTime` from the same time in the last two weeks,
+// or with `sarima`. The daily check picks the one that was closer.
+type ForecastMethod string
+
+// ForecastMode `show` forecasts the cpu load of a workload that KEDA scales, and tests on
+// past load whether pods would have been ready earlier. Nothing scales on it.
+type ForecastMode = autoscalingv1alpha1.ForecastMode
+
+// ForecastReason defines model for ForecastReason.
+type ForecastReason struct {
+	// Code Such as `NoAgent`, `AgentTooOld`, `NoKeda`, `KedaTooOld`, `PlainHPA`,
+	// `ScalesToZero`, `HasFormula`, `Paused`, `SeveralAutoscalers`,
+	// `FixedReplicas`, `NoCPUTrigger`, `Constrained`, `NotEnoughHistory`,
+	// `NoRepeatingPattern`, `NotAccurate`, `NoGain`, `TooManyExtraPods`,
+	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. There can
+	// be new ones.
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ForecastReplay What the last week would have been like with the forecast, calculated from the
+// measured load. "Before" is with live load alone, and "after" with both.
+type ForecastReplay struct {
+	BadMinutesAfter int32 `json:"badMinutesAfter"`
+
+	// BadMinutesBefore Minutes with too few ready pods.
+	BadMinutesBefore int32 `json:"badMinutesBefore"`
+
+	// ExtraCost What the extra pod hours cost for the requests that the containers have now,
+	// with the prices of `pricing`. Negative when the forecast needs fewer. Absent
+	// without prices, when the requests aren't known, and in `checks`.
+	ExtraCost            *ForecastCost `json:"extraCost,omitempty"`
+	ExtraPodHoursPercent float64       `json:"extraPodHoursPercent"`
+	From                 time.Time     `json:"from"`
+	PodHoursAfter        float64       `json:"podHoursAfter"`
+	PodHoursBefore       float64       `json:"podHoursBefore"`
+	To                   time.Time     `json:"to"`
+}
+
+// ForecastCost What the extra pod hours cost for the requests that the containers have now,
+// with the prices of `pricing`. Negative when the forecast needs fewer. Absent
+// without prices, when the requests aren't known, and in `checks`.
+type ForecastCost struct {
+	// Currency Absent when the prices don't say it.
+	Currency *string `json:"currency,omitempty"`
+
+	// PerMonth A month has 730 hours.
+	PerMonth float64 `json:"perMonth"`
+}
+
+// ForecastState `checking` before the first check, `notCovered` when something about the
+// workload or its cluster has to change first, `waiting` when something is
+// missing that can come by itself, such as enough history, `notGoodEnough` when
+// the last check failed, and `ready` when all checks passed. It stays `ready` until
+// it is more than 10 percentage points above one of the `limits`. Then it is
+// `paused`, until all checks pass again.
+type ForecastState string
+
 // Freight What a stage of Kargo gets.
 type Freight struct {
 	Alias   *string          `json:"alias,omitempty"`
@@ -2737,6 +2907,14 @@ type History struct {
 
 // HistoryPoint defines model for HistoryPoint.
 type HistoryPoint = autoscalingv1alpha1.RecommendationPoint
+
+// IdentityProvider defines model for IdentityProvider.
+type IdentityProvider struct {
+	ID string `json:"id"`
+
+	// Name For the button.
+	Name string `json:"name"`
+}
 
 // Incident defines model for Incident.
 type Incident struct {
@@ -2883,6 +3061,14 @@ type LogEvidence struct {
 	Status EvidenceStatus `json:"status"`
 }
 
+// LogoutResult defines model for LogoutResult.
+type LogoutResult struct {
+	// RedirectTo Where to go to end the session at the identity provider too. Absent when it
+	// doesn't offer that or doesn't answer. It can contain an ID token with personal data, so only
+	// open it, and never log it.
+	RedirectTo *string `json:"redirectTo,omitempty"`
+}
+
 // Message defines model for Message.
 type Message struct {
 	// Alert The `id` of the alert it is about.
@@ -2933,7 +3119,7 @@ type MetricsSource string
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
 	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `consolidation`,
-	// `auditEvents`, `accessRules`, `webhooks`, `policies`, `gitWriteback`,
+	// `auditEvents`, `accessRules`, `signIn`, `webhooks`, `policies`, `gitWriteback`,
 	// `integrations`, `alerts`, `messages`, `alertEvidence`, `alertLogs`,
 	// `alertFixes`, `alertRoutes`, `clusterChanges` or `promotions`. There can
 	// be others.
@@ -2979,6 +3165,23 @@ type NewCluster struct {
 
 	// TokenMinutes For how many minutes the token can be used.
 	TokenMinutes *TokenMinutes `json:"tokenMinutes,omitempty"`
+}
+
+// NewPersonalToken defines model for NewPersonalToken.
+type NewPersonalToken struct {
+	PersonalToken PersonalToken `json:"personalToken"`
+
+	// Token The token itself, beginning with `sartor_pat_`.
+	Token string `json:"token"`
+}
+
+// NoAccess Why somebody who signed in has no rights.
+type NoAccess struct {
+	// Code `no_matching_rule`: no access rule is about them or one of their groups. `no_groups`: neither,
+	// and the identity provider sent no groups. `too_many_groups`: it left them out because there are too
+	// many. There can be others.
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // NodeCost defines model for NodeCost.
@@ -3040,6 +3243,40 @@ type OverridePreview struct {
 type OverridePreviewInput struct {
 	// Override What it would be. Leave it out to see what happens without the override.
 	Override *OverrideInput `json:"override,omitempty"`
+}
+
+// PersonalToken defines model for PersonalToken.
+type PersonalToken struct {
+	// Access `read` or `write`.
+	Access    string    `json:"access"`
+	CreatedAt time.Time `json:"createdAt"`
+
+	// ExpiresAt It also stops when you haven't signed in for some time, 7 days unless
+	// the server is set differently, and works again after you have.
+	ExpiresAt time.Time `json:"expiresAt"`
+	ID        string    `json:"id"`
+
+	// LastUsedAt To within 5 minutes. Absent when it wasn't used yet.
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	Name       string     `json:"name"`
+}
+
+// PersonalTokenInput defines model for PersonalTokenInput.
+type PersonalTokenInput struct {
+	// Access `read` only reads, whatever your role is. `write` can do all that your role can, except for what needs a session.
+	Access        *PersonalTokenAccess `json:"access,omitempty"`
+	ExpiresInDays *int                 `json:"expiresInDays,omitempty"`
+
+	// Name What it is for.
+	Name string `json:"name"`
+}
+
+// PersonalTokenAccess `read` only reads, whatever your role is. `write` can do all that your role can, except for what needs a session.
+type PersonalTokenAccess string
+
+// PersonalTokenList defines model for PersonalTokenList.
+type PersonalTokenList struct {
+	Items []PersonalToken `json:"items"`
 }
 
 // Policy defines model for Policy.
@@ -3169,8 +3406,15 @@ type Promotion struct {
 	// Freight What a stage of Kargo gets.
 	Freight *Freight `json:"freight,omitempty"`
 	ID      string   `json:"id"`
-	Message *string  `json:"message,omitempty"`
-	Name    *string  `json:"name,omitempty"`
+
+	// Incomplete True if `workloads` can lack something: Sartor doesn't know what a step
+	// does, there is too much, or the caller can't see it all.
+	Incomplete *bool `json:"incomplete,omitempty"`
+
+	// Message From Kargo. It is free text that can name anything, so those who don't
+	// see everything get a text that says so instead.
+	Message *string `json:"message,omitempty"`
+	Name    *string `json:"name,omitempty"`
 
 	// Phase `Pending`, `Running`, `Succeeded`, `Failed`, `Errored` or `Aborted`, as Kargo says it. There can be new ones.
 	Phase     string     `json:"phase"`
@@ -3178,7 +3422,9 @@ type Promotion struct {
 	Stage     string     `json:"stage"`
 	StartedAt *time.Time `json:"startedAt,omitempty"`
 
-	// Workloads Those that the caller can see. Empty when Sartor can't tell which ones it changes.
+	// Workloads Those that this promotion changes and the caller can see, which can be others
+	// than those of the stage today. Empty when Sartor can't tell which ones it
+	// changes, for example because labels select the Applications of Argo CD.
 	Workloads []WorkloadIdentity `json:"workloads"`
 }
 
@@ -3220,7 +3466,11 @@ type PromotionStage struct {
 	Freight *Freight `json:"freight,omitempty"`
 
 	// Health As Kargo says it, such as `Healthy`.
-	Health        *string    `json:"health,omitempty"`
+	Health *string `json:"health,omitempty"`
+
+	// Incomplete True if `writesTo` or `workloads` can lack something: Sartor doesn't
+	// know what a step does, there is too much, or the caller can't see it all.
+	Incomplete    *bool      `json:"incomplete,omitempty"`
 	LastPromotion *Promotion `json:"lastPromotion,omitempty"`
 	Name          string     `json:"name"`
 	Project       string     `json:"project"`
@@ -3230,6 +3480,7 @@ type PromotionStage struct {
 
 	// WritesTo The files or folders in Git that the stage writes to, as far as Sartor
 	// can tell. A change of Sartor in there can be overwritten by the next promotion.
+	// Absent for those who don't see everything that the stage changes.
 	WritesTo *[]PromotionTarget `json:"writesTo,omitempty"`
 }
 
@@ -3325,6 +3576,11 @@ type RecorderGap struct {
 	Types *[]ClusterChangeType `json:"types,omitempty"`
 }
 
+// RecoveryInput defines model for RecoveryInput.
+type RecoveryInput struct {
+	Key string `json:"key"`
+}
+
 // Resource defines model for Resource.
 type Resource string
 
@@ -3376,6 +3632,13 @@ type SavingsCounts = service.SavingsCounts
 // SavingsGroup defines model for SavingsGroup.
 type SavingsGroup = service.SavingsGroup
 
+// ScalingForecast Whether a forecast of the cpu load could start pods early enough. Absent while
+// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+type ScalingForecast = forecast.Report
+
+// ScalingForecastSeries defines model for ScalingForecastSeries.
+type ScalingForecastSeries = forecast.Series
+
 // Series defines model for Series.
 type Series = []*float32
 
@@ -3418,6 +3681,12 @@ type ServerProblem struct {
 	// Code `analysesLate` when analyses are repeated much later than `--analysis-interval` says, for example because the servers can't keep up. There can be others.
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// Session defines model for Session.
+type Session struct {
+	Caller *Caller `json:"caller,omitempty"`
+	SignIn SignIn  `json:"signIn"`
 }
 
 // SettingChange defines model for SettingChange.
@@ -3465,14 +3734,38 @@ type Settings struct {
 
 // GitProviderSettings defines model for Settings.gitProvider.
 type GitProviderSettings struct {
-	Connected bool `json:"connected"`
+	// CheckedAt When a check or a real pull request last told. Absent when a controller checks it.
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+
+	// Connected Whether the credentials work. Absent when nobody knows, for example before
+	// the first check: then it isn't disconnected. Only a controller says `false`
+	// before its first check.
+	Connected *bool `json:"connected,omitempty"`
 
 	// Message Why it isn't connected, or what needs attention although it is.
 	Message *string `json:"message,omitempty"`
-	Reason  *string `json:"reason,omitempty"`
+
+	// Reason `ConnectionFailed`, `SecretNamespaceNotAllowed` or `TokenExpiresSoon`. When the
+	// server analyzes, and not a controller, also `TokenExpired`, `TokenRefused`
+	// (invalid, expired or revoked), `TokenNotAllowed` (it lacks a right that all
+	// pull requests need), `Unreachable`, and without a broken connection
+	// `RepositoryNotAllowed` (some repositories can't be used; only for callers who
+	// see everything), `RateLimited` (requests go on by themselves) and
+	// `WriteBackDisabled` (nothing is checked). There can be others.
+	Reason *string `json:"reason,omitempty"`
 
 	// Type Such as `github` or `gitlab`.
 	Type string `json:"type"`
+}
+
+// SignIn defines model for SignIn.
+type SignIn struct {
+	// Enabled Whether people can sign in. Then nothing can be read without credentials.
+	Enabled   bool               `json:"enabled"`
+	Providers []IdentityProvider `json:"providers"`
+
+	// Recovery Whether the server has a recovery key. That should only be for a short time.
+	Recovery bool `json:"recovery"`
 }
 
 // Signals Signs of too little cpu or memory in the analyzed time.
@@ -3594,6 +3887,36 @@ type UsageEvidence struct {
 // UsageSeries defines model for UsageSeries.
 type UsageSeries = service.UsageSeriesResponse
 
+// User defines model for User.
+type User struct {
+	CreatedAt time.Time `json:"createdAt"`
+	Email     *string   `json:"email,omitempty"`
+
+	// Groups The ids of their groups at the last sign-in.
+	Groups []string `json:"groups"`
+
+	// ID The `id` in the subject of an access rule for a person.
+	ID           string    `json:"id"`
+	LastSignInAt time.Time `json:"lastSignInAt"`
+	Name         string    `json:"name"`
+
+	// PersonalTokens How many haven't expired.
+	PersonalTokens int    `json:"personalTokens"`
+	Provider       string `json:"provider"`
+
+	// Sessions How many haven't ended.
+	Sessions int     `json:"sessions"`
+	UserName *string `json:"userName,omitempty"`
+}
+
+// UserList defines model for UserList.
+type UserList struct {
+	Items []User `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
 // UtilizationTargetMode `keep` leaves percentage targets of HPAs and ScaledObjects as they are.
 // `convert` replaces them with the amount they stand for, so that lower requests
 // don't make the workload scale earlier. The cpu request then doesn't go below
@@ -3690,7 +4013,8 @@ type Workload struct {
 
 	// Autoscaling What replacing the percentage targets for cpu and memory with fixed values
 	// would allow, whether that is turned on or not. Absent when no HPA or
-	// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+	// ScaledObject scales the workload on cpu or memory, and before the first
+	// analysis, unless there is a `forecast`. `targets` is empty then.
 	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
 	Cluster     string       `json:"cluster"`
 
@@ -3783,7 +4107,8 @@ type WorkloadDetail struct {
 
 	// Autoscaling What replacing the percentage targets for cpu and memory with fixed values
 	// would allow, whether that is turned on or not. Absent when no HPA or
-	// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+	// ScaledObject scales the workload on cpu or memory, and before the first
+	// analysis, unless there is a `forecast`. `targets` is empty then.
 	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
 	Cluster     string       `json:"cluster"`
 
@@ -4038,6 +4363,9 @@ type PageToken = string
 // PolicyPath defines model for PolicyPath.
 type PolicyPath = string
 
+// ProviderPath defines model for ProviderPath.
+type ProviderPath = string
+
 // ResourceQuery defines model for ResourceQuery.
 type ResourceQuery = Resource
 
@@ -4250,6 +4578,13 @@ type ExportAuditEventsParams struct {
 // AuditExportFormat defines parameters for ExportAuditEvents.
 type AuditExportFormat string
 
+// StartLoginParams defines parameters for StartLogin.
+type StartLoginParams struct {
+	// Return The path to go to afterwards, with its query, such as `/workloads?cluster=a`. One that
+	// isn't a path on this address is refused with `400`.
+	Return *string `form:"return,omitempty" json:"return,omitempty"`
+}
+
 // ListChangesParams defines parameters for ListChanges.
 type ListChangesParams struct {
 	// Cluster Only this cluster. Can be repeated.
@@ -4407,6 +4742,12 @@ type PreviewOverrideParams struct {
 
 // GetRecommendationParams defines parameters for GetRecommendation.
 type GetRecommendationParams struct {
+	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
+}
+
+// GetScalingForecastParams defines parameters for GetScalingForecast.
+type GetScalingForecastParams struct {
 	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 }
@@ -4683,6 +5024,17 @@ type ListPromotionsParams struct {
 	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
 }
 
+// ListUsersParams defines parameters for ListUsers.
+type ListUsersParams struct {
+	// Search Only those with this in the name, user name or email. Upper and lower case are the same.
+	Search   *string   `form:"search,omitempty" json:"search,omitempty"`
+	PageSize *PageSize `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
 // PutWebhookParams defines parameters for PutWebhook.
 type PutWebhookParams struct {
 	// IfMatch The `ETag` of the webhook to change. If it is another one by now, nothing is changed.
@@ -4756,6 +5108,12 @@ type PutAlertRouteJSONRequestBody = AlertRouteInput
 
 // ProposeAlertFixJSONRequestBody defines body for ProposeAlertFix for application/json ContentType.
 type ProposeAlertFixJSONRequestBody = AlertFixRequest
+
+// RecoverJSONRequestBody defines body for Recover for application/json ContentType.
+type RecoverJSONRequestBody = RecoveryInput
+
+// CreatePersonalTokenJSONRequestBody defines body for CreatePersonalToken for application/json ContentType.
+type CreatePersonalTokenJSONRequestBody = PersonalTokenInput
 
 // CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
 type CreateClusterJSONRequestBody = NewCluster
@@ -4843,6 +5201,30 @@ type ServerInterface interface {
 	// ExportAuditEvents Download the events
 	// (GET /audit-events:export)
 	ExportAuditEvents(w http.ResponseWriter, r *http.Request, params ExportAuditEventsParams)
+	// FinishLogin Where the identity provider sends people back to
+	// (GET /auth/callback/{provider})
+	FinishLogin(w http.ResponseWriter, r *http.Request, provider ProviderPath)
+	// StartLogin Go to the identity provider to sign in
+	// (GET /auth/login/{provider})
+	StartLogin(w http.ResponseWriter, r *http.Request, provider ProviderPath, params StartLoginParams)
+	// Logout End the session of this browser
+	// (POST /auth/logout)
+	Logout(w http.ResponseWriter, r *http.Request)
+	// Recover Sign in with the recovery key
+	// (POST /auth/recovery)
+	Recover(w http.ResponseWriter, r *http.Request)
+	// GetSession Whether somebody has to sign in, how, and who is signed in
+	// (GET /auth/session)
+	GetSession(w http.ResponseWriter, r *http.Request)
+	// ListPersonalTokens Your personal tokens
+	// (GET /auth/tokens)
+	ListPersonalTokens(w http.ResponseWriter, r *http.Request)
+	// CreatePersonalToken Create a personal token
+	// (POST /auth/tokens)
+	CreatePersonalToken(w http.ResponseWriter, r *http.Request)
+	// RevokePersonalToken Revoke one of your personal tokens
+	// (DELETE /auth/tokens/{token})
+	RevokePersonalToken(w http.ResponseWriter, r *http.Request, token string)
 	// ListChanges The pull and merge requests that Sartor opened
 	// (GET /changes)
 	ListChanges(w http.ResponseWriter, r *http.Request, params ListChangesParams)
@@ -4897,6 +5279,9 @@ type ServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetRecommendationParams)
+	// GetScalingForecast The forecast of the cpu load of all pods, and the pods it needs
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast)
+	GetScalingForecast(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetScalingForecastParams)
 	// GetConsolidation What keeps nodes from being removed, and what that costs, per cluster
 	// (GET /consolidation)
 	GetConsolidation(w http.ResponseWriter, r *http.Request, params GetConsolidationParams)
@@ -4984,6 +5369,12 @@ type ServerInterface interface {
 	// GetStrategy One strategy
 	// (GET /strategies/{name})
 	GetStrategy(w http.ResponseWriter, r *http.Request, name string)
+	// ListUsers The people who have signed in
+	// (GET /users)
+	ListUsers(w http.ResponseWriter, r *http.Request, params ListUsersParams)
+	// EndUserSessions End all sessions and personal tokens of somebody
+	// (DELETE /users/{user}/sessions)
+	EndUserSessions(w http.ResponseWriter, r *http.Request, user string)
 	// ListWebhooks Where events are sent to
 	// (GET /webhooks)
 	ListWebhooks(w http.ResponseWriter, r *http.Request)
@@ -6213,6 +6604,170 @@ func (siw *ServerInterfaceWrapper) ExportAuditEvents(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ExportAuditEvents(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// FinishLogin operation middleware
+func (siw *ServerInterfaceWrapper) FinishLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "provider" -------------
+	var provider ProviderPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider", r.PathValue("provider"), &provider, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.FinishLogin(w, r, provider)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartLogin operation middleware
+func (siw *ServerInterfaceWrapper) StartLogin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "provider" -------------
+	var provider ProviderPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider", r.PathValue("provider"), &provider, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "provider", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartLoginParams
+
+	// ------------- Optional query parameter "return" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "return", r.URL.Query(), &params.Return, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "return"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "return", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartLogin(w, r, provider, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// Logout operation middleware
+func (siw *ServerInterfaceWrapper) Logout(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.Logout(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// Recover operation middleware
+func (siw *ServerInterfaceWrapper) Recover(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.Recover(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSession operation middleware
+func (siw *ServerInterfaceWrapper) GetSession(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSession(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListPersonalTokens operation middleware
+func (siw *ServerInterfaceWrapper) ListPersonalTokens(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListPersonalTokens(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreatePersonalToken operation middleware
+func (siw *ServerInterfaceWrapper) CreatePersonalToken(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreatePersonalToken(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokePersonalToken operation middleware
+func (siw *ServerInterfaceWrapper) RevokePersonalToken(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "token" -------------
+	var token string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "token", r.PathValue("token"), &token, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "token", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokePersonalToken(w, r, token)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7544,6 +8099,75 @@ func (siw *ServerInterfaceWrapper) GetRecommendation(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetRecommendation(w, r, cluster, namespace, kind, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetScalingForecast operation middleware
+func (siw *ServerInterfaceWrapper) GetScalingForecast(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace NamespacePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "kind" -------------
+	var kind KindPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name NamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetScalingForecastParams
+
+	// ------------- Optional query parameter "component" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "component", r.URL.Query(), &params.Component, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "component"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetScalingForecast(w, r, cluster, namespace, kind, name, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9124,6 +9748,91 @@ func (siw *ServerInterfaceWrapper) GetStrategy(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ListUsers operation middleware
+func (siw *ServerInterfaceWrapper) ListUsers(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListUsersParams
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListUsers(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// EndUserSessions operation middleware
+func (siw *ServerInterfaceWrapper) EndUserSessions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "user" -------------
+	var user string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "user", r.PathValue("user"), &user, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.EndUserSessions(w, r, user)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListWebhooks operation middleware
 func (siw *ServerInterfaceWrapper) ListWebhooks(w http.ResponseWriter, r *http.Request) {
 
@@ -9673,6 +10382,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/history", wrapper.GetHistory)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/metrics", wrapper.GetMetrics)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/forecast", wrapper.GetForecast)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast", wrapper.GetScalingForecast)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes", wrapper.ListChanges)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes/{change}", wrapper.GetChange)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies", wrapper.ListPolicies)
@@ -9699,6 +10409,16 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings", wrapper.GetSettings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/costs", wrapper.GetCosts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/costs/current", wrapper.GetCurrentCosts)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/session", wrapper.GetSession)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/login/{provider}", wrapper.StartLogin)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/callback/{provider}", wrapper.FinishLogin)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/logout", wrapper.Logout)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/recovery", wrapper.Recover)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/tokens", wrapper.ListPersonalTokens)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/tokens", wrapper.CreatePersonalToken)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/auth/tokens/{token}", wrapper.RevokePersonalToken)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/users", wrapper.ListUsers)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/users/{user}/sessions", wrapper.EndUserSessions)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api-keys", wrapper.ListAPIKeys)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/access-rules", wrapper.ListAccessRules)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/access-rules/{rule}", wrapper.DeleteAccessRule)
@@ -10746,6 +11466,320 @@ func (response ExportAuditEventsdefaultApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type FinishLoginRequestObject struct {
+	Provider ProviderPath `json:"provider"`
+}
+
+type FinishLoginResponseObject interface {
+	VisitFinishLoginResponse(w http.ResponseWriter) error
+}
+
+type FinishLogin302ResponseHeaders struct {
+	Location *string
+}
+
+type FinishLogin302Response struct {
+	Headers FinishLogin302ResponseHeaders
+}
+
+func (response FinishLogin302Response) VisitFinishLoginResponse(w http.ResponseWriter) error {
+	if response.Headers.Location != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Location: %w", err)
+			}
+			w.Header().Set("Location", v)
+		}
+	}
+	w.WriteHeader(302)
+	return nil
+}
+
+type FinishLogindefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response FinishLogindefaultApplicationProblemPlusJSONResponse) VisitFinishLoginResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartLoginRequestObject struct {
+	Provider ProviderPath `json:"provider"`
+	Params   StartLoginParams
+}
+
+type StartLoginResponseObject interface {
+	VisitStartLoginResponse(w http.ResponseWriter) error
+}
+
+type StartLogin302ResponseHeaders struct {
+	Location *string
+}
+
+type StartLogin302Response struct {
+	Headers StartLogin302ResponseHeaders
+}
+
+func (response StartLogin302Response) VisitStartLoginResponse(w http.ResponseWriter) error {
+	if response.Headers.Location != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Location: %w", err)
+			}
+			w.Header().Set("Location", v)
+		}
+	}
+	w.WriteHeader(302)
+	return nil
+}
+
+type StartLogindefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response StartLogindefaultApplicationProblemPlusJSONResponse) VisitStartLoginResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LogoutRequestObject struct {
+}
+
+type LogoutResponseObject interface {
+	VisitLogoutResponse(w http.ResponseWriter) error
+}
+
+type Logout200JSONResponse LogoutResult
+
+func (response Logout200JSONResponse) VisitLogoutResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LogoutdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response LogoutdefaultApplicationProblemPlusJSONResponse) VisitLogoutResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RecoverRequestObject struct {
+	Body *RecoverJSONRequestBody
+}
+
+type RecoverResponseObject interface {
+	VisitRecoverResponse(w http.ResponseWriter) error
+}
+
+type Recover204Response struct {
+}
+
+func (response Recover204Response) VisitRecoverResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RecoverdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response RecoverdefaultApplicationProblemPlusJSONResponse) VisitRecoverResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionRequestObject struct {
+}
+
+type GetSessionResponseObject interface {
+	VisitGetSessionResponse(w http.ResponseWriter) error
+}
+
+type GetSession200JSONResponse Session
+
+func (response GetSession200JSONResponse) VisitGetSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessiondefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetSessiondefaultApplicationProblemPlusJSONResponse) VisitGetSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPersonalTokensRequestObject struct {
+}
+
+type ListPersonalTokensResponseObject interface {
+	VisitListPersonalTokensResponse(w http.ResponseWriter) error
+}
+
+type ListPersonalTokens200JSONResponse PersonalTokenList
+
+func (response ListPersonalTokens200JSONResponse) VisitListPersonalTokensResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPersonalTokensdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListPersonalTokensdefaultApplicationProblemPlusJSONResponse) VisitListPersonalTokensResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePersonalTokenRequestObject struct {
+	Body *CreatePersonalTokenJSONRequestBody
+}
+
+type CreatePersonalTokenResponseObject interface {
+	VisitCreatePersonalTokenResponse(w http.ResponseWriter) error
+}
+
+type CreatePersonalToken201JSONResponse NewPersonalToken
+
+func (response CreatePersonalToken201JSONResponse) VisitCreatePersonalTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePersonalTokendefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response CreatePersonalTokendefaultApplicationProblemPlusJSONResponse) VisitCreatePersonalTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePersonalTokenRequestObject struct {
+	Token string `json:"token"`
+}
+
+type RevokePersonalTokenResponseObject interface {
+	VisitRevokePersonalTokenResponse(w http.ResponseWriter) error
+}
+
+type RevokePersonalToken204Response struct {
+}
+
+func (response RevokePersonalToken204Response) VisitRevokePersonalTokenResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RevokePersonalTokendefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response RevokePersonalTokendefaultApplicationProblemPlusJSONResponse) VisitRevokePersonalTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListChangesRequestObject struct {
 	Params ListChangesParams
 }
@@ -11537,6 +12571,49 @@ type GetRecommendationdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetRecommendationdefaultApplicationProblemPlusJSONResponse) VisitGetRecommendationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetScalingForecastRequestObject struct {
+	Cluster   ClusterPath   `json:"cluster"`
+	Namespace NamespacePath `json:"namespace"`
+	Kind      KindPath      `json:"kind"`
+	Name      NamePath      `json:"name"`
+	Params    GetScalingForecastParams
+}
+
+type GetScalingForecastResponseObject interface {
+	VisitGetScalingForecastResponse(w http.ResponseWriter) error
+}
+
+type GetScalingForecast200JSONResponse ScalingForecastSeries
+
+func (response GetScalingForecast200JSONResponse) VisitGetScalingForecastResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetScalingForecastdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetScalingForecastdefaultApplicationProblemPlusJSONResponse) VisitGetScalingForecastResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -12736,6 +13813,78 @@ func (response GetStrategydefaultApplicationProblemPlusJSONResponse) VisitGetStr
 	return err
 }
 
+type ListUsersRequestObject struct {
+	Params ListUsersParams
+}
+
+type ListUsersResponseObject interface {
+	VisitListUsersResponse(w http.ResponseWriter) error
+}
+
+type ListUsers200JSONResponse UserList
+
+func (response ListUsers200JSONResponse) VisitListUsersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListUsersdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListUsersdefaultApplicationProblemPlusJSONResponse) VisitListUsersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type EndUserSessionsRequestObject struct {
+	User string `json:"user"`
+}
+
+type EndUserSessionsResponseObject interface {
+	VisitEndUserSessionsResponse(w http.ResponseWriter) error
+}
+
+type EndUserSessions204Response struct {
+}
+
+func (response EndUserSessions204Response) VisitEndUserSessionsResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type EndUserSessionsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response EndUserSessionsdefaultApplicationProblemPlusJSONResponse) VisitEndUserSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListWebhooksRequestObject struct {
 }
 
@@ -13132,6 +14281,30 @@ type StrictServerInterface interface {
 	// ExportAuditEvents Download the events
 	// (GET /audit-events:export)
 	ExportAuditEvents(ctx context.Context, request ExportAuditEventsRequestObject) (ExportAuditEventsResponseObject, error)
+	// FinishLogin Where the identity provider sends people back to
+	// (GET /auth/callback/{provider})
+	FinishLogin(ctx context.Context, request FinishLoginRequestObject) (FinishLoginResponseObject, error)
+	// StartLogin Go to the identity provider to sign in
+	// (GET /auth/login/{provider})
+	StartLogin(ctx context.Context, request StartLoginRequestObject) (StartLoginResponseObject, error)
+	// Logout End the session of this browser
+	// (POST /auth/logout)
+	Logout(ctx context.Context, request LogoutRequestObject) (LogoutResponseObject, error)
+	// Recover Sign in with the recovery key
+	// (POST /auth/recovery)
+	Recover(ctx context.Context, request RecoverRequestObject) (RecoverResponseObject, error)
+	// GetSession Whether somebody has to sign in, how, and who is signed in
+	// (GET /auth/session)
+	GetSession(ctx context.Context, request GetSessionRequestObject) (GetSessionResponseObject, error)
+	// ListPersonalTokens Your personal tokens
+	// (GET /auth/tokens)
+	ListPersonalTokens(ctx context.Context, request ListPersonalTokensRequestObject) (ListPersonalTokensResponseObject, error)
+	// CreatePersonalToken Create a personal token
+	// (POST /auth/tokens)
+	CreatePersonalToken(ctx context.Context, request CreatePersonalTokenRequestObject) (CreatePersonalTokenResponseObject, error)
+	// RevokePersonalToken Revoke one of your personal tokens
+	// (DELETE /auth/tokens/{token})
+	RevokePersonalToken(ctx context.Context, request RevokePersonalTokenRequestObject) (RevokePersonalTokenResponseObject, error)
 	// ListChanges The pull and merge requests that Sartor opened
 	// (GET /changes)
 	ListChanges(ctx context.Context, request ListChangesRequestObject) (ListChangesResponseObject, error)
@@ -13186,6 +14359,9 @@ type StrictServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(ctx context.Context, request GetRecommendationRequestObject) (GetRecommendationResponseObject, error)
+	// GetScalingForecast The forecast of the cpu load of all pods, and the pods it needs
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast)
+	GetScalingForecast(ctx context.Context, request GetScalingForecastRequestObject) (GetScalingForecastResponseObject, error)
 	// GetConsolidation What keeps nodes from being removed, and what that costs, per cluster
 	// (GET /consolidation)
 	GetConsolidation(ctx context.Context, request GetConsolidationRequestObject) (GetConsolidationResponseObject, error)
@@ -13273,6 +14449,12 @@ type StrictServerInterface interface {
 	// GetStrategy One strategy
 	// (GET /strategies/{name})
 	GetStrategy(ctx context.Context, request GetStrategyRequestObject) (GetStrategyResponseObject, error)
+	// ListUsers The people who have signed in
+	// (GET /users)
+	ListUsers(ctx context.Context, request ListUsersRequestObject) (ListUsersResponseObject, error)
+	// EndUserSessions End all sessions and personal tokens of somebody
+	// (DELETE /users/{user}/sessions)
+	EndUserSessions(ctx context.Context, request EndUserSessionsRequestObject) (EndUserSessionsResponseObject, error)
 	// ListWebhooks Where events are sent to
 	// (GET /webhooks)
 	ListWebhooks(ctx context.Context, request ListWebhooksRequestObject) (ListWebhooksResponseObject, error)
@@ -13905,6 +15087,219 @@ func (sh *strictHandler) ExportAuditEvents(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// FinishLogin operation middleware
+func (sh *strictHandler) FinishLogin(w http.ResponseWriter, r *http.Request, provider ProviderPath) {
+	var request FinishLoginRequestObject
+
+	request.Provider = provider
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.FinishLogin(ctx, request.(FinishLoginRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "FinishLogin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(FinishLoginResponseObject); ok {
+		if err := validResponse.VisitFinishLoginResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartLogin operation middleware
+func (sh *strictHandler) StartLogin(w http.ResponseWriter, r *http.Request, provider ProviderPath, params StartLoginParams) {
+	var request StartLoginRequestObject
+
+	request.Provider = provider
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StartLogin(ctx, request.(StartLoginRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartLogin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartLoginResponseObject); ok {
+		if err := validResponse.VisitStartLoginResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// Logout operation middleware
+func (sh *strictHandler) Logout(w http.ResponseWriter, r *http.Request) {
+	var request LogoutRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.Logout(ctx, request.(LogoutRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "Logout")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(LogoutResponseObject); ok {
+		if err := validResponse.VisitLogoutResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// Recover operation middleware
+func (sh *strictHandler) Recover(w http.ResponseWriter, r *http.Request) {
+	var request RecoverRequestObject
+
+	var body RecoverJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.Recover(ctx, request.(RecoverRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "Recover")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RecoverResponseObject); ok {
+		if err := validResponse.VisitRecoverResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSession operation middleware
+func (sh *strictHandler) GetSession(w http.ResponseWriter, r *http.Request) {
+	var request GetSessionRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSession(ctx, request.(GetSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSessionResponseObject); ok {
+		if err := validResponse.VisitGetSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListPersonalTokens operation middleware
+func (sh *strictHandler) ListPersonalTokens(w http.ResponseWriter, r *http.Request) {
+	var request ListPersonalTokensRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListPersonalTokens(ctx, request.(ListPersonalTokensRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListPersonalTokens")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListPersonalTokensResponseObject); ok {
+		if err := validResponse.VisitListPersonalTokensResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreatePersonalToken operation middleware
+func (sh *strictHandler) CreatePersonalToken(w http.ResponseWriter, r *http.Request) {
+	var request CreatePersonalTokenRequestObject
+
+	var body CreatePersonalTokenJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreatePersonalToken(ctx, request.(CreatePersonalTokenRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreatePersonalToken")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreatePersonalTokenResponseObject); ok {
+		if err := validResponse.VisitCreatePersonalTokenResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokePersonalToken operation middleware
+func (sh *strictHandler) RevokePersonalToken(w http.ResponseWriter, r *http.Request, token string) {
+	var request RevokePersonalTokenRequestObject
+
+	request.Token = token
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RevokePersonalToken(ctx, request.(RevokePersonalTokenRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokePersonalToken")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokePersonalTokenResponseObject); ok {
+		if err := validResponse.VisitRevokePersonalTokenResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListChanges operation middleware
 func (sh *strictHandler) ListChanges(w http.ResponseWriter, r *http.Request, params ListChangesParams) {
 	var request ListChangesRequestObject
@@ -14432,6 +15827,36 @@ func (sh *strictHandler) GetRecommendation(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetRecommendationResponseObject); ok {
 		if err := validResponse.VisitGetRecommendationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetScalingForecast operation middleware
+func (sh *strictHandler) GetScalingForecast(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetScalingForecastParams) {
+	var request GetScalingForecastRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Kind = kind
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetScalingForecast(ctx, request.(GetScalingForecastRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetScalingForecast")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetScalingForecastResponseObject); ok {
+		if err := validResponse.VisitGetScalingForecastResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -15184,6 +16609,58 @@ func (sh *strictHandler) GetStrategy(w http.ResponseWriter, r *http.Request, nam
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetStrategyResponseObject); ok {
 		if err := validResponse.VisitGetStrategyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListUsers operation middleware
+func (sh *strictHandler) ListUsers(w http.ResponseWriter, r *http.Request, params ListUsersParams) {
+	var request ListUsersRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListUsers(ctx, request.(ListUsersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListUsers")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListUsersResponseObject); ok {
+		if err := validResponse.VisitListUsersResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// EndUserSessions operation middleware
+func (sh *strictHandler) EndUserSessions(w http.ResponseWriter, r *http.Request, user string) {
+	var request EndUserSessionsRequestObject
+
+	request.User = user
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.EndUserSessions(ctx, request.(EndUserSessionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "EndUserSessions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(EndUserSessionsResponseObject); ok {
+		if err := validResponse.VisitEndUserSessionsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
