@@ -82,8 +82,11 @@ CREATE TABLE alert_signals (
     state_at     timestamptz,
     last_seen_at timestamptz NOT NULL,
     seen_count   bigint NOT NULL DEFAULT 1,
+    -- The longest time between two deliveries, which says after how long it is lost.
+    longest_gap  interval NOT NULL DEFAULT '0',
     PRIMARY KEY (alert_id, fingerprint)
 );
+CREATE INDEX alert_signals_fingerprint ON alert_signals (fingerprint);
 
 CREATE TABLE incidents (
     id           text COLLATE "C" PRIMARY KEY,
@@ -241,6 +244,8 @@ CREATE TABLE recorder_gaps (
     -- Null while it goes on.
     to_at      timestamptz,
     reason     text NOT NULL,
+    -- The kinds of changes that are missing, or empty for all.
+    kinds      text[] NOT NULL DEFAULT '{}',
     dropped    bigint NOT NULL DEFAULT 0,
     CHECK (to_at >= from_at)
 );

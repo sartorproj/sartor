@@ -1,0 +1,185 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+package alerts
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/redact"
+)
+
+const (
+	maxID          = 512
+	maxDeliveryID  = 256
+	maxTitle       = 300
+	maxDescription = 4000
+	maxLabels      = 64
+	maxLabelName   = 128
+	maxLabelValue  = 1000
+	maxURL         = 2000
+
+	redacted = "REDACTED"
+	noTitle  = "Alert without a title"
+)
+
+// secretNameRE matches labels that have a credential if somebody made a mistake.
+var secretNameRE = regexp.MustCompile(`(?i)(password|passwd|token|api_?key)$`)
+
+// clean returns the signals as they can be stored and shown, whatever is in them, and at
+// most one for each fingerprint.
+func clean(signals []integration.Signal, now time.Time) []integration.Signal {
+	var out []integration.Signal
+	at := map[string]int{}
+	for _, s := range signals {
+		s = cleanSignal(s, now)
+		key := string(s.Type) + " " + s.Fingerprint
+		i, ok := at[key]
+		switch {
+		case !ok:
+			at[key] = len(out)
+			out = append(out, s)
+		case !stateTime(s).Before(stateTime(out[i])):
+			out[i] = s
+		}
+	}
+	return out
+}
+
+func cleanSignal(s integration.Signal, now time.Time) integration.Signal {
+	s.Fingerprint = identifier(s.Fingerprint, maxID)
+	// The clock of the service can be wrong. Nothing happened in the future.
+	if s.At.After(now) {
+		s.At = now
+	}
+	s.StartsAt, s.EndsAt = notAfter(s.StartsAt, now), notAfter(s.EndsAt, now)
+	if s.State == integration.Firing {
+		s.EndsAt = nil
+	}
+	if s.Restricted {
+		title := "Restricted alert"
+		if s.Type == integration.IncidentSignal {
+			title = "Restricted incident"
+		}
+		return integration.Signal{
+			Type: s.Type, Fingerprint: s.Fingerprint, State: s.State, At: s.At, StartsAt: s.StartsAt, EndsAt: s.EndsAt,
+			Restricted: true, Severity: integration.UnknownSeverity, Title: title,
+		}
+	}
+	switch s.Severity {
+	case integration.Critical, integration.Warning, integration.Info:
+	default:
+		s.Severity = integration.UnknownSeverity
+	}
+	s.Title = cmp.Or(text(strings.Join(strings.Fields(s.Title), " "), maxTitle), noTitle)
+	s.Description = text(s.Description, maxDescription)
+	s.Cluster = shorten(printable(s.Cluster), maxLabelValue)
+	s.SourceURL = link(s.SourceURL)
+	labels := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(s.Labels)) {
+		if len(labels) == maxLabels {
+			break
+		}
+		value := text(s.Labels[name], maxLabelValue)
+		if secretNameRE.MatchString(name) {
+			value = redacted
+		}
+		labels[shorten(printable(name), maxLabelName)] = value
+	}
+	s.Labels = labels
+	return s
+}
+
+// stateTime is when the signal got its state, as far as that is known.
+func stateTime(s integration.Signal) time.Time {
+	switch {
+	case !s.At.IsZero():
+		return s.At
+	case s.State == integration.Firing && s.StartsAt != nil:
+		return *s.StartsAt
+	case s.State != integration.Firing && s.EndsAt != nil:
+		return *s.EndsAt
+	}
+	return time.Time{}
+}
+
+func notAfter(t *time.Time, now time.Time) *time.Time {
+	if t == nil || !t.After(now) {
+		return t
+	}
+	return &now
+}
+
+// identifier returns an id as it is, or a hash of it if it can't be stored.
+func identifier(id string, limit int) string {
+	if len(id) <= limit && printable(id) == id {
+		return id
+	}
+	hash := sha256.Sum256([]byte(id))
+	return "sha256-" + hex.EncodeToString(hash[:])
+}
+
+// text returns s without what looks like a credential.
+func text(s string, limit int) string {
+	// Looking at more than is kept would only take time, but a credential that is cut
+	// in half isn't recognized.
+	return strings.TrimSpace(shorten(redact.Text(shorten(printable(s), 2*limit)), limit))
+}
+
+// printable returns s without what a database or a terminal can't take.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) && r != utf8.RuneError && !unicode.Is(unicode.Bidi_Control, r) {
+			return r
+		}
+		return -1
+	}, s)
+}
+
+func shorten(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	limit -= len("…")
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit] + "…"
+}
+
+// link returns an address that people can follow, or "".
+func link(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host == "" || len(address) > maxURL || printable(address) != address {
+		return ""
+	}
+	u.User = nil
+	if address = u.String(); redact.HasSecret(address) {
+		u.RawQuery, u.Fragment, u.RawFragment = "", "", ""
+		address = u.String()
+	}
+	return address
+}

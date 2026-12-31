@@ -34,8 +34,9 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/au
 | `override.create`, `override.update`, `override.delete` | The same for the override of a workload |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
+| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `details` has the id, the title and the severity. When it wasn't resolved but only isn't reported any more, `state` is `lost` |
 
-These are reserved, and nothing records them yet: `integration.test`, `alert_route.create`, `alert_route.update`, `alert_route.delete`, `fix.propose`, `alert.fired`, `alert.resolved` and `alert.logs_read`.
+These are reserved, and nothing records them yet: `integration.test`, `alert_route.create`, `alert_route.update`, `alert_route.delete`, `fix.propose` and `alert.logs_read`.
 
 - **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository.
 - **`change.*`** events are found by looking at the Tailorings, so they can appear some minutes after their `time`. The actor is always Sartor, not who merged the pull request. Those opened before the server had audit events get no `change.opened`. `details.tailoring` has the `cluster`, `namespace` and `name` of the Tailoring, which can be in another cluster than the workload. It is absent when the workload has none.

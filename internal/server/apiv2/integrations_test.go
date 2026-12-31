@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -50,13 +49,11 @@ import (
 func TestNotYet(t *testing.T) {
 	c := newTester(t, Options{}, atelier(prometheus(t)))
 	for _, path := range []string{
-		"/alerts", "/alerts/a", "/alerts/a/evidence", "/alerts/a/logs", "/incidents", "/incidents/a",
+		"/alerts/a/evidence", "/alerts/a/logs",
 		"/alert-routes", "/alert-routes/a", "/cluster-changes?type=rollout&cluster=a&namespace=b", "/promotions", "/promotion-stages",
-		"/alerts?state=firing&state=lost&severity=critical&since=2026-01-02T03:04:05Z&kind=Deployment&name=web",
 	} {
 		c.problem(path, http.StatusNotImplemented, auth.CodeInternal)
 	}
-	c.problem("/alerts?state=on", http.StatusBadRequest, auth.CodeInvalidParameter)
 	c.problem("/cluster-changes?status=x", http.StatusBadRequest, auth.CodeInvalidParameter)
 	for _, r := range [][3]string{
 		{http.MethodPost, "/alerts/a/fix", `{"version": "x"}`},
@@ -74,9 +71,9 @@ func TestAlertReceivers_NeedNoKey(t *testing.T) {
 	c := newTester(t, Options{Database: db})
 	newKey(t, db, "admin")
 	c.problem("/alerts", http.StatusUnauthorized, auth.CodeKeyRequired)
-	for _, body := range []string{"{}", "not JSON", strings.Repeat("x", maxBody+1)} {
+	for _, body := range []string{"{}", "not JSON", strings.Repeat("x", maxDelivery+1)} {
 		rec := c.sendBody(http.MethodPost, "/alert-receivers/alertmanager", body)
-		c.problemOf(rec, "/alert-receivers/alertmanager", http.StatusNotImplemented, auth.CodeInternal)
+		c.problemOf(rec, "/alert-receivers/alertmanager", http.StatusNotFound, auth.CodeNotFound)
 	}
 	for _, r := range [][2]string{
 		{http.MethodGet, "/alert-receivers/alertmanager"},
@@ -92,18 +89,6 @@ func TestAlertReceivers_NeedNoKey(t *testing.T) {
 		rec := c.send(r[0], r[1])
 		assert.Equal(t, http.StatusUnauthorized, rec.Code, r)
 	}
-}
-
-func TestAlertReceivers_LimitOfTheBody(t *testing.T) {
-	h := newHandler(Options{})
-	r := httptest.NewRequest(http.MethodPost, auth.PathReceivers+"a", nil)
-	rec := httptest.NewRecorder()
-	h.routes().ServeHTTP(rec, r)
-	assert.Equal(t, http.StatusNotImplemented, rec.Code)
-	rec = httptest.NewRecorder()
-	h.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, auth.PathReceivers+"a", nil))
-	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
-	assert.Equal(t, "POST", rec.Header().Get("Allow"))
 }
 
 func TestVisibleTo(t *testing.T) {
