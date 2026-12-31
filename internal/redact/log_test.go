@@ -118,6 +118,10 @@ func TestLog(t *testing.T) {
 		"DB_PASS=987654":                                                  "DB_PASS=REDACTED",
 		"MYSQL_PASS: 987654":                                              "MYSQL_PASS: REDACTED",
 		"credentials=1234567":                                             "credentials=REDACTED",
+		"mysqldump --password " + secret + " shop > /backup/x.sql":        "mysqldump --password REDACTED shop > /backup/x.sql",
+		"tool --token " + secret + " 2>&1":                                "tool --token REDACTED 2>&1",
+		"password is " + strange + " -> retry":                            "password is REDACTED -> retry",
+		"CREATE USER a PASSWORD '" + secret + "'; SELECT a->'b'":          "CREATE USER a PASSWORD 'REDACTED'; SELECT a->'b'",
 
 		// addresses without a scheme
 		"GET /cb?code=" + strange + "&state=1 200": "GET /cb?code=REDACTED&state=1 200",
@@ -240,6 +244,37 @@ func TestLog_NothingToRemove(t *testing.T) {
 		got, removed := Log(line)
 		assert.Equal(t, line, got)
 		assert.Zero(t, removed, line)
+	}
+}
+
+func TestLog_Probes(t *testing.T) {
+	const s = "Zq7unlikely9"
+	for _, line := range []string{
+		"DB_PASS=" + s, "db.pass=" + s, "pass: " + s, "ENCRYPTION_KEY=" + s, "SARTOR_ENCRYPTION_KEY=" + s, "SIGNING_KEY=" + s,
+		"SECRET_KEY_BASE=" + s, "routing_key: " + s, "signature=" + s, "session_id=" + s, "JSESSIONID=" + s, "password_hash=" + s,
+		"password[0]=" + s, "otp=" + s, "client-secret-value: " + s, "tokenValue=" + s,
+		`{"name":"DB_PASSWORD","value":"` + s + `"}`, `{Name:DB_PASSWORD Value:` + s + `}`, "- name: DB_PASSWORD value: " + s,
+		`"password", "` + s + `"`, `password = "` + s + `"`, "password is " + s, "password->" + s,
+		"Driver=ODBC;Uid=sa;Pwd={" + s + "};Database=x", "password={" + s, "PWD={a;" + s + "}",
+		"password=two " + s, "passphrase: correct horse " + s, `password=ab"` + s, `password=ab'` + s, "password=a," + s,
+		`Cookie: theme="dark"; session=` + s, "Authorization: ApiKey " + s, "authorization: apikey " + s, "authorization: hmac " + s, "X-Auth: " + s,
+		"password%3D" + s, "%22password%22%3A%22" + s + "%22", `\u0022password\u0022:\u0022` + s + `\u0022`, "&quot;password&quot;:&quot;" + s + "&quot;", "<password>" + s + "</password>", `<add key="password" value="` + s + `"/>`,
+		"password=\x1b[31m" + s + "\x1b[0m", "password\uff1a" + s,
+		"postgres://u:p'" + s + "@h/d", "postgres://u:p w" + s + "@h/d", "postgres://u:p<" + s + "@h/d", "u:" + s + "@tcp(h)/d", "u:" + s + "@db.internal:5432/x", "oracle/" + s + "@//db:1521/X",
+		"https://api.telegram.org/bot123456789:AAE" + s + s + "/sendMessage", "jdbc:oracle:thin:scott/" + s + "@h:1521:x",
+		"hvs.CAESI" + s + s, "dckr_pat_" + s + s, "hf_" + s + s, "AGE-SECRET-KEY-1" + strings.ToUpper(s+s),
+		"args: [--password, " + s + "]", `["--password","` + s + `"]`, "password=REDACTED" + s,
+		`{"password":{"value":"` + s + `"}}`, "token:\t" + s, `password: !!str ` + s, "password: |" + s, "password: | " + s,
+		"mysqldump --password " + s + " shop > /backup/x.sql", "tool --token " + s + " 2>&1", "tool --api-key " + s + " a->b",
+		"password is " + s + " -> retry", "password was " + s + " > x", "ALTER ROLE a PASSWORD '" + s + "' > x",
+		"CREATE USER a PASSWORD '" + s + "'; SELECT a->'b'", "--password '" + s + "' > x", "--password key=" + s + " > x",
+		"GET /cb?code=" + s + "&state=1", "GET /cb?state=1&SIG=" + s, "/cb%3Fcode%3D" + s, `\/cb?code=` + s,
+		"https://u:p@x.example.com/a%20b?token=" + s, "https://x.example.com/a?token=" + s + "&q=a%20b",
+	} {
+		got, removed := Log(line)
+		assert.NotContains(t, got, s, line)
+		assert.NotContains(t, got, strings.ToUpper(s), line)
+		assert.Positive(t, removed, line)
 	}
 }
 
