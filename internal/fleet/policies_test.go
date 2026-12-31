@@ -18,6 +18,7 @@ package fleet
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,13 +26,16 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/policies"
+	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
 func (f *fixture) policy(name, body string) {
@@ -246,4 +250,119 @@ func TestPolicies_TwoTailorings(t *testing.T) {
 	f.analyze(server)
 	f.eventually(func() bool { return readyCondition(t, f.status(east, "newer")).Reason == "Ready" }, "it is the only one there")
 	assert.Nil(t, meta.FindStatusCondition(f.status(east, "newer").Conditions, engine.ConditionTypeSuperseded))
+}
+
+// TestSettle has every setting of a policy, for an Atelier with other values and for
+// one without any.
+func TestSettle(t *testing.T) {
+	var s policies.Settings
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"analysisWindow": "3d", "cooldownPeriod": "2d", "excludeContainers": ["sidecar"], "fitProfileMinConfidence": 61, "fitProfileMode": "auto",
+		"minChangePercent": 17, "recommendationPolicy": {
+			"memoryRequestPercentile": 91,
+			"limits": {"cpu": "limit-ratio", "cpuLimitRatio": "1.5", "memory": "request-plus-headroom", "memoryHeadroomPercent": 33},
+			"runtimeMemoryCap": {"enabled": false, "minOverhead": "77Mi", "overheadPercent": 12}
+		}
+	}`), &s))
+	want := &autoscalingv1alpha1.RecommendationPolicy{
+		MemoryRequestPercentile: new(int32(91)),
+		Limits: &autoscalingv1alpha1.LimitPolicy{
+			CPU: autoscalingv1alpha1.CPULimitRatio, CPULimitRatio: new(resource.MustParse("1.5")),
+			Memory: autoscalingv1alpha1.MemoryLimitRequestPlusHeadroom, MemoryHeadroomPercent: new(int32(33)),
+		},
+		RuntimeMemoryCap: &autoscalingv1alpha1.RuntimeMemoryCapPolicy{
+			Enabled: new(false), MinOverhead: new(resource.MustParse("77Mi")), OverheadPercent: new(int32(12)),
+		},
+	}
+	day := autoscalingv1alpha1.Duration("24h")
+	before := autoscalingv1alpha1.AtelierSpec{
+		DefaultAnalysisWindow: &day,
+		PRSettings:            &autoscalingv1alpha1.PRSettingsConfig{BaseBranch: "main", CooldownPeriod: &day, MinChangePercent: new(int32(1))},
+		RecommendationPolicy: &autoscalingv1alpha1.RecommendationPolicy{
+			MemoryRequestPercentile: new(int32(50)),
+			Limits:                  &autoscalingv1alpha1.LimitPolicy{Memory: autoscalingv1alpha1.MemoryLimitEqualsRequest, CPU: autoscalingv1alpha1.CPUNoLimit},
+			RuntimeMemoryCap:        &autoscalingv1alpha1.RuntimeMemoryCapPolicy{Enabled: new(true)},
+		},
+	}
+	for name, spec := range map[string]autoscalingv1alpha1.AtelierSpec{"empty": {}, "with others": before} {
+		t.Run(name, func(t *testing.T) {
+			d := &engine.Decided{Atelier: &autoscalingv1alpha1.Atelier{Spec: *spec.DeepCopy()}}
+			settle(d, s)
+			assert.Equal(t, autoscalingv1alpha1.FitProfileModeAuto, d.Spec.FitProfileMode)
+			assert.Equal(t, int32(61), *d.Spec.FitProfileMinConfidence)
+			assert.Equal(t, []string{"sidecar"}, d.Spec.ExcludeContainers)
+			got := d.Atelier.Spec
+			assert.Equal(t, 72*time.Hour, durationOf(t, got.DefaultAnalysisWindow))
+			assert.Equal(t, 48*time.Hour, durationOf(t, got.PRSettings.CooldownPeriod))
+			assert.Equal(t, int32(17), *got.PRSettings.MinChangePercent)
+			assert.Equal(t, want, got.RecommendationPolicy)
+			assert.Equal(t, "Policies", d.PolicySource)
+
+			// Without a decision nothing changes.
+			d = &engine.Decided{Atelier: &autoscalingv1alpha1.Atelier{Spec: *spec.DeepCopy()}}
+			settle(d, policies.Settings{})
+			assert.Equal(t, spec, d.Atelier.Spec)
+			assert.Empty(t, d.PolicySource)
+			assert.Empty(t, d.Spec)
+		})
+	}
+	d := &engine.Decided{Atelier: &autoscalingv1alpha1.Atelier{Spec: *before.DeepCopy()}}
+	settle(d, policies.Settings{RecommendationPolicy: policies.RecommendationPolicy{Limits: policies.Limits{MemoryHeadroomPercent: new(int32(5))}}})
+	limits := *before.RecommendationPolicy.Limits
+	limits.MemoryHeadroomPercent = new(int32(5))
+	assert.Equal(t, &limits, d.Atelier.Spec.RecommendationPolicy.Limits, "the others stay")
+	assert.Equal(t, before.RecommendationPolicy.RuntimeMemoryCap, d.Atelier.Spec.RecommendationPolicy.RuntimeMemoryCap)
+	assert.Equal(t, "main", d.Atelier.Spec.PRSettings.BaseBranch)
+}
+
+func durationOf(t *testing.T, d *autoscalingv1alpha1.Duration) time.Duration {
+	t.Helper()
+	require.NotNil(t, d)
+	parsed, err := time.ParseDuration(string(*d))
+	require.NoError(t, err)
+	return parsed
+}
+
+// TestWorkloads has a kind with components, and what an operator has created.
+func TestWorkloads(t *testing.T) {
+	f := newFixture(t)
+	registry, err := targetkind.New(targetkind.Config{})
+	require.NoError(t, err)
+	custom := func(name string, spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "databases.spotahome.com/v1", "kind": "RedisFailover",
+			"metadata": map[string]any{"namespace": appNamespace, "name": name}, "spec": spec,
+		}}
+	}
+	replicas := map[string]any{"replicas": int64(3)}
+	created := deployment("created")
+	created.OwnerReferences = []metav1.OwnerReference{
+		{APIVersion: "a/b/c", Kind: "Odd", Name: "x", UID: "1", Controller: new(true)},
+		{APIVersion: "databases.spotahome.com/v1", Kind: "RedisFailover", Name: "cache", UID: "2", Controller: new(true)},
+	}
+	owned := deployment("owned")
+	owned.OwnerReferences = []metav1.OwnerReference{{APIVersion: "databases.spotahome.com/v1", Kind: "RedisFailover", Name: "cache", UID: "2"}}
+	f.cluster("east", nil, custom("cache", map[string]any{"redis": replicas, "sentinel": replicas}), created, owned,
+		annotated(deployment("api"), "disabled"), annotated(namespaceObject(), "enabled"))
+	f.cluster("west", nil, deployment("api"))
+
+	names := func(kinds *targetkind.Registry, filter WorkloadFilter) (out []string) {
+		t.Helper()
+		list, err := Workloads(t.Context(), f.db, kinds, filter)
+		require.NoError(t, err)
+		for _, w := range list {
+			out = append(out, strings.Trim(w.ID.Cluster+"/"+w.ID.Name+"/"+w.ID.Component, "/"))
+		}
+		return out
+	}
+	assert.Equal(t, []string{"east/api", "east/owned", "east/cache/redis", "east/cache/sentinel", "west/api"}, names(registry, WorkloadFilter{}))
+	assert.Equal(t, []string{"east/api", "east/created", "east/owned", "west/api"}, names(nil, WorkloadFilter{}), "nobody sizes the owner")
+	assert.Equal(t, []string{"west/api"}, names(registry, WorkloadFilter{Clusters: []string{"west"}}))
+	assert.Empty(t, names(registry, WorkloadFilter{Clusters: []string{}}), "a key for no cluster sees nothing")
+	assert.Empty(t, names(registry, WorkloadFilter{Namespace: "other"}))
+	list, err := Workloads(t.Context(), f.db, registry, WorkloadFilter{Clusters: []string{"east"}, Name: "api"})
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, "disabled", list[0].Annotations[policies.AnnotationWriteBack])
+	assert.Equal(t, "enabled", list[0].NamespaceAnnotations[policies.AnnotationWriteBack])
 }
