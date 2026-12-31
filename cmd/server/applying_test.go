@@ -23,6 +23,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +49,7 @@ import (
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/incluster"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -295,7 +297,7 @@ func TestApplying_Blocks(t *testing.T) {
 	assert.Contains(t, blocked(policies.BlockChangesPaused), "paused: a test")
 	require.Equal(t, http.StatusOK, a.alice.Send(http.MethodPut, all, `{"level": "stop"}`).Code)
 	blocked(policies.BlockChangesStopped)
-	require.Equal(t, http.StatusOK, a.alice.Send(http.MethodDelete, all, "").Code)
+	require.Equal(t, http.StatusOK, endBrake(t, a.alice, "").Code)
 	blocked()
 
 	a.agent.Change(t, "shop", func(r *autoscalingv1alpha1.AppliedResources) {
@@ -382,6 +384,23 @@ func value[T any](p *T) (v T) {
 	return v
 }
 
+// endBrake ends the pause or stop of cluster east, or of a namespace in it.
+func endBrake(t *testing.T, b *signintest.Browser, namespace string) *httptest.ResponseRecorder {
+	t.Helper()
+	var now apiv2.Applying
+	require.NoError(t, json.Unmarshal(b.Send(http.MethodGet, "/api/v2/clusters/east/applying", "").Body.Bytes(), &now))
+	q := url.Values{"id": {incluster.ByAgent}}
+	if namespace != "" {
+		q.Set("namespace", namespace)
+	}
+	for _, brake := range now.Brakes {
+		if brake.Namespace == nil && namespace == "" || brake.Namespace != nil && *brake.Namespace == namespace {
+			q.Set("id", brake.ID)
+		}
+	}
+	return b.Send(http.MethodDelete, "/api/v2/clusters/east/brake?"+q.Encode(), "")
+}
+
 // TestAttack_BrakeElsewhere has people who hold up changes, or let them go on, where they may not.
 func TestAttack_BrakeElsewhere(t *testing.T) {
 	a := newApplying(t)
@@ -399,10 +418,10 @@ func TestAttack_BrakeElsewhere(t *testing.T) {
 	require.Equal(t, http.StatusOK, send(operator, http.MethodPut, shop, `{"level": "pause"}`).Code)
 	require.Equal(t, http.StatusOK, send(a.approver, http.MethodPut, shop, stop).Code)
 	for _, b := range []*signintest.Browser{a.approver, operator, bank} {
-		assert.Equal(t, auth.CodeForbidden, codeOf(send(b, http.MethodDelete, shop, "")))
+		assert.Equal(t, auth.CodeForbidden, codeOf(endBrake(t, b, "shop")))
 	}
 	assert.Equal(t, auth.CodeChangesStopped, codeOf(send(operator, http.MethodPut, shop, `{"level": "pause"}`)))
-	require.Equal(t, http.StatusOK, send(a.alice, http.MethodDelete, shop, "").Code)
+	require.Equal(t, http.StatusOK, endBrake(t, a.alice, "shop").Code)
 	assert.Len(t, a.events(audit.Query{Action: "changes.*"}), 3)
 }
 

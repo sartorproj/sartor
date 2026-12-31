@@ -18,6 +18,7 @@ package incluster_test
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 
@@ -56,7 +57,18 @@ func count(t *testing.T, db *database.DB, action string) (n int) {
 
 func TestSet(t *testing.T) {
 	db := newDB(t)
+	id := func(namespace string) string {
+		t.Helper()
+		all, err := incluster.Brakes(t.Context(), db, "east")
+		require.NoError(t, err)
+		i := slices.IndexFunc(all, func(b incluster.Brake) bool { return b.Namespace == namespace })
+		require.NotEqual(t, -1, i)
+		return all[i].ID
+	}
 	set := func(namespace string, level incluster.Level) error {
+		if level == incluster.None {
+			return incluster.End(t.Context(), db, "east", namespace, id(namespace), ann)
+		}
 		return incluster.Set(t.Context(), db, incluster.Brake{Cluster: "east", Namespace: namespace, Level: level, Reason: "a test", By: ann})
 	}
 	level := func(namespace string) incluster.Level {
@@ -83,7 +95,30 @@ func TestSet(t *testing.T) {
 	west, err := incluster.Brakes(t.Context(), db, "west")
 	require.NoError(t, err)
 	assert.Empty(t, west)
-	assert.Equal(t, []int{2, 1, 2}, []int{count(t, db, "changes.pause"), count(t, db, "changes.stop"), count(t, db, "changes.resume")})
+
+	// Only the one that is meant ends.
+	paused := id("")
+	require.NoError(t, set("", incluster.Stop))
+	for _, id := range []string{paused, incluster.ByAgent, id("shop"), ""} {
+		var differs *incluster.DiffersError
+		require.ErrorAs(t, incluster.End(t.Context(), db, "east", "", id, ann), &differs)
+		assert.Equal(t, incluster.Stop, differs.Now.Level)
+		assert.Regexp(t, `^Ann stopped the changes on 20\d\d-\d\d-\d\d \d\d:\d\d UTC: a test$`, differs.Error())
+	}
+	stopped := id("")
+	require.NoError(t, set("", incluster.None))
+	ended := id("")
+	for _, id := range []string{stopped, paused, "brk_other"} {
+		require.NoError(t, incluster.End(t.Context(), db, "east", "", id, ann))
+		require.NoError(t, incluster.End(t.Context(), db, "east", "bank", id, ann))
+	}
+	assert.Equal(t, ended, id(""), "it was over already")
+	require.NoError(t, incluster.End(t.Context(), db, "east", "", incluster.ByAgent, ann))
+	assert.NotEqual(t, ended, id(""), "the agent has to be told")
+	require.NoError(t, incluster.End(t.Context(), db, "east", "bank", incluster.ByAgent, ann))
+	assert.Equal(t, incluster.None, level("bank"))
+	require.ErrorIs(t, incluster.End(t.Context(), db, "north", "", incluster.ByAgent, ann), incluster.ErrNoCluster)
+	assert.Equal(t, []int{2, 2, 5}, []int{count(t, db, "changes.pause"), count(t, db, "changes.stop"), count(t, db, "changes.resume")})
 }
 
 // TestBrake_Sent has an answer to a brake that isn't there any more.

@@ -17,6 +17,7 @@ limitations under the License.
 package apiv2
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -86,7 +87,8 @@ func TestBrake(t *testing.T) {
 		{http.MethodPut, all, pause, operator, auth.CodeForbidden},
 		{http.MethodPut, "/clusters/east/brake?namespace=" + hidden, stop, operator, auth.CodeForbidden},
 		{http.MethodPut, "/clusters/north/brake", stop, admin, auth.CodeForbidden},
-		{http.MethodDelete, shop, "", operator, auth.CodeForbidden},
+		{http.MethodDelete, shop + "&id=agent", "", operator, auth.CodeForbidden},
+		{http.MethodDelete, shop, "", admin, ""},
 		{http.MethodPut, shop, `{"level": "none"}`, admin, ""},
 		{http.MethodPut, shop, `{}`, admin, ""},
 		{http.MethodPut, "/clusters/east/brake?namespace=Not/Valid", stop, admin, ""},
@@ -117,10 +119,43 @@ func TestBrake(t *testing.T) {
 	assert.Len(t, a.Brakes, 2)
 	c.get("/clusters/east/applying", &a, viewer...)
 	assert.Len(t, a.Brakes, 2)
-	for _, path := range []string{shop, all} {
-		c.answer(http.MethodDelete, path, c.send(http.MethodDelete, path, admin...), http.StatusOK, &a)
+
+	// Somebody paused it, and before an admin ends that, somebody else stops it.
+	whole := a.Brakes[0]
+	assert.Nil(t, whole.Namespace)
+	c.answer(http.MethodPut, all, c.sendBody(http.MethodPut, all, `{"level": "stop", "reason": "keep it"}`, admin...), http.StatusOK, &a)
+	for _, id := range []string{whole.ID, incluster.ByAgent, a.Brakes[1].ID} {
+		path := all + "?id=" + id
+		rec := c.send(http.MethodDelete, path, admin...)
+		assert.Contains(t, c.problemOf(rec, path, http.StatusConflict, auth.CodeBrakeDiffers).Detail, "stopped the changes on ")
+		var got struct{ Brake Brake }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		assert.Equal(t, a.Brakes[0], got.Brake)
 	}
-	assert.Empty(t, a.Brakes)
+	var after Applying
+	c.get("/clusters/east/applying", &after, viewer...)
+	assert.Equal(t, a.Brakes, after.Brakes)
+
+	for i, path := range []string{all + "?id=", shop + "&id="} {
+		for range 2 { // It is over the second time.
+			c.answer(http.MethodDelete, path, c.send(http.MethodDelete, path+a.Brakes[i].ID, admin...), http.StatusOK, &after)
+		}
+	}
+	assert.Empty(t, after.Brakes)
+	assert.Equal(t, 2, countOf(t, db, "audit_events WHERE action = 'changes.resume'"))
+	c.answer(http.MethodDelete, shop, c.send(http.MethodDelete, shop+"&id=agent", admin...), http.StatusOK, &after)
+}
+
+// withBrake puts the id of the first pause or stop of cluster east into path.
+func withBrake(t *testing.T, db *database.DB, path string) string {
+	t.Helper()
+	if !strings.Contains(path, "{brake}") {
+		return path
+	}
+	brakes, err := incluster.Brakes(t.Context(), db, "east")
+	require.NoError(t, err)
+	require.NotEmpty(t, brakes)
+	return strings.Replace(path, "{brake}", brakes[0].ID, 1)
 }
 
 // TestUndo_Unknown has changes that only the agent knows, as after a restored backup.
@@ -170,8 +205,9 @@ func TestApplying_DatabaseAway(t *testing.T) {
 		{http.MethodPut, "/clusters/east/brake?namespace=shop", `{"level": "stop"}`},
 		{http.MethodPost, "/changes/chg_shop/undo", `{}`},
 		{http.MethodGet, eastShop + "bare/effective-settings", ""},
-		{http.MethodDelete, "/clusters/east/brake?namespace=shop", ""},
+		{http.MethodDelete, "/clusters/east/brake?namespace=shop&id={brake}", ""},
 	} {
+		r.path = withBrake(t, db, r.path)
 		t.Run(r.method+" "+r.path, func(t *testing.T) {
 			lost := 0
 			for n := 1; n <= 40; n++ {

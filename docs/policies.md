@@ -145,14 +145,14 @@ It needs all of these, and `writeBack.blockedBy` in `…/effective-settings` say
 
 After an update from a version without approvals, this is so for everything that was last saved with a key. Only changes without Git wait for it.
 
-**After the approval,** the agent changes one running pod. If that does well for 10 minutes, the others follow, and new pods start with the values. `applied` of the change says how far it is and why some pods don't have them yet. The workload itself stays as it is. So Git and the cluster differ until somebody changes the file, and Argo CD or Flux don't show it.
+**After the approval,** the agent changes one running pod. If that does well for 10 minutes, the others follow, and new pods start with the values. **Less memory isn't tried first:** running pods keep what they have, and each new one gets less, one after the other or all at once in a rollout. `applied` of the change says how far it is and why some pods don't have them yet. The workload itself stays as it is. So Git and the cluster differ until somebody changes the file, and Argo CD or Flux don't show it.
 
 | To | Do this |
 |----|---------|
-| **Undo a change** | `POST /changes/{change}/undo`, without an approval. New pods get the values of the workload again, and running ones too, as far as that works without a restart |
+| **Undo a change** | `POST /changes/{change}/undo`, without an approval. New pods get the values of the workload again, and running ones too, as far as that works without a restart. While the changes are stopped, it waits until they go on |
 | **Pause all changes** | `PUT /clusters/{cluster}/brake` with `{"level": "pause"}`, or with `?namespace=` for one namespace. No pod is changed until it ends |
 | **Stop them** | The same with `{"level": "stop"}`. New pods also get the values of their workload. Running pods keep what they have |
-| **Go on** | `DELETE /clusters/{cluster}/brake`, only as `admin` |
+| **Go on** | `DELETE /clusters/{cluster}/brake?id=` with the `id` of the pause or stop from `GET /clusters/{cluster}/applying`, only as `admin`. For a pause that the agent began by itself it is `id=agent`. If somebody has paused or stopped the changes again since, that stays, and the answer is `409` and `brake_differs` with the new one |
 | **Move the values to Git** | `POST /changes/{change}/pull-request` opens a pull request with what new pods have now. It needs `writeBack`, and an approval if a policy requires one for pull requests |
 
 `operator`, `approver` and `admin` can undo, pause and stop. If the agent is away, it is told when it is back. To stop without the server, [use `kubectl`](agent.md#changes-of-running-pods).

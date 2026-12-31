@@ -390,7 +390,15 @@ func (h *handler) SetBrake(ctx context.Context, r SetBrakeRequestObject) (SetBra
 	if !r.Body.Level.Valid() {
 		return nil, invalid("level: use pause or stop")
 	}
-	a, err := h.brake(ctx, r.Cluster, r.Params.Namespace, incluster.Level(r.Body.Level), r.Body.Reason)
+	reason, err := reasonOf("reason", r.Body.Reason)
+	if err != nil {
+		return nil, err
+	}
+	a, err := h.brake(ctx, r.Cluster, r.Params.Namespace, "operator or approver", func(namespace string) error {
+		return incluster.Set(ctx, h.Database, incluster.Brake{
+			Cluster: r.Cluster, Namespace: namespace, Level: incluster.Level(r.Body.Level), Reason: reason, By: actor.From(ctx),
+		})
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -398,40 +406,40 @@ func (h *handler) SetBrake(ctx context.Context, r SetBrakeRequestObject) (SetBra
 }
 
 func (h *handler) EndBrake(ctx context.Context, r EndBrakeRequestObject) (EndBrakeResponseObject, error) {
-	a, err := h.brake(ctx, r.Cluster, r.Params.Namespace, incluster.None, nil)
+	a, err := h.brake(ctx, r.Cluster, r.Params.Namespace, "admin", func(namespace string) error {
+		return incluster.End(ctx, h.Database, r.Cluster, namespace, r.Params.ID, actor.From(ctx))
+	})
 	if err != nil {
 		return nil, err
 	}
 	return EndBrake200JSONResponse(*a), nil
 }
 
-func (h *handler) brake(ctx context.Context, cluster string, namespace *string, level incluster.Level, text *string) (*Applying, error) {
+// brake does what somebody with the role wants for the namespace, or for all of them.
+func (h *handler) brake(ctx context.Context, cluster string, namespace *string, role string, do func(namespace string) error) (*Applying, error) {
 	if h.Agents == nil || h.Database == nil {
 		return nil, needsAgents
 	}
 	if namespace != nil && len(validation.IsDNS1123Label(*namespace)) > 0 {
 		return nil, invalid("namespace: this isn't the name of a namespace")
 	}
-	reason, err := reasonOf("reason", text)
-	if err != nil {
-		return nil, err
-	}
 	if _, err := scopeOf(ctx, &[]string{cluster}, nil); err != nil {
 		return nil, err
 	}
 	in := value(namespace, "")
 	if !permitted(ctx).Includes(cluster, in) {
-		role, where := "operator or approver", "the namespace"
-		if level == incluster.None {
-			role = "admin"
-		}
+		where := "the namespace"
 		if in == "" {
 			where = "the whole cluster"
 		}
 		return nil, forbidden("This needs the role " + role + " for " + where)
 	}
-	err = incluster.Set(ctx, h.Database, incluster.Brake{Cluster: cluster, Namespace: in, Level: level, Reason: reason, By: actor.From(ctx)})
+	err := do(in)
+	var differs *incluster.DiffersError
 	switch {
+	case errors.As(err, &differs):
+		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeBrakeDiffers, Brake: brakeOf(&differs.Now),
+			Detail: "This isn't the pause or stop that was meant, so it goes on: " + differs.Error()}
 	case errors.Is(err, incluster.ErrStopped):
 		return nil, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeChangesStopped, Detail: "The changes are stopped, which is more than a pause. Only an admin can end that"}
 	case errors.Is(err, incluster.ErrNoCluster):
@@ -440,6 +448,12 @@ func (h *handler) brake(ctx context.Context, cluster string, namespace *string, 
 		return nil, err
 	}
 	return h.applying(ctx, cluster)
+}
+
+func brakeOf(b *incluster.Brake) Brake {
+	return Brake{
+		ID: b.ID, Namespace: optional(b.Namespace), Level: BrakeLevel(b.Level), Reason: optional(b.Reason), By: b.By, At: b.At.UTC(), SentAt: inUTC(b.SentAt), Error: optional(b.Error),
+	}
 }
 
 var needsAgents = &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeAgentsRequired,
@@ -467,11 +481,9 @@ func (h *handler) applying(ctx context.Context, cluster string) (*Applying, erro
 	if err != nil {
 		return nil, err
 	}
-	for _, b := range brakes {
-		if b.Level != incluster.None && (b.Namespace == "" || scope.Includes(cluster, b.Namespace)) {
-			out.Brakes = append(out.Brakes, Brake{
-				Namespace: optional(b.Namespace), Level: BrakeLevel(b.Level), Reason: optional(b.Reason), By: b.By, At: b.At.UTC(), SentAt: inUTC(b.SentAt), Error: optional(b.Error),
-			})
+	for i := range brakes {
+		if b := &brakes[i]; b.Level != incluster.None && (b.Namespace == "" || scope.Includes(cluster, b.Namespace)) {
+			out.Brakes = append(out.Brakes, brakeOf(b))
 		}
 	}
 	applied, err := fleet.AppliedIn(ctx, h.Database, []clusters.Place{*place})

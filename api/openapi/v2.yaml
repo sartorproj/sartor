@@ -207,8 +207,18 @@ paths:
       tags: [clusters]
       summary: Let the changes go on after a pause or stop
       description: |
-        Needs the role `admin` there. It also ends a pause that the agent began by itself, but not
-        a stop that somebody made in the cluster.
+        Needs the role `admin` there. When there is another pause or stop by now than the one with
+        this `id`, nothing is ended, and the answer is `409` and `brake_differs` with that one as
+        `brake`. When there is none any more, nothing happens. It also ends the pauses that the
+        agent began by itself, but not a stop that somebody made in the cluster.
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: |
+            The `id` of the pause or stop that is meant, or `agent` for a pause that only the agent
+            began by itself.
+          schema: {type: string}
       responses:
         "200":
           description: The state of the cluster
@@ -2630,7 +2640,7 @@ components:
             `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
             `too_many_personal_tokens`, `recovery_key_invalid`, `too_many_attempts`, `change_differs`,
             `already_decided`, `approval_ended`, `own_request`, `approvals_unavailable`, `requester_unknown`,
-            `not_applied`, `changes_stopped` or `pull_request_refused`. There can be others.
+            `not_applied`, `changes_stopped`, `brake_differs` or `pull_request_refused`. There can be others.
         detail: {type: string}
         choices:
           type: array
@@ -2639,6 +2649,9 @@ components:
         policy:
           type: string
           description: The policy that has the priority, with `priority_taken`. Absent when the caller can't see it.
+        brake:
+          allOf: [{$ref: "#/components/schemas/Brake"}]
+          description: The pause or stop that is there now, with `brake_differs`.
 
     ServerInfo:
       type: object
@@ -4620,8 +4633,9 @@ components:
     Brake:
       type: object
       description: A pause or stop.
-      required: [level, by, at]
+      required: [id, level, by, at]
       properties:
+        id: {type: string, description: Another one each time that somebody pauses or stops.}
         namespace: {type: string, description: Absent when it is for the whole cluster.}
         level: {$ref: "#/components/schemas/BrakeLevel"}
         reason: {type: string}

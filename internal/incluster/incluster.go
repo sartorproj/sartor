@@ -19,9 +19,11 @@ limitations under the License.
 package incluster
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -178,13 +180,19 @@ type Brake struct {
 // Brakes returns those of these clusters.
 func Brakes(ctx context.Context, db *database.DB, clusters ...string) (list []Brake, err error) {
 	err = db.Query(ctx, func(rows pgx.Rows) error {
-		var b Brake
-		err := rows.Scan(&b.Cluster, &b.Namespace, &b.ID, &b.Level, &b.Reason, &b.By, &b.At, &b.SentAt, &b.Error)
+		b, err := scanBrake(rows)
 		list = append(list, b)
 		return err
-	}, `SELECT c.name, b.namespace, b.id, b.brake, b.reason, b.set_by, b.set_at, b.sent_at, b.error
-		FROM change_brakes b JOIN clusters c ON c.id = b.cluster_id WHERE c.name = ANY($1) ORDER BY c.name, b.namespace`, clusters)
+	}, selectBrakes+"c.name = ANY($1) ORDER BY c.name, b.namespace", clusters)
 	return list, err
+}
+
+const selectBrakes = `SELECT c.name, b.namespace, b.id, b.brake, b.reason, b.set_by, b.set_at, b.sent_at, b.error
+	FROM change_brakes b JOIN clusters c ON c.id = b.cluster_id WHERE `
+
+func scanBrake(row pgx.Row) (b Brake, err error) {
+	err = row.Scan(&b.Cluster, &b.Namespace, &b.ID, &b.Level, &b.Reason, &b.By, &b.At, &b.SentAt, &b.Error)
+	return b, err
 }
 
 // For returns the one that counts for a namespace of the cluster that all are of, or nil.
@@ -213,8 +221,42 @@ var ErrStopped = errors.New("the changes are stopped, which is more than a pause
 // ErrNoCluster means that there is no such cluster.
 var ErrNoCluster = errors.New("there is no such cluster")
 
-// Set puts b in place of the former one for the same cluster and namespace. b.Level can be None.
+// ByAgent stands for the pause that an agent has begun by itself. The server has no Brake for it.
+const ByAgent = "agent"
+
+// DiffersError means that there is another pause or stop than the one that somebody wanted to end.
+type DiffersError struct{ Now Brake }
+
+func (e *DiffersError) Error() string {
+	did := map[Level]string{Pause: "paused", Stop: "stopped"}[e.Now.Level]
+	text := fmt.Sprintf("%s %s the changes on %s", cmp.Or(e.Now.By.Name, "somebody"), did, e.Now.At.UTC().Format("2006-01-02 15:04 UTC"))
+	if e.Now.Reason != "" {
+		text += ": " + e.Now.Reason
+	}
+	return text
+}
+
+// Set puts b, a pause or stop, in place of the former one for the same cluster and namespace.
 func Set(ctx context.Context, db *database.DB, b Brake) error {
+	return replace(ctx, db, b, func(Brake) (bool, error) { return true, nil })
+}
+
+// End ends the pause or stop with this id, or with ByAgent the one of the agent itself. It returns a
+// *DiffersError if there is another one by now, and does nothing if there is none any more.
+func End(ctx context.Context, db *database.DB, cluster, namespace, id string, by actor.Actor) error {
+	return replace(ctx, db, Brake{Cluster: cluster, Namespace: namespace, Level: None, By: by}, func(now Brake) (bool, error) {
+		switch {
+		case now.Level == None || now.Level == "":
+			return id == ByAgent, nil
+		case now.ID != id:
+			return false, &DiffersError{Now: now}
+		}
+		return true, nil
+	})
+}
+
+// replace puts b in place of now, if may agrees. now is empty when there was never one.
+func replace(ctx context.Context, db *database.DB, b Brake, may func(now Brake) (bool, error)) error {
 	by, err := json.Marshal(b.By)
 	if err != nil {
 		return err
@@ -227,6 +269,13 @@ func Set(ctx context.Context, db *database.DB, b Brake) error {
 			return ErrNoCluster
 		}
 		if err != nil {
+			return err
+		}
+		now, err := scanBrake(tx.QueryRow(ctx, selectBrakes+"c.id = $1 AND b.namespace = $2", cluster, b.Namespace))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if ok, err := may(now); err != nil || !ok {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO change_brakes AS old (cluster_id, namespace, id, brake, reason, set_by, set_at)

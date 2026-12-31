@@ -367,6 +367,9 @@ func TestViewerWrites(t *testing.T) {
 				if method != http.MethodGet && op.Tags[0] != "sign-in" && op.OperationID != "endUserSessions" && op.OperationID != "receiveAlerts" {
 					writes = append(writes, op.OperationID)
 					path := values.Replace(template)
+					if op.OperationID == "endBrake" {
+						path += "?id=x"
+					}
 					code := auth.CodeForbidden
 					if op.OperationID == "approveChange" || op.OperationID == "rejectChange" {
 						code = auth.CodeSessionRequired // No key can do that, whatever its role is.

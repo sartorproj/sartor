@@ -67,6 +67,7 @@ const (
 	CodeRequesterUnknown    = "requester_unknown"
 	CodeNotApplied          = "not_applied"
 	CodeChangesStopped      = "changes_stopped"
+	CodeBrakeDiffers        = "brake_differs"
 	CodePullRequestRefused  = "pull_request_refused"
 	CodeRevisionMismatch    = "revision_mismatch"
 	CodeRevisionRequired    = "revision_required"
@@ -91,6 +92,8 @@ type Problem struct {
 	Choices []string `json:"choices,omitempty"`
 	// Policy is the policy that is in the way.
 	Policy string `json:"policy,omitempty"`
+	// Brake is the pause or stop that is there instead of the one that was meant.
+	Brake any `json:"brake,omitempty"`
 }
 
 func (p *Problem) Error() string { return p.Detail }

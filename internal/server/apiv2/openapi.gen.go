@@ -1861,7 +1861,10 @@ type Brake struct {
 	By AuditActor `json:"by"`
 
 	// Error What the agent said against it.
-	Error *string    `json:"error,omitempty"`
+	Error *string `json:"error,omitempty"`
+
+	// ID Another one each time that somebody pauses or stops.
+	ID    string     `json:"id"`
 	Level BrakeLevel `json:"level"`
 
 	// Namespace Absent when it is for the whole cluster.
@@ -5117,6 +5120,10 @@ type ListClusterChangesParams struct {
 
 // EndBrakeParams defines parameters for EndBrake.
 type EndBrakeParams struct {
+	// ID The `id` of the pause or stop that is meant, or `agent` for a pause that only the agent
+	// began by itself.
+	ID string `form:"id" json:"id"`
+
 	// Namespace Only this namespace. Without it, everything in the cluster.
 	Namespace *string `form:"namespace,omitempty" json:"namespace,omitempty"`
 }
@@ -7853,6 +7860,19 @@ func (siw *ServerInterfaceWrapper) EndBrake(w http.ResponseWriter, r *http.Reque
 
 	// Parameter object where we will unmarshal all parameters from the context
 	var params EndBrakeParams
+
+	// ------------- Required query parameter "id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "id", r.URL.Query(), &params.ID, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		}
+		return
+	}
 
 	// ------------- Optional query parameter "namespace" -------------
 

@@ -89,10 +89,11 @@ func TestAttack_NoEvent(t *testing.T) {
 		{http.MethodPost, "/webhooks/new/test", ""},
 		{http.MethodDelete, "/webhooks/new", ""},
 		{http.MethodPut, "/clusters/east/brake?namespace=shop", `{"level": "stop"}`},
-		{http.MethodDelete, "/clusters/east/brake?namespace=shop", ""},
+		{http.MethodDelete, "/clusters/east/brake?namespace=shop&id={brake}", ""},
 		{http.MethodPost, "/changes/chg_shop/undo", `{}`},
 		{http.MethodGet, "/audit-events:export", ""},
 	} {
+		step.path = withBrake(t, db, step.path)
 		name := step.method + " " + step.path
 		op := c.operation(step.method, step.path)
 		require.NotNil(t, op, name)
