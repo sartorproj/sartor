@@ -2,7 +2,7 @@
 
 The server can send messages to Slack and Microsoft Teams. Both are off until they have settings.
 
-Nothing sends messages by itself yet: this is what alerts are going to use. You can already set up a chat and see whether Sartor reaches it.
+Sartor sends them about [alerts](alerts.md), which also says who gets which.
 
 The server needs a [database](database.md) to send messages, because they wait there until they are sent.
 

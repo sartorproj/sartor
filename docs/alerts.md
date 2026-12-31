@@ -1,0 +1,82 @@
+# Alerts: what happened, and who hears of it
+
+When an alert arrives, Sartor looks at what happened around its start, says what probably caused it, and sends one message to a chat. It uses fixed rules and no AI.
+
+You need three things. Without a chat, everything is still in the [API v2](api-v2.md):
+
+1. A server with a [database](database.md) that receives alerts, for example from [Alertmanager](alertmanager.md).
+2. A chat: [Slack or Microsoft Teams](messages.md).
+3. For the changes in the cluster, an [agent that records them](agent.md#recorded-changes).
+
+Set `--public-url` of the server to the address of the UI, such as `https://sartor.example.com`. Messages then have a link to the alert. Who opens it needs access to its cluster and namespace as always.
+
+## A message
+
+> **Pod web-7c9d8b6f5-x2x4z crashes again and again** (firing, critical)
+>
+> **Likely cause:** Deployment web was changed (image of app web:v1 → web:v2) 4 minutes before the alert
+> - Since 3 minutes before the alert, containers fail again and again: Back-off restarting failed container app
+> - Containers were restarted 5 times around the alert
+>
+> Cluster: east · Workload: Deployment shop/web · Since: 2026-01-01 10:04 UTC
+
+A cause is never certain:
+
+| | When |
+|-|------|
+| **Likely** | Something went wrong in the workload itself, and what comes before it is known. For example, its image was changed and then its containers failed, or a container was killed because it reached its memory limit |
+| **Possible** | A change is only near in time, or something is wrong but nothing says why |
+| Nothing found | Nothing that Sartor knows explains it. That doesn't mean that all is well |
+
+A change counts if it was at most 30 minutes before the alert. **Not everything is known** lists what is missing, such as recording that is turned off, a gap in it, or metrics that didn't answer. A cause can be hidden there.
+
+## Evidence
+
+`GET /api/v2/alerts/{alert}/evidence` has everything:
+
+| Part | What |
+|------|------|
+| `changes` | What the agent recorded for the workload, and for ConfigMaps it uses, from 2 hours before the start to 15 minutes after it. At most 50, the nearest first |
+| `usage` | CPU and memory from an hour before to an hour after, restarts, OOM kills and throttling. From the metrics of the agent or the central ones |
+| `sizing` | The last recommendation for the workload |
+| `sartorChanges` | Sartor's pull requests that are open, or went live within a day before. At most 5 |
+| `promotions` | Those of [Kargo](agent.md#kargo) for the workload |
+| `logs` | Always `off` in this version. Messages never have logs in them |
+
+Each part has a `status`. Only `ready` means that everything is there. The others say what is wrong, and one that fails doesn't stop the rest.
+
+Sartor collects it right away, again after 2 and 10 minutes, and when the hour after the start is over, because changes and samples can come late. An alert without a known workload has no evidence. When its workload becomes known later, Sartor collects it then and changes the message.
+
+## Messages
+
+- **One for each alert and channel.** It waits for the evidence, but at most 20 seconds. After that, Sartor changes it.
+- **In the thread** of the message, people hear when the alert is over, fires again, gets a higher severity, isn't reported any more, or has at least twice as many alerts in its group. All else changes the message in silence.
+- **Microsoft Teams** can't change messages and has no threads. There is one message when it fires and one when it is over.
+- **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. When it calms down, new alerts have their own messages again.
+- **Old alerts:** nobody hears of an alert that ended more than 10 minutes before Sartor saw it.
+- **While the database is away**, nothing is sent. Senders such as Alertmanager try again, and Sartor goes on when it is back.
+
+## Routes
+
+Without routes, all alerts go to every chat that has a default channel, such as `SARTOR_SLACK_CHANNEL`. Routes send them elsewhere:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "Content-Type: application/json" \
+  https://sartor.example.com/api/v2/alert-routes/payments -d '{
+    "position": 10,
+    "match": {"clusters": ["east"], "namespaces": ["payments"], "severities": ["critical", "warning"]},
+    "destinations": [{"integration": "slack", "channel": "C0123456789"}],
+    "fallback": {"integration": "teams"}
+  }'
+```
+
+- **Order:** Sartor tries them by `position`, and the first one that matches counts. With `"continue": true` the ones after it count too.
+- **`match`** can have `receivers`, `clusters`, `namespaces`, `severities` and `labels`. All that are set must match, and an empty one matches everything. An alert without a known cluster doesn't match a route with `clusters` or `namespaces`.
+- **No destinations:** alerts of this route send nothing. They are still stored.
+- **`fallback`** gets the message if the destination doesn't [within 5 minutes](messages.md#when-a-message-cant-be-sent).
+- **No route matches:** the alert goes to the default channels.
+- **Changing a route** needs its `ETag` as `If-Match`. Who was already told about an alert still hears how it ends.
+
+`POST /alert-routes/payments/test` sends a test message to each destination. All can see the routes with a key for all clusters, and changes need the role `admin`. They are in the [audit events](webhooks.md#audit-events).
+
+**Who can read a channel can read all alerts that are sent to it,** whatever they can see in Sartor. Send clusters and namespaces that not everybody may see to a channel of their own.

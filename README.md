@@ -115,6 +115,7 @@ spec:
 - [Scan a Cluster](docs/scan.md) - A read-only savings report, without installing anything
 - [GPUs](docs/gpu.md) - How GPUs are used, and which nodes can go
 - [Configuration Reference](docs/configuration.md)
+- [Alerts](docs/alerts.md) - What happened around an alert, and which chat hears of it
 - [Messages](docs/messages.md) - Set up Slack and Microsoft Teams
 - [Developing Integrations](docs/developing-integrations.md) - Add a service for messages, alerts, logs or metrics
 - [Target Kinds](docs/target-kinds.md) - Resources of operators, and definitions for your own kinds
