@@ -84,13 +84,15 @@ func (in *inserter) embedChanges(text *yaml.Node, inner *yamlFile, content []byt
 
 	pad := strings.Repeat(" ", max(indent, 0))
 	for i, r := range reps {
-		start, atLineStart, ok := in.outerOffset(lines, text.Line, r.start, len(pad), r.start == r.end)
+		// New and removed lines start before the indentation.
+		lineWise := r.start == r.end || r.text == ""
+		start, atLineStart, ok := in.outerOffset(lines, text.Line, r.start, len(pad), lineWise)
 		if !ok {
 			return nil, false
 		}
 		end := start + r.end - r.start
 		if r.end > r.start {
-			if end, _, ok = in.outerOffset(lines, text.Line, r.end, len(pad), false); !ok {
+			if end, _, ok = in.outerOffset(lines, text.Line, r.end, len(pad), lineWise); !ok {
 				return nil, false
 			}
 		}
