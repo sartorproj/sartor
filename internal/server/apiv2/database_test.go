@@ -147,6 +147,38 @@ func TestProposedChanges(t *testing.T) {
 	assert.Empty(t, list.Items)
 }
 
+// TestClosedChange has a pull request that is closed, opened again, and closed for good.
+func TestClosedChange(t *testing.T) {
+	db := databasetest.New(t)
+	web := analyzed("web", "apps", "web", "250m")
+	get := func(state string, ignored bool) (one ChangeDetail, phases []ChangePhase) {
+		t.Helper()
+		web.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(1, state, 1)}
+		web.Status.PRNumber, web.Status.PRUrl, web.Status.Ignored = 1, web.Status.Changes[0].PRUrl, ignored
+		record(t, db, web)
+		c := newTester(t, Options{Database: db}, web)
+		var list ChangeList
+		c.get("/changes", &list)
+		require.Len(t, list.Items, 1)
+		c.get("/changes/"+list.Items[0].ID, &one)
+		for _, e := range one.Events {
+			phases = append(phases, e.Phase)
+			assert.Equal(t, "sartor", e.Actor.Name)
+			assert.WithinRange(t, e.Time, one.CreatedAt, time.Now())
+		}
+		return one, phases
+	}
+	_, phases := get("open", false)
+	assert.Equal(t, []ChangePhase{PhaseOpened}, phases)
+	_, phases = get("closed", false)
+	assert.Equal(t, []ChangePhase{PhaseOpened, PhaseClosed}, phases)
+	_, phases = get("open", false)
+	assert.Equal(t, []ChangePhase{PhaseOpened, PhaseClosed, PhaseOpened}, phases)
+	one, phases := get("closed", true)
+	assert.Equal(t, PhaseIgnored, one.Phase)
+	assert.Equal(t, []ChangePhase{PhaseOpened, PhaseClosed, PhaseOpened, PhaseIgnored}, phases)
+}
+
 func TestDatabaseAway(t *testing.T) {
 	proxy := databasetest.NewProxy(t, databasetest.URL(t))
 	db := databasetest.Connect(t, proxy.URL)

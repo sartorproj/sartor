@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 )
 
@@ -217,6 +218,34 @@ func (q *ChangeQuery) pullRequests() *conditions {
 }
 
 const joinWorkloads = " h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id WHERE "
+
+// Turn is when Sartor noticed that a pull request was closed without merging it, or
+// that somebody opened it again.
+type Turn struct {
+	Time  time.Time
+	Phase Phase
+}
+
+// Turns returns those of c, the oldest first. Its record doesn't have them.
+func (r *Reader) Turns(ctx context.Context, c *Change) (turns []Turn, err error) {
+	err = r.db.Query(ctx, func(rows pgx.Rows) error {
+		var t Turn
+		var action audit.Action
+		if err := rows.Scan(&t.Time, &action); err != nil {
+			return err
+		}
+		if t.Phase = Opened; action == audit.ChangeClosed {
+			t.Phase = Closed
+		}
+		turns = append(turns, t)
+		return nil
+	}, `SELECT occurred_at, action FROM audit_events WHERE cluster = $1 AND occurred_at >= $2 AND action IN ($3, $4) AND object->>'id' = $5
+		ORDER BY occurred_at, id`, c.Workload.Cluster, c.Record.CreatedAt.Time, audit.ChangeClosed, audit.ChangeReopened, c.ID)
+	if last := len(turns) - 1; last >= 0 && turns[last].Phase == Closed && c.Phase() == Ignored {
+		turns[last].Phase = Ignored
+	}
+	return turns, err
+}
 
 // CountChanges returns how many changes q selects in each phase, whatever After and
 // Limit are.

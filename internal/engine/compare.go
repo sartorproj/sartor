@@ -38,6 +38,15 @@ import (
 // about the pull requests of a Tailoring that Sartor didn't know.
 const ReasonPullRequestFound = "PullRequestFound"
 
+// PausedError means that Git wasn't asked, because a rate limit was reached before. It
+// isn't a provider.RateLimitError: only an answer of the provider starts a pause or
+// makes it longer.
+type PausedError struct{ Until time.Time }
+
+func (e *PausedError) Error() string {
+	return "waiting until the Git provider accepts requests again, at " + e.Until.UTC().Format(time.RFC3339)
+}
+
 // Comparison says where to look for the pull requests of a Tailoring.
 type Comparison struct {
 	// Cluster is that of the target.
@@ -67,7 +76,7 @@ func (r *PullRequestTracker) Compare(ctx context.Context, t *autoscalingv1alpha1
 		return false, err
 	}
 	if r.clock().Before(until) {
-		return false, &provider.RateLimitError{ResetAt: until, Err: errors.New("waiting until the Git provider accepts requests again")}
+		return false, &PausedError{until}
 	}
 	atelier, err := GetAtelier(ctx, r.Store)
 	if err != nil {

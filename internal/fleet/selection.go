@@ -381,5 +381,7 @@ func (f *Fleet) move(
 	if err != nil {
 		return false, err
 	}
-	return true, f.recordHistory(ctx, tx, merged, home.Name, nil)
+	return true, f.recordHistory(ctx, tx, merged, home.Name, func(tx pgx.Tx) error {
+		return history.RecordTailoring(ctx, tx, merged, home.Name, nil)
+	})
 }

@@ -69,6 +69,9 @@ type Change struct {
 	WaitingFor *Wait
 	// Withdrawn is set when it was given up before there was a pull request.
 	Withdrawn *Withdrawal
+
+	// left is true when a controller has left it some time ago.
+	left bool
 }
 
 // Withdrawal is when a change was given up, and why.

@@ -660,7 +660,10 @@ type ChangeDetail struct {
 	Before    []NamedResources `json:"before"`
 	CreatedAt time.Time        `json:"createdAt"`
 
-	// Events What happened to it, the oldest first. Without a database only what its times tell.
+	// Events What happened to it, the oldest first. `closed`, `ignored` and an
+	// `opened` after them have the time when Sartor noticed it, and are
+	// missing without a database, if that was before it had audit events, or if a
+	// controller that the server has replaced knew it first.
 	Events      []ChangeEvent `json:"events"`
 	ID          string        `json:"id"`
 	MergeCommit *string       `json:"mergeCommit,omitempty"`

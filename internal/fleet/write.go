@@ -163,11 +163,20 @@ func (f *Fleet) withEngine(
 			err = fn(ctx, w)
 			if found := (foundError{}); errors.As(err, &found) {
 				// The next attempt has to know it.
+				lease.RunAgainIn(0)
 				return errors.Join(err, client.IgnoreNotFound(run.results.saveOnce(ctx, w.Tailoring, false)))
 			}
 			if err != nil && run.git.wait != nil {
 				// The next analysis tries it again.
 				err = errors.Join(err, lease.InTx(ctx, func(tx pgx.Tx) error { return history.Postpone(ctx, tx, run.git.job, *run.git.wait) }))
+				if resume := run.git.resume; !resume.IsZero() {
+					lease.RunAgainIn(resume.Sub(f.Now()))
+					err = errors.Join(err, run.results.UpdateStatus(ctx, key, func(t *autoscalingv1alpha1.Tailoring) {
+						if next := t.Status.NextAnalysisTime; next == nil || resume.Before(next.Time) {
+							t.Status.NextAnalysisTime = &metav1.Time{Time: resume}
+						}
+					}))
+				}
 			}
 			return err
 		})

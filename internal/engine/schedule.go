@@ -43,6 +43,11 @@ func (e *Engine) spreadOffset(t *autoscalingv1alpha1.Tailoring) float64 {
 	if e.Jitter != nil {
 		return e.Jitter(t)
 	}
+	return SpreadOffset(t)
+}
+
+// SpreadOffset is the offset of t without an Engine.Jitter.
+func SpreadOffset(t *autoscalingv1alpha1.Tailoring) float64 {
 	key := string(t.UID)
 	if key == "" {
 		key = t.Namespace + "/" + t.Name

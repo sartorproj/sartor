@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
@@ -140,9 +141,12 @@ func (f *Fleet) endRestored(ctx context.Context) error {
 	return err
 }
 
-// compareRestored compares one Tailoring with Git after a backup was restored.
-func (f *Fleet) compareRestored(ctx context.Context, results *Store, home *clusters.Place, key types.NamespacedName, log logr.Logger) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+// compareRestored compares one Tailoring with Git after a backup was restored. It
+// returns when to try again if Git can't be asked now.
+func (f *Fleet) compareRestored(
+	ctx context.Context, results *Store, home *clusters.Place, key types.NamespacedName, log logr.Logger,
+) (again time.Time, err error) {
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		t, err := results.Tailoring(ctx, key)
 		if err != nil {
 			return client.IgnoreNotFound(err)
@@ -156,9 +160,14 @@ func (f *Fleet) compareRestored(ctx context.Context, results *Store, home *clust
 			return err
 		}
 		before := t.Status.PRNumber
-		_, err = f.tracker(results, f.pauseOf(atelier)).Compare(ctx, t, engine.Comparison{
+		pause := f.pauseOf(atelier)
+		_, err = f.tracker(results, pause).Compare(ctx, t, engine.Comparison{
 			Cluster: cmp.Or(t.Spec.Target.Cluster, home.Name), Shared: shared,
 		})
+		if until, ok := f.pausedUntil(ctx, results, pause, err); ok {
+			again = f.resumeAt(t, until)
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -168,6 +177,7 @@ func (f *Fleet) compareRestored(ctx context.Context, results *Store, home *clust
 		results.nowCompared = true
 		return results.saveOnce(ctx, t, false)
 	})
+	return again, err
 }
 
 // restored tells whether a Tailoring has to be compared because of a restored database.

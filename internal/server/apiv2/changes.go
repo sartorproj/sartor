@@ -213,9 +213,13 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 		return nil, notFound("There is no such change")
 	}
 	c := h.changeOf(changes[0])
+	var turns []history.Turn
 	var proposed time.Time
 	if h.history != nil && !changes[0].Proposed && changes[0].Withdrawn == nil {
 		if proposed, err = h.history.ProposedAt(ctx, changes[0].ID); err != nil {
+			return nil, err
+		}
+		if turns, err = h.history.Turns(ctx, &changes[0]); err != nil {
 			return nil, err
 		}
 	}
@@ -223,13 +227,13 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
 		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
 		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
-		Before: c.Before, Written: c.Written, Verification: c.Verification, Events: eventsOf(changes[0], proposed),
+		Before: c.Before, Written: c.Written, Verification: c.Verification, Events: eventsOf(changes[0], proposed, turns),
 	}, nil
 }
 
-// eventsOf returns what the times in a change tell. That of closing it isn't known.
+// eventsOf returns what the times in a change tell, together with turns.
 // proposed is when one with a pull request was proposed, or the zero time.
-func eventsOf(c history.Change, proposed time.Time) []ChangeEvent {
+func eventsOf(c history.Change, proposed time.Time, turns []history.Turn) []ChangeEvent {
 	r := c.Record
 	var events []ChangeEvent
 	if w := c.Withdrawn; c.Proposed || w != nil {
@@ -255,6 +259,10 @@ func eventsOf(c history.Change, proposed time.Time) []ChangeEvent {
 			events = append(events, ChangeEvent{Time: at.UTC(), Phase: ChangePhase(phase), Message: optional(r.Verification.Message)})
 		}
 	}
+	for _, t := range turns {
+		events = append(events, ChangeEvent{Time: t.Time.UTC(), Phase: ChangePhase(t.Phase)})
+	}
+	slices.SortStableFunc(events[1:], func(a, b ChangeEvent) int { return a.Time.Compare(b.Time) })
 	for i := range events {
 		events[i].Actor = actor.From(context.Background())
 	}

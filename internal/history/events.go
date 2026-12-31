@@ -110,6 +110,9 @@ func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []
 		}
 	}
 	add := func(action audit.Action, at *metav1.Time, more map[string]any) {
+		if c.left && (at == nil || at.IsZero()) {
+			return // Nobody knows when that was, and it isn't now.
+		}
 		by := actor.Actor{Kind: actor.System, Name: "sartor"}
 		switch {
 		case c.RequestedBy == nil:
