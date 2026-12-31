@@ -112,11 +112,6 @@ func checkMark(ctx context.Context, tx pgx.Tx, session Session, held string) (en
 	if err != nil || added.RowsAffected() == 0 {
 		return false, err
 	}
-	if issued, ok := issuedAt(key, cluster, held); ok && newest != nil && issued.After(*newest) {
-		if ended, err = signin.EndRestored(ctx, tx, session.Cluster, issued); err != nil {
-			return false, err
-		}
-	}
 	_, err = tx.Exec(ctx, `UPDATE tailoring_status s SET git_checked_at = NULL WHERE git_checked_at IS NOT NULL AND (cluster_id = $1 OR EXISTS (
 		SELECT FROM cluster_objects o JOIN clusters c ON c.name = o.content->'spec'->'target'->>'cluster'
 		WHERE o.cluster_id = s.cluster_id AND o.api_group = 'autoscaling.sartorproj.io' AND o.kind = 'Tailoring'
@@ -124,5 +119,13 @@ func checkMark(ctx context.Context, tx pgx.Tx, session Session, held string) (en
 	if err != nil {
 		return false, err
 	}
-	return ended, setState(ctx, tx, cluster, ProblemDatabaseRestored, restoredMessage)
+	if err := setState(ctx, tx, cluster, ProblemDatabaseRestored, restoredMessage); err != nil {
+		return false, err
+	}
+	issued, ok := issuedAt(key, cluster, held)
+	if !ok || newest == nil || !issued.After(*newest) {
+		return false, nil
+	}
+	// After what other clusters have, because a request locks its session last.
+	return signin.EndRestored(ctx, tx, session.Cluster, issued)
 }

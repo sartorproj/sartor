@@ -48,7 +48,7 @@ To see what Sartor would save before you install it, run the read-only [`sartor 
 ### Prerequisites
 
 - Kubernetes cluster (v1.11.3+)
-- Prometheus or VictoriaMetrics with cAdvisor container metrics (kube-state-metrics recommended), or [ClickHouse](docs/configuration.md#clickhouse) with metrics from the OpenTelemetry collector, also in ClickStack (HyperDX) or SigNoz
+- Prometheus or VictoriaMetrics with cAdvisor container metrics (kube-state-metrics recommended), or [ClickHouse](docs/configuration.md#clickhouse) with metrics from the OpenTelemetry collector, also in ClickStack (HyperDX) or SigNoz, or [Datadog](docs/datadog.md)
 - GitHub or GitLab repository access (only needed for Git write-back)
 - kubectl configured to access your cluster
 
@@ -116,6 +116,7 @@ spec:
 - [GPUs](docs/gpu.md) - How GPUs are used, and which nodes can go
 - [Nodes That Can't Be Removed](docs/consolidation.md) - What keeps Karpenter or the Cluster Autoscaler from removing nodes, and what they cost
 - [Configuration Reference](docs/configuration.md)
+- [Messages](docs/messages.md) - Set up Slack and Microsoft Teams
 - [Developing Integrations](docs/developing-integrations.md) - Add a service for messages, alerts, logs or metrics
 - [Target Kinds](docs/target-kinds.md) - Resources of operators, and definitions for your own kinds
 - [Recommendation Strategies](docs/recommendation-strategies.md) - Percentile, DSP and ARIMA strategies
@@ -256,7 +257,7 @@ With `--mcp-allow-writes`, an eighth tool writes recommendations to Git:
 
 With [`--enable-analysis`](docs/agent.md#recommendations), all tools cover every cluster with an agent, and each item says which `cluster` its Tailoring is in. `list_tailorings`, `get_tailoring` and `get_gpu_report` then also have the argument `cluster`. An [API key for some clusters](docs/database.md#api-keys) sees and changes only these.
 
-**Filters.** Every Tailoring is one workload, and its `spec.target.cluster` names the cluster the workload runs in (the value of the Atelier's `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute`), so the filters select workloads across all clusters whose Tailorings this server can read. They are combined with AND:
+**Filters.** Every Tailoring is one workload, and its `spec.target.cluster` names the cluster the workload runs in (the value of the Atelier's `prometheus.clusterLabel`, `metricsSource.clickhouse.clusterAttribute` or `metricsSource.datadog.clusterTag`), so the filters select workloads across all clusters whose Tailorings this server can read. They are combined with AND:
 
 | Filter | Matches | Syntax |
 |--------|---------|--------|
