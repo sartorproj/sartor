@@ -30,18 +30,14 @@ bash scripts/look.sh                    # lists the contexts, and stops
 bash scripts/look.sh --context CONTEXT  # looks at one cluster
 ```
 
-Ask which context is the right one before the second command, also if there is only one. Repeat its server address, so that the user can recognize the cluster. Two contexts with a local address (for example `127.0.0.1` or `localhost`) can lead to the same cluster. The script prints the UID of the namespace `kube-system`, which is the same for one cluster. If the user thinks differently, or a fact doesn't fit what they said, stop and ask.
-
-The permissions list also says who the user is signed in as, which is what an admin needs to grant rights. For that, cluster roles are part of it, so in practice it usually means cluster-admin. That's the user's decision, not yours to suggest workarounds for.
-
-The user runs the commands that you give them for secrets in their own terminal. That terminal may need the same `KUBECONFIG` as yours. Say so when you give a command.
+Ask which context is the right one before the second command, also if there is only one. Repeat its server address, so that the user can recognize the cluster. Two contexts can be the same cluster. If the addresses are alike or local, compare the UID that the script prints. If something doesn't fit what the user said, stop and ask.
 
 **Stop and talk to the user if:**
 
 | You see | Then |
 |---------|------|
 | The user doesn't recognize the cluster, or the facts don't fit | Don't go on. Ask for the right context |
-| A permission is `no` | Say which. Somebody who has it can run the install, or grant it. Don't try anyway |
+| A permission is `no` | Say which, and as whom the user is signed in. An admin can run the install, or grant the rights, which in practice are those of `cluster-admin`. Offer to prepare the values. Don't try anyway |
 | Sartor is already there | Never install a second one. Go to [an installation that exists](#an-installation-that-exists) |
 | The cluster can't be reached | Say so. Don't try another context instead |
 
@@ -69,7 +65,7 @@ done
 
    Without the right to do this, or for metrics outside the cluster, leave it to the check in step 4.
 
-2. **Write `sartor-values.yaml`** in the current working directory (not in the directory of this skill) from the [smallest installation](references/settings.md#smallest-installation). It has no secrets and can be kept in Git. Show the change to it before an upgrade is applied; writing the file isn't applying it.
+2. **Write `sartor-values.yaml`** in the current working directory (not in the directory of this skill) from the [smallest installation](references/settings.md#smallest-installation). It has no secrets and can be kept in Git.
 3. **If the metrics need a login,** the user [stores it](#secrets) first.
 4. **Try it without changing anything:**
 
@@ -94,7 +90,7 @@ kubectl --context CONTEXT get pods -n sartor-system
 kubectl --context CONTEXT exec -n sartor-system deploy/sartor-server -- /server clusters list
 ```
 
-All pods run — short jobs say `Completed`, that's fine — and the cluster is `connected` without a problem. Before that, `clusters list` says `waiting`, and the agent's log says that it isn't registered yet. Both are normal. Repeat the command for up to three minutes, and don't create a bootstrap token for this. Errors at the very start, such as "Database is not ready" or a first scan without rights, go away by themselves within a moment. If not, read the log of that pod, and [what can be wrong](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#when-the-agent-does-not-connect).
+All pods run, or are `Completed` if they belong to a job, and the cluster is `connected` without a problem. Before that, `clusters list` says `waiting`, and the agent's log says that it isn't registered yet. Both are normal. Repeat the command for up to three minutes, and don't create a bootstrap token for this. Errors at the very start, such as "Database is not ready" or a first scan without rights, go away by themselves within a moment. If not, read the log of that pod, and [what can be wrong](https://github.com/sartorproj/sartor/blob/main/docs/agent.md#when-the-agent-does-not-connect).
 
 **Show the user the result.** They run this and open <http://localhost:5173>:
 
@@ -119,7 +115,7 @@ kubectl --context CONTEXT exec -n sartor-system deploy/sartor-ui -- wget -q -O- 
 
 | `state` | Means |
 |---------|-------|
-| `connected` | It works. For Slack this only means that the token is accepted — it doesn't say that the app is in the channel |
+| `connected` | It works. For Slack, only that the token is accepted |
 | `notChecked` | It is set up, and nobody knows yet. [Test it](references/integrations.md#test), or wait for the first alert |
 | `failed` | `message` says why |
 | `notConfigured` | The variable didn't arrive. Is the key in the Secret, and was the server restarted? |
@@ -134,7 +130,7 @@ The user runs this **in a terminal of their own**, not through you. It asks for 
 bash scripts/set-secret.sh --context CONTEXT -n sartor-system SECRET KEY [KEY...]
 ```
 
-Give them the full path of the script and the finished command. Then wait until they say that it is done, and check only the names of the keys with `scripts/look.sh`.
+Give them the full path of the script and the finished command, with the same `KUBECONFIG` if you use one. Then wait until they say that it is done, and check only the names of the keys with `scripts/look.sh`.
 
 If they use a secret manager, such as External Secrets, Sealed Secrets or Vault, it creates the same Secret with the same keys. Suggest that when the cluster is managed from Git. Never put a Secret into Git unencrypted.
 

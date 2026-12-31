@@ -1,37 +1,7 @@
-agent.collectKargo.enabled	the chart values of the integrations
-agent.logs.enabled	the chart values of the integrations
-agent.logs.namespaces	the chart values of the integrations
-agent.record.changes	the chart values of the integrations
-agent.record.config	the chart values of the integrations
---allow-no-admin	sartor#118
+# What the skill names and what isn't merged yet: the name, a tab, and the change it comes with.
+# The tests fail as soon as something here exists, so this is empty when all of it is merged.
 --allow-pod-logs	sartor#138
-/api/v2/alert-receivers/alertmanager	sartor#122
-/api/v2/alert-receivers	sartor#122
-/api/v2/alert-routes/$name	sartor#122
-/api/v2/alert-routes/$name/test	sartor#122
-/api/v2/alert-routes/$route	sartor#122
-/api/v2/alerts/ID	sartor#140
-/api/v2/integrations/$id/test	sartor#122
-/api/v2/integrations/ID	sartor#122
-/api/v2/messages	sartor#122
 --collect-kargo	sartor#134
-https://github.com/sartorproj/sartor/blob/main/docs/agent.md#kargo	sartor#134
-https://github.com/sartorproj/sartor/blob/main/docs/agent.md#logs-for-alerts	sartor#138
-https://github.com/sartorproj/sartor/blob/main/docs/agent.md#recorded-changes	sartor#135
-https://github.com/sartorproj/sartor/blob/main/docs/alertmanager.md	sartor#129
-https://github.com/sartorproj/sartor/blob/main/docs/alertmanager.md#setup	sartor#129
-https://github.com/sartorproj/sartor/blob/main/docs/alerts.md#routes	sartor#140
-https://github.com/sartorproj/sartor/blob/main/docs/datadog.md#metrics	sartor#128
-https://github.com/sartorproj/sartor/blob/main/docs/datadog.md	sartor#128
-https://github.com/sartorproj/sartor/blob/main/docs/incident-io.md	sartor#132
-https://github.com/sartorproj/sartor/blob/main/docs/messages.md#microsoft-teams	sartor#127
-https://github.com/sartorproj/sartor/blob/main/docs/messages.md#slack	sartor#127
-https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md	sartor#132
-https://github.com/sartorproj/sartorproj-helm#argo-cd	sartorproj-helm#22
-integrations.existingSecret	sartorproj-helm#22
-metrics.credentialsSecret	sartorproj-helm#22
-metrics.type	sartorproj-helm#22
-metrics.url	sartorproj-helm#22
 --pod-log-namespaces	sartor#138
 --public-url	sartor#140
 --record-changes	sartor#135
@@ -51,6 +21,26 @@ SARTOR_PAGERDUTY_SIGNING_SECRET	sartor#132
 SARTOR_SLACK_BOT_TOKEN	sartor#127
 SARTOR_SLACK_CHANNEL	sartor#127
 SARTOR_TEAMS_WEBHOOK_URL	sartor#127
+agent.collectKargo.enabled	the chart values of the integrations
+agent.logs.enabled	the chart values of the integrations
+agent.logs.namespaces	the chart values of the integrations
+agent.record.changes	the chart values of the integrations
+agent.record.config	the chart values of the integrations
+https://github.com/sartorproj/sartor/blob/main/docs/agent.md#kargo	sartor#134
+https://github.com/sartorproj/sartor/blob/main/docs/agent.md#logs-for-alerts	sartor#138
+https://github.com/sartorproj/sartor/blob/main/docs/agent.md#recorded-changes	sartor#135
+https://github.com/sartorproj/sartor/blob/main/docs/alertmanager.md	sartor#129
+https://github.com/sartorproj/sartor/blob/main/docs/alertmanager.md#setup	sartor#129
+https://github.com/sartorproj/sartor/blob/main/docs/alerts.md#routes	sartor#140
+https://github.com/sartorproj/sartor/blob/main/docs/datadog.md	sartor#128
+https://github.com/sartorproj/sartor/blob/main/docs/datadog.md#metrics	sartor#128
+https://github.com/sartorproj/sartor/blob/main/docs/incident-io.md	sartor#132
+https://github.com/sartorproj/sartor/blob/main/docs/messages.md#microsoft-teams	sartor#127
+https://github.com/sartorproj/sartor/blob/main/docs/messages.md#slack	sartor#127
+https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md	sartor#132
+https://github.com/sartorproj/sartorproj-helm#argo-cd	sartorproj-helm#22
+integrations.existingSecret	sartorproj-helm#22
+metrics.credentialsSecret	sartorproj-helm#22
+metrics.type	sartorproj-helm#22
+metrics.url	sartorproj-helm#22
 server.publicUrl	the chart values of the integrations
-# The tests fail as soon as something here exists, so this is empty when all of it is merged.
-# What the skill names and what isn't merged yet: the name, a tab, and the change it comes with.
