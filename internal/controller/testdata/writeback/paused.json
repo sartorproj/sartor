@@ -4,7 +4,7 @@
     "log": [
       "\"level\"=0 \"msg\"=\"Reconciling Tailoring\" \"name\"=\"web\" \"namespace\"=\"apps\"",
       "\"msg\"=\"Failed to get usage history\" \"error\"=\"unexpected result type: model.Vector\"",
-      "\"level\"=0 \"msg\"=\"Tailoring is paused, skipping Cut creation\""
+      "\"level\"=0 \"msg\"=\"Tailoring is paused, skipping the pull request\""
     ],
     "queries": 11,
     "requeue": "6h0m0s",
@@ -54,7 +54,7 @@
         },
         {
           "lastTransitionTime": "\u003cnow\u003e",
-          "message": "Tailoring is paused, recommendations calculated but no Cut created",
+          "message": "Tailoring is paused, recommendations calculated but no pull request opened",
           "reason": "Paused",
           "status": "True",
           "type": "Ready"
