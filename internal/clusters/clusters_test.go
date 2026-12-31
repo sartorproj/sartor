@@ -151,7 +151,7 @@ func TestStore_Create(t *testing.T) {
 	f.exec("INSERT INTO clusters (name) VALUES ('history')")
 	require.NoError(t, f.Create(t.Context(), "history", creator), "it goes on with its history")
 	c := f.cluster("shop")
-	assert.Equal(t, Cluster{Name: "shop", Capabilities: []string{}, Collectors: []Collector{}, Problems: []Problem{}}, c)
+	assert.Equal(t, Cluster{Name: "shop", Capabilities: []string{}, Collectors: []Collector{}, Problems: []Problem{}, Metrics: Metrics{Source: MetricsAuto}}, c)
 
 	require.NoError(t, f.Remove(t.Context(), "history", creator))
 	require.ErrorIs(t, f.Remove(t.Context(), "history", creator), ErrUnknown)
@@ -574,9 +574,9 @@ func TestStore_Objects(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[agentlink.Key][]byte{a.Key: a.Hash}, hashes, "each cluster has its own")
 
-	require.NoError(t, f.SetCollectors(t.Context(), s, []Collector{{Capability: "collector.deployments/v1", Group: "apps", Kind: "Deployment", State: CollectorActive, Count: 1}}))
+	require.NoError(t, f.SetReport(t.Context(), s, Report{Collectors: []Collector{{Capability: "collector.deployments/v1", Group: "apps", Kind: "Deployment", State: CollectorActive, Count: 1}}}))
 	assert.Equal(t, int64(1), f.cluster("shop").Collectors[0].Count)
-	require.NoError(t, f.SetCollectors(t.Context(), s, nil))
+	require.NoError(t, f.SetReport(t.Context(), s, Report{}))
 	assert.Empty(t, f.cluster("shop").Collectors)
 
 	broken := newObject("c", "1")

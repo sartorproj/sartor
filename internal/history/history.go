@@ -35,10 +35,10 @@ import (
 // Workload identifies a workload. Its cluster is always set.
 type Workload autoscalingv1alpha1.TargetIdentity
 
-// In returns the workload i in its cluster: the one it names, or ownCluster,
-// the one Sartor runs in.
-func In(ownCluster string, i autoscalingv1alpha1.TargetIdentity) Workload {
-	i.Cluster = cmp.Or(i.Cluster, ownCluster)
+// In returns the workload i in its cluster: the one it names, or cluster, the one
+// its Tailoring is in.
+func In(cluster string, i autoscalingv1alpha1.TargetIdentity) Workload {
+	i.Cluster = cmp.Or(i.Cluster, cluster)
 	return Workload(i)
 }
 
@@ -51,20 +51,23 @@ type Change struct {
 	Workload Workload
 	// Tailoring is the Tailoring it was opened for.
 	Tailoring types.NamespacedName
-	Record    autoscalingv1alpha1.ChangeRecord
+	// TailoringCluster is the cluster the Tailoring is in. It is empty for that
+	// of Sartor when it was saved before there were agents.
+	TailoringCluster string
+	Record           autoscalingv1alpha1.ChangeRecord
 }
 
-// PointsOf returns the points in the status of t and the workload they are about.
-// It returns none when that workload isn't known.
-func PointsOf(t *autoscalingv1alpha1.Tailoring, ownCluster string) (Workload, []Point) {
+// PointsOf returns the points in the status of t, which is in cluster, and the
+// workload they are about. It returns none when that workload isn't known.
+func PointsOf(t *autoscalingv1alpha1.Tailoring, cluster string) (Workload, []Point) {
 	if engine.AnalysisTargetUnknown(t) {
 		return Workload{}, nil
 	}
-	return In(ownCluster, observedTarget(t)), t.Status.RecommendationHistory
+	return In(cluster, observedTarget(t)), t.Status.RecommendationHistory
 }
 
-// ChangesOf returns the pull requests in the status of t.
-func ChangesOf(t *autoscalingv1alpha1.Tailoring, ownCluster string) []Change {
+// ChangesOf returns the pull requests in the status of t, which is in cluster.
+func ChangesOf(t *autoscalingv1alpha1.Tailoring, cluster string) []Change {
 	changes := make([]Change, 0, len(t.Status.Changes))
 	tailoring := types.NamespacedName{Namespace: t.Namespace, Name: t.Name}
 	for _, record := range t.Status.Changes {
@@ -73,7 +76,8 @@ func ChangesOf(t *autoscalingv1alpha1.Tailoring, ownCluster string) []Change {
 			target = *record.Target
 		}
 		changes = append(changes, Change{
-			ID: changeID(tailoring, &record, ownCluster), Workload: In(ownCluster, target), Tailoring: tailoring, Record: record,
+			ID: changeID(tailoring, &record, cluster), Workload: In(cluster, target), Record: record,
+			Tailoring: tailoring, TailoringCluster: cluster,
 		})
 	}
 	return changes
@@ -87,10 +91,10 @@ func observedTarget(t *autoscalingv1alpha1.Tailoring) autoscalingv1alpha1.Target
 }
 
 // changeID is the same wherever the record is read from.
-func changeID(tailoring types.NamespacedName, record *autoscalingv1alpha1.ChangeRecord, ownCluster string) string {
+func changeID(tailoring types.NamespacedName, record *autoscalingv1alpha1.ChangeRecord, cluster string) string {
 	pullRequest := record.PRUrl
 	if pullRequest == "" {
-		pullRequest = ownCluster + "#" + strconv.Itoa(record.PRNumber)
+		pullRequest = cluster + "#" + strconv.Itoa(record.PRNumber)
 	}
 	sum := sha256.Sum256([]byte(tailoring.String() + "\n" + pullRequest))
 	return hex.EncodeToString(sum[:16])

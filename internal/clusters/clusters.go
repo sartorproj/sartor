@@ -76,6 +76,7 @@ type Cluster struct {
 	TokenExpiresAt *time.Time
 	Objects        int
 	Problems       []Problem
+	Metrics        Metrics
 }
 
 // Collector says how an agent reads one kind of object.
@@ -170,6 +171,11 @@ const (
 	ProblemDuplicateAgents ProblemCode = "duplicateAgents"
 	// ProblemAgentTooOld: the agent is older than the server supports.
 	ProblemAgentTooOld ProblemCode = "agentTooOld"
+	// ProblemControllerRunning: a controller in the cluster analyzes the
+	// Tailorings, so the server doesn't.
+	ProblemControllerRunning ProblemCode = "controllerRunning"
+	// ProblemControllerUnknown: the agent can't tell whether there is one.
+	ProblemControllerUnknown ProblemCode = "controllerUnknown"
 )
 
 // Problem is something that went wrong with the agent of a cluster.
@@ -222,8 +228,10 @@ func create(ctx context.Context, tx pgx.Tx, name string, by actor.Actor) (create
 }
 
 // problemsShown is how long a problem is shown after it was last seen. Agents
-// that take the connection from each other are seen again within minutes.
-const problemsShown = `CASE code WHEN 'duplicateAgents' THEN interval '1 hour' ELSE interval '7 days' END`
+// that take the connection from each other are seen again within minutes. Those
+// about a controller are removed when they are over.
+const problemsShown = `CASE WHEN code = 'duplicateAgents' THEN interval '1 hour'
+	WHEN code IN ('controllerRunning', 'controllerUnknown') THEN interval '100 years' ELSE interval '7 days' END`
 
 // List returns the clusters that have, or will have, an agent, by name.
 func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
@@ -233,7 +241,8 @@ func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
 			collectors, problems []byte
 		)
 		err := rows.Scan(&c.Name, &c.UID, &c.RegisteredAt, &c.Transport, &c.Version, &c.KubernetesVersion, &c.Capabilities,
-			&collectors, &c.ConnectedAt, &c.LastSeenAt, &c.ClosedAt, &c.SnapshotAt, &c.CertificateExpiresAt, &c.TokenExpiresAt, &c.Objects, &problems)
+			&collectors, &c.ConnectedAt, &c.LastSeenAt, &c.ClosedAt, &c.SnapshotAt, &c.CertificateExpiresAt, &c.TokenExpiresAt, &c.Objects, &problems,
+			&c.Metrics.Source, &c.Metrics.Label, &c.Metrics.CheckedAt, &c.Metrics.Error)
 		if err != nil {
 			return err
 		}
@@ -246,7 +255,8 @@ func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
 		(SELECT max(expires_at) FROM agent_tokens WHERE cluster_id = a.cluster_id AND used_at IS NULL AND revoked_at IS NULL),
 		(SELECT count(*) FROM cluster_objects WHERE cluster_id = a.cluster_id),
 		(SELECT COALESCE(jsonb_agg(jsonb_build_object('code', code, 'message', message, 'count', count, 'firstAt', first_at, 'lastAt', last_at)
-			ORDER BY last_at DESC), '[]') FROM agent_problems WHERE cluster_id = a.cluster_id AND last_at > now() - `+problemsShown+`)
+			ORDER BY last_at DESC), '[]') FROM agent_problems WHERE cluster_id = a.cluster_id AND last_at > now() - `+problemsShown+`),
+		a.metrics_source, a.metrics_label, a.metrics_checked_at, a.metrics_error
 		FROM agents a JOIN clusters c ON c.id = a.cluster_id ORDER BY c.name`)
 	return list, err
 }

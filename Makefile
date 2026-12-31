@@ -230,22 +230,22 @@ PLATFORMS ?= linux/amd64,linux/arm64
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	- $(CONTAINER_TOOL) buildx create --name sartorproj-builder
 	$(CONTAINER_TOOL) buildx use sartorproj-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(DOCKER_BUILD_ARGS) --tag ${IMG} -f Dockerfile .
-	- $(CONTAINER_TOOL) buildx rm sartorproj-builder
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(DOCKER_BUILD_ARGS) --tag ${IMG} -f Dockerfile . || status=$$?; \
+		$(CONTAINER_TOOL) buildx rm sartorproj-builder || true; exit $${status:-0}
 
 .PHONY: docker-buildx-server
 docker-buildx-server: ## Build and push docker image for the API server for cross-platform support
 	- $(CONTAINER_TOOL) buildx create --name sartorproj-builder
 	$(CONTAINER_TOOL) buildx use sartorproj-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(DOCKER_BUILD_ARGS) --tag ${SERVER_IMG} -f Dockerfile.server .
-	- $(CONTAINER_TOOL) buildx rm sartorproj-builder
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(DOCKER_BUILD_ARGS) --tag ${SERVER_IMG} -f Dockerfile.server . || status=$$?; \
+		$(CONTAINER_TOOL) buildx rm sartorproj-builder || true; exit $${status:-0}
 
 .PHONY: docker-buildx-agent
 docker-buildx-agent: ## Build and push docker image for the agent for cross-platform support
 	- $(CONTAINER_TOOL) buildx create --name sartorproj-builder
 	$(CONTAINER_TOOL) buildx use sartorproj-builder
 	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(DOCKER_BUILD_ARGS) --tag ${AGENT_IMG} -f Dockerfile.agent . || status=$$?; \
-		$(CONTAINER_TOOL) buildx rm sartorproj-builder; exit $${status:-0}
+		$(CONTAINER_TOOL) buildx rm sartorproj-builder || true; exit $${status:-0}
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.

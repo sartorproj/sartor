@@ -17,11 +17,13 @@ limitations under the License.
 package apiv2
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 func (h *handler) GetHistory(ctx context.Context, r GetHistoryRequestObject) (GetHistoryResponseObject, error) {
@@ -56,7 +58,7 @@ func (h *handler) GetHistory(ctx context.Context, r GetHistoryRequestObject) (Ge
 		return nil, notFound("There is no Tailoring and no history of " + p.String())
 	}
 	for i := range items {
-		if of, points := history.PointsOf(&items[i], h.Cluster); of == workload {
+		if of, points := history.PointsOf(&items[i], store.ClusterOf(&items[i])); of == workload {
 			saved = history.MergePoints(saved, points)
 		}
 	}
@@ -112,7 +114,7 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 		}
 	}
 	for _, c := range changes {
-		list.Items = append(list.Items, changeOf(c))
+		list.Items = append(list.Items, h.changeOf(c))
 	}
 	return list, nil
 }
@@ -126,7 +128,7 @@ func (h *handler) changes(ctx context.Context, q history.ChangeQuery) ([]history
 	}
 	var changes []history.Change
 	for i := range items {
-		for _, c := range history.ChangesOf(&items[i], h.Cluster) {
+		for _, c := range history.ChangesOf(&items[i], store.ClusterOf(&items[i])) {
 			// The database can be behind the status, so it is not asked about any
 			// of these, also not about those that don't match.
 			q.Except = append(q.Except, c.ID)
@@ -146,14 +148,21 @@ func (h *handler) changes(ctx context.Context, q history.ChangeQuery) ([]history
 	return changes[:min(len(changes), q.Limit)], nil
 }
 
-func changeOf(c history.Change) Change {
+func (h *handler) changeOf(c history.Change) Change {
 	r := c.Record
-	return Change{
-		ID: c.ID, Workload: identityOf(c.Workload), Tailoring: service.TailoringRef{Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name},
+	change := Change{
+		ID: c.ID, Workload: identityOf(c.Workload),
+		Tailoring: service.TailoringRef{
+			Cluster: cmp.Or(c.TailoringCluster, h.Cluster), Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name,
+		},
 		Provider: optional(r.Provider), Number: r.PRNumber, URL: optional(r.PRUrl), State: ChangeState(r.State),
 		CreatedAt: r.CreatedAt.UTC(), MergedAt: timeOf(r.MergedAt), MergeCommit: optional(r.MergeCommitSHA), RolledOutAt: timeOf(r.RolledOutAt),
 		Replicas: r.Replicas, PodSecondsPerDay: r.PodSecondsPerDay,
 		Before: append([]NamedResources{}, r.Before...), Written: append([]NamedResources{}, r.Written...),
-		Verification: r.Verification,
+		Baseline: filled(r.Baseline), Verification: r.Verification,
 	}
+	if w := r.BaselineWindow; w != nil {
+		change.BaselineWindow = optional(w.Duration.String())
+	}
+	return change
 }

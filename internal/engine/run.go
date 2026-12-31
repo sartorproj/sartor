@@ -30,7 +30,6 @@ import (
 	"github.com/sartorproj/sartor/internal/analysis"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
-	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/workload"
 )
@@ -120,10 +119,7 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	}
 	clearNotReady(t, ReasonAtelierNotFound)
 
-	source, err := factory.New(ctx, e.Cluster, atelier, e.ControllerNamespace, factory.Options{
-		// Without the Kubernetes API, ownership always comes from kube-state-metrics.
-		OwnerJoinOnly: e.metricsOnly(),
-	})
+	source, err := e.metricsSource(ctx, atelier)
 	if err != nil {
 		logger.Error(err, "Failed to create metrics client")
 		reason, message := metricsSourceFailure(atelier, err)

@@ -98,6 +98,9 @@ func (e *Engine) readWorkload(
 	if err != nil {
 		return nil, nil, err
 	}
+	if e.MetricsCluster != nil {
+		target.Metrics.Cluster = e.MetricsCluster(target.Metrics.Cluster)
+	}
 	var view *analysis.WorkloadView
 	if e.metricsOnly() {
 		view, err = workload.ReadFromMetrics(ctx, promClient, t.TargetNamespace(), target.Metrics)

@@ -62,6 +62,7 @@ const (
 	SkipOwnerTargeted    = "ownerTargeted"
 	SkipOverridden       = "resourcesOverridden"
 	SkipImmutable        = "targetImmutable"
+	SkipRecommendOnly    = "recommendOnly"
 )
 
 // Results of one workload of apply_recommendations.
@@ -88,6 +89,27 @@ type ApplyOptions struct {
 	NewGitProvider engine.GitProviderFactory
 	// Audit records every workload that is written. Nil records nothing.
 	Audit *audit.Log
+}
+
+// WriteChecker is a store.Store that can refuse that recommendations for its
+// Tailorings are written to Git, with a *RecommendOnlyError.
+type WriteChecker interface {
+	CheckWrites(ctx context.Context) error
+}
+
+// RecommendOnlyError says that the server analyzes a cluster without writing to Git.
+type RecommendOnlyError struct{ Cluster string }
+
+func (e *RecommendOnlyError) Error() string {
+	return fmt.Sprintf("the server analyzes the Tailorings of the cluster %s and can only recommend for now: it doesn't write to Git", e.Cluster)
+}
+
+// checkWrites returns a *RecommendOnlyError when nothing can be applied.
+func (s *Service) checkWrites(ctx context.Context) error {
+	if checker, ok := s.Store.(WriteChecker); ok {
+		return checker.CheckWrites(ctx)
+	}
+	return nil
 }
 
 func (o *ApplyOptions) engine(s *Service) *engine.Engine {
@@ -286,6 +308,9 @@ func (s *Service) Apply(
 ) (ApplyResult, error) {
 	items, err := s.listMatchingTailorings(ctx, f)
 	if err != nil {
+		return ApplyResult{}, err
+	}
+	if err := s.checkWrites(ctx); err != nil {
 		return ApplyResult{}, err
 	}
 	atelier, err := s.Atelier(ctx)

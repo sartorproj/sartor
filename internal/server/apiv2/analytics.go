@@ -18,15 +18,18 @@ package apiv2
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 const (
@@ -87,7 +90,11 @@ func (h *handler) GetFleet(ctx context.Context, r GetFleetRequestObject) (GetFle
 		}
 		q.Window = service.FleetWindows[i]
 	}
-	report, err := h.Service.Fleet(ctx, q)
+	ask := h.Service.Fleet
+	if h.Fleet != nil {
+		ask = h.fleetChart
+	}
+	report, err := ask(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -121,16 +128,11 @@ func (h *handler) containerQuery(
 	if err != nil {
 		return service.ContainerQuery{}, &auth.Problem{Status: http.StatusConflict, Code: auth.CodeNotAnalyzed, Detail: err.Error()}
 	}
-	// The metrics know the cluster by the name in the Tailoring. When it has
-	// none, they are not asked about a cluster.
-	t, err := h.Service.Tailoring(ctx, found.tailoring.Namespace, found.tailoring.Name)
-	if missing := new(service.NotFoundError); errors.As(err, &missing) {
-		return service.ContainerQuery{}, notFound(err.Error())
-	}
+	source, label, err := h.usageOf(ctx, found)
 	if err != nil {
 		return service.ContainerQuery{}, err
 	}
-	pods.Cluster = t.Spec.Target.Cluster
+	pods.Cluster = label
 	q, err := service.NewContainerQuery(service.ContainerRequest{
 		Namespace: found.Namespace, Kind: found.Kind, Name: found.Name, ContainerName: container,
 		ResourceType: string(resource), Window: value(window, ""),
@@ -138,7 +140,36 @@ func (h *handler) containerQuery(
 	if err != nil {
 		return service.ContainerQuery{}, invalid(err.Error())
 	}
+	q.Source = source
 	return q, nil
+}
+
+// usageOf returns where the usage of a workload is read from, or nil for the
+// backend of the Atelier, and what that calls its cluster.
+func (h *handler) usageOf(ctx context.Context, found managed) (metrics.Source, string, error) {
+	if h.Fleet != nil {
+		view, err := h.Fleet.View(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		if view.OwnHere || store.ClusterOf(found.tailoring) != h.Cluster {
+			atelier, err := h.Service.Atelier(ctx)
+			if err != nil {
+				return nil, "", err
+			}
+			return h.Fleet.Metrics(ctx, atelier, view, found.Cluster)
+		}
+	}
+	// A controller analyzes it. The metrics know the cluster by the name in the
+	// Tailoring. When it has none, they are not asked about a cluster.
+	t, err := h.Service.Tailoring(ctx, found.tailoring.Namespace, found.tailoring.Name)
+	if apierrors.IsNotFound(err) {
+		return nil, "", notFound(err.Error())
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return nil, t.Spec.Target.Cluster, nil
 }
 
 func (h *handler) GetMetrics(ctx context.Context, r GetMetricsRequestObject) (GetMetricsResponseObject, error) {

@@ -39,6 +39,8 @@ const (
 	defaultPoll = 10 * time.Second
 	minBackoff  = 10 * time.Second
 	maxBackoff  = 10 * time.Minute
+	// releaseRetry is how often a job is given back while the database is away.
+	releaseRetry = time.Second
 )
 
 // Kind is a job that is repeated.
@@ -71,7 +73,19 @@ type Lease struct {
 	attempt int64
 	// failures is the number of failed runs before this one.
 	failures int
+	// version is that of the job when this run began.
+	version string
+	next    *time.Duration
+
+	// Key says what the job is about, and Cluster is the cluster it needs. Only
+	// jobs of a Pool have them.
+	Key     string
+	Cluster int64
 }
+
+// RunAgainIn sets the time from the end of this run to the next one, if it
+// succeeds. Without it, that is Kind.Every.
+func (l *Lease) RunAgainIn(d time.Duration) { l.next = &d }
 
 // InTx runs fn in a transaction, unless another server has taken over the job.
 func (l *Lease) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -115,22 +129,46 @@ func (r *Runner) runDue(ctx context.Context, kinds []Kind) error {
 		if lease == nil {
 			continue
 		}
-		next := kind.Every
-		switch err := run(ctx, kind, lease); {
-		case err == nil:
-			lease.failures = 0
-		case ctx.Err() != nil:
-			next = 0 // This server stops. Another one can start over at once.
-		default:
-			r.log.Error(err, "Job failed", "kind", kind.Name, "failuresInARow", lease.failures+1)
-			next = backoff(lease.failures, kind.Every)
-			lease.failures++
-		}
-		if err := lease.release(ctx, next); err != nil && !errors.Is(err, ErrLeaseLost) {
+		if err := r.do(ctx, kind, lease); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// do runs a job and sets when it is due again.
+func (r *Runner) do(ctx context.Context, kind Kind, lease *Lease) error {
+	next := kind.Every
+	switch err := run(ctx, kind, lease); {
+	case err == nil:
+		lease.failures = 0
+		if lease.next != nil {
+			next = *lease.next
+		}
+	case ctx.Err() != nil:
+		next = 0 // This server stops. Another one can start over at once.
+	case errors.Is(err, ErrLeaseLost):
+		r.log.Info("Another server has the job now, or it was removed", "kind", kind.Name, "key", lease.Key)
+		return nil
+	default:
+		r.log.Error(err, "Job failed", "kind", kind.Name, "key", lease.Key, "failuresInARow", lease.failures+1)
+		next = backoff(lease.failures, kind.Every)
+		lease.failures++
+	}
+	for {
+		err := lease.release(ctx, next)
+		if errors.Is(err, ErrLeaseLost) {
+			return nil
+		}
+		if !errors.Is(err, database.ErrUnavailable) || ctx.Err() != nil {
+			return err
+		}
+		// Otherwise nobody could do the job until its time is over.
+		select {
+		case <-ctx.Done():
+		case <-time.After(releaseRetry):
+		}
+	}
 }
 
 func run(ctx context.Context, kind Kind, lease *Lease) (err error) {
@@ -173,8 +211,8 @@ func (l *Lease) release(ctx context.Context, next time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	changed, err := l.db.Exec(ctx,
-		"UPDATE jobs SET leased_until = NULL, run_at = now() + $3, failures = $4 WHERE id = $1 AND attempt = $2",
-		l.id, l.attempt, next, l.failures)
+		`UPDATE jobs SET leased_until = NULL, failures = $4, run_at = CASE WHEN version = $5 THEN now() + $3 ELSE now() END
+			WHERE id = $1 AND attempt = $2`, l.id, l.attempt, next, l.failures, l.version)
 	if err == nil && changed == 0 {
 		return ErrLeaseLost
 	}

@@ -152,7 +152,7 @@ func (h *Handler) mcpListRecommendations(applyEnabled bool) mcp.ToolHandlerFor[l
 		if err != nil {
 			return nil, nil, err
 		}
-		out.ApplyEnabled = applyEnabled
+		out.ApplyEnabled = out.ApplyEnabled && applyEnabled
 		return nil, out, nil
 	}
 }

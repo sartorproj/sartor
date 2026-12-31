@@ -53,7 +53,10 @@ There is no flag for it, since the arguments of a process are visible to others.
 | Webhooks | What waits is sent when the database is back |
 | History, changes, single clusters, audit events and webhooks in the API v2 | `503`. The other answers of the API v2 work, but only with a key from the Secret |
 | [Agents](agent.md) | Stay connected, and send again what wasn't stored |
-| The controller, analyses and pull requests | Aren't affected |
+| The controller, its analyses and pull requests | Aren't affected |
+| [Analyses on the server](agent.md#recommendations) | Wait until it is back. The last results can still be read |
+
+**When the database is replaced** by an empty one or by an older backup, the server creates the missing tables with the next request. API keys, clusters and history of the old one are gone.
 
 **Updates.** Update as usual. A migration only adds to the tables what the previous version can ignore, so replicas of both versions work during a rollout. A server that is too old for the tables stops with an error.
 

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -38,7 +39,8 @@ import (
 
 // TestSpecification asks for everything once with as much in it as possible.
 func TestSpecification(t *testing.T) {
-	c := newTester(t, Options{}, full(), prometheus(t), analyzed("east", "shop", "cart", "2"), tailoring("east", "shop", "new"))
+	c := newTester(t, Options{}, full(), atelier(prometheus(t)), balanced(), deployment("apps", "web"), deployment("apps", "gone"),
+		analyzed("east", "shop", "cart", "2"), tailoring("east", "shop", "new"))
 
 	rec := c.send(http.MethodGet, "/openapi.yaml")
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -51,12 +53,12 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 5)
+	assert.Len(t, info.Missing, 6)
 	assert.Equal(t, Caller{Role: "admin"}, info.Caller)
 
 	var clusters ClusterList
 	c.get("/clusters", &clusters)
-	assert.Equal(t, []Cluster{{Name: "east", Workloads: 2, LastAnalysis: &newest}, {Name: home, Own: true, Workloads: 1, LastAnalysis: &newest}}, clusters.Items)
+	assert.Equal(t, []Cluster{{Name: "east", Workloads: 2, LastAnalysis: &newest}, {Name: home, Own: true, Workloads: 1, OpenPullRequests: 1, LastAnalysis: &newest}}, clusters.Items)
 	var cluster Cluster
 	c.get("/clusters/east", &cluster)
 	assert.Equal(t, clusters.Items[0], cluster)
@@ -83,6 +85,10 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "steady", w.ProfileFit.Pattern)
 	assert.Equal(t, 3, w.PullRequest.Number)
 	assert.Len(t, w.Conditions, 3)
+	assert.Equal(t, "https://git.example/apps", w.WriteBack.Repository, "without credentials")
+	assert.Equal(t, "web.yaml", w.WriteBack.Path)
+	assert.Equal(t, "recommend", *w.FitProfileMode)
+	assert.Equal(t, int32(80), *w.FitProfileMinConfidence)
 
 	var rec2 Recommendation
 	c.get(webPath+"/recommendation", &rec2)
@@ -91,6 +97,10 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "Percentile", *rec2.Strategy)
 	assert.Equal(t, "168h0m0s", *rec2.AnalysisWindow)
 	assert.InDelta(t, 1.5, *rec2.EstimatedSaving.CPUCores, 1e-9)
+	assert.Equal(t, "300m", (*rec2.Usage)[0].P99CPU.String())
+	assert.Equal(t, "400Mi", (*rec2.Usage)[0].P95Memory.String())
+	assert.Equal(t, "300m", (*rec2.ConfidenceWindows)[0].Containers[0].P95CPU.String())
+	assert.Equal(t, int32(3), rec2.Runs.Complete)
 
 	var past History
 	c.get(webPath+"/history", &past)
@@ -113,6 +123,9 @@ func TestSpecification(t *testing.T) {
 	var changes ChangeList
 	c.get("/changes", &changes)
 	assert.Equal(t, []int{3, 2, 1}, numbers(changes.Items))
+	assert.Equal(t, "168h0m0s", *changes.Items[1].BaselineWindow)
+	assert.Equal(t, int32(1), *(*changes.Items[1].Baseline)[0].OOMKills)
+	assert.Nil(t, changes.Items[0].Baseline)
 	assert.Equal(t, home, changes.Items[0].Workload.Cluster)
 
 	var savings Savings
@@ -136,6 +149,60 @@ func TestSpecification(t *testing.T) {
 		require.Len(t, fleet.Events, 1)
 		assert.Equal(t, home, fleet.Events[0].Cluster)
 	}
+
+	c.scan()
+	var discovery Discovery
+	c.get("/discovery", &discovery)
+	require.Len(t, discovery.Items, 2)
+	assert.Equal(t, ClusterDiscovery{Cluster: "east", State: DiscoveryOff, Message: ptr.To("Only the cluster that Sartor runs in and clusters with an agent are scanned")}, discovery.Items[0])
+	assert.Equal(t, DiscoveryReady, discovery.Items[1].State)
+	assert.Equal(t, 2, discovery.Items[1].Totals.Workloads)
+	assert.NotNil(t, discovery.Items[1].Totals.Cost)
+	var found DiscoveredWorkloadList
+	c.get("/discovery/workloads", &found)
+	require.Len(t, found.Items, 2)
+	assert.Equal(t, "gone", found.Items[0].Name)
+	assert.Nil(t, found.Items[0].Tailoring)
+	assert.Equal(t, &service.TailoringRef{Cluster: home, Namespace: "apps", Name: "web"}, found.Items[1].Tailoring)
+	assert.NotNil(t, found.Items[0].Confidence)
+	var skipped SkippedWorkloadList
+	c.get("/discovery/skipped", &skipped)
+	assert.Empty(t, skipped.Items)
+
+	var profiles FitProfileList
+	c.get("/fit-profiles", &profiles)
+	require.Len(t, profiles.Items, 1)
+	assert.Equal(t, 1, profiles.Items[0].Workloads)
+	var profile FitProfile
+	c.get("/clusters/home/namespaces/apps/fit-profiles/balanced", &profile)
+	assert.Equal(t, profiles.Items[0], profile)
+	assert.Equal(t, map[string]any{"requestsBufferPercent": 20.0}, *profile.Parameters)
+	assert.True(t, profile.Validation.StrategyValid)
+	var strategies StrategyList
+	c.get("/strategies", &strategies)
+	require.NotEmpty(t, strategies.Items)
+	var strategy Strategy
+	c.get("/strategies/"+strategies.Items[0].Name, &strategy)
+	assert.Equal(t, strategies.Items[0], strategy)
+	assert.NotEmpty(t, strategy.ParametersSchema)
+	var settings Settings
+	c.get("/settings", &settings)
+	assert.Equal(t, "default", settings.Name)
+	assert.Equal(t, ptr.To("http://opencost.example"), settings.OpenCost.URL)
+	assert.Equal(t, ptr.To(false), settings.OpenCost.Connected)
+	assert.Nil(t, settings.ArgoCD.Connected)
+	require.NotNil(t, settings.TargetKinds)
+
+	var asked url.Values
+	answered := c.answered
+	c = newTester(t, Options{}, openCost(t, openCostAllocations, &asked))
+	c.answered = answered
+	var costs Costs
+	c.get("/costs", &costs)
+	assert.NotEmpty(t, costs.Items)
+	var now CurrentCosts
+	c.get("/costs/current", &now)
+	assert.NotEmpty(t, now.Nodes)
 
 	for path, item := range c.spec.Paths.Map() {
 		// These need a database: see TestWebhooks.
@@ -188,7 +255,7 @@ func TestRefusedRequests(t *testing.T) {
 		"/workloads?sort=cpu&sort=memory":                                      "sort",
 		"/workloads?conflicts=maybe":                                           "conflicts",
 		"/workloads?pageSize=0":                                                "pageSize",
-		"/workloads?pageSize=201":                                              "pageSize",
+		"/workloads?pageSize=1001":                                             "pageSize",
 		"/workloads?pageSize=many":                                             "pageSize",
 		"/changes?pageSize=0":                                                  "pageSize",
 		"/changes?state=draft":                                                 `state: "draft"`,

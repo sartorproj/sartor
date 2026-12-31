@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -70,7 +71,9 @@ func record(t *testing.T, db *database.DB, objs ...client.Object) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	job := history.NewRecorder(store.Kubernetes{Client: fakeClient(objs...)}, home, logr.Discard()).Job()
+	job := history.NewRecorder(func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+		return store.Kubernetes{Client: fakeClient(objs...)}.Tailorings(ctx, store.Filter{})
+	}, home, logr.Discard()).Job()
 	run := job.Run
 	job.Run = func(jobCtx context.Context, lease *jobs.Lease) error {
 		defer cancel()
@@ -83,6 +86,7 @@ func record(t *testing.T, db *database.DB, objs ...client.Object) {
 func fakeClient(objs ...client.Object) client.Client {
 	scheme := runtime.NewScheme()
 	_ = autoscalingv1alpha1.AddToScheme(scheme)
+	_ = clientgoscheme.AddToScheme(scheme)
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 }
 
@@ -103,7 +107,10 @@ func (brokenClient) List(context.Context, client.ObjectList, ...client.ListOptio
 type tester struct {
 	*testing.T
 	http.Handler
-	spec *openapi3.T
+	spec    *openapi3.T
+	service *service.Service
+	k8s     client.Client
+	handler *handler
 	// answered are the operations that succeeded.
 	answered map[string]bool
 }
@@ -122,7 +129,9 @@ func newTesterFor(t *testing.T, o Options, c client.Client) *tester {
 			o.Webhooks = webhook.NewStore(o.Database, testSealer(t), webhook.Networks{})
 		}
 	}
-	return &tester{T: t, Handler: auth.Middleware(keys, New(o)), spec: strictSpec(t), answered: map[string]bool{}}
+	h := newHandler(o)
+	h.listAge = 0 // so that changes show at once
+	return &tester{T: t, Handler: auth.Middleware(keys, h.routes()), handler: h, spec: strictSpec(t), service: o.Service, k8s: c, answered: map[string]bool{}}
 }
 
 func testSealer(t *testing.T) *webhook.Sealer {
@@ -291,6 +300,17 @@ func full() *autoscalingv1alpha1.Tailoring {
 	s.LastAnalysis.Confidence = &autoscalingv1alpha1.AnalysisConfidence{
 		Score: 80, Level: "high", Reasons: []autoscalingv1alpha1.ConfidenceReason{{Code: "ShortHistory", Message: "Only 5 days.", Impact: -20}},
 	}
+	container := &s.LastAnalysis.Containers[0]
+	container.P95CPU, container.P99CPU = ptr.To(resource.MustParse("200m")), ptr.To(resource.MustParse("300m"))
+	container.P95Memory, container.P99Memory = ptr.To(resource.MustParse("400Mi")), ptr.To(resource.MustParse("450Mi"))
+	s.LastAnalysis.Confidence.Windows = []autoscalingv1alpha1.WindowUsage{{
+		Window: metav1.Duration{Duration: 30 * 24 * time.Hour}, DataFrom: &at,
+		Containers: []autoscalingv1alpha1.ContainerWindowUsage{{Name: "app", P95CPU: container.P99CPU}},
+	}}
+	s.LastAnalysis.Runs = &autoscalingv1alpha1.RunSummary{Considered: 5, Complete: 3, Failed: 1, From: &at}
+	t.Spec.WriteBack = autoscalingv1alpha1.WriteBackConfig{
+		Type: autoscalingv1alpha1.WriteBackTypeRaw, Repository: "https://user:hunter2@git.example/apps", Branch: "main", Path: "web.yaml",
+	}
 	s.LastAnalysis.Signals = []autoscalingv1alpha1.ContainerSignals{{
 		Name: "app", CPUThrottledPercent: ptr.To[int32](3), OOMKills: ptr.To[int32](1), LastOOMKill: &at, Restarts: ptr.To[int32](1),
 	}}
@@ -310,6 +330,7 @@ func full() *autoscalingv1alpha1.Tailoring {
 	}
 	s.PRState, s.PRNumber, s.PRUrl, s.BranchName = "open", 3, pullRequest(3), "sartor/web"
 	s.Changes = []autoscalingv1alpha1.ChangeRecord{change(3, "open", 1), change(2, "merged", 2), change(1, "closed", 3)}
+	s.Changes[1].Baseline, s.Changes[1].BaselineWindow = s.LastAnalysis.Signals, &metav1.Duration{Duration: 168 * time.Hour}
 	s.Changes[1].Verification = &autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, CheckedAt: &at}
 	s.RecommendationHistory = []autoscalingv1alpha1.RecommendationPoint{point(2, 300), point(1, 250)}
 	return t
@@ -341,6 +362,14 @@ func point(days int, milli int64) autoscalingv1alpha1.RecommendationPoint {
 // prometheus answers everything with a value for each step.
 func prometheus(t *testing.T) *autoscalingv1alpha1.Atelier {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			usage := "0.5"
+			if r.FormValue("query") == "vector(1)" {
+				usage = "1"
+			}
+			_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"container":"app"},"value":[0,%q]}]}}`, usage)
+			return
+		}
 		start, step, end := 0.0, 1.0, 0.0
 		_, _ = fmt.Sscan(r.FormValue("start"), &start)
 		_, _ = fmt.Sscan(r.FormValue("step"), &step)

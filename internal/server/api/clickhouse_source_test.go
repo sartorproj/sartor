@@ -157,7 +157,7 @@ func TestGetAtelier_MetricsSourceMessage(t *testing.T) {
 
 			var atelier autoscalingv1alpha1.Atelier
 			require.NoError(t, c.Get(t.Context(), types.NamespacedName{Name: "default"}, &atelier))
-			got := metricsSourceSummary(&atelier)
+			got := service.MetricsSourceSummaryOf(&atelier)
 			assert.False(t, got.Connected)
 			assert.Contains(t, got.Message, tc.want)
 			assert.NotContains(t, got.Message, "secret-")
@@ -166,7 +166,7 @@ func TestGetAtelier_MetricsSourceMessage(t *testing.T) {
 			// Another backend was selected and not checked yet.
 			atelier.Status.MetricsSourceType = "other"
 			if tc.atelier.Spec.MetricsSource != nil {
-				assert.Empty(t, metricsSourceSummary(&atelier).Message)
+				assert.Empty(t, service.MetricsSourceSummaryOf(&atelier).Message)
 			}
 		})
 	}

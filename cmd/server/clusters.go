@@ -38,9 +38,10 @@ const (
 
 // Commands below these and keysCommand.
 const (
-	commandCreate = "create"
-	commandRevoke = "revoke"
-	commandSetup  = "setup"
+	commandCreate  = "create"
+	commandMetrics = "metrics"
+	commandRevoke  = "revoke"
+	commandSetup   = "setup"
 )
 
 const clustersUsage = `Manage the clusters with an agent in the database of ` + database.URLVariable + `.
@@ -48,6 +49,7 @@ const clustersUsage = `Manage the clusters with an agent in the database of ` + 
   server clusters create NAME
   server clusters token NAME [--expires-in 1h] [--replace]
   server clusters setup NAME --ca-dir DIR --token-secret NAMESPACE/NAME [--expires-in 24h] [--timeout 5m]
+  server clusters metrics NAME [--source auto|agent|central] [--label VALUE]
   server clusters list
   server clusters revoke NAME
   server clusters remove NAME
@@ -59,6 +61,10 @@ waits for the database, creates the cluster if it is missing, and writes a token
 and the hash of the certificate authority to a Secret, as "token" and "ca-hash".
 It can be repeated: it changes nothing if the cluster is registered, if its
 certificate or tokens were revoked, or if the Secret has a token that can be used.
+"metrics" sets where the usage of the workloads is read from: from a metrics
+backend that the agent reaches, or from the central one of the Atelier. "auto" is
+the agent if it has a backend, and else the central one. --label is the value of
+the cluster label in the central metrics, if it isn't the name of the cluster.
 "revoke" makes the certificate and the tokens of the agent useless.
 "remove" also forgets what the agent sent. The history of the cluster stays.
 `
@@ -76,7 +82,18 @@ func manageClusters(ctx context.Context, args []string, url string, kube kubeCli
 		return err
 	}
 	var setup setupFlags
+	var source *clusters.MetricsSource
+	var label *string
 	switch command {
+	case commandMetrics:
+		fs.Func("source", "", func(value string) error {
+			source = new(clusters.MetricsSource(value))
+			if !source.Valid() {
+				return errors.New("must be auto, agent or central")
+			}
+			return nil
+		})
+		fs.Func("label", "", func(value string) error { label = &value; return nil })
 	case commandSetup:
 		lifetime = 24 * time.Hour // The agent may start much later.
 		fs.Func("expires-in", "", expiresIn)
@@ -107,6 +124,11 @@ func manageClusters(ctx context.Context, args []string, url string, kube kubeCli
 			done, err = "Created the cluster "+name, store.Create(ctx, name, by)
 		case "token":
 			return createToken(ctx, store, name, by, replaces, lifetime, out, errOut)
+		case commandMetrics:
+			if source == nil && label == nil {
+				return errors.New("set --source, --label or both")
+			}
+			done, err = "Changed the metrics source of the cluster "+name, store.SetMetrics(ctx, name, source, label, by)
 		case commandRevoke:
 			done, err = "Revoked the certificate and the tokens of the cluster "+name, store.Revoke(ctx, name, by)
 		case "remove":
@@ -144,15 +166,19 @@ func listClusters(ctx context.Context, store *clusters.Store, out io.Writer) err
 		return err
 	}
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "NAME\tSTATE\tVERSION\tLAST SEEN\tCERTIFICATE EXPIRES\tOBJECTS\tPROBLEM")
+	_, _ = fmt.Fprintln(w, "NAME\tSTATE\tVERSION\tLAST SEEN\tCERTIFICATE EXPIRES\tOBJECTS\tMETRICS\tPROBLEM")
 	for _, c := range list {
 		problem := ""
 		if len(c.Problems) > 0 {
 			problem = c.Problems[0].Message
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+		source := string(clusters.MetricsOf(c.Metrics.Source, c.Capabilities))
+		if c.Metrics.Error != "" && source == string(clusters.MetricsAgent) {
+			source += " (failing)"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
 			c.Name, c.State(time.Now()), c.Version, timeOrNone(c.LastSeenAt), timeOrNone(c.CertificateExpiresAt),
-			c.Objects, problem)
+			c.Objects, source, problem)
 	}
 	return w.Flush()
 }

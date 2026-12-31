@@ -29,32 +29,31 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
-// tailorings returns all Tailorings. The clusters in them have a name: that of
-// Sartor's own for those that name none.
+// tailorings returns the Tailorings of all clusters, each store.InCluster. The list can be changed, but not what
+// its items refer to, because requests share it.
 func (h *handler) tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
-	items, err := h.Service.Tailorings(ctx, "")
-	if err != nil {
-		return nil, fmt.Errorf("listing Tailorings: %w", err)
-	}
-	for i := range items {
-		h.nameCluster(&items[i])
-	}
-	return items, nil
+	return h.lists.get(ctx, h.listAge, func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+		items, err := h.allTailorings(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("listing Tailorings: %w", err)
+		}
+		service.ForgetOtherTargets(items)
+		return items, nil
+	})
 }
 
-func (h *handler) nameCluster(t *autoscalingv1alpha1.Tailoring) {
-	t.Spec.Target.Cluster = cmp.Or(t.Spec.Target.Cluster, h.Cluster)
-	name := func(i *autoscalingv1alpha1.TargetIdentity) {
-		if i != nil {
-			i.Cluster = cmp.Or(i.Cluster, h.Cluster)
-		}
+func (h *handler) allTailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+	if h.Fleet != nil {
+		return h.Fleet.Tailorings(ctx)
 	}
-	name(t.Status.ObservedTarget)
-	for i := range t.Status.Changes {
-		name(t.Status.Changes[i].Target)
+	items, err := h.Service.Store.Tailorings(ctx, store.Filter{})
+	for i, t := range items {
+		items[i] = store.InCluster(t, h.Cluster)
 	}
+	return items, err
 }
 
 // selection is what the filters of the analytics select.
@@ -83,7 +82,7 @@ func (h *handler) selected(ctx context.Context, clusters, namespaces *[]string) 
 	items = slices.DeleteFunc(items, func(t autoscalingv1alpha1.Tailoring) bool { return !s.matches(h.identity(&t)) })
 	for i := range items {
 		t := &items[i]
-		changes := history.ChangesOf(t, h.Cluster)
+		changes := history.ChangesOf(t, store.ClusterOf(t))
 		kept := make([]autoscalingv1alpha1.ChangeRecord, 0, len(changes))
 		for _, c := range changes {
 			if s.matches(c.Workload) {
@@ -121,19 +120,19 @@ type managed struct {
 }
 
 // workloadsOf returns the workloads of the Tailorings. When a workload has
-// several, the oldest counts.
+// several, the one in its own cluster counts, and of those the oldest.
 func (h *handler) workloadsOf(items []autoscalingv1alpha1.Tailoring) []managed {
-	byAge := make([]*autoscalingv1alpha1.Tailoring, 0, len(items))
+	byRank := make([]*autoscalingv1alpha1.Tailoring, 0, len(items))
 	for i := range items {
-		byAge = append(byAge, &items[i])
+		byRank = append(byRank, &items[i])
 	}
-	slices.SortFunc(byAge, func(a, b *autoscalingv1alpha1.Tailoring) int {
-		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time),
-			strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
+	slices.SortFunc(byRank, func(a, b *autoscalingv1alpha1.Tailoring) int {
+		return cmp.Or(remote(a)-remote(b), a.CreationTimestamp.Compare(b.CreationTimestamp.Time),
+			strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name), strings.Compare(store.ClusterOf(a), store.ClusterOf(b)))
 	})
 	workloads := make([]managed, 0, len(items))
 	index := map[history.Workload]int{}
-	for _, t := range byAge {
+	for _, t := range byRank {
 		w := h.identity(t)
 		if i, ok := index[w]; ok {
 			workloads[i].others = append(workloads[i].others, refOf(t))
@@ -145,8 +144,16 @@ func (h *handler) workloadsOf(items []autoscalingv1alpha1.Tailoring) []managed {
 	return workloads
 }
 
+// remote returns 1 when the workload of t is in another cluster than t, and else 0.
+func remote(t *autoscalingv1alpha1.Tailoring) int {
+	if t.Spec.Target.Cluster != store.ClusterOf(t) {
+		return 1
+	}
+	return 0
+}
+
 func refOf(t *autoscalingv1alpha1.Tailoring) service.TailoringRef {
-	return service.TailoringRef{Namespace: t.Namespace, Name: t.Name}
+	return service.TailoringRef{Cluster: store.ClusterOf(t), Namespace: t.Namespace, Name: t.Name}
 }
 
 // path is the path of a workload with its component.

@@ -83,6 +83,20 @@ func TestClusters(t *testing.T) {
 	assert.Contains(t, out, "look at this")
 	assert.Contains(t, out, "2026-01-02T03:04:05Z")
 
+	metrics := func(want clusters.Metrics, args ...string) {
+		code, _, errOut := do(append([]string{"metrics", "shop"}, args...)...)
+		require.Zero(t, code, errOut)
+		list, err := clusters.NewStore(db).List(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, want, list[0].Metrics)
+	}
+	metrics(clusters.Metrics{Source: clusters.MetricsCentral, Label: "prod"}, "--source", "central", "--label", "prod")
+	metrics(clusters.Metrics{Source: clusters.MetricsAgent, Label: "prod"}, "--source", "agent")
+	metrics(clusters.Metrics{Source: clusters.MetricsAgent}, "--label", "")
+	require.NoError(t, clusters.NewStore(db).SetMetricsCheck(t.Context(), "shop", "it is away"))
+	_, out, _ = do("list")
+	assert.Contains(t, out, "agent (failing)")
+
 	for _, args := range [][]string{{"revoke", "shop"}, {"remove", "shop"}} {
 		code, _, errOut = do(args...)
 		assert.Zero(t, code, errOut)
@@ -109,6 +123,7 @@ func TestClusters_Mistakes(t *testing.T) {
 		"no name":      {[]string{"create"}, 2, "server clusters create"},
 		"two names":    {[]string{"revoke", "a", "b"}, 2, "server clusters create"},
 		"list a name":  {[]string{"list", "a"}, 2, "server clusters create"},
+		"other source": {[]string{"metrics", "a", "--source", "x"}, 2, "must be auto, agent or central"},
 		"foreign flag": {[]string{"create", "a", "--replace"}, 2, "not defined"},
 		"away":         {[]string{"list"}, 1, "connect"},
 	} {

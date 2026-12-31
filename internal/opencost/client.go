@@ -352,6 +352,29 @@ type MetricsResponse struct {
 	NodeCapacity        *NodeCapacity        `json:"nodeCapacity"`
 	NodeAllocatable     *NodeAllocatable     `json:"nodeAllocatable"`
 	PodResourceRequests []PodResourceRequest `json:"podResourceRequests"`
+
+	// Nodes has the capacity and the allocatable resources of every node by its
+	// name. NodeCapacity and NodeAllocatable only have those of one.
+	Nodes map[string]*NodeResources `json:"-"`
+}
+
+// NodeResources are the capacity and the allocatable resources of a node.
+type NodeResources struct {
+	Capacity, Allocatable NodeAmounts
+}
+
+// NodeAmounts are amounts of the resources of a node.
+type NodeAmounts struct {
+	CPUCores, MemoryBytes float64
+}
+
+func (m *MetricsResponse) node(name string) *NodeResources {
+	n := m.Nodes[name]
+	if n == nil {
+		n = &NodeResources{}
+		m.Nodes[name] = n
+	}
+	return n
 }
 
 // ContainerAllocation represents container-level resource allocation.
@@ -962,6 +985,7 @@ func newMetricsResponse() *MetricsResponse {
 		NetworkRegionEgressCosts:   []NetworkCost{},
 		NetworkInternetEgressCosts: []NetworkCost{},
 		PodResourceRequests:        []PodResourceRequest{},
+		Nodes:                      map[string]*NodeResources{},
 	}
 }
 
@@ -1099,8 +1123,10 @@ func processNodeCapacity(metrics *MetricsResponse, metricName string, labels map
 	switch metricName {
 	case "kube_node_status_capacity_cpu_cores":
 		metrics.NodeCapacity.CPUCores = value
+		metrics.node(labels["node"]).Capacity.CPUCores = value
 	case "kube_node_status_capacity_memory_bytes":
 		metrics.NodeCapacity.MemoryBytes = value
+		metrics.node(labels["node"]).Capacity.MemoryBytes = value
 	}
 }
 
@@ -1112,8 +1138,10 @@ func processNodeAllocatable(metrics *MetricsResponse, metricName string, labels 
 	switch metricName {
 	case "kube_node_status_allocatable_cpu_cores":
 		metrics.NodeAllocatable.CPUCores = value
+		metrics.node(labels["node"]).Allocatable.CPUCores = value
 	case "kube_node_status_allocatable_memory_bytes":
 		metrics.NodeAllocatable.MemoryBytes = value
+		metrics.node(labels["node"]).Allocatable.MemoryBytes = value
 	}
 }
 

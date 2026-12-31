@@ -26,6 +26,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/database"
@@ -33,6 +34,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // clusters returns the clusters without their agents while the database is away.
@@ -49,6 +51,9 @@ func (h *handler) clusters(ctx context.Context) (clusters []Cluster, agentsAway 
 			byName[w.Cluster] = c
 		}
 		c.Workloads++
+		if w.tailoring.Status.PRState == autoscalingv1alpha1.PRStateOpen {
+			c.OpenPullRequests++
+		}
 		if a := w.tailoring.Status.LastAnalysis; a != nil && (c.LastAnalysis == nil || a.Timestamp.After(*c.LastAnalysis)) {
 			c.LastAnalysis = utc(a.Timestamp.Time)
 		}
@@ -185,19 +190,14 @@ func (h *handler) ListWorkloads(ctx context.Context, r ListWorkloadsRequestObjec
 		matching = append(matching, *w.tailoring)
 	}
 	order := value(p.Order, Asc)
-	slices.SortFunc(rows, func(a, b workloadRow) int { return a.place.compare(b.place, order) })
+	page, next, err := pageOf(rows, size, query, last,
+		func(r workloadRow) workloadPlace { return r.place }, func(a, b workloadPlace) int { return a.compare(b, order) })
+	if err != nil {
+		return nil, err
+	}
 	report := service.BuildSavings(matching, prices)
-	list := ListWorkloads200JSONResponse{Items: []Workload{}, Total: len(rows), Totals: report.Totals, Pricing: report.Pricing}
-	if last != nil {
-		rows = slices.DeleteFunc(rows, func(r workloadRow) bool { return r.place.compare(*last, order) <= 0 })
-	}
-	if len(rows) > size {
-		rows = rows[:size]
-		if list.NextPageToken, err = encodePageToken(query, rows[size-1].place); err != nil {
-			return nil, err
-		}
-	}
-	for _, row := range rows {
+	list := ListWorkloads200JSONResponse{Items: []Workload{}, Total: len(rows), Totals: report.Totals, Pricing: report.Pricing, NextPageToken: next}
+	for _, row := range page {
 		list.Items = append(list.Items, workloadOf(row.managed, row.savings))
 	}
 	return list, nil
@@ -233,6 +233,7 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: optional(w.Component),
 		Tailoring:           refOf(t),
 		FitProfile:          summary.FitProfile,
+		FitProfileNamespace: fitProfileOf(t).Namespace,
 		Paused:              summary.Paused,
 		Ready:               stateOf(summary.ReadyCondition, summary.NotReadyReason, summary.NotReadyMessage),
 		Analyzed:            stateOf(summary.AnalyzedCondition, summary.AnalyzedReason, summary.AnalyzedMessage),
@@ -306,7 +307,7 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 	status := found.tailoring.Status
 	out := GetWorkload200JSONResponse{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
-		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, Paused: w.Paused,
+		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, FitProfileNamespace: w.FitProfileNamespace, Paused: w.Paused,
 		TargetFound: w.TargetFound, Ready: w.Ready, Analyzed: w.Analyzed, LastAnalysis: w.LastAnalysis, NextAnalysis: w.NextAnalysis,
 		ConsecutiveFailures: w.ConsecutiveFailures, Provisioning: w.Provisioning, Containers: w.Containers,
 		Replicas: w.Replicas, PodSecondsPerDay: w.PodSecondsPerDay, Savings: w.Savings, Confidence: w.Confidence,
@@ -315,6 +316,11 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 
 		Conditions: status.Conditions, Scaling: status.Scaling, ProfileRecommendation: status.ProfileRecommendation,
 	}
+	spec := found.tailoring.Spec
+	spec.WriteBack.Repository = service.WithoutCredentials(spec.WriteBack.Repository)
+	out.WriteBack = &spec.WriteBack
+	out.FitProfileMode = optional(string(cmp.Or(spec.FitProfileMode, autoscalingv1alpha1.FitProfileModeRecommend)))
+	out.FitProfileMinConfidence = ptr.To(ptr.Deref(spec.FitProfileMinConfidence, autoscalingv1alpha1.DefaultFitProfileMinConfidence))
 	if out.Conditions == nil {
 		out.Conditions = []Condition{}
 	}
@@ -335,15 +341,31 @@ func (h *handler) GetRecommendation(ctx context.Context, r GetRecommendationRequ
 	if err != nil {
 		return nil, err
 	}
-	rec := service.RecommendationOf(found.tailoring)
+	var recommendOnly *service.RecommendOnlyError
+	if h.Fleet != nil {
+		if err := h.Fleet.CheckWrites(ctx, store.ClusterOf(found.tailoring)); err != nil && !errors.As(err, &recommendOnly) {
+			return nil, err
+		}
+	}
+	rec := service.RecommendationOf(found.tailoring, recommendOnly)
 	out := GetRecommendation200JSONResponse{
-		Workload: identityOf(found.Workload), Tailoring: rec.Tailoring, AnalyzedAt: timeOf(rec.AnalyzedAt),
+		Workload: identityOf(found.Workload), Tailoring: refOf(found.tailoring), AnalyzedAt: timeOf(rec.AnalyzedAt),
 		Containers: rec.Containers, EstimatedSaving: rec.EstimatedSaving, Reason: rec.Reason, Confidence: rec.Confidence,
 		Applicable: rec.Applicable, NotApplicableReason: optional(rec.NotApplicableReason),
 		NotApplicableMessage: optional(rec.NotApplicableMessage), PullRequest: rec.PullRequest,
 	}
 	if a := found.tailoring.Status.LastAnalysis; a != nil {
-		out.AnalysisWindow = optional(a.AnalysisWindow.Duration.String())
+		out.AnalysisWindow, out.Runs = optional(a.AnalysisWindow.Duration.String()), a.Runs
+		var usage []ContainerUsage
+		for _, c := range a.Containers {
+			usage = append(usage, ContainerUsage{
+				Name: c.Name, P95CPU: c.P95CPU, P99CPU: c.P99CPU, P95Memory: c.P95Memory, P99Memory: c.P99Memory,
+			})
+		}
+		out.Usage = filled(usage)
+		if a.Confidence != nil {
+			out.ConfidenceWindows = filled(a.Confidence.Windows)
+		}
 		if a.Explanation != nil {
 			out.Strategy, out.Explanation = optional(a.Explanation.Strategy), a.Explanation
 		}

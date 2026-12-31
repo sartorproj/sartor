@@ -25,7 +25,7 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/au
 | Action | What happened |
 |--------|---------------|
 | `api_key.create`, `api_key.revoke` | `server keys` created or revoked an API key |
-| `cluster.create`, `cluster.revoke`, `cluster.remove`, `cluster_token.create` | `server clusters` did this |
+| `cluster.create`, `cluster.update`, `cluster.revoke`, `cluster.remove`, `cluster_token.create` | `server clusters` did this |
 | `cluster.register` | An agent registered its cluster. With the result `failed`, it was refused, and `reason` says why: the bootstrap token was used already, or the cluster or the name is taken. Agents try again by themselves, so the same refusal is recorded again only after an hour without one |
 | `argocd.sync`, `argocd.refresh` | Argo CD was asked to do this over the API |
 | `recommendation.apply` | A recommendation was written to Git over MCP |
@@ -34,7 +34,7 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" "http://localhost:8080/api/v2/au
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
 
 - **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository.
-- **`change.*`** events are found by looking at the Tailorings, so they can appear some minutes after their `time`. The actor is always Sartor, not who merged the pull request. Those opened before the server had audit events get no `change.opened`.
+- **`change.*`** events are found by looking at the Tailorings, so they can appear some minutes after their `time`. The actor is always Sartor, not who merged the pull request. Those opened before the server had audit events get no `change.opened`. `details.tailoring` has the `cluster`, `namespace` and `name` of the Tailoring, which can be in another cluster than the workload.
 - **Who** did it is known as well as the API key tells. All keys in the Secret look the same, so create one in the database for each person or system. The commands `server keys` and `server clusters` can't tell who runs it.
 - **Not recorded** are requests that only read, requests to the API that were refused, bootstrap tokens that are unknown, expired or revoked, and what is done with `kubectl` or in Git without Sartor.
 - **Secrets** are never in an event. Tokens and passwords in error messages are replaced.

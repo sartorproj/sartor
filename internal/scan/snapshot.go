@@ -55,9 +55,14 @@ type snapshot struct {
 	kinds *targetkind.Registry
 	// absent has the error for reading each of their kinds without objects.
 	absent map[schema.GroupKind]error
+	// memory has the memory settings if the objects don't, or is nil.
+	memory workload.MemoryReader
 }
 
-var _ client.Reader = (*snapshot)(nil)
+var (
+	_ client.Reader         = (*snapshot)(nil)
+	_ workload.MemoryReader = (*snapshot)(nil)
+)
 
 // takeSnapshot lists everything workload.Reader reads in the namespaces, or in
 // the whole cluster when there are none. It fails when the workloads
@@ -75,6 +80,7 @@ func takeSnapshot(ctx context.Context, reader client.Reader, namespaces []string
 		namespaces = []string{""}
 	}
 	s := &snapshot{items: map[schema.GroupVersionKind]map[string][]runtime.Object{}, kinds: kinds, absent: map[schema.GroupKind]error{}}
+	s.memory, _ = reader.(workload.MemoryReader)
 	lists = append(lists, s.availableKinds(ctx, reader, namespaces)...)
 
 	results := make([]map[string][]runtime.Object, len(lists))
@@ -179,6 +185,14 @@ func listAll(ctx context.Context, reader client.Reader, list client.ObjectList, 
 		}
 	}
 	return out, nil
+}
+
+// Memory implements workload.MemoryReader.
+func (s *snapshot) Memory(ctx context.Context, gk schema.GroupKind, key client.ObjectKey) (workload.Memory, error) {
+	if s.memory == nil {
+		return nil, nil
+	}
+	return s.memory.Memory(ctx, gk, key)
 }
 
 // List implements client.Reader for the kinds of the snapshot. Of the options

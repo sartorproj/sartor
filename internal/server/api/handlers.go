@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
@@ -54,6 +55,13 @@ func NewHandler(c client.Client) *Handler {
 // Service returns what the handler gets its answers from. The API v2 shares it,
 // with its caches and limits.
 func (h *Handler) Service() *service.Service { return h.service }
+
+// SetFleet takes the Tailorings from where f keeps them, unless it is nil.
+func (h *Handler) SetFleet(f *fleet.Fleet) {
+	if f != nil {
+		h.service.Store = f.OwnStore()
+	}
+}
 
 // SetControllerNamespace sets the namespace Sartor runs in. Without it, a
 // ClickHouse metrics source with a secretRef is refused.

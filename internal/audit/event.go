@@ -51,6 +51,7 @@ const (
 	APIKeyCreate        Action = "api_key.create"
 	APIKeyRevoke        Action = "api_key.revoke"
 	ClusterCreate       Action = "cluster.create"
+	ClusterUpdate       Action = "cluster.update"
 	ClusterRevoke       Action = "cluster.revoke"
 	ClusterRemove       Action = "cluster.remove"
 	ClusterRegister     Action = "cluster.register"
@@ -76,7 +77,7 @@ const (
 // Actions has every action. The OpenAPI document describes them.
 var Actions = []Action{
 	APIKeyCreate, APIKeyRevoke,
-	ClusterCreate, ClusterRevoke, ClusterRemove, ClusterRegister, ClusterTokenCreate,
+	ClusterCreate, ClusterUpdate, ClusterRevoke, ClusterRemove, ClusterRegister, ClusterTokenCreate,
 	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
 	ChangeOpened, ChangeReopened, ChangeMerged, ChangeClosed, ChangeVerified, ChangeRegressed, ChangeInconclusive,

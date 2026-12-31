@@ -31,13 +31,19 @@ import (
 
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/tunnel"
 )
 
 // agentFlags say whether agents can connect.
-type agentFlags struct{ caDir, addr string }
+type agentFlags struct {
+	caDir, addr string
+	analysis    bool
+	interval    time.Duration
+}
 
 func (f *agentFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.caDir, "agent-ca-dir", "",
@@ -47,6 +53,22 @@ func (f *agentFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.addr, "agent-addr", ":8443",
 		"The address for direct connections of agents with TLS, or \"\" for none. "+
 			"Agents can always connect with WebSocket on "+tunnel.Path+" of --addr. Only used with --agent-ca-dir.")
+	fs.BoolVar(&f.analysis, "enable-analysis", false,
+		"Analyze the Tailorings of the clusters with an agent, and keep the results in the database. "+
+			"It only recommends and never writes to Git. It needs --agent-ca-dir. "+
+			"No controller may analyze the Tailorings of these clusters too.")
+	fs.DurationVar(&f.interval, "analysis-interval", engine.DefaultAnalysisInterval,
+		"The minimum time between two analyses of a Tailoring. Only used with --enable-analysis.")
+}
+
+// newFleet returns nil without --enable-analysis.
+func (f *agentFlags) newFleet(a *agentServer, o fleet.Options) *fleet.Fleet {
+	if !f.analysis {
+		return nil
+	}
+	o.Clusters, o.Agents, o.Interval = a.store, a.hub, f.interval
+	o.Log.Info("the Tailorings of clusters with an agent are analyzed here", "interval", f.interval)
+	return fleet.New(o)
 }
 
 // agentServer has the connections to the agents.
@@ -66,7 +88,13 @@ const caWarning = 180 * 24 * time.Hour
 
 // start returns nil without --agent-ca-dir. Agents are only accepted after run.
 func (f *agentFlags) start(db *database.DB, log logr.Logger) (*agentServer, error) {
+	if f.analysis && f.interval <= 0 {
+		return nil, errors.New("--analysis-interval must be more than 0")
+	}
 	if f.caDir == "" {
+		if f.analysis {
+			return nil, errors.New("--enable-analysis needs --agent-ca-dir, because the Tailorings come from agents")
+		}
 		return nil, nil
 	}
 	if db == nil {

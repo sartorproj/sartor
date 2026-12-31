@@ -86,6 +86,9 @@ func (r Reader) Read(
 		Current: containerResources(containers), Containers: containers, InitContainers: pod.InitContainers,
 		Object: obj, RollingOut: rollingOut, VPAPolicies: map[string][]scaling.VPAPolicy{},
 	}
+	if view.MemorySettings, err = r.workloadMemory(ctx, ns, wl); err != nil {
+		return nil, err
+	}
 	r.readNamespace(ctx, ns, view, logger)
 	view.Autoscalers = r.detectAutoscalers(ctx, ns, wl, logger, view.VPAPolicies)
 	// The replica count only feeds reporting, so a failed query leaves it unset.

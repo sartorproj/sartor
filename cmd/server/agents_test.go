@@ -37,6 +37,7 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/tunnel"
@@ -51,6 +52,12 @@ func TestAgentFlags(t *testing.T) {
 	a, err := f.start(nil, logr.Discard())
 	require.NoError(t, err)
 	assert.Nil(t, a, "nobody asked for agents")
+
+	assert.Nil(t, f.newFleet(a, fleet.Options{}))
+	_, err = (&agentFlags{analysis: true, interval: time.Hour}).start(nil, logr.Discard())
+	require.ErrorContains(t, err, "--agent-ca-dir")
+	_, err = (&agentFlags{analysis: true}).start(nil, logr.Discard())
+	require.ErrorContains(t, err, "--analysis-interval")
 
 	dir := t.TempDir()
 	f = agentFlags{caDir: dir, addr: "127.0.0.1:0"}
@@ -88,7 +95,7 @@ func TestAgentServer(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- useDatabase(ctx, db, auditLog, a, logr.Discard()) }()
+	go func() { done <- useDatabase(ctx, db, auditLog, a, nil, logr.Discard()) }()
 	proxy.Restore()
 	require.Eventually(t, db.Ready, 10*time.Second, 10*time.Millisecond)
 

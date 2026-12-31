@@ -18,10 +18,29 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// Defines values for AgentMetricsSource.
+const (
+	MetricsFromAgent   AgentMetricsSource = "agent"
+	MetricsFromCentral AgentMetricsSource = "central"
+)
+
+// Valid indicates whether the value is a known member of the AgentMetricsSource enum.
+func (e AgentMetricsSource) Valid() bool {
+	switch e {
+	case MetricsFromAgent:
+		return true
+	case MetricsFromCentral:
+		return true
+	default:
+		return false
+	}
+}
 
 // Defines values for AgentState.
 const (
@@ -146,6 +165,30 @@ func (e Direction) Valid() bool {
 	}
 }
 
+// Defines values for DiscoveryState.
+const (
+	DiscoveryFailed  DiscoveryState = "failed"
+	DiscoveryOff     DiscoveryState = "off"
+	DiscoveryPending DiscoveryState = "pending"
+	DiscoveryReady   DiscoveryState = "ready"
+)
+
+// Valid indicates whether the value is a known member of the DiscoveryState enum.
+func (e DiscoveryState) Valid() bool {
+	switch e {
+	case DiscoveryFailed:
+		return true
+	case DiscoveryOff:
+		return true
+	case DiscoveryPending:
+		return true
+	case DiscoveryReady:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Resource.
 const (
 	ResourceCPU    Resource = "cpu"
@@ -245,6 +288,24 @@ func (e Aggregation) Valid() bool {
 	}
 }
 
+// Defines values for CostGroup.
+const (
+	Controller CostGroup = "controller"
+	Namespace  CostGroup = "namespace"
+)
+
+// Valid indicates whether the value is a known member of the CostGroup enum.
+func (e CostGroup) Valid() bool {
+	switch e {
+	case Controller:
+		return true
+	case Namespace:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WorkloadSort.
 const (
 	WorkloadSortCPU      WorkloadSort = "cpu"
@@ -302,6 +363,9 @@ type Agent struct {
 	// LastSeenAt When the server last heard from the agent. A connected agent sends changes within seconds or minutes, so after a new connection the data can be older than this for a short time.
 	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
 
+	// Metrics Where the usage of the workloads comes from when this server analyzes them.
+	Metrics *AgentMetrics `json:"metrics,omitempty"`
+
 	// MinimumVersion The oldest version of agents that this server accepts, such as `1.4`. Absent for development builds.
 	MinimumVersion *string `json:"minimumVersion,omitempty"`
 
@@ -331,6 +395,27 @@ type Agent struct {
 	Version         *string `json:"version,omitempty"`
 }
 
+// AgentMetricsSource `agent` for the backend that the agent asks, `central` for that of the Atelier.
+type AgentMetricsSource string
+
+// AgentMetrics Where the usage of the workloads comes from when this server analyzes them.
+type AgentMetrics struct {
+	// CheckedAt When the backend was last asked through the agent.
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+
+	// Configured `auto`, `agent` or `central`. With `auto` it is that of the agent if it has one.
+	Configured string `json:"configured"`
+
+	// Error What went wrong then. Absent when all was well.
+	Error *string `json:"error,omitempty"`
+
+	// Label What the central metrics call the cluster.
+	Label string `json:"label"`
+
+	// Source `agent` for the backend that the agent asks, `central` for that of the Atelier.
+	Source AgentMetricsSource `json:"source"`
+}
+
 // AgentCollector defines model for AgentCollector.
 type AgentCollector struct {
 	Group   *string `json:"group,omitempty"`
@@ -346,7 +431,7 @@ type AgentCollector struct {
 
 // AgentProblem defines model for AgentProblem.
 type AgentProblem struct {
-	// Code `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents` or `agentTooOld`.
+	// Code `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when a controller in the cluster keeps the server from analyzing it, or `controllerUnknown` when the agent can't tell whether there is one.
 	Code    string    `json:"code"`
 	Count   int64     `json:"count"`
 	FirstAt time.Time `json:"firstAt"`
@@ -397,6 +482,12 @@ type Caller struct {
 
 // Change defines model for Change.
 type Change struct {
+	// Baseline The signals of the containers before the change, to compare with those in `verification`.
+	Baseline *[]ContainerSignals `json:"baseline,omitempty"`
+
+	// BaselineWindow The time that `baseline` covers, as a Go duration.
+	BaselineWindow *string `json:"baselineWindow,omitempty"`
+
 	// Before The resources before the change.
 	Before           []NamedResources `json:"before"`
 	CreatedAt        time.Time        `json:"createdAt"`
@@ -444,11 +535,57 @@ type Cluster struct {
 	LastAnalysis *time.Time `json:"lastAnalysis,omitempty"`
 	Name         string     `json:"name"`
 
+	// OpenPullRequests How many of these workloads have an open pull request.
+	OpenPullRequests int `json:"openPullRequests"`
+
 	// Own Whether Sartor runs in it.
 	Own bool `json:"own"`
 
 	// Workloads How many workloads in it have a Tailoring.
 	Workloads int `json:"workloads"`
+}
+
+// ClusterDiscovery All but `cluster`, `state`, `message` and `failedAt` are absent until a scan has finished.
+type ClusterDiscovery struct {
+	Cluster string `json:"cluster"`
+
+	// ComparisonWindow The longer window that the confidence compares the usage with.
+	ComparisonWindow *string `json:"comparisonWindow,omitempty"`
+
+	// FailedAt When the last scan failed. Absent when it didn't. The rest is then from the scan before.
+	FailedAt    *time.Time `json:"failedAt,omitempty"`
+	GeneratedAt *time.Time `json:"generatedAt,omitempty"`
+
+	// Gpu The use of GPUs, as in `gpu` of the report of the API v1. The metrics can
+	// cover other clusters too, so it is absent for keys that are limited to
+	// clusters.
+	Gpu *scan.GPUReport `json:"gpu,omitempty"`
+
+	// Message Why there is no scan, or why the last one failed.
+	Message *string `json:"message,omitempty"`
+
+	// MetricsSource Where the usage was read from.
+	MetricsSource *string `json:"metricsSource,omitempty"`
+
+	// Partial True when workloads are missing because the time ran out or a query failed.
+	Partial *bool `json:"partial,omitempty"`
+
+	// Pricing The prices of the Atelier. Absent when it sets none.
+	Pricing *Pricing `json:"pricing,omitempty"`
+
+	// State `off` when the cluster isn't scanned, `pending` until the first scan has
+	// finished, `failed` when none ever finished, and `ready` when there is a result.
+	State DiscoveryState `json:"state"`
+
+	// Totals The sums of the analyzed workloads. Requests that would go down although the
+	// confidence is low are in `lowConfidence` only.
+	Totals *DiscoveryTotals `json:"totals,omitempty"`
+
+	// Warnings Problems that affect the whole scan.
+	Warnings *[]string `json:"warnings,omitempty"`
+
+	// Window How much usage was analyzed, such as `168h`.
+	Window *string `json:"window,omitempty"`
 }
 
 // ClusterList defines model for ClusterList.
@@ -471,6 +608,18 @@ type ConfidenceSummary struct {
 	Score int32  `json:"score"`
 }
 
+// ContainerAllocation defines model for ContainerAllocation.
+type ContainerAllocation struct {
+	// Amount Cores or GiB.
+	Amount    float64 `json:"amount"`
+	Container string  `json:"container"`
+	Namespace string  `json:"namespace"`
+
+	// Percent Of everything that is allocated.
+	Percent float64 `json:"percent"`
+	Pod     string  `json:"pod"`
+}
+
 // ContainerGain defines model for ContainerGain.
 type ContainerGain = service.ContainerGain
 
@@ -483,8 +632,104 @@ type ContainerResources = autoscalingv1alpha1.ResourceRequirements
 // ContainerSignals defines model for ContainerSignals.
 type ContainerSignals = autoscalingv1alpha1.ContainerSignals
 
+// ContainerUsage Kubernetes quantities. One that is missing is unknown.
+type ContainerUsage = autoscalingv1alpha1.ContainerWindowUsage
+
 // Cost Absent when there is no price.
 type Cost = service.CostSavings
+
+// CostAmounts The costs of the whole window, in the currency OpenCost is set to. An
+// efficiency is usage divided by requests, 1 for 100 %, and weighted by cost
+// where several are combined. It is absent when there is no cost to weight it by.
+type CostAmounts struct {
+	CPU float64 `json:"cpu"`
+
+	// CPUCores Average over the window.
+	CPUCores         float64  `json:"cpuCores"`
+	CPUEfficiency    *float64 `json:"cpuEfficiency,omitempty"`
+	Efficiency       *float64 `json:"efficiency,omitempty"`
+	External         float64  `json:"external"`
+	Gpu              float64  `json:"gpu"`
+	LoadBalancer     float64  `json:"loadBalancer"`
+	Memory           float64  `json:"memory"`
+	MemoryEfficiency *float64 `json:"memoryEfficiency,omitempty"`
+
+	// MemoryGiB Average over the window.
+	MemoryGiB float64 `json:"memoryGiB"`
+	Network   float64 `json:"network"`
+	Shared    float64 `json:"shared"`
+	Storage   float64 `json:"storage"`
+	Total     float64 `json:"total"`
+}
+
+// CostItem defines model for CostItem.
+type CostItem struct {
+	// Costs The costs of the whole window, in the currency OpenCost is set to. An
+	// efficiency is usage divided by requests, 1 for 100 %, and weighted by cost
+	// where several are combined. It is absent when there is no cost to weight it by.
+	Costs CostAmounts `json:"costs"`
+
+	// Kind The kind of the controller as OpenCost writes it, such as `deployment`.
+	Kind *string `json:"kind,omitempty"`
+
+	// Name The name of the namespace or controller, or `__unallocated__` for what belongs to none.
+	Name      string  `json:"name"`
+	Namespace *string `json:"namespace,omitempty"`
+
+	// OpenCostCluster The cluster as OpenCost calls it.
+	OpenCostCluster *string `json:"openCostCluster,omitempty"`
+}
+
+// Costs defines model for Costs.
+type Costs struct {
+	Items []CostItem `json:"items"`
+
+	// Totals The costs of the whole window, in the currency OpenCost is set to. An
+	// efficiency is usage divided by requests, 1 for 100 %, and weighted by cost
+	// where several are combined. It is absent when there is no cost to weight it by.
+	Totals CostAmounts `json:"totals"`
+	Window string      `json:"window"`
+}
+
+// CurrentCosts defines model for CurrentCosts.
+type CurrentCosts struct {
+	Allocatable ResourceAmounts `json:"allocatable"`
+	Allocated   ResourceAmounts `json:"allocated"`
+	Capacity    ResourceAmounts `json:"capacity"`
+	Containers  int             `json:"containers"`
+
+	// Hourly `cpu`, `memory` and `gpu` are of the nodes. `total` has everything.
+	Hourly HourlyCosts `json:"hourly"`
+
+	// Namespaces The most expensive first. What nobody uses of the nodes belongs to none.
+	Namespaces []NamespaceCost `json:"namespaces"`
+
+	// Nodes The most expensive first.
+	Nodes []NodeCost `json:"nodes"`
+
+	// PerMonth `hourly.total` for 730 hours.
+	PerMonth float64 `json:"perMonth"`
+	Pods     int     `json:"pods"`
+
+	// TopCPU The 10 containers with the most CPU.
+	TopCPU []ContainerAllocation `json:"topCPU"`
+
+	// TopMemory The 10 containers with the most memory.
+	TopMemory []ContainerAllocation `json:"topMemory"`
+}
+
+// HourlyCosts `cpu`, `memory` and `gpu` are of the nodes. `total` has everything.
+type HourlyCosts struct {
+	CPU          float64 `json:"cpu"`
+	Gpu          float64 `json:"gpu"`
+	LoadBalancer float64 `json:"loadBalancer"`
+
+	// Management What the provider charges for the cluster itself.
+	Management float64 `json:"management"`
+	Memory     float64 `json:"memory"`
+	Storage    float64 `json:"storage"`
+	Total      float64 `json:"total"`
+}
 
 // DatabaseState `none` when the server has no database, `unavailable` when it can't be reached or isn't ready yet.
 type DatabaseState string
@@ -492,8 +737,117 @@ type DatabaseState string
 // Direction `over` means that the workload requests too much, `under` too little, `mixed` one of each.
 type Direction string
 
+// DiscoveredWorkload defines model for DiscoveredWorkload.
+type DiscoveredWorkload struct {
+	Cluster string `json:"cluster"`
+
+	// Component The part of the workload, for kinds with several.
+	Component  *string     `json:"component,omitempty"`
+	Confidence *Confidence `json:"confidence,omitempty"`
+
+	// Containers The current and recommended resources of one pod.
+	Containers []ContainerRecommendation `json:"containers"`
+
+	// Group The API group of the kind. Empty for the core group.
+	Group     string   `json:"group"`
+	Kind      string   `json:"kind"`
+	Message   *string  `json:"message,omitempty"`
+	Name      string   `json:"name"`
+	Namespace string   `json:"namespace"`
+	Notes     []string `json:"notes"`
+
+	// PodSecondsPerDay How long pods that run to completion ran per day. The savings count only this time.
+	PodSecondsPerDay *int64 `json:"podSecondsPerDay,omitempty"`
+
+	// Protected Whether a container was OOM-killed or throttled. Then nothing goes down.
+	Protected bool `json:"protected"`
+
+	// Provisioning `ok`, `overProvisioned`, `underProvisioned` or `unknown`.
+	Provisioning string `json:"provisioning"`
+
+	// Reason Why the workload has too little.
+	Reason *string `json:"reason,omitempty"`
+
+	// Replicas 0 for pods that run to completion.
+	Replicas int32 `json:"replicas"`
+
+	// Savings For all replicas. Positive when the requests go down, negative when they go up.
+	Savings   DiscoverySavings    `json:"savings"`
+	Signals   *[]ContainerSignals `json:"signals,omitempty"`
+	Tailoring *TailoringRef       `json:"tailoring,omitempty"`
+}
+
+// DiscoveredWorkloadList defines model for DiscoveredWorkloadList.
+type DiscoveredWorkloadList struct {
+	Items []DiscoveredWorkload `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Total How many workloads there are on all pages.
+	Total int `json:"total"`
+}
+
+// Discovery defines model for Discovery.
+type Discovery struct {
+	Items []ClusterDiscovery `json:"items"`
+}
+
+// DiscoverySavings For all replicas. Positive when the requests go down, negative when they go up.
+type DiscoverySavings = scan.Savings
+
+// DiscoveryState `off` when the cluster isn't scanned, `pending` until the first scan has
+// finished, `failed` when none ever finished, and `ready` when there is a result.
+type DiscoveryState string
+
+// DiscoveryTotals The sums of the analyzed workloads. Requests that would go down although the
+// confidence is low are in `lowConfidence` only.
+type DiscoveryTotals = scan.Totals
+
 // EstimatedSaving The current requests minus the recommended ones, for all replicas. Negative when they go up.
 type EstimatedSaving = service.EstimatedSaving
+
+// FitProfile defines model for FitProfile.
+type FitProfile struct {
+	Cluster     string     `json:"cluster"`
+	CreatedAt   *time.Time `json:"createdAt,omitempty"`
+	Description *string    `json:"description,omitempty"`
+	DisplayName *string    `json:"displayName,omitempty"`
+
+	// Labels The labels in its `spec`.
+	Labels    *map[string]string `json:"labels,omitempty"`
+	Name      string             `json:"name"`
+	Namespace string             `json:"namespace"`
+
+	// Parameters The parameters of the strategy. `parametersSchema` of the strategy describes them.
+	Parameters *map[string]any `json:"parameters,omitempty"`
+	Priority   int32           `json:"priority"`
+
+	// SafetyRails The requests that recommendations stay between, as Kubernetes quantities.
+	SafetyRails *SafetyRails `json:"safetyRails,omitempty"`
+	Strategy    string       `json:"strategy"`
+
+	// Validation Absent until it was checked. In the cluster that Sartor runs in the controller does that, and in others the server with each request.
+	Validation *FitProfileValidation `json:"validation,omitempty"`
+
+	// Workloads How many workloads use it, of those that the caller can see.
+	Workloads int `json:"workloads"`
+}
+
+// FitProfileValidation Absent until it was checked. In the cluster that Sartor runs in the controller does that, and in others the server with each request.
+type FitProfileValidation struct {
+	CheckedAt time.Time `json:"checkedAt"`
+
+	// Message What is wrong.
+	Message         *string `json:"message,omitempty"`
+	ParametersValid bool    `json:"parametersValid"`
+	StrategyValid   bool    `json:"strategyValid"`
+}
+
+// FitProfileList defines model for FitProfileList.
+type FitProfileList struct {
+	Items []FitProfile `json:"items"`
+}
 
 // Fleet defines model for Fleet.
 type Fleet = service.FleetReport
@@ -516,15 +870,39 @@ type History struct {
 // HistoryPoint defines model for HistoryPoint.
 type HistoryPoint = autoscalingv1alpha1.RecommendationPoint
 
+// Integration defines model for Integration.
+type Integration struct {
+	// Connected Whether the last check succeeded. Absent when it isn't enabled or never checked.
+	Connected *bool `json:"connected,omitempty"`
+	Enabled   bool  `json:"enabled"`
+
+	// URL Without credentials.
+	URL *string `json:"url,omitempty"`
+}
+
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys`, `longHistory`, `agents`, `auditEvents` or `webhooks`.
+	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents` or `webhooks`.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
 
 // NamedResources defines model for NamedResources.
 type NamedResources = autoscalingv1alpha1.ContainerResourcesRecord
+
+// NamespaceCost defines model for NamespaceCost.
+type NamespaceCost struct {
+	Allocated ResourceAmounts `json:"allocated"`
+	Hourly    float64         `json:"hourly"`
+	Name      string          `json:"name"`
+}
+
+// NodeCost defines model for NodeCost.
+type NodeCost struct {
+	Capacity ResourceAmounts `json:"capacity"`
+	Hourly   float64         `json:"hourly"`
+	Name     string          `json:"name"`
+}
 
 // Pricing The prices of the Atelier. Absent when it sets none.
 type Pricing = service.SavingsPricing
@@ -552,9 +930,12 @@ type Recommendation struct {
 	AnalyzedAt     *time.Time `json:"analyzedAt,omitempty"`
 
 	// Applicable Whether it can be written to Git now.
-	Applicable bool                      `json:"applicable"`
-	Confidence *Confidence               `json:"confidence,omitempty"`
-	Containers []ContainerRecommendation `json:"containers"`
+	Applicable bool        `json:"applicable"`
+	Confidence *Confidence `json:"confidence,omitempty"`
+
+	// ConfidenceWindows The usage that the confidence compared, over `analysisWindow` and a longer window.
+	ConfidenceWindows *[]WindowUsage            `json:"confidenceWindows,omitempty"`
+	Containers        []ContainerRecommendation `json:"containers"`
 
 	// EstimatedSaving The current requests minus the recommended ones, for all replicas. Negative when they go up.
 	EstimatedSaving EstimatedSaving `json:"estimatedSaving"`
@@ -562,23 +943,44 @@ type Recommendation struct {
 	// Explanation How each value was calculated, as in `status.lastAnalysis.explanation` of the Tailoring.
 	Explanation          *autoscalingv1alpha1.RecommendationExplanation `json:"explanation,omitempty"`
 	NotApplicableMessage *string                                        `json:"notApplicableMessage,omitempty"`
-	NotApplicableReason  *string                                        `json:"notApplicableReason,omitempty"`
+
+	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster, which doesn't write to Git yet.
+	NotApplicableReason *string `json:"notApplicableReason,omitempty"`
 
 	// PullRequest The last pull or merge request for the workload.
 	PullRequest *PullRequest `json:"pullRequest,omitempty"`
 
 	// Reason A summary of the explanation.
-	Reason    string           `json:"reason"`
-	Strategy  *string          `json:"strategy,omitempty"`
-	Tailoring TailoringRef     `json:"tailoring"`
-	Workload  WorkloadIdentity `json:"workload"`
+	Reason string `json:"reason"`
+
+	// Runs The runs that were analyzed, for workloads whose pods end by themselves.
+	Runs      *Runs        `json:"runs,omitempty"`
+	Strategy  *string      `json:"strategy,omitempty"`
+	Tailoring TailoringRef `json:"tailoring"`
+
+	// Usage The usage of each container over `analysisWindow`, or its highest usage in `runs`.
+	Usage    *[]ContainerUsage `json:"usage,omitempty"`
+	Workload WorkloadIdentity  `json:"workload"`
 }
 
 // Resource defines model for Resource.
 type Resource string
 
+// ResourceAmounts defines model for ResourceAmounts.
+type ResourceAmounts struct {
+	CPUCores  float64  `json:"cpuCores"`
+	Gpus      *float64 `json:"gpus,omitempty"`
+	MemoryGiB float64  `json:"memoryGiB"`
+}
+
 // ResourceValues Kubernetes quantities, such as `250m` or `512Mi`.
 type ResourceValues = autoscalingv1alpha1.ResourceValues
+
+// Runs The runs that were analyzed, for workloads whose pods end by themselves.
+type Runs = autoscalingv1alpha1.RunSummary
+
+// SafetyRails The requests that recommendations stay between, as Kubernetes quantities.
+type SafetyRails = autoscalingv1alpha1.SafetyRailsConfig
 
 // Savings defines model for Savings.
 type Savings = service.SavingsReport
@@ -607,6 +1009,46 @@ type ServerInfo struct {
 	Version string           `json:"version"`
 }
 
+// Settings defines model for Settings.
+type Settings struct {
+	// AnalysisWindow How much usage is analyzed by default, such as `168h`.
+	AnalysisWindow *string                      `json:"analysisWindow,omitempty"`
+	ArgoCD         Integration                  `json:"argoCD"`
+	Flux           Integration                  `json:"flux"`
+	GitProvider    GitProviderSettings          `json:"gitProvider"`
+	MetricsSource  service.MetricsSourceSummary `json:"metricsSource"`
+
+	// Name The name of the Atelier.
+	Name     string      `json:"name"`
+	OpenCost Integration `json:"openCost"`
+
+	// PullRequests As in `spec.prSettings` of the Atelier.
+	PullRequests *autoscalingv1alpha1.PRSettingsConfig `json:"pullRequests,omitempty"`
+
+	// RecommendationPolicy The defaults for limits and memory, as in `spec.recommendationPolicy` of the Atelier.
+	RecommendationPolicy *autoscalingv1alpha1.RecommendationPolicy `json:"recommendationPolicy,omitempty"`
+
+	// SafetyRails The requests that recommendations stay between, as Kubernetes quantities.
+	SafetyRails *SafetyRails `json:"safetyRails,omitempty"`
+
+	// TargetKinds The kinds besides Deployment, StatefulSet and DaemonSet that can have a
+	// Tailoring, and whether the cluster Sartor runs in has them. Absent for a
+	// caller who can't see that cluster.
+	TargetKinds *[]autoscalingv1alpha1.TargetKindStatus `json:"targetKinds,omitempty"`
+}
+
+// GitProviderSettings defines model for Settings.gitProvider.
+type GitProviderSettings struct {
+	Connected bool `json:"connected"`
+
+	// Message Why it isn't connected, or what needs attention although it is.
+	Message *string `json:"message,omitempty"`
+	Reason  *string `json:"reason,omitempty"`
+
+	// Type Such as `github` or `gitlab`.
+	Type string `json:"type"`
+}
+
 // Signals Signs of too little cpu or memory in the analyzed time.
 type Signals struct {
 	// Incomplete True when something about at least one container is unknown.
@@ -622,6 +1064,26 @@ type Signals struct {
 	OomKills *int32 `json:"oomKills,omitempty"`
 }
 
+// SkippedWorkload defines model for SkippedWorkload.
+type SkippedWorkload struct {
+	Message *string `json:"message,omitempty"`
+
+	// Reason `noMetrics`, `scaledToZero`, `suspended`, `timeout`, `noPermission`, `notSupported` or `failed`.
+	Reason   string           `json:"reason"`
+	Workload WorkloadIdentity `json:"workload"`
+}
+
+// SkippedWorkloadList defines model for SkippedWorkloadList.
+type SkippedWorkloadList struct {
+	Items []SkippedWorkload `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Total How many there are on all pages.
+	Total int `json:"total"`
+}
+
 // State A condition of the Tailoring.
 type State struct {
 	Message *string `json:"message,omitempty"`
@@ -629,6 +1091,24 @@ type State struct {
 
 	// Status `True`, `False` or `Unknown`.
 	Status string `json:"status"`
+}
+
+// Strategy defines model for Strategy.
+type Strategy struct {
+	Description       string         `json:"description"`
+	DisplayName       string         `json:"displayName"`
+	ExampleParameters map[string]any `json:"exampleParameters"`
+
+	// Name What a Fit Profile has in `spec.strategy`.
+	Name string `json:"name"`
+
+	// ParametersSchema The parameters by name, with their type, default and meaning.
+	ParametersSchema map[string]any `json:"parametersSchema"`
+}
+
+// StrategyList defines model for StrategyList.
+type StrategyList struct {
+	Items []Strategy `json:"items"`
 }
 
 // TailoringRef defines model for TailoringRef.
@@ -711,6 +1191,9 @@ type WebhookList struct {
 // WebhookSettings defines model for WebhookSettings.
 type WebhookSettings = webhookSettings
 
+// WindowUsage defines model for WindowUsage.
+type WindowUsage = autoscalingv1alpha1.WindowUsage
+
 // Workload defines model for Workload.
 type Workload struct {
 	// Analyzed Whether the last analysis succeeded. Absent before that.
@@ -738,6 +1221,9 @@ type Workload struct {
 	// FitProfile The name of the FitProfile it is analyzed with.
 	FitProfile string `json:"fitProfile"`
 
+	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring.
+	FitProfileNamespace string `json:"fitProfileNamespace"`
+
 	// GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 	GitOps *GitOps `json:"gitOps,omitempty"`
 
@@ -749,7 +1235,7 @@ type Workload struct {
 	Namespace    string     `json:"namespace"`
 	NextAnalysis *time.Time `json:"nextAnalysis,omitempty"`
 
-	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the oldest one.
+	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the one in the cluster of the workload, and among several of the oldest one.
 	OtherTailorings *[]TailoringRef `json:"otherTailorings,omitempty"`
 	Paused          bool            `json:"paused"`
 
@@ -821,6 +1307,16 @@ type WorkloadDetail struct {
 	// FitProfile The name of the FitProfile it is analyzed with.
 	FitProfile string `json:"fitProfile"`
 
+	// FitProfileMinConfidence The confidence that `auto` needs.
+	FitProfileMinConfidence *int32 `json:"fitProfileMinConfidence,omitempty"`
+
+	// FitProfileMode `recommend` when `profileRecommendation` is only reported, or `auto` when
+	// the workload is sized with it once its confidence is high enough.
+	FitProfileMode *string `json:"fitProfileMode,omitempty"`
+
+	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring.
+	FitProfileNamespace string `json:"fitProfileNamespace"`
+
 	// GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 	GitOps *GitOps `json:"gitOps,omitempty"`
 
@@ -832,7 +1328,7 @@ type WorkloadDetail struct {
 	Namespace    string     `json:"namespace"`
 	NextAnalysis *time.Time `json:"nextAnalysis,omitempty"`
 
-	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the oldest one.
+	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the one in the cluster of the workload, and among several of the oldest one.
 	OtherTailorings *[]TailoringRef `json:"otherTailorings,omitempty"`
 	Paused          bool            `json:"paused"`
 
@@ -872,6 +1368,9 @@ type WorkloadDetail struct {
 
 	// TargetFound Whether the last analysis found the workload. Absent before that.
 	TargetFound *bool `json:"targetFound,omitempty"`
+
+	// WriteBack Where the values are in Git, as in `spec.writeBack` of the Tailoring. The repository is without credentials.
+	WriteBack *WriteBack `json:"writeBack,omitempty"`
 }
 
 // WorkloadIdentity defines model for WorkloadIdentity.
@@ -928,6 +1427,9 @@ type WorkloadSavings struct {
 	// Memory In GiB.
 	Memory *WorkloadMemory `json:"memory,omitempty"`
 }
+
+// WriteBack Where the values are in Git, as in `spec.writeBack` of the Tailoring. The repository is without credentials.
+type WriteBack = autoscalingv1alpha1.WriteBackConfig
 
 // ClusterFilter defines model for ClusterFilter.
 type ClusterFilter = []string
@@ -1112,6 +1614,80 @@ type GetRecommendationParams struct {
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 }
 
+// GetCostsParams defines parameters for GetCosts.
+type GetCostsParams struct {
+	// Window A number of minutes, hours or days such as `90m`, `24h` or `7d`, or `today`,
+	// `yesterday`, `week`, `month`, `lastweek` or `lastmonth`.
+	Window  *string    `form:"window,omitempty" json:"window,omitempty"`
+	GroupBy *CostGroup `form:"groupBy,omitempty" json:"groupBy,omitempty"`
+
+	// Namespace Only the costs of this namespace. Can be repeated.
+	Namespace *[]string `form:"namespace,omitempty" json:"namespace,omitempty"`
+}
+
+// CostGroup defines parameters for GetCosts.
+type CostGroup string
+
+// GetDiscoveryParams defines parameters for GetDiscovery.
+type GetDiscoveryParams struct {
+	// Cluster Only workloads in this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+}
+
+// ListSkippedWorkloadsParams defines parameters for ListSkippedWorkloads.
+type ListSkippedWorkloadsParams struct {
+	// Cluster Only workloads in this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace Only workloads in this namespace. Can be repeated.
+	Namespace *NamespaceFilter `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Kind Only workloads of this kind, as `Kind` or `Kind.group`. Can be repeated.
+	Kind     *KindFilter `form:"kind,omitempty" json:"kind,omitempty"`
+	PageSize *PageSize   `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// ListDiscoveredWorkloadsParams defines parameters for ListDiscoveredWorkloads.
+type ListDiscoveredWorkloadsParams struct {
+	// Cluster Only workloads in this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace Only workloads in this namespace. Can be repeated.
+	Namespace *NamespaceFilter `form:"namespace,omitempty" json:"namespace,omitempty"`
+
+	// Kind Only workloads of this kind, as `Kind` or `Kind.group`. Can be repeated.
+	Kind *KindFilter `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// Search Part of the name of the workload, in upper or lower case.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// Managed Whether the workload has a Tailoring.
+	Managed *bool `form:"managed,omitempty" json:"managed,omitempty"`
+
+	// Sort `workload` sorts by cluster, namespace, kind, name and component. The
+	// others sort by the saving; workloads without one come last.
+	Sort     *WorkloadSort `form:"sort,omitempty" json:"sort,omitempty"`
+	Order    *SortOrder    `form:"order,omitempty" json:"order,omitempty"`
+	PageSize *PageSize     `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// ListFitProfilesParams defines parameters for ListFitProfiles.
+type ListFitProfilesParams struct {
+	// Cluster Only workloads in this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace Only Fit Profiles in this namespace. Can be repeated.
+	Namespace *[]string `form:"namespace,omitempty" json:"namespace,omitempty"`
+}
+
 // PutWebhookParams defines parameters for PutWebhook.
 type PutWebhookParams struct {
 	// IfMatch The `ETag` of the webhook to change. If it is another one by now, nothing is changed.
@@ -1200,6 +1776,9 @@ type ServerInterface interface {
 	// GetCluster One cluster
 	// (GET /clusters/{cluster})
 	GetCluster(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
+	// GetFitProfile One Fit Profile
+	// (GET /clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name})
+	GetFitProfile(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace string, name string)
 	// GetWorkload One workload
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name})
 	GetWorkload(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetWorkloadParams)
@@ -1215,12 +1794,39 @@ type ServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetRecommendationParams)
+	// GetCosts What the pods cost in a time window, from OpenCost
+	// (GET /costs)
+	GetCosts(w http.ResponseWriter, r *http.Request, params GetCostsParams)
+	// GetCurrentCosts What the nodes cost now, and what is allocated on them, from OpenCost
+	// (GET /costs/current)
+	GetCurrentCosts(w http.ResponseWriter, r *http.Request)
+	// GetDiscovery What is known about all workloads of each cluster, also those without a Tailoring
+	// (GET /discovery)
+	GetDiscovery(w http.ResponseWriter, r *http.Request, params GetDiscoveryParams)
+	// ListSkippedWorkloads The workloads that the last scans could not analyze, and why
+	// (GET /discovery/skipped)
+	ListSkippedWorkloads(w http.ResponseWriter, r *http.Request, params ListSkippedWorkloadsParams)
+	// ListDiscoveredWorkloads The workloads that the last scans analyzed
+	// (GET /discovery/workloads)
+	ListDiscoveredWorkloads(w http.ResponseWriter, r *http.Request, params ListDiscoveredWorkloadsParams)
+	// ListFitProfiles The Fit Profiles
+	// (GET /fit-profiles)
+	ListFitProfiles(w http.ResponseWriter, r *http.Request, params ListFitProfilesParams)
 	// GetSpecification This document
 	// (GET /openapi.yaml)
 	GetSpecification(w http.ResponseWriter, r *http.Request)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(w http.ResponseWriter, r *http.Request)
+	// GetSettings The settings that apply to all clusters
+	// (GET /settings)
+	GetSettings(w http.ResponseWriter, r *http.Request)
+	// ListStrategies The strategies that a Fit Profile can choose, with their parameters
+	// (GET /strategies)
+	ListStrategies(w http.ResponseWriter, r *http.Request)
+	// GetStrategy One strategy
+	// (GET /strategies/{name})
+	GetStrategy(w http.ResponseWriter, r *http.Request, name string)
 	// ListWebhooks Where events are sent to
 	// (GET /webhooks)
 	ListWebhooks(w http.ResponseWriter, r *http.Request)
@@ -1712,6 +2318,50 @@ func (siw *ServerInterfaceWrapper) GetCluster(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// GetFitProfile operation middleware
+func (siw *ServerInterfaceWrapper) GetFitProfile(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetFitProfile(w, r, cluster, namespace, name)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetWorkload operation middleware
 func (siw *ServerInterfaceWrapper) GetWorkload(w http.ResponseWriter, r *http.Request) {
 
@@ -2187,6 +2837,380 @@ func (siw *ServerInterfaceWrapper) GetRecommendation(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// GetCosts operation middleware
+func (siw *ServerInterfaceWrapper) GetCosts(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetCostsParams
+
+	// ------------- Optional query parameter "window" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "window", r.URL.Query(), &params.Window, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "window"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "window", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "groupBy" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "groupBy", r.URL.Query(), &params.GroupBy, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "groupBy"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "groupBy", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetCosts(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetCurrentCosts operation middleware
+func (siw *ServerInterfaceWrapper) GetCurrentCosts(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetCurrentCosts(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDiscovery operation middleware
+func (siw *ServerInterfaceWrapper) GetDiscovery(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetDiscoveryParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDiscovery(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListSkippedWorkloads operation middleware
+func (siw *ServerInterfaceWrapper) ListSkippedWorkloads(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListSkippedWorkloadsParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListSkippedWorkloads(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListDiscoveredWorkloads operation middleware
+func (siw *ServerInterfaceWrapper) ListDiscoveredWorkloads(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDiscoveredWorkloadsParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "managed" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "managed", r.URL.Query(), &params.Managed, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "managed"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "managed", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", r.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sort"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sort", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", r.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "order"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "order", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListDiscoveredWorkloads(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListFitProfiles operation middleware
+func (siw *ServerInterfaceWrapper) ListFitProfiles(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListFitProfilesParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListFitProfiles(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetSpecification operation middleware
 func (siw *ServerInterfaceWrapper) GetSpecification(w http.ResponseWriter, r *http.Request) {
 
@@ -2206,6 +3230,60 @@ func (siw *ServerInterfaceWrapper) GetServerInfo(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetServerInfo(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSettings operation middleware
+func (siw *ServerInterfaceWrapper) GetSettings(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSettings(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListStrategies operation middleware
+func (siw *ServerInterfaceWrapper) ListStrategies(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListStrategies(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetStrategy operation middleware
+func (siw *ServerInterfaceWrapper) GetStrategy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetStrategy(w, r, name)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2736,6 +3814,16 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/analytics/top-gains", wrapper.GetTopGains)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/analytics/verified-savings", wrapper.GetVerifiedSavings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/analytics/fleet", wrapper.GetFleet)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/discovery", wrapper.GetDiscovery)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/discovery/workloads", wrapper.ListDiscoveredWorkloads)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/discovery/skipped", wrapper.ListSkippedWorkloads)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/fit-profiles", wrapper.ListFitProfiles)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}", wrapper.GetFitProfile)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/strategies", wrapper.ListStrategies)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/strategies/{name}", wrapper.GetStrategy)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/settings", wrapper.GetSettings)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/costs", wrapper.GetCosts)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/costs/current", wrapper.GetCurrentCosts)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/audit-events", wrapper.ListAuditEvents)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/webhooks", wrapper.ListWebhooks)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/webhooks/{webhook}", wrapper.DeleteWebhook)
@@ -3060,6 +4148,47 @@ func (response GetClusterdefaultApplicationProblemPlusJSONResponse) VisitGetClus
 	return err
 }
 
+type GetFitProfileRequestObject struct {
+	Cluster   ClusterPath `json:"cluster"`
+	Namespace string      `json:"namespace"`
+	Name      string      `json:"name"`
+}
+
+type GetFitProfileResponseObject interface {
+	VisitGetFitProfileResponse(w http.ResponseWriter) error
+}
+
+type GetFitProfile200JSONResponse FitProfile
+
+func (response GetFitProfile200JSONResponse) VisitGetFitProfileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetFitProfiledefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetFitProfiledefaultApplicationProblemPlusJSONResponse) VisitGetFitProfileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetWorkloadRequestObject struct {
 	Cluster   ClusterPath   `json:"cluster"`
 	Namespace NamespacePath `json:"namespace"`
@@ -3275,6 +4404,239 @@ func (response GetRecommendationdefaultApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type GetCostsRequestObject struct {
+	Params GetCostsParams
+}
+
+type GetCostsResponseObject interface {
+	VisitGetCostsResponse(w http.ResponseWriter) error
+}
+
+type GetCosts200JSONResponse Costs
+
+func (response GetCosts200JSONResponse) VisitGetCostsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCostsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetCostsdefaultApplicationProblemPlusJSONResponse) VisitGetCostsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCurrentCostsRequestObject struct {
+}
+
+type GetCurrentCostsResponseObject interface {
+	VisitGetCurrentCostsResponse(w http.ResponseWriter) error
+}
+
+type GetCurrentCosts200JSONResponse CurrentCosts
+
+func (response GetCurrentCosts200JSONResponse) VisitGetCurrentCostsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetCurrentCostsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetCurrentCostsdefaultApplicationProblemPlusJSONResponse) VisitGetCurrentCostsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDiscoveryRequestObject struct {
+	Params GetDiscoveryParams
+}
+
+type GetDiscoveryResponseObject interface {
+	VisitGetDiscoveryResponse(w http.ResponseWriter) error
+}
+
+type GetDiscovery200JSONResponse Discovery
+
+func (response GetDiscovery200JSONResponse) VisitGetDiscoveryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetDiscoverydefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetDiscoverydefaultApplicationProblemPlusJSONResponse) VisitGetDiscoveryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkippedWorkloadsRequestObject struct {
+	Params ListSkippedWorkloadsParams
+}
+
+type ListSkippedWorkloadsResponseObject interface {
+	VisitListSkippedWorkloadsResponse(w http.ResponseWriter) error
+}
+
+type ListSkippedWorkloads200JSONResponse SkippedWorkloadList
+
+func (response ListSkippedWorkloads200JSONResponse) VisitListSkippedWorkloadsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkippedWorkloadsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListSkippedWorkloadsdefaultApplicationProblemPlusJSONResponse) VisitListSkippedWorkloadsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDiscoveredWorkloadsRequestObject struct {
+	Params ListDiscoveredWorkloadsParams
+}
+
+type ListDiscoveredWorkloadsResponseObject interface {
+	VisitListDiscoveredWorkloadsResponse(w http.ResponseWriter) error
+}
+
+type ListDiscoveredWorkloads200JSONResponse DiscoveredWorkloadList
+
+func (response ListDiscoveredWorkloads200JSONResponse) VisitListDiscoveredWorkloadsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDiscoveredWorkloadsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListDiscoveredWorkloadsdefaultApplicationProblemPlusJSONResponse) VisitListDiscoveredWorkloadsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListFitProfilesRequestObject struct {
+	Params ListFitProfilesParams
+}
+
+type ListFitProfilesResponseObject interface {
+	VisitListFitProfilesResponse(w http.ResponseWriter) error
+}
+
+type ListFitProfiles200JSONResponse FitProfileList
+
+func (response ListFitProfiles200JSONResponse) VisitListFitProfilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListFitProfilesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListFitProfilesdefaultApplicationProblemPlusJSONResponse) VisitListFitProfilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetSpecificationRequestObject struct {
 }
 
@@ -3346,6 +4708,121 @@ type GetServerInfodefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetServerInfodefaultApplicationProblemPlusJSONResponse) VisitGetServerInfoResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSettingsRequestObject struct {
+}
+
+type GetSettingsResponseObject interface {
+	VisitGetSettingsResponse(w http.ResponseWriter) error
+}
+
+type GetSettings200JSONResponse Settings
+
+func (response GetSettings200JSONResponse) VisitGetSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSettingsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetSettingsdefaultApplicationProblemPlusJSONResponse) VisitGetSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStrategiesRequestObject struct {
+}
+
+type ListStrategiesResponseObject interface {
+	VisitListStrategiesResponse(w http.ResponseWriter) error
+}
+
+type ListStrategies200JSONResponse StrategyList
+
+func (response ListStrategies200JSONResponse) VisitListStrategiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStrategiesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListStrategiesdefaultApplicationProblemPlusJSONResponse) VisitListStrategiesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStrategyRequestObject struct {
+	Name string `json:"name"`
+}
+
+type GetStrategyResponseObject interface {
+	VisitGetStrategyResponse(w http.ResponseWriter) error
+}
+
+type GetStrategy200JSONResponse Strategy
+
+func (response GetStrategy200JSONResponse) VisitGetStrategyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStrategydefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetStrategydefaultApplicationProblemPlusJSONResponse) VisitGetStrategyResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -3714,6 +5191,9 @@ type StrictServerInterface interface {
 	// GetCluster One cluster
 	// (GET /clusters/{cluster})
 	GetCluster(ctx context.Context, request GetClusterRequestObject) (GetClusterResponseObject, error)
+	// GetFitProfile One Fit Profile
+	// (GET /clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name})
+	GetFitProfile(ctx context.Context, request GetFitProfileRequestObject) (GetFitProfileResponseObject, error)
 	// GetWorkload One workload
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name})
 	GetWorkload(ctx context.Context, request GetWorkloadRequestObject) (GetWorkloadResponseObject, error)
@@ -3729,12 +5209,39 @@ type StrictServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(ctx context.Context, request GetRecommendationRequestObject) (GetRecommendationResponseObject, error)
+	// GetCosts What the pods cost in a time window, from OpenCost
+	// (GET /costs)
+	GetCosts(ctx context.Context, request GetCostsRequestObject) (GetCostsResponseObject, error)
+	// GetCurrentCosts What the nodes cost now, and what is allocated on them, from OpenCost
+	// (GET /costs/current)
+	GetCurrentCosts(ctx context.Context, request GetCurrentCostsRequestObject) (GetCurrentCostsResponseObject, error)
+	// GetDiscovery What is known about all workloads of each cluster, also those without a Tailoring
+	// (GET /discovery)
+	GetDiscovery(ctx context.Context, request GetDiscoveryRequestObject) (GetDiscoveryResponseObject, error)
+	// ListSkippedWorkloads The workloads that the last scans could not analyze, and why
+	// (GET /discovery/skipped)
+	ListSkippedWorkloads(ctx context.Context, request ListSkippedWorkloadsRequestObject) (ListSkippedWorkloadsResponseObject, error)
+	// ListDiscoveredWorkloads The workloads that the last scans analyzed
+	// (GET /discovery/workloads)
+	ListDiscoveredWorkloads(ctx context.Context, request ListDiscoveredWorkloadsRequestObject) (ListDiscoveredWorkloadsResponseObject, error)
+	// ListFitProfiles The Fit Profiles
+	// (GET /fit-profiles)
+	ListFitProfiles(ctx context.Context, request ListFitProfilesRequestObject) (ListFitProfilesResponseObject, error)
 	// GetSpecification This document
 	// (GET /openapi.yaml)
 	GetSpecification(ctx context.Context, request GetSpecificationRequestObject) (GetSpecificationResponseObject, error)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(ctx context.Context, request GetServerInfoRequestObject) (GetServerInfoResponseObject, error)
+	// GetSettings The settings that apply to all clusters
+	// (GET /settings)
+	GetSettings(ctx context.Context, request GetSettingsRequestObject) (GetSettingsResponseObject, error)
+	// ListStrategies The strategies that a Fit Profile can choose, with their parameters
+	// (GET /strategies)
+	ListStrategies(ctx context.Context, request ListStrategiesRequestObject) (ListStrategiesResponseObject, error)
+	// GetStrategy One strategy
+	// (GET /strategies/{name})
+	GetStrategy(ctx context.Context, request GetStrategyRequestObject) (GetStrategyResponseObject, error)
 	// ListWebhooks Where events are sent to
 	// (GET /webhooks)
 	ListWebhooks(ctx context.Context, request ListWebhooksRequestObject) (ListWebhooksResponseObject, error)
@@ -4006,6 +5513,34 @@ func (sh *strictHandler) GetCluster(w http.ResponseWriter, r *http.Request, clus
 	}
 }
 
+// GetFitProfile operation middleware
+func (sh *strictHandler) GetFitProfile(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace string, name string) {
+	var request GetFitProfileRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetFitProfile(ctx, request.(GetFitProfileRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetFitProfile")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetFitProfileResponseObject); ok {
+		if err := validResponse.VisitGetFitProfileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetWorkload operation middleware
 func (sh *strictHandler) GetWorkload(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetWorkloadParams) {
 	var request GetWorkloadRequestObject
@@ -4156,6 +5691,160 @@ func (sh *strictHandler) GetRecommendation(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// GetCosts operation middleware
+func (sh *strictHandler) GetCosts(w http.ResponseWriter, r *http.Request, params GetCostsParams) {
+	var request GetCostsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetCosts(ctx, request.(GetCostsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetCosts")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetCostsResponseObject); ok {
+		if err := validResponse.VisitGetCostsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetCurrentCosts operation middleware
+func (sh *strictHandler) GetCurrentCosts(w http.ResponseWriter, r *http.Request) {
+	var request GetCurrentCostsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetCurrentCosts(ctx, request.(GetCurrentCostsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetCurrentCosts")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetCurrentCostsResponseObject); ok {
+		if err := validResponse.VisitGetCurrentCostsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetDiscovery operation middleware
+func (sh *strictHandler) GetDiscovery(w http.ResponseWriter, r *http.Request, params GetDiscoveryParams) {
+	var request GetDiscoveryRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetDiscovery(ctx, request.(GetDiscoveryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetDiscovery")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetDiscoveryResponseObject); ok {
+		if err := validResponse.VisitGetDiscoveryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListSkippedWorkloads operation middleware
+func (sh *strictHandler) ListSkippedWorkloads(w http.ResponseWriter, r *http.Request, params ListSkippedWorkloadsParams) {
+	var request ListSkippedWorkloadsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListSkippedWorkloads(ctx, request.(ListSkippedWorkloadsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListSkippedWorkloads")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListSkippedWorkloadsResponseObject); ok {
+		if err := validResponse.VisitListSkippedWorkloadsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListDiscoveredWorkloads operation middleware
+func (sh *strictHandler) ListDiscoveredWorkloads(w http.ResponseWriter, r *http.Request, params ListDiscoveredWorkloadsParams) {
+	var request ListDiscoveredWorkloadsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListDiscoveredWorkloads(ctx, request.(ListDiscoveredWorkloadsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListDiscoveredWorkloads")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListDiscoveredWorkloadsResponseObject); ok {
+		if err := validResponse.VisitListDiscoveredWorkloadsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListFitProfiles operation middleware
+func (sh *strictHandler) ListFitProfiles(w http.ResponseWriter, r *http.Request, params ListFitProfilesParams) {
+	var request ListFitProfilesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListFitProfiles(ctx, request.(ListFitProfilesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListFitProfiles")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListFitProfilesResponseObject); ok {
+		if err := validResponse.VisitListFitProfilesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetSpecification operation middleware
 func (sh *strictHandler) GetSpecification(w http.ResponseWriter, r *http.Request) {
 	var request GetSpecificationRequestObject
@@ -4197,6 +5886,80 @@ func (sh *strictHandler) GetServerInfo(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetServerInfoResponseObject); ok {
 		if err := validResponse.VisitGetServerInfoResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSettings operation middleware
+func (sh *strictHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
+	var request GetSettingsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSettings(ctx, request.(GetSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSettingsResponseObject); ok {
+		if err := validResponse.VisitGetSettingsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListStrategies operation middleware
+func (sh *strictHandler) ListStrategies(w http.ResponseWriter, r *http.Request) {
+	var request ListStrategiesRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListStrategies(ctx, request.(ListStrategiesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListStrategies")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListStrategiesResponseObject); ok {
+		if err := validResponse.VisitListStrategiesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetStrategy operation middleware
+func (sh *strictHandler) GetStrategy(w http.ResponseWriter, r *http.Request, name string) {
+	var request GetStrategyRequestObject
+
+	request.Name = name
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetStrategy(ctx, request.(GetStrategyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetStrategy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetStrategyResponseObject); ok {
+		if err := validResponse.VisitGetStrategyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

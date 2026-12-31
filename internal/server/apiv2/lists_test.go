@@ -95,7 +95,7 @@ func TestWorkloadList(t *testing.T) {
 		c.get("/workloads?"+query, &list)
 		assert.Equal(t, want, names(list.Items), query)
 		assert.Equal(t, len(want), list.Total, query)
-		for _, size := range []string{"1", "2", "5", "200"} {
+		for _, size := range []string{"1", "2", "5", "1000"} {
 			paged := url.Values{"pageSize": {size}}
 			for name, v := range values {
 				paged[name] = v
@@ -163,8 +163,8 @@ func TestSeveralTailoringsForOneWorkload(t *testing.T) {
 	var list WorkloadList
 	c.get("/workloads", &list)
 	require.Equal(t, []string{"home/apps/web"}, names(list.Items))
-	assert.Equal(t, service.TailoringRef{Namespace: "apps", Name: "web"}, list.Items[0].Tailoring)
-	assert.Equal(t, []service.TailoringRef{{Namespace: "team", Name: "web"}, {Namespace: "apps", Name: "a-second"}}, *list.Items[0].OtherTailorings)
+	assert.Equal(t, service.TailoringRef{Cluster: home, Namespace: "apps", Name: "web"}, list.Items[0].Tailoring)
+	assert.Equal(t, []service.TailoringRef{{Cluster: home, Namespace: "team", Name: "web"}, {Cluster: home, Namespace: "apps", Name: "a-second"}}, *list.Items[0].OtherTailorings)
 	assert.InDelta(t, 1, list.Totals.CPU.ReclaimableCores, 1e-9, "it is counted once")
 	var clusters ClusterList
 	c.get("/clusters", &clusters)

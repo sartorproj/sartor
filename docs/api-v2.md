@@ -11,14 +11,20 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | Path | Returns |
 |------|---------|
 | `/server-info` | Version, state of the database, role and clusters of the caller, and what isn't available and why |
-| `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
+| `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads and open pull requests, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
 | `/workloads` | Workloads with a Tailoring, their health, savings and last pull request. Filtered, sorted and in pages, with totals of everything that matches |
-| `…/workloads/{kind}/{name}` | One workload, with its conditions and autoscalers |
-| `…/recommendation` | Current and recommended requests and limits, and how they were calculated |
+| `…/workloads/{kind}/{name}` | One workload, with its conditions, autoscalers and where its values are in Git |
+| `…/recommendation` | Current and recommended requests and limits, the p95 and p99 usage behind them, and how they were calculated. `applicable` is false with the reason `recommendOnly` in clusters that the server analyzes, because it doesn't write to Git yet |
 | `…/history` | One recommendation for each day |
 | `…/metrics`, `…/forecast` | Usage of a container, measured and expected |
 | `/changes` | Pull requests of all workloads, the newest first |
 | `/analytics/savings`, `/analytics/top-gains`, `/analytics/verified-savings`, `/analytics/fleet` | The same analytics as in the API v1, for all or some clusters and namespaces |
+| `/discovery` | The last scan of each cluster, which also covers workloads without a Tailoring: totals, prices, warnings and GPUs |
+| `/discovery/workloads`, `/discovery/skipped` | The workloads of the scans, and those that could not be analyzed |
+| `/fit-profiles`, `/clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name}` | Fit Profiles, whether they are valid, and how many workloads use them |
+| `/strategies`, `/strategies/{name}` | Strategies and their parameters |
+| `/costs`, `/costs/current` | Costs from OpenCost: by namespace or controller in a time window, and of the nodes now |
+| `/settings` | What the Atelier says, and whether Sartor reaches what is connected with it; never credentials |
 | `/audit-events` | [Who did what](webhooks.md#audit-events), the newest first |
 | `/webhooks`, `/webhooks/{webhook}` | [Webhooks](webhooks.md). `PUT` creates or changes one, `DELETE` removes it |
 | `POST /webhooks/{webhook}/test` | Sends a test event |
@@ -33,10 +39,14 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" \
 
 ## Conventions
 
-- **Clusters** always have a name. A Tailoring without `spec.target.cluster` is about a workload in the cluster the server runs in, which is called `local` or what `--cluster-name` says. Encode special characters in paths, such as `/` as `%2F`.
+- **Clusters** always have a name. A Tailoring without `spec.target.cluster` is about a workload in its own cluster. The one the server runs in is called `local` or what `--cluster-name` says. Encode special characters in paths, such as `/` as `%2F`.
 - **Kinds** are written as in Kubernetes: `Deployment`. If several API groups have the kind, add the group: `Kafka.kafka.strimzi.io`. If several components of a workload have a Tailoring, choose one with `?component=`. When a request could mean several workloads, the answer is `400` with the code `ambiguous_workload` and the `choices`.
-- **Several Tailorings for one workload** count as one. The oldest is shown, and `otherTailorings` names the others.
-- **Lists** have at most `pageSize` items (default 50, at most 200). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
+- **Several Tailorings for one workload** count as one. The one in the cluster of the workload is shown, or else the oldest, and `otherTailorings` names the others.
+- **Lists** have at most `pageSize` items (default 50, at most 1000). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
+- **Workloads can be up to 5 seconds old.** Requests in that time share what was read, because reading thousands of Tailorings takes most of the time of a request.
+- **Costs** come from OpenCost, for everything it knows. It has its own names for clusters, so keys for some clusters get `403`.
+- **Scans** need `--auto-discover`. They cover the cluster the server runs in and, with `--enable-analysis`, all clusters with an agent. The `state` of others is `off`. `--auto-discover-namespaces` counts for all of them. After a failed scan the last result stays, and `failedAt` is set.
+- **Keys for some clusters** can read `/strategies` and `/settings`, which are the same for all clusters. They don't see the GPUs in `/discovery`, because the metrics can cover other clusters, and `targetKinds` in `/settings` only if they are for the cluster the server runs in.
 - **Unknown parameters and values** are refused with `400`, so a typing error doesn't look like an answer.
 - **Missing fields** mean that something is unknown or doesn't apply, never that it is zero.
 - **Keys** are sent in `Authorization: Bearer` or `X-API-Key`, not in the URL.
@@ -54,14 +64,14 @@ Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc
 | 400 | `invalid_parameter`, `invalid_page_token`, `ambiguous_workload` |
 | 401 | `api_key_required`, `api_key_invalid` (unknown, expired or revoked) |
 | 403 | `forbidden`: the role isn't enough, or the key isn't for this cluster, whether it exists or not |
-| 404 | `not_found`, `atelier_not_found` |
+| 404 | `not_found`, `atelier_not_found`, `opencost_not_found` |
 | 405 | `method_not_allowed` |
 | 409 | `not_analyzed`: the pods of the workload aren't known before its first analysis. `webhook_disabled`, `too_many_webhooks` |
 | 412 | `revision_mismatch`: the webhook isn't the one of the `If-Match` header any more |
 | 413 | `request_too_large` |
 | 500 | `internal_error`, also when the metrics backend fails |
 | 501 | `database_required`, `encryption_key_required`: this server isn't set up for it |
-| 503 | `database_unavailable` |
+| 503 | `database_unavailable`. `agent_unavailable`: the metrics come from the agent of the cluster, which isn't connected to the server that got the request. `metrics_unavailable`: the metrics of the cluster aren't set up |
 | 504 | `timeout` |
 
 When the database is away, `/clusters` still answers, but without what the database knows about agents. `agentsUnavailable` is `true` then. This is for keys from the Kubernetes Secret, or a server without keys: a key from the database can't be checked then and gets `503`.

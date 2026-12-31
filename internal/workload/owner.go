@@ -27,6 +27,8 @@ import (
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
+const appsGroup = "apps"
+
 // Owner is the resource that a Deployment, StatefulSet, DaemonSet or Job belongs
 // to.
 type Owner struct {
@@ -53,7 +55,7 @@ func (r Reader) FindOwner(ctx context.Context, id autoscalingv1alpha1.TargetIden
 	case !targetkind.Builtin(id.Kind) || r.TargetKinds.Lookup(gk) != nil:
 		return nil, nil
 	default:
-		gk.Group = "apps"
+		gk.Group = appsGroup
 	}
 	get := targetkind.FromReader(r.autoscalerReader())
 	obj, err := get(ctx, gk.WithVersion("v1"), types.NamespacedName{Namespace: id.Namespace, Name: id.Name})
