@@ -116,6 +116,19 @@ type Instance interface {
 	Check(ctx context.Context) error
 }
 
+// Passive is for instances that may have nothing to ask, such as a receiver without a
+// credential for the API of its service.
+type Passive interface {
+	// CanCheck says whether Check can tell anything. Otherwise nobody calls it.
+	CanCheck() bool
+}
+
+// CanCheck tells whether Check can tell anything.
+func CanCheck(i Instance) bool {
+	p, ok := i.(Passive)
+	return !ok || p.CanCheck()
+}
+
 var (
 	mu        sync.Mutex
 	providers = map[string]Provider{}
@@ -124,8 +137,8 @@ var (
 var (
 	idRE       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	variableRE = regexp.MustCompile(`^SARTOR_[A-Z0-9]+(_[A-Z0-9]+)*$`)
-	// reserved would be ambiguous in addresses.
-	reserved = []string{"routes", "test"}
+	// reserved are used for something else in the API.
+	reserved = []string{"routes", "test", "prometheus", "clickhouse", "kargo"}
 )
 
 // Register makes a provider known. It is called while the program starts, and panics
@@ -138,6 +151,9 @@ func Register(p Provider) {
 	}
 	providers[p.Descriptor.ID] = p
 }
+
+// Validate returns what Register would panic with if p was the only provider.
+func Validate(p Provider) error { return check(p, nil) }
 
 func check(p Provider, others map[string]Provider) error {
 	d := p.Descriptor
