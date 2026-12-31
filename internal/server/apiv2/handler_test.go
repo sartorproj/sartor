@@ -58,7 +58,7 @@ func TestSpecification(t *testing.T) {
 
 	var clusters ClusterList
 	c.get("/clusters", &clusters)
-	assert.Equal(t, []Cluster{{Name: "east", Workloads: 2, LastAnalysis: &newest}, {Name: home, Own: true, Workloads: 1, LastAnalysis: &newest}}, clusters.Items)
+	assert.Equal(t, []Cluster{{Name: "east", Workloads: 2, LastAnalysis: &newest}, {Name: home, Own: true, Workloads: 1, OpenPullRequests: 1, LastAnalysis: &newest}}, clusters.Items)
 	var cluster Cluster
 	c.get("/clusters/east", &cluster)
 	assert.Equal(t, clusters.Items[0], cluster)
@@ -85,6 +85,10 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "steady", w.ProfileFit.Pattern)
 	assert.Equal(t, 3, w.PullRequest.Number)
 	assert.Len(t, w.Conditions, 3)
+	assert.Equal(t, "https://git.example/apps", w.WriteBack.Repository, "without credentials")
+	assert.Equal(t, "web.yaml", w.WriteBack.Path)
+	assert.Equal(t, "recommend", *w.FitProfileMode)
+	assert.Equal(t, int32(80), *w.FitProfileMinConfidence)
 
 	var rec2 Recommendation
 	c.get(webPath+"/recommendation", &rec2)
@@ -93,6 +97,10 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "Percentile", *rec2.Strategy)
 	assert.Equal(t, "168h0m0s", *rec2.AnalysisWindow)
 	assert.InDelta(t, 1.5, *rec2.EstimatedSaving.CPUCores, 1e-9)
+	assert.Equal(t, "300m", (*rec2.Usage)[0].P99CPU.String())
+	assert.Equal(t, "400Mi", (*rec2.Usage)[0].P95Memory.String())
+	assert.Equal(t, "300m", (*rec2.ConfidenceWindows)[0].Containers[0].P95CPU.String())
+	assert.Equal(t, int32(3), rec2.Runs.Complete)
 
 	var past History
 	c.get(webPath+"/history", &past)
@@ -115,6 +123,9 @@ func TestSpecification(t *testing.T) {
 	var changes ChangeList
 	c.get("/changes", &changes)
 	assert.Equal(t, []int{3, 2, 1}, numbers(changes.Items))
+	assert.Equal(t, "168h0m0s", *changes.Items[1].BaselineWindow)
+	assert.Equal(t, int32(1), *(*changes.Items[1].Baseline)[0].OOMKills)
+	assert.Nil(t, changes.Items[0].Baseline)
 	assert.Equal(t, home, changes.Items[0].Workload.Cluster)
 
 	var savings Savings
@@ -152,7 +163,7 @@ func TestSpecification(t *testing.T) {
 	var discovery Discovery
 	c.get("/discovery", &discovery)
 	require.Len(t, discovery.Items, 2)
-	assert.Equal(t, ClusterDiscovery{Cluster: "east", State: DiscoveryOff, Message: ptr.To("Only the cluster that Sartor runs in is scanned")}, discovery.Items[0])
+	assert.Equal(t, ClusterDiscovery{Cluster: "east", State: DiscoveryOff, Message: ptr.To("Only the cluster that Sartor runs in and clusters with an agent are scanned")}, discovery.Items[0])
 	assert.Equal(t, DiscoveryReady, discovery.Items[1].State)
 	assert.Equal(t, 2, discovery.Items[1].Totals.Workloads)
 	assert.NotNil(t, discovery.Items[1].Totals.Cost)

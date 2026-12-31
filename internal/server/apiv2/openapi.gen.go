@@ -592,6 +592,12 @@ type Caller struct {
 // Change A change of the requests and limits of a workload in Git, usually a pull or
 // merge request. `number`, `url` and `state` are absent until that exists.
 type Change struct {
+	// Baseline The signals of the containers before the change, to compare with those in `verification`.
+	Baseline *[]ContainerSignals `json:"baseline,omitempty"`
+
+	// BaselineWindow The time that `baseline` covers, as a Go duration.
+	BaselineWindow *string `json:"baselineWindow,omitempty"`
+
 	// Before The resources before the change.
 	Before      []NamedResources `json:"before"`
 	CreatedAt   time.Time        `json:"createdAt"`
@@ -644,6 +650,12 @@ type Change struct {
 
 // ChangeDetail defines model for ChangeDetail.
 type ChangeDetail struct {
+	// Baseline The signals of the containers before the change, to compare with those in `verification`.
+	Baseline *[]ContainerSignals `json:"baseline,omitempty"`
+
+	// BaselineWindow The time that `baseline` covers, as a Go duration.
+	BaselineWindow *string `json:"baselineWindow,omitempty"`
+
 	// Before The resources before the change.
 	Before    []NamedResources `json:"before"`
 	CreatedAt time.Time        `json:"createdAt"`
@@ -766,6 +778,9 @@ type Cluster struct {
 	LastAnalysis *time.Time `json:"lastAnalysis,omitempty"`
 	Name         string     `json:"name"`
 
+	// OpenPullRequests How many of these workloads have an open pull request.
+	OpenPullRequests int `json:"openPullRequests"`
+
 	// Own Whether Sartor runs in it.
 	Own bool `json:"own"`
 
@@ -882,6 +897,9 @@ type ContainerResources = autoscalingv1alpha1.ResourceRequirements
 
 // ContainerSignals defines model for ContainerSignals.
 type ContainerSignals = autoscalingv1alpha1.ContainerSignals
+
+// ContainerUsage Kubernetes quantities. One that is missing is unknown.
+type ContainerUsage = autoscalingv1alpha1.ContainerWindowUsage
 
 // Cost Absent when there is no price.
 type Cost = service.CostSavings
@@ -1093,7 +1111,8 @@ type EffectiveWrites struct {
 	Enabled   bool             `json:"enabled"`
 
 	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
-	// of a Tailoring. Only for workloads without a Tailoring, which has its own.
+	// of a Tailoring. An override can only have it for a workload without a
+	// Tailoring. The repository is without credentials.
 	WriteBack *WriteBack `json:"writeBack,omitempty"`
 
 	// WriteBackSource Where a value comes from.
@@ -1261,7 +1280,8 @@ type Override struct {
 	Workload  WorkloadIdentity `json:"workload"`
 
 	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
-	// of a Tailoring. Only for workloads without a Tailoring, which has its own.
+	// of a Tailoring. An override can only have it for a workload without a
+	// Tailoring. The repository is without credentials.
 	WriteBack *WriteBack `json:"writeBack,omitempty"`
 }
 
@@ -1416,9 +1436,12 @@ type Recommendation struct {
 	AnalyzedAt     *time.Time `json:"analyzedAt,omitempty"`
 
 	// Applicable Whether it can be written to Git now.
-	Applicable bool                      `json:"applicable"`
-	Confidence *Confidence               `json:"confidence,omitempty"`
-	Containers []ContainerRecommendation `json:"containers"`
+	Applicable bool        `json:"applicable"`
+	Confidence *Confidence `json:"confidence,omitempty"`
+
+	// ConfidenceWindows The usage that the confidence compared, over `analysisWindow` and a longer window.
+	ConfidenceWindows *[]WindowUsage            `json:"confidenceWindows,omitempty"`
+	Containers        []ContainerRecommendation `json:"containers"`
 
 	// EstimatedSaving The current requests minus the recommended ones, for all replicas. Negative when they go up.
 	EstimatedSaving EstimatedSaving `json:"estimatedSaving"`
@@ -1434,10 +1457,16 @@ type Recommendation struct {
 	PullRequest *PullRequest `json:"pullRequest,omitempty"`
 
 	// Reason A summary of the explanation.
-	Reason    string           `json:"reason"`
-	Strategy  *string          `json:"strategy,omitempty"`
-	Tailoring TailoringRef     `json:"tailoring"`
-	Workload  WorkloadIdentity `json:"workload"`
+	Reason string `json:"reason"`
+
+	// Runs The runs that were analyzed, for workloads whose pods end by themselves.
+	Runs      *Runs        `json:"runs,omitempty"`
+	Strategy  *string      `json:"strategy,omitempty"`
+	Tailoring TailoringRef `json:"tailoring"`
+
+	// Usage The usage of each container over `analysisWindow`, or its highest usage in `runs`.
+	Usage    *[]ContainerUsage `json:"usage,omitempty"`
+	Workload WorkloadIdentity  `json:"workload"`
 }
 
 // RecommendationPolicy As `spec.recommendationPolicy` of a Tailoring. Each value is decided on its own.
@@ -1455,6 +1484,9 @@ type ResourceAmounts struct {
 
 // ResourceValues Kubernetes quantities, such as `250m` or `512Mi`.
 type ResourceValues = autoscalingv1alpha1.ResourceValues
+
+// Runs The runs that were analyzed, for workloads whose pods end by themselves.
+type Runs = autoscalingv1alpha1.RunSummary
 
 // SafetyRails The requests that recommendations stay between, as Kubernetes quantities.
 type SafetyRails = autoscalingv1alpha1.SafetyRailsConfig
@@ -1683,6 +1715,9 @@ type WebhookList struct {
 // WebhookSettings defines model for WebhookSettings.
 type WebhookSettings = webhookSettings
 
+// WindowUsage defines model for WindowUsage.
+type WindowUsage = autoscalingv1alpha1.WindowUsage
+
 // Workload defines model for Workload.
 type Workload struct {
 	// Analyzed Whether the last analysis succeeded. Absent before that.
@@ -1796,6 +1831,13 @@ type WorkloadDetail struct {
 	// FitProfile The name of the FitProfile it is analyzed with.
 	FitProfile string `json:"fitProfile"`
 
+	// FitProfileMinConfidence The confidence that `auto` needs.
+	FitProfileMinConfidence *int32 `json:"fitProfileMinConfidence,omitempty"`
+
+	// FitProfileMode `recommend` when `profileRecommendation` is only reported, or `auto` when
+	// the workload is sized with it once its confidence is high enough.
+	FitProfileMode *string `json:"fitProfileMode,omitempty"`
+
 	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring.
 	FitProfileNamespace string `json:"fitProfileNamespace"`
 
@@ -1850,6 +1892,11 @@ type WorkloadDetail struct {
 
 	// TargetFound Whether the last analysis found the workload. Absent before that.
 	TargetFound *bool `json:"targetFound,omitempty"`
+
+	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
+	// of a Tailoring. An override can only have it for a workload without a
+	// Tailoring. The repository is without credentials.
+	WriteBack *WriteBack `json:"writeBack,omitempty"`
 }
 
 // WorkloadIdentity defines model for WorkloadIdentity.
@@ -1912,7 +1959,8 @@ type WorkloadSavings struct {
 type WorkloadSelector = policies.Selector
 
 // WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
-// of a Tailoring. Only for workloads without a Tailoring, which has its own.
+// of a Tailoring. An override can only have it for a workload without a
+// Tailoring. The repository is without credentials.
 type WriteBack = autoscalingv1alpha1.WriteBackConfig
 
 // ClusterFilter defines model for ClusterFilter.

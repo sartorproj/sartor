@@ -11,10 +11,10 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | Path | Returns |
 |------|---------|
 | `/server-info` | Version, state of the database, role and clusters of the caller, and what isn't available and why |
-| `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
+| `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads and open pull requests, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
 | `/workloads` | Workloads with a Tailoring, their health, savings and last pull request. Filtered, sorted and in pages, with totals of everything that matches |
-| `…/workloads/{kind}/{name}` | One workload, with its conditions and autoscalers |
-| `…/recommendation` | Current and recommended requests and limits, and how they were calculated. `applicable` is false with the reason `recommendOnly` in clusters that the server analyzes, because it doesn't write to Git yet |
+| `…/workloads/{kind}/{name}` | One workload, with its conditions, autoscalers and where its values are in Git |
+| `…/recommendation` | Current and recommended requests and limits, the p95 and p99 usage behind them, and how they were calculated. `applicable` is false with the reason `recommendOnly` in clusters that the server analyzes, because it doesn't write to Git yet |
 | `…/history` | One recommendation for each day |
 | `…/metrics`, `…/forecast` | Usage of a container, measured and expected |
 | `…/effective-settings` | The [settings](policies.md#what-wins) of a workload, where each value comes from, and what stops pull requests |
@@ -51,7 +51,7 @@ curl -H "Authorization: Bearer $SARTOR_API_KEY" \
 - **Lists** have at most `pageSize` items (default 50, at most 1000). While there are more, `nextPageToken` is set; send it as `pageToken`, with the same filters. Nothing is skipped or repeated when workloads come and go between two pages.
 - **Workloads can be up to 5 seconds old.** Requests in that time share what was read, because reading thousands of Tailorings takes most of the time of a request.
 - **Costs** come from OpenCost, for everything it knows. It has its own names for clusters, so keys for some clusters get `403`.
-- **Scans** need `--auto-discover` and cover only the cluster the server runs in. The `state` of the others is `off`. After a failed scan the last result stays, and `failedAt` is set.
+- **Scans** need `--auto-discover`. They cover the cluster the server runs in and, with `--enable-analysis`, all clusters with an agent. The `state` of others is `off`. `--auto-discover-namespaces` counts for all of them. After a failed scan the last result stays, and `failedAt` is set.
 - **Keys for some clusters** can read `/strategies` and `/settings`, which are the same for all clusters. They don't see the GPUs in `/discovery`, because the metrics can cover other clusters, and `targetKinds` in `/settings` only if they are for the cluster the server runs in.
 - **Unknown parameters and values** are refused with `400`, so a typing error doesn't look like an answer.
 - **Missing fields** mean that something is unknown or doesn't apply, never that it is zero.

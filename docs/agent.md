@@ -2,7 +2,7 @@
 
 An agent connects a cluster to a Sartor server in another one. It sends the server what is in the cluster, and runs queries for metrics when the server can't reach them itself. The agent opens the connection, so the cluster needs no open port.
 
-At the moment, the server shows connected clusters in the [API v2](api-v2.md), with their state and problems. Recommendations for their workloads come in a later version. Without an agent nothing changes: clusters whose metrics are in a central Prometheus work as described under [`target.cluster`](configuration.md#prometheusconfig).
+The server shows connected clusters in the [API v2](api-v2.md), with their state and problems, and [recommends](#recommendations) requests and limits for their workloads. It doesn't open pull requests for them yet. Without an agent nothing changes: clusters whose metrics are in a central Prometheus work as described under [`target.cluster`](configuration.md#prometheusconfig).
 
 ## What the agent can do
 
@@ -90,6 +90,30 @@ server clusters setup local --ca-dir /etc/sartor/agent-ca --token-secret sartor-
 
 It waits for the database, and can be repeated: it changes nothing if the cluster is registered or was revoked, or if the Secret has a token that can still be used. It needs the permissions `get` and `create` for Secrets, or `get` and `update` if the Secret exists. `--ca-dir` only needs `tls.crt`.
 
+## Recommendations
+
+With `--enable-analysis`, the server analyzes the Tailorings of all clusters with an agent, as the controller does in its own cluster. It also needs an [Atelier](configuration.md) in the cluster the server runs in, which is where the settings for all clusters are.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--enable-analysis` | `false` | Analyze the clusters with an agent. Needs `--agent-ca-dir` |
+| `--analysis-interval` | `6h` | The least time between two analyses of a Tailoring, which also pick up its changes. New ones are analyzed within 10 minutes |
+| `--auto-discover` | `false` | Also scan these clusters for workloads without a Tailoring, and `--auto-discover-interval` says how often. The results are in the API v2 under `/discovery` |
+
+Results are kept in the database. The agent writes the recommended values to `status.summary` of the Tailoring. **The server only recommends:** it never writes to Git, and `applicable` of their recommendations is `false` with the reason `recommendOnly`.
+
+**Metrics** come from the backend of the agent if it has `--prometheus-url`, or else from the central one in the Atelier, which must have a [cluster label](configuration.md#prometheusconfig). To choose one, or if the label has another value than the name of the cluster:
+
+```bash
+server clusters metrics shop --source central --label shop-production
+```
+
+The agent can only query a Prometheus-compatible API. For ClickHouse, the server must reach it itself.
+
+**The cluster of the server** can have an agent too. It is then analyzed like the others, and the API v1 and MCP show the results from the database. That starts once no controller runs there any more.
+
+An analysis needs a connected agent and all of its objects. While the agent is away, the last recommendation stays, and the analysis follows when it is back.
+
 ## Flags of the agent
 
 | Flag | Default | Description |
@@ -125,7 +149,7 @@ With `--prometheus-url`, the server can read everything that this address and it
 
 **Revoke or remove.** `server clusters revoke shop` ends the connection and makes the certificate and all tokens useless. Connections to other replicas of the server end within seconds. `server clusters remove shop` also deletes what the agent sent, but keeps the history. To keep a cluster out, revoke it: after `remove`, `setup` creates it again.
 
-**Several replicas** of the server work without further settings. Each agent is connected to one of them.
+**Several replicas** of the server work without further settings, and share the analyses. Each agent is connected to one of them. If the metrics of a cluster come from its agent, usage charts and forecasts work only on that replica; the others answer `503` with `agent_unavailable`.
 
 **A controller in the same cluster.** The controller and the server would analyze the same Tailorings. So the agent looks for the controller's Lease in all namespaces, and while there is one, the server doesn't analyze the cluster and shows the problem `controllerRunning`. The analysis starts within about 3 minutes after the controller is gone. The agent can't see a controller that runs without `--leader-elect`: stop it yourself. If the agent may not read the Lease, the problem is `controllerUnknown`, and the server does analyze the cluster.
 

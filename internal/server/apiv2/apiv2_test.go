@@ -300,6 +300,17 @@ func full() *autoscalingv1alpha1.Tailoring {
 	s.LastAnalysis.Confidence = &autoscalingv1alpha1.AnalysisConfidence{
 		Score: 80, Level: "high", Reasons: []autoscalingv1alpha1.ConfidenceReason{{Code: "ShortHistory", Message: "Only 5 days.", Impact: -20}},
 	}
+	container := &s.LastAnalysis.Containers[0]
+	container.P95CPU, container.P99CPU = ptr.To(resource.MustParse("200m")), ptr.To(resource.MustParse("300m"))
+	container.P95Memory, container.P99Memory = ptr.To(resource.MustParse("400Mi")), ptr.To(resource.MustParse("450Mi"))
+	s.LastAnalysis.Confidence.Windows = []autoscalingv1alpha1.WindowUsage{{
+		Window: metav1.Duration{Duration: 30 * 24 * time.Hour}, DataFrom: &at,
+		Containers: []autoscalingv1alpha1.ContainerWindowUsage{{Name: "app", P95CPU: container.P99CPU}},
+	}}
+	s.LastAnalysis.Runs = &autoscalingv1alpha1.RunSummary{Considered: 5, Complete: 3, Failed: 1, From: &at}
+	t.Spec.WriteBack = autoscalingv1alpha1.WriteBackConfig{
+		Type: autoscalingv1alpha1.WriteBackTypeRaw, Repository: "https://user:hunter2@git.example/apps", Branch: "main", Path: "web.yaml",
+	}
 	s.LastAnalysis.Signals = []autoscalingv1alpha1.ContainerSignals{{
 		Name: "app", CPUThrottledPercent: ptr.To[int32](3), OOMKills: ptr.To[int32](1), LastOOMKill: &at, Restarts: ptr.To[int32](1),
 	}}
@@ -319,6 +330,7 @@ func full() *autoscalingv1alpha1.Tailoring {
 	}
 	s.PRState, s.PRNumber, s.PRUrl, s.BranchName = "open", 3, pullRequest(3), "sartor/web"
 	s.Changes = []autoscalingv1alpha1.ChangeRecord{change(3, "open", 1), change(2, "merged", 2), change(1, "closed", 3)}
+	s.Changes[1].Baseline, s.Changes[1].BaselineWindow = s.LastAnalysis.Signals, &metav1.Duration{Duration: 168 * time.Hour}
 	s.Changes[1].Verification = &autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, CheckedAt: &at}
 	s.RecommendationHistory = []autoscalingv1alpha1.RecommendationPoint{point(2, 300), point(1, 250)}
 	return t

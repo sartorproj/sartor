@@ -26,6 +26,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/database"
@@ -50,6 +51,9 @@ func (h *handler) clusters(ctx context.Context) (clusters []Cluster, agentsAway 
 			byName[w.Cluster] = c
 		}
 		c.Workloads++
+		if w.tailoring.Status.PRState == autoscalingv1alpha1.PRStateOpen {
+			c.OpenPullRequests++
+		}
 		if a := w.tailoring.Status.LastAnalysis; a != nil && (c.LastAnalysis == nil || a.Timestamp.After(*c.LastAnalysis)) {
 			c.LastAnalysis = utc(a.Timestamp.Time)
 		}
@@ -312,6 +316,11 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 
 		Conditions: status.Conditions, Scaling: status.Scaling, ProfileRecommendation: status.ProfileRecommendation,
 	}
+	spec := found.tailoring.Spec
+	spec.WriteBack.Repository = service.WithoutCredentials(spec.WriteBack.Repository)
+	out.WriteBack = &spec.WriteBack
+	out.FitProfileMode = optional(string(cmp.Or(spec.FitProfileMode, autoscalingv1alpha1.FitProfileModeRecommend)))
+	out.FitProfileMinConfidence = ptr.To(ptr.Deref(spec.FitProfileMinConfidence, autoscalingv1alpha1.DefaultFitProfileMinConfidence))
 	if out.Conditions == nil {
 		out.Conditions = []Condition{}
 	}
@@ -346,7 +355,17 @@ func (h *handler) GetRecommendation(ctx context.Context, r GetRecommendationRequ
 		NotApplicableMessage: optional(rec.NotApplicableMessage), PullRequest: rec.PullRequest,
 	}
 	if a := found.tailoring.Status.LastAnalysis; a != nil {
-		out.AnalysisWindow = optional(a.AnalysisWindow.Duration.String())
+		out.AnalysisWindow, out.Runs = optional(a.AnalysisWindow.Duration.String()), a.Runs
+		var usage []ContainerUsage
+		for _, c := range a.Containers {
+			usage = append(usage, ContainerUsage{
+				Name: c.Name, P95CPU: c.P95CPU, P99CPU: c.P99CPU, P95Memory: c.P95Memory, P99Memory: c.P99Memory,
+			})
+		}
+		out.Usage = filled(usage)
+		if a.Confidence != nil {
+			out.ConfidenceWindows = filled(a.Confidence.Windows)
+		}
 		if a.Explanation != nil {
 			out.Strategy, out.Explanation = optional(a.Explanation.Strategy), a.Explanation
 		}

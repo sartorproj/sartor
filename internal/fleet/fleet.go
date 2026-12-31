@@ -48,6 +48,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
+	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/snapshot"
 	"github.com/sartorproj/sartor/internal/store"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -77,6 +78,10 @@ type Options struct {
 	Cluster string
 	// TargetKinds are the kinds a Tailoring can target besides those of Kubernetes.
 	TargetKinds *targetkind.Registry
+	// Discovery says when to look for workloads without a Tailoring, or is nil for
+	// never. Scan does that.
+	Discovery *service.DiscoveryOptions
+	Scan      Scan
 	// Interval is the time between two analyses of a Tailoring.
 	Interval time.Duration
 	// WriteToGit opens pull requests.
@@ -101,6 +106,8 @@ type Fleet struct {
 	list list
 	// places are the clusters as they were last read.
 	places atomic.Pointer[[]clusters.Place]
+
+	discoveries discoveries
 }
 
 const (
@@ -137,6 +144,10 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
+	if f.Discovery != nil {
+		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
+		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })
+	}
 }
 
 // repeat runs fn until ctx ends. Only the first failure in a row is logged.
@@ -372,12 +383,17 @@ func (a *analysis) open(ctx context.Context, cluster int64) (objects, error) {
 }
 
 func (a *analysis) source(ctx context.Context, atelier *autoscalingv1alpha1.Atelier) (src metrics.Source, err error) {
+	src, a.label, err = a.metricsOf(ctx, atelier, a.engine.WorkloadSource == engine.WorkloadSourceMetrics)
+	return src, err
+}
+
+// metricsOf is Fleet.metricsOf for the place, and notices when the agent goes away.
+func (a *analysis) metricsOf(ctx context.Context, atelier *autoscalingv1alpha1.Atelier, ownerJoinOnly bool) (metrics.Source, string, error) {
 	var transport http.RoundTripper
 	if a.place.Source == clusters.MetricsAgent {
 		transport = watched{a.fleet.Agents.Transport(a.place.Name, true), &a.interrupted}
 	}
-	src, a.label, err = a.fleet.metricsOf(ctx, atelier, a.place, a.engine.WorkloadSource == engine.WorkloadSourceMetrics, transport)
-	return src, err
+	return a.fleet.metricsOf(ctx, atelier, a.place, ownerJoinOnly, transport)
 }
 
 // SourceError means that the metrics of a cluster can't be read the way it is
@@ -445,7 +461,7 @@ func (f *Fleet) checkMetrics(ctx context.Context) error {
 			}
 			problem := ""
 			if err != nil {
-				problem = strings.ToValidUTF8(strings.ReplaceAll(err.Error(), "\x00", ""), "")
+				problem = asText(err.Error())
 			}
 			if !errors.Is(err, agents.ErrNotConnected) {
 				errs[i] = f.Clusters.SetMetricsCheck(context.WithoutCancel(ctx), p.Name, problem)
@@ -455,3 +471,6 @@ func (f *Fleet) checkMetrics(ctx context.Context) error {
 	checks.Wait()
 	return errors.Join(errs...)
 }
+
+// asText leaves out what the database can't store.
+func asText(s string) string { return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "") }

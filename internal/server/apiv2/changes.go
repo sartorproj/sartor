@@ -204,7 +204,7 @@ func eventsOf(c history.Change) []ChangeEvent {
 
 func (h *handler) changeOf(c history.Change) Change {
 	r := c.Record
-	return Change{
+	change := Change{
 		ID: c.ID, Workload: identityOf(c.Workload),
 		Tailoring: &service.TailoringRef{
 			Cluster: cmp.Or(c.TailoringCluster, h.Cluster), Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name,
@@ -214,6 +214,10 @@ func (h *handler) changeOf(c history.Change) Change {
 		CreatedAt: r.CreatedAt.UTC(), MergedAt: timeOf(r.MergedAt), MergeCommit: optional(r.MergeCommitSHA), RolledOutAt: timeOf(r.RolledOutAt),
 		Replicas: r.Replicas, PodSecondsPerDay: r.PodSecondsPerDay,
 		Before: append([]NamedResources{}, r.Before...), Written: append([]NamedResources{}, r.Written...),
-		Verification: r.Verification,
+		Baseline: filled(r.Baseline), Verification: r.Verification,
 	}
+	if w := r.BaselineWindow; w != nil {
+		change.BaselineWindow = optional(w.Duration.String())
+	}
+	return change
 }
