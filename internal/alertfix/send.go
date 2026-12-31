@@ -249,6 +249,19 @@ func (f *Fixer) writtenIn(ctx context.Context, change string) ([]autoscalingv1al
 	return c.Record.Written, nil
 }
 
+// refuse keeps why a fix isn't sent, and returns that.
+func (r *row) refuse(why *engine.NotAllowedError) string {
+	r.state, r.reason, r.message = Blocked, why.Reason, why.Message
+	if why.Reason == engine.ReasonPullRequestCurrent {
+		r.state, r.reason, r.message, r.proposal.Higher = NotPossible, alreadyInGit, "The open pull request has about these values already", true
+		if why.Message == fleet.NothingToRaise {
+			r.message = higherInGit
+		}
+	}
+	r.version, r.proposal.Asked = "", nil
+	return r.message
+}
+
 // higherInGit is why there is nothing to propose.
 const higherInGit = fleet.NothingToRaise + ", and they aren't live yet"
 
@@ -317,35 +330,11 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 			*r = row{state: Pending, message: "The workload or its settings have changed, so Sartor looks into it again",
 				proposal: proposal{Generation: r.proposal.Generation, Place: r.proposal.Place}}
 		})
-	case errors.Is(err, agents.ErrNotConnected) && f.connected(ctx, p.For.Home):
-		err = nil
-		keep(func(r *row) {
-			if a := r.proposal.Asked; a != nil {
-				a.Until = new(a.At.Add(retried))
-			}
-		})
-		if err == nil {
-			_, err = f.DB.Exec(ctx, "UPDATE jobs SET run_at = now() WHERE kind = $1 AND key = $2", jobKind, id)
-		}
-		err = cmp.Or(err, errElsewhere)
-	case errors.Is(err, agents.ErrNotConnected) && p.Asked.waits(time.Now()):
 	case errors.Is(err, agents.ErrNotConnected):
-		keep(func(r *row) { r.proposal.Asked = nil })
-	case errors.As(err, &refused) && refused.Reason == engine.ReasonPullRequestCurrent:
-		message := "The open pull request has about these values already"
-		if refused.Message == fleet.NothingToRaise {
-			message = higherInGit
-		}
-		err = &NotPossibleError{message}
-		keep(func(r *row) {
-			r.state, r.reason, r.message, r.version, r.proposal.Asked = NotPossible, alreadyInGit, message, "", nil
-			r.proposal.Higher = true
-		})
+		err = f.withoutAgent(ctx, id, r, err)
 	case errors.As(err, &refused):
-		err = &NotPossibleError{refused.Message}
-		keep(func(r *row) {
-			r.state, r.reason, r.message, r.version, r.proposal.Asked = Blocked, refused.Reason, refused.Message, "", nil
-		})
+		err = &NotPossibleError{(&row{}).refuse(refused)}
+		keep(func(r *row) { r.refuse(refused) })
 	case written != nil && written.Wait != nil:
 		message := "Sartor can't write the change to Git: " + written.Wait.Message
 		err = &NotPossibleError{message}
@@ -356,6 +345,25 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 		keep(func(r *row) { r.proposal.Asked = nil })
 	}
 	return written, err
+}
+
+// withoutAgent keeps what a fix does whose agent isn't connected to this server, because of err.
+func (f *Fixer) withoutAgent(ctx context.Context, id string, r *row, err error) error {
+	switch {
+	case f.connected(ctx, r.proposal.For.Home):
+		if err := f.settle(ctx, id, r.version, func(r *row) {
+			if a := r.proposal.Asked; a != nil {
+				a.Until = new(a.At.Add(retried))
+			}
+		}); err != nil {
+			return err
+		}
+		_, err = f.DB.Exec(ctx, "UPDATE jobs SET run_at = now() WHERE kind = $1 AND key = $2", jobKind, id)
+		return cmp.Or(err, errElsewhere)
+	case r.proposal.Asked.waits(time.Now()):
+		return err
+	}
+	return errors.Join(err, f.settle(ctx, id, r.version, func(r *row) { r.proposal.Asked = nil }))
 }
 
 // connected tells whether the agent of a cluster is connected to any server.

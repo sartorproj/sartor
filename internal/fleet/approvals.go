@@ -145,7 +145,6 @@ func (g *gitLog) gate(
 		gitLog: g, tx: tx, t: t, req: req, known: known, terms: policies.ApprovalFor(matching), rules: policies.RulesOf(matching, override),
 		matching: matching, override: override,
 		change:    history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home},
-		atelier:   atelier,
 		minChange: engine.MinChangePercent(atelier), cooldown: engine.Cooldown(atelier),
 	}
 	p.closeLow = engine.CloseLowPercent(atelier)
@@ -200,7 +199,6 @@ type proposal struct {
 	// Values that differ by less than minChange percent are about the same. An open pull request is
 	// closed when it is too low by closeLow percent, or never when that is zero.
 	minChange, closeLow int32
-	atelier             *autoscalingv1alpha1.Atelier
 	cooldown            time.Duration
 }
 
@@ -233,30 +231,9 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if approval.ByItself(by) && p.old != nil && p.old.Held {
 		p.change.RequestedBy = p.old.RequestedBy
 	}
-	compared := *p.req
-	fix := p.keepsFix(by)
-	if p.approved && p.last != nil || fix {
-		compared.Updates = p.last.Content.Updates // The last analysis can have others.
-	}
-	low := writeback.OpenTooLow(compared, p.closeLow)
-	if !low {
-		p.closeLow = 0
-	}
-	content, err := approval.ContentOf(p.change.Workload, &compared, p.rules, !low)
+	content, low, fix, err := p.wanted(p.keepsFix(by))
 	if err != nil {
 		return gate{}, err
-	}
-	if fix && !p.last.Content.SamePlace(content) {
-		// The workload or its pull request is another one by now, so the analysis counts.
-		low = writeback.OpenTooLow(*p.req, engine.CloseLowPercent(p.atelier))
-		p.closeLow = 0
-		if low {
-			p.closeLow = engine.CloseLowPercent(p.atelier)
-		}
-		if content, err = approval.ContentOf(p.change.Workload, p.req, p.rules, !low); err != nil {
-			return gate{}, err
-		}
-		fix = false
 	}
 	if content.Edits, err = policies.EditsOf(ctx, p.tx, policies.Workload(p.change.Workload), p.matching, p.override); err != nil {
 		return gate{}, err
@@ -325,6 +302,25 @@ func (p *proposal) changes(content approval.Content) (*unknownWrite, error) {
 		return nil, nil
 	}
 	return &unknownWrite{digest: digest, req: content.Fill(*p.req), closing: closing}, nil
+}
+
+// wanted returns what the write asks for, and whether the open pull request is too low for that,
+// which closeLow says too afterwards. A fix that somebody asked for is kept while its place is the same.
+func (p *proposal) wanted(fix bool) (content approval.Content, low, kept bool, err error) {
+	limit, compared := p.closeLow, *p.req
+	if p.approved && p.last != nil || fix {
+		compared.Updates = p.last.Content.Updates // The last analysis can have others.
+	}
+	if low = writeback.OpenTooLow(compared, limit); !low {
+		p.closeLow = 0
+	}
+	content, err = approval.ContentOf(p.change.Workload, &compared, p.rules, !low)
+	if err == nil && fix && !p.last.Content.SamePlace(content) {
+		// The workload or its pull request is another one by now, so the analysis counts.
+		p.closeLow = limit
+		return p.wanted(false)
+	}
+	return content, low, fix, err
 }
 
 // keepsFix tells whether an analysis finds a request for the fix of an alert. Somebody asked for

@@ -200,19 +200,24 @@ func (f *Fixer) workOut(ctx context.Context, a *alert, open, decision bool) (tim
 	if unavailable {
 		next = soon
 	}
-	if decision && r.state == Ready && covers(a.row.proposal.After, r.proposal.After) && r.proposal.Live == a.row.proposal.Live {
-		return next, nil // It was decided about already.
-	}
-	if p := &r.proposal; a.current() && r.state == Ready && (open || a.row.reason == alreadyInGit && a.row.proposal.Live == r.proposal.Live) {
-		// Git has as much as was sent before, or more. That is only asked when it is sent.
-		if old := &a.row.proposal; old.Higher && (covers(old.After, p.After) || alike(p, old)) {
-			return next, nil
-		}
-	}
-	if a.current() && r.state == a.row.state && r.version != "" && a.row.version != "" && r.change == a.row.change && alike(&r.proposal, &a.row.proposal) && r.proposal.Live == a.row.proposal.Live {
+	if a.current() && a.row.stays(r, open, decision) {
 		return next, nil
 	}
 	return next, f.keep(ctx, a, r)
+}
+
+// stays tells whether r, which was worked out just now, says nothing new. open is whether the fix is
+// in an open pull request, and decision whether somebody has decided about it.
+func (old *row) stays(r *row, open, decision bool) bool {
+	p, was, live := &r.proposal, &old.proposal, old.proposal.Live == r.proposal.Live
+	if r.state == Ready && decision && live && covers(was.After, p.After) {
+		return true
+	}
+	// Git has as much as was sent before, or more. That is only asked when it is sent.
+	if r.state == Ready && (open || old.reason == alreadyInGit && live) && was.Higher && (covers(was.After, p.After) || alike(p, was)) {
+		return true
+	}
+	return r.state == old.state && r.version != "" && old.version != "" && r.change == old.change && alike(p, was) && live
 }
 
 // keep saves r, unless the alert is about something else by now or somebody has asked for
