@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/history"
@@ -118,6 +119,7 @@ status:
 	assert.Equal(t, []history.Workload{of("hub", "a"), of("hub", "here")}, hub[0].Workloads)
 	assert.Empty(t, promotions.Select(stages, visible.Exactly([]string{"hub"}), named("b")), "it exists, but not for them")
 	assert.Empty(t, promotions.Select(stages, visible.Exactly([]string{"east"}), nil), "the stage is in another cluster")
+	assert.Empty(t, promotions.Select(stages, access.In(access.Place{Namespaces: []string{"other"}}), nil), "the stage is in another namespace")
 }
 
 // An Application in several clusters, none of which has Kargo, can be any of them.

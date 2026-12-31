@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 )
 
 // Workload is what a policy selects. It always names its cluster.
@@ -45,39 +46,17 @@ type Scope struct {
 	// OtherClusters is true when names of clusters were left out for a caller who
 	// can't see them. It is never saved.
 	OtherClusters bool `json:"otherClusters,omitempty"`
-}
-
-const anything = "*"
-
-// matches tells whether s is pattern, in which * stands for any characters.
-func matches(pattern, s string) bool {
-	parts := strings.Split(pattern, anything)
-	if len(parts) == 1 {
-		return pattern == s
-	}
-	last := parts[len(parts)-1]
-	s, ok := strings.CutPrefix(s, parts[0])
-	if !ok || !strings.HasSuffix(s, last) {
-		return false
-	}
-	s = strings.TrimSuffix(s, last)
-	for _, part := range parts[1 : len(parts)-1] {
-		_, after, found := strings.Cut(s, part)
-		if !found {
-			return false
-		}
-		s = after
-	}
-	return true
+	// OtherNamespaces is the same for names of namespaces.
+	OtherNamespaces bool `json:"otherNamespaces,omitempty"`
 }
 
 func matchesAny(patterns []string, s string) bool {
-	return patterns == nil || slices.ContainsFunc(patterns, func(p string) bool { return matches(p, s) })
+	return patterns == nil || slices.ContainsFunc(patterns, func(p string) bool { return access.Matches(p, s) })
 }
 
 func matchesKind(pattern string, w Workload) bool {
 	kind, group, ok := strings.Cut(pattern, ".")
-	return matches(kind, w.Kind) && (!ok || matches(group, w.Group))
+	return access.Matches(kind, w.Kind) && (!ok || access.Matches(group, w.Group))
 }
 
 func (s Selector) matches(w Workload) bool {
@@ -91,25 +70,23 @@ func (s Scope) Matches(w Workload) bool {
 	return (s.Include == nil || slices.ContainsFunc(s.Include, match)) && !slices.ContainsFunc(s.Exclude, match)
 }
 
-// visible returns s as somebody sees it who can only see these clusters. ok is false
-// when s selects nothing in them.
-func (s Scope) visible(clusters []string) (seen Scope, ok bool) {
-	if clusters == nil {
+// visible returns s as somebody sees it who can only see what is in reader. ok is false
+// when s selects nothing there.
+func (s Scope) visible(reader access.Scope) (seen Scope, ok bool) {
+	if reader.All() {
 		return s, true
 	}
 	reduce := func(selectors []Selector) (out []Selector) {
 		for _, sel := range selectors {
-			if sel.Clusters != nil {
-				kept := slices.DeleteFunc(slices.Clone(sel.Clusters), func(p string) bool {
-					return !slices.ContainsFunc(clusters, func(c string) bool { return matches(p, c) })
-				})
-				seen.OtherClusters = seen.OtherClusters || len(kept) < len(sel.Clusters)
-				if len(kept) == 0 {
-					continue
-				}
-				sel.Clusters = kept
+			reached := reader.Reaches(sel.Clusters, sel.Namespaces)
+			clusters := slices.DeleteFunc(slices.Clone(sel.Clusters), func(p string) bool { return reached.Reaches([]string{p}, nil).Nowhere() })
+			namespaces := slices.DeleteFunc(slices.Clone(sel.Namespaces), func(p string) bool { return reached.Reaches(nil, []string{p}).Nowhere() })
+			seen.OtherClusters = seen.OtherClusters || len(clusters) < len(sel.Clusters)
+			seen.OtherNamespaces = seen.OtherNamespaces || len(namespaces) < len(sel.Namespaces)
+			if !reached.Nowhere() {
+				sel.Clusters, sel.Namespaces = clusters, namespaces
+				out = append(out, sel)
 			}
-			out = append(out, sel)
 		}
 		return out
 	}
@@ -118,18 +95,33 @@ func (s Scope) visible(clusters []string) (seen Scope, ok bool) {
 	return seen, s.Include == nil || seen.Include != nil
 }
 
-// only tells whether s can only select workloads in these clusters, and names no
-// others.
-func (s Scope) only(clusters []string) bool {
-	if clusters == nil {
+// only tells whether s can only select workloads in what the writer has, and names nothing
+// else.
+func (s Scope) only(writer access.Scope) bool {
+	if writer.All() {
 		return true
 	}
-	named := func(sel Selector) bool {
-		return !slices.ContainsFunc(sel.Clusters, func(c string) bool { return !slices.Contains(clusters, c) })
+	within := func(sel Selector) bool {
+		for _, cluster := range orAll(sel.Clusters) {
+			for _, namespace := range orAll(sel.Namespaces) {
+				if !writer.Includes(cluster, namespace) {
+					return false
+				}
+			}
+		}
+		return true
 	}
 	return s.Include != nil &&
-		!slices.ContainsFunc(s.Include, func(sel Selector) bool { return sel.Clusters == nil || !named(sel) }) &&
-		!slices.ContainsFunc(s.Exclude, func(sel Selector) bool { return !named(sel) })
+		!slices.ContainsFunc(s.Include, func(sel Selector) bool { return !within(sel) }) &&
+		!slices.ContainsFunc(s.Exclude, func(sel Selector) bool { return !writer.Named(sel.Clusters, sel.Namespaces) })
+}
+
+// orAll returns names, or the empty one for all.
+func orAll(names []string) []string {
+	if len(names) == 0 {
+		return []string{""}
+	}
+	return names
 }
 
 var kindRE = regexp.MustCompile(`^[A-Z*][A-Za-z0-9*]*(\.[a-z0-9.*-]*)?$`)
@@ -139,6 +131,9 @@ const maxSelectors = 50
 func (s Scope) check() error {
 	if s.OtherClusters {
 		return invalidf("scope.otherClusters can't be set: this policy also names clusters that this API key can't be used for")
+	}
+	if s.OtherNamespaces {
+		return invalidf("scope.otherNamespaces can't be set: this policy also names namespaces that this API key can't be used for")
 	}
 	for name, selectors := range map[string][]Selector{"scope.include": s.Include, "scope.exclude": s.Exclude} {
 		if selectors != nil && len(selectors) == 0 {

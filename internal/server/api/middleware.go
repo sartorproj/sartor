@@ -17,10 +17,14 @@ limitations under the License.
 package api
 
 import (
+	"cmp"
+	"crypto/rand"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
@@ -72,6 +76,44 @@ func ParseOrigins(value string) []string {
 		}
 	}
 	return origins
+}
+
+// RequestIDHeader has the id of the request in the audit log.
+const RequestIDHeader = "X-Request-Id"
+
+// RequestMiddleware gives each request an id, and finds out where it came from for the audit
+// log. trustedProxies is how many proxies are in front of the server, each of which adds the
+// address of the one before it to X-Forwarded-For. What stands before those is forged easily.
+func RequestMiddleware(trustedProxies int, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := "req_" + strings.ToLower(rand.Text())
+		w.Header().Set(RequestIDHeader, id)
+		next.ServeHTTP(w, r.WithContext(audit.WithRequest(r.Context(), audit.Request{ID: id, Address: addressOf(r, trustedProxies)})))
+	})
+}
+
+func addressOf(r *http.Request, trustedProxies int) string {
+	direct := address(r.RemoteAddr)
+	if trustedProxies < 1 {
+		return direct
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	if len(hops) < trustedProxies {
+		return direct
+	}
+	return cmp.Or(address(strings.TrimSpace(hops[len(hops)-trustedProxies])), direct)
+}
+
+// address returns the IP address in s, which can have a port, or "" without one.
+func address(s string) string {
+	if withPort, err := netip.ParseAddrPort(s); err == nil {
+		return withPort.Addr().Unmap().WithZone("").String()
+	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil {
+		return ""
+	}
+	return ip.Unmap().WithZone("").String()
 }
 
 // WrapHandler applies the server middleware in the required order: CORS

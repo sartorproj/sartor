@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -58,7 +59,7 @@ func names(items []autoscalingv1alpha1.Tailoring, err error) ([]string, error) {
 
 func (f *fixture) listed(s *Fleet) []string {
 	f.t.Helper()
-	got, err := names(s.Tailorings(f.t.Context()))
+	got, err := names(s.Tailorings(f.t.Context(), access.Everything()))
 	require.NoError(f.t, err)
 	return got
 }
@@ -83,7 +84,7 @@ func TestTailorings(t *testing.T) {
 	}
 	saved(east, "of east")
 	saved(west, "of west")
-	items, err := server.Tailorings(t.Context())
+	items, err := server.Tailorings(t.Context(), access.Everything())
 	require.NoError(t, err)
 	assert.Empty(t, items[0].Status.PRUrl)
 	assert.Equal(t, "of east", items[1].Status.PRUrl)
@@ -92,7 +93,7 @@ func TestTailorings(t *testing.T) {
 
 	// What a caller changes stays with it.
 	items[1].Status.PRUrl, items[1].Spec.Target.Name = "mine", "mine"
-	items, err = server.Tailorings(t.Context())
+	items, err = server.Tailorings(t.Context(), access.Everything())
 	require.NoError(t, err)
 	assert.Equal(t, "of east", items[1].Status.PRUrl)
 	assert.Equal(t, "api", items[1].Spec.Target.Name)
@@ -103,7 +104,7 @@ func TestTailorings(t *testing.T) {
 	again.UID = "another"
 	east.Send(t, again)
 	assert.Equal(t, []string{"server/api@server", "east/api@east", "west/api@west"}, f.listed(server))
-	items, err = server.Tailorings(t.Context())
+	items, err = server.Tailorings(t.Context(), access.Everything())
 	require.NoError(t, err)
 	assert.Empty(t, items[1].Status.PRUrl)
 	west.Send(t)
@@ -127,10 +128,13 @@ func TestTailorings_DatabaseAway(t *testing.T) {
 	proxy := databasetest.NewProxy(t, f.url)
 	server := f.serverWith(databasetest.Connect(t, proxy.URL), tailoring("own"))
 	proxy.Cut()
-	_, err := server.Tailorings(t.Context())
+	_, err := server.Tailorings(t.Context(), access.Everything())
 	require.ErrorIs(t, err, database.ErrUnavailable, "it has never known them")
 	proxy.Restore()
-	f.eventually(func() bool { got, err := names(server.Tailorings(t.Context())); return err == nil && len(got) == 2 }, "it is back")
+	f.eventually(func() bool {
+		got, err := names(server.Tailorings(t.Context(), access.Everything()))
+		return err == nil && len(got) == 2
+	}, "it is back")
 	proxy.Cut()
 	assert.Equal(t, []string{"server/own@server", "east/api@east"}, f.listed(server))
 }
@@ -160,7 +164,7 @@ func TestOwnStore(t *testing.T) {
 		assert.Empty(t, item.Spec.Target.Cluster)
 		return item.Status.PRUrl
 	}
-	writes := server.AllStore(func(context.Context, *autoscalingv1alpha1.Tailoring) bool { return true })
+	writes := server.AllStore(func(context.Context) access.Scope { return access.Everything() })
 	assert.Equal(t, "of the controller", message())
 	require.NoError(t, writes.CheckWrites(t.Context()))
 
@@ -189,7 +193,7 @@ func TestOwnStore(t *testing.T) {
 	assert.True(t, slices.Contains(f.listed(server), "server/api@server"))
 	assert.Len(t, f.listed(server), 2)
 	server.Own = failingStore{server.Own}
-	_, err = server.Tailorings(t.Context())
+	_, err = server.Tailorings(t.Context(), access.Everything())
 	require.ErrorContains(t, err, "the API server is away")
 }
 

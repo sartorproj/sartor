@@ -21,11 +21,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/kargo/promotions"
-	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/targetkind"
-	"github.com/sartorproj/sartor/internal/visible"
 )
 
 // What Kargo promotes.
@@ -110,19 +109,20 @@ func (h *handler) ListPromotions(ctx context.Context, r ListPromotionsRequestObj
 }
 
 // stages returns those that the caller may see and asks for, with their workloads.
-func (h *handler) stages(ctx context.Context, cluster *[]string, namespace, kind, name *string) ([]promotions.Stage, visible.Scope, error) {
-	scope := visibleTo(auth.CallerOf(ctx))
+func (h *handler) stages(ctx context.Context, cluster *[]string, namespace, kind, name *string) ([]promotions.Stage, access.Scope, error) {
+	scope := permitted(ctx)
 	if h.Database == nil {
 		return nil, scope, needsDatabase("Promotions")
 	}
-	if _, err := clustersOf(ctx, cluster); err != nil {
+	if _, err := scopeOf(ctx, cluster, nil); err != nil {
 		return nil, scope, err
 	}
 	stages, err := promotions.Stages(ctx, h.Database)
 	if err != nil || len(stages) == 0 {
 		return nil, scope, err
 	}
-	items, err := h.tailorings(ctx)
+	// Select leaves out what they can't see. Before that, it tells which workload is meant.
+	items, err := h.tailorings(ctx, access.Everything())
 	if err != nil {
 		return nil, scope, err
 	}

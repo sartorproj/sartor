@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -48,7 +49,7 @@ import (
 func keysOf(t *testing.T, databaseURL string, args ...string) (code int, out, errOut string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code = runKeys(t.Context(), args, databaseURL, &stdout, &stderr)
+	code = runKeys(t.Context(), args, databaseURL, noKube, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -65,7 +66,7 @@ func TestKeys(t *testing.T) {
 	saved := apikey.NewStore(databasetest.Connect(t, databaseURL))
 	key, err := saved.Check(t.Context(), token)
 	require.NoError(t, err)
-	assert.Equal(t, apikey.Operator, key.Role)
+	assert.Equal(t, access.Operator, key.Role)
 	assert.Equal(t, []string{"a", "b"}, key.Clusters)
 	assert.Equal(t, actor.Actor{Kind: actor.System, Name: "server keys", Origin: "command"}, key.CreatedBy)
 	assert.WithinDuration(t, time.Now().Add(30*24*time.Hour), key.ExpiresAt, time.Minute)
@@ -84,12 +85,60 @@ func TestKeys(t *testing.T) {
 	assert.NotContains(t, out, second)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	require.Len(t, lines, 3)
-	assert.Regexp(t, key.ID+` +ci +operator +a,b +revoked .+Z +\d{4}-.+Z$`, lines[1])
-	assert.Regexp(t, `short +viewer +all +active .+ never$`, lines[2])
+	assert.Regexp(t, key.ID+` +ci +operator +a,b +all +revoked .+Z +\d{4}-.+Z$`, lines[1])
+	assert.Regexp(t, `short +viewer +all +all +active .+ never$`, lines[2])
 	_, err = databasetest.Connect(t, databaseURL).Exec(t.Context(), "UPDATE api_keys SET expires_at = now()")
 	require.NoError(t, err)
 	_, out, _ = keysOf(t, databaseURL, "list")
 	assert.Contains(t, out, "expired")
+}
+
+func TestKeys_Limits(t *testing.T) {
+	databaseURL := databasetest.URL(t)
+	code, out, errOut := keysOf(t, databaseURL, "create", "--name", "shop", "--role", "operator",
+		"--cluster", "prod-*", "--namespace", "shop", "--namespace=shop-*")
+	require.Zero(t, code, errOut)
+	saved := apikey.NewStore(databasetest.Connect(t, databaseURL))
+	key, err := saved.Check(t.Context(), strings.TrimSpace(out))
+	require.NoError(t, err)
+	want := access.Grant{Role: access.Operator, Clusters: []string{"prod-*"}, Namespaces: []string{"shop", "shop-*"}}
+	assert.Equal(t, []access.Grant{want}, key.Grants())
+	_, out, _ = keysOf(t, databaseURL, "list")
+	assert.Regexp(t, `shop +operator +prod-\* +shop,shop-\* +active`, out)
+
+	code, _, errOut = keysOf(t, databaseURL, "create", "--name", "x", "--role", "admin", "--namespace", "shop")
+	assert.NotZero(t, code)
+	assert.Contains(t, errOut, "namespaces")
+	code, _, errOut = keysOf(t, databaseURL, "create", "--name", "x", "--role", "approver")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errOut, "use viewer, operator or admin")
+}
+
+func TestKeys_LastAdmin(t *testing.T) {
+	databaseURL := databasetest.URL(t)
+	create := func() string {
+		t.Helper()
+		code, out, errOut := keysOf(t, databaseURL, "create", "--name", "root", "--role", "admin")
+		require.Zero(t, code, errOut)
+		key, err := apikey.NewStore(databasetest.Connect(t, databaseURL)).Check(t.Context(), strings.TrimSpace(out))
+		require.NoError(t, err)
+		return key.ID
+	}
+	first := create()
+	code, _, errOut := keysOf(t, databaseURL, "revoke", first)
+	assert.Equal(t, 1, code)
+	assert.Contains(t, errOut, "--allow-no-admin")
+	assert.Contains(t, errOut, "server keys create")
+
+	second := create()
+	code, _, errOut = keysOf(t, databaseURL, "revoke", first)
+	require.Zero(t, code, errOut)
+	code, _, _ = keysOf(t, databaseURL, "revoke", second)
+	assert.Equal(t, 1, code)
+	code, _, errOut = keysOf(t, databaseURL, "revoke", second, "--allow-no-admin")
+	require.Zero(t, code, errOut)
+	_, out, _ := keysOf(t, databaseURL, "list")
+	assert.NotContains(t, out, "active")
 }
 
 func TestKeys_Mistakes(t *testing.T) {
@@ -129,7 +178,7 @@ func TestKeys_Mistakes(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Contains(t, errOut, "unknown API key")
 
-	code = runKeys(t.Context(), []string{"create", "--name", "x"}, valid, brokenWriter{}, &bytes.Buffer{})
+	code = runKeys(t.Context(), []string{"create", "--name", "x"}, valid, noKube, brokenWriter{}, &bytes.Buffer{})
 	assert.Equal(t, 1, code)
 	keys, err := apikey.NewStore(databasetest.Connect(t, valid)).List(t.Context())
 	require.NoError(t, err)
@@ -165,7 +214,7 @@ func TestUseDatabase(t *testing.T) {
 	go func() {
 		recorder := history.NewRecorder(tailoringsOf(store.Kubernetes{Client: c}, nil), "home", logr.Discard())
 		sender := webhook.NewSender(webhooks, "test", logr.Discard())
-		done <- useDatabase(ctx, db, auditLog, nil, nil, logr.Discard(), recorder.Job(), sender.Job())
+		done <- useDatabase(ctx, db, auditLog, nil, nil, logr.Discard(), nothingAtStart, recorder.Job(), sender.Job())
 	}()
 	proxy.Restore()
 	ready := func() bool { return do(h, http.MethodGet, "/readyz", nil, "").Code == http.StatusOK }
@@ -221,3 +270,5 @@ func TestAPIV2(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Equal(t, "https://ui.example.com", rec.Header().Get("Access-Control-Allow-Origin"))
 }
+
+func nothingAtStart(context.Context) error { return nil }

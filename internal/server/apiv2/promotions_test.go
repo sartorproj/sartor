@@ -18,6 +18,7 @@ package apiv2
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -40,16 +42,16 @@ func kargoObject(t *testing.T, manifest string, args ...any) client.Object {
 	return u
 }
 
-func argoCD(name string) client.Object {
-	d := deployment("apps", name)
-	d.SetAnnotations(map[string]string{"argocd.argoproj.io/tracking-id": name + ":apps/Deployment:apps/" + name})
+func argoCD(namespace, name string) client.Object {
+	d := deployment(namespace, name)
+	d.SetAnnotations(map[string]string{"argocd.argoproj.io/tracking-id": name + ":apps/Deployment:" + namespace + "/" + name})
 	return d
 }
 
 func TestPromotions(t *testing.T) {
 	db := databasetest.New(t)
 	c := newTester(t, Options{Database: db, Agents: clusters.NewStore(db)})
-	admin := newKey(t, db, apikey.Admin)
+	admin := newKey(t, db, access.Admin)
 
 	var stages PromotionStageList
 	c.get("/promotion-stages", &stages, admin...)
@@ -80,9 +82,9 @@ status: {%s}`, name, day, stage, status)
 		promotion("web.2", "web", "02", "phase: Running, currentStep: 0"),
 		promotion("cart.1", "cart", "03", "phase: Failed, message: the test failed"),
 		promotion("unknown.1", "unknown", "04", "phase: Aborted"),
-		argoCD("web"),
+		argoCD("apps", "web"),
 	)
-	fleettest.NewCluster(t, db, "east", argoCD("cart"))
+	fleettest.NewCluster(t, db, "east", argoCD("apps", "cart"))
 
 	c.get("/promotion-stages", &stages, admin...)
 	require.Len(t, stages.Items, 3)
@@ -111,7 +113,7 @@ status: {%s}`, name, day, stage, status)
 	assert.Empty(t, names("/promotions?kind=StatefulSet", admin))
 	assert.Equal(t, []string{"web.2"}, names("/promotions?name=web&since=2026-01-02T00:00:00Z&before=2026-01-03T00:00:00Z", admin))
 
-	hub, east := newKey(t, db, apikey.Viewer, "hub"), newKey(t, db, apikey.Viewer, "east")
+	hub, east := newKey(t, db, access.Viewer, "hub"), newKey(t, db, access.Viewer, "east")
 	assert.Equal(t, []string{"web.2", "web.1"}, names("/promotions", hub), "nothing about unknown workloads and other clusters")
 	assert.Empty(t, names("/promotions", east), "Kargo runs in another cluster")
 	c.problem("/promotions?cluster=east", http.StatusForbidden, auth.CodeForbidden, hub...)
@@ -145,6 +147,58 @@ status: {%s}`, name, day, stage, status)
 	}
 	assert.Equal(t, []string{"cart", "unknown", "web"}, found)
 	c.problem("/promotions?pageToken=x", http.StatusBadRequest, auth.CodeInvalidPageToken, admin...)
+}
+
+// A key sees a stage only if it sees its project, its cluster and one of its workloads.
+func TestPromotions_Hidden(t *testing.T) {
+	c, db := newHidingTester(t)
+	for _, test := range []struct {
+		key       apikey.Key
+		stages    []string
+		workloads int
+	}{
+		{apikey.Key{Role: access.Admin}, []string{"shop/web", "shop/zzhidden", "zzhidden/zzhidden", "shop/web"}, 2},
+		{apikey.Key{Role: access.Viewer, Clusters: []string{"east"}}, []string{"shop/web", "shop/zzhidden", "zzhidden/zzhidden"}, 2},
+		{apikey.Key{Role: access.Viewer, Clusters: []string{"east"}, Namespaces: []string{"shop"}}, []string{"shop/web"}, 1},
+		{apikey.Key{Role: access.Viewer, Namespaces: []string{"shop"}}, []string{"shop/web", "shop/web"}, 1},
+		{apikey.Key{Role: access.Admin, Clusters: []string{"north"}}, []string{}, 0},
+	} {
+		key := keyFor(t, db, test.key)
+		var stages PromotionStageList
+		c.get("/promotion-stages", &stages, key...)
+		names := make([]string, 0, len(stages.Items))
+		for _, s := range stages.Items {
+			names = append(names, s.Project+"/"+s.Name)
+		}
+		assert.Equal(t, test.stages, names, "%+v", test.key)
+		if len(names) > 0 {
+			assert.Len(t, stages.Items[0].Workloads, test.workloads, "%+v", test.key)
+		}
+		var list PromotionList
+		c.get("/promotions", &list, key...)
+		names = make([]string, 0, len(list.Items))
+		for _, p := range list.Items {
+			names = append(names, p.Project+"/"+p.Stage)
+			if p.Stage == "web" && p.Cluster == "east" {
+				assert.Len(t, p.Workloads, test.workloads, "%+v", test.key)
+			}
+		}
+		assert.ElementsMatch(t, test.stages, names, "%+v", test.key)
+	}
+}
+
+// promoted returns a stage that updates Applications of Argo CD, and its promotion.
+func promoted(t *testing.T, project, stage string, applications ...string) []client.Object {
+	t.Helper()
+	apps := make([]string, 0, len(applications))
+	for _, name := range applications {
+		apps = append(apps, "{name: "+name+"}")
+	}
+	steps := "steps: [{uses: argocd-update, config: {apps: [" + strings.Join(apps, ", ") + "]}}]"
+	return []client.Object{
+		kargoObject(t, "kind: Stage\nmetadata: {name: %s, namespace: %s}\nspec: {promotionTemplate: {spec: {%s}}}\nstatus: {lastPromotion: {name: %[1]s.1}}", stage, project, steps),
+		kargoObject(t, "kind: Promotion\nmetadata: {name: %s.1, namespace: %s, creationTimestamp: \"2026-01-01T00:00:00Z\"}\nspec: {stage: %[1]s, %[3]s}\nstatus: {phase: Failed, message: about %[1]s}", stage, project, steps),
+	}
 }
 
 func TestPromotions_NeedADatabase(t *testing.T) {
