@@ -54,12 +54,29 @@ const (
 	analysisStep = 5 * time.Minute
 	// maxTag is how long a tag can be, with its name. Longer ones are cut off.
 	maxTag = 200
+
+	day = 24 * time.Hour
+	// retention is more than the 15 months for which Datadog keeps metrics.
+	retention = 460 * day
 )
 
 // ErrSeveralClusters means that the organization has several clusters, and that nothing
 // says which one is meant. Workloads can have the same name in all of them.
 var ErrSeveralClusters = errors.New("this Datadog organization has the metrics of several clusters: " +
 	"set metricsSource.datadog.clusterTag in the Atelier, and the cluster of the workload")
+
+// ErrNoCluster means that metrics don't say from which cluster they are. Those of several
+// clusters look like one then.
+var ErrNoCluster = errors.New("the metrics in Datadog don't say from which cluster they are")
+
+// noCluster says which setting is missing.
+func noCluster(tag string) error {
+	how := "add it to the Agents"
+	if tag == tagCluster {
+		how = "set DD_CLUSTER_NAME in the Agents and the Cluster Agent"
+	}
+	return fmt.Errorf("%w, because they have no tag %s: %s", ErrNoCluster, tag, how)
+}
 
 var errWindow = errors.New("window must be positive")
 
@@ -80,8 +97,8 @@ type Client struct {
 
 	mu    sync.Mutex
 	parts map[string]*part
-	// isSingle is true once it is known that there is only one cluster.
-	isSingle bool
+	// cluster is the name of the only one, once it is known.
+	cluster string
 	// inDays is true once more points than those of a day had a larger interval.
 	inDays bool
 }
@@ -125,28 +142,47 @@ func ValidateCluster(tag, cluster string) error {
 
 // CheckConnection asks for something small that needs the same rights as everything else.
 func (c *Client) CheckConnection(ctx context.Context) error {
-	_, err := c.single(ctx)
+	_, err := c.only(ctx, day, time.Hour)
 	return err
 }
 
-// single tells whether there is a cluster. It fails if workloads of several could be
-// mixed up.
-func (c *Client) single(ctx context.Context) (bool, error) {
+// only returns the name of the only cluster in the time until now, or nothing if there is
+// none or if the workloads say which one they are in. It fails if those of several could
+// be mixed up.
+func (c *Client) only(ctx context.Context, window, step time.Duration) (string, error) {
 	tag := cmp.Or(c.clusterTag, tagCluster)
-	to := c.now().Truncate(time.Hour).Add(time.Hour)
-	got, err := c.ask(ctx, []query{{metric: metricPods, scope: "*", by: []string{tag}, space: aggMax, time: aggMax}}, to.Add(-24*time.Hour), to, time.Hour)
+	to := c.now().Truncate(step).Add(step)
+	by := []string{tag}
+	// Each of them can be excluded in Datadog.
+	got, err := c.ask(ctx, []query{
+		{metric: metricPods, scope: "*", by: by, space: aggMax, time: aggMax}, {metric: metricMemory, scope: "*", by: by, space: aggMax, time: aggMax},
+	}, to.Add(-window), to, step)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	// One without a name is another one.
-	if c.clusterTag == "" && len(got.series[0]) > 1 {
-		return false, ErrSeveralClusters
+	var names []string
+	for _, s := range slices.Concat(got.series...) {
+		names = append(names, s.tags[tag])
 	}
-	return len(got.series[0]) > 0, nil
+	slices.Sort(names)
+	names = slices.Compact(names)
+	switch {
+	case len(names) == 0:
+		return "", nil
+	case len(names) == 1 && names[0] == "":
+		return "", noCluster(tag)
+	case c.clusterTag != "":
+		return "", nil
+	case names[0] == "":
+		return "", fmt.Errorf("%w. Some have no name: %w", ErrSeveralClusters, noCluster(tag))
+	case len(names) > 1:
+		return "", ErrSeveralClusters
+	}
+	return names[0], nil
 }
 
-// scope returns the filter for the cluster, after making sure that there is only one if
-// there is none.
+// scope returns the filter for the cluster. Without a cluster tag it is the only one of the
+// last day, because there can be older metrics of others.
 func (c *Client) scope(ctx context.Context, cluster string) (string, error) {
 	if err := ValidateCluster(c.clusterTag, cluster); err != nil {
 		return "", err
@@ -156,18 +192,27 @@ func (c *Client) scope(ctx context.Context, cluster string) (string, error) {
 		return c.clusterTag + ":" + strings.ToLower(cluster), nil
 	}
 	c.mu.Lock()
-	known := c.isSingle
+	name := c.cluster
 	c.mu.Unlock()
-	if !known {
-		found, err := c.single(ctx)
+	if name == "" {
+		var err error
+		if name, err = c.only(ctx, day, time.Hour); err == nil && name == "" {
+			name, err = c.only(ctx, retention, day)
+		}
 		if err != nil {
 			return "", err
 		}
+		if name == "" {
+			return "*", nil // there is nothing that could be mixed up
+		}
+		if err := ValidateCluster(tagCluster, name); err != nil {
+			return "", err
+		}
 		c.mu.Lock()
-		c.isSingle = found
+		c.cluster = name
 		c.mu.Unlock()
 	}
-	return "*", nil
+	return tagCluster + ":" + name, nil
 }
 
 // kindRollout is that of Argo Rollouts.

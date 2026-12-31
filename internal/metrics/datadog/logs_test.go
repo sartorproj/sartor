@@ -164,6 +164,33 @@ func TestLogs_Partial(t *testing.T) {
 	require.ErrorIs(t, second(i.Logs(t.Context(), logQuery())), integration.ErrUnavailable)
 }
 
+// Only what fits is returned, and it says that there was more.
+func TestLogs_Bytes(t *testing.T) {
+	f := newFakeDatadog(t)
+	for i := range 3 {
+		f.logs = append(f.logs, fakeLog{at: integrationtest.Now.Add(-time.Duration(i+1) * time.Minute), message: "0123456789", tags: logTags("web-1", tagCluster+":one")})
+	}
+	i, _ := newLogs(t, f, nil)
+	q := logQuery()
+	q.MaxBytes = 25
+	got, err := i.Logs(t.Context(), q)
+	require.NoError(t, err)
+	assert.Len(t, got.Lines, 2)
+	assert.True(t, got.Truncated)
+
+	// Without lines, it is asked whether there are some without a cluster, and that can fail.
+	f.logs = nil
+	requests := 0
+	f.before = func(w http.ResponseWriter, _ *http.Request) bool {
+		if requests++; requests == 1 {
+			return false
+		}
+		refuse(w, http.StatusForbidden)
+		return true
+	}
+	require.ErrorIs(t, second(i.Logs(t.Context(), q)), integration.ErrUnauthorized)
+}
+
 func TestLogs_Clusters(t *testing.T) {
 	at := integrationtest.Now.Add(-time.Minute)
 	f := newFakeDatadog(t)
@@ -176,13 +203,16 @@ func TestLogs_Clusters(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got.Lines, 1)
 	assert.Equal(t, "a", got.Lines[0].Text)
-	require.ErrorContains(t, second(i.Logs(t.Context(), without)), "several clusters")
+	f.asked()
+	err = second(i.Logs(t.Context(), without))
+	require.ErrorIs(t, err, integration.ErrRejected)
+	require.ErrorContains(t, err, "need the cluster")
+	assert.Empty(t, f.asked())
 
 	f.logs = f.logs[1:]
 	got, err = i.Logs(t.Context(), logQuery())
 	require.NoError(t, err)
 	assert.Empty(t, got.Lines, "logs of another cluster are none")
-	require.NoError(t, second(i.Logs(t.Context(), without)))
 
 	f.logs = []fakeLog{{at: at, message: "a", tags: logTags("web-1")}}
 	err = second(i.Logs(t.Context(), logQuery()))

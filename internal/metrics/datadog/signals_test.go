@@ -159,13 +159,13 @@ func TestGetUsageSeries(t *testing.T) {
 
 func TestGetScalingSignals(t *testing.T) {
 	f := newFakeDatadog(t)
-	desired := map[string]string{tagNamespace: "apps", "kube_deployment": "web"}
+	desired := map[string]string{tagNamespace: "apps", "kube_deployment": "web", tagCluster: "one"}
 	f.raw = append(pods("one"),
 		minutely(metricCPU, tagged("web-1"), bursts(1e8, 9e8, time.Minute, hour)), minutely(metricCPU, tagged("web-2"), constant(3e8)),
 		minutely(metricMemory, tagged("web-1"), constant(100)), minutely(metricMemory, tagged("web-2"), constant(300)),
 		minutely(replicaMetrics[metrics.KindDeployment], desired, step(3*hour, 2, 5)),
-		minutely("kubernetes_state.node.memory_allocatable", map[string]string{"node": "a"}, constant(64<<30)),
-		minutely("kubernetes_state.node.memory_allocatable", map[string]string{"node": "b"}, constant(16<<30)),
+		minutely("kubernetes_state.node.memory_allocatable", map[string]string{"node": "a", tagCluster: "one"}, constant(64<<30)),
+		minutely("kubernetes_state.node.memory_allocatable", map[string]string{"node": "b", tagCluster: "one"}, constant(16<<30)),
 	)
 	c, _ := f.start(now, "")
 	got, err := c.GetScalingSignals(t.Context(), "apps", web, 24*hour)
@@ -220,7 +220,12 @@ func TestGetSafetySignals_Throttling(t *testing.T) {
 		"half of the counters":       {limited(from(12*hour, constant(10)), constant(0)), nil, false},
 		"half of them but throttled": {limited(from(12*hour, constant(10)), from(12*hour, constant(5))), percent(50), false},
 		"no limit":                   {[]raw{minutely(metricCPURequest, tagged("web-1"), constant(0.1))}, percent(0), true},
-		"limit without counters":     {limited(constant(math.NaN()), constant(math.NaN())), nil, false},
+		"no throttled counter":       {limited(constant(10), constant(math.NaN())), nil, false},
+		"half of throttled counter":  {limited(constant(10), from(12*hour, constant(0))), nil, false},
+		"no limit but periods": {[]raw{
+			minutely(metricPeriods, tagged("web-1"), constant(10)), minutely(metricCPURequest, tagged("web-1"), constant(0.1)),
+		}, nil, false},
+		"limit without counters": {limited(constant(math.NaN()), constant(math.NaN())), nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeDatadog(t)
@@ -237,7 +242,7 @@ func TestGetSafetySignals_Throttling(t *testing.T) {
 			assert.Equal(t, tt.noLimit, app.NoCPULimit)
 			assert.Nil(t, app.Restarts, "nothing says that there were none")
 			assert.Nil(t, app.OOMKills)
-			if len(tt.raw) > 1 {
+			if len(tt.raw) > 2 {
 				assert.InDelta(t, 0.5, *app.CPULimit, 1e-9)
 			}
 			assert.WithinDuration(t, now.Add(-24*hour), *app.OldestSample, 10*time.Minute)
@@ -249,6 +254,11 @@ func TestGetSafetySignals_Restarts(t *testing.T) {
 	restarts := func(pod string, f func(int64) float64) raw { return minutely(metricRestarts, tagged(pod), f) }
 	reason := func(pod, reason string, f func(int64) float64) raw {
 		return minutely(metricTerminated, tagged(pod, tagReason, reason), f)
+	}
+	// age is that of a pod that was created so long before now.
+	age := func(pod string, ago time.Duration) raw {
+		return minutely(metricPodAge, map[string]string{tagNamespace: "apps", "kube_deployment": "web", tagPod: pod, tagCluster: "one"},
+			from(ago, func(at int64) float64 { return float64(at - now.Add(-ago).Unix()) }))
 	}
 	n := func(v int32) *int32 { return &v }
 	limit := minutely("kubernetes.memory.limits", tagged("web-1"), step(3*hour, 256, 512))
@@ -263,8 +273,38 @@ func TestGetSafetySignals_Restarts(t *testing.T) {
 		"other error": {[]raw{restarts("web-1", step(5*hour, 0, 2)), reason("web-1", "error", from(5*hour, constant(1)))}, n(2), n(0), 0, 0},
 		"no reason":   {[]raw{restarts("web-1", step(5*hour, 0, 2))}, n(2), nil, 0, 0},
 		"new pod": {[]raw{
-			restarts("web-0", constant(0)), restarts("web-1", from(2*hour, constant(3))), reason("web-1", oomKilled, from(2*hour, constant(1))), limit,
+			restarts("web-0", constant(0)), restarts("web-1", from(2*hour, constant(3))), reason("web-1", oomKilled, from(2*hour, constant(1))), limit, age("web-1", 2*hour),
 		}, n(3), n(3), 2 * hour, 512},
+		"new pod without its age": {[]raw{
+			restarts("web-0", constant(0)), restarts("web-1", from(2*hour, step(hour, 3, 4))), reason("web-1", oomKilled, from(2*hour, constant(1))), limit,
+		}, n(1), n(1), hour, 512},
+		"old pod with a new Agent": {[]raw{
+			restarts("web-0", constant(0)), restarts("web-1", from(3*hour, constant(40))), reason("web-1", oomKilled, from(3*hour, constant(1))), age("web-1", 25*hour),
+		}, n(0), n(0), 0, 0},
+		"old pod with a new Agent, no age": {[]raw{
+			restarts("web-0", constant(0)), restarts("web-1", from(3*hour, constant(40))), reason("web-1", oomKilled, from(3*hour, constant(1))),
+		}, n(0), n(0), 0, 0},
+		// The age is that of the next pod with this name.
+		"name of a former pod": {[]raw{
+			restarts("web-1", from(5*hour, until(4*hour, constant(40)))), reason("web-1", oomKilled, from(5*hour, until(4*hour, constant(1)))), age("web-1", 2*hour),
+		}, n(0), n(0), 0, 0},
+		"error after an OOM kill, at the end": {[]raw{
+			restarts("web-1", step(9*time.Minute, 1, 2)), reason("web-1", oomKilled, until(9*time.Minute, constant(1))), reason("web-1", "error", from(9*time.Minute, until(8*time.Minute, constant(1)))),
+		}, n(1), n(0), 0, 0},
+		"OOM kill again, at the end": {[]raw{
+			restarts("web-1", step(4*time.Minute, 1, 2)), reason("web-1", oomKilled, constant(1)), limit,
+		}, n(1), n(1), 4 * time.Minute, 512},
+		"OOM kill, then nothing": {[]raw{
+			restarts("web-1", until(5*hour, step(5*hour+3*time.Minute, 0, 1))), reason("web-1", oomKilled, from(5*hour+3*time.Minute, until(5*hour, constant(1)))), limit,
+		}, n(1), n(1), 5 * hour, 256},
+		"error after a gap": {[]raw{
+			restarts("web-1", func(at int64) float64 {
+				if ago := now.Unix() - at; ago < 5*3600 && ago > 4*3600 {
+					return math.NaN()
+				}
+				return step(5*hour+2*time.Minute, 1, 2)(at)
+			}), reason("web-1", oomKilled, until(5*hour+2*time.Minute, constant(1))),
+		}, n(1), n(0), 0, 0},
 		"new metrics":        {[]raw{restarts("web-1", from(2*hour, constant(3)))}, n(0), n(0), 0, 0},
 		"killed long before": {[]raw{restarts("web-1", constant(1)), reason("web-1", oomKilled, constant(1))}, n(0), n(0), 0, 0},
 	} {
@@ -288,6 +328,41 @@ func TestGetSafetySignals_Restarts(t *testing.T) {
 			assert.InDelta(t, tt.memory, *app.OOMKillMemory, 0)
 		})
 	}
+}
+
+// The reason of a restart stays until the next one, which can be at any time in a step.
+func TestGetSafetySignals_ErrorAfterOOMKill(t *testing.T) {
+	for minutes := range 5 {
+		ago := 5*hour + time.Duration(minutes)*time.Minute
+		f := newFakeDatadog(t)
+		f.raw = append(pods("one"), minutely(metricMemory, tagged("web-1"), constant(1)),
+			minutely(metricRestarts, tagged("web-1"), step(ago, 1, 2)),
+			minutely(metricTerminated, tagged("web-1", tagReason, oomKilled), until(ago, constant(1))),
+			minutely(metricTerminated, tagged("web-1", tagReason, "error"), from(ago, constant(1))),
+			minutely("kubernetes.memory.limits", tagged("web-1"), constant(256)))
+		c, _ := f.start(now, "")
+		got, err := c.GetSafetySignals(t.Context(), "apps", web, 24*hour)
+		require.NoError(t, err)
+		app := got["app"]
+		assert.Equal(t, int32(1), *app.Restarts, ago)
+		assert.Equal(t, int32(0), *app.OOMKills, ago)
+		assert.Nil(t, app.LastOOMKill, ago)
+		assert.Nil(t, app.OOMKillMemory, ago)
+	}
+}
+
+func TestGetWindowSignals_OldPodWithNewAgent(t *testing.T) {
+	f := newFakeDatadog(t)
+	age := map[string]string{tagNamespace: "apps", "kube_deployment": "web", tagPod: "web-1", tagCluster: "one"}
+	f.raw = append(pods("one"), minutely(metricRestarts, tagged("web-1"), from(3*hour, constant(0))),
+		minutely(metricPodAge, age, from(3*hour, func(at int64) float64 { return float64(at - now.Add(-10*hour).Unix()) })))
+	c, _ := f.start(now, "")
+	got, err := c.GetWindowSignals(t.Context(), "apps", web, 24*hour, 0)
+	require.NoError(t, err)
+	assert.WithinDuration(t, now.Add(-10*hour), *got.OldestPod, 10*time.Minute)
+	got, err = c.GetWindowSignals(t.Context(), "apps", web, 8*hour, 0)
+	require.NoError(t, err)
+	assert.Nil(t, got.OldestPod, "it was there before the window")
 }
 
 func TestGetWindowSignals(t *testing.T) {

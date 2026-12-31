@@ -115,7 +115,9 @@ func (l *logReader) query(q integration.LogQuery) (string, error) {
 		return "", rejected("the container is not valid")
 	case slices.ContainsFunc(q.Pods, func(pod string) bool { return len(validation.IsDNS1123Subdomain(pod)) > 0 }):
 		return "", rejected("the name of a pod is not valid")
-	case q.Cluster != "" && !tagValueRE.MatchString(q.Cluster):
+	case q.Cluster == "":
+		return "", rejected("logs need the cluster of the pods, because there can be pods with these names in others")
+	case !tagValueRE.MatchString(q.Cluster):
 		return "", rejected("the cluster can't be the value of a tag")
 	}
 	filter := quoted(tagNamespace, q.Namespace) + " AND " + quoted(tagPod, q.Pods...)
@@ -133,16 +135,13 @@ func (l *logReader) Logs(ctx context.Context, q integration.LogQuery) (integrati
 	if err != nil {
 		return none, err
 	}
-	filter := base
-	if q.Cluster != "" {
-		names := []string{q.Cluster}
-		if lower := strings.ToLower(q.Cluster); lower != q.Cluster {
-			names = append(names, lower)
-		}
-		filter += " AND " + quoted(l.clusterTag, names...)
+	names := []string{q.Cluster}
+	if lower := strings.ToLower(q.Cluster); lower != q.Cluster {
+		names = append(names, lower)
 	}
+	filter := base + " AND " + quoted(l.clusterTag, names...)
 
-	r := newLogResult(q, l.clusterTag)
+	r := newLogResult(q)
 	cursor := ""
 	for page := range maxLogPages {
 		got, err := l.search(ctx, filter, q.From, q.To, min(r.maxLines+1, logPage), cursor)
@@ -153,9 +152,7 @@ func (l *logReader) Logs(ctx context.Context, q integration.LogQuery) (integrati
 		if err != nil {
 			return none, err
 		}
-		if err := r.add(got); err != nil {
-			return none, err
-		}
+		r.add(got)
 		if got.Meta != nil {
 			cursor = got.Meta.Page.After
 		} else {
@@ -180,9 +177,6 @@ func (l *logReader) Logs(ctx context.Context, q integration.LogQuery) (integrati
 // explain returns an error if there are logs of the pods without a cluster, because "no
 // logs" would be wrong then.
 func (l *logReader) explain(ctx context.Context, q integration.LogQuery, base string) error {
-	if q.Cluster == "" {
-		return nil
-	}
 	got, err := l.search(ctx, base+" AND -"+l.clusterTag+":*", q.From, q.To, 1, "")
 	switch {
 	case err != nil:
@@ -200,14 +194,12 @@ type logResult struct {
 	integration.LogResult
 
 	query              integration.LogQuery
-	clusterTag         string
-	cluster            *string
 	maxLines, maxBytes int
 	full               bool
 }
 
-func newLogResult(q integration.LogQuery, clusterTag string) *logResult {
-	r := &logResult{query: q, clusterTag: clusterTag, maxLines: integration.MaxLogLines, maxBytes: integration.MaxLogBytes}
+func newLogResult(q integration.LogQuery) *logResult {
+	r := &logResult{query: q, maxLines: integration.MaxLogLines, maxBytes: integration.MaxLogBytes}
 	if q.MaxLines > 0 {
 		r.maxLines = min(q.MaxLines, r.maxLines)
 	}
@@ -217,19 +209,12 @@ func newLogResult(q integration.LogQuery, clusterTag string) *logResult {
 	return r
 }
 
-func (r *logResult) add(got *logAnswer) error {
+func (r *logResult) add(got *logAnswer) {
 	r.Truncated = r.Truncated || got.partial()
 	for _, d := range got.Data {
 		a := d.Attributes
 		if a.Timestamp.Before(r.query.From) || a.Timestamp.After(r.query.To) {
 			continue
-		}
-		cluster := tagOf(a.Tags, r.clusterTag)
-		if r.cluster == nil {
-			r.cluster = &cluster
-		}
-		if r.query.Cluster == "" && *r.cluster != cluster {
-			return rejected("there are pods with these names in several clusters, and nothing says which one is meant")
 		}
 		line := integration.LogLine{Time: a.Timestamp.UTC(), Pod: tagOf(a.Tags, tagPod), Container: tagOf(a.Tags, tagContainer), Text: a.Message}
 		if line.Pod == "" && len(r.query.Pods) == 1 {
@@ -248,7 +233,7 @@ func (r *logResult) add(got *logAnswer) error {
 		}
 		if len(r.Lines) == r.maxLines || r.maxBytes == 0 {
 			r.Truncated, r.full = true, true
-			return nil
+			return
 		}
 		text, removed := redact.Log(line.Text)
 		line.Text = cut(text, integration.MaxLogLine)
@@ -256,7 +241,7 @@ func (r *logResult) add(got *logAnswer) error {
 			// Half a line is better than none.
 			if r.full = true; len(r.Lines) > 0 {
 				r.Truncated = true
-				return nil
+				return
 			}
 			line.Text = cut(line.Text, r.maxBytes)
 		}
@@ -265,7 +250,6 @@ func (r *logResult) add(got *logAnswer) error {
 		r.Redacted += removed
 		r.Lines = append(r.Lines, line)
 	}
-	return nil
 }
 
 func tagOf(tags []string, name string) string {

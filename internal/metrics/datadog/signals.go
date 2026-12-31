@@ -33,6 +33,9 @@ const (
 	// with the reason in the tag. The Agent sends it only for some reasons.
 	metricTerminated = "kubernetes.containers.last_state.terminated"
 
+	// metricPodAge is in seconds, from the Kubernetes State Metrics Core check.
+	metricPodAge = "kubernetes_state.pod.age"
+
 	oomKilled = "oomkilled"
 
 	// minCoverage is the share of the time under a CPU limit for which there must be
@@ -160,16 +163,16 @@ func (c *Client) throttling(ctx context.Context, scope string, window time.Durat
 			mean := sum(limit) / float64(len(limit.points))
 			s.CPULimit = &mean
 		}
-		share := 0.0
-		if all := sum(counted); all > 0 {
-			share = min(100*sum(one(throttled[name]))/all, 100)
+		all, slowed := sum(counted), one(throttled[name])
+		if all > 0 {
+			share := min(100*sum(slowed)/all, 100)
 			// Counters that miss a part can still prove throttling.
-			if covers(counted, limit, u.cpu[name]) || math.Round(share) >= metrics.ThrottledPercent {
+			if covers(counted, limit, u.cpu[name]) && covers(slowed, limit, u.cpu[name]) || math.Round(share) >= metrics.ThrottledPercent {
 				s.ThrottledPercent = &share
 			}
 		}
-		// Requests and limits come from the same place.
-		if len(requests[name]) > 0 && s.CPULimit == nil && share == 0 {
+		// Requests and limits come from the same place. There are only periods with a limit.
+		if len(requests[name]) > 0 && s.CPULimit == nil && all == 0 {
 			s.ThrottledPercent, s.NoCPULimit = new(float64), true
 		}
 		out[name] = s
@@ -191,10 +194,10 @@ func sum(s series) (total float64) {
 	return total
 }
 
-// covers tells whether there are periods for nearly all steps with usage under a limit.
+// covers tells whether a counter has nearly all steps with usage under a limit.
 // Without limits it is not known when there was one, and all steps count.
-func covers(periods, limit, usage series) bool {
-	counted, limited := ends(periods), ends(limit)
+func covers(counter, limit, usage series) bool {
+	counted, limited := ends(counter), ends(limit)
 	all, both := 0, 0
 	for _, p := range usage.points {
 		if len(limited) > 0 && !limited[p.end] {
@@ -225,6 +228,8 @@ type restarts struct {
 	counts   map[podContainer]series
 	// reasons are those for which the container before the current one ended.
 	reasons map[podContainer]map[string]series
+	// ages are those of the pods, if they are known.
+	ages map[string]series
 }
 
 func (c *Client) restarts(ctx context.Context, scope string, window time.Duration) (*restarts, error) {
@@ -232,11 +237,12 @@ func (c *Client) restarts(ctx context.Context, scope string, window time.Duratio
 	got, err := c.ask(ctx, []query{
 		{metric: metricRestarts, scope: scope, by: []string{tagPod, tagContainer}, space: aggMax, time: aggMax},
 		{metric: metricTerminated, scope: scope, by: []string{tagPod, tagContainer, tagReason}, space: aggMax, time: aggMax},
+		{metric: metricPodAge, scope: scope, by: []string{tagPod}, space: aggMax, time: aggMax},
 	}, from, to, analysisStep)
 	if err != nil {
 		return nil, err
 	}
-	r := &restarts{from: from, to: to, step: got.step, counts: map[podContainer]series{}, reasons: map[podContainer]map[string]series{}}
+	r := &restarts{from: from, to: to, step: got.step, counts: map[podContainer]series{}, reasons: map[podContainer]map[string]series{}, ages: map[string]series{}}
 	for _, s := range got.series[0] {
 		if key := keyOf(s); key.pod != "" && key.container != "" {
 			r.counts[key] = s
@@ -249,6 +255,9 @@ func (c *Client) restarts(ctx context.Context, scope string, window time.Duratio
 		}
 		r.reasons[key][s.tags[tagReason]] = s
 	}
+	for pod, s := range byTag(got.series[2], tagPod) {
+		r.ages[pod] = s[0]
+	}
 	return r, nil
 }
 
@@ -259,30 +268,65 @@ func (r *restarts) began(first point) bool {
 	return first.end > r.from.Add(2*r.step).Unix()
 }
 
-// started is the first step in which there was any pod.
-func (r *restarts) started() int64 {
-	first := int64(math.MaxInt64)
-	for _, s := range r.counts {
-		first = min(first, s.points[0].end)
+// created returns about when a pod was created, and rather earlier than later. first is
+// the first that the Agent said about it, and it is false if its age then isn't known.
+func (r *restarts) created(pod string, first point) (int64, bool) {
+	var age *point
+	for _, p := range r.ages[pod].points {
+		if age == nil || p.end <= first.end {
+			age = &p
+		}
 	}
-	return first
+	if age == nil {
+		return 0, false
+	}
+	at := age.end - int64(r.step/time.Second) - int64(age.value)
+	// Pods of a StatefulSet can have the name of one that is gone.
+	return at, at < first.end
+}
+
+// before returns how often a container had restarted before its first step. The Agent can
+// begin to report a pod long after it was created, so only one that is known to be new
+// begins at zero.
+func (r *restarts) before(key podContainer) float64 {
+	first := r.counts[key].points[0]
+	at, ok := r.created(key.pod, first)
+	if ok && at >= r.from.Unix() && first.end-at <= int64(3*r.step/time.Second) {
+		return 0
+	}
+	return first.value
 }
 
 // each calls f for the steps in which a container restarted.
-func (r *restarts) each(key podContainer, f func(end int64, n float64)) {
-	points := r.counts[key].points
-	before := points[0].value
-	// A pod that is new had no restarts before. If it is among the first of all, then
-	// maybe only the metrics are new.
-	if r.began(points[0]) && points[0].end > r.started()+int64(2*r.step/time.Second) {
-		before = 0
-	}
-	for _, p := range points {
+func (r *restarts) each(key podContainer, f func(step int, n float64)) {
+	before := r.before(key)
+	for i, p := range r.counts[key].points {
 		if p.value > before {
-			f(p.end, p.value-before)
+			f(i, p.value-before)
 		}
 		before = p.value
 	}
+}
+
+// killed tells whether a restart was because of memory. The reason stays until the next
+// restart, so the step of the restart can also have the reason of the one before. The
+// step that follows only has the new one.
+func (r *restarts) killed(key podContainer, step int) bool {
+	points := r.counts[key].points
+	oom := ends(r.reasons[key][oomKilled])
+	if step+1 < len(points) {
+		return oom[points[step+1].end]
+	}
+	end := points[step].end
+	if step == 0 || !oom[points[step-1].end] {
+		return oom[end]
+	}
+	for reason, s := range r.reasons[key] {
+		if reason != oomKilled && ends(s)[end] {
+			return false
+		}
+	}
+	return oom[end]
 }
 
 func (c *Client) terminations(ctx context.Context, scope string, window time.Duration, out map[string]metrics.SafetySignals) error {
@@ -304,13 +348,11 @@ func (c *Client) terminations(ctx context.Context, scope string, window time.Dur
 		for reason := range r.reasons[key] {
 			t.explained = t.explained || reason != ""
 		}
-		oom := ends(r.reasons[key][oomKilled])
-		r.each(key, func(end int64, n float64) {
+		r.each(key, func(step int, n float64) {
 			t.restarts += n
-			// The reason can arrive a moment after the count.
-			if next := end + int64(r.step/time.Second); oom[end] || oom[next] {
+			if r.killed(key, step) {
 				t.kills += n
-				killed[key] = append(killed[key], end)
+				killed[key] = append(killed[key], r.counts[key].points[step].end)
 			}
 		})
 	}
@@ -433,6 +475,9 @@ func (r *restarts) addPods(out *metrics.WindowSignals) {
 	for key, s := range r.counts {
 		l, ok := pods[key.pod]
 		first, last := s.points[0], s.points[len(s.points)-1]
+		if at, ok := r.created(key.pod, first); ok {
+			first.end = min(first.end, at+int64(r.step/time.Second))
+		}
 		if !ok || first.end < l.first.end {
 			l.first = first
 		}

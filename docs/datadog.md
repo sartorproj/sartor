@@ -7,7 +7,8 @@ Sartor can read the usage of workloads from Datadog instead of Prometheus, and t
 ## What you need
 
 - The Datadog Agent on every node, with the kubelet check, which is on by default.
-- The Kubernetes State Metrics Core check for the number of replicas and the memory of the nodes. Without it, both are unknown.
+- The name of the cluster in the tag `kube_cluster_name` of all metrics, also if there is only one cluster. The Agent knows it from some cloud providers. Otherwise set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent, which is `datadog.clusterName` in Datadog's Helm chart.
+- The Kubernetes State Metrics Core check for the number of replicas, the memory of the nodes and the age of pods. Without it, they are unknown.
 - An API key, and an application key with these scopes:
 
 | Scope | For |
@@ -45,7 +46,7 @@ spec:
 | `secretRef` | No | A Secret with the keys `api-key` and `app-key`. Without it, the [settings of the process](#logs) are used, if they are for the same site. The controller and the server both need them then |
 | `clusterTag` | If there are several clusters | The tag with the name of the cluster. Every Tailoring then needs `spec.target.cluster` |
 
-**Several clusters.** Workloads can have the same name in different clusters. Without `clusterTag`, Sartor therefore reads nothing if there are metrics of more than one cluster, or of one that has no name.
+**Several clusters.** Workloads can have the same name in different clusters. Without `clusterTag`, Sartor therefore reads nothing if the last day has metrics of more than one cluster, or of one that has no name. If there is one, it only reads the metrics with its name. After you give a cluster its name, metrics without one are still found for a day. With `clusterTag: kube_cluster_name` you don't have to wait. Older metrics without the name are not used.
 
 ### What Sartor can tell
 
@@ -54,8 +55,8 @@ spec:
 | Deployments, StatefulSets, DaemonSets, Argo Rollouts | Yes, by the tag with the name of the workload |
 | Jobs, CronJobs and other kinds | No. Datadog has no tag that surely finds all their pods |
 | CPU and memory, also over a longer period | Yes |
-| CPU throttling | Yes. Unknown if the counters are missing for more than a tenth of the time |
-| Restarts and OOM kills | Yes. OOM kills are unknown if a container restarted and no reason was reported |
+| CPU throttling | Yes. Unknown if one of the counters is missing for more than a tenth of the time |
+| Restarts and OOM kills | Yes, those since the Agent began to report the pod. Earlier ones only count if the age of the pod shows that it was new then, so without the age the first minutes of a pod can be missing. OOM kills are unknown if a container restarted and no reason was reported |
 | Replicas, memory of the nodes | With the Kubernetes State Metrics Core check |
 | When the current version was rolled out | No |
 | Autoscalers | No. The metrics don't say which workload an autoscaler is for, so Sartor needs access to the workload in the cluster, and `--workload-source=metrics` doesn't work |
@@ -101,7 +102,7 @@ These are environment variables of the server:
 
 A key can also be in a file, whose path is in the variable with `_FILE` added. The server checks once an hour whether it can read logs, and the controller whether the metrics can be read. `/api/v2/integrations` shows both as one integration, with the worse state of the two. A problem with the metrics begins with `Metrics: ` there.
 
-Logs are only read for up to 3 pods that an alert is about, for up to 30 minutes, and up to 200 lines or 64 KiB. They need the tags `kube_namespace`, `pod_name` and `kube_container_name`, which the Agent adds to the logs of containers.
+Logs are only read for a pod whose cluster is known, for up to 3 pods that an alert is about, for up to 30 minutes, and up to 200 lines or 64 KiB. They need the tags `kube_namespace`, `pod_name` and `kube_container_name`, which the Agent adds to the logs of containers.
 
 - Before anything leaves the reader, passwords, tokens, cookies, keys, email addresses, card numbers and IBANs are replaced with `REDACTED`. This finds what looks like one. It can't find everything, so keep secrets out of logs.
 - If Datadog only searched a part of the logs, the result is marked as incomplete. If it found nothing in that part, that is an error, and not "no logs".
@@ -117,6 +118,7 @@ Requests go to `https://api.<site>`. That address has to be public: a private li
 | Message | What to do |
 |---------|------------|
 | `the credential was refused` | The keys are wrong or from another site, or the application key lacks the scope in the message |
+| `the metrics in Datadog don't say from which cluster they are` | Set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent, or add the tag that `clusterTag` names |
 | `this Datadog organization has the metrics of several clusters` | Set `clusterTag`, and `spec.target.cluster` in the Tailorings |
 | `the metrics in Datadog have no tag kube_container_name` | The tag is excluded, for example with Metrics without Limits. Bring it back for the metrics that begin with `kubernetes.` |
 | `Datadog could only answer a part` | Datadog had a problem. Sartor uses nothing from such an answer |

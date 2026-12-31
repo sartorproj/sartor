@@ -139,6 +139,57 @@ func TestClient_PartialAnswers(t *testing.T) {
 	require.NoError(t, c.CheckConnection(t.Context()), "no error is no error")
 }
 
+// Whichever request fails, nothing is returned as if it was complete.
+func TestClient_FailsLater(t *testing.T) {
+	calls := map[string]func(*Client, time.Duration) error{
+		"metrics": func(c *Client, w time.Duration) error {
+			return second(c.GetContainerMetrics(t.Context(), "apps", web, w))
+		},
+		"peak": func(c *Client, w time.Duration) error {
+			return second(c.GetPeakPodMemory(t.Context(), "apps", web, w, 95))
+		},
+		"history": func(c *Client, w time.Duration) error {
+			return second(c.GetContainerHistory(t.Context(), "apps", web, w, hour))
+		},
+		"chart": func(c *Client, w time.Duration) error {
+			return second(c.GetTimeSeriesMetrics(t.Context(), "apps", web, "app", metrics.ResourceTypeMemory, w))
+		},
+		"scaling": func(c *Client, w time.Duration) error {
+			return second(c.GetScalingSignals(t.Context(), "apps", web, w))
+		},
+		"safety": func(c *Client, w time.Duration) error {
+			return second(c.GetSafetySignals(t.Context(), "apps", web, w))
+		},
+		"window": func(c *Client, w time.Duration) error {
+			return second(c.GetWindowSignals(t.Context(), "apps", web, w, 2*w))
+		},
+	}
+	for name, call := range calls {
+		f := newFakeDatadog(t)
+		f.raw = append(pods("one"), minutely(metricMemory, tagged("web-1"), constant(1)), minutely(metricCPU, tagged("web-1"), constant(1)),
+			minutely(metricRestarts, tagged("web-1"), step(5*hour, 0, 1)), minutely(metricTerminated, tagged("web-1", tagReason, oomKilled), from(5*hour, constant(1))))
+		c, server := f.start(now, "")
+		require.NoError(t, call(c, 12*hour), name)
+		all := len(server.Requests())
+		require.Greater(t, all, 1, name)
+		for failing := range all {
+			sent := 0
+			f.before = func(w http.ResponseWriter, _ *http.Request) bool {
+				if sent++; sent != failing+1 {
+					return false
+				}
+				refuse(w, http.StatusForbidden)
+				return true
+			}
+			c, _ = f.start(now, "")
+			require.ErrorIs(t, call(c, 12*hour), integration.ErrUnauthorized, "%s, request %d of %d", name, failing+1, all)
+		}
+		f.before = nil
+		c, _ = f.start(now, "")
+		require.Error(t, call(c, 0), "%s without a window", name)
+	}
+}
+
 func TestClient_Clusters(t *testing.T) {
 	usage := func(cluster string, v float64) raw {
 		return raw{metricMemory, tagged("web-1", tagCluster, cluster), every(time.Minute, 2*time.Hour, now, constant(v))}
@@ -175,7 +226,9 @@ func TestClient_Clusters(t *testing.T) {
 	f = newFakeDatadog(t)
 	f.raw = pods("one", "")
 	c, _ = f.start(now, "")
-	require.ErrorIs(t, c.CheckConnection(t.Context()), ErrSeveralClusters)
+	err = c.CheckConnection(t.Context())
+	require.ErrorIs(t, err, ErrSeveralClusters)
+	require.ErrorIs(t, err, ErrNoCluster)
 
 	// A single one is only looked for once, but not before there is one.
 	f = newFakeDatadog(t)
@@ -186,7 +239,60 @@ func TestClient_Clusters(t *testing.T) {
 	for range 2 {
 		require.NoError(t, second(c.GetReplicas(t.Context(), "apps", web)))
 	}
-	assert.Len(t, f.asked(), 3)
+	asked := f.asked()
+	require.Len(t, asked, 4)
+	assert.Contains(t, asked[3], "kube_cluster_name:one")
+}
+
+// Any number of clusters without a name look like one.
+func TestClient_ClusterWithoutName(t *testing.T) {
+	unnamed := func(metric string, v float64) raw {
+		return minutely(metric, tagged("web-1", tagCluster, ""), constant(v))
+	}
+	for name, only := range map[string][]raw{
+		"both metrics":   {unnamed(metricPods, 3), unnamed(metricMemory, 900)},
+		"only of pods":   {unnamed(metricPods, 3)},
+		"only of memory": {unnamed(metricMemory, 900)},
+	} {
+		f := newFakeDatadog(t)
+		f.raw = only
+		c, _ := f.start(now, "")
+		for _, err := range []error{
+			c.CheckConnection(t.Context()), second(c.GetContainerMetrics(t.Context(), "apps", web, hour)),
+			second(c.GetSafetySignals(t.Context(), "apps", web, hour)), second(c.GetLargestNodeMemory(t.Context(), "")),
+		} {
+			require.ErrorIs(t, err, ErrNoCluster, name)
+			require.ErrorContains(t, err, "no tag kube_cluster_name: set DD_CLUSTER_NAME", name)
+		}
+		c, _ = f.start(now, "cluster")
+		err := c.CheckConnection(t.Context())
+		require.ErrorIs(t, err, ErrNoCluster, name)
+		require.ErrorContains(t, err, "no tag cluster: add it to the Agents", name)
+	}
+}
+
+// Metrics of a cluster that is gone are not those of the one that is there.
+func TestClient_FormerClusters(t *testing.T) {
+	usage := func(cluster string, v float64, f func(func(int64) float64) func(int64) float64) raw {
+		return raw{metricMemory, tagged("web-1", tagCluster, cluster), every(5*time.Minute, 5*day, now, f(constant(v)))}
+	}
+	always := func(f func(int64) float64) func(int64) float64 { return f }
+	gone := func(f func(int64) float64) func(int64) float64 { return until(3*day, f) }
+	f := newFakeDatadog(t)
+	f.raw = []raw{usage("one", 100, always), usage("two", 900, gone), usage("", 800, gone)}
+	c, _ := f.start(now, "")
+	got, err := c.GetContainerMetrics(t.Context(), "apps", web, 5*day)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, int64(100), got[0].P99Memory.Value())
+
+	f.raw = []raw{usage("one", 100, gone), usage("two", 900, gone)}
+	c, _ = f.start(now, "")
+	require.ErrorIs(t, second(c.GetContainerMetrics(t.Context(), "apps", web, 5*day)), ErrSeveralClusters)
+
+	f.raw = []raw{usage("one two", 100, always)}
+	c, _ = f.start(now, "")
+	require.ErrorContains(t, second(c.GetContainerMetrics(t.Context(), "apps", web, hour)), "can't be the value of a tag")
 }
 
 func TestClient_Workloads(t *testing.T) {
