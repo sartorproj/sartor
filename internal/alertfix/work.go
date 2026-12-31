@@ -327,7 +327,11 @@ func (f *Fixer) costOf(ctx context.Context, fix *fleet.Fix) (*Cost, string) {
 		cost.Difference += gib * *prices.MemPricePerGiBHour
 	}
 	cost.Difference *= *pods * pricing.HoursPerMonth
-	return cost, strings.TrimSpace(fmt.Sprintf("The higher requests cost about %.2f %s", cost.Difference, cost.Currency)) + fmt.Sprintf(" more in a month, with %.4g pods", *pods)
+	number := fmt.Sprintf("%.4g pods", *pods)
+	if number == "1 pods" {
+		number = "1 pod"
+	}
+	return cost, strings.TrimSpace(fmt.Sprintf("The higher requests cost about %.2f %s", cost.Difference, cost.Currency)) + " more in a month, with " + number
 }
 
 // goOn tries a fix again that waits for Git. It returns when to look again while it waits.
