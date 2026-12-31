@@ -729,8 +729,9 @@ spec:
                             minimum: 0
                             type: integer
                           lastOOMKill:
-                            description: LastOOMKill is the time of the latest OOM
-                              kill, to within five minutes.
+                            description: |-
+                              LastOOMKill is the time of the latest OOM kill, to within five minutes,
+                              or exact when the metrics tell it.
                             format: date-time
                             type: string
                           name:
@@ -747,6 +748,12 @@ spec:
                             format: int32
                             minimum: 0
                             type: integer
+                          oomKillsAtLeast:
+                            description: |-
+                              OOMKillsAtLeast is true when there can be more OOM kills than oomKills:
+                              the container restarted several times in a short time, and not each time
+                              because of memory.
+                            type: boolean
                           restarts:
                             description: Restarts is the number of container restarts
                               over all pods.
@@ -931,8 +938,9 @@ spec:
                                 minimum: 0
                                 type: integer
                               lastOOMKill:
-                                description: LastOOMKill is the time of the latest
-                                  OOM kill, to within five minutes.
+                                description: |-
+                                  LastOOMKill is the time of the latest OOM kill, to within five minutes,
+                                  or exact when the metrics tell it.
                                 format: date-time
                                 type: string
                               name:
@@ -949,6 +957,12 @@ spec:
                                 format: int32
                                 minimum: 0
                                 type: integer
+                              oomKillsAtLeast:
+                                description: |-
+                                  OOMKillsAtLeast is true when there can be more OOM kills than oomKills:
+                                  the container restarted several times in a short time, and not each time
+                                  because of memory.
+                                type: boolean
                               restarts:
                                 description: Restarts is the number of container restarts
                                   over all pods.
@@ -2495,8 +2509,9 @@ spec:
                           minimum: 0
                           type: integer
                         lastOOMKill:
-                          description: LastOOMKill is the time of the latest OOM kill,
-                            to within five minutes.
+                          description: |-
+                            LastOOMKill is the time of the latest OOM kill, to within five minutes,
+                            or exact when the metrics tell it.
                           format: date-time
                           type: string
                         name:
@@ -2513,6 +2528,12 @@ spec:
                           format: int32
                           minimum: 0
                           type: integer
+                        oomKillsAtLeast:
+                          description: |-
+                            OOMKillsAtLeast is true when there can be more OOM kills than oomKills:
+                            the container restarted several times in a short time, and not each time
+                            because of memory.
+                          type: boolean
                         restarts:
                           description: Restarts is the number of container restarts
                             over all pods.

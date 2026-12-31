@@ -35,6 +35,11 @@ func TestCompareSignals(t *testing.T) {
 	signals := func(oom, throttled int32) autoscalingv1alpha1.ContainerSignals {
 		return autoscalingv1alpha1.ContainerSignals{Name: "app", OOMKills: &oom, CPUThrottledPercent: &throttled}
 	}
+	atLeast := func(oom int32) autoscalingv1alpha1.ContainerSignals {
+		s := signals(oom, 0)
+		s.OOMKillsAtLeast = true
+		return s
+	}
 	noThrottling := signals(0, 0)
 	noThrottling.CPUThrottledPercent = nil
 	for name, tt := range map[string]struct {
@@ -52,6 +57,18 @@ func TestCompareSignals(t *testing.T) {
 			"Container app was OOM-killed 4 times in the 3 days after the rollout and 5 times in the 7 days before the change."},
 		"throttled more": {signals(0, 2), signals(0, 12), autoscalingv1alpha1.VerificationRegressed,
 			"Container app was throttled in 12% of its cpu periods after the rollout and in 2% before the change."},
+		"at least one OOM kill after none": {signals(0, 0), atLeast(1), autoscalingv1alpha1.VerificationRegressed,
+			"Container app was OOM-killed at least once in the 3 days after the rollout and not at all in the 7 days before the change."},
+		"at least more than before": {signals(5, 0), atLeast(4), autoscalingv1alpha1.VerificationRegressed,
+			"Container app was OOM-killed at least 4 times in the 3 days after the rollout and 5 times in the 7 days before the change."},
+		"at least as many as before": {signals(5, 0), atLeast(3), autoscalingv1alpha1.VerificationInconclusive,
+			"The metrics don't report the exact number of OOM kills of container app after the change."},
+		"more than at least so many before": {atLeast(1), signals(4, 0), autoscalingv1alpha1.VerificationInconclusive,
+			"The metrics don't report the exact number of OOM kills of container app before the change."},
+		"none after at least one": {atLeast(1), signals(0, 0), autoscalingv1alpha1.VerificationVerified,
+			"No OOM kills and no added cpu throttling in the 3 days after the rollout."},
+		"not more than at least so many before": {atLeast(5), signals(3, 0), autoscalingv1alpha1.VerificationVerified,
+			"OOM-killed 3 times in the 3 days after the rollout, not more often than before the change, and no added cpu throttling."},
 		"unknown before": {noThrottling, signals(0, 2), autoscalingv1alpha1.VerificationInconclusive,
 			"The metrics don't report the cpu throttling of container app before the change."},
 		"unknown on both sides": {autoscalingv1alpha1.ContainerSignals{Name: "sidecar"}, noThrottling, autoscalingv1alpha1.VerificationInconclusive,
