@@ -230,9 +230,13 @@ func Analyze(ctx context.Context, src metricsapi.Source, in Input) (*Result, err
 	perPod := cloneRecommendations(recommendations)
 	summary, scalingIn := applyScaling(ctx, scalingSignals, &in, metrics, recommendations, &safety, logger)
 	conv := newConversion(ctx, src, &in, scalingIn, summary, recommendations, logger)
-	outcome := applyRecommendationPolicy(ctx, src, &in, metrics, recommendations, summary, &safety, peakNotes, conv.fixedLimitFloors(), logger)
-	fit := finishScaling(recommendations, scalingIn, summary)
-	summary.Conversion = conv.result(perPod, recommendations, outcome.input)
+	conv.begin(ctx)
+	outcome := newPolicyOutcome(ctx, src, &in, metrics, summary, &safety, peakNotes, conv.fixedLimitFloors(), logger)
+	sized := conv.size(perPod, &sizing{recs: recommendations, scaling: scalingIn, summary: summary}, outcome.input)
+	recommendations, summary, outcome.results = sized.recs, sized.summary, sized.results
+	limitVPA(summary, in.WriteBackType)
+	summary.Conversion = conv.out
+	fit := finishScaling(recommendations, sized.scaling, scalingIn, summary)
 
 	// Convert strategy recommendations to old format for compatibility
 	legacyRecommendations := convertStrategyRecommendations(recommendations)

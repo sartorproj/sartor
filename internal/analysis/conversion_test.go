@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics/metricstest"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
+	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
 // scaledContainer is a container of a scaled workload; empty values are unset.
@@ -211,33 +212,41 @@ func TestConversion_Memory(t *testing.T) {
 	assert.Equal(t, "933Mi", recommended(conv)["app memory limit"], "a larger tolerance needs more room")
 }
 
-// TestConversion_ChangesNothing: the settings only change what is shown.
+// TestConversion_ChangesNothing: without convert or a request floor that is
+// set, and as long as nothing is written to Git, the settings only change what is
+// shown.
 func TestConversion_ChangesNothing(t *testing.T) {
 	limited := app()
 	limited.cpuLimit = "2"
-	for name, metrics := range map[string][]scaling.Metric{
-		"cpu percentage":    {measured(percent("cpu", 70), "1")},
-		"memory percentage": {measured(percent("memory", 70), "1Gi")},
-		"both":              {measured(percent("cpu", 70), "1"), measured(percent("memory", 70), "1Gi")},
-		"fixed cpu":         {fixed("cpu", "700m")},
-		"fixed memory":      {fixed("memory", "700Mi")},
-		"fixed and percent": {fixed("cpu", "700m"), measured(percent("memory", 70), "1Gi")},
+	const convert, usage, point = autoscalingv1alpha1.UtilizationTargetsConvert, autoscalingv1alpha1.CPURequestFloorUsage, autoscalingv1alpha1.CPURequestFloorScalingPoint
+	refused := func(context.Context, []autoscalingv1alpha1.ConversionTarget) TargetCheck {
+		return TargetCheck{State: autoscalingv1alpha1.TargetNotConvertible, Reason: "AutoscalerNotInGit", Message: "The file has none."}
+	}
+	percentages := []ConversionOptions{
+		{UtilizationTargets: convert, OnlyShown: "Off."},
+		{UtilizationTargets: convert, CPURequestFloor: usage, OnlyShown: "Off."},
+		{UtilizationTargets: convert, Check: refused},
+		{CPURequestFloor: point},
+	}
+	for name, tc := range map[string]struct {
+		metrics []scaling.Metric
+		options []ConversionOptions
+	}{
+		"cpu percentage":    {[]scaling.Metric{measured(percent("cpu", 70), "1")}, percentages},
+		"memory percentage": {[]scaling.Metric{measured(percent("memory", 70), "1Gi")}, percentages},
+		"both":              {[]scaling.Metric{measured(percent("cpu", 70), "1"), measured(percent("memory", 70), "1Gi")}, percentages},
+		"fixed cpu":         {[]scaling.Metric{fixed("cpu", "700m")}, []ConversionOptions{{UtilizationTargets: convert, CPURequestFloor: usage}}},
+		"fixed memory":      {[]scaling.Metric{fixed("memory", "700Mi")}, []ConversionOptions{{UtilizationTargets: convert}, {CPURequestFloor: point}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var want string
-			for _, o := range []ConversionOptions{
-				{},
-				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsKeep},
-				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsConvert},
-				{CPURequestFloor: autoscalingv1alpha1.CPURequestFloorScalingPoint},
-				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsConvert, CPURequestFloor: autoscalingv1alpha1.CPURequestFloorUsage},
-				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsConvert, CPURequestFloor: autoscalingv1alpha1.CPURequestFloorScalingPoint},
-			} {
-				src, in := scaledWorkload(metrics, limited)
+			for _, o := range append([]ConversionOptions{
+				{}, {UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsKeep}, {CPURequestFloor: usage},
+			}, tc.options...) {
+				src, in := scaledWorkload(tc.metrics, limited)
 				in.Conversion = &o
 				conv, res := convertedOf(t, src, in)
-				shown := o.UtilizationTargets == autoscalingv1alpha1.UtilizationTargetsConvert || o.CPURequestFloor != ""
-				assert.Equal(t, shown, conv.Message != "", "%+v", o)
+				assert.Equal(t, o.OnlyShown, conv.Message, "%+v", o)
 				res.Scaling.Conversion = nil
 				got, err := json.Marshal(res)
 				require.NoError(t, err)
@@ -248,6 +257,94 @@ func TestConversion_ChangesNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func turnedOn(in *Input) {
+	in.Conversion.UtilizationTargets = autoscalingv1alpha1.UtilizationTargetsConvert
+}
+
+func containerScaling(t *testing.T, res *Result) *autoscalingv1alpha1.ContainerScaling {
+	t.Helper()
+	require.NotEmpty(t, res.Scaling.Containers)
+	return &res.Scaling.Containers[0]
+}
+
+func stepsOf(rec *strategy.Recommendation, v strategy.Value) (keys []string) {
+	for _, s := range rec.Explanation.Steps(v) {
+		keys = append(keys, s.Key)
+	}
+	return keys
+}
+
+func TestConversion_TurnedOn(t *testing.T) {
+	src, in := scaledWorkload([]scaling.Metric{measured(percent("cpu", 70), "1")}, app())
+	turnedOn(&in)
+	var asked []autoscalingv1alpha1.ConversionTarget
+	in.Conversion.Check = func(_ context.Context, targets []autoscalingv1alpha1.ConversionTarget) TargetCheck {
+		asked = targets
+		return TargetCheck{}
+	}
+	conv, res := convertedOf(t, src, in)
+	require.Len(t, asked, 1)
+	assert.Equal(t, "700m", asked[0].After.AverageValue.String())
+	assert.Equal(t, autoscalingv1alpha1.TargetConverted, conv.Targets[0].State)
+	assert.Empty(t, conv.Containers, "the recommendation has them")
+	assert.Empty(t, conv.Message)
+	assert.Equal(t, "700m", res.Recommendations[0].Requests.CPU.String())
+	assert.Contains(t, stepsOf(&res.Recommendations[0], strategy.CPURequest), StepCPURequestFloor)
+	assert.NotContains(t, res.Scaling.AlignedResources, "cpu")
+	cs := containerScaling(t, res)
+	assert.Equal(t, "The 70% cpu target of HorizontalPodAutoscaler web becomes 700m per pod, which doesn't depend on the request: sized from usage.", cs.CPU.Reason)
+	assert.Equal(t, "700m", cs.CPU.Request.String())
+	assert.Nil(t, cs.CPU.Impact, "the percentage has no effect any more")
+	assert.Contains(t, res.Scaling.Reason, "The cpu target of HorizontalPodAutoscaler web becomes a fixed value.")
+
+	in.Conversion.CPURequestFloor = autoscalingv1alpha1.CPURequestFloorUsage
+	_, res = convertedOf(t, src, in)
+	assert.Equal(t, "500m", res.Recommendations[0].Requests.CPU.String())
+}
+
+// TestConversion_TurnedOnForOneResource: a resource that isn't worth converting is
+// sized for its percentage, as if the other one had none.
+func TestConversion_TurnedOnForOneResource(t *testing.T) {
+	src, in := scaledWorkload([]scaling.Metric{measured(percent("cpu", 70), "1"), measured(percent("memory", 150), "1Gi")}, app())
+	turnedOn(&in)
+	conv, res := convertedOf(t, src, in)
+	assert.Equal(t, autoscalingv1alpha1.TargetConverted, conv.Targets[0].State)
+	assert.Equal(t, ReasonNotLowered, conv.Targets[1].Reason)
+	assert.Equal(t, "700m", res.Recommendations[0].Requests.CPU.String())
+	assert.NotNil(t, containerScaling(t, res).Memory.TargetUtilization)
+}
+
+// TestConversion_Waiting: requests aren't lowered while a target can't be converted
+// yet, because that would move the usage at which pods are added.
+func TestConversion_Waiting(t *testing.T) {
+	waits := func(reason string) func(context.Context, []autoscalingv1alpha1.ConversionTarget) TargetCheck {
+		return func(context.Context, []autoscalingv1alpha1.ConversionTarget) TargetCheck {
+			return TargetCheck{State: autoscalingv1alpha1.TargetWaiting, Reason: reason, Message: "Later."}
+		}
+	}
+	src, in := scaledWorkload([]scaling.Metric{measured(percent("cpu", 70), "1")}, app())
+	_, before := convertedOf(t, src, in)
+	require.Equal(t, -1, before.Recommendations[0].Requests.CPU.Cmp(*q("1")))
+
+	turnedOn(&in)
+	in.Conversion.Check = waits(ReasonGitUnavailable)
+	conv, res := convertedOf(t, src, in)
+	assert.Equal(t, ReasonGitUnavailable, conv.Targets[0].Reason)
+	assert.Equal(t, "1", res.Recommendations[0].Requests.CPU.String())
+	assert.Contains(t, stepsOf(&res.Recommendations[0], strategy.CPURequest), StepTargetWaiting)
+	assert.Equal(t, before.Recommendations[0].Requests.Memory.String(), res.Recommendations[0].Requests.Memory.String(), "memory doesn't wait")
+
+	in.Conversion.Check = nil
+	changeDetails(&in, func(d *scaling.Details) { d.Metrics[0].Current = nil })
+	conv, res = convertedOf(t, src, in)
+	assert.Equal(t, ReasonRequestNotConfirmed, conv.Targets[0].Reason)
+	assert.Equal(t, "1", res.Recommendations[0].Requests.CPU.String())
+
+	in.Conversion.OnlyShown = "Off."
+	_, res = convertedOf(t, src, in)
+	assert.Equal(t, before.Recommendations[0].Requests.CPU.String(), res.Recommendations[0].Requests.CPU.String(), "nothing is converted later")
 }
 
 func TestConversion_FixedTarget(t *testing.T) {
@@ -268,10 +365,18 @@ func TestConversion_FixedTarget(t *testing.T) {
 	require.NotNil(t, limits.CPU)
 	assert.Equal(t, "840m", limits.CPU.String())
 
-	in.Conversion.UtilizationTargets = autoscalingv1alpha1.UtilizationTargetsConvert
-	conv, _ = convertedOf(t, src, in)
-	assert.Contains(t, conv.Targets[0].Message, "would keep a cpu request of at least 700m")
-	assert.Empty(t, conv.Containers, "it doesn't count as a saving")
+	for _, o := range []ConversionOptions{
+		{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsConvert},
+		{CPURequestFloor: autoscalingv1alpha1.CPURequestFloorScalingPoint},
+	} {
+		in.Conversion = &o
+		conv, floored := convertedOf(t, src, in)
+		assert.Equal(t, "Because of cpuRequestFloor scalingPoint, the cpu request stays higher than the usage needs: 700m for container app instead of 500m.", conv.Targets[0].Message)
+		assert.Empty(t, conv.Containers, "it doesn't count as a saving")
+		assert.Equal(t, "700m", floored.Recommendations[0].Requests.CPU.String())
+		assert.Contains(t, stepsOf(&floored.Recommendations[0], strategy.CPURequest), StepCPURequestFloor)
+	}
+	in.Conversion = &ConversionOptions{}
 
 	in.View.Current["app"].Limits.Memory = q("800Mi")
 	_, res = convertedOf(t, src, in)
@@ -548,6 +653,7 @@ func TestConversion_Properties(t *testing.T) {
 		}
 		src, in := scaledWorkload(metrics, containers...)
 		conv, _ := convertedOf(t, src, in)
+		assertAdopted(t, src, in, conv)
 		for j, total := range []float64{float64(cpu) / 1000, float64(mem) * (1 << 20)} {
 			target := conv.Targets[j]
 			if target.State != autoscalingv1alpha1.TargetConvertible {
@@ -584,4 +690,34 @@ func TestConversion_Properties(t *testing.T) {
 		}
 	}
 	assert.Greater(t, convertible, 500, "the random workloads are useful")
+}
+
+// assertAdopted checks that turning the conversion on recommends what was shown
+// before, and leaves the other resources alone.
+func assertAdopted(t *testing.T, src metricsapi.Source, in Input, shown *autoscalingv1alpha1.TargetConversion) {
+	t.Helper()
+	_, before := convertedOf(t, src, in)
+	turnedOn(&in)
+	conv, res := convertedOf(t, src, in)
+	for i, target := range shown.Targets {
+		want, got := target.State, conv.Targets[i].State
+		if want == autoscalingv1alpha1.TargetConvertible {
+			want = autoscalingv1alpha1.TargetConverted
+		}
+		require.Equal(t, want, got)
+		if want == autoscalingv1alpha1.TargetWaiting {
+			continue
+		}
+		for j, rec := range res.Recommendations {
+			old := &before.Recommendations[j]
+			request, limit := requestOf(old.Requests, target.Resource), requestOf(old.Limits, target.Resource)
+			for _, c := range shown.Containers {
+				if want == autoscalingv1alpha1.TargetConverted && c.Name == rec.ContainerName {
+					request, limit = valueOf(c.Recommended.Requests, target.Resource), valueOf(c.Recommended.Limits, target.Resource)
+				}
+			}
+			require.Equal(t, request.String(), requestOf(rec.Requests, target.Resource).String())
+			require.Equal(t, limit.String(), requestOf(rec.Limits, target.Resource).String())
+		}
+	}
 }

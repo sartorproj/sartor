@@ -66,8 +66,12 @@ func applyScaling(
 			scalingIn.Signals = s
 		}
 	}
-	summary := scaling.Apply(recs, scalingIn)
-	if in.WriteBackType != autoscalingv1alpha1.WriteBackTypeRaw {
+	return scaling.Apply(recs, scalingIn), scalingIn
+}
+
+// limitVPA says that VPA bounds aren't written, except by raw write-back.
+func limitVPA(summary *autoscalingv1alpha1.ScalingSummary, writeBack autoscalingv1alpha1.WriteBackType) {
+	if writeBack != autoscalingv1alpha1.WriteBackTypeRaw {
 		for i := range summary.VPA {
 			if summary.VPA[i].WriteBack {
 				summary.VPA[i].WriteBack = false
@@ -75,13 +79,13 @@ func applyScaling(
 			}
 		}
 	}
-	return summary, scalingIn
 }
 
 // finishScaling runs once every later adjustment of recs is done: the
 // summary reports the final requests and the estimated autoscaler impact,
-// and the autoscaling advice is derived.
-func finishScaling(recs []strategy.Recommendation, in scaling.Input, summary *autoscalingv1alpha1.ScalingSummary) *autoscalingv1alpha1.AutoscalingFit {
+// and the autoscaling advice is derived. in has the autoscalers as the
+// recommendation leaves them, now as they are.
+func finishScaling(recs []strategy.Recommendation, in, now scaling.Input, summary *autoscalingv1alpha1.ScalingSummary) *autoscalingv1alpha1.AutoscalingFit {
 	byName := map[string]*strategy.Recommendation{}
 	for i := range recs {
 		byName[recs[i].ContainerName] = &recs[i]
@@ -100,7 +104,7 @@ func finishScaling(recs []strategy.Recommendation, in scaling.Input, summary *au
 		}
 	}
 	scaling.EstimateImpact(recs, in, summary)
-	return scaling.Fit(in, summary)
+	return scaling.Fit(now, summary)
 }
 
 // horizontalAutoscalers returns the HPAs, plus the ScaledObjects whose HPA

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -41,6 +42,20 @@ type ConversionOptions struct {
 	CPURequestFloor    autoscalingv1alpha1.CPURequestFloor
 	// Previous is the result of the last analysis, nil without one.
 	Previous *autoscalingv1alpha1.TargetConversion
+	// OnlyShown says why nothing is written to Git now, so that a conversion is
+	// only shown. Empty when Git is written.
+	OnlyShown string
+	// Check asks Git whether the targets can be converted there. It gets all of
+	// them, and is only called with convert and when one is convertible. Nil
+	// accepts them.
+	Check func(ctx context.Context, targets []autoscalingv1alpha1.ConversionTarget) TargetCheck
+}
+
+// TargetCheck says why targets can't be converted, or not now. The zero value
+// means that they can.
+type TargetCheck struct {
+	State           autoscalingv1alpha1.TargetConversionState
+	Reason, Message string
 }
 
 // Reasons why a target can't be converted, or not now.
@@ -59,6 +74,16 @@ const (
 	ReasonPaused              = "Paused"
 	ReasonNoRunningPods       = "NoRunningPods"
 	ReasonRequestNotConfirmed = "RequestNotConfirmed"
+	// ReasonGitDiffersFromCluster and ReasonGitUnavailable come from
+	// ConversionOptions.Check.
+	ReasonGitDiffersFromCluster = "GitDiffersFromCluster"
+	ReasonGitUnavailable        = "GitUnavailable"
+)
+
+// Keys of the calculation steps of a conversion.
+const (
+	StepCPURequestFloor = "cpuRequestFloor"
+	StepTargetWaiting   = "scalingTargetWaiting"
 )
 
 const (
@@ -68,14 +93,9 @@ const (
 	rangeSlack    = 0.01
 )
 
-// shownOnly tells users of the settings why nothing changes.
-const shownOnly = "This version only shows what the settings in spec.autoscaling would do: " +
-	"they change neither the recommendation nor what is written to Git."
-
 var resources = []string{scaling.ResourceCPU, scaling.ResourceMemory}
 
-// conversion calculates what fixed scaling targets need and allow. It never
-// changes a recommendation itself.
+// conversion calculates what fixed scaling targets need and allow.
 type conversion struct {
 	in       *Input
 	scaling  scaling.Input
@@ -84,6 +104,8 @@ type conversion struct {
 	// managed are the containers that a recommendation changes.
 	managed []string
 	pods    podRequests
+	// out is the result, nil without a cpu or memory target.
+	out *autoscalingv1alpha1.TargetConversion
 }
 
 // newConversion returns a conversion without autoscalers when none scales on cpu
@@ -316,35 +338,100 @@ func (c *conversion) weights(res string) map[string]float64 {
 	return requests
 }
 
-// result returns what a conversion would allow, nil without a cpu or memory
-// target. perPod are the recommendations before they were adjusted to the
-// autoscalers, recs the final ones, and in what the policy was applied with.
-func (c *conversion) result(perPod, recs []strategy.Recommendation, in policy.Input) *autoscalingv1alpha1.TargetConversion {
+// begin finds out which targets can be converted.
+func (c *conversion) begin(ctx context.Context) {
 	o := c.in.Conversion
 	if o == nil || len(c.hpas) == 0 {
-		return nil
+		return
 	}
-	out := &autoscalingv1alpha1.TargetConversion{UtilizationTargets: o.UtilizationTargets, CPURequestFloor: o.CPURequestFloor}
-	if out.UtilizationTargets == autoscalingv1alpha1.UtilizationTargetsConvert || out.CPURequestFloor != "" {
-		out.Message = shownOnly
+	c.out = &autoscalingv1alpha1.TargetConversion{UtilizationTargets: o.UtilizationTargets, CPURequestFloor: o.CPURequestFloor}
+	if c.out.UtilizationTargets == "" {
+		c.out.UtilizationTargets = autoscalingv1alpha1.UtilizationTargetsKeep
 	}
-	if out.UtilizationTargets == "" {
-		out.UtilizationTargets = autoscalingv1alpha1.UtilizationTargetsKeep
-	}
-	if out.CPURequestFloor == "" {
-		out.CPURequestFloor = autoscalingv1alpha1.CPURequestFloorScalingPoint
+	if c.out.CPURequestFloor == "" {
+		c.out.CPURequestFloor = autoscalingv1alpha1.CPURequestFloorScalingPoint
 	}
 	for i := range c.hpas {
-		out.Targets = append(out.Targets, c.targets(&c.hpas[i])...)
+		c.out.Targets = append(c.out.Targets, c.targets(&c.hpas[i])...)
 	}
-	c.spreadProblems(out.Targets)
-	if h := c.autoscaler(); h != nil && h.Details != nil {
-		out.Containers = c.convert(h, out, perPod, in)
-		if out.Message != "" {
-			c.explainFixed(h, out, recs)
+	c.spreadProblems(c.out.Targets)
+	if o.UtilizationTargets != autoscalingv1alpha1.UtilizationTargetsConvert {
+		return
+	}
+	convertible := slices.ContainsFunc(c.out.Targets, func(t autoscalingv1alpha1.ConversionTarget) bool { return t.State == autoscalingv1alpha1.TargetConvertible })
+	switch {
+	case o.OnlyShown != "":
+		c.out.Message = o.OnlyShown
+	case convertible && o.Check != nil:
+		if check := o.Check(ctx, c.out.Targets); check.State != "" {
+			for _, res := range resources {
+				setConvertible(c.out.Targets, res, check.State, check.Reason, check.Message)
+			}
 		}
 	}
-	return out
+}
+
+// converts reports whether the recommendation includes the conversion.
+func (c *conversion) converts() bool {
+	o := c.in.Conversion
+	return c.out != nil && o.UtilizationTargets == autoscalingv1alpha1.UtilizationTargetsConvert && o.OnlyShown == ""
+}
+
+// size replaces the recommendations and the summary of today's sizing with those
+// for converted targets, if there are any to convert. perPod are the
+// recommendations before they were adjusted to the autoscalers, and in is what
+// the policy is applied with. The policy is applied to the result.
+func (c *conversion) size(perPod []strategy.Recommendation, now *sizing, in policy.Input) *sizing {
+	h := c.autoscaler()
+	if c.out == nil || h == nil || h.Details == nil {
+		now.apply(in)
+		return now
+	}
+	points := map[string][]point{}
+	for _, t := range c.out.Targets {
+		if t.State == autoscalingv1alpha1.TargetConvertible {
+			points[t.Resource] = append(points[t.Resource], point{t.Container, t.After.AverageValue})
+		}
+	}
+	if !c.converts() {
+		c.keepRequests(h, now.recs)
+		now.apply(in)
+		c.out.Containers = c.show(h, points, perPod, in)
+		return now
+	}
+	for len(points) > 0 {
+		converted := c.convert(h, points, perPod, in)
+		if len(c.dropUnusable(points, converted)) > 0 {
+			// The others are sized again without these.
+			continue
+		}
+		c.explainConverted(h, points, converted.summary)
+		for i := range c.out.Targets {
+			if t := &c.out.Targets[i]; t.State == autoscalingv1alpha1.TargetConvertible {
+				t.State = autoscalingv1alpha1.TargetConverted
+			}
+		}
+		return converted
+	}
+	c.keepRequests(h, now.recs)
+	now.apply(in)
+	return now
+}
+
+// sizing is a set of recommendations and what they were calculated with.
+type sizing struct {
+	recs []strategy.Recommendation
+	// scaling has the autoscalers as they are with the recommendation.
+	scaling scaling.Input
+	summary *autoscalingv1alpha1.ScalingSummary
+	policy  policy.Input
+	results map[string]*policy.Result
+	// cpuFloors are the cpu requests that converted targets need.
+	cpuFloors map[string]*resource.Quantity
+}
+
+func (s *sizing) apply(in policy.Input) {
+	s.policy, s.results = in, policy.Apply(s.recs, in)
 }
 
 // targets returns the targets of an autoscaler. Those that nothing speaks
@@ -522,74 +609,17 @@ func setConvertible(targets []autoscalingv1alpha1.ConversionTarget, res string, 
 	}
 }
 
-// convert calculates the values of the containers with the convertible targets
-// converted, and gives the targets that wouldn't lower a request a reason.
-func (c *conversion) convert(h *scaling.HPA, out *autoscalingv1alpha1.TargetConversion, perPod []strategy.Recommendation, in policy.Input) []autoscalingv1alpha1.ConversionContainer {
-	points := map[string][]point{}
-	for _, t := range out.Targets {
-		if t.State == autoscalingv1alpha1.TargetConvertible {
-			points[t.Resource] = append(points[t.Resource], point{t.Container, t.After.AverageValue})
-		}
-	}
+// show returns the values of the containers with the targets of points converted,
+// and gives the targets that wouldn't lower a request a reason.
+func (c *conversion) show(h *scaling.HPA, points map[string][]point, perPod []strategy.Recommendation, in policy.Input) []autoscalingv1alpha1.ConversionContainer {
 	if len(points) == 0 {
 		return nil
 	}
-
-	// Without the converted targets, the containers are sized like those of a
-	// workload that nothing scales.
-	recs := cloneRecommendations(perPod)
-	scalingIn, converted := c.scaling, *h
-	converted.Targets = slices.DeleteFunc(slices.Clone(h.Targets), func(t autoscalingv1alpha1.UtilizationTarget) bool {
-		return points[t.Resource] != nil
-	})
-	scalingIn.HPAs = []scaling.HPA{converted}
-	scaling.Apply(recs, scalingIn)
-
-	cpuFloors := map[string]*resource.Quantity{}
-	if out.CPURequestFloor == autoscalingv1alpha1.CPURequestFloorScalingPoint {
-		cpuFloors = c.cpuRequestFloors(points[scaling.ResourceCPU])
-	}
-	floors := map[string]map[string]policy.LimitFloor{}
-	in.Containers = maps.Clone(in.Containers)
-	for res, p := range points {
-		c.addLimitFloors(floors, h, res, p)
-	}
-	for i := range recs {
-		rec := &recs[i]
-		if floor := cpuFloors[rec.ContainerName]; floor != nil && rec.Requests.CPU != nil && rec.Requests.CPU.Cmp(*floor) < 0 {
-			rec.Requests.CPU = c.withinRail(floor)
-			strategy.EnsureLimitsCoverRequests(rec)
-		}
-		ci := in.Containers[rec.ContainerName]
-		ci.LimitFloors = maps.Clone(ci.LimitFloors)
-		if ci.LimitFloors == nil {
-			ci.LimitFloors = map[string]policy.LimitFloor{}
-		}
-		for res, f := range floors[rec.ContainerName] {
-			if old, ok := ci.LimitFloors[res]; !ok || f.Target.Cmp(old.Target) < 0 {
-				ci.LimitFloors[res] = f
-			}
-		}
-		in.Containers[rec.ContainerName] = ci
-	}
-	policy.Apply(recs, in)
-
-	byName := map[string]*strategy.Recommendation{}
-	for i := range recs {
-		byName[recs[i].ContainerName] = &recs[i]
-	}
-	for _, res := range resources {
-		if points[res] == nil {
-			continue
-		}
-		if reason, message := c.unusable(res, points[res], byName, cpuFloors, in); reason != "" {
-			setConvertible(out.Targets, res, autoscalingv1alpha1.TargetNotConvertible, reason, message)
-			delete(points, res)
-		}
-	}
+	converted := c.convert(h, points, perPod, in)
+	c.dropUnusable(points, converted)
 	var containers []autoscalingv1alpha1.ConversionContainer
 	for _, name := range c.managed {
-		rec, r := byName[name], autoscalingv1alpha1.ResourceRequirements{}
+		rec, r := converted.of(name), autoscalingv1alpha1.ResourceRequirements{}
 		for res := range points {
 			setValueOf(&r.Requests, res, requestOf(rec.Requests, res))
 			setValueOf(&r.Limits, res, requestOf(rec.Limits, res))
@@ -599,6 +629,170 @@ func (c *conversion) convert(h *scaling.HPA, out *autoscalingv1alpha1.TargetConv
 		}
 	}
 	return containers
+}
+
+func (s *sizing) of(container string) *strategy.Recommendation {
+	i := slices.IndexFunc(s.recs, func(r strategy.Recommendation) bool { return r.ContainerName == container })
+	return &s.recs[i]
+}
+
+// convert sizes the containers with the targets of points converted. Without
+// these, they are sized like those of a workload that nothing scales.
+func (c *conversion) convert(h *scaling.HPA, points map[string][]point, perPod []strategy.Recommendation, in policy.Input) *sizing {
+	out := &sizing{recs: cloneRecommendations(perPod), scaling: c.scaling}
+	hpa := *h
+	hpa.Targets = slices.DeleteFunc(slices.Clone(h.Targets), func(t autoscalingv1alpha1.UtilizationTarget) bool {
+		return points[t.Resource] != nil
+	})
+	out.scaling.HPAs = []scaling.HPA{hpa}
+	out.summary = scaling.Apply(out.recs, out.scaling)
+	c.keepRequests(h, out.recs)
+
+	out.cpuFloors = map[string]*resource.Quantity{}
+	if c.out.CPURequestFloor == autoscalingv1alpha1.CPURequestFloorScalingPoint {
+		out.cpuFloors = c.cpuRequestFloors(points[scaling.ResourceCPU])
+		c.raiseToFloors(h, out.recs, out.cpuFloors)
+	}
+	floors := map[string]map[string]policy.LimitFloor{}
+	in.Containers = maps.Clone(in.Containers)
+	for res, p := range points {
+		c.addLimitFloors(floors, h, res, p)
+	}
+	for i := range out.recs {
+		name := out.recs[i].ContainerName
+		ci := in.Containers[name]
+		ci.LimitFloors = maps.Clone(ci.LimitFloors)
+		if ci.LimitFloors == nil {
+			ci.LimitFloors = map[string]policy.LimitFloor{}
+		}
+		for res, f := range floors[name] {
+			if old, ok := ci.LimitFloors[res]; !ok || f.Target.Cmp(old.Target) < 0 {
+				ci.LimitFloors[res] = f
+			}
+		}
+		in.Containers[name] = ci
+	}
+	out.apply(in)
+	return out
+}
+
+// dropUnusable takes the resources out of points for which a conversion isn't
+// worth it or not safe, gives their targets a reason, and returns them.
+func (c *conversion) dropUnusable(points map[string][]point, converted *sizing) (dropped []string) {
+	for _, res := range resources {
+		if points[res] == nil {
+			continue
+		}
+		if reason, message := c.unusable(res, points[res], converted); reason != "" {
+			setConvertible(c.out.Targets, res, autoscalingv1alpha1.TargetNotConvertible, reason, message)
+			delete(points, res)
+			dropped = append(dropped, res)
+		}
+	}
+	return dropped
+}
+
+// explainConverted says in the summary why requests aren't sized for the
+// percentage any more.
+func (c *conversion) explainConverted(h *scaling.HPA, points map[string][]point, summary *autoscalingv1alpha1.ScalingSummary) {
+	name := autoscalerName(h)
+	if h.ManagedBy != "" {
+		name = string(autoscalingv1alpha1.AutoscalerKindScaledObject) + " " + h.ManagedBy
+	}
+	names := []string{}
+	for _, res := range resources {
+		if points[res] == nil {
+			continue
+		}
+		names = append(names, res)
+		for i := range summary.Containers {
+			cs := &summary.Containers[i]
+			rs := cs.CPU
+			if res == scaling.ResourceMemory {
+				rs = cs.Memory
+			}
+			for _, t := range c.out.Targets {
+				if rs != nil && t.Resource == res && t.State == autoscalingv1alpha1.TargetConvertible && (t.Container == "" || t.Container == cs.Name) {
+					rs.Reason = fmt.Sprintf("The %d%% %s target of %s becomes %s per pod, which doesn't depend on the request: sized from usage.",
+						*t.Before.AverageUtilization, res, name, policy.FormatQuantity(t.After.AverageValue))
+				}
+			}
+		}
+	}
+	summary.Reason = fmt.Sprintf("The %s target of %s becomes a fixed value. %s", strings.Join(names, " and "), name, summary.Reason)
+}
+
+// keepRequests raises requests that a cpu target with a fixed value needs, and
+// those of targets that are going to be converted but can't be now: lowering
+// them first would change when pods are added.
+func (c *conversion) keepRequests(h *scaling.HPA, recs []strategy.Recommendation) {
+	o := c.in.Conversion
+	if c.out.CPURequestFloor == autoscalingv1alpha1.CPURequestFloorScalingPoint && !fixedReplicas(h) &&
+		(o.CPURequestFloor != "" || o.UtilizationTargets == autoscalingv1alpha1.UtilizationTargetsConvert) {
+		var points []point
+		for _, t := range c.out.Targets {
+			if t.State == autoscalingv1alpha1.TargetFixed && t.Resource == scaling.ResourceCPU {
+				points = append(points, point{t.Container, t.Before.AverageValue})
+			}
+		}
+		if raised := c.raiseToFloors(h, recs, c.cpuRequestFloors(points)); len(raised) > 0 {
+			for i := range c.out.Targets {
+				if t := &c.out.Targets[i]; t.State == autoscalingv1alpha1.TargetFixed && t.Resource == scaling.ResourceCPU {
+					t.Message = "Because of cpuRequestFloor scalingPoint, the cpu request stays higher than the usage needs: " + strings.Join(raised, ", ") + "."
+				}
+			}
+		}
+	}
+	if !c.converts() {
+		return
+	}
+	for _, t := range c.out.Targets {
+		if t.State != autoscalingv1alpha1.TargetWaiting {
+			continue
+		}
+		for i := range recs {
+			rec := &recs[i]
+			now, request := valueOf(c.in.View.Current[rec.ContainerName].Requests, t.Resource), requestOf(rec.Requests, t.Resource)
+			if t.Container != "" && t.Container != rec.ContainerName || now == nil || request == nil || request.Cmp(*now) >= 0 {
+				continue
+			}
+			v := strategy.RequestValue(t.Resource)
+			rec.Explanation.Add(v, strategy.RuleStep(v, StepTargetWaiting,
+				fmt.Sprintf("Kept at the current %s request until the target of the autoscaler can be converted", t.Resource), request, now, "current", now))
+			setRequest(rec, t.Resource, now)
+			strategy.EnsureLimitsCoverRequests(rec)
+		}
+	}
+}
+
+// raiseToFloors raises cpu requests to the usage at which pods are added, and
+// describes those it raised.
+func (c *conversion) raiseToFloors(h *scaling.HPA, recs []strategy.Recommendation, floors map[string]*resource.Quantity) (raised []string) {
+	for i := range recs {
+		rec := &recs[i]
+		floor, before := floors[rec.ContainerName], rec.Requests.CPU
+		if floor == nil || before == nil || before.Cmp(*floor) >= 0 {
+			continue
+		}
+		after := c.withinRail(floor)
+		if before.Cmp(*after) >= 0 {
+			continue
+		}
+		rec.Explanation.Add(strategy.CPURequest, strategy.RuleStep(strategy.CPURequest, StepCPURequestFloor,
+			fmt.Sprintf("Raised to the usage at which %s adds pods, but not above the current request", autoscalerName(h)), before, after, "floor", floor))
+		rec.Requests.CPU = after
+		strategy.EnsureLimitsCoverRequests(rec)
+		raised = append(raised, fmt.Sprintf("%s for container %s instead of %s", policy.FormatQuantity(after), rec.ContainerName, policy.FormatQuantity(before)))
+	}
+	return raised
+}
+
+func setRequest(rec *strategy.Recommendation, res string, q *resource.Quantity) {
+	if res == scaling.ResourceCPU {
+		rec.Requests.CPU = ptr.To(q.DeepCopy())
+	} else {
+		rec.Requests.Memory = ptr.To(q.DeepCopy())
+	}
 }
 
 // cpuRequestFloors returns the lowest cpu requests that guarantee the containers
@@ -630,7 +824,7 @@ func (c *conversion) withinRail(q *resource.Quantity) *resource.Quantity {
 }
 
 // unusable returns why converting the targets of a resource isn't worth it.
-func (c *conversion) unusable(res string, points []point, recs map[string]*strategy.Recommendation, cpuFloors map[string]*resource.Quantity, in policy.Input) (reason, message string) {
+func (c *conversion) unusable(res string, points []point, converted *sizing) (reason, message string) {
 	wholePod := slices.ContainsFunc(points, func(p point) bool { return p.container == "" })
 	if q := valueOf(c.in.View.PodResources.Requests, res); q != nil && wholePod {
 		return ReasonNotLowered, fmt.Sprintf("The pod as a whole requests %s of %s, which Sartor doesn't change.", policy.FormatQuantity(q), res)
@@ -640,7 +834,8 @@ func (c *conversion) unusable(res string, points []point, recs map[string]*strat
 		if !wholePod && !slices.ContainsFunc(points, func(p point) bool { return p.container == name }) {
 			continue
 		}
-		rec, request := recs[name], requestOf(recs[name].Requests, res)
+		rec := converted.of(name)
+		request := requestOf(rec.Requests, res)
 		now := 0.0
 		if q := c.pods.requests[res][name]; q != nil {
 			now = q.AsApproximateFloat64()
@@ -651,12 +846,12 @@ func (c *conversion) unusable(res string, points []point, recs map[string]*strat
 			continue
 		}
 		after, sized = after+request.AsApproximateFloat64(), true
-		if floor := cpuFloors[name]; res == scaling.ResourceCPU && floor != nil && request.Cmp(*floor) < 0 {
+		if floor := converted.cpuFloors[name]; res == scaling.ResourceCPU && floor != nil && request.Cmp(*floor) < 0 {
 			return ReasonLimitTooLow, fmt.Sprintf("A LimitRange or safety rail keeps the cpu request of container %s at %s, below the %s it can use before pods are added.",
 				name, policy.FormatQuantity(request), policy.FormatQuantity(floor))
 		}
 		limit := requestOf(rec.Limits, res)
-		if floor, ok := in.Containers[name].LimitFloors[res]; ok && limit != nil && limit.Cmp(floor.Limit) < 0 {
+		if floor, ok := converted.policy.Containers[name].LimitFloors[res]; ok && limit != nil && limit.Cmp(floor.Limit) < 0 {
 			return ReasonLimitTooLow, fmt.Sprintf("A LimitRange or safety rail keeps the %s limit of container %s at %s, below the %s it needs to have room until pods are added.",
 				res, name, policy.FormatQuantity(limit), policy.FormatQuantity(&floor.Limit))
 		}
@@ -668,31 +863,6 @@ func (c *conversion) unusable(res string, points []point, recs map[string]*strat
 		return ReasonNotLowered, fmt.Sprintf("The %s request wouldn't go down, so the target can stay.", res)
 	}
 	return "", ""
-}
-
-// explainFixed says on fixed cpu targets what the request floor would do.
-func (c *conversion) explainFixed(h *scaling.HPA, out *autoscalingv1alpha1.TargetConversion, recs []strategy.Recommendation) {
-	if out.CPURequestFloor != autoscalingv1alpha1.CPURequestFloorScalingPoint {
-		return
-	}
-	for i := range out.Targets {
-		t := &out.Targets[i]
-		if t.State != autoscalingv1alpha1.TargetFixed || t.Resource != scaling.ResourceCPU || fixedReplicas(h) {
-			continue
-		}
-		floors := c.cpuRequestFloors([]point{{t.Container, t.Before.AverageValue}})
-		for _, r := range recs {
-			floor := floors[r.ContainerName]
-			if floor == nil || r.Requests.CPU == nil || r.Requests.CPU.Cmp(*floor) >= 0 {
-				continue
-			}
-			if t.Message != "" {
-				t.Message += " "
-			}
-			t.Message += fmt.Sprintf("With cpuRequestFloor scalingPoint, container %s would keep a cpu request of at least %s. The recommendation is %s.",
-				r.ContainerName, policy.FormatQuantity(floor), policy.FormatQuantity(r.Requests.CPU))
-		}
-	}
 }
 
 func autoscalerName(h *scaling.HPA) string { return string(h.Kind) + " " + h.Name }
