@@ -55,28 +55,33 @@ type safetyState struct {
 	throttledBefore map[string]int32
 	// oomKilled and throttled are sorted.
 	oomKilled, throttled []string
+	// maybeKilled holds the other containers whose OOM kills could not be read,
+	// sorted. Their memory is not lowered.
+	maybeKilled []string
 	// undetected holds the containers with a cpu limit whose throttling is
 	// unknown.
 	undetected      map[string]bool
 	defaultCPULimit *resource.Quantity
 }
 
-// readSafety reads the safety signals. Without signals they stay unknown.
+// readSafety reads the safety signals. Without signals they stay unknown. A source
+// can return what it knows together with an error.
 func readSafety(ctx context.Context, src metricsapi.Source, in *Input, metrics []metricsapi.ContainerMetrics, logger logr.Logger) safetyState {
 	var read map[string]metricsapi.SafetySignals
+	failed := false
 	if r, ok := src.(metricsapi.SafetySignalReader); ok {
 		var err error
 		read, err = r.GetSafetySignals(ctx, in.Namespace, in.Workload, in.Window)
-		if err != nil && !errors.Is(err, metricsapi.ErrNotSupported) {
-			logger.Error(err, "Failed to get throttling and OOM signals, treating them as unknown")
+		if failed = err != nil && !errors.Is(err, metricsapi.ErrNotSupported); failed {
+			logger.Error(err, "Failed to get all throttling and OOM signals, not lowering the memory of containers whose OOM kills are unknown")
 		}
 	}
-	return settleSafety(read, in, metrics)
+	return settleSafety(read, in, metrics, failed)
 }
 
 // settleSafety settles what the signals mean for the limits the workload has
-// now.
-func settleSafety(read map[string]metricsapi.SafetySignals, in *Input, metrics []metricsapi.ContainerMetrics) safetyState {
+// now. failed is true when some could not be read.
+func settleSafety(read map[string]metricsapi.SafetySignals, in *Input, metrics []metricsapi.ContainerMetrics, failed bool) safetyState {
 	st := safetyState{signals: map[string]metricsapi.SafetySignals{}, throttledBefore: map[string]int32{}, undetected: map[string]bool{}}
 	if lrc, _ := policy.Combine(in.View.LimitRanges); lrc != nil && lrc.Default != nil {
 		st.defaultCPULimit = lrc.Default.CPU
@@ -110,6 +115,8 @@ func settleSafety(read map[string]metricsapi.SafetySignals, in *Input, metrics [
 		st.signals[name] = sig
 		if (sig.OOMKills != nil && *sig.OOMKills > 0) || slices.Contains(in.View.OOMKilled, name) {
 			st.oomKilled = append(st.oomKilled, name)
+		} else if failed && sig.OOMKills == nil {
+			st.maybeKilled = append(st.maybeKilled, name)
 		}
 		if p := throttledPercent(sig); p != nil && *p >= policy.ThrottledPercent {
 			st.throttled = append(st.throttled, name)
@@ -117,6 +124,7 @@ func settleSafety(read map[string]metricsapi.SafetySignals, in *Input, metrics [
 	}
 	sort.Strings(st.oomKilled)
 	sort.Strings(st.throttled)
+	sort.Strings(st.maybeKilled)
 	return st
 }
 
@@ -149,6 +157,23 @@ func (st *safetyState) containerSignals() []autoscalingv1alpha1.ContainerSignals
 	return out
 }
 
+// explainUnread adds the guard for unread OOM kills to the containers that the policy has no
+// memory for, for example because they have no usage samples. Write-back waits for them too.
+func (st *safetyState) explainUnread(ex *autoscalingv1alpha1.RecommendationExplanation) {
+	for i := range ex.Containers {
+		c := &ex.Containers[i]
+		if !slices.Contains(st.maybeKilled, c.Name) || slices.ContainsFunc(c.Guards, func(g autoscalingv1alpha1.AppliedGuard) bool {
+			return g.Guard == autoscalingv1alpha1.GuardOOMHistory
+		}) {
+			continue
+		}
+		c.Guards = append(c.Guards, autoscalingv1alpha1.AppliedGuard{
+			Guard: autoscalingv1alpha1.GuardOOMHistory, Resource: policy.ResourceMemory,
+			Message: "The container " + strategy.OOMText(true) + ".",
+		})
+	}
+}
+
 // policyInput returns the evidence for the policy; nil without any.
 func (st *safetyState) policyInput(name string, current autoscalingv1alpha1.ResourceRequirements, window time.Duration) *policy.Safety {
 	s := st.signals[name]
@@ -159,13 +184,14 @@ func (st *safetyState) policyInput(name string, current autoscalingv1alpha1.Reso
 			out.OOMMemory = resource.NewQuantity(int64(*s.OOMKillMemory), resource.BinarySI)
 		}
 	}
+	out.MaybeOOMKilled = slices.Contains(st.maybeKilled, name)
 	if p := throttledPercent(s); p != nil {
 		out.ThrottledPercent = *p
 		if s.CPULimit != nil && *s.CPULimit > 0 {
 			out.ThrottledLimit = resource.NewMilliQuantity(int64(math.Round(*s.CPULimit*1000)), resource.DecimalSI)
 		}
 	}
-	if out.OOMKilled == "" && out.ThrottledPercent < policy.ThrottleWarnPercent {
+	if out.OOMKilled == "" && !out.MaybeOOMKilled && out.ThrottledPercent < policy.ThrottleWarnPercent {
 		return nil
 	}
 	return out
@@ -318,44 +344,46 @@ func changePercent(from, to *resource.Quantity) (float64, bool) {
 	return (to.AsApproximateFloat64() - f) / f * 100, true
 }
 
-// applySafetyFloors keeps the memory request of OOM-killed containers and the
-// cpu request of throttled ones at least at their current values, before the
+// applySafetyFloors keeps the memory request of containers that were or may have
+// been OOM-killed and the cpu request of throttled ones at least at their current values, before the
 // autoscaler adjustment and the policy work from them.
-func applySafetyFloors(recs []strategy.Recommendation, current map[string]autoscalingv1alpha1.ResourceRequirements, oomKilled, throttled []string) {
+func applySafetyFloors(recs []strategy.Recommendation, current map[string]autoscalingv1alpha1.ResourceRequirements, safety *safetyState) {
 	for i := range recs {
 		rec := &recs[i]
 		cur := current[rec.ContainerName].Requests
 		if cur == nil {
 			continue
 		}
-		if slices.Contains(oomKilled, rec.ContainerName) {
-			floorRequest(rec, strategy.MemoryRequest, &rec.Requests.Memory, cur.Memory)
+		maybe := slices.Contains(safety.maybeKilled, rec.ContainerName)
+		if maybe || slices.Contains(safety.oomKilled, rec.ContainerName) {
+			floorRequest(rec, strategy.MemoryRequest, &rec.Requests.Memory, cur.Memory, maybe)
 			strategy.EnsureLimitsCoverRequests(rec)
 		}
-		if slices.Contains(throttled, rec.ContainerName) {
-			floorRequest(rec, strategy.CPURequest, &rec.Requests.CPU, cur.CPU)
+		if slices.Contains(safety.throttled, rec.ContainerName) {
+			floorRequest(rec, strategy.CPURequest, &rec.Requests.CPU, cur.CPU, false)
 			strategy.EnsureLimitsCoverRequests(rec)
 		}
 	}
 }
 
-// floorRequest raises the request v of rec to floor and records the step.
-func floorRequest(rec *strategy.Recommendation, v strategy.Value, q **resource.Quantity, floor *resource.Quantity) {
+// floorRequest raises the request v of rec to floor and records the step. maybe is
+// true when it is only possible that the container was OOM-killed.
+func floorRequest(rec *strategy.Recommendation, v strategy.Value, q **resource.Quantity, floor *resource.Quantity, maybe bool) {
 	raised := maxQuantity(*q, floor)
 	switch {
 	case raised == *q:
 	case *q == nil:
-		key, why := "oomFloor", "OOM-killed"
+		key, why := "oomFloor", strategy.OOMText(maybe)
 		if v == strategy.CPURequest {
-			key, why = "throttleFloor", "throttled"
+			key, why = "throttleFloor", "was throttled"
 		}
-		rec.Explanation.Add(v, strategy.NewStep(key, "Set to the current "+v.String()+" because the container was "+why,
+		rec.Explanation.Add(v, strategy.NewStep(key, "Set to the current "+v.String()+" because the container "+why,
 			autoscalingv1alpha1.StepBasisRule, strategy.QuantityValue("", v.Resource(), raised),
 			strategy.QuantityValue("current", v.Resource(), raised)))
 	case v == strategy.CPURequest:
 		rec.Explanation.Add(v, strategy.ThrottleFloorStep(*q, raised))
 	default:
-		rec.Explanation.Add(v, strategy.OOMFloorStep(v, *q, raised))
+		rec.Explanation.Add(v, strategy.OOMFloorStep(v, *q, raised, maybe))
 	}
 	*q = raised
 }

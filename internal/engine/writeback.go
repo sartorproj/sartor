@@ -270,7 +270,10 @@ func (e *Engine) prepareWriteBack(
 	guard := e.WriteBackGuard(ctx, tailoring, atelier, logger)
 	guarded(&guard)
 	plan := writeback.BuildPlan(recommendations, live, guard)
-	req.NoShrink = guard.NoShrink
+	if !KillsUnread(tailoring) {
+		// Only what is approved is written until then, which this would take for too low.
+		req.NoShrink = guard.NoShrink
+	}
 	req.Change = findChange(tailoring.Status.Changes, tailoring.Status.PRNumber, tailoring.Status.PRUrl)
 	if c := req.Change; c != nil && c.Provider != "" && c.Provider != req.Provider {
 		// Another provider can have an open one with the same number.

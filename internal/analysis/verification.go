@@ -52,7 +52,7 @@ func ReadSignals(ctx context.Context, src metricsapi.Source, in Input) ([]autosc
 	case err != nil:
 		return nil, err
 	}
-	st := settleSafety(read, &in, nil)
+	st := settleSafety(read, &in, nil, false)
 	return st.containerSignals(), nil
 }
 
@@ -60,6 +60,20 @@ func ReadSignals(ctx context.Context, src metricsapi.Source, in Input) ([]autosc
 type SignalPeriod struct {
 	Signals []autoscalingv1alpha1.ContainerSignals
 	Length  time.Duration
+	// Runs is true for pods that run to completion.
+	Runs bool
+}
+
+// mostKills returns how many OOM kills s can stand for, given its restarts. A kill that
+// ends a pod of a run is no restart, so both count there.
+func (p SignalPeriod) mostKills(s *autoscalingv1alpha1.ContainerSignals) float64 {
+	switch {
+	case s.Restarts == nil:
+		return math.Inf(1)
+	case p.Runs:
+		return float64(*s.Restarts) + float64(*s.OOMKills)
+	}
+	return float64(max(*s.Restarts, *s.OOMKills))
 }
 
 func (p SignalPeriod) container(name string) autoscalingv1alpha1.ContainerSignals {
@@ -87,8 +101,8 @@ type SignalComparison struct {
 // CompareSignals compares the periods before and after a change of the named
 // containers. OOM kills are compared with as many as a period of the same
 // length had before, rounded up; none before means none are expected. When only
-// the least number is known, it is unknown whether there were more, except after
-// a change of a container that wasn't killed before.
+// the least number is known, the restarts tell how many there can have been. It is
+// unknown whether there were more when that decides it.
 func CompareSignals(containers []string, before, after SignalPeriod) SignalComparison {
 	var out SignalComparison
 	for _, name := range containers {
@@ -98,18 +112,20 @@ func CompareSignals(containers []string, before, after SignalPeriod) SignalCompa
 			out.Unknown = append(out.Unknown, fmt.Sprintf("OOM kills of container %s %s the change", name, unknownSide(b.OOMKills, a.OOMKills)))
 		default:
 			out.OOMKills += *a.OOMKills
-			expected := 0.0
+			expected, possible := 0.0, math.Inf(1)
 			if before.Length > 0 {
-				expected = math.Ceil(float64(*b.OOMKills) * float64(after.Length) / float64(before.Length))
+				share := float64(after.Length) / float64(before.Length)
+				expected = math.Ceil(float64(*b.OOMKills) * share)
+				possible = math.Ceil(before.mostKills(&b) * share)
 			}
 			out.OOMKillsAtLeast = out.OOMKillsAtLeast || a.OOMKillsAtLeast
 			switch more := float64(*a.OOMKills) > expected; {
-			case more && !b.OOMKillsAtLeast:
+			case more && (!b.OOMKillsAtLeast || float64(*a.OOMKills) > possible):
 				out.MoreOOMKills = append(out.MoreOOMKills, fmt.Sprintf("Container %s was OOM-killed %s in the %s after the rollout and %s in the %s before the change.",
-					name, pattern.Times(*a.OOMKills, a.OOMKillsAtLeast), spanText(after.Length), pattern.Times(*b.OOMKills, false), spanText(before.Length)))
+					name, pattern.Times(*a.OOMKills, a.OOMKillsAtLeast), spanText(after.Length), pattern.Times(*b.OOMKills, b.OOMKillsAtLeast), spanText(before.Length)))
 			case more:
 				out.Unknown = append(out.Unknown, fmt.Sprintf("exact number of OOM kills of container %s before the change", name))
-			case a.OOMKillsAtLeast:
+			case a.OOMKillsAtLeast && after.mostKills(&a) > expected:
 				out.Unknown = append(out.Unknown, fmt.Sprintf("exact number of OOM kills of container %s after the change", name))
 			}
 		}

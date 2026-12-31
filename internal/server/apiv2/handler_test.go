@@ -109,6 +109,7 @@ func TestSpecification(t *testing.T) {
 	assert.Nil(t, list.ConvertedTotals)
 	assert.Equal(t, Over, *w.Savings.Direction)
 	assert.Equal(t, int32(1), *w.Signals.OomKills)
+	assert.True(t, *w.Signals.OomKillsAtLeast)
 	assert.Equal(t, "steady", w.ProfileFit.Pattern)
 	assert.Equal(t, 3, w.PullRequest.Number)
 	assert.Len(t, w.Conditions, 3)

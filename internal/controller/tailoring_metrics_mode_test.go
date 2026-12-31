@@ -188,6 +188,8 @@ type metricsBackend struct {
 	cpuUsage  float64
 	memUsage  float64
 	noUsage   bool
+	// failing makes only the queries fail that contain it.
+	failing string
 	// safety answers the queries of the throttling and OOM signals.
 	safety []promSample
 	fail   bool
@@ -229,7 +231,7 @@ func (b *metricsBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.FormValue("query")
 	b.mu.Lock()
 	b.queries = append(b.queries, q)
-	fail, snapshots := b.fail, b.snapshots
+	fail, snapshots := b.fail || b.failing != "" && strings.Contains(q, b.failing), b.snapshots
 	cpuUsage, memUsage, noUsage := b.cpuUsage, b.memUsage, b.noUsage
 	history, signals, safety, month := b.history, b.signals, b.safety, b.month
 	onQuery := b.onQuery

@@ -17,6 +17,7 @@ limitations under the License.
 package policy
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -179,6 +180,44 @@ func TestApply_Safety(t *testing.T) {
 			}
 			assert.True(t, found, "%q in %q", tt.warning, res.Warnings)
 		})
+	}
+}
+
+// Each case has a request below its limit, or equal to it, that only a floor kept.
+func TestApply_Safety_LimitPolicies(t *testing.T) {
+	headroom := Resolve(nil, nil)
+	headroom.MemoryLimit, headroom.MemoryHeadroomPercent = autoscalingv1alpha1.MemoryLimitRequestPlusHeadroom, 25
+	for name, tt := range map[string]struct {
+		cfg            Config
+		request, limit string
+		killed, maybe  [2]string
+	}{
+		"limit-equals-request, limit above":   {Resolve(nil, nil), "1Gi", "2Gi", [2]string{"2Gi", "2Gi"}, [2]string{"1Gi", "2Gi"}},
+		"limit-equals-request, equal":         {Resolve(nil, nil), "1Gi", "1Gi", [2]string{"1Gi", "1Gi"}, [2]string{"1Gi", "1Gi"}},
+		"request-plus-headroom, limit above":  {headroom, "1Gi", "2Gi", [2]string{"1Gi", "2Gi"}, [2]string{"1Gi", "2Gi"}},
+		"request-plus-headroom, equal":        {headroom, "1Gi", "1Gi", [2]string{"1Gi", "1280Mi"}, [2]string{"1Gi", "1Gi"}},
+		"request-plus-headroom, usage higher": {headroom, "300Mi", "350Mi", [2]string{"400Mi", "800Mi"}, [2]string{"400Mi", "800Mi"}},
+	} {
+		for _, maybe := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, maybe %t", name, maybe), func(t *testing.T) {
+				recs, now := perPod(), current("", "", tt.request, tt.limit)
+				if r := &recs[0]; r.Requests.Memory.Cmp(*q(tt.request)) < 0 {
+					r.Explanation.Add(strategy.MemoryRequest, strategy.OOMFloorStep(strategy.MemoryRequest, r.Requests.Memory, q(tt.request), maybe))
+					r.Requests.Memory = q(tt.request)
+				}
+				s, want := &Safety{Current: now, OOMKilled: "was OOM-killed"}, tt.killed
+				if maybe {
+					s, want = &Safety{Current: now, MaybeOOMKilled: true}, tt.maybe
+				}
+				Apply(recs, Input{Config: tt.cfg, Containers: map[string]ContainerInput{"app": {Safety: s}}})
+				got := values(recs[0])
+				assert.Equal(t, want, [2]string{got[2], got[3]})
+				for _, v := range []strategy.Value{strategy.MemoryRequest, strategy.MemoryLimit} {
+					steps := recs[0].Explanation.Steps(v)
+					assert.Equal(t, strategy.QuantityValue("", v.Resource(), v.Get(&recs[0])).Value, steps[len(steps)-1].Output.Value, v)
+				}
+			})
+		}
 	}
 }
 

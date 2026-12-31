@@ -69,7 +69,7 @@ func (f *Fleet) WriteLive(ctx context.Context, change string) (id string, err er
 		case PullRequestOpen(w.Tailoring):
 			return &NotLiveError{"A pull request for the workload is open already. Merge or close it first"}
 		}
-		if err := w.Blocker(); err != nil {
+		if err := w.Blocker(false); err != nil {
 			return &NotLiveError{"Nothing was written to Git: " + err.Error()}
 		}
 		req, plan, err := w.Engine.PrepareLive(ctx, w.Tailoring, w.Atelier, template, live, f.Log)
@@ -125,7 +125,7 @@ func (a *analysis) prepareApproved(ctx context.Context, w *service.Writing, chan
 	if err != nil {
 		return writeback.Request{}, err
 	}
-	if r := found[change]; r != nil && r.Content.ApplyWith != approval.WithAgent && w.Blocker() == nil {
+	if r := found[change]; r != nil && r.Content.ApplyWith != approval.WithAgent && w.Blocker(true) == nil {
 		template, live, err := a.liveValues(ctx, w.Tailoring, "")
 		var none *NotLiveError
 		if err != nil && !errors.As(err, &none) {

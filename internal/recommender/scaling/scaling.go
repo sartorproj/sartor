@@ -23,6 +23,7 @@ package scaling
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -105,6 +106,9 @@ type Input struct {
 	HPAs            []HPA
 	VPAs            []VPA
 	OOMKilled       []string
+	// MaybeOOMKilled lists the containers whose OOM kills could not be read. Their
+	// memory request is not lowered either.
+	MaybeOOMKilled []string
 	// Throttled lists the containers whose cpu was throttled too often for
 	// their cpu request to be lowered.
 	Throttled []string
@@ -533,7 +537,7 @@ func (a *applier) clamp(res string, v float64, steps *[]autoscalingv1alpha1.Calc
 func (a *applier) safetyFloor(container, res string, q *resource.Quantity, steps *[]autoscalingv1alpha1.CalculationStep) *resource.Quantity {
 	short := a.in.Throttled
 	if res == ResourceMemory {
-		short = a.in.OOMKilled
+		short = slices.Concat(a.in.OOMKilled, a.in.MaybeOOMKilled)
 	}
 	cur := a.in.Current[container].Requests
 	if cur == nil || !contains(short, container) {
@@ -541,7 +545,7 @@ func (a *applier) safetyFloor(container, res string, q *resource.Quantity, steps
 	}
 	floor, step := cur.CPU, strategy.ThrottleFloorStep(q, cur.CPU)
 	if res == ResourceMemory {
-		floor, step = cur.Memory, strategy.OOMFloorStep(strategy.MemoryRequest, q, cur.Memory)
+		floor, step = cur.Memory, strategy.OOMFloorStep(strategy.MemoryRequest, q, cur.Memory, contains(a.in.MaybeOOMKilled, container))
 	}
 	if floor == nil || q.Cmp(*floor) >= 0 {
 		return q

@@ -319,7 +319,7 @@ func workloadOf(w managed, s service.WorkloadSavings, prices service.SavingsPric
 	}
 	if t.Status.LastAnalysis != nil {
 		out.Signals = &Signals{
-			OomKills: summary.OOMKills, MaxCPUThrottledPercent: summary.MaxCPUThrottledPercent,
+			OomKills: summary.OOMKills, OomKillsAtLeast: optional(summary.OOMKillsAtLeast), MaxCPUThrottledPercent: summary.MaxCPUThrottledPercent,
 			NoCPULimit: optional(summary.NoCPULimit), Incomplete: optional(summary.SignalsUnknown),
 		}
 	}

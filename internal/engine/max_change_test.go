@@ -15,6 +15,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
+	"github.com/sartorproj/sartor/internal/recommender/strategy"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -205,5 +206,17 @@ func TestWriteBackGuard_ShortContainers(t *testing.T) {
 			assert.Equal(t, tt.want, [4]string{u.Requests.CPU.String(), u.Limits.CPU.String(), u.Requests.Memory.String(), u.Limits.Memory.String()})
 			assert.Len(t, plan.Notes["app"], tt.notes)
 		})
+	}
+}
+
+func TestNoShrink_MaybeOOMKilled(t *testing.T) {
+	for message, want := range map[string]string{
+		"The container was OOM-killed once in the last 7 days: more.":       "the container was OOM-killed",
+		"The container " + strategy.OOMText(true) + ": the memory request.": "the container " + strategy.OOMText(true),
+	} {
+		got := noShrink(&autoscalingv1alpha1.RecommendationExplanation{Containers: []autoscalingv1alpha1.ContainerExplanation{{
+			Name: "app", Guards: []autoscalingv1alpha1.AppliedGuard{{Guard: autoscalingv1alpha1.GuardOOMHistory, Message: message}},
+		}}})
+		assert.Equal(t, want, got["app"].Memory)
 	}
 }
