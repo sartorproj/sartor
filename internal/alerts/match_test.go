@@ -396,3 +396,47 @@ func TestMatch_ResolvedInBetween(t *testing.T) {
 	require.NoError(t, f.placeAgain(t.Context(), between))
 	assert.Equal(t, 1, times, "nothing new is known")
 }
+
+// A signal that was over when its alert got a workload may be about another one.
+func TestMatch_FiresAgainAfterTheOthersWerePlaced(t *testing.T) {
+	about := func(deployment string) map[string]string {
+		return labels("cluster", "east", "namespace", "shop", "deployment", deployment)
+	}
+	for name, webEnded := range map[string]bool{"web fires": false, "web ended": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			web := amAlert{"f1", about("web"), 3 * time.Hour, firing}
+			f.alertmanager(amBody("g", web, amAlert{"f2", about("api"), 3 * time.Hour, firing}))
+			over := amAlert{"f2", about("api"), 3 * time.Hour, 10 * time.Minute}
+			f.alertmanager(amBody("g", web, over))
+			id := f.one().ID
+			f.agent("east", true)
+			f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+			f.object(groupApps, "v1", kindDeployment, "shop", "api", nil, nil)
+			f.placed()
+			require.Equal(t, "web", f.one().Name)
+			if webEnded {
+				web.ended = 6 * time.Minute
+				f.alertmanager(amBody("g", web))
+			}
+
+			f.alertmanager(amBody("g", amAlert{"f2", about("api"), 5 * time.Minute, firing}))
+			got := map[string]string{}
+			for _, a := range f.list() {
+				got[a.Name] = a.State
+				assert.Equal(t, a.ID == id, a.Name == "web")
+			}
+			state := map[bool]string{false: "firing", true: "resolved"}[webEnded]
+			assert.Equal(t, map[string]string{"web": state, "api": "firing"}, got)
+
+			// What is late is still compared with what was last known of it.
+			f.alertmanager(amBody("g", amAlert{"f2", about("api"), 5 * time.Minute, 2 * time.Minute}))
+			f.alertmanager(amBody("g", amAlert{"f2", about("api"), 5 * time.Minute, firing}))
+			got = map[string]string{}
+			for _, a := range f.list() {
+				got[a.Name] = a.State
+			}
+			assert.Equal(t, map[string]string{"web": state, "api": "resolved"}, got)
+		})
+	}
+}
