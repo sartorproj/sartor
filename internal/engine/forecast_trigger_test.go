@@ -33,6 +33,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	gfake "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -146,6 +147,8 @@ func TestForecastTriggerStep_AddsAndKeeps(t *testing.T) {
 	content, _ := p.File(tl.Status.BranchName, triggerPath)
 	assert.Contains(t, content, "type: metrics-api")
 	assert.Contains(t, content, "failureThreshold: 3")
+	assert.Equal(t, "chore(sartor): let KEDA scale ScaledObject payments/api on the forecast of the cpu load in east",
+		p.PullRequests()[0].Title, "a new trigger with a fallback is a new trigger")
 
 	commits := p.Commits()
 	e.forecastTriggerStep(ctx, tl, c, logr.Discard())
@@ -193,4 +196,84 @@ func TestForecastTriggerStep_NothingReadsNoGit(t *testing.T) {
 	assert.Equal(t, "NotReady", tl.Status.ForecastTrigger.Reason)
 	assert.Zero(t, log.reads)
 	assert.Zero(t, log.begins)
+}
+
+// Only an existing trigger is updated.
+func TestTriggerEdit_Title(t *testing.T) {
+	object := " ScaledObject payments/api"
+	req := writeback.Request{Provider: "github", Target: writeback.Target{Kind: "Deployment", Namespace: "payments", Name: "api"}}
+	for name, tt := range map[string]struct {
+		change writer.TriggerChange
+		found  bool
+		want   string
+	}{
+		"new":                   {writer.TriggerChange{URL: "u"}, false, "let KEDA scale" + object + " on the forecast of the cpu load"},
+		"new with a fallback":   {writer.TriggerChange{URL: "u", Fallback: new(int32(2))}, false, "let KEDA scale" + object + " on the forecast of the cpu load"},
+		"another fallback":      {writer.TriggerChange{URL: "u", Fallback: new(int32(2))}, true, "update the fallback of the forecast trigger of" + object},
+		"without the fallback":  {writer.TriggerChange{URL: "u", RemoveFallback: true}, true, "update the fallback of the forecast trigger of" + object},
+		"another address":       {writer.TriggerChange{URL: "u"}, true, "update the address of the forecast trigger of" + object},
+		"removed with fallback": {writer.TriggerChange{RemoveFallback: true}, true, "take the forecast trigger out of" + object},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, "chore(sartor): "+tt.want, triggerEdit(req, addWish(), tt.change, tt.found).Title)
+		})
+	}
+}
+
+// After the merge the cluster doesn't have the trigger until GitOps applies it.
+func TestForecastTriggerStep_MergedNotApplied(t *testing.T) {
+	ctx := context.Background()
+	merge := func(p *gfake.Provider, tl *autoscalingv1alpha1.Tailoring) {
+		content, _ := p.File(tl.Status.BranchName, triggerPath)
+		p.SetFile("main", triggerPath, content)
+		p.SetPRState(tl.Status.PRNumber, "closed", true)
+		p.DeleteBranch(tl.Status.BranchName)
+	}
+	t.Run("for many analyses", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+		merge(p, tl)
+		tl.Status.PRState = autoscalingv1alpha1.PRStateMerged
+		commits := p.Commits()
+		for range 5 {
+			e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+			assert.Equal(t, autoscalingv1alpha1.ForecastTriggerInGit, tl.Status.ForecastTrigger.State)
+			assert.Empty(t, tl.Status.ForecastTrigger.Reason)
+		}
+		assert.Equal(t, commits, p.Commits())
+	})
+	t.Run("merged while an analysis reads", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		log := &mergingLog{}
+		e, tl, c := triggerEngine(t, p, log, addWish())
+		e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+		log.afterRead = func() { merge(p, tl) }
+		e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+		assert.NotEqual(t, autoscalingv1alpha1.ForecastTriggerRemoved, tl.Status.ForecastTrigger.State)
+	})
+	t.Run("merged and the branch deleted before the status knows", func(t *testing.T) {
+		p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+		e, tl, c := triggerEngine(t, p, nil, addWish())
+		e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+		p.DeleteBranch(tl.Status.BranchName)
+		e.forecastTriggerStep(ctx, tl, c, logr.Discard())
+		assert.Equal(t, autoscalingv1alpha1.ForecastTriggerProposed, tl.Status.ForecastTrigger.State)
+		assert.NotEqual(t, "RemovedByHand", tl.Status.ForecastTrigger.Reason)
+	})
+}
+
+// mergingLog is a GitLog in which something happens after the next read.
+type mergingLog struct {
+	recordingLog
+	afterRead func()
+}
+
+func (l *mergingLog) Read(ctx context.Context, read func() error) error {
+	err := l.recordingLog.Read(ctx, read)
+	if f := l.afterRead; f != nil {
+		l.afterRead = nil
+		f()
+	}
+	return err
 }

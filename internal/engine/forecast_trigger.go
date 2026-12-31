@@ -198,11 +198,12 @@ func (e *Engine) readTriggers(
 			if err != nil {
 				return err
 			}
-			baseState, rerr := writeback.ReadTriggerAt(ctx, p, req, ref,
+			state, rerr := writeback.ReadTriggerAt(ctx, p, req, ref,
 				autoscalingv1alpha1.AutoscalerKindScaledObject, wish.ScaledObject, agentlink.ForecastTrigger)
-			base = baseState
-			if ref != req.BaseBranch {
-				open = baseState
+			if ref == req.BaseBranch {
+				base = state
+			} else {
+				open = state
 			}
 			return rerr
 		}
@@ -225,22 +226,27 @@ func (e *Engine) readTriggers(
 		}
 		return false
 	}
-	if err := read(req.BaseBranch); err != nil {
-		return base, open, false, fail(err, req.BaseBranch)
-	}
+	// The open pull request is read first. If it is merged in between, the base
+	// branch then has the trigger, and it doesn't look as if somebody removed it.
 	if ref := openBranch(t, c.atelier); ref != "" {
 		hasOpen = true
 		if err := read(ref); err != nil {
+			rec := t.Status.ForecastTrigger
+			proposed := rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerProposed
 			var why *writer.TargetsError
-			if errors.As(err, &why) && (why.Reason == writer.ReasonAutoscalerNotInGit ||
-				why.Reason == writer.ReasonListNotInFile) {
-				// The branch has no ScaledObject to change in, or no triggers:
-				// the trigger isn't there, and a write says why in full.
-				open = writer.TriggerState{Only: true}
-				return base, open, hasOpen, true
+			if proposed || !errors.As(err, &why) || (why.Reason != writer.ReasonAutoscalerNotInGit &&
+				why.Reason != writer.ReasonListNotInFile) {
+				// A proposed trigger was in this file, so the branch or the file is
+				// gone. That doesn't say that somebody took the trigger out.
+				return base, open, hasOpen, fail(err, ref)
 			}
-			return base, open, hasOpen, fail(err, ref)
+			// The branch has no ScaledObject to change in, or no triggers:
+			// the trigger isn't there, and a write says why in full.
+			open = writer.TriggerState{Only: true}
 		}
+	}
+	if err := read(req.BaseBranch); err != nil {
+		return base, open, hasOpen, fail(err, req.BaseBranch)
 	}
 	return base, open, hasOpen, true
 }
@@ -303,12 +309,12 @@ func (e *Engine) removeTrigger(
 	}
 	switch {
 	case hasOpen && open.Found:
-		e.writeTrigger(ctx, t, c, req, wish, removeChange(rec, open), true, setReason, logger)
+		e.writeTrigger(ctx, t, c, req, wish, removeChange(rec, open), true, true, setReason, logger)
 	case base.Found && hasOpen:
 		setReason("OpenPullRequest", "The open "+PullRequestWording(&t.Status).Name+" doesn't have the trigger, "+
 			"so taking it out of the base branch would not work through it. Sartor does it after it is merged or closed")
 	case base.Found:
-		e.writeTrigger(ctx, t, c, req, wish, removeChange(rec, base), false, setReason, logger)
+		e.writeTrigger(ctx, t, c, req, wish, removeChange(rec, base), true, false, setReason, logger)
 	default:
 		t.Status.ForecastTrigger = nil // So that it can be added again later.
 	}
@@ -358,7 +364,7 @@ func (e *Engine) keepTrigger(
 		e.recordFromState(t, wish, rec, state, onOpen)
 		return
 	}
-	e.writeTrigger(ctx, t, c, req, wish, change, onOpen, setReason, logger)
+	e.writeTrigger(ctx, t, c, req, wish, change, state.Found, onOpen, setReason, logger)
 }
 
 // desiredChange returns what the file needs so that it has the trigger from
@@ -419,13 +425,14 @@ func (e *Engine) recordFromState(
 }
 
 // writeTrigger writes the change through writeToGit and records the outcome.
-// onOpen says the change goes into the open pull request.
+// found says Git has the trigger already, and onOpen that the change goes into
+// the open pull request.
 func (e *Engine) writeTrigger(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, req writeback.Request,
-	wish *TriggerWish, change writer.TriggerChange, onOpen bool,
+	wish *TriggerWish, change writer.TriggerChange, found, onOpen bool,
 	setReason func(reason, message string), logger logr.Logger,
 ) {
-	edit := triggerEdit(req, wish, change)
+	edit := triggerEdit(req, wish, change, found)
 	req.Trigger = edit
 	result, err := e.applyTriggerToGit(ctx, t, c.atelier, req, onOpen)
 	if err != nil {
@@ -529,7 +536,7 @@ func (e *Engine) otherWantsTrigger(
 
 // triggerEdit builds the texts of the write.
 func triggerEdit(
-	req writeback.Request, wish *TriggerWish, change writer.TriggerChange,
+	req writeback.Request, wish *TriggerWish, change writer.TriggerChange, found bool,
 ) *writeback.TriggerEdit {
 	wording := provider.WordingFor(req.Provider)
 	target := req.TargetName()
@@ -549,12 +556,15 @@ func triggerEdit(
 			object + ". KEDA scales on its other triggers alone again, and Sartor no longer sends it a forecast.\n\n" +
 			"To turn it back on, set `autoscaling.forecast: write` again; Sartor then proposes the trigger in a new " +
 			wording.Name + ".\n"
-	} else if change.Fallback != nil || change.RemoveFallback {
-		title = fmt.Sprintf("chore(sartor): update the fallback of the forecast trigger of %s", object) + suffix
-		commit = title
-		section = forecastSection(wish, change, wording.Name)
 	} else {
-		title = fmt.Sprintf("chore(sartor): let KEDA scale %s on the forecast of the cpu load", object) + suffix
+		switch {
+		case !found:
+			title = fmt.Sprintf("chore(sartor): let KEDA scale %s on the forecast of the cpu load", object) + suffix
+		case change.Fallback != nil || change.RemoveFallback:
+			title = fmt.Sprintf("chore(sartor): update the fallback of the forecast trigger of %s", object) + suffix
+		default:
+			title = fmt.Sprintf("chore(sartor): update the address of the forecast trigger of %s", object) + suffix
+		}
 		commit = title
 		section = forecastSection(wish, change, wording.Name)
 	}
