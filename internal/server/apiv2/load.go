@@ -26,16 +26,17 @@ import (
 	"time"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
-// tailorings returns the Tailorings of all clusters, each store.InCluster. The list can be changed, but not what
-// its items refer to, because requests share it.
-func (h *handler) tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
-	return h.lists.get(ctx, h.listAge, func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+// tailorings returns the Tailorings for the workloads in scope, each store.InCluster. The list can be changed, but
+// not what its items refer to, because requests share it.
+func (h *handler) tailorings(ctx context.Context, scope access.Scope) ([]autoscalingv1alpha1.Tailoring, error) {
+	items, err := h.lists.get(ctx, h.listAge, func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
 		items, err := h.allTailorings(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("listing Tailorings: %w", err)
@@ -43,11 +44,19 @@ func (h *handler) tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailori
 		service.ForgetOtherTargets(items)
 		return items, nil
 	})
+	if err != nil || scope.All() {
+		return items, err
+	}
+	return slices.DeleteFunc(items, func(t autoscalingv1alpha1.Tailoring) bool { return !inScope(scope, h.identity(&t)) }), nil
+}
+
+func inScope(scope access.Scope, w history.Workload) bool {
+	return scope.Includes(w.Cluster, w.Namespace)
 }
 
 func (h *handler) allTailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
 	if h.Fleet != nil {
-		return h.Fleet.Tailorings(ctx)
+		return h.Fleet.Tailorings(ctx, access.Everything())
 	}
 	items, err := h.Service.Store.Tailorings(ctx, store.Filter{})
 	for i, t := range items {
@@ -56,42 +65,42 @@ func (h *handler) allTailorings(ctx context.Context) ([]autoscalingv1alpha1.Tail
 	return items, err
 }
 
-// selection is what the filters of the analytics select.
-type selection struct {
-	clusters, namespaces []string
-}
-
-func (s selection) matches(w history.Workload) bool {
-	return (len(s.clusters) == 0 || slices.Contains(s.clusters, w.Cluster)) &&
-		(len(s.namespaces) == 0 || slices.Contains(s.namespaces, w.Namespace))
-}
-
 // selected returns the Tailorings whose workloads are selected, only with the
 // changes of workloads that are. They differ when a Tailoring had another
 // target before.
 func (h *handler) selected(ctx context.Context, clusters, namespaces *[]string) ([]autoscalingv1alpha1.Tailoring, error) {
-	allowed, err := clustersOf(ctx, clusters)
+	scope, err := scopeOf(ctx, clusters, namespaces)
 	if err != nil {
 		return nil, err
 	}
-	items, err := h.tailorings(ctx)
+	return h.within(ctx, scope)
+}
+
+// within returns the Tailorings for the workloads in scope, only with the changes of
+// workloads that are.
+func (h *handler) within(ctx context.Context, scope access.Scope) ([]autoscalingv1alpha1.Tailoring, error) {
+	items, err := h.tailorings(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
-	s := selection{clusters: allowed, namespaces: value(namespaces, nil)}
-	items = slices.DeleteFunc(items, func(t autoscalingv1alpha1.Tailoring) bool { return !s.matches(h.identity(&t)) })
 	for i := range items {
-		t := &items[i]
-		changes := history.ChangesOf(t, store.ClusterOf(t))
-		kept := make([]autoscalingv1alpha1.ChangeRecord, 0, len(changes))
-		for _, c := range changes {
-			if s.matches(c.Workload) {
-				kept = append(kept, c.Record)
-			}
-		}
-		t.Status.Changes = kept
+		h.forgetOtherChanges(&items[i], scope)
 	}
 	return items, nil
+}
+
+// forgetOtherChanges drops the changes of workloads that aren't in scope.
+func (h *handler) forgetOtherChanges(t *autoscalingv1alpha1.Tailoring, scope access.Scope) {
+	changes := history.ChangesOf(t, cmp.Or(store.ClusterOf(t), h.Cluster))
+	kept := make([]autoscalingv1alpha1.ChangeRecord, 0, len(changes))
+	for _, c := range changes {
+		if inScope(scope, c.Workload) {
+			kept = append(kept, c.Record)
+		}
+	}
+	if len(kept) < len(changes) {
+		t.Status.Changes = kept
+	}
 }
 
 func (h *handler) identity(t *autoscalingv1alpha1.Tailoring) history.Workload {
@@ -178,9 +187,10 @@ func (p path) matches(w history.Workload) bool {
 		(p.component == nil || *p.component == w.Component)
 }
 
-func (p path) allowed(ctx context.Context) error {
-	_, err := clustersOf(ctx, &[]string{p.cluster})
-	return err
+// scope returns what the caller may read there. It is nowhere for a namespace that the
+// caller can't see, as for one that doesn't exist.
+func (p path) scope(ctx context.Context) (access.Scope, error) {
+	return scopeOf(ctx, &[]string{p.cluster}, &[]string{p.namespace})
 }
 
 func (p path) String() string {
@@ -214,10 +224,11 @@ func (p path) one(workloads []history.Workload) (history.Workload, bool, error) 
 
 // workloadAt returns the workload that is analyzed at p.
 func (h *handler) workloadAt(ctx context.Context, p path) (managed, error) {
-	if err := p.allowed(ctx); err != nil {
+	scope, err := p.scope(ctx)
+	if err != nil {
 		return managed{}, err
 	}
-	items, err := h.tailorings(ctx)
+	items, err := h.tailorings(ctx, scope)
 	if err != nil {
 		return managed{}, err
 	}

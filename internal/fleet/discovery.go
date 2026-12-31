@@ -27,15 +27,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // Scan is service.Service.ScanWith.
@@ -91,8 +94,15 @@ func (f *Fleet) runScan(ctx context.Context, lease *jobs.Lease) error {
 	}
 	log := f.Log.WithValues("cluster", run.place.Name)
 	if err != nil {
-		log.Error(err, "scan failed")
-		lease.RunAgainIn(min(service.DiscoveryRetry, f.Discovery.Interval))
+		retry := service.DiscoveryRetry
+		if errors.Is(err, store.ErrNoAtelier) || meta.IsNoMatchError(err) { // Its CRD can be missing too.
+			retry = service.AtelierRetry
+		}
+		// Every retry would say the same about a missing Atelier.
+		if retry != service.AtelierRetry || !f.atelierMissing.Swap(true) {
+			log.Error(err, "scan failed")
+		}
+		lease.RunAgainIn(min(retry, f.Discovery.Interval))
 		return lease.InTx(ctx, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO discovery_reports (cluster_id, error, failed_at) VALUES ($1, $2, now())
 				ON CONFLICT (cluster_id) DO UPDATE SET error = excluded.error, failed_at = excluded.failed_at`,
@@ -100,6 +110,7 @@ func (f *Fleet) runScan(ctx context.Context, lease *jobs.Lease) error {
 			return err
 		})
 	}
+	f.atelierMissing.Store(false)
 	log.Info("scan finished", "duration", time.Since(start).Round(time.Second), "workloads", report.Totals.Workloads,
 		"analyzed", report.Totals.Analyzed, "partial", report.Partial)
 	content, err := json.Marshal(report)
@@ -150,10 +161,10 @@ type discovered struct {
 	service.Discovery
 }
 
-// Discoveries returns what the scans of the clusters with an agent found, as last
+// Discoveries returns what the scans of the clusters in scope with an agent found, as last
 // known while the database is away. Nobody may change the reports. It is
 // service.ErrDiscoveryOff when nothing is scanned.
-func (f *Fleet) Discoveries(ctx context.Context) (map[string]service.Discovery, error) {
+func (f *Fleet) Discoveries(ctx context.Context, scope access.Scope) (map[string]service.Discovery, error) {
 	if f.Discovery == nil {
 		return nil, service.ErrDiscoveryOff
 	}
@@ -165,7 +176,9 @@ func (f *Fleet) Discoveries(ctx context.Context) (map[string]service.Discovery, 
 	}
 	out := make(map[string]service.Discovery, len(d.last))
 	for name, found := range d.last {
-		out[name] = found.Discovery
+		if scope.Some(name) {
+			out[name] = found.Discovery
+		}
 	}
 	return out, nil
 }

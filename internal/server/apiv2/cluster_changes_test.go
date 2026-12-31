@@ -29,7 +29,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -146,6 +148,60 @@ func TestClusterChanges(t *testing.T) {
 	assert.Empty(t, l.Gaps, "not those of other clusters")
 	c.problem("/cluster-changes?cluster=east", http.StatusForbidden, auth.CodeForbidden, key...)
 	newTester(t, Options{}).problem("/cluster-changes", http.StatusNotImplemented, auth.CodeDatabaseRequired)
+}
+
+// Who can only see some namespaces gets no changes of others or of nodes. It learns of gaps,
+// but not how much of the whole cluster is missing.
+func TestClusterChanges_Namespace(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db})
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	since := now.Add(-3000 * time.Minute)
+	warning := func(namespace, name string, minutes int) clusterchanges.Change {
+		w := recordedChange(clusterchanges.KubernetesEvent, namespace, name, now.Add(-time.Duration(minutes)*time.Minute))
+		w.Message = `secret "` + name + `-login" not found`
+		return w
+	}
+	for _, name := range []string{"east", "west"} {
+		save(t, db, addAgent(t, db, name, agentlink.CapabilityChanges), clusterchanges.Batch{
+			Since: &since, Received: now, Dropped: 7, From: now.Add(-50 * time.Minute), To: now.Add(-40 * time.Minute),
+			Changes: []clusterchanges.Change{warning("shop", "web", 10), warning("bank", "api", 20), recordedChange(clusterchanges.Node, "", "node-a", now.Add(-30*time.Minute))},
+		})
+	}
+	ask := func(query string, key []string) (names []string, l ClusterChangeList) {
+		t.Helper()
+		c.get("/cluster-changes?"+query, &l, key...)
+		for _, i := range l.Items {
+			names = append(names, i.Cluster+"/"+i.Object.Name)
+		}
+		return names, l
+	}
+
+	key := keyFor(t, db, apikey.Key{Role: access.Viewer, Clusters: []string{"east"}, Namespaces: []string{"shop"}})
+	for _, query := range []string{"", "cluster=east", "namespace=shop"} {
+		names, l := ask(query, key)
+		assert.Equal(t, []string{"east/web"}, names, query)
+		assert.Equal(t, `secret "web-login" not found`, *l.Items[0].Message)
+		assert.Equal(t, []string{"east bufferFull 50-40"}, gapsOf(l, now), query)
+		assert.Nil(t, l.Gaps[0].Dropped, query)
+	}
+	for _, query := range []string{"namespace=bank", "name=api", "type=node"} {
+		names, _ := ask(query, key)
+		assert.Empty(t, names, query)
+	}
+	c.problem("/cluster-changes?cluster=west", http.StatusForbidden, auth.CodeForbidden, key...)
+	c.problem("/cluster-changes?cluster=east&cluster=west", http.StatusForbidden, auth.CodeForbidden, key...)
+
+	names, l := ask("", keyFor(t, db, apikey.Key{Role: access.Viewer, Clusters: []string{"ea*"}}))
+	assert.Equal(t, []string{"east/web", "east/api", "east/node-a"}, names)
+	require.Len(t, l.Gaps, 1)
+	assert.EqualValues(t, 7, *l.Gaps[0].Dropped)
+
+	names, l = ask("", keyFor(t, db, apikey.Key{Role: access.Viewer, Namespaces: []string{"sh*"}}))
+	assert.ElementsMatch(t, []string{"east/web", "west/web"}, names)
+	for _, g := range l.Gaps {
+		assert.Nil(t, g.Dropped, g.Cluster)
+	}
 }
 
 func TestClusterChanges_Gaps(t *testing.T) {

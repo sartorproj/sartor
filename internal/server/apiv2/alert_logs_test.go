@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/apikey"
@@ -52,22 +53,23 @@ func TestAlertLogs(t *testing.T) {
 	db := databasetest.New(t)
 	agent := &logAgent{}
 	c := newTester(t, Options{Database: db, AlertLogs: alertlogs.New(alertlogs.Options{DB: db, Agents: agent, Log: logr.Discard()})})
-	c.problem("/alerts/a/logs", http.StatusUnauthorized, auth.CodeKeyRequired)
 	id := addAgent(t, db, "shop", agentlink.CapabilityPodLogs)
 	exec(t, db, "UPDATE agents SET last_seen_at = now()")
 	exec(t, db, `INSERT INTO alerts (id, receiver, group_key, cluster_id, namespace, api_group, kind, name, state, severity, title, opened_at, last_seen_at)
 		VALUES ('a', 'r', sha256('a'), $1, 'default', 'apps', 'StatefulSet', 'web', 'firing', 'critical', 't', now(), now())`, id)
 	exec(t, db, `INSERT INTO alert_signals (alert_id, fingerprint, state, severity, title, labels, starts_at, last_seen_at)
 		VALUES ('a', 'f', 'firing', 'critical', 't', '{"namespace": "default", "pod": "web-0", "container": "app"}', now(), now())`)
-	operator := newKey(t, db, apikey.Operator, "shop")
+	operator := newKey(t, db, access.Operator, "shop")
+	namespaced := keyFor(t, db, apikey.Key{Role: access.Operator, Clusters: []string{"shop"}, Namespaces: []string{"default"}})
 
 	c.problem("/alerts/a/logs", http.StatusUnauthorized, auth.CodeKeyRequired)
-	c.problem("/alerts/a/logs", http.StatusForbidden, auth.CodeForbidden, newKey(t, db, apikey.Viewer)...)
-	c.problem("/alerts/a/logs", http.StatusForbidden, auth.CodeForbidden, newKey(t, db, apikey.Viewer, "shop")...)
-	c.problem("/alerts/a/logs", http.StatusNotFound, auth.CodeNotFound, newKey(t, db, apikey.Operator, "bank")...)
+	c.problem("/alerts/a/logs", http.StatusForbidden, auth.CodeForbidden, newKey(t, db, access.Viewer)...)
+	c.problem("/alerts/a/logs", http.StatusForbidden, auth.CodeForbidden, newKey(t, db, access.Viewer, "shop")...)
+	c.problem("/alerts/a/logs", http.StatusNotFound, auth.CodeNotFound, newKey(t, db, access.Operator, "bank")...)
+	c.problem("/alerts/a/logs", http.StatusNotFound, auth.CodeNotFound, keyFor(t, db, apikey.Key{Role: access.Operator, Clusters: []string{"shop"}, Namespaces: []string{"other"}})...)
 	c.problem("/alerts/b/logs", http.StatusNotFound, auth.CodeNotFound, operator...)
 	assert.Zero(t, agent.asked)
-	admin := newKey(t, db, apikey.Admin)
+	admin := newKey(t, db, access.Admin)
 	var events AuditEventList
 	c.get("/audit-events?action=alert.logs_read", &events, admin...)
 	assert.Empty(t, events.Items)
@@ -98,7 +100,7 @@ func TestAlertLogs(t *testing.T) {
 	// Nothing was read, so there is nothing to record.
 	exec(t, db, "UPDATE alerts SET state = 'resolved', ended_at = $1", time.Now())
 	logs = AlertLogs{}
-	c.get("/alerts/a/logs", &logs, operator...)
+	c.get("/alerts/a/logs", &logs, namespaced...)
 	assert.Equal(t, EvidenceNotRecorded, logs.Status)
 	assert.NotEmpty(t, *logs.Message)
 	c.get("/audit-events?action=alert.logs_read", &events, admin...)

@@ -29,7 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
@@ -66,7 +66,7 @@ func newAsking(t *testing.T) *asking {
 
 func (a *asking) apply(write bool) service.ApplyItem {
 	a.t.Helper()
-	all := func(context.Context, *autoscalingv1alpha1.Tailoring) bool { return true }
+	all := func(context.Context) access.Scope { return access.Everything() }
 	s := service.New(service.Options{Store: a.server.AllStore(all), Cluster: a.server.Kubernetes.(client.Client)})
 	git := a.gitProvider
 	ctx := actor.Into(a.t.Context(), actor.Actor{Kind: actor.APIKey, Name: "somebody"})
@@ -185,7 +185,7 @@ func TestApply_AtOnce(t *testing.T) {
 
 func TestApply_ChangedSincePlan(t *testing.T) {
 	a := newAsking(t)
-	list, err := a.server.Tailorings(t.Context())
+	list, err := a.server.Tailorings(t.Context(), access.Everything())
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	key := list[0]
@@ -227,7 +227,7 @@ func TestApply_Crash(t *testing.T) {
 	dying := crashing{a.git, make(chan struct{})}
 	a.gitProvider = dying
 	a.server = a.fixture.server(a.db)
-	all := func(context.Context, *autoscalingv1alpha1.Tailoring) bool { return true }
+	all := func(context.Context) access.Scope { return access.Everything() }
 	s := service.New(service.Options{Store: a.server.AllStore(all), Cluster: a.server.Kubernetes.(client.Client)})
 	ctx, cancel := context.WithCancel(actor.Into(t.Context(), actor.Actor{Kind: actor.APIKey, Name: "somebody"}))
 	done := make(chan struct{})

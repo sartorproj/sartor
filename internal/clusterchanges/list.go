@@ -117,8 +117,9 @@ type Gap struct {
 	// From is nil when it began before the time that was asked for.
 	From *time.Time
 	// To is nil when it goes on.
-	To      *time.Time
-	Reason  Reason
+	To     *time.Time
+	Reason Reason
+	// Dropped is 0 for who can't see the whole cluster.
 	Dropped int64
 	// Kinds are those that can be missing, or empty for all.
 	Kinds []Kind
@@ -159,6 +160,9 @@ func Gaps(ctx context.Context, db *database.DB, q Query, own string, now time.Ti
 
 	var out []Gap
 	add := func(g Gap) {
+		if !q.Scope.Includes(g.Cluster, "") {
+			g.Dropped = 0 // They can be of other namespaces.
+		}
 		if g.From != nil && !g.From.After(since) {
 			g.From = nil
 		}

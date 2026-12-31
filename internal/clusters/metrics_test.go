@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -71,7 +72,7 @@ func TestStore_Places(t *testing.T) {
 	require.ErrorIs(t, s.SetMetrics(t.Context(), "none", nil, new("a"), creator), ErrUnknown)
 	require.ErrorContains(t, s.SetMetrics(t.Context(), "east", new(MetricsSource("x")), nil, creator), "must be")
 
-	events, err := audit.NewLog(db, "", logr.Discard()).Events(t.Context(), audit.Query{Action: "cluster.update", Limit: 10})
+	events, err := audit.NewLog(db, "", logr.Discard()).Events(t.Context(), audit.Query{Scope: access.Everything(), Action: "cluster.update", Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	assert.Equal(t, map[string]any{"metricsSource": "central", "metricsLabel": "prod"}, events[0].Details)

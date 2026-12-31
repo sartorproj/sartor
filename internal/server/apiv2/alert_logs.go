@@ -26,10 +26,9 @@ import (
 
 	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/audit"
-	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
-// The logs around an alert. They can have secrets in them, so viewers may not read them.
+// The logs around an alert. They can have secrets in them, so access.V2 needs ReadLogs.
 
 // alertLogs is an answer that nothing on the way to the reader should keep.
 type alertLogs struct{ GetAlertLogs200JSONResponse }
@@ -43,20 +42,12 @@ func (h *handler) GetAlertLogs(ctx context.Context, r GetAlertLogsRequestObject)
 	if h.AlertLogs == nil {
 		return nil, needsDatabase("The logs of alerts")
 	}
-	caller := auth.CallerOf(ctx)
-	if !caller.Authenticated {
-		return nil, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
-			Detail: `Logs always need an API key with the role operator, and this server has no API keys yet. "server keys create" makes one`}
-	}
-	alert, err := h.AlertLogs.Find(ctx, visibleTo(caller), r.Alert)
+	alert, err := h.AlertLogs.Find(ctx, permitted(ctx), r.Alert)
 	if errors.Is(err, alertlogs.ErrNotFound) {
 		return nil, notFound("There is no alert " + r.Alert)
 	}
 	if err != nil {
 		return nil, err
-	}
-	if !caller.May(auth.Write, auth.Object{Cluster: alert.Cluster, Namespace: alert.Namespace}) {
-		return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "Logs can have secrets in them, so reading them needs the role operator"}
 	}
 	logs, err := h.AlertLogs.Logs(ctx, alert)
 	if err != nil {
