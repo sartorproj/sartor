@@ -41,7 +41,7 @@ A change counts if it was at most 30 minutes before the alert. **Not everything 
 | `sizing` | The last recommendation for the workload |
 | `sartorChanges` | Sartor's pull requests that are open, or went live within a day before. At most 5 |
 | `promotions` | Those of [Kargo](agent.md#kargo) for the workload |
-| `logs` | Only whether there are logs, how many lines and until when, never what is in them. The agent needs [`--allow-pod-logs`](agent.md#logs-for-alerts). `/alerts/{alert}/logs` has the logs, and messages never do |
+| `logs` | Only whether there are logs, how many lines and until when, never what is in them. When something is missing, such as the time of the alert, `status` and `message` say so. The agent needs [`--allow-pod-logs`](agent.md#logs-for-alerts). `/alerts/{alert}/logs` has the logs, and messages never do |
 
 Each part has a `status`. Only `ready` means that everything is there. The others say what is wrong or what was left out, and one that fails doesn't stop the rest.
 

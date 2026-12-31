@@ -16,12 +16,14 @@ limitations under the License.
 package troubleshoot
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -30,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -40,13 +43,13 @@ import (
 	"github.com/sartorproj/sartor/internal/store"
 )
 
-func tailoringOf(name, cluster string, analyzed bool) *autoscalingv1alpha1.Tailoring {
+func tailoringOf(name string, analyzed bool) *autoscalingv1alpha1.Tailoring {
 	memory := func(value string) autoscalingv1alpha1.ResourceRequirements {
 		q := resource.MustParse(value)
 		return autoscalingv1alpha1.ResourceRequirements{Limits: &autoscalingv1alpha1.ResourceValues{Memory: &q}}
 	}
 	t := &autoscalingv1alpha1.Tailoring{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop"}}
-	t.Spec.Target = autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: name, Cluster: cluster}
+	t.Spec.Target = autoscalingv1alpha1.TargetRef{Kind: "Deployment", Name: name}
 	if analyzed {
 		t.Status.LastAnalysis = &autoscalingv1alpha1.AnalysisResult{
 			Containers: []autoscalingv1alpha1.ContainerRecommendation{
@@ -64,7 +67,7 @@ func TestCause_Sizing(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
 	w.signals(quiet())
-	w.tailorings = []autoscalingv1alpha1.Tailoring{store.InCluster(*tailoringOf("web", "", true), "east")}
+	w.tailorings = []autoscalingv1alpha1.Tailoring{store.InCluster(*tailoringOf("web", true), "east")}
 	e := w.investigated()
 	assert.Equal(t, Ready, e.Sizing.Status)
 	assert.Equal(t, OutOfMemory, e.Cause.Kind)
@@ -79,7 +82,7 @@ func TestSizing_NotAnalyzed(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()
 	w.signals(quiet())
-	w.tailorings = []autoscalingv1alpha1.Tailoring{store.InCluster(*tailoringOf("web", "", false), "east")}
+	w.tailorings = []autoscalingv1alpha1.Tailoring{store.InCluster(*tailoringOf("web", false), "east")}
 	e := w.investigated()
 	assert.Equal(t, NotRecorded, e.Sizing.Status)
 	assert.Equal(t, Ready, e.Usage.Status, "the kind of the workload is enough for the metrics")
@@ -142,6 +145,47 @@ func TestRouter_CutAnywhere(t *testing.T) {
 	assert.Equal(t, alerts, w.number("SELECT count(*) FROM messages WHERE alert_id IS NOT NULL"))
 }
 
+// TestCollect_CutAnywhere loses the database at every query. That is never the same as that
+// nothing happened.
+func TestCollect_CutAnywhere(t *testing.T) {
+	url := databasetest.URL(t)
+	proxy := databasetest.NewProxy(t, url)
+	w := worldWith(t, databasetest.Connect(t, url))
+	w.cluster()
+	w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, to_at, reason) SELECT id, now() - interval '20 minutes', now() - interval '15 minutes', 'agentAway' FROM clusters")
+	w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+	w.alert("a", 10*time.Minute)
+	s := w.server()
+	s.DB = databasetest.Connect(t, proxy.URL)
+	var a *subject
+	require.NoError(t, w.db.InTx(t.Context(), func(tx pgx.Tx) (err error) {
+		if _, err = tx.Exec(t.Context(), "INSERT INTO alert_watches (alert_id, seen, place, generation, started_at, wait_until) VALUES ('a', '', '', 1, now() - interval '10 minutes', now())"); err != nil {
+			return err
+		}
+		a, err = subjectOf(t.Context(), tx, "a")
+		return err
+	}))
+	for name, collect := range map[string]func(context.Context, *subject, *Evidence) error{
+		kindChanges: s.changes, kindSartor: s.sartorChanges, kindPromotions: s.promotions,
+	} {
+		for n := 1; ; n++ {
+			_, err := s.DB.Exec(t.Context(), "SELECT 1")
+			require.NoError(t, err)
+			proxy.CutAt(n)
+			e := &Evidence{}
+			err = collect(t.Context(), a, e)
+			proxy.Restore()
+			if err == nil {
+				assert.Greater(t, n, 1, name)
+				assert.NotEqual(t, Pending, e.parts()[name].part().Status, name)
+				break
+			}
+			require.ErrorIs(t, err, database.ErrUnavailable, name)
+			require.Less(t, n, 100, name)
+		}
+	}
+}
+
 func TestRoutes_Check(t *testing.T) {
 	w := newWorld(t)
 	one := []Destination{{Integration: "threads", Channel: "a"}}
@@ -193,7 +237,7 @@ func TestSources(t *testing.T) {
 	atelier := &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 	atelier.Spec.Prometheus.URL = "http://prometheus.example.com"
 
-	_, own := kube(tailoringOf("web", "", false))
+	_, own := kube(tailoringOf("web", false))
 	o := Sources{Service: own, Cluster: "home"}.Options(Options{PublicURL: "https://sartor.example.com"})
 	assert.Equal(t, "https://sartor.example.com", o.PublicURL)
 	assert.Nil(t, o.Connected, "it looks into every cluster")
@@ -208,7 +252,7 @@ func TestSources(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, src)
 
-	c, own := kube(atelier, tailoringOf("web", "", false))
+	c, own := kube(atelier, tailoringOf("web", false))
 	o = Sources{Service: own, Cluster: "home"}.Options(Options{})
 	src, label, err := o.Metrics(t.Context(), "home", nil)
 	require.NoError(t, err)
@@ -217,7 +261,7 @@ func TestSources(t *testing.T) {
 	_, _, err = o.Metrics(t.Context(), "east", nil)
 	require.Error(t, err, "the metrics have no label for the cluster")
 
-	fleettest.NewCluster(t, db, "east", tailoringOf("api", "", false))
+	fleettest.NewCluster(t, db, "east", tailoringOf("api", false))
 	o = Sources{Service: own, Cluster: "home", Fleet: fleet.New(fleet.Options{
 		DB: db, Clusters: clusters.NewStore(db), Agents: fleettest.NewAgents(), Kubernetes: c, Own: store.Kubernetes{Client: c}, Cluster: "home", Log: logr.Discard(),
 	})}.Options(Options{})

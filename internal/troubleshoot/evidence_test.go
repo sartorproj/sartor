@@ -265,6 +265,8 @@ func TestEvidence_Logs(t *testing.T) {
 	assert.False(t, read().Complete)
 	logs = Logs{Part: Part{Status: AgentTooOld, Message: "Too old"}}
 	assert.Equal(t, logs, read().Logs)
+	logs = Logs{Part: Part{Status: Partial, Message: "The logs begin after the alert"}, Lines: 3, ExpiresAt: &expires}
+	assert.Equal(t, logs, read().Logs, "lines alone don't mean that they are about the time of the alert")
 	err = errors.New("no")
 	e = read()
 	assert.Equal(t, Unavailable, e.Logs.Status)
