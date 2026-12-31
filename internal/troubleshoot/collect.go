@@ -408,13 +408,19 @@ type listed struct {
 // may change them.
 func (t *Troubleshooter) tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
 	l := &t.listed
-	l.mu.Lock()
-	at, items := l.at, l.items
-	l.mu.Unlock()
-	if time.Since(at) < t.timing.keep {
+	kept := func() ([]autoscalingv1alpha1.Tailoring, bool) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.items, time.Since(l.at) < t.timing.keep
+	}
+	if items, ok := kept(); ok {
 		return items, nil
 	}
 	done := l.group.DoChan("", func() (any, error) {
+		// Another listing may have ended since the look above.
+		if items, ok := kept(); ok {
+			return items, nil
+		}
 		// Others wait for it too, so it doesn't end with the first who asked.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.timing.query)
 		defer cancel()
