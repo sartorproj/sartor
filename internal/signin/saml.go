@@ -17,8 +17,11 @@ limitations under the License.
 package signin
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -27,13 +30,24 @@ import (
 	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/x/samlsp"
 	"github.com/jackc/pgx/v5"
+	"github.com/russellhaering/goxmldsig/etreeutils"
 
 	"github.com/sartorproj/sartor/internal/database"
 )
 
 const (
-	// MaxSAMLResponse is the largest answer of a SAML identity provider.
-	MaxSAMLResponse = 1 << 20
+	// MaxSAMLResponse is the largest answer of a SAML identity provider. Only maxLargeSAML of those that
+	// are larger than usualSAMLResponse are read at a time, so that slow ones only keep each other waiting.
+	MaxSAMLResponse   = 1 << 20
+	usualSAMLResponse = 64 << 10
+	maxLargeSAML      = 4
+	// maxSAMLTags is more than an answer with 1000 elements has, which is the most that the library takes.
+	// It finds that out only after all of them are in memory, in many times their size.
+	maxSAMLTags = 4000
+	// maxSAMLChecks is how many answers are checked at a time.
+	maxSAMLChecks = 2
+	// maxSAMLWait is how long another one waits. It is less than the server has for an answer.
+	maxSAMLWait = 5 * time.Second
 	// samlSkew is how much the clocks of the server and an identity provider can differ.
 	samlSkew = time.Minute
 )
@@ -50,7 +64,7 @@ func (s replayStore) Consume(ctx context.Context, key []byte, expiresAt time.Tim
 			ON CONFLICT (key) DO UPDATE SET expires_at = EXCLUDED.expires_at
 			WHERE saml_replay.expires_at <= now() RETURNING key`, key, expiresAt)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNotStored, err)
 	}
 	if used == nil {
 		return saml.ErrAssertionReplayed // It is recorded already, and hasn't expired.
@@ -114,56 +128,173 @@ func (s *Service) FinishSAML(r *http.Request, id string) (Redirect, error) {
 	if p.expired(s.now()) {
 		return s.refuse(ctx, c, p, "", ProblemMetadataExpired, errors.New(p.expiredText())), nil
 	}
-	if r.ContentLength > MaxSAMLResponse || r.Body == nil {
-		return s.refuse(ctx, c, p, "", refusedFailed, errors.New("the answer is missing or too long")), nil
-	}
-	r.Body = io.NopCloser(io.LimitReader(r.Body, MaxSAMLResponse))
-	if err := r.ParseForm(); err != nil {
-		return s.refuse(ctx, c, p, "", refusedFailed, errors.New("the answer can't be read")), nil
-	}
-	state := r.Form.Get("RelayState")
-	if state == "" || len(state) > 80 {
+	// Nobody has to sign in to send something here. Without a sign-in that this browser has begun, it
+	// isn't even read.
+	if !c.waits(r, id, s.now()) {
 		return s.refuse(ctx, c, p, "", refusedExpired, errNotPending), nil
 	}
-	begun, err := c.find(r, id, state, s.now())
+	done, err := s.readSAML(r)
+	defer done()
 	if err != nil {
-		// Whoever sends a foreign RelayState must not end a sign-in that this browser has begun.
-		return s.refuse(ctx, c, p, "", refusedExpired, errNotPending), nil
+		return s.refuseSAML(ctx, c, p, "", err), nil
 	}
-	done := pendingCookie(begun.State)
-	if begun.RequestID == "" {
-		return s.refuse(ctx, c, p, done, refusedExpired, errNotPending), nil
-	}
-	cfg, err := s.samlConfig(p)
-	if err != nil {
-		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
-	}
-	// Only an answer to the request of this browser, from this provider, counts.
-	// The library checks the signature, the times, the audience and the recipient,
-	// and records the assertion so that it can't be used twice.
-	assertion, err := cfg.ParseResponse(ctx, r, samlsp.WithRequestID(begun.RequestID),
-		samlsp.WithExpectedIssuer(p.Issuer))
-	if invalid := (*saml.InvalidResponseError)(nil); errors.As(err, &invalid) {
-		// The text of the error itself is always the same.
-		err = invalid.PrivateErr
+	begun, who, err := s.checkSAML(r, c, p)
+	ended := ""
+	if begun.State != "" {
+		ended = pendingCookie(begun.State)
 	}
 	if err != nil {
-		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
-	}
-	who, err := p.samlProfile(assertion)
-	if err != nil {
-		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
+		return s.refuseSAML(ctx, c, p, ended, err), nil
 	}
 	secret, err := s.begin(ctx, c.settings, p, who, s.oldSession(r))
 	if errors.Is(err, errNotProvisioned) {
-		return s.refuse(ctx, c, p, done, refusedUnknown, err), nil
+		return s.refuse(ctx, c, p, ended, refusedUnknown, err), nil
 	}
 	if err != nil {
 		return Redirect{}, err
 	}
 	return Redirect{Location: c.PublicURL + begun.Return, Cookies: []*http.Cookie{
-		c.cookie(sessionCookie, secret, time.Duration(c.Session.MaxAge)), c.cookie(done, "", 0),
+		c.cookie(sessionCookie, secret, time.Duration(c.Session.MaxAge)), c.cookie(ended, "", 0),
 	}}, nil
+}
+
+// errBusy is why an answer isn't checked. The sign-in goes on, so the browser can send it again.
+var errBusy = errors.New("the server checks too many other answers at the moment")
+
+// room waits for a place in places, which done leaves again.
+func room(ctx context.Context, places chan struct{}) (done func(), err error) {
+	wait := time.NewTimer(maxSAMLWait)
+	defer wait.Stop()
+	select {
+	case places <- struct{}{}:
+		return func() { <-places }, nil
+	case <-ctx.Done():
+	case <-wait.C:
+	}
+	return func() {}, errBusy
+}
+
+// readSAML reads the body of r into memory. done is for when nothing needs it any more.
+func (s *Service) readSAML(r *http.Request) (done func(), err error) {
+	done = func() {}
+	if r.Body == nil || r.ContentLength > MaxSAMLResponse {
+		return done, errTooLong
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, usualSAMLResponse+1))
+	if err == nil && len(body) > usualSAMLResponse {
+		if done, err = room(r.Context(), s.largeSAML); err != nil {
+			return done, err
+		}
+		var rest []byte
+		rest, err = io.ReadAll(io.LimitReader(r.Body, MaxSAMLResponse+1-usualSAMLResponse))
+		body = append(body, rest...)
+	}
+	if err != nil {
+		return done, errUnreadable
+	}
+	if len(body) > MaxSAMLResponse {
+		return done, errTooLong
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return done, nil
+}
+
+// checkSAML returns who an answer says signed in, once there is room to check it. begun is empty when
+// the answer isn't to a sign-in of this browser.
+func (s *Service) checkSAML(r *http.Request, c *state, p *provider) (begun pending, who profile, err error) {
+	done, err := room(r.Context(), s.samlChecks)
+	defer done()
+	if err != nil {
+		return begun, who, err
+	}
+	if r.ParseForm() != nil {
+		return begun, who, errUnreadable
+	}
+	state := r.Form.Get("RelayState")
+	if state == "" || len(state) > 80 {
+		return begun, who, errNotPending
+	}
+	// Whoever sends a foreign RelayState must not end a sign-in that this browser has begun.
+	begun, err = c.find(r, p.ID, state, s.now())
+	if err != nil {
+		return pending{}, who, errNotPending
+	}
+	if begun.RequestID == "" {
+		return begun, who, errNotPending
+	}
+	text, err := base64.StdEncoding.DecodeString(r.PostForm.Get("SAMLResponse"))
+	if err != nil {
+		return begun, who, errUnreadable
+	}
+	if bytes.Count(text, []byte("<")) > maxSAMLTags {
+		return begun, who, errTooManyParts
+	}
+	cfg, err := s.samlConfig(p)
+	if err != nil {
+		return begun, who, err
+	}
+	// Only an answer to the request of this browser, from this provider, counts.
+	// The library checks the signature, the times, the audience and the recipient,
+	// and records the assertion so that it can't be used twice.
+	assertion, err := cfg.ParseResponse(r.Context(), r, samlsp.WithRequestID(begun.RequestID),
+		samlsp.WithExpectedIssuer(p.Issuer))
+	if err != nil {
+		return begun, who, samlReason(err)
+	}
+	who, err = p.samlProfile(assertion)
+	return begun, who, err
+}
+
+func (s *Service) refuseSAML(ctx context.Context, c *state, p *provider, done string, err error) Redirect {
+	code := refusedFailed
+	switch {
+	case errors.Is(err, errNotPending):
+		code = refusedExpired
+	case errors.Is(err, errBusy):
+		code = refusedBusy
+	}
+	return s.refuse(ctx, c, p, done, code, err)
+}
+
+var (
+	errTooLong      = errors.New("the answer is missing or too long")
+	errUnreadable   = errors.New("the answer can't be read")
+	errTooManyParts = errors.New("the answer has too many parts, for example too many groups")
+	errNotStored    = errors.New("the database can't record that the answer was used")
+)
+
+// samlReason says why the library refused an answer. Its own text can have parts of the answer in it,
+// which anybody can write, so none of it is in the log.
+func samlReason(err error) error {
+	var status saml.ErrBadStatus
+	if errors.As(err, &status) {
+		return errors.New("the identity provider says that the sign-in failed")
+	}
+	for _, reason := range []struct {
+		is   error
+		text string
+	}{
+		{errNotStored, errNotStored.Error()},
+		{saml.ErrAssertionReplayed, "the answer was used already"},
+		{etreeutils.ErrTraversalLimit, errTooManyParts.Error()},
+		{saml.ErrUntrustedCertificate, "the answer is signed with a certificate that isn't in the metadata of the identity provider"},
+		{saml.ErrCertificateNotValidNow, "the certificate of the identity provider has expired or isn't valid yet"},
+		{saml.ErrInvalidSignature, "the answer has no valid signature"},
+		{saml.ErrIssuerMismatch, "the answer is from another identity provider"},
+		{saml.ErrDestinationMismatch, "the answer is for another address"},
+		{saml.ErrAudienceMismatch, "the answer is for another service"},
+		{saml.ErrRequestIDMismatch, "the answer is to another sign-in"},
+		{saml.ErrNotYetValid, "the answer isn't valid yet, so the clocks may differ"},
+		{saml.ErrExpired, "the answer has expired, or the clocks differ"},
+		{saml.ErrDecryptionFailed, "the answer is encrypted, which isn't supported"},
+		{saml.ErrUnsupported, "the answer uses something that isn't supported"},
+		{saml.ErrMissingElement, "the answer lacks something"},
+	} {
+		if errors.Is(err, reason.is) {
+			return errors.New(reason.text)
+		}
+	}
+	return errUnreadable
 }
 
 // SAMLMetadata returns the metadata of this server for the provider with this ID.

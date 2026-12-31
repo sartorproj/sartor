@@ -156,6 +156,19 @@ func (s *settings) find(r *http.Request, provider, state string, now time.Time) 
 	return begun, nil
 }
 
+// waits tells whether a browser has begun a sign-in with SAML at a provider that can still end.
+func (s *settings) waits(r *http.Request, provider string, now time.Time) bool {
+	for _, c := range r.Cookies() {
+		if !strings.HasPrefix(c.Name, s.cookieName(loginCookie+"-")) {
+			continue
+		}
+		if begun, err := s.open(provider, c.Value, now); err == nil && begun.RequestID != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // tooMany returns cookies that remove the oldest sign-ins of a browser, so that there is room for
 // a new one with this size.
 func (s *settings) tooMany(r *http.Request, size int, now time.Time) (remove []*http.Cookie) {

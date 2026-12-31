@@ -1076,7 +1076,7 @@ func TestSAML_Attributes(t *testing.T) {
 	var reason string
 	require.NoError(t, s.g.db.Query(t.Context(), scanInto(&reason),
 		"SELECT reason FROM audit_events WHERE action = 'session.refused'"))
-	assert.Contains(t, reason, "cannot validate signature")
+	assert.Equal(t, "the answer has too many parts, for example too many groups", reason)
 }
 
 // TestAttack_SAML_SCIM has a provider that also sends people. A right answer isn't enough for anybody else.

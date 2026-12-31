@@ -1265,6 +1265,7 @@ paths:
         - `metadata_expired`: the server has metadata of the SAML provider that is too old.
         - `not_provisioned`: the identity provider hasn't sent this person to Sartor over SCIM,
           or has disabled them.
+        - `busy`: the server checks too many other answers of SAML providers. Trying again helps.
         - `failed`: anything else. The log of the server has the reason.
       security: [{}]
       parameters:

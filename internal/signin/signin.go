@@ -59,6 +59,8 @@ type Service struct {
 	current   atomic.Pointer[state]
 	// largeBody has room for one, see maxSCIMBody.
 	largeBody chan struct{}
+	// largeSAML and samlChecks have room for some, see maxLargeSAML and maxSAMLChecks.
+	largeSAML, samlChecks chan struct{}
 }
 
 // state is what changes with the settings.
@@ -70,7 +72,7 @@ type state struct {
 // New reads the settings. No identity provider has to be there.
 func New(o Options) (*Service, error) {
 	s := &Service{db: o.DB, audit: o.Audit, log: o.Log.WithName("sign-in"), file: o.File, dir: o.Dir, client: newClient(), now: time.Now,
-		largeBody: make(chan struct{}, 1)}
+		largeBody: make(chan struct{}, 1), largeSAML: make(chan struct{}, maxLargeSAML), samlChecks: make(chan struct{}, maxSAMLChecks)}
 	loaded, err := load(o.File, o.Dir)
 	if err != nil {
 		return nil, err
@@ -215,6 +217,7 @@ const (
 	refusedAway    = "provider_unavailable"
 	refusedFailed  = "failed"
 	refusedUnknown = "not_provisioned"
+	refusedBusy    = "busy"
 )
 
 var errNotProvisioned = errors.New("the identity provider hasn't sent this person over SCIM, or has disabled them")
