@@ -61,7 +61,7 @@ helm install sartor oci://ghcr.io/sartorproj/charts/sartor \
   --namespace sartor-system --create-namespace --wait
 ```
 
-This installs the CRDs and the controller, which only recommends and changes nothing. The [chart's README](https://github.com/sartorproj/sartorproj-helm#readme) describes how to turn on pull requests, the API server and the UI, and how to upgrade. You can also [install from source](docs/getting-started.md#option-2-from-source).
+This installs the CRDs and the controller, which only recommends and changes nothing. The [chart's README](https://github.com/sartorproj/sartorproj-helm#readme) describes how to turn on pull requests, the API server and the UI, and how to upgrade. You can also [install from source](docs/getting-started.md#option-2-from-source), or let your [coding agent](docs/getting-started.md#with-a-coding-agent) do it with you.
 
 ### Basic Configuration
 

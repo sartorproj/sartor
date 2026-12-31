@@ -15,6 +15,22 @@ Before installing Sartor, ensure you have:
 
 To see what Sartor would save before you install it, run the read-only [`sartor scan`](scan.md) with your kubeconfig.
 
+### With a coding agent
+
+The skill [`sartor-setup`](../skills/sartor-setup/SKILL.md) lets your coding agent install Sartor with you, and connect it to chat, alerts and Git. It looks at your cluster first, and asks before each step that changes something. Tokens never go through the chat: you store them yourself, with a script that asks for them in your terminal.
+
+It has the open [format for agent skills](https://agentskills.io), which many agents read. Copy it to where yours looks for skills, and say "Set up Sartor":
+
+```bash
+git clone --depth 1 https://github.com/sartorproj/sartor.git
+mkdir -p ~/.agents/skills
+cp -r sartor/skills/sartor-setup ~/.agents/skills/
+```
+
+Many agents read `~/.agents/skills`, and Claude Code reads `~/.claude/skills`. If yours has no skills, ask it to read `SKILL.md` in the copied directory and follow it.
+
+The agent works with the rights of your kubeconfig. Its rules are instructions, and nothing enforces them, so read each command before you agree. For more safety, start with a kubeconfig that can only read.
+
 ### Option 1: Helm (Recommended)
 
 The chart is an OCI artifact, so there is no repository to add. It needs Helm 3.8 or later:
