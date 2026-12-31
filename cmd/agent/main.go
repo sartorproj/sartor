@@ -75,7 +75,7 @@ type flags struct {
 	prometheusURL, prometheusCredentials string
 	clickhouseConfig, clickhouseCreds    string
 	prometheusInsecure, oomPatching      bool
-	collectNodes                         bool
+	collectNodes, collectKargo           bool
 	recordChanges, recordConfig          bool
 	metricsAddr, probeAddr               string
 	metricsSecure                        bool
@@ -124,6 +124,9 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.recordConfig, "record-config", false,
 		"If set, also record which keys of ConfigMaps change, never their values. Requires --record-changes and "+
 			"the permissions in config_role.yaml.")
+	fs.BoolVar(&f.collectKargo, "collect-kargo", false,
+		"If set, send the stages and promotions of Kargo in this cluster, without the configuration of their steps. "+
+			"Requires the permissions in kargo_role.yaml.")
 	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to, or 0 to turn it off.")
 	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,
@@ -170,6 +173,9 @@ func (f *flags) options() (agent.Options, error) {
 		return o, fmt.Errorf("--%s: %w", targetkind.ConfigFlag, err)
 	}
 	o.Collectors = collect.All(kinds)
+	if f.collectKargo {
+		o.Collectors = append(o.Collectors, collect.Kargo()...)
+	}
 	if f.prometheusURL != "" && f.clickhouseConfig != "" {
 		return o, errors.New("--prometheus-url and --clickhouse-config can't both be set")
 	}

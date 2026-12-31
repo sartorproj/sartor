@@ -89,6 +89,7 @@ var features = []feature{
 		return "No integration for messages is set up, such as Slack or Microsoft Teams"
 	}},
 	{FeatureClusterChanges, needsDatabaseFor("Recording what changes in the clusters needs a PostgreSQL database")},
+	{FeaturePromotions, needsDatabaseFor("What Kargo promotes comes from agents, which need a PostgreSQL database")},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {

@@ -5,7 +5,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    http://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -13,17 +13,210 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-
 package apiv2
 
-import "context"
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/kargo/promotions"
+	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/targetkind"
+	"github.com/sartorproj/sartor/internal/visible"
+)
 
 // What Kargo promotes.
 
-func (h *handler) ListPromotionStages(context.Context, ListPromotionStagesRequestObject) (ListPromotionStagesResponseObject, error) {
-	return nil, notYet
+func (h *handler) ListPromotionStages(ctx context.Context, r ListPromotionStagesRequestObject) (ListPromotionStagesResponseObject, error) {
+	p := r.Params
+	size, err := pageSize(p.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	token := p.PageToken
+	p.PageSize, p.PageToken = nil, nil
+	query := queryHash("promotion-stages", p)
+	last, err := decodePageToken[promotions.Key](token, query)
+	if err != nil {
+		return nil, err
+	}
+	stages, _, err := h.stages(ctx, p.Cluster, p.Namespace, p.Kind, p.Name)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(stages, func(a, b promotions.Stage) int { return compareStages(a.Key, b.Key) })
+	if last != nil {
+		stages = slices.DeleteFunc(stages, func(s promotions.Stage) bool { return compareStages(s.Key, *last) <= 0 })
+	}
+	list := ListPromotionStages200JSONResponse{Items: []PromotionStage{}}
+	if len(stages) > size {
+		stages = stages[:size]
+		if list.NextPageToken, err = encodePageToken(query, stages[size-1].Key); err != nil {
+			return nil, err
+		}
+	}
+	for i := range stages {
+		list.Items = append(list.Items, stageOf(&stages[i]))
+	}
+	return list, nil
 }
 
-func (h *handler) ListPromotions(context.Context, ListPromotionsRequestObject) (ListPromotionsResponseObject, error) {
-	return nil, notYet
+func (h *handler) ListPromotions(ctx context.Context, r ListPromotionsRequestObject) (ListPromotionsResponseObject, error) {
+	p := r.Params
+	size, err := pageSize(p.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	token := p.PageToken
+	p.PageSize, p.PageToken = nil, nil
+	query := queryHash("promotions", p)
+	last, err := decodePageToken[promotions.Position](token, query)
+	if err != nil {
+		return nil, err
+	}
+	stages, scope, err := h.stages(ctx, p.Cluster, p.Namespace, p.Kind, p.Name)
+	if err != nil {
+		return nil, err
+	}
+	workloads := map[promotions.Key][]history.Workload{}
+	keys := []promotions.Key{}
+	for _, s := range stages {
+		workloads[s.Key] = s.Workloads
+		keys = append(keys, s.Key)
+	}
+	if scope.All() && matching(p.Cluster, p.Namespace, p.Kind, p.Name) == nil {
+		keys = nil // Also those of stages that the agent has not sent.
+	}
+	// One more tells whether there is another page.
+	found, err := promotions.List(ctx, h.Database, promotions.Query{Stages: keys, Since: p.Since, Before: p.Before, After: last, Limit: size + 1})
+	if err != nil {
+		return nil, err
+	}
+	list := ListPromotions200JSONResponse{Items: []Promotion{}}
+	if len(found) > size {
+		found = found[:size]
+		end := &found[size-1]
+		if list.NextPageToken, err = encodePageToken(query, promotions.Position{CreatedAt: end.CreatedAt, ID: end.ID()}); err != nil {
+			return nil, err
+		}
+	}
+	for i := range found {
+		list.Items = append(list.Items, *promotionOf(&found[i], workloads[found[i].Key]))
+	}
+	return list, nil
+}
+
+// stages returns those that the caller may see and asks for, with their workloads.
+func (h *handler) stages(ctx context.Context, cluster *[]string, namespace, kind, name *string) ([]promotions.Stage, visible.Scope, error) {
+	scope := visibleTo(auth.CallerOf(ctx))
+	if h.Database == nil {
+		return nil, scope, needsDatabase("Promotions")
+	}
+	if _, err := clustersOf(ctx, cluster); err != nil {
+		return nil, scope, err
+	}
+	stages, err := promotions.Stages(ctx, h.Database)
+	if err != nil || len(stages) == 0 {
+		return nil, scope, err
+	}
+	items, err := h.tailorings(ctx)
+	if err != nil {
+		return nil, scope, err
+	}
+	atelier, err := h.atelier(ctx)
+	if err != nil {
+		return nil, scope, err
+	}
+	var kinds *targetkind.Registry
+	if h.Fleet != nil {
+		kinds = h.Fleet.TargetKinds
+	}
+	workloads, err := promotions.Workloads(ctx, h.Database, kinds, items)
+	if err != nil {
+		return nil, scope, err
+	}
+	promotions.Match(stages, workloads, atelier)
+	return promotions.Select(stages, scope, matching(cluster, namespace, kind, name)), scope, nil
+}
+
+// matching returns the condition for a workload, or nil without filters.
+func matching(cluster *[]string, namespace, kind, name *string) func(history.Workload) bool {
+	clusters := value(cluster, nil)
+	if len(clusters) == 0 && namespace == nil && kind == nil && name == nil {
+		return nil
+	}
+	var kinds *kindSelector
+	if kind != nil {
+		kinds = new(parseKind(*kind))
+	}
+	return func(w history.Workload) bool {
+		return (len(clusters) == 0 || slices.Contains(clusters, w.Cluster)) && (kinds == nil || kinds.matches(w)) &&
+			w.Namespace == value(namespace, w.Namespace) && w.Name == value(name, w.Name)
+	}
+}
+
+func compareStages(a, b promotions.Key) int {
+	return cmp.Or(strings.Compare(a.Cluster, b.Cluster), strings.Compare(a.Project, b.Project), strings.Compare(a.Stage, b.Stage))
+}
+
+func stageOf(s *promotions.Stage) PromotionStage {
+	out := PromotionStage{
+		Cluster: s.Cluster, Project: s.Project, Name: s.Stage, Health: optional(s.Health), Freight: freightOf(s.Freight),
+		LastPromotion: promotionOf(s.Last, s.Workloads), CurrentPromotion: promotionOf(s.Current, s.Workloads), Workloads: identitiesOf(s.Workloads),
+	}
+	var targets []PromotionTarget
+	for _, w := range s.Findings.Writes {
+		if w.Unknown && w.Path == "" {
+			continue // A step that Sartor doesn't know, which may write nothing.
+		}
+		t := PromotionTarget{Repository: w.Repository, Branch: optional(w.Branch), Path: optional(w.Path)}
+		if !slices.ContainsFunc(targets, func(o PromotionTarget) bool {
+			return o.Repository == t.Repository && value(o.Branch, "") == w.Branch && value(o.Path, "") == w.Path
+		}) {
+			targets = append(targets, t)
+		}
+	}
+	out.WritesTo = filled(targets)
+	return out
+}
+
+func promotionOf(p *promotions.Promotion, workloads []history.Workload) *Promotion {
+	if p == nil {
+		return nil
+	}
+	return &Promotion{
+		ID: p.ID(), Cluster: p.Cluster, Project: p.Project, Stage: p.Stage, Name: optional(p.Name), Phase: p.Phase, Message: optional(p.Message),
+		Freight: freightOf(p.Freight), CreatedAt: p.CreatedAt, StartedAt: utcOf(p.StartedAt), FinishedAt: utcOf(p.FinishedAt),
+		Workloads: identitiesOf(workloads),
+	}
+}
+
+func identitiesOf(workloads []history.Workload) []WorkloadIdentity {
+	out := make([]WorkloadIdentity, 0, len(workloads))
+	for _, w := range workloads {
+		out = append(out, identityOf(w))
+	}
+	return out
+}
+
+func freightOf(f *promotions.Freight) *Freight {
+	if f == nil {
+		return nil
+	}
+	var images []FreightImage
+	for _, i := range f.Images {
+		images = append(images, FreightImage{Repository: i.Repository, Tag: optional(i.Tag), Digest: optional(i.Digest)})
+	}
+	var commits []FreightCommit
+	for _, c := range f.Commits {
+		commits = append(commits, FreightCommit{Repository: c.Repository, ID: c.ID, Tag: optional(c.Tag), Branch: optional(c.Branch)})
+	}
+	var charts []FreightChart
+	for _, c := range f.Charts {
+		charts = append(charts, FreightChart{Repository: c.Repository, Name: optional(c.Name), Version: c.Version})
+	}
+	return &Freight{Name: f.Name, Images: filled(images), Commits: filled(commits), Charts: filled(charts)}
 }
