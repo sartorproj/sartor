@@ -44,6 +44,7 @@ const (
 
 	utilizationKey  = "averageUtilization"
 	averageValueKey = "averageValue"
+	valueKey        = "value"
 )
 
 // Reasons why the targets of an autoscaler can't be changed in Git.
@@ -219,7 +220,7 @@ func (l *targetList) set(item listedTarget, t ScalingTarget) {
 		typ, key = metricAverageValue, averageValueKey
 	}
 	l.file.setScalar(item.typed, item.typeKey, typ)
-	if item.valueKey == "value" {
+	if item.valueKey == valueKey {
 		l.file.setText(item.valued, item.valueKey, t.text())
 		return
 	}
@@ -471,7 +472,7 @@ func (l *targetList) readTrigger(n *yaml.Node, at targetkind.Place) (*listedTarg
 	if err != nil {
 		return nil, err
 	}
-	out := &listedTarget{typed: n, typeKey: "metricType", valued: meta, valueKey: "value"}
+	out := &listedTarget{typed: n, typeKey: "metricType", valued: meta, valueKey: valueKey}
 	out.Resource, out.Container = res, scalarValue(findKey(meta, "containerName"))
 	if findKey(n, out.typeKey) == nil {
 		// Older versions of KEDA have the type here.

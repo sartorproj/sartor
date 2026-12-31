@@ -579,7 +579,7 @@ func jsonOps(list *yaml.Node) []jsonOp {
 	return out
 }
 
-func (o jsonOp) value() *yaml.Node { return findKey(o.node, "value") }
+func (o jsonOp) value() *yaml.Node { return findKey(o.node, valueKey) }
 
 // sets reports whether the operation writes its value to its path.
 func (o jsonOp) sets() bool { return (o.op == "add" || o.op == jsonPatchOpReplace) && o.value() != nil }
@@ -673,7 +673,7 @@ func (p *fluxPatches) changeJSON(patch *fluxPatch, u ResourceUpdate) error {
 			return fmt.Errorf("it has no operation for %s.%s", section, key)
 		}
 		e := placeEditor{file: patch.inner, root: op.node, shared: sharedNodes(patch.inner.docs[0])}
-		at := append([]string{"value"}, rest...)
+		at := append([]string{valueKey}, rest...)
 		last := len(at) - 1
 		return e.setLeaf(fieldPlace(at[:last]...), at[last], q)
 	})

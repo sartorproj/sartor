@@ -128,6 +128,7 @@ These Tailoring status fields are returned by `GET /api/v1/tailorings/{namespace
 | `AutoscalerConflict` condition | `True` (reason `AutoscalersConflict`) when two autoscalers act on the same resource (for example a VPA that is not `Off` and an HPA with a Utilization target on cpu) or several HPAs or VPAs target the workload; the message lists them. `False` (reason `NoConflict`) otherwise; absent without autoscalers. |
 | `RuntimeMemoryCap` condition | `True` (reason `LimitRaisedForRuntimeCap`) when a runtime heap or memory cap (`--max-old-space-size`, `-Xmx`, `GOMEMLIMIT`) raised a memory limit; the message names the setting to lower together with the limit. `False` (reason `LimitFitsRuntimeCap`) when the limit already leaves room for the cap. Absent when no container has a cap. |
 | `ScalingPointShifted` condition | `True` when a request changes that an HPA Utilization target is relative to, and nothing keeps the usage at which pods are added. With the reason `SizedForUtilizationTarget`, the request was sized for the target: the message says whether pods are added earlier or later than now. `False` with that reason when the request stays the same. An HPA with `minReplicas = maxReplicas` never counts, because its target has no effect. |
+| `AutoscalerNotUpdated` condition | `True` (reason `RequestsOnly`) when the requests of a merged pull or merge request are live, but 30 minutes after the merge the [scaling targets](#fixed-scaling-targets) of the same commit aren't. Pods are added earlier than before until then. The message names the file, which can belong to another application of Flux or Argo CD. Absent otherwise. |
 
 ### OOM Kills and Throttling
 
@@ -343,6 +344,7 @@ status:
 | `replicas`, `podSecondsPerDay` | `status.lastAnalysis.replicas`, or for jobs `podSecondsPerDay`, when the merge was seen; until then, when the PR or MR was opened |
 | `before` | Live requests and limits of the written containers, from before Sartor's first commit |
 | `written` | The last values Sartor wrote to Git. A value that is absent was not written |
+| `autoscaling` | Only when it converts [scaling targets](#fixed-scaling-targets): the `path` of the file, the `targets` with `before` and `after`, and `liveAt`, when an analysis first saw all of them in the cluster |
 | `rolledOutAt` | When an analysis first saw the written values live, so up to one analysis interval after the rollout |
 | `baseline`, `baselineWindow` | The [signals](#oom-kills-and-throttling) of the written containers in the last analysis before the merge, and the period they cover |
 | `verification` | What happened after the merge; see [below](#verification-after-the-merge). Absent until then |
@@ -452,20 +454,19 @@ A target such as 70% cpu is a percentage of the request. A lower request also lo
 
 `status.scaling.conversion` shows that value for every cpu and memory target of an HPA or ScaledObject, and the requests and limits that go with it. **They can be higher than the recommendation,** because the cpu request then doesn't go below the usage at which pods are added. See [Converting can recommend more](configuration.md#converting-can-recommend-more). The API v2 has the same in `autoscaling` of a workload, with what it would save, and `GET /workloads?convertible=true` lists the workloads.
 
-> [!NOTE]
-> This version only shows the values. [`spec.autoscaling`](configuration.md#autoscalingpolicy) changes what is shown, but neither the recommendation nor what is written to Git, also not for targets that are fixed already.
+By default this is only shown. With [`spec.autoscaling.utilizationTargets: convert`](configuration.md#autoscalingpolicy), it becomes the recommendation, and write-back changes the target and the requests in the same commit.
 
 | Field | Description |
 |-------|-------------|
 | `utilizationTargets`, `cpuRequestFloor` | The settings that apply |
-| `message` | Says that the settings are only shown, when one of them is set to something else than `keep` |
+| `message` | Why everything is only shown although `utilizationTargets` is `convert`, such as when write-back to Git is off, the Tailoring is paused or a policy only recommends |
 | `targets[]` | `kind` and `name` of the object to change (the ScaledObject, not the HPA that KEDA made from it), `resource`, and `container` for a target of one container |
 | `targets[].before`, `targets[].after` | The target now and the fixed one: `averageUtilization` in percent or `averageValue` per pod |
 | `targets[].requestBase` | The request of a running pod that the percentage refers to. It includes sidecars that aren't in Git |
 | `targets[].confirmedRange` | The request according to the numbers that the autoscaler reports. `requestBase` has to be in it |
-| `targets[].state` | `convertible` (the request would be lower than the current one, but not always lower than the recommendation), `notConvertible`, `waiting` (can't be told now), or `fixed` (has a fixed value already). `converted` isn't used yet |
+| `targets[].state` | `convertible` (the request would be lower than the current one, but not always lower than the recommendation), `notConvertible`, `waiting` (can't be told now), `fixed` (has a fixed value already), or `converted` (`convertible`, and the recommendation includes it) |
 | `targets[].reason`, `targets[].message` | Why a target can't be converted, or not now |
-| `containers[]` | The `recommended` values with the convertible targets converted, only for the resources of these targets |
+| `containers[]` | The `recommended` values with the convertible targets converted, only for the resources of these targets. Absent when they are the recommendation |
 
 | `reason` | `state` | Meaning |
 |----------|---------|---------|
@@ -478,10 +479,20 @@ A target such as 70% cpu is a percentage of the request. A lower request also lo
 | `FixedReplicas` | `notConvertible` | `minReplicas` and `maxReplicas` are the same |
 | `UnsupportedKind` | `notConvertible` | A DaemonSet can't be scaled |
 | `MetricsOnly` | `notConvertible` | The autoscaler is only known from metrics (`--workload-source=metrics`) |
+| `AutoscalerNotInGit` | `notConvertible` | It isn't known where Git has the HPA or ScaledObject, or it isn't there. Set [`writeBack.autoscaler`](configuration.md#the-file-of-the-autoscaler) |
+| `PercentageOnly` | `notConvertible` | The Helm chart only takes a percentage. See [how to extend it](configuration.md#charts-that-only-take-a-percentage) |
+| `ListNotInFile` | `notConvertible` | The file doesn't have the whole list of metrics or triggers |
+| `OldAPIVersion` | `notConvertible` | The HPA in Git is older than `autoscaling/v2` |
+| `SharedFile` | `notConvertible` | Another workload has its targets in the same place and its requests in another one |
+| `NotEditable` | `notConvertible` | The value comes from a variable or a YAML anchor, or the file can't be changed for another reason |
 | `RolloutInProgress` | `waiting` | The running pods have different requests |
 | `Paused` | `waiting` | The ScaledObject is paused |
 | `NoRunningPods` | `waiting` | The workload is scaled to zero |
 | `RequestNotConfirmed` | `waiting` | The autoscaler reports no usage, too little of it to check the request, or another request |
+| `GitDiffersFromCluster` | `waiting` | Git has another target than the cluster: a change isn't applied yet, or somebody edited the autoscaler |
+| `GitUnavailable` | `waiting` | Git can't be read now, for example because of a rate limit |
+
+The reasons from `AutoscalerNotInGit` to `NotEditable` and the last two are only found with `convert`, because Git isn't read for the targets otherwise.
 
 - **All targets of a resource** are converted or none, because one percentage is enough to make the scaling depend on the request.
 - **Limits** stay at least 20% above the usage at which pods are added, or 10 percentage points above a `tolerance` of the HPA that is more than 10%. They never go above the current limit for it.
@@ -653,6 +664,8 @@ An HPA scales `example-api` in namespace `example-namespace` on cpu at 60%. Over
 | `oomIncrease` | `rule` | Memory limit (the request of a container without a limit) raised to 20% above what the container had when it was OOM-killed |
 | `throttleFloor` | `rule` | CPU request of a throttled container kept at its current value |
 | `throttleIncrease` | `rule` | CPU limit of a throttled container raised to 50% above the average limit it was throttled at, or kept at its current value |
+| `cpuRequestFloor` | `rule` | CPU request raised to the usage at which an autoscaler with a fixed target adds pods |
+| `scalingTargetWaiting` | `rule` | A request kept at its current value until the target of the autoscaler can be converted |
 | `scalingTargetFloor` | `rule` | A limit raised to leave room above the usage at which an autoscaler with a fixed target adds pods |
 | `utilizationGuard` | `rule` | A request sized per pod raised so the estimated utilization stays within an autoscaler's Utilization target |
 | `peakPodFloor` | `rule` | Memory request raised to `memoryRequestPercentile` of the busiest pod |

@@ -60,12 +60,12 @@ func convertingTailoring(now []autoscalingv1alpha1.ConversionTarget, open ...aut
 	return tl
 }
 
-func cpuPlan(from, to string) writeback.Plan {
+func cpuPlan(to string) writeback.Plan {
 	return writeback.Plan{
 		Updates: []writer.ResourceUpdate{{
 			ContainerName: "app", Requests: &writer.ResourceValues{CPU: q(to), Memory: q("1Gi")}, Limits: &writer.ResourceValues{CPU: q("2")},
 		}},
-		Current:       map[string]*writer.ResourceValues{"app": {CPU: q(from), Memory: q("2Gi")}},
+		Current:       map[string]*writer.ResourceValues{"app": {CPU: q("500m"), Memory: q("2Gi")}},
 		CurrentLimits: map[string]*writer.ResourceValues{"app": {CPU: q("2")}},
 	}
 }
@@ -83,15 +83,15 @@ func TestAutoscalerEdit(t *testing.T) {
 		keeps    string
 		goesBack bool
 	}{
-		"with a new request":      {now: targets{cpuTarget(converted, "350m")}, plan: cpuPlan("500m", "350m"), from: []string{"70%"}, to: "350m", keeps: "350m"},
-		"without a new request":   {now: targets{cpuTarget(converted, "350m")}, plan: cpuPlan("500m", "500m")},
+		"with a new request":      {now: targets{cpuTarget(converted, "350m")}, plan: cpuPlan("350m"), from: []string{"70%"}, to: "350m", keeps: "350m"},
+		"without a new request":   {now: targets{cpuTarget(converted, "350m")}, plan: cpuPlan("500m")},
 		"again":                   {now: targets{cpuTarget(converted, "350m")}, open: targets{cpuTarget(converted, "350m")}, from: []string{"70%", "350m", "70%"}, to: "350m", keeps: "350m"},
 		"another request by now":  {now: targets{cpuTarget(converted, "280m")}, open: targets{cpuTarget(converted, "350m")}, from: []string{"70%", "350m", "70%"}, to: "280m", keeps: "280m"},
 		"waits in the open one":   {now: targets{cpuTarget(waiting, "")}, open: targets{cpuTarget(converted, "350m")}, keeps: "350m"},
-		"waits":                   {now: targets{cpuTarget(waiting, "")}, plan: cpuPlan("500m", "350m")},
+		"waits":                   {now: targets{cpuTarget(waiting, "")}, plan: cpuPlan("350m")},
 		"can't be converted now":  {now: targets{cpuTarget(refused, "")}, open: targets{cpuTarget(converted, "350m")}, from: []string{"350m"}, to: "70%", goesBack: true},
 		"the autoscaler is gone":  {open: targets{cpuTarget(converted, "350m")}, from: []string{"350m"}, to: "70%", goesBack: true},
-		"never was a possibility": {now: targets{cpuTarget(refused, "")}, plan: cpuPlan("500m", "350m")},
+		"never was a possibility": {now: targets{cpuTarget(refused, "")}, plan: cpuPlan("350m")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tl := convertingTailoring(tt.now, tt.open...)
@@ -160,7 +160,7 @@ func TestLeaveWaiting(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			plan := cpuPlan("500m", tt.to)
+			plan := cpuPlan(tt.to)
 			leaveWaiting(convertingTailoring([]autoscalingv1alpha1.ConversionTarget{tt.target}, tt.open...), &plan)
 			require.Len(t, plan.Updates, 1)
 			u := plan.Updates[0]
@@ -175,7 +175,7 @@ func TestLeaveWaiting(t *testing.T) {
 		})
 	}
 
-	plan := cpuPlan("500m", "500m")
+	plan := cpuPlan("500m")
 	plan.Updates[0].Requests.Memory = nil
 	leaveWaiting(convertingTailoring([]autoscalingv1alpha1.ConversionTarget{waits(analysis.ReasonGitUnavailable)}), &plan)
 	assert.Empty(t, plan.Updates)

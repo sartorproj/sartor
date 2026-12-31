@@ -300,10 +300,10 @@ func TestConversion_TargetFirst(t *testing.T) {
 func TestConversion_TurnedOff(t *testing.T) {
 	s := newScaled(t, true)
 	s.run()
-	status := s.pullRequest()
+	s.pullRequest()
 	s.deletePolicy("all")
 	s.policy("all", strings.Replace(convertAll, `"convert"`, `"keep"`, 1))
-	status = s.after(7*time.Hour, "it still converts", func(s *autoscalingv1alpha1.TailoringStatus) bool { return s.Changes[0].Autoscaling == nil })
+	status := s.after(7*time.Hour, "it still converts", func(s *autoscalingv1alpha1.TailoringStatus) bool { return s.Changes[0].Autoscaling == nil })
 	hpa, _ := s.git.File(status.BranchName, hpaFile)
 	assert.Equal(t, hpaManifest, hpa)
 	assert.NotContains(t, s.git.Body(status.PRNumber), "### Scaling targets")

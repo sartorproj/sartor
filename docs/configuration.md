@@ -586,7 +586,7 @@ The `Tailoring` resource is namespace-scoped and defines per-workload optimizati
 | `writeBack` | WriteBackConfig | Yes | GitOps configuration |
 | `analysisWindow` | [Duration](#durations) | No | Time window for metrics (default from Atelier) |
 | `paused` | bool | No | Dry-run mode (no PRs created) |
-| `autoscaling` | [AutoscalingPolicy](#autoscalingpolicy) | No | What to show for the targets of an HPA or ScaledObject. It changes no recommendation yet |
+| `autoscaling` | [AutoscalingPolicy](#autoscalingpolicy) | No | Whether the targets of an HPA or ScaledObject become fixed values |
 | `excludeContainers` | []string | No | Containers that get no recommendation and are never written to Git, such as sidecars |
 | `recommendationPolicy` | RecommendationPolicy | No | Overrides fields of the Atelier's `recommendationPolicy` for this workload |
 
@@ -606,8 +606,8 @@ Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the res
 
 ### AutoscalingPolicy
 
-> [!NOTE]
-> **This version only shows what these settings would do,** in [`status.scaling.conversion`](api-reference.md#fixed-scaling-targets) and the API v2. They change neither the recommendation nor what is written to Git, also not for targets that are fixed already. `message` says so as soon as you set one.
+> [!IMPORTANT]
+> **Upgrading:** the version before only showed what these settings would do. If you set one of them there, it takes effect now: Sartor opens pull requests that change scaling targets with `convert`, and can recommend a higher cpu request for a workload with a fixed cpu target. To prevent that, remove the settings, or use `keep`, before you upgrade.
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -615,6 +615,77 @@ Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the res
 | `cpuRequestFloor` | `scalingPoint` | For workloads with a fixed cpu target. `scalingPoint`: the cpu request doesn't go below the usage at which pods are added, but it is never raised for it. `usage`: the cpu request is sized from the usage only |
 
 A [policy](policies.md) can set both for many workloads.
+
+By default nothing is converted, and [`status.scaling.conversion`](api-reference.md#fixed-scaling-targets) and the API v2 only show what would be.
+
+#### Converting targets
+
+With `convert`, a pull request replaces the percentage with the fixed value and changes the requests and limits **in the same commit**. It has a section with the target before and after. This is how it stays safe:
+
+- **Only what is certain is converted.** The target in Git has to be the one in the cluster, and the request that the percentage refers to has to match the numbers of the autoscaler. Otherwise [`targets[]`](api-reference.md#fixed-scaling-targets) says why not.
+- **`notConvertible`:** the workload is sized as with `keep`. `waiting`: its request isn't lowered until the target can be converted, because that would change when pods are added. It can still be raised.
+- **The target and the requests can go live one after the other,** for example when they are in two files or applications. Neither order adds pods later than now. With only the requests, there are more pods than usual, and with only the target, nothing changes.
+- **A target is only converted together with a lower request** of the resource. As always, a pull request needs a change of at least `minChangePercent`, 20% by default. With a cpu target of 80% or more and `cpuRequestFloor: scalingPoint`, the request can't go down that much, so usually nothing happens.
+- **After the merge,** Sartor checks that the requests and the targets are live before the [verification](api-reference.md#verification-after-the-merge) starts. The condition `AutoscalerNotUpdated` warns when only the requests are.
+- **What people change stays.** When somebody edits the target in the open pull request, Sartor writes nothing to it any more, and `Ready` has the reason `ScalingTargetEdited`. Merge or close it then, or set the target back. An autoscaler that is edited in the cluster has to be the same in Git again before anything is converted.
+
+A ScaledObject is changed itself, not the HPA that KEDA makes from it.
+
+#### The file of the autoscaler
+
+Without a setting, Sartor looks for the HPA or ScaledObject in the file at `writeBack.path`. When it is somewhere else, say so. For a workload without a Tailoring, the same field is in the `writeBack` of its [override](policies.md).
+
+```yaml
+writeBack:
+  type: raw
+  repository: "org/repo"
+  path: "apps/my-app/deployment.yaml"
+  autoscaler:
+    path: "apps/my-app/hpa.yaml"
+```
+
+For Helm values, also in a Flux `HelmRelease`, `helmValuePath` is the path of the list of `metrics` or `triggers`. `path` can be left out when it is the same file:
+
+```yaml
+writeBack:
+  type: helm
+  repository: "org/repo"
+  path: "apps/my-app/values.yaml"
+  helmValuePath: "app.resources"
+  autoscaler:
+    helmValuePath: "autoscaling.metrics"
+```
+
+Sartor doesn't guess: when it doesn't find the target there, or can't change it, the workload is sized as with `keep`, and `reason` and `message` of the target say what to do. The file must not be used by another workload, namespace or cluster with other requests, because it would get the same target. Sartor finds other workloads that it knows with the same `autoscaler`, but not ones that it doesn't manage.
+
+#### Charts that only take a percentage
+
+Many charts have a value such as `autoscaling.targetCPUUtilizationPercentage` and no place for a fixed value. Those targets stay as they are, with the reason `PercentageOnly`. To convert them, let the chart take the whole list, and keep the percentage for those who don't set it:
+
+```yaml
+# templates/hpa.yaml
+  metrics:
+    {{- with .Values.autoscaling.metrics }}
+    {{- toYaml . | nindent 4 }}
+    {{- else }}
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+    {{- end }}
+```
+
+Then set `autoscaling.metrics` in the values to the list with the current percentage, and `writeBack.autoscaler.helmValuePath` to `autoscaling.metrics`.
+
+#### Going back
+
+1. Set `utilizationTargets` to `keep`, or remove it. With `convert`, Sartor would propose the change again.
+2. An open pull request gets the percentage back with the next analysis, and requests that fit it.
+3. After a merge, revert the pull request, which restores the percentage and the requests together. Or set the percentage by hand. It refers to the current request, so for the same scaling it is the fixed value divided by the request.
+
+A target that stays fixed keeps working with `keep`. Limits still leave room above it, but the cpu request can go below it again, unless you set `cpuRequestFloor: scalingPoint`.
 
 #### Converting can recommend more
 
@@ -624,6 +695,8 @@ A [policy](policies.md) can set both for many workloads.
 |-------------|--------|-------------------|-------------------|------------------|----------------------|------------------|
 | `1000m` | 60% | `600m` | `201m` | `121m` | `600m` | `600m` |
 | `500m` | 70% | `350m` | `258m` | `181m` | `350m` | `350m` |
+
+**Workloads that were sized with `keep` before:** an open pull request gets the new values, so it can go from `258m` up to `350m` in the example. A merged one isn't undone. When `500m` was lowered to `258m`, pods are added at `181m` since then, and that is what `convert` fixes. To get the earlier scaling back, raise the request first, or set the fixed value by hand. A single container can get a higher request when a target is for the whole pod, but the pod doesn't.
 
 Compare `containers` and `savings` in `autoscaling` of the workload with its recommendation and savings before you turn it on. `cpuRequestFloor: usage` allows a lower request with the same scaling, but pods can then use more cpu than they are guaranteed before others are added.
 
