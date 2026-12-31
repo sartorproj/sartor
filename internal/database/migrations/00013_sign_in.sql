@@ -56,9 +56,11 @@ ALTER TABLE access_rules
     ADD CONSTRAINT access_rules_subject_type_check CHECK (subject_type IN ('apiKey', 'person', 'group')),
     ADD CHECK ((subject_type = 'apiKey') = (subject_provider = ''));
 
--- When a server last noticed that the database was restored from a backup.
 CREATE TABLE sign_in (
     only_row    boolean PRIMARY KEY DEFAULT true CHECK (only_row),
-    restored_at timestamptz
+    -- When a server last noticed that the database was restored from a backup.
+    restored_at timestamptz,
+    -- The key of the signatures in agent_marks. A copy of the database has the same.
+    mark_key    bytea NOT NULL DEFAULT uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid())
 );
 INSERT INTO sign_in DEFAULT VALUES;

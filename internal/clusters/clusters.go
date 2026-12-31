@@ -28,6 +28,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/go-logr/logr"
 	"github.com/jackc/pgx/v5"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -45,6 +46,9 @@ var (
 
 // Store has the clusters in the database.
 type Store struct {
+	// Log is optional.
+	Log logr.Logger
+
 	db *database.DB
 }
 

@@ -46,8 +46,6 @@ const (
 	maxAttempts   = 5
 	attemptPeriod = time.Minute
 	pruneEvery    = time.Hour
-	// restoredPeriod is how long a second agent that notices a restored database changes nothing.
-	restoredPeriod = time.Hour
 
 	// MaxTokens is how many personal tokens somebody can have at once.
 	MaxTokens = 20
@@ -484,32 +482,34 @@ const whyRestored = "The database was restored from a backup"
 // that the database was restored from a backup.
 func EndAll(ctx context.Context, db *database.DB, by actor.Actor, restored bool) (sessions, tokens int64, err error) {
 	err = db.InTx(ctx, func(tx pgx.Tx) (err error) {
-		why := ""
+		details := map[string]any{}
 		if restored {
-			why = whyRestored
+			details["why"] = whyRestored
 			if _, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp()"); err != nil {
 				return err
 			}
 		}
-		sessions, tokens, err = endAll(actor.Into(ctx, by), tx, why)
+		sessions, tokens, err = endAll(actor.Into(ctx, by), tx, details)
 		return err
 	})
 	return sessions, tokens, err
 }
 
-// EndRestored is EndAll after somebody noticed that the database was restored from a
-// backup, which can have sessions and tokens that were ended since, and groups with people who have
-// left. The others who notice it soon after that change nothing.
-func EndRestored(ctx context.Context, tx pgx.Tx) error {
-	tag, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = now() WHERE restored_at IS NULL OR restored_at < now() - $1::interval", restoredPeriod)
+// EndRestored is EndAll after the agent of cluster has proved that the database was restored
+// from a backup: it has something that the database gave it at the time issued and has lost.
+// The backup can have sessions and tokens that were ended since, and groups with people who have
+// left. It does nothing, and returns false, if a restore was noticed since then.
+func EndRestored(ctx context.Context, tx pgx.Tx, cluster string, issued time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp() WHERE restored_at IS NULL OR restored_at < $1", issued)
 	if err != nil || tag.RowsAffected() == 0 {
-		return err
+		return false, err
 	}
-	_, _, err = endAll(ctx, tx, whyRestored)
-	return err
+	_, _, err = endAll(ctx, tx, map[string]any{"why": whyRestored, "noticedBy": cluster})
+	return err == nil, err
 }
 
-func endAll(ctx context.Context, tx pgx.Tx, why string) (sessions, tokens int64, err error) {
+// endAll adds to details how many there were.
+func endAll(ctx context.Context, tx pgx.Tx, details map[string]any) (sessions, tokens int64, err error) {
 	if _, err := tx.Exec(ctx, "UPDATE sign_in SET ended_at = clock_timestamp()"); err != nil {
 		return 0, 0, err
 	}
@@ -525,10 +525,7 @@ func endAll(ctx context.Context, tx pgx.Tx, why string) (sessions, tokens int64,
 	if sessions+tokens == 0 {
 		return 0, 0, nil
 	}
-	details := map[string]any{"sessions": sessions, "personalTokens": tokens}
-	if why != "" {
-		details["why"] = why
-	}
+	details["sessions"], details["personalTokens"] = sessions, tokens
 	return sessions, tokens, audit.Record(ctx, tx, audit.Event{Action: audit.SessionEndAll, Object: audit.Object{Type: audit.TypeSession}, Details: details})
 }
 

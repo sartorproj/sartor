@@ -173,7 +173,10 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) any {
 
 // SignAs returns a JWT with this type in its header.
 func SignAs(kind string, key *rsa.PrivateKey, kid string, claims map[string]any) string {
-	options := (&jose.SignerOptions{}).WithType(jose.ContentType(kind)).WithHeader("kid", kid)
+	options := (&jose.SignerOptions{}).WithHeader("kid", kid)
+	if kind != "" {
+		options = options.WithType(jose.ContentType(kind))
+	}
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, options)
 	if err != nil {
 		panic(err)
