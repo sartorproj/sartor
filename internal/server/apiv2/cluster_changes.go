@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sartorproj/sartor/internal/clusterchanges"
+	"github.com/sartorproj/sartor/internal/database"
 )
 
 // recordedByDefault is how far back changes are listed without since.
@@ -76,11 +77,16 @@ func (h *handler) ListClusterChanges(ctx context.Context, r ListClusterChangesRe
 	if h.Database == nil {
 		return nil, needsDatabase("Recorded changes of the clusters")
 	}
-	changes, err := clusterchanges.List(ctx, h.Database, q)
-	if err != nil {
-		return nil, err
-	}
-	gaps, err := clusterchanges.Gaps(ctx, h.Database, q, h.Cluster, now)
+	var changes []clusterchanges.Change
+	var gaps []clusterchanges.Gap
+	// What an agent sends in between could be missing in both.
+	err = h.Database.InSnapshot(ctx, func(db database.Reader) (err error) {
+		if changes, err = clusterchanges.List(ctx, db, q); err != nil {
+			return err
+		}
+		gaps, err = clusterchanges.Gaps(ctx, db, q, h.Cluster, now)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

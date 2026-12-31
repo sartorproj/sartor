@@ -43,20 +43,20 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
+	"github.com/sartorproj/sartor/internal/metrics/datadog"
 	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // What isn't there yet says so, and isn't in the features of the server.
 func TestNotYet(t *testing.T) {
 	c := newTesterWithKey(t, Options{Database: databasetest.New(t)}, atelier(prometheus(t)))
 	for _, path := range []string{
-		"/alerts", "/alerts/a", "/alerts/a/evidence", "/incidents", "/incidents/a",
-		"/alert-routes", "/alert-routes/a", "/messages", "/promotions", "/promotion-stages",
-		"/alerts?state=firing&state=lost&severity=critical&since=2026-01-02T03:04:05Z&kind=Deployment&name=web",
+		"/alerts/a/evidence",
+		"/alert-routes", "/alert-routes/a", "/promotions", "/promotion-stages",
 	} {
 		c.problem(path, http.StatusNotImplemented, auth.CodeInternal)
 	}
-	c.problem("/alerts?state=on", http.StatusBadRequest, auth.CodeInvalidParameter)
 	c.problem("/cluster-changes?status=x", http.StatusBadRequest, auth.CodeInvalidParameter)
 	for _, r := range [][3]string{
 		{http.MethodPost, "/alerts/a/fix", `{"version": "x"}`},
@@ -74,9 +74,9 @@ func TestAlertReceivers_NeedNoKey(t *testing.T) {
 	c := newTester(t, Options{Database: db})
 	newKey(t, db, "admin")
 	c.problem("/alerts", http.StatusUnauthorized, auth.CodeKeyRequired)
-	for _, body := range []string{"{}", "not JSON", strings.Repeat("x", maxBody+1)} {
+	for _, body := range []string{"{}", "not JSON", strings.Repeat("x", maxDelivery+1)} {
 		rec := c.sendBody(http.MethodPost, "/alert-receivers/alertmanager", body)
-		c.problemOf(rec, "/alert-receivers/alertmanager", http.StatusNotImplemented, auth.CodeInternal)
+		c.problemOf(rec, "/alert-receivers/alertmanager", http.StatusNotFound, auth.CodeNotFound)
 	}
 	for _, r := range [][2]string{
 		{http.MethodGet, "/alert-receivers/alertmanager"},
@@ -92,18 +92,6 @@ func TestAlertReceivers_NeedNoKey(t *testing.T) {
 		rec := c.send(r[0], r[1])
 		assert.Equal(t, http.StatusUnauthorized, rec.Code, r)
 	}
-}
-
-func TestAlertReceivers_LimitOfTheBody(t *testing.T) {
-	h := newHandler(Options{})
-	r := httptest.NewRequest(http.MethodPost, auth.PathReceivers+"a", nil)
-	rec := httptest.NewRecorder()
-	h.routes().ServeHTTP(rec, r)
-	assert.Equal(t, http.StatusNotImplemented, rec.Code)
-	rec = httptest.NewRecorder()
-	h.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, auth.PathReceivers+"a", nil))
-	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
-	assert.Equal(t, "POST", rec.Header().Get("Allow"))
 }
 
 // tool is an integration for tests. passive ones only receive something.
@@ -182,7 +170,7 @@ func TestIntegrations_NothingSetUp(t *testing.T) {
 		}
 		c.problemOf(c.send(http.MethodPost, "/integrations/"+i.ID+"/test"), i.ID, http.StatusConflict, auth.CodeNotTestable)
 	}
-	assert.Equal(t, []string{"clickhouse", "kargo", "prometheus"}, ids)
+	assert.Equal(t, []string{"clickhouse", "datadog", "kargo", "prometheus"}, ids)
 	c.problem("/integrations/other", http.StatusNotFound, auth.CodeNotFound)
 	c.problemOf(c.send(http.MethodPost, "/integrations/other/test"), "/integrations/other/test", http.StatusNotFound, auth.CodeNotFound)
 	rec := c.send(http.MethodPost, "/integrations")
@@ -337,7 +325,7 @@ func TestIntegrations_MetricsAndMore(t *testing.T) {
 			c := newTesterWithKey(t, Options{Integrations: tools(nil, map[string]*tool{"clickhouse": test.tool})}, click(test.url))
 			var list IntegrationList
 			c.get("/integrations", &list)
-			assert.Len(t, list.Items, 4)
+			assert.Len(t, list.Items, 5)
 			i := c.integration("clickhouse")
 			assert.Equal(t, both, i.Kinds)
 			assert.Equal(t, byEnvironment, i.ConfiguredBy)
@@ -374,6 +362,45 @@ func TestIntegrations_MetricsAndMore(t *testing.T) {
 		assert.Equal(t, "More", i.Name)
 		assert.Equal(t, both, i.Kinds)
 	})
+}
+
+func TestIntegrations_Datadog(t *testing.T) {
+	at := metav1.NewTime(newest)
+	a := &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	a.Spec.MetricsSource = &autoscalingv1alpha1.MetricsSourceConfig{
+		Type: autoscalingv1alpha1.MetricsSourceDatadog, Datadog: &autoscalingv1alpha1.DatadogConfig{Site: "datadoghq.eu"},
+	}
+	a.Status.MetricsSourceType, a.Status.MetricsSourceConnected = autoscalingv1alpha1.MetricsSourceDatadog, true
+	a.Status.LastMetricsSourceCheck = &at
+	for name, test := range map[string]struct {
+		settings map[string]string
+		by       string
+		state    IntegrationState
+		set      int
+	}{
+		"metrics": {nil, byAtelier, IntegrationConnected, 1},
+		"metrics and logs": {map[string]string{
+			"SARTOR_DATADOG_SITE": "datadoghq.eu", "SARTOR_DATADOG_API_KEY": "invented-api", "SARTOR_DATADOG_APP_KEY": "invented-app",
+		}, byEnvironment, IntegrationNotChecked, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := integration.Load([]integration.Provider{datadog.Provider}, func(name string) (string, bool) { v, ok := test.settings[name]; return v, ok }, integration.Deps{})
+			c := newTesterWithKey(t, Options{Integrations: checks.New(set, nil, logr.Discard())}, a.DeepCopy())
+			i := c.integration("datadog")
+			assert.Equal(t, test.state, i.State)
+			assert.EqualValues(t, test.by, i.ConfiguredBy)
+			assert.Equal(t, []IntegrationKind{IntegrationLogs, IntegrationMetrics}, i.Kinds)
+			assert.True(t, i.Testable)
+			count := 0
+			for _, s := range i.Settings {
+				if s.Set {
+					count++
+				}
+			}
+			assert.Equal(t, test.set, count)
+		})
+	}
+	assert.Equal(t, new(true), service.MetricsSourceSummaryOf(a).Connected)
 }
 
 func TestIntegrationEntry_CheckedAt(t *testing.T) {

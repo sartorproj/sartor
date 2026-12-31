@@ -53,6 +53,8 @@ type watches struct {
 	next    http.RoundTripper
 	kind    string
 	refused atomic.Bool
+	// failed is how many watches were refused.
+	failed  atomic.Int32
 	expired atomic.Int32
 }
 
@@ -62,6 +64,7 @@ func (w *watches) RoundTrip(q *http.Request) (*http.Response, error) {
 		return w.next.RoundTrip(q)
 	}
 	if w.refused.Load() {
+		w.failed.Add(1)
 		return &http.Response{StatusCode: http.StatusTooManyRequests, Status: "429", Header: http.Header{}, Body: io.NopCloser(strings.NewReader("busy")), Request: q}, nil
 	}
 	q = q.Clone(q.Context())
@@ -150,33 +153,28 @@ func TestRecorder_QuietClusterHasNoGaps(t *testing.T) {
 func TestRecorder_GapUntilWatchWorks(t *testing.T) {
 	r, w := startCluster(t, "nodes", map[string]string{"watch-cache": "false"})
 	w.refused.Store(true)
-	require.Eventually(t, func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		for _, w := range r.watches {
-			if w.collector.Kind == kindNode {
-				return !w.broken.IsZero()
-			}
-		}
-		return false
-	}, 30*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { return w.failed.Load() > 0 }, 30*time.Second, 5*time.Millisecond)
 	began := time.Now()
 	time.Sleep(6 * time.Second)
+	ended := time.Now()
 	w.refused.Store(false)
 	var gap *agentv1.RecordingGap
 	require.Eventually(t, func() bool {
 		batch, _ := r.Next(1<<20, 1)
-		if len(batch.GetGaps()) == 0 {
-			return false
+		for _, g := range batch.GetGaps() {
+			// There can be short ones from before, because versions are forgotten so soon.
+			if g.GetTo() != nil && g.GetTo().AsTime().After(ended) {
+				gap = g
+				return true
+			}
 		}
-		gap = batch.GetGaps()[0]
-		return true
+		return false
 	}, time.Minute, 50*time.Millisecond)
 	assert.Positive(t, w.expired.Load(), "the watch was accepted before it turned out to be too old")
 	assert.Equal(t, []agentv1.ChangeKind{node}, gap.GetKinds())
-	require.NotNil(t, gap.GetTo())
-	assert.WithinDuration(t, began, gap.GetFrom().AsTime(), time.Second, "since the first watch that failed")
-	assert.Greater(t, gap.GetTo().AsTime().Sub(gap.GetFrom().AsTime()), 5*time.Second)
+	from := gap.GetFrom().AsTime()
+	assert.False(t, from.After(began), "since the first watch that failed")
+	assert.WithinDuration(t, began, from, 10*time.Second, "or the one before it, if that never worked")
 }
 
 const (

@@ -62,7 +62,28 @@ type workload struct {
 	rolledOut []field
 	// rolling is the revision that is being rolled out, or empty.
 	rolling string
+	// ruledBy is the version of the ControllerRevision that began it, or empty.
+	ruledBy string
 	late    bool
+}
+
+// early is the rollout of a workload that wasn't seen yet, because its ControllerRevision
+// came first.
+type early struct {
+	*workload
+	uid types.UID
+	at  time.Time
+}
+
+// waitFor is how long a rollout waits for its workload.
+const waitFor = time.Hour
+
+// join gives a workload that is seen for the first time the rollout that waits for it.
+func (r *Recorder) join(k agentlink.Key, o *unstructured.Unstructured, w *workload) {
+	if first, ok := r.waiting[k]; ok && first.uid == o.GetUID() {
+		w.rolledOut, w.rolling, w.ruledBy = first.rolledOut, first.rolling, first.ruledBy
+	}
+	delete(r.waiting, k)
 }
 
 type workloads struct {
@@ -117,7 +138,7 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 		if !live {
 			// The end of a rollout that goes on is still to come.
 			updated, _, _ := unstructured.NestedInt64(o.Object, "status", "updatedReplicas")
-			if all, _, _ := unstructured.NestedInt64(o.Object, "status", "replicas"); k.Kind == kindDeployment && all > updated {
+			if all, _, _ := unstructured.NestedInt64(o.Object, "status", "replicas"); k.Kind == kindDeployment && (all > updated || unfinished(o)) {
 				next.rolling = next.revision
 			}
 			// The images can be those of a rollout that has not started yet. Which ones it
@@ -126,9 +147,14 @@ func (w workloads) seen(o *unstructured.Unstructured, live bool) {
 			if paused, _, _ := unstructured.NestedBool(o.Object, "spec", "paused"); paused || observed < o.GetGeneration() {
 				next.rolledOut = nil
 			}
+			w.join(k, o, next)
+			if next.ruledBy != "" {
+				w.progress(k, o, next)
+			}
 			return
 		}
 		next.rolledOut = nil
+		w.join(k, o, next)
 		c := changeOf(spec, w.timeOf(o.GetCreationTimestamp().Time), k, &k)
 		c.Reason, c.Manager = reasonCreated, manager
 		w.put(c)
@@ -303,6 +329,11 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 	if w.rolling == "" || number("status", "observedGeneration") < o.GetGeneration() {
 		return
 	}
+	// The controller makes the revision before it writes the status of the rollout, and
+	// they are watched on their own. In an older object everything can still be ready.
+	if w.ruledBy != "" && !newer(o.GetResourceVersion(), w.ruledBy) {
+		return
+	}
 	wanted, done, message := number("spec", "replicas"), false, ""
 	switch k.Kind {
 	case kindDeployment:
@@ -340,6 +371,16 @@ func (r *Recorder) progress(k agentlink.Key, o *unstructured.Unstructured, w *wo
 	}
 }
 
+// unfinished tells whether a Deployment is in a rollout. Its pods can also be unavailable
+// long after one, and then the reason is still that of its end.
+func unfinished(o *unstructured.Unstructured) bool {
+	switch conditionOf(o, "Progressing")["reason"] {
+	case "NewReplicaSetCreated", "FoundNewReplicaSet", "ReplicaSetUpdated", "ReplicaSetCreateError", deadlineExceeded:
+		return true
+	}
+	return false
+}
+
 func conditionOf(o *unstructured.Unstructured, name string) map[string]any {
 	list, _, _ := unstructured.NestedSlice(o.Object, "status", "conditions")
 	for _, item := range list {
@@ -374,9 +415,14 @@ func (w revisions) seen(o *unstructured.Unstructured, live bool) {
 	of := w.workloads[owner]
 	if of == nil {
 		of = &workload{}
+		if first, ok := w.waiting[owner]; ok && first.uid == uid {
+			of = first.workload
+		}
+		w.waiting[owner] = early{of, uid, w.now()}
 	}
 	images := imagesOf(w.hasher.fieldsOf(owner.Kind, "spec", mapAt(o.Object, "data", "spec")))
 	w.rollout(owner, uid, of, strconv.FormatInt(revision, 10), images, w.now())
+	of.ruledBy = o.GetResourceVersion()
 }
 
 func mapAt(o map[string]any, path ...string) map[string]any {

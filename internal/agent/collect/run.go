@@ -123,12 +123,13 @@ func (r *Runner) read(ctx context.Context, c *Collector) agentv1.CollectorState 
 		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			o.FieldSelector = c.selector
-			w, err := resource.Watch(ctx, o)
-			switch {
-			case c.observer == nil || o.SendInitialEvents != nil:
-			case err != nil:
+			observed := c.observer != nil && o.SendInitialEvents == nil
+			if observed {
+				// The last one ended, and it can take long until the API server answers.
 				c.observer.Watching(false)
-			default:
+			}
+			w, err := resource.Watch(ctx, o)
+			if observed && err == nil {
 				w = prove(w, r.Quiet, func() { c.observer.Watching(true) })
 			}
 			return w, err

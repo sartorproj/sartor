@@ -62,7 +62,7 @@ With `--record-changes`, the agent records what changes in the cluster, whoever 
 | Nodes | When one came, went, was cordoned, or has a problem |
 | ConfigMaps, only with `--record-config` | Name, and which keys changed. Never a value |
 
-Values of environment variables, commands, their arguments and their output are never sent, also not from warnings of Kubernetes, and the agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
+Values of environment variables, commands, their arguments and their output are never sent, also not from warnings of Kubernetes. The exception is text that an admission policy or a webhook writes into a warning itself, such as why it refused something: the agent can't tell what of it is a value, so it can be sent unless it looks like a credential. The agent never reads Secrets. A warning can have the name of one, such as when it doesn't exist. Only who can see the namespace, or the whole cluster for nodes, gets it from the API. When a workload uses another Secret, that is a changed field of the workload. Who changed something is the name of the program, such as `argocd-controller`, and never a person.
 
 To turn it on, apply the permissions, and then add `--record-changes` to the arguments of the agent, and `--record-config` if you want that too:
 
@@ -93,6 +93,7 @@ The content of ConfigMaps doesn't stay in memory: the agent reads them 10 at a t
 | `watchFailed` | The agent ran, but got no changes from Kubernetes for some time. For warnings, only after 30 minutes, because Kubernetes keeps them for an hour |
 | `forbidden` | The agent lacks the permission |
 | `bufferFull` | The agent was away from the server for so long that it had to drop some. It keeps 5,000 changes or 8 MiB, and drops warnings of Kubernetes first |
+| `refused` | The database couldn't store them, for example because a name is far too long |
 | `expired` | Too old, or too many. `types` names what was deleted because there was too much |
 
 After a start, the agent finds the rollouts it missed by the ReplicaSets and ControllerRevisions that they left, for up to 7 days. They have `backfilled`, and the time stays a gap: other changes leave nothing behind, and neither does a workload that is gone.

@@ -38,6 +38,10 @@ func textOf(message string) string {
 		message = strings.ToValidUTF8(message[:8<<10], "")
 	}
 	message, _ = redact.Log(message)
+	return limitText(message)
+}
+
+func limitText(message string) string {
 	if len(message) <= maxText {
 		return message
 	}
@@ -64,7 +68,7 @@ var (
 		`Error: (?:ErrImagePull|ImagePullBackOff|ErrImageNeverPull|InvalidImageName|ImageInspectError|RegistryUnavailable|SignatureValidationFailed)`,
 		`Error: container has runAsNonRoot and image will run as root \(pod: "[-a-z0-9._()]{1,350}", container: ` + nameRE + `\)`,
 		`MountVolume\.SetUp failed for volume "` + nameRE + `" : (?:secret|configmap) "` + nameRE + `" not found`,
-		`MountVolume\.SetUp failed for volume "` + nameRE + `" : references non-existent (?:secret|config) key: ` + keyRE,
+		`MountVolume\.SetUp failed for volume "` + nameRE + `" : (?:(?:secret|configmap) )?references non-existent (?:secret|config) key: ` + keyRE,
 		`MountVolume\.SetUp failed for volume "` + nameRE + `" : failed to sync (?:secret|configmap) cache: timed out waiting for the condition`,
 		`MountVolume\.SetUp failed for volume "` + nameRE + `" : object "` + nameRE + `"/"` + nameRE + `" not registered`,
 		`Unable to attach or mount volumes: unmounted volumes=` + listRE + `, unattached volumes=` + listRE + `(?:, failed to process volumes=` + listRE + `)?: ` +
@@ -112,7 +116,7 @@ func warningOf(reason, message string, kubelet bool) string {
 	case kubelet && !pull && !slices.Contains(ofKubelet, reason),
 		!kubelet && riskyRE.MatchString(message),
 		slices.Contains([]string{"Unhealthy", "ProbeWarning", "FailedPostStartHook", "FailedPreStopHook"}, reason):
-		return knownParts(message)
+		return limitText(knownParts(message))
 	}
 	return textOf(message)
 }

@@ -28,7 +28,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
+	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/apikey"
@@ -37,6 +39,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/visible"
 )
 
 // addAgent adds a cluster with an agent that has these capabilities.
@@ -360,4 +363,132 @@ func TestClusterChanges_StillToCome(t *testing.T) {
 	batch(ago(500), &now, held)
 	batch(nil, &now)
 	assert.Equal(t, []string{"east agentAway 60-0", "east off 0-"}, gaps(), "it was turned off before that")
+}
+
+// What was deleted last is missing too when it is the first that was asked for.
+func TestClusterChanges_GapHasItsLastChange(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db})
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	id := addAgent(t, db, "east", agentlink.CapabilityChanges)
+	since := now.Add(-10 * time.Hour)
+	at := now.Add(-2 * time.Hour)
+	save(t, db, id, clusterchanges.Batch{Since: &since, Received: now, Changes: []clusterchanges.Change{
+		recordedChange(clusterchanges.Spec, "shop", "old", at), recordedChange(clusterchanges.Spec, "shop", "new", now.Add(-time.Hour)),
+	}})
+	job := clusterchanges.JobFor(1, 1)
+	run := job.Run
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	job.Run = func(ctx context.Context, lease *jobs.Lease) error {
+		defer cancel()
+		assert.NoError(t, run(ctx, lease))
+		return nil
+	}
+	jobs.NewRunner(db, logr.Discard()).Run(ctx, job)
+	gaps := func(since time.Time) []string {
+		var l ClusterChangeList
+		c.get("/cluster-changes?cluster=east&since="+since.Format(time.RFC3339Nano), &l)
+		return gapsOf(l, now)
+	}
+	assert.Equal(t, []string{"east expired -120"}, gaps(at))
+	assert.Empty(t, gaps(at.Add(time.Millisecond)))
+
+	lost := timestamppb.New(now.Add(-30 * time.Minute))
+	b := clusterchanges.BatchOf(&agentv1.ChangeBatch{RecordingSince: timestamppb.New(since), Dropped: 1, DroppedFrom: lost, DroppedTo: lost}, now)
+	save(t, db, id, b)
+	save(t, db, id, b)
+	assert.Equal(t, []string{"east bufferFull -30"}, gaps(lost.AsTime()))
+}
+
+// An agent whose clock is ahead sends a gap again until the server confirms it.
+func TestClusterChanges_GapOfAClockAhead(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	since := now.Add(-10 * time.Hour)
+	for _, ahead := range []time.Duration{time.Second, time.Minute, time.Hour} {
+		t.Run(ahead.String(), func(t *testing.T) {
+			db := databasetest.New(t)
+			id := addAgent(t, db, "east", agentlink.CapabilityChanges)
+			batch := func(received time.Time, gaps ...clusterchanges.Unwatched) {
+				t.Helper()
+				save(t, db, id, clusterchanges.Batch{Since: &since, Received: received, Gaps: gaps})
+			}
+			// gap is one that really was from and to so long after now.
+			gap := func(from, to time.Duration) clusterchanges.Unwatched {
+				g := clusterchanges.Unwatched{From: now.Add(from + ahead), Kinds: []clusterchanges.Kind{clusterchanges.Node}, Reason: "watchFailed"}
+				if to != 0 {
+					end := now.Add(to + ahead)
+					g.To = &end
+				}
+				return g
+			}
+			stored := func() (out []string) {
+				t.Helper()
+				require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error {
+					var from time.Time
+					var to *time.Time
+					if err := rows.Scan(&from, &to); err != nil {
+						return err
+					}
+					s := fmt.Sprint(from.Sub(now), " ")
+					if to != nil {
+						s += fmt.Sprint(to.Sub(now))
+					}
+					out = append(out, s)
+					return nil
+				}, "SELECT from_at, to_at FROM recorder_gaps WHERE cluster_id = $1 AND kinds <> '{}' ORDER BY from_at", id))
+				return out
+			}
+			batch(now)
+			at := func(ms int) time.Duration { return time.Duration(ms) * time.Millisecond }
+			closed := gap(at(100), at(400))
+			batch(now.Add(at(400)), closed)
+			batch(now.Add(at(450)), closed)
+			if ahead <= time.Minute {
+				batch(now.Add(2*time.Minute), closed)
+			}
+			assert.Equal(t, []string{"100ms 400ms"}, stored(), "once, also when its time isn't in the future any more")
+
+			second := gap(at(500), at(700))
+			batch(now.Add(at(700)), closed, second)
+			batch(now.Add(at(750)), closed, second)
+			assert.Equal(t, []string{"100ms 400ms", "500ms 700ms"}, stored(), "another one is kept")
+
+			batch(now.Add(at(810)), gap(at(800), 0))
+			batch(now.Add(at(820)), gap(at(800), 0))
+			batch(now.Add(at(900)), gap(at(800), at(900)))
+			batch(now.Add(at(950)), gap(at(800), at(900)))
+			assert.Equal(t, []string{"100ms 400ms", "500ms 700ms", "800ms 900ms"}, stored())
+		})
+	}
+}
+
+// An agent can send what is late while somebody reads.
+func TestClusterChanges_ReadsOneState(t *testing.T) {
+	db := databasetest.New(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ago := func(minutes int) *time.Time { at := now.Add(-time.Duration(minutes) * time.Minute); return &at }
+	id := addAgent(t, db, "east", agentlink.CapabilityChanges)
+	held := clusterchanges.Unwatched{From: *ago(60), Kinds: []clusterchanges.Kind{clusterchanges.Spec}, Reason: "pending"}
+	save(t, db, id, clusterchanges.Batch{Since: ago(500), Received: *ago(50), Gaps: []clusterchanges.Unwatched{held}})
+	q := clusterchanges.Query{Scope: visible.Everything(), Clusters: []string{"east"}, Since: *ago(100), Before: now, Limit: 10}
+	read := func(between func()) (changes []clusterchanges.Change, gaps []clusterchanges.Gap) {
+		require.NoError(t, db.InSnapshot(t.Context(), func(db database.Reader) (err error) {
+			if changes, err = clusterchanges.List(t.Context(), db, q); err != nil {
+				return err
+			}
+			between()
+			gaps, err = clusterchanges.Gaps(t.Context(), db, q, "", now)
+			return err
+		}))
+		return changes, gaps
+	}
+	changes, gaps := read(func() {
+		save(t, db, id, clusterchanges.Batch{Since: ago(500), Received: now, Changes: []clusterchanges.Change{recordedChange(clusterchanges.Spec, "shop", "web", *ago(60))}})
+	})
+	assert.Empty(t, changes)
+	assert.Len(t, gaps, 2, "the change isn't there, so it is missing")
+	changes, gaps = read(func() {})
+	assert.Len(t, changes, 1)
+	assert.Empty(t, gaps)
 }

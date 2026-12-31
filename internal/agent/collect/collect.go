@@ -104,8 +104,8 @@ type Observer interface {
 	Deleted(agentlink.Key)
 	// Listed is called after everything was listed. What isn't in there is gone.
 	Listed(there map[agentlink.Key]bool)
-	// Watching is called with true when a watch goes on where the last one ended, and
-	// with false when it couldn't, or ended for good. The API server accepts a watch before
+	// Watching is called with false when a watch ended, and before every new one, and with
+	// true when that goes on where the last one ended. The API server accepts a watch before
 	// it finds out that it can't go on from there, so true comes a little later.
 	Watching(ok bool)
 }

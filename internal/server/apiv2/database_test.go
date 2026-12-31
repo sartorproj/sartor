@@ -56,8 +56,9 @@ func TestHistoryInTheDatabase(t *testing.T) {
 	var info ServerInfo
 	c.get("/server-info", &info)
 	assert.Equal(t, DatabaseReady, info.Database)
-	require.Len(t, info.Missing, 4)
-	assert.Equal(t, "agents", info.Missing[0].Feature)
+	require.Len(t, info.Missing, 6)
+	assert.Equal(t, "signIn", info.Missing[0].Feature)
+	assert.Equal(t, "agents", info.Missing[1].Feature)
 
 	var past History
 	c.get(webPath+"/history", &past)
@@ -275,7 +276,7 @@ func TestLimitedKey(t *testing.T) {
 	only := &[]string{"east", "empty"}
 	assert.Equal(t, Caller{
 		Role: "viewer", Authenticated: true, Clusters: only, Grants: []Grant{{Role: access.Viewer, Clusters: only}},
-		Subject: &CallerSubject{Type: "apiKey", ID: &made.ID, Name: "east"},
+		Subject: &CallerSubject{Type: "apiKey", ID: &made.ID, Name: "east"}, Credential: new("apiKey"),
 	}, info.Caller)
 	var clusters ClusterList
 	c.get("/clusters", &clusters, key...)

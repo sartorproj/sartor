@@ -242,14 +242,15 @@ func (i *Interceptor) HandleOOMEvent(ctx context.Context, event OOMEvent) (*Patc
 		return skipped("Unable to calculate new memory limit"), nil
 	}
 
-	if err := i.patchWorkload(ctx, obj, podSpec, event, newLimit); err != nil {
+	changed, err := i.patchWorkload(ctx, obj, podSpec, event, newLimit)
+	if err != nil {
 		return &PatchResult{
 			Success: false,
 			Message: fmt.Sprintf("Failed to patch workload: %v", err),
 		}, err
 	}
 
-	if i.config.Patched != nil {
+	if changed && i.config.Patched != nil {
 		i.config.Patched(event, newLimit)
 	}
 
@@ -321,8 +322,9 @@ func (i *Interceptor) calculateNewMemoryLimit(current *resource.Quantity) *resou
 }
 
 // patchWorkload raises the container's memory limit (and memory request, if
-// set) in the workload's pod template and records the patch in annotations.
-func (i *Interceptor) patchWorkload(ctx context.Context, obj client.Object, podSpec *corev1.PodSpec, event OOMEvent, newLimit *resource.Quantity) error {
+// set) in the workload's pod template and records the patch in annotations. It
+// returns whether the limit is another one now.
+func (i *Interceptor) patchWorkload(ctx context.Context, obj client.Object, podSpec *corev1.PodSpec, event OOMEvent, newLimit *resource.Quantity) (changed bool, err error) {
 	for idx := range podSpec.Containers {
 		c := &podSpec.Containers[idx]
 		if c.Name != event.ContainerName {
@@ -331,6 +333,8 @@ func (i *Interceptor) patchWorkload(ctx context.Context, obj client.Object, podS
 		if c.Resources.Limits == nil {
 			c.Resources.Limits = make(corev1.ResourceList)
 		}
+		before, limited := c.Resources.Limits[corev1.ResourceMemory]
+		changed = !limited || before.Cmp(*newLimit) != 0
 		c.Resources.Limits[corev1.ResourceMemory] = *newLimit
 		if _, ok := c.Resources.Requests[corev1.ResourceMemory]; ok {
 			// Set requests to match limits for OOM scenarios
@@ -350,9 +354,9 @@ func (i *Interceptor) patchWorkload(ctx context.Context, obj client.Object, podS
 	obj.SetAnnotations(annotations)
 
 	if err := i.client.Update(ctx, obj); err != nil {
-		return fmt.Errorf("failed to update %s: %w", event.OwnerKind, err)
+		return false, fmt.Errorf("failed to update %s: %w", event.OwnerKind, err)
 	}
-	return nil
+	return changed, nil
 }
 
 // findTailoring returns the Tailoring targeting the event's workload, or nil.

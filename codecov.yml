@@ -10,3 +10,4 @@ ignore:
   - internal/httptransport/redirecttest
   - internal/metrics/metricstest
   - internal/server/apiv2/openapi.gen.go
+  - internal/signin/signintest

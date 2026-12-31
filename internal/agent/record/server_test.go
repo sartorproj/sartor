@@ -189,7 +189,7 @@ func TestServer_ClockOfAgentIsAhead(t *testing.T) {
 	batch, _ = r.Next(1<<20, 5)
 	s.store(batch, now)
 	_, gaps = s.known(now)
-	assert.Equal(t, []string{"12:10:00-12:30:00 watchFailed [node]"}, gaps)
+	assert.Equal(t, []string{"11:59:59-12:30:00 watchFailed [node]"}, gaps, "as long as it really was, with the last millisecond")
 }
 
 func TestServer_ClockOfAgentIsSetBack(t *testing.T) {
