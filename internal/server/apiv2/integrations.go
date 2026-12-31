@@ -171,6 +171,9 @@ func (h *handler) integrations(ctx context.Context) ([]integrationEntry, error) 
 	var all []integrationEntry
 	for _, c := range h.Integrations.All() {
 		i := configured(c, results[c.Descriptor.ID])
+		if err := h.checkReceiver(ctx, &i); err != nil {
+			return nil, err
+		}
 		all = append(all, integrationEntry{own: &i})
 	}
 
@@ -204,6 +207,18 @@ func (h *handler) integrations(ctx context.Context) ([]integrationEntry, error) 
 		return cmp.Or(strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name)), strings.Compare(x.ID, y.ID))
 	})
 	return all, nil
+}
+
+// checkReceiver adds what only the database knows about the settings of a receiver.
+func (h *handler) checkReceiver(ctx context.Context, i *IntegrationStatus) error {
+	if h.Alerts == nil || i.State == IntegrationFailed {
+		return nil
+	}
+	problem, err := h.Alerts.Problem(ctx, i.ID)
+	if err == nil && problem != "" {
+		i.State, i.Message = IntegrationFailed, &problem
+	}
+	return err
 }
 
 func configured(c integration.Configured, r checks.Result) IntegrationStatus {

@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -44,6 +45,7 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/messages"
@@ -206,6 +208,7 @@ func main() {
 		os.Exit(1)
 	}
 	integrations := wireIntegrations(webhookNetworks, db, setupLog)
+	received := receivedAlerts(db, integrations.Set, targetKinds)
 	agentServer, err := agentSettings.start(db, ctrl.Log)
 	if err != nil {
 		setupLog.Error(err, "unable to accept agents")
@@ -230,7 +233,8 @@ func main() {
 			settings := func() map[string]any { return withSignIn(setOptions(flag.CommandLine), people) }
 			atStart := func(ctx context.Context) error { return auditing.start(ctx, db, auditLog, settings()) }
 			go watchSignIn(background, people, db, settings)
-			kinds := append(auditing.jobs(os.Stdout), recorder.Job(), sender.Job(), signin.Prune())
+			kinds := append(auditing.jobs(os.Stdout),
+				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(), signin.Prune())
 			kinds = append(kinds, messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()...)
 			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, atStart, kinds...)
 			if err != nil {
@@ -245,7 +249,7 @@ func main() {
 	handler := &swapHandler{}
 	options := handlerOptions{
 		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName, trustedProxies: auditing.trustedProxies,
-		integrations: integrations,
+		integrations: integrations, alerts: received,
 	}
 	if db != nil {
 		options.useDatabase(db, auditLog, webhookStore)
@@ -309,6 +313,14 @@ func main() {
 	setupLog.Info("server stopped")
 }
 
+// receivedAlerts returns nil without a database.
+func receivedAlerts(db *database.DB, integrations *integration.Set, kinds *targetkind.Registry) *alerts.Alerts {
+	if db == nil {
+		return nil
+	}
+	return alerts.New(alerts.Options{DB: db, Integrations: integrations, TargetKinds: kinds, Log: setupLog})
+}
+
 func parseOrigins(allowed string, enable bool) []string {
 	origins := api.ParseOrigins(allowed)
 	if enable && len(origins) == 0 {
@@ -365,6 +377,8 @@ type handlerOptions struct {
 	webhooks *webhook.Store
 	// integrations is nil in tests without any.
 	integrations *checks.Checks
+	// alerts is nil without a database.
+	alerts *alerts.Alerts
 	// agents are the clusters with an agent, or nil if none can connect. What
 	// they sent is not for everybody, so an API key is always needed then.
 	agents      *clusters.Store
@@ -448,7 +462,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
-		Integrations: opts.integrations, SecretKeys: len(opts.apiKeys) > 0, SignIn: opts.signIn,
+		Integrations: opts.integrations, Alerts: opts.alerts, SecretKeys: len(opts.apiKeys) > 0, SignIn: opts.signIn,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)

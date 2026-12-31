@@ -63,8 +63,9 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | `change.opening` | With `--enable-git-writeback`, the server is about to open a pull or merge request. `operationId` is the id of the change, as in the `change.opened` that follows |
 | `change.opened`, `change.reopened`, `change.merged`, `change.closed` | This happened to a pull or merge request of Sartor |
 | `change.verified`, `change.regressed`, `change.inconclusive` | This was seen after it was merged |
+| `alert.fired`, `alert.resolved` | An [alert](alertmanager.md) began or ended, or began again. The actor is Sartor, and `id` of the object is that of the alert. `details` has the `receiver`, `title`, `severity`, `state` and `generation`. When it wasn't resolved but only isn't reported any more, `state` is `lost`. There is a second `alert.fired` with the same `id` and `generation` when the [cluster becomes known](alertmanager.md#what-one-alert-is) later, and an `alert.resolved` with `lost` for a cluster that the alert turns out not to be from |
 
-These are reserved, and nothing records them yet: `alert_route.create`, `alert_route.update`, `alert_route.delete`, `fix.propose`, `alert.fired`, `alert.resolved` and `alert.logs_read`.
+These are reserved, and nothing records them yet: `alert_route.create`, `alert_route.update`, `alert_route.delete`, `fix.propose` and `alert.logs_read`.
 
 - **`result`** is `succeeded` or `failed`, with a `reason`. Before Sartor writes to Git over MCP, there is also an event with `started` and the same `operationId`. When no other one follows, the server stopped in between: look at the repository. After `change.opening`, the change itself also tells why there is no pull request yet: `/changes/{change}` with the `id` of the object.
 - **`changes`** has the `field` and its value `from` and `to`, for updates of policies, overrides, access rules, webhooks and settings. The URL and the secret of a webhook are named without values.
