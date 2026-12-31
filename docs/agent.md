@@ -51,7 +51,7 @@ With `--collect-kargo`, the agent in the cluster of [Kargo](https://docs.kargo.i
 | Promotions | Stage, phase, message, times and freight, and whether one waits for its pull request to be merged |
 | Their steps | Only which files in Git they change, whether they replace them, and which Applications of Argo CD they update. Everything else in a step stays in the cluster, such as variables and headers |
 
-Credentials are removed from addresses and messages. Who started a promotion or wrote a commit isn't sent either. Freight that nobody promoted isn't read.
+Credentials are removed from addresses, and what looks like a secret from messages. Who started a promotion or wrote a commit isn't sent either. Freight that nobody promoted isn't read.
 
 To turn it on, apply its permissions, and then add `--collect-kargo` to the arguments of the agent:
 

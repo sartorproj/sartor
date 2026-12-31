@@ -88,7 +88,8 @@ func promotion(obj *unstructured.Unstructured) reduced {
 	}.Read())}
 	copyFields(out, obj.Object, "spec.stage", "spec.freight", "spec.target", "status.phase", "status.startedAt", "status.finishedAt")
 	if message, _ := at(fieldStatus, "message").(string); message != "" {
-		_ = unstructured.SetNestedField(out, shorten(redact.Text(message)), fieldStatus, "message")
+		clean, _ := redact.Log(message)
+		_ = unstructured.SetNestedField(out, shorten(clean), fieldStatus, "message")
 	}
 	if f := freight(at(fieldStatus, "freight")); f != nil {
 		_ = unstructured.SetNestedSlice(out, []any{f}, fieldStatus, "freight")

@@ -124,4 +124,7 @@ status: ` + status
 	assert.NotContains(t, got, "hidden")
 	assert.Contains(t, got, "push to https://example.com/a.git failed")
 	assert.Equal(t, maxMessage, strings.Count(got, "é")+len("push to https://example.com/a.git failed "))
+	got = content(t, kargoItem(t, promotion(`{phase: Failed, message: "step \"deploy\" failed: token=hidden refused"}`)))
+	assert.NotContains(t, got, "hidden")
+	assert.Contains(t, got, `step \"deploy\" failed: token=REDACTED`)
 }
