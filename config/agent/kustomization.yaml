@@ -8,6 +8,8 @@ resources:
 - agent.yaml
 # Uncomment this together with --enable-oom-patching.
 #- oom_role.yaml
+# Uncomment this together with --measure-pod-starts.
+#- pod_starts_role.yaml
 # Uncomment these together with --record-changes and --record-config.
 #- recorder_role.yaml
 #- config_role.yaml

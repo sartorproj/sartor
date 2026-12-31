@@ -1,0 +1,102 @@
+name: Live tests
+
+# Tests against real accounts, every night. Before a release, start it by hand on
+# main. Never add a trigger that a pull request can cause: the job "accounts" has
+# secrets. A failure blocks nothing.
+on:
+  schedule:
+  - cron: 0 3 * * *
+  workflow_dispatch:
+
+permissions: {}
+
+# The tests of two runs would see each other's messages and data.
+concurrency:
+  group: live-tests
+
+jobs:
+  # Without accounts: the interfaces the vendors publish.
+  specifications:
+    name: Published specifications
+    if: github.repository == 'sartorproj/sartor' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Compare
+        env:
+          SARTOR_LIVE_SPECIFICATIONS: "1"
+        run: go test ./test/live/ -run Specifications -count=1 -v
+
+  environment:
+    name: Check the environment
+    if: github.repository == 'sartorproj/sartor' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that only main may use it
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./test/live/environment.sh "$GITHUB_REPOSITORY" live-tests
+
+  accounts:
+    name: Accounts
+    needs: environment
+    if: github.ref == 'refs/heads/main' && needs.environment.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: live-tests
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      # Separate, so that only the tests see the secrets.
+      - name: Build the tests
+        run: go test -c -o "$RUNNER_TEMP/live.test" ./test/live/
+
+      - name: Test
+        working-directory: test/live
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL }}
+          TEAMS_WORKFLOW_URL: ${{ secrets.TEAMS_WORKFLOW_URL }}
+          DATADOG_SITE: ${{ secrets.DATADOG_SITE }}
+          DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+          DATADOG_APP_KEY: ${{ secrets.DATADOG_APP_KEY }}
+          INCIDENT_IO_API_KEY: ${{ secrets.INCIDENT_IO_API_KEY }}
+          PAGERDUTY_API_KEY: ${{ secrets.PAGERDUTY_API_KEY }}
+          PAGERDUTY_INTEGRATION_KEY: ${{ secrets.PAGERDUTY_INTEGRATION_KEY }}
+        run: '"$RUNNER_TEMP/live.test" -test.run "^TestAccounts$" -test.v'

@@ -20,6 +20,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/consolidation"
+	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -236,25 +237,25 @@ func (e AutoscalingTargetResource) Valid() bool {
 
 // Defines values for AutoscalingTargetState.
 const (
-	Converted      AutoscalingTargetState = "converted"
-	Convertible    AutoscalingTargetState = "convertible"
-	Fixed          AutoscalingTargetState = "fixed"
-	NotConvertible AutoscalingTargetState = "notConvertible"
-	Waiting        AutoscalingTargetState = "waiting"
+	AutoscalingTargetStateConverted      AutoscalingTargetState = "converted"
+	AutoscalingTargetStateConvertible    AutoscalingTargetState = "convertible"
+	AutoscalingTargetStateFixed          AutoscalingTargetState = "fixed"
+	AutoscalingTargetStateNotConvertible AutoscalingTargetState = "notConvertible"
+	AutoscalingTargetStateWaiting        AutoscalingTargetState = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the AutoscalingTargetState enum.
 func (e AutoscalingTargetState) Valid() bool {
 	switch e {
-	case Converted:
+	case AutoscalingTargetStateConverted:
 		return true
-	case Convertible:
+	case AutoscalingTargetStateConvertible:
 		return true
-	case Fixed:
+	case AutoscalingTargetStateFixed:
 		return true
-	case NotConvertible:
+	case AutoscalingTargetStateNotConvertible:
 		return true
-	case Waiting:
+	case AutoscalingTargetStateWaiting:
 		return true
 	default:
 		return false
@@ -495,6 +496,54 @@ func (e EvidenceStatus) Valid() bool {
 	case EvidenceReady:
 		return true
 	case EvidenceUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForecastMethod.
+const (
+	SameTime ForecastMethod = "sameTime"
+	Sarima   ForecastMethod = "sarima"
+)
+
+// Valid indicates whether the value is a known member of the ForecastMethod enum.
+func (e ForecastMethod) Valid() bool {
+	switch e {
+	case SameTime:
+		return true
+	case Sarima:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForecastState.
+const (
+	ForecastStateChecking      ForecastState = "checking"
+	ForecastStateNotCovered    ForecastState = "notCovered"
+	ForecastStateNotGoodEnough ForecastState = "notGoodEnough"
+	ForecastStatePaused        ForecastState = "paused"
+	ForecastStateReady         ForecastState = "ready"
+	ForecastStateWaiting       ForecastState = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the ForecastState enum.
+func (e ForecastState) Valid() bool {
+	switch e {
+	case ForecastStateChecking:
+		return true
+	case ForecastStateNotCovered:
+		return true
+	case ForecastStateNotGoodEnough:
+		return true
+	case ForecastStatePaused:
+		return true
+	case ForecastStateReady:
+		return true
+	case ForecastStateWaiting:
 		return true
 	default:
 		return false
@@ -1426,7 +1475,8 @@ type AutoscalerFilter string
 
 // Autoscaling What replacing the percentage targets for cpu and memory with fixed values
 // would allow, whether that is turned on or not. Absent when no HPA or
-// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+// ScaledObject scales the workload on cpu or memory, and before the first
+// analysis, unless there is a `forecast`. `targets` is empty then.
 type Autoscaling struct {
 	// Containers The values that the containers would get with the conversion, only for the
 	// resources whose targets are `convertible`. The recommendation has those
@@ -1442,6 +1492,10 @@ type Autoscaling struct {
 	// For targets that Sartor didn't convert, `scalingPoint` only applies when it is
 	// set, or with `utilizationTargets: convert`.
 	CPURequestFloor CPURequestFloor `json:"cpuRequestFloor"`
+
+	// Forecast Whether a forecast of the cpu load could start pods early enough. Absent while
+	// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+	Forecast *ScalingForecast `json:"forecast,omitempty"`
 
 	// Message Why nothing is converted although it is turned on, such as when write-back to Git is off.
 	Message *string `json:"message,omitempty"`
@@ -2585,6 +2639,73 @@ type FleetResource = service.FleetResource
 // Forecast CPU is in cores, memory in MiB.
 type Forecast = service.ForecastResponse
 
+// ForecastLimits What the forecast has to keep to become `ready`. They come from the guardrails
+// of policies, or else are 20 and 15. A forecast that is `ready` becomes `paused`
+// when it is more than 10 percentage points above one of them, so above 30 or 25
+// without a policy.
+type ForecastLimits struct {
+	MaxErrorPercent         int32 `json:"maxErrorPercent"`
+	MaxExtraPodHoursPercent int32 `json:"maxExtraPodHoursPercent"`
+}
+
+// ForecastMethod How the load is forecast: `sameTime` from the same time in the last two weeks,
+// or with `sarima`. The daily check picks the one that was closer.
+type ForecastMethod string
+
+// ForecastMode `show` forecasts the cpu load of a workload that KEDA scales, and tests on
+// past load whether pods would have been ready earlier. Nothing scales on it.
+type ForecastMode = autoscalingv1alpha1.ForecastMode
+
+// ForecastReason defines model for ForecastReason.
+type ForecastReason struct {
+	// Code Such as `NoAgent`, `AgentTooOld`, `NoKeda`, `KedaTooOld`, `PlainHPA`,
+	// `ScalesToZero`, `HasFormula`, `Paused`, `SeveralAutoscalers`,
+	// `FixedReplicas`, `NoCPUTrigger`, `Constrained`, `NotEnoughHistory`,
+	// `NoRepeatingPattern`, `NotAccurate`, `NoGain`, `TooManyExtraPods`,
+	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. There can
+	// be new ones.
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ForecastReplay What the last week would have been like with the forecast, calculated from the
+// measured load. "Before" is with live load alone, and "after" with both.
+type ForecastReplay struct {
+	BadMinutesAfter int32 `json:"badMinutesAfter"`
+
+	// BadMinutesBefore Minutes with too few ready pods.
+	BadMinutesBefore int32 `json:"badMinutesBefore"`
+
+	// ExtraCost What the extra pod hours cost for the requests that the containers have now,
+	// with the prices of `pricing`. Negative when the forecast needs fewer. Absent
+	// without prices, when the requests aren't known, and in `checks`.
+	ExtraCost            *ForecastCost `json:"extraCost,omitempty"`
+	ExtraPodHoursPercent float64       `json:"extraPodHoursPercent"`
+	From                 time.Time     `json:"from"`
+	PodHoursAfter        float64       `json:"podHoursAfter"`
+	PodHoursBefore       float64       `json:"podHoursBefore"`
+	To                   time.Time     `json:"to"`
+}
+
+// ForecastCost What the extra pod hours cost for the requests that the containers have now,
+// with the prices of `pricing`. Negative when the forecast needs fewer. Absent
+// without prices, when the requests aren't known, and in `checks`.
+type ForecastCost struct {
+	// Currency Absent when the prices don't say it.
+	Currency *string `json:"currency,omitempty"`
+
+	// PerMonth A month has 730 hours.
+	PerMonth float64 `json:"perMonth"`
+}
+
+// ForecastState `checking` before the first check, `notCovered` when something about the
+// workload or its cluster has to change first, `waiting` when something is
+// missing that can come by itself, such as enough history, `notGoodEnough` when
+// the last check failed, and `ready` when all checks passed. It stays `ready` until
+// it is more than 10 percentage points above one of the `limits`. Then it is
+// `paused`, until all checks pass again.
+type ForecastState string
+
 // Freight What a stage of Kargo gets.
 type Freight struct {
 	Alias   *string          `json:"alias,omitempty"`
@@ -3288,6 +3409,13 @@ type SavingsCounts = service.SavingsCounts
 // SavingsGroup defines model for SavingsGroup.
 type SavingsGroup = service.SavingsGroup
 
+// ScalingForecast Whether a forecast of the cpu load could start pods early enough. Absent while
+// the setting `autoscaling.forecast` is `off`. Nothing scales on it.
+type ScalingForecast = forecast.Report
+
+// ScalingForecastSeries defines model for ScalingForecastSeries.
+type ScalingForecastSeries = forecast.Series
+
 // Series defines model for Series.
 type Series = []*float32
 
@@ -3377,11 +3505,25 @@ type Settings struct {
 
 // GitProviderSettings defines model for Settings.gitProvider.
 type GitProviderSettings struct {
-	Connected bool `json:"connected"`
+	// CheckedAt When a check or a real pull request last told. Absent when a controller checks it.
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+
+	// Connected Whether the credentials work. Absent when nobody knows, for example before
+	// the first check: then it isn't disconnected. Only a controller says `false`
+	// before its first check.
+	Connected *bool `json:"connected,omitempty"`
 
 	// Message Why it isn't connected, or what needs attention although it is.
 	Message *string `json:"message,omitempty"`
-	Reason  *string `json:"reason,omitempty"`
+
+	// Reason `ConnectionFailed`, `SecretNamespaceNotAllowed` or `TokenExpiresSoon`. When the
+	// server analyzes, and not a controller, also `TokenExpired`, `TokenRefused`
+	// (invalid, expired or revoked), `TokenNotAllowed` (it lacks a right that all
+	// pull requests need), `Unreachable`, and without a broken connection
+	// `RepositoryNotAllowed` (some repositories can't be used; only for callers who
+	// see everything), `RateLimited` (requests go on by themselves) and
+	// `WriteBackDisabled` (nothing is checked). There can be others.
+	Reason *string `json:"reason,omitempty"`
 
 	// Type Such as `github` or `gitlab`.
 	Type string `json:"type"`
@@ -3602,7 +3744,8 @@ type Workload struct {
 
 	// Autoscaling What replacing the percentage targets for cpu and memory with fixed values
 	// would allow, whether that is turned on or not. Absent when no HPA or
-	// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+	// ScaledObject scales the workload on cpu or memory, and before the first
+	// analysis, unless there is a `forecast`. `targets` is empty then.
 	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
 	Cluster     string       `json:"cluster"`
 
@@ -3695,7 +3838,8 @@ type WorkloadDetail struct {
 
 	// Autoscaling What replacing the percentage targets for cpu and memory with fixed values
 	// would allow, whether that is turned on or not. Absent when no HPA or
-	// ScaledObject scales the workload on cpu or memory, and before the first analysis.
+	// ScaledObject scales the workload on cpu or memory, and before the first
+	// analysis, unless there is a `forecast`. `targets` is empty then.
 	Autoscaling *Autoscaling `json:"autoscaling,omitempty"`
 	Cluster     string       `json:"cluster"`
 
@@ -4323,6 +4467,12 @@ type GetRecommendationParams struct {
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 }
 
+// GetScalingForecastParams defines parameters for GetScalingForecast.
+type GetScalingForecastParams struct {
+	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
+}
+
 // GetConsolidationParams defines parameters for GetConsolidation.
 type GetConsolidationParams struct {
 	// Cluster Only this cluster. Can be repeated.
@@ -4809,6 +4959,9 @@ type ServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetRecommendationParams)
+	// GetScalingForecast The forecast of the cpu load of all pods, and the pods it needs
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast)
+	GetScalingForecast(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetScalingForecastParams)
 	// GetConsolidation What keeps nodes from being removed, and what that costs, per cluster
 	// (GET /consolidation)
 	GetConsolidation(w http.ResponseWriter, r *http.Request, params GetConsolidationParams)
@@ -7465,6 +7618,75 @@ func (siw *ServerInterfaceWrapper) GetRecommendation(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// GetScalingForecast operation middleware
+func (siw *ServerInterfaceWrapper) GetScalingForecast(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace NamespacePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "kind" -------------
+	var kind KindPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name NamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetScalingForecastParams
+
+	// ------------- Optional query parameter "component" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "component", r.URL.Query(), &params.Component, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "component"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetScalingForecast(w, r, cluster, namespace, kind, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetConsolidation operation middleware
 func (siw *ServerInterfaceWrapper) GetConsolidation(w http.ResponseWriter, r *http.Request) {
 
@@ -9585,6 +9807,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/history", wrapper.GetHistory)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/metrics", wrapper.GetMetrics)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/forecast", wrapper.GetForecast)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast", wrapper.GetScalingForecast)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes", wrapper.ListChanges)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes/{change}", wrapper.GetChange)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies", wrapper.ListPolicies)
@@ -11460,6 +11683,49 @@ func (response GetRecommendationdefaultApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type GetScalingForecastRequestObject struct {
+	Cluster   ClusterPath   `json:"cluster"`
+	Namespace NamespacePath `json:"namespace"`
+	Kind      KindPath      `json:"kind"`
+	Name      NamePath      `json:"name"`
+	Params    GetScalingForecastParams
+}
+
+type GetScalingForecastResponseObject interface {
+	VisitGetScalingForecastResponse(w http.ResponseWriter) error
+}
+
+type GetScalingForecast200JSONResponse ScalingForecastSeries
+
+func (response GetScalingForecast200JSONResponse) VisitGetScalingForecastResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetScalingForecastdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetScalingForecastdefaultApplicationProblemPlusJSONResponse) VisitGetScalingForecastResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetConsolidationRequestObject struct {
 	Params GetConsolidationParams
 }
@@ -13098,6 +13364,9 @@ type StrictServerInterface interface {
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(ctx context.Context, request GetRecommendationRequestObject) (GetRecommendationResponseObject, error)
+	// GetScalingForecast The forecast of the cpu load of all pods, and the pods it needs
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/scaling-forecast)
+	GetScalingForecast(ctx context.Context, request GetScalingForecastRequestObject) (GetScalingForecastResponseObject, error)
 	// GetConsolidation What keeps nodes from being removed, and what that costs, per cluster
 	// (GET /consolidation)
 	GetConsolidation(ctx context.Context, request GetConsolidationRequestObject) (GetConsolidationResponseObject, error)
@@ -14344,6 +14613,36 @@ func (sh *strictHandler) GetRecommendation(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetRecommendationResponseObject); ok {
 		if err := validResponse.VisitGetRecommendationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetScalingForecast operation middleware
+func (sh *strictHandler) GetScalingForecast(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetScalingForecastParams) {
+	var request GetScalingForecastRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Kind = kind
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetScalingForecast(ctx, request.(GetScalingForecastRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetScalingForecast")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetScalingForecastResponseObject); ok {
+		if err := validResponse.VisitGetScalingForecastResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
