@@ -130,10 +130,10 @@ const maxSelectors = 50
 
 func (s Scope) check() error {
 	if s.OtherClusters {
-		return invalidf("scope.otherClusters can't be set: this policy also names clusters that this API key can't be used for")
+		return invalidf("scope.otherClusters can't be set: this policy also names clusters that you have no rights for")
 	}
 	if s.OtherNamespaces {
-		return invalidf("scope.otherNamespaces can't be set: this policy also names namespaces that this API key can't be used for")
+		return invalidf("scope.otherNamespaces can't be set: this policy also names namespaces that you have no rights for")
 	}
 	for name, selectors := range map[string][]Selector{"scope.include": s.Include, "scope.exclude": s.Exclude} {
 		if selectors != nil && len(selectors) == 0 {

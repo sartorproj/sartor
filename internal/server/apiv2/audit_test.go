@@ -190,7 +190,7 @@ func TestAdministration(t *testing.T) {
 	var info ServerInfo
 	c.get("/server-info", &info, admin...)
 	require.NotEmpty(t, info.Missing)
-	assert.Equal(t, "webhooks", info.Missing[0].Feature)
+	assert.True(t, slices.ContainsFunc(info.Missing, func(m MissingFeature) bool { return m.Feature == "webhooks" }))
 	var list WebhookList
 	c.get("/webhooks", &list, admin...)
 	assert.Empty(t, list.Items)
@@ -364,7 +364,7 @@ func TestViewerWrites(t *testing.T) {
 		for template, item := range c.spec.Paths.Map() {
 			for method, op := range item.Operations() {
 				// Services that send alerts have no key.
-				if method != http.MethodGet && op.OperationID != "receiveAlerts" {
+				if method != http.MethodGet && op.Tags[0] != "sign-in" && op.OperationID != "endUserSessions" && op.OperationID != "receiveAlerts" {
 					writes = append(writes, op.OperationID)
 					path := values.Replace(template)
 					c.problemOf(c.sendBody(method, path, body[method], key...), path, http.StatusForbidden, auth.CodeForbidden)

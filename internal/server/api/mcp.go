@@ -272,7 +272,7 @@ func addTool[In any](server *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandler
 		case needed.Reach == access.WholeCluster && needed.Within(can).Nowhere():
 			return nil, nil, errors.New("this needs an API key for whole clusters")
 		case needed.Within(can).Nowhere():
-			return nil, nil, errors.New("this needs an API key for all clusters")
+			return nil, nil, errors.New("this needs rights for all clusters")
 		}
 		return handler(ctx, r, in)
 	})

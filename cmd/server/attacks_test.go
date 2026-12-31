@@ -43,7 +43,9 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
+	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/signin/signintest"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
@@ -56,12 +58,28 @@ type guarded struct {
 	log  *audit.Log
 }
 
-func newGuarded(t *testing.T) *guarded {
-	db := databasetest.New(t)
+func newGuarded(t *testing.T) *guarded { return newGuardedWith(t, nil) }
+
+// newGuardedWith also lets people sign in, if there are settings for that.
+func newGuardedWith(t *testing.T, settings *signintest.Settings) *guarded {
+	return newGuardedOn(t, databasetest.New(t), settings, testKeys)
+}
+
+// otherPage may use the API with an API key of its own.
+const otherPage = "https://dashboard.example.com"
+
+// newGuardedOn returns one more server with the same database, and with these keys in its Secret.
+func newGuardedOn(t *testing.T, db *database.DB, settings *signintest.Settings, keys map[string]bool) *guarded {
 	log := audit.NewLog(db, "home", logr.Discard())
-	options := handlerOptions{apiKeys: testKeys, clusterName: "home", enableMCP: true,
-		mcpWrites: &service.ApplyOptions{Audit: log}, trustedProxies: 1}
+	options := handlerOptions{apiKeys: keys, clusterName: "home", enableMCP: true,
+		mcpWrites: &service.ApplyOptions{Audit: log}, trustedProxies: 1, corsOrigins: []string{otherPage}}
 	options.useDatabase(db, log, webhook.NewStore(db, nil, webhook.Networks{}))
+	if settings != nil {
+		var err error
+		flags := signInFlags{config: settings.File, secrets: settings.Dir}
+		options.signIn, err = flags.start(db, log, logr.Discard())
+		require.NoError(t, err)
+	}
 	h := api.NewHandler(fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}}).Build())
 	h.SetAudit(log)
@@ -108,8 +126,19 @@ func allRoutes(t *testing.T) []route {
 }
 
 func TestAttack_NoCredential(t *testing.T) {
-	g := newGuarded(t)
-	routes := allRoutes(t)
+	t.Run("keys", func(t *testing.T) { attackWithoutCredential(t, newGuarded(t)) })
+	t.Run("sign-in", func(t *testing.T) {
+		attackWithoutCredential(t, newGuardedWith(t, new(signintest.NewSettings(t, signintest.NewProvider(t, "main")))))
+	})
+	t.Run("sign-in without any keys", func(t *testing.T) {
+		settings := signintest.NewSettings(t, signintest.NewProvider(t, "main"))
+		attackWithoutCredential(t, newGuardedOn(t, databasetest.New(t), &settings, nil))
+	})
+}
+
+func attackWithoutCredential(t *testing.T, g *guarded) {
+	// These are for who hasn't signed in yet. TestSignIn_Public has them.
+	routes := slices.DeleteFunc(allRoutes(t), func(r route) bool { return publicOperations[r.path] != "" })
 	require.Greater(t, len(routes), 80)
 	receiver := map[string]bool{}
 	for _, form := range []string{"%s", "%s?api_key=", "http://healthz%s"} {
@@ -127,11 +156,11 @@ func TestAttack_NoCredential(t *testing.T) {
 				http.MethodPut, http.MethodDelete, http.MethodTrace} {
 				for _, headers := range []map[string]string{
 					nil, {"X-HTTP-Method-Override": "GET", "X-Original-URL": "/healthz", "X-Rewrite-URL": "/healthz"},
+					{"X-Sartor-Max-Role": "admin"},
 				} {
 					rec := do(g, method, path, headers, "{}")
-					// The receivers check the services that send alerts, and there is none here.
 					if method == http.MethodPost && receiver[path] {
-						assert.GreaterOrEqual(t, rec.Code, 400, path)
+						assert.Contains(t, receiverRefuses, rec.Code, path)
 						continue
 					}
 					assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s %s: %s", method, path, rec.Body)
@@ -140,6 +169,41 @@ func TestAttack_NoCredential(t *testing.T) {
 		}
 	}
 	assert.Empty(t, g.events(audit.Query{}), "nothing was done, and those without a key don't fill the audit log")
+	assert.Zero(t, g.received())
+}
+
+// receiverRefuses has what a receiver of alerts can answer to a delivery that doesn't come from its
+// service. The server passes these on without looking at credentials, because services have none
+// of its own: only the receiver can check where a delivery comes from. 501 is for a server that has
+// no receivers. 400 isn't here, because it would mean that the delivery was read.
+var receiverRefuses = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusNotImplemented}
+
+// attackReceivers sends alerts with credentials that are for something else.
+func attackReceivers(t *testing.T, g *guarded, send func(path, body string) *httptest.ResponseRecorder) {
+	t.Helper()
+	const firing = `{"version": "4", "groupKey": "a", "status": "firing", "receiver": "sartor", "alerts": [{"status": "firing",
+		"labels": {"alertname": "A"}, "startsAt": "2026-01-01T00:00:00Z", "fingerprint": "a"}]}`
+	for _, name := range []string{"receiver", "alertmanager"} {
+		for _, body := range []string{"{}", firing} {
+			rec := send(auth.PathReceivers+name, body)
+			assert.Contains(t, receiverRefuses, rec.Code, "%s: %s", name, rec.Body)
+		}
+	}
+	assert.Zero(t, g.received())
+}
+
+// received returns how many alerts and incidents were stored.
+func (g *guarded) received() (n int) {
+	g.Helper()
+	require.NoError(g, g.db.Query(g.Context(), scanInto(&n),
+		"SELECT (SELECT count(*) FROM alerts) + (SELECT count(*) FROM alert_signals) + (SELECT count(*) FROM incidents)"))
+	return n
+}
+
+// publicOperations are what needs no credentials, by path.
+var publicOperations = map[string]string{
+	"/api/v2/auth/session": "GetSession", "/api/v2/auth/logout": "Logout", "/api/v2/auth/recovery": "Recover",
+	"/api/v2/auth/login/provider": "StartLogin", "/api/v2/auth/callback/provider": "FinishLogin",
 }
 
 // TestAttack_Credentials sends valid, invalid and unusable keys in every combination of places.

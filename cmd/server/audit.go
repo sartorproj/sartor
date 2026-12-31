@@ -22,6 +22,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/signin"
 )
 
 // minAuditRetention keeps a mistake in the unit from deleting nearly everything.
@@ -79,7 +81,19 @@ func (f *auditFlags) start(ctx context.Context, db *database.DB, log *audit.Log,
 	if err := log.SetOutput(ctx, f.stdout); err != nil {
 		return err
 	}
+	return recordSettings(ctx, db, options)
+}
+
+func recordSettings(ctx context.Context, db *database.DB, options map[string]any) error {
 	return db.InTx(ctx, func(tx pgx.Tx) error { return audit.RecordSettings(ctx, tx, options) })
+}
+
+// withSignIn adds what the file of --sign-in-config says to options. people can be nil.
+func withSignIn(options map[string]any, people *signin.Service) map[string]any {
+	if people != nil {
+		maps.Copy(options, people.Settings())
+	}
+	return options
 }
 
 // setOptions returns the options that were given, which are those that somebody decided.
