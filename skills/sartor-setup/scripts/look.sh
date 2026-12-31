@@ -42,9 +42,13 @@ value_names() {
     { match($0, /^ */); indent = RLENGTH; line = substr($0, indent + 1) }
     skipping && (indent > skip || (indent == skip && line ~ /^-/)) { next }
     { skipping = 0 }
-    line ~ /^-/ { skipping = 1; skip = indent; next }
+    line ~ /^-/ {
+      if (pending != "") { print "    " pending; pending = "" }
+      skipping = 1; skip = indent; next
+    }
     line !~ /^[A-Za-z0-9_.\/-]+:( |$)/ { next }
     {
+      pending = ""
       key = line; sub(/:.*/, "", key)
       value = line; sub(/^[^:]*:[ ]*/, "", value)
       depth = int(indent / 2); path[depth] = key
@@ -52,6 +56,7 @@ value_names() {
       name = path[0]; for (i = 1; i <= depth; i++) name = name "." path[i]
       if (name == "mode" || name == "cluster.name") print "    " name " = " value
       else if (value != "") print "    " name
+      else pending = name
     }'
 }
 

@@ -67,7 +67,7 @@ esac`,
 	assert.NotContains(t, text, "second")
 	for _, want := range []string{
 		"server:  https://cluster.example.com", "Something is missing", "Helm release sartor in sartor-system, revision 3",
-		"    agent.token\n", "    agent.text\n", "    agent.wrapped\n", "    mode = controller\n", "    ui.enabled\n",
+		"    agent.token\n", "    agent.text\n", "    agent.wrapped\n", "    list\n", "    mode = controller\n", "    ui.enabled\n",
 	} {
 		assert.Contains(t, text, want)
 	}

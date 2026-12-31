@@ -49,7 +49,7 @@ If the comments of the values, or an error of Helm, say that the modes need newe
 | `agent.image.tag` | The build of the agent. The same as for the server | the release |
 | `agent.server.addresses` | Where the agent finds the server. Only with the mode `agent` | |
 | `agent.record.changes` | Records what changes in the cluster | off |
-| `agent.record.config` | Also changes of ConfigMaps. **The agent can then read all of them** | off |
+| `agent.record.config` | Also which keys of ConfigMaps changed (needs `agent.record.changes`). **The agent can then read all of them** | off |
 | `agent.logs.enabled` | **Logs of pods** for alerts | off |
 | `agent.logs.namespaces` | Only the logs of these namespaces | all |
 | `agent.collectKargo.enabled` | Promotions of Kargo | off |
@@ -108,9 +108,11 @@ helm --kube-context CONTEXT upgrade sartor CHART --version VERSION -n sartor-sys
 helm --kube-context CONTEXT upgrade sartor CHART --version VERSION -n sartor-system -f sartor-values.yaml --wait --timeout 10m
 ```
 
-**There is no values file,** because somebody installed with `--set`. Keep what is set and add only the new value:
+**There is no values file,** because somebody installed with `--set`. Note the revision, try it first, and keep what is set:
 
 ```bash
+helm --kube-context CONTEXT history sartor -n sartor-system --max 3
+helm --kube-context CONTEXT upgrade sartor CHART --version VERSION -n sartor-system --reset-then-reuse-values --set NAME=VALUE --dry-run=server --hide-secret > /dev/null && echo ok
 helm --kube-context CONTEXT upgrade sartor CHART --version VERSION -n sartor-system --reset-then-reuse-values --set NAME=VALUE --wait --timeout 10m
 ```
 
