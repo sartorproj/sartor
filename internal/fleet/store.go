@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -82,6 +83,8 @@ func decode(content, hash, status []byte, revision *int64) (*autoscalingv1alpha1
 	if err := json.Unmarshal(content, t); err != nil {
 		return nil, fmt.Errorf("the Tailoring can't be read: %w", err)
 	}
+	// A client for Kubernetes leaves it out too, and API v1 returns what it reads.
+	t.TypeMeta = metav1.TypeMeta{}
 	t.Status = autoscalingv1alpha1.TailoringStatus{}
 	if status != nil {
 		if err := json.Unmarshal(status, &t.Status); err != nil {

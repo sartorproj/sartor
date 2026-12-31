@@ -175,7 +175,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 			"changed a value, and warnings to act on, " +
 			"and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, " +
 			"ignored, targetNotFound, podsDisagree, targetChanged, targetUnknown, otherTargetPullRequest, ownerTargeted, " +
-			"targetImmutable, resourcesOverridden). Results are sorted by cluster, namespace and workload and paginated: " +
+			"targetImmutable, resourcesOverridden, recommendOnly). Results are sorted by cluster, namespace and workload and paginated: " +
 			"at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
 		InputSchema: mustInputSchema[listRecommendationsInput](nil),
 		Annotations: readOnlyAnnotations("List recommendations"),

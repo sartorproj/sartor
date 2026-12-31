@@ -1426,7 +1426,9 @@ type Recommendation struct {
 	// Explanation How each value was calculated, as in `status.lastAnalysis.explanation` of the Tailoring.
 	Explanation          *autoscalingv1alpha1.RecommendationExplanation `json:"explanation,omitempty"`
 	NotApplicableMessage *string                                        `json:"notApplicableMessage,omitempty"`
-	NotApplicableReason  *string                                        `json:"notApplicableReason,omitempty"`
+
+	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster, which doesn't write to Git yet.
+	NotApplicableReason *string `json:"notApplicableReason,omitempty"`
 
 	// PullRequest The last pull or merge request for the workload.
 	PullRequest *PullRequest `json:"pullRequest,omitempty"`

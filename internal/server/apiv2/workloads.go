@@ -33,6 +33,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // clusters returns the clusters without their agents while the database is away.
@@ -331,7 +332,13 @@ func (h *handler) GetRecommendation(ctx context.Context, r GetRecommendationRequ
 	if err != nil {
 		return nil, err
 	}
-	rec := service.RecommendationOf(found.tailoring)
+	var recommendOnly *service.RecommendOnlyError
+	if h.Fleet != nil {
+		if err := h.Fleet.CheckWrites(ctx, store.ClusterOf(found.tailoring)); err != nil && !errors.As(err, &recommendOnly) {
+			return nil, err
+		}
+	}
+	rec := service.RecommendationOf(found.tailoring, recommendOnly)
 	out := GetRecommendation200JSONResponse{
 		Workload: identityOf(found.Workload), Tailoring: refOf(found.tailoring), AnalyzedAt: timeOf(rec.AnalyzedAt),
 		Containers: rec.Containers, EstimatedSaving: rec.EstimatedSaving, Reason: rec.Reason, Confidence: rec.Confidence,
