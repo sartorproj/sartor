@@ -543,9 +543,10 @@ func (e SortOrder) Valid() bool {
 }
 
 // AccessRole - `viewer` reads.
-// - `operator` also changes how workloads are sized, and writes to Git.
-// - `approver` also decides about changes that wait for an approval.
-// - `admin` does everything. It is never limited to namespaces.
+//   - `operator` also changes how workloads are sized, and writes to Git.
+//   - `approver` also decides about changes that wait for an approval. Only people can:
+//     an API key can never approve.
+//   - `admin` does everything. It is never limited to namespaces.
 type AccessRole = access.Role
 
 // AccessRule defines model for AccessRule.
@@ -567,7 +568,8 @@ type AccessRule struct {
 
 	// Role - `viewer` reads.
 	// - `operator` also changes how workloads are sized, and writes to Git.
-	// - `approver` also decides about changes that wait for an approval.
+	// - `approver` also decides about changes that wait for an approval. Only people can:
+	//   an API key can never approve.
 	// - `admin` does everything. It is never limited to namespaces.
 	Role AccessRole `json:"role"`
 
@@ -589,7 +591,8 @@ type AccessRuleInput struct {
 	// Namespaces Whole clusters when it is left out. In names, `*` stands for any characters.
 	Namespaces *[]string `json:"namespaces,omitempty"`
 
-	// Role An API key can't be an `approver`, and `admin` can't have `clusters` or `namespaces`.
+	// Role An API key can never approve, so a rule that gives one the role `approver` is refused
+	// with `400` and `invalid_parameter`. So is `admin` with `clusters` or `namespaces`.
 	Role    AccessRole    `json:"role"`
 	Subject AccessSubject `json:"subject"`
 }
@@ -607,7 +610,9 @@ type AccessSubject struct {
 	// Name What it is called now. Absent when it isn't there any more.
 	Name *string `json:"name,omitempty"`
 
-	// Type `apiKey`. There can be others.
+	// Type Only `apiKey` for now. A rule for anything else, such as a group or a person, is
+	// refused with `400` and `invalid_parameter`, because this server has no sign-in yet.
+	// There can be others later.
 	Type string `json:"type"`
 }
 
@@ -1537,7 +1542,8 @@ type Grant struct {
 
 	// Role - `viewer` reads.
 	// - `operator` also changes how workloads are sized, and writes to Git.
-	// - `approver` also decides about changes that wait for an approval.
+	// - `approver` also decides about changes that wait for an approval. Only people can:
+	//   an API key can never approve.
 	// - `admin` does everything. It is never limited to namespaces.
 	Role AccessRole `json:"role"`
 }

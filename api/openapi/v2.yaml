@@ -1522,7 +1522,8 @@ components:
       description: |
         - `viewer` reads.
         - `operator` also changes how workloads are sized, and writes to Git.
-        - `approver` also decides about changes that wait for an approval.
+        - `approver` also decides about changes that wait for an approval. Only people can:
+          an API key can never approve.
         - `admin` does everything. It is never limited to namespaces.
       enum: [viewer, operator, approver, admin]
       x-go-type: access.Role
@@ -1550,7 +1551,10 @@ components:
       properties:
         type:
           type: string
-          description: "`apiKey`. There can be others."
+          description: |
+            Only `apiKey` for now. A rule for anything else, such as a group or a person, is
+            refused with `400` and `invalid_parameter`, because this server has no sign-in yet.
+            There can be others later.
         id:
           type: string
           maxLength: 253
@@ -1568,7 +1572,9 @@ components:
         subject: {$ref: "#/components/schemas/AccessSubject"}
         role:
           allOf: [{$ref: "#/components/schemas/AccessRole"}]
-          description: An API key can't be an `approver`, and `admin` can't have `clusters` or `namespaces`.
+          description: |
+            An API key can never approve, so a rule that gives one the role `approver` is refused
+            with `400` and `invalid_parameter`. So is `admin` with `clusters` or `namespaces`.
         clusters:
           type: array
           minItems: 1
