@@ -1,4 +1,6 @@
 # What --forecast-bind-address=:8082 needs, so that KEDA can scale on forecasts.
+# KEDA also needs a NetworkPolicy that lets its pods (in namespace keda by default)
+# reach the service below on port 8082, and nobody else.
 #
 # The agent keeps the forecasts in these ConfigMaps in its own namespace. A permission
 # to create can't be limited to a name.

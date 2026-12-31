@@ -1,0 +1,73 @@
+name: KEDA Forecast Trigger
+
+# Runs the metrics-api trigger that reads forecasts from the agent against a real
+# KEDA, at the oldest supported version and the newest, on Kind. The unit tests
+# cover the agent's answers; this covers how KEDA scales on them, and what happens
+# when the agent doesn't answer.
+on:
+  pull_request:
+    paths:
+      - internal/agent/forecast/**
+      - internal/agentlink/forecast.go
+      - internal/gitops/writer/scalingtrigger.go
+      - .github/workflows/keda.yml
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keda:
+    name: KEDA ${{ matrix.keda }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version that Sartor's trigger can be used with, and the newest.
+        keda: ["2.14.0", "2.21.2"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Install Kind and Helm
+        run: |
+          curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.29.0/kind-linux-amd64 -o /tmp/kind
+          sudo install -m 755 /tmp/kind /usr/local/bin/kind
+          curl -fsSL https://get.helm.sh/helm-v3.17.3-linux-amd64.tar.gz | sudo tar xz -C /usr/local/bin --strip-components=1 linux-amd64/helm
+
+      - name: Create the cluster
+        run: kind create cluster --wait 3m
+
+      - name: Install KEDA
+        run: |
+          helm repo add kedacore https://kedacore.github.io/charts
+          helm install keda kedacore/keda --namespace keda --create-namespace \
+            --version ${{ matrix.keda }} --wait --timeout 10m
+
+      - name: Scale on the forecast
+        env:
+          SARTOR_KEDA_TEST: "1"
+          SARTOR_REQUIRE_KEDA: "1"
+          KUBECONFIG: ${{ runner.temp }}/kubeconfig
+        run: |
+          kind export kubeconfig --kubeconfig "$KUBECONFIG"
+          go test ./internal/agent/forecast -run TestKEDAForecastTrigger -count=1 -v -timeout 30m
+
+      - name: Show the cluster when it failed
+        if: failure()
+        env:
+          KUBECONFIG: ${{ runner.temp }}/kubeconfig
+        run: |
+          kubectl get all,scaledobject.keda.sh,horizontalpodautoscaler.autoscaling -n forecast-shop || true
+          kubectl get all -n forecast-agent || true
+          kubectl logs -n keda deploy/keda-operator --tail=100 || true
+          kubectl logs -n forecast-agent -l app=forecast-responder --tail=50 || true
