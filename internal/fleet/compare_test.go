@@ -28,9 +28,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -40,6 +43,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 const controllerBranch = "sartor/payments/api"
@@ -93,18 +97,20 @@ func (f *fixture) analyzedAfterSwitch(c *fleettest.Cluster, want func(*autoscali
 	return f.status(c, "api")
 }
 
+// isReady tells whether the Ready condition has a reason, also when there is none yet.
+func isReady(s *autoscalingv1alpha1.TailoringStatus, reason string) bool {
+	if s == nil {
+		return false
+	}
+	c := meta.FindStatusCondition(s.Conditions, engine.ConditionTypeReady)
+	return c != nil && c.Reason == reason
+}
+
 // TestSwitch turns on the write to Git while a controller has a pull request.
 func TestSwitch(t *testing.T) {
 	const old = "before/payments/api"
 	reason := func(want string) func(*autoscalingv1alpha1.TailoringStatus) bool {
-		return func(s *autoscalingv1alpha1.TailoringStatus) bool {
-			for _, c := range s.Conditions {
-				if c.Type == engine.ConditionTypeReady {
-					return c.Reason == want
-				}
-			}
-			return false
-		}
+		return func(s *autoscalingv1alpha1.TailoringStatus) bool { return isReady(s, want) }
 	}
 	close := func(labels ...string) func(*fakegit.Provider) {
 		return func(git *fakegit.Provider) { git.SetPRState(1, provider.StateClosed, false, labels...) }
@@ -212,7 +218,7 @@ func TestSwitch_Interrupted(t *testing.T) {
 					f.exec("UPDATE jobs SET leased_until = NULL, run_at = now()")
 				}
 				s := f.status(east, "api")
-				return s != nil && s.PRNumber == 1 && git.Commits() == 1 && readyCondition(t, s).Reason == "Ready"
+				return s != nil && s.PRNumber == 1 && git.Commits() == 1 && isReady(s, "Ready")
 			}, "it isn't done")
 			assert.Len(t, git.PullRequests(), 1)
 			assert.Equal(t, 1, f.count("changes"))
@@ -221,8 +227,9 @@ func TestSwitch_Interrupted(t *testing.T) {
 	}
 }
 
-// TestSwitch_SharedNames has the same Tailoring in two clusters and one repository,
-// where nobody knows whose pull request the one on the old branch is.
+// TestSwitch_SharedNames has the same Tailoring in two clusters and one repository.
+// The pull request on the old branch doesn't say whose it is until the cluster that
+// knows it has updated it.
 func TestSwitch_SharedNames(t *testing.T) {
 	f := newFixture(t)
 	git := f.git()
@@ -233,26 +240,30 @@ func TestSwitch_SharedNames(t *testing.T) {
 	first := f.cluster("east", metrics, left(pr, controllerBranch), deployment("api"), namespaceObject())
 	second := f.cluster("west", metrics, west, deployment("api"), namespaceObject())
 	server := f.server(f.db)
-	f.syncAlways(server)
-	f.analyze(server)
-	f.eventually(func() bool {
-		s := f.status(first, "api")
-		return s != nil && git.Commits() == 1 && f.status(second, "api") != nil
-	}, "no analysis")
-	assert.Equal(t, controllerBranch, f.status(first, "api").BranchName, "it knows that this is its own")
-	assert.Equal(t, engine.ReasonControllerPullRequest, readyCondition(t, f.status(second, "api")).Reason)
+	f.sync(server)
+	f.exec(fmt.Sprintf("UPDATE jobs SET run_at = now() + interval '1 day' WHERE cluster_id = %d", first.ID))
+	stop := f.analyze(server)
+	f.eventually(func() bool { return isReady(f.status(second, "api"), engine.ReasonControllerPullRequest) }, "it doesn't wait")
+	assert.Zero(t, git.Commits())
 	assert.Zero(t, f.status(second, "api").PRNumber)
 	require.Len(t, f.proposals(), 1)
 	assert.Equal(t, history.WaitController, f.proposals()[0].WaitingFor.Code)
+
+	f.exec(fmt.Sprintf("UPDATE jobs SET run_at = now() WHERE cluster_id = %d", first.ID))
+	f.eventually(func() bool { return isReady(f.status(first, "api"), "Ready") }, "it doesn't know its own")
+	assert.Equal(t, 1, git.Commits())
+	assert.Equal(t, controllerBranch, f.status(first, "api").BranchName)
 	assert.Len(t, git.PullRequests(), 1)
 
-	git.SetPRState(1, "", true)
+	stop()
 	later := f.server(f.db)
 	later.Now = func() time.Time { return time.Now().Add(7 * time.Hour) }
-	f.exec("UPDATE jobs SET run_at = now()")
+	f.exec(fmt.Sprintf("UPDATE jobs SET run_at = now() WHERE cluster_id = %d", second.ID))
 	f.analyze(later)
 	f.eventually(func() bool { return f.status(second, "api").PRNumber == 2 }, "it still waits")
 	assert.Equal(t, "sartor/west_payments_deployment_api", f.status(second, "api").BranchName)
+	assert.Equal(t, 1, f.status(first, "api").PRNumber)
+	assert.Empty(t, f.proposals())
 }
 
 func TestShared(t *testing.T) {
@@ -490,4 +501,51 @@ func TestRestored_DuringAnalysis(t *testing.T) {
 	f.analyze(server)
 	f.eventually(func() bool { return f.status(east, "api").Ignored }, "it isn't noticed")
 	assert.Zero(t, git.Commits())
+}
+
+// TestSwitch_AllInOne has a server that shows the changes of the controller in its own
+// cluster and then takes over from it. A change is the same one all the time.
+func TestSwitch_AllInOne(t *testing.T) {
+	for _, writes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("writes %t", writes), func(t *testing.T) {
+			f := newFixture(t)
+			git := f.git()
+			before := left(openedOn(t, git, controllerBranch), controllerBranch)
+			before.UID = "one"
+			server := f.server(f.db)
+			server.WriteToGit = writes
+			server.Own = store.Kubernetes{Client: fake.NewClientBuilder().WithScheme(fleettest.Scheme(t)).WithObjects(f.atelier, before).Build()}
+			record := func() {
+				t.Helper()
+				list, err := server.Unrecorded(t.Context())
+				require.NoError(t, err)
+				for i := range list {
+					require.NoError(t, f.db.InTx(t.Context(), func(tx pgx.Tx) error {
+						return history.RecordTailoring(t.Context(), tx, &list[i], server.Cluster, nil)
+					}))
+				}
+			}
+			record()
+			changes := func() []string { return f.texts("SELECT id || ' ' || state FROM changes") }
+			require.Len(t, changes(), 1)
+			id, _, _ := strings.Cut(changes()[0], " ")
+
+			own := f.cluster(server.Cluster, usage(0.1), before, deployment("api"), namespaceObject())
+			f.syncAlways(server)
+			f.analyze(server)
+			f.track(server)
+			f.eventually(func() bool { return isReady(f.status(own, "api"), "Ready") }, "it isn't analyzed")
+			record()
+			assert.Equal(t, []string{id + " open"}, changes())
+
+			git.MergePR(1, time.Now(), "abc")
+			f.eventually(func() bool {
+				f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request' AND leased_until IS NULL")
+				return changes()[0] == id+" merged"
+			}, "nobody noticed the merge")
+			record()
+			assert.Equal(t, []string{id + " merged"}, changes(), "the status that the controller left is older")
+			assert.Len(t, git.PullRequests(), 1)
+		})
+	}
 }
