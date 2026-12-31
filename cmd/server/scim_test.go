@@ -325,6 +325,9 @@ func TestAttack_SCIMCredentials(t *testing.T) {
 		if publicOperations[r.path] != "" {
 			continue
 		}
+		if strings.HasPrefix(r.path, "/api/v2/alert-receivers/") {
+			continue // services send alerts here without credentials; the receiver checks them itself
+		}
 		for _, headers := range []map[string]string{bearer(token), {"X-API-Key": token}} {
 			rec := do(s, r.method, r.path, headers, "{}")
 			assert.Contains(t, denied, rec.Code, "%s %s", r.method, r.path)

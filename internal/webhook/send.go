@@ -36,6 +36,7 @@ import (
 
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/safehttp"
 )
 
 const (
@@ -208,11 +209,11 @@ type message struct {
 
 // send returns the status of the answer, if there was one, and what went wrong.
 func (s *Sender) send(ctx context.Context, a attempt) (status int, problem string) {
-	address, err := s.store.sealer.open(a.webhook, purposeURL, a.sealedURL)
+	address, err := decrypt(s.store.sealer, a.webhook, purposeURL, a.sealedURL)
 	if err != nil {
 		return 0, "The URL can't be decrypted: " + err.Error()
 	}
-	secret, err := s.store.sealer.open(a.webhook, purposeSecret, a.sealedKey)
+	secret, err := decrypt(s.store.sealer, a.webhook, purposeSecret, a.sealedKey)
 	if err != nil {
 		return 0, "The secret can't be decrypted: " + err.Error()
 	}
@@ -221,7 +222,7 @@ func (s *Sender) send(ctx context.Context, a attempt) (status int, problem strin
 		return 0, "The secret can't be used"
 	}
 	// The networks can have changed since the URL was saved.
-	u, err := s.store.networks.parseURL(address)
+	u, err := parseURL(s.store.networks, address)
 	if err != nil {
 		return 0, "The URL can't be used: " + err.Error()
 	}
@@ -231,7 +232,7 @@ func (s *Sender) send(ctx context.Context, a attempt) (status int, problem strin
 		return 0, "The event can't be encoded"
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	ctx, cancel := context.WithTimeout(ctx, safehttp.Timeout)
 	defer cancel()
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
@@ -244,9 +245,9 @@ func (s *Sender) send(ctx context.Context, a attempt) (status int, problem strin
 	r.Header.Set("webhook-id", a.event.ID)
 	r.Header.Set("webhook-timestamp", timestamp)
 	r.Header.Set("webhook-signature", sign(key, a.event.ID, timestamp, body))
-	answer, err := s.store.networks.client(u.Scheme, s.resolver).Do(r)
+	answer, err := s.store.networks.HTTPClient(u.Scheme, s.resolver).Do(r)
 	if err != nil {
-		return 0, describe(err)
+		return 0, safehttp.Describe(err)
 	}
 	_ = answer.Body.Close() // nobody reads it
 	switch {

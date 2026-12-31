@@ -324,6 +324,8 @@ func TestSettings(t *testing.T) {
 	var s Settings
 	c.get("/settings", &s)
 	assert.Equal(t, "Failed", *s.GitProvider.Reason)
+	assert.False(t, *s.GitProvider.Connected, "a controller always says it")
+	assert.Nil(t, s.GitProvider.CheckedAt)
 	assert.Contains(t, s.MetricsSource.Message, "refused")
 
 	a = prometheus(t)

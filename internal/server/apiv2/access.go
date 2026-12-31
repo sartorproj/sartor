@@ -123,8 +123,10 @@ func (h *handler) unavailable(operation string, needed access.Permission) error 
 	case (operation == "ListGroups" || operation == "ListScimProviders" || operation == "ConfirmScimSync") && !h.SignIn.UsesSCIM():
 		return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeSCIMNeeded,
 			Detail: "No identity provider sends people and groups to this server: none has scim in the file of --sign-in-config"}
+	case operation == "TestIntegration":
+		return nil // It works without a database.
 	case h.Database == nil:
-		return needsDatabase("Policies, access rules, audit events and webhooks")
+		return needsDatabase("Policies, access rules, audit events, webhooks, alert routes and messages")
 	}
 	return nil
 }

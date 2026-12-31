@@ -28,6 +28,8 @@ const (
 	Read Action = "read"
 	// Write is to change how workloads are sized, and to write to Git.
 	Write Action = "write"
+	// ReadLogs is to read what workloads log, in which there can be secrets.
+	ReadLogs Action = "readLogs"
 	// Administer is to see and change what is about Sartor itself, such as who
 	// did what and where it is sent. It always needs an API key.
 	Administer Action = "administer"
@@ -41,9 +43,9 @@ const (
 // actions has what each role can do.
 var actions = map[Role][]Action{
 	Viewer:   {Read},
-	Operator: {Read, Write},
-	Approver: {Read},
-	Admin:    {Read, Write, Administer},
+	Operator: {Read, Write, ReadLogs},
+	Approver: {Read, ReadLogs},
+	Admin:    {Read, Write, ReadLogs, Administer},
 }
 
 // May tells whether r can do a.
@@ -170,6 +172,31 @@ var V2 = map[string]Permission{
 	"DeleteWebhook":         {Administer, Anywhere},
 	"TestWebhook":           {Administer, Anywhere},
 	"ListWebhookDeliveries": {Administer, Anywhere},
+
+	// Which clusters are in the answer depends on the caller.
+	"ListIntegrations": {Read, Anywhere},
+	"GetIntegration":   {Read, Anywhere},
+	"TestIntegration":  {Administer, Everywhere},
+
+	"ListAlerts":       {Read, Anywhere},
+	"GetAlert":         {Read, Anywhere},
+	"GetAlertEvidence": {Read, Anywhere},
+	"GetAlertLogs":     {ReadLogs, Anywhere},
+	"ProposeAlertFix":  {Write, Anywhere},
+	// Services don't say which cluster an incident is about.
+	"ListIncidents": {Read, Everywhere},
+	"GetIncident":   {Read, Everywhere},
+	// Routes name clusters and namespaces, and messages have the texts of all alerts.
+	"ListAlertRoutes":  {Read, Everywhere},
+	"GetAlertRoute":    {Read, Everywhere},
+	"PutAlertRoute":    {Administer, Everywhere},
+	"DeleteAlertRoute": {Administer, Everywhere},
+	"TestAlertRoute":   {Administer, Everywhere},
+	"ListMessages":     {Administer, Everywhere},
+
+	"ListClusterChanges":  {Read, Anywhere},
+	"ListPromotionStages": {Read, Anywhere},
+	"ListPromotions":      {Read, Anywhere},
 }
 
 // Tools has every tool of the MCP server. One that isn't here can't be served.

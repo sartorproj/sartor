@@ -518,6 +518,8 @@ func TestAttack_CrossSite(t *testing.T) {
 		}
 		if r.path == "/api/v2/saml/provider/acs" {
 			continue // the identity provider posts its answer from another site, on purpose; TestAttack_SAML covers it
+		if strings.HasPrefix(r.path, "/api/v2/alert-receivers/") {
+			continue // services send alerts here without a browser; they are checked by the receiver, not by a session
 		}
 		tried++
 		for _, headers := range foreign {

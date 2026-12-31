@@ -414,3 +414,73 @@ func TestStore_TakeOverEvents(t *testing.T) {
 	require.NoError(t, results.UpdateStatus(t.Context(), client.ObjectKeyFromObject(before), func(*autoscalingv1alpha1.Tailoring) {}))
 	assert.Equal(t, want, events(), "nothing is new for the server")
 }
+
+// TestFleet_CheckSource checks the backend of the Atelier, for which no controller has to run.
+func TestFleet_CheckSource(t *testing.T) {
+	f := newFixture(t)
+	backend := usage(0.1)
+	asked, broken := 0, false
+	backend.Before = func(w http.ResponseWriter, _ string) bool {
+		asked++
+		if broken {
+			http.Error(w, "no", http.StatusBadGateway)
+		}
+		return broken
+	}
+	f.atelier.Spec.Prometheus.URL = backend.Start(t)
+	server := f.server(f.db)
+	connected := func() *bool {
+		t.Helper()
+		require.NoError(t, server.checkSource(t.Context()))
+		s, err := server.MetricsSource(t.Context(), f.atelier, access.Everything())
+		require.NoError(t, err)
+		return s.Connected
+	}
+	assert.True(t, *connected())
+	first := asked
+	assert.Positive(t, first)
+	broken = true
+	assert.True(t, *connected(), "it was checked a moment ago")
+	assert.Equal(t, first, asked)
+	f.exec("UPDATE integration_checks SET checked_at = now() - interval '11 minutes'")
+	assert.False(t, *connected())
+	broken = false
+	assert.False(t, *connected())
+	f.exec("UPDATE integration_checks SET checked_at = now() - interval '2 minutes'")
+	assert.True(t, *connected(), "one that failed is checked again sooner")
+
+	f.atelier.Spec.Prometheus.URL = "http://127.0.0.1:1"
+	server = f.server(f.db)
+	assert.False(t, *connected(), "another one is checked at once")
+	var kept []string
+	require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error {
+		var name string
+		err := rows.Scan(&name)
+		kept = append(kept, name)
+		return err
+	}, "SELECT integration FROM integration_checks"))
+	assert.Len(t, kept, 1)
+}
+
+// TestClaimMetricsCheck_First makes sure that nobody takes a claim for a result.
+func TestClaimMetricsCheck_First(t *testing.T) {
+	f := newFixture(t)
+	east := f.cluster("east", nil)
+	s := f.server(f.db).Clusters
+	due := func() bool {
+		t.Helper()
+		due, err := s.ClaimMetricsCheck(t.Context(), east.ID)
+		require.NoError(t, err)
+		return due
+	}
+	assert.True(t, due())
+	list, err := s.List(t.Context(), access.Everything())
+	require.NoError(t, err)
+	assert.Nil(t, list[0].Metrics.CheckedAt)
+	assert.True(t, due())
+	require.NoError(t, s.SetMetricsCheck(t.Context(), east.ID, ""))
+	assert.False(t, due())
+	east.Set(t, "metrics_checked_at = now() - interval '1 hour'")
+	assert.True(t, due())
+	assert.False(t, due(), "another server does it")
+}
