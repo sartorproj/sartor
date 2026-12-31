@@ -198,7 +198,7 @@ func (r *PullRequestTracker) fetchPullRequest(
 	ctx, cancel := context.WithTimeout(ctx, prCheckTimeout)
 	defer cancel()
 
-	gitProvider, repository, err := r.gitAccess(ctx, t)
+	gitProvider, repository, err := r.gitAccess(ctx, t, url)
 	if err != nil {
 		return nil, "", err
 	}
@@ -223,14 +223,19 @@ func (r *PullRequestTracker) fetchPullRequest(
 }
 
 // gitAccess returns the Git provider and the Tailoring's repository, resolved
-// as the write-back resolves them.
-func (r *PullRequestTracker) gitAccess(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (provider.Provider, string, error) {
+// as the write-back resolves them. Without a Tailoring and an override that names it,
+// it is that of the pull request at url.
+func (r *PullRequestTracker) gitAccess(ctx context.Context, t *autoscalingv1alpha1.Tailoring, url string) (provider.Provider, string, error) {
 	atelier, err := GetAtelier(ctx, r.Store)
 	if err != nil {
 		return nil, "", err
 	}
 	gp := atelier.Spec.GitProvider
-	repository, err := provider.NormalizeRepository(string(gp.Type), gp.BaseURL, t.Spec.WriteBack.Repository)
+	repository := t.Spec.WriteBack.Repository
+	if repository == "" && store.WithoutTailoring(t) {
+		repository = provider.RepositoryOf(url)
+	}
+	repository, err = provider.NormalizeRepository(string(gp.Type), gp.BaseURL, repository)
 	if err != nil {
 		return nil, "", err
 	}

@@ -111,7 +111,8 @@ func compareIdentities(a, b history.Workload) int {
 	)
 }
 
-// managed is a workload with a Tailoring.
+// managed is a workload that is analyzed. Without a Tailoring it has what the server
+// uses instead.
 type managed struct {
 	history.Workload
 	tailoring *autoscalingv1alpha1.Tailoring
@@ -127,7 +128,7 @@ func (h *handler) workloadsOf(items []autoscalingv1alpha1.Tailoring) []managed {
 		byRank = append(byRank, &items[i])
 	}
 	slices.SortFunc(byRank, func(a, b *autoscalingv1alpha1.Tailoring) int {
-		return cmp.Or(remote(a)-remote(b), a.CreationTimestamp.Compare(b.CreationTimestamp.Time),
+		return cmp.Or(number(store.WithoutTailoring(a))-number(store.WithoutTailoring(b)), remote(a)-remote(b), a.CreationTimestamp.Compare(b.CreationTimestamp.Time),
 			strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name), strings.Compare(store.ClusterOf(a), store.ClusterOf(b)))
 	})
 	workloads := make([]managed, 0, len(items))
@@ -135,7 +136,9 @@ func (h *handler) workloadsOf(items []autoscalingv1alpha1.Tailoring) []managed {
 	for _, t := range byRank {
 		w := h.identity(t)
 		if i, ok := index[w]; ok {
-			workloads[i].others = append(workloads[i].others, refOf(t))
+			if ref := refOf(t); ref != nil {
+				workloads[i].others = append(workloads[i].others, *ref)
+			}
 			continue
 		}
 		index[w] = len(workloads)
@@ -144,16 +147,24 @@ func (h *handler) workloadsOf(items []autoscalingv1alpha1.Tailoring) []managed {
 	return workloads
 }
 
-// remote returns 1 when the workload of t is in another cluster than t, and else 0.
-func remote(t *autoscalingv1alpha1.Tailoring) int {
-	if t.Spec.Target.Cluster != store.ClusterOf(t) {
+func number(b bool) int {
+	if b {
 		return 1
 	}
 	return 0
 }
 
-func refOf(t *autoscalingv1alpha1.Tailoring) service.TailoringRef {
-	return service.TailoringRef{Cluster: store.ClusterOf(t), Namespace: t.Namespace, Name: t.Name}
+// remote returns 1 when the workload of t is in another cluster than t, and else 0.
+func remote(t *autoscalingv1alpha1.Tailoring) int {
+	return number(t.Spec.Target.Cluster != store.ClusterOf(t))
+}
+
+// refOf returns nil when the workload has no Tailoring.
+func refOf(t *autoscalingv1alpha1.Tailoring) *service.TailoringRef {
+	if store.WithoutTailoring(t) {
+		return nil
+	}
+	return &service.TailoringRef{Cluster: store.ClusterOf(t), Namespace: t.Namespace, Name: t.Name}
 }
 
 // path is the path of a workload with its component.
@@ -201,7 +212,7 @@ func (p path) one(workloads []history.Workload) (history.Workload, bool, error) 
 	}
 }
 
-// workloadAt returns the workload with a Tailoring at p.
+// workloadAt returns the workload that is analyzed at p.
 func (h *handler) workloadAt(ctx context.Context, p path) (managed, error) {
 	if err := p.allowed(ctx); err != nil {
 		return managed{}, err
@@ -216,7 +227,7 @@ func (h *handler) workloadAt(ctx context.Context, p path) (managed, error) {
 	case err != nil:
 		return managed{}, err
 	case !ok:
-		return managed{}, notFound("There is no Tailoring for " + p.String())
+		return managed{}, notFound("There is no Tailoring for " + p.String() + ", and no policy has it analyzed")
 	}
 	return workloads[slices.IndexFunc(workloads, func(m managed) bool { return m.Workload == found })], nil
 }

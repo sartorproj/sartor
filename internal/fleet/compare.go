@@ -35,6 +35,7 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // foundError means that Git has something that the decision to write didn't take
@@ -96,6 +97,9 @@ func (s *Store) compared(ctx context.Context, t *autoscalingv1alpha1.Tailoring) 
 func (f *Fleet) shared(
 	ctx context.Context, home int64, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier,
 ) (bool, error) {
+	if store.WithoutTailoring(t) {
+		return true, nil // No controller knows its name.
+	}
 	gp := atelier.Spec.GitProvider
 	normal := func(repository string) string {
 		if n, err := provider.NormalizeRepository(string(gp.Type), gp.BaseURL, repository); err == nil {

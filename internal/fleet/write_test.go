@@ -219,3 +219,38 @@ func TestApply_UnknownPullRequest(t *testing.T) {
 	assert.Len(t, a.git.PullRequests(), 1)
 	assert.Equal(t, 1, a.count("changes"))
 }
+
+// TestApply_Crash has a server that dies while somebody lets it write. The next analysis
+// would be hours later, but what became of the pull request is known soon.
+func TestApply_Crash(t *testing.T) {
+	a := newAsking(t)
+	dying := crashing{a.git, make(chan struct{})}
+	a.gitProvider = dying
+	a.server = a.fixture.server(a.db)
+	all := func(context.Context, *autoscalingv1alpha1.Tailoring) bool { return true }
+	s := service.New(service.Options{Store: a.server.AllStore(all), Cluster: a.server.Kubernetes.(client.Client)})
+	ctx, cancel := context.WithCancel(actor.Into(t.Context(), actor.Actor{Kind: actor.APIKey, Name: "somebody"}))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = s.Apply(ctx, &service.ApplyOptions{
+			ControllerNamespace: "sartor", Audit: audit.NewLog(a.db, "server", logr.Discard()),
+			NewGitProvider: func(provider.Config) (provider.Provider, error) { return dying, nil },
+		}, service.RecommendationFilter{Workload: "api"}, 0, true, logr.Discard())
+	}()
+	<-dying.died
+	a.exec("UPDATE jobs SET attempt = attempt + 1")
+	cancel()
+	<-done
+	id := a.proposals()[0].ID
+	assert.Equal(t, 1, a.count("jobs WHERE run_at > now() + interval '1 hour'"))
+	a.exec("UPDATE jobs SET leased_until = now()")
+
+	a.gitProvider = a.git
+	a.server = a.fixture.server(a.db)
+	a.syncAlways(a.server)
+	a.analyze(a.server)
+	a.waitForPR(a.east)
+	assert.Equal(t, []string{id}, a.texts("SELECT id FROM changes"))
+	assert.Equal(t, []string{"somebody"}, a.texts("SELECT requested_by->>'name' FROM changes"))
+}

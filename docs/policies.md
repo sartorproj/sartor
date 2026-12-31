@@ -44,6 +44,25 @@ For each setting, the first of these that has a value decides:
 
 `GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/effective-settings` shows each value, where it comes from, and what it won against.
 
+## Workloads without a Tailoring
+
+A policy is enough to get recommendations: with `--enable-analysis`, the server also analyzes the workloads that an enabled policy selects and that have no Tailoring. That works in clusters with an [agent](agent.md) and without a controller. They are in the same lists of the API v2, with history and savings, but `tailoring` and `fitProfile` are absent. `GET /workloads?managed=false` returns only them. The API v1 and MCP don't show them.
+
+**Pull requests** need to know the file in Git, which Sartor never guesses. Until an override has it as `writeBack`, `noFile` blocks them:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
+  http://localhost:8080/api/v2/clusters/prod-eu/namespaces/shop/workloads/Deployment/web/override \
+  -d '{"writeBack": {"repository": "https://github.com/acme/apps", "path": "shop/web.yaml", "type": "raw"}}'
+```
+
+Then the same rules apply as with a Tailoring.
+
+- **A new policy** is noticed within 15 seconds. If it selects many workloads, they are added step by step: as long as 200 of them wait for their first analysis, no others are added. At most 200 are added every 15 seconds, so 20,000 take at least 25 minutes. If the servers can't keep up with the analyses, new workloads get in much more slowly, because about 200 are added per full pass over all workloads: with 800 workloads and 100 analyses a minute, about 25 a minute. Set a longer `--analysis-interval` or run more servers then. Workloads with a history are added at once. New and edited Tailorings are analyzed before all of them.
+- **If you create a Tailoring later**, it takes over the history, the cooldown and the open pull request. Its `writeBack` counts from then on, and that of the override is ignored. If it names another repository, close the open pull request first, because Sartor can't move it.
+- **If you delete the Tailoring**, the policies take over in the same way.
+- **When no policy selects the workload any more**, the analysis ends. An open pull request stays as it is, and Sartor doesn't follow it. If a policy selects the workload again within 30 days, it goes on where it was.
+
 ## Guardrails
 
 Guardrails are different: those of **all** policies that select the workload apply, whatever their priority, and the strictest value wins. A Tailoring can't loosen them. If they contradict each other, such as a `minCPU` above the `maxCPU` of another policy, `guardrailConflict` blocks pull requests until someone fixes it.
@@ -84,7 +103,7 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
 The Tailoring decides about `writeBack` and the strategy, so an override of a workload with one can't have them.
 
 > [!NOTE]
-> The server only analyzes workloads that have a Tailoring. An override for one without, which also has `writeBack`, is stored and shown in `…/effective-settings`, but nothing is written for it: `noTailoring` says so. The [scans](scan.md) recommend values for such workloads.
+> An override alone doesn't make the server analyze a workload. It needs a Tailoring, or a policy that selects it. Otherwise `noTailoring` in `…/effective-settings` says that nothing happens.
 
 `POST …/override:preview` shows what an override would change.
 

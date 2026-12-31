@@ -72,7 +72,7 @@ func (s allStore) Tailorings(ctx context.Context, filter store.Filter) ([]autosc
 		return nil, err
 	}
 	all = slices.DeleteFunc(all, func(t autoscalingv1alpha1.Tailoring) bool {
-		return !filter.Matches(&t) || !s.visible(ctx, &t)
+		return store.WithoutTailoring(&t) || !filter.Matches(&t) || !s.visible(ctx, &t)
 	})
 	service.ForgetOtherTargets(all)
 	return all, nil
@@ -172,7 +172,7 @@ func (f *Fleet) withEngine(
 			}
 			if err != nil && run.git.wait != nil {
 				// The next analysis tries it again.
-				err = errors.Join(err, lease.InTx(ctx, func(tx pgx.Tx) error { return history.Settle(ctx, tx, run.git.job, run.git.wait) }))
+				err = errors.Join(err, lease.InTx(ctx, func(tx pgx.Tx) error { return history.Postpone(ctx, tx, run.git.job, *run.git.wait) }))
 				if resume := run.git.resume; !resume.IsZero() {
 					lease.RunAgainIn(resume.Sub(f.Now()))
 					err = errors.Join(err, run.results.UpdateStatus(ctx, key, func(t *autoscalingv1alpha1.Tailoring) {

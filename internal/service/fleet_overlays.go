@@ -63,9 +63,11 @@ type FleetEvent struct {
 	Number   int    `json:"number"`
 	URL      string `json:"url,omitempty"`
 	Cluster  string `json:"cluster"`
-	// Namespace and Tailoring name the Tailoring.
-	Namespace string `json:"namespace"`
-	Tailoring string `json:"tailoring"`
+	// Namespace and Tailoring name the Tailoring. Without one, Namespace is that of
+	// the workload, and Workload is set.
+	Namespace string           `json:"namespace"`
+	Tailoring string           `json:"tailoring,omitempty"`
+	Workload  *ChangedWorkload `json:"workload,omitempty"`
 	// CPUCores and MemoryGiB are the change of the requests, times the
 	// replicas: negative when they shrink. Absent when unknown.
 	CPUCores  *float64 `json:"cpuCores,omitempty"`
@@ -148,8 +150,11 @@ func fleetChanges(items []autoscalingv1alpha1.Tailoring, q FleetQuery, start tim
 			e := FleetEvent{
 				Time: c.MergedAt.UTC().Format(time.RFC3339), Type: fleetEventMerged,
 				Provider: c.Provider, Number: c.PRNumber, URL: c.PRUrl,
-				Cluster: q.cluster(target), Namespace: t.Namespace, Tailoring: t.Name,
+				Cluster: q.cluster(target), Namespace: t.Namespace, Tailoring: nameOf(t), Workload: changedWorkload(t, target),
 				Verification: verificationPhase(c), RolledOutAt: timeText(c.RolledOutAt),
+			}
+			if e.Workload != nil {
+				e.Workload.Cluster = e.Cluster
 			}
 			e.CPUCores, e.MemoryGiB = changeSize(c)
 			merges = append(merges, merge{c.MergedAt.Time, e, saved[i]})

@@ -297,19 +297,29 @@ func (r *Reader) CountChanges(ctx context.Context, q ChangeQuery) (map[Phase]int
 	}
 	where := q.pullRequests()
 	err := r.db.Query(ctx, count, "SELECT "+phaseOf+", count(*) FROM changes"+joinWorkloads+where.String()+" GROUP BY 1", where.args...)
-	if err != nil || !q.proposed() {
-		return counts, err
+	for phase, table := range map[Phase]string{Proposed: "change_proposals", Withdrawn: "withdrawn_changes"} {
+		if err != nil {
+			return nil, err
+		}
+		if q.asks(phase) {
+			where := q.where()
+			err = r.db.Query(ctx, count, "SELECT '"+string(phase)+"', count(*) FROM "+table+joinWorkloads+where.String(), where.args...)
+		}
 	}
-	where = q.where()
-	err = r.db.Query(ctx, count, "SELECT 'proposed', count(*) FROM change_proposals"+joinWorkloads+where.String(), where.args...)
 	return counts, err
 }
 
-// Changes returns pull requests, and the changes that wait for one, the newest first.
+// Changes returns pull requests, and the changes that wait for one or were given up,
+// the newest first.
 func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, err error) {
 	if changes, err = r.proposals(ctx, q); err != nil {
 		return nil, err
 	}
+	withdrawn, err := r.withdrawn(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	changes = append(changes, withdrawn...)
 	where := q.pullRequests()
 	err = r.db.Query(ctx, func(rows pgx.Rows) error {
 		var change Change

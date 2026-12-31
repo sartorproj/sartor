@@ -163,7 +163,7 @@ func TestSeveralTailoringsForOneWorkload(t *testing.T) {
 	var list WorkloadList
 	c.get("/workloads", &list)
 	require.Equal(t, []string{"home/apps/web"}, names(list.Items))
-	assert.Equal(t, service.TailoringRef{Cluster: home, Namespace: "apps", Name: "web"}, list.Items[0].Tailoring)
+	assert.Equal(t, &service.TailoringRef{Cluster: home, Namespace: "apps", Name: "web"}, list.Items[0].Tailoring)
 	assert.Equal(t, []service.TailoringRef{{Cluster: home, Namespace: "team", Name: "web"}, {Cluster: home, Namespace: "apps", Name: "a-second"}}, *list.Items[0].OtherTailorings)
 	assert.InDelta(t, 1, list.Totals.CPU.ReclaimableCores, 1e-9, "it is counted once")
 	var clusters ClusterList

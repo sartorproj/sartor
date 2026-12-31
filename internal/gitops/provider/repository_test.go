@@ -125,3 +125,15 @@ func TestNormalizeRepositoryErrorsHideCredentials(t *testing.T) {
 		assert.NotContains(t, err.Error(), "s3cret")
 	}
 }
+
+func TestRepositoryOf(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://github.com/acme/apps/pull/42":                "https://github.com/acme/apps",
+		"https://gitlab.example/acme/apps/-/merge_requests/7": "https://gitlab.example/acme/apps",
+		"https://github.com/acme/apps":                        "",
+	} {
+		if got := RepositoryOf(url); got != want {
+			t.Errorf("RepositoryOf(%q) = %q, want %q", url, got, want)
+		}
+	}
+}

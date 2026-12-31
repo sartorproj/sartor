@@ -177,7 +177,7 @@ func TestPolicies(t *testing.T) {
 	assert.Nil(t, e.Tailoring)
 	assert.Equal(t, policies.FromOverride, settingOf(t, e.Settings, "analysisWindow").Source.Type)
 	assert.Equal(t, "a", e.Writes.WriteBack.Repository)
-	assert.Equal(t, []string{policies.BlockRecommendOnly, policies.BlockWritesDisabled, policies.BlockClusterUnavailable, policies.BlockNoTailoring}, codesOf(e))
+	assert.Equal(t, []string{policies.BlockRecommendOnly, policies.BlockWritesDisabled, policies.BlockClusterUnavailable}, codesOf(e))
 
 	// The server's own cluster still has a controller.
 	c.get(webPath+"/effective-settings", &e, viewer...)

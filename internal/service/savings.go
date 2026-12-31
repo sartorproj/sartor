@@ -116,9 +116,10 @@ type SavingsReport struct {
 // ContainerGain is one container of a top gains list.
 type ContainerGain struct {
 	Cluster string `json:"cluster"`
-	// Namespace and Tailoring name the Tailoring.
+	// Namespace and Tailoring name the Tailoring. Without one, Namespace is that of
+	// the workload.
 	Namespace         string `json:"namespace"`
-	Tailoring         string `json:"tailoring"`
+	Tailoring         string `json:"tailoring,omitempty"`
 	WorkloadKind      string `json:"workloadKind"`
 	WorkloadGroup     string `json:"workloadGroup,omitempty"`
 	WorkloadComponent string `json:"workloadComponent,omitempty"`
@@ -456,7 +457,7 @@ func rankGains(gains []containerSaving, value func(containerSaving) float64, lim
 		g := ContainerGain{
 			Cluster:             t.Spec.Target.Cluster,
 			Namespace:           t.Namespace,
-			Tailoring:           t.Name,
+			Tailoring:           nameOf(t),
 			WorkloadKind:        t.Spec.Target.Kind,
 			WorkloadGroup:       targetGroup(t),
 			WorkloadComponent:   t.Spec.Target.Component,

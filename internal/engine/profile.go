@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -64,10 +65,12 @@ func (e *Engine) setProfileRecommendation(ctx context.Context, t *autoscalingv1a
 		t.Status.ProfileRecommendation = nil
 		return
 	}
-	if rec.MatchesActive && !rec.Applied && active.fallback == "" {
+	switch p := pattern.Pattern(rec.Pattern); {
+	case e.sizing() != nil: // There is no FitProfile to name.
+	case rec.MatchesActive && !rec.Applied && active.fallback == "":
 		ref := t.Spec.FitProfileRef
 		rec.FitProfileRef = &ref
-	} else if p := pattern.Pattern(rec.Pattern); p != pattern.Unknown {
+	case p != pattern.Unknown:
 		ref, err := e.matchingFitProfile(ctx, t, p.Profile())
 		if err != nil {
 			logger.Error(err, "Failed to look for a FitProfile with the recommended settings")
@@ -76,7 +79,7 @@ func (e *Engine) setProfileRecommendation(ctx context.Context, t *autoscalingv1a
 	}
 	if rec.Applied {
 		e.setCondition(t, ConditionTypeFitProfileResolved, metav1.ConditionTrue, ReasonRecommendedProfileApplied,
-			fmt.Sprintf("Using %s instead of FitProfile %s", appliedProfileText(rec), active.ref))
+			fmt.Sprintf("Using %s instead of %s", appliedProfileText(rec), &active))
 	}
 	t.Status.ProfileRecommendation = rec
 }
@@ -129,7 +132,7 @@ func appliedProfileText(rec *autoscalingv1alpha1.ProfileRecommendation) string {
 
 // resolvedFitProfile is the strategy configuration an analysis uses.
 type resolvedFitProfile struct {
-	// ref is the FitProfile as namespace/name.
+	// ref is the FitProfile as namespace/name, or "" without one.
 	ref                 string
 	strategy            string
 	params              map[string]interface{}
@@ -159,6 +162,14 @@ func (e *Engine) readFitProfile(
 	registry *strategy.StrategyRegistry,
 	logger logr.Logger,
 ) resolvedFitProfile {
+	if s := e.sizing(); s != nil {
+		res := resolvedFitProfile{strategy: s.Strategy, params: maps.Clone(s.Parameters)}
+		if res.params == nil {
+			res.params = map[string]interface{}{}
+		}
+		res.enableFromParams()
+		return res
+	}
 	key := types.NamespacedName{Name: tailoring.Spec.FitProfileRef.Name, Namespace: tailoring.Spec.FitProfileRef.Namespace}
 	if key.Namespace == "" {
 		key.Namespace = tailoring.Namespace
@@ -201,14 +212,26 @@ func (e *Engine) readFitProfile(
 	}
 	res.fallback = strings.Join(fallbacks, "; ")
 
-	// Extract enable flags from parameters (for DSP strategy)
-	if enablePeak, ok := res.params["enablePeakDetection"].(bool); ok {
-		res.enablePeakDetection = enablePeak
-	}
-	if enableNorm, ok := res.params["enableNormalization"].(bool); ok {
-		res.enableNormalization = enableNorm
-	}
+	res.enableFromParams()
 	return res
+}
+
+// enableFromParams extracts the enable flags from the parameters (for DSP strategy).
+func (p *resolvedFitProfile) enableFromParams() {
+	if enablePeak, ok := p.params["enablePeakDetection"].(bool); ok {
+		p.enablePeakDetection = enablePeak
+	}
+	if enableNorm, ok := p.params["enableNormalization"].(bool); ok {
+		p.enableNormalization = enableNorm
+	}
+}
+
+// String names what the settings are from.
+func (p *resolvedFitProfile) String() string {
+	if p.ref == "" {
+		return "the strategy " + p.strategy
+	}
+	return "FitProfile " + p.ref
 }
 
 // sizeRuns replaces the settings that don't fit pods that run to completion: a
@@ -232,6 +255,11 @@ func (p *resolvedFitProfile) sizeRuns(kind string) {
 func (e *Engine) setFitProfileCondition(tailoring *autoscalingv1alpha1.Tailoring, profile resolvedFitProfile) {
 	if profile.fallback != "" {
 		e.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionFalse, ReasonFitProfileFallback, profile.fallback)
+		return
+	}
+	if profile.ref == "" {
+		e.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionTrue, "StrategyDecided",
+			fmt.Sprintf("Using the %s strategy. Without a Tailoring there is no FitProfile", profile.strategy))
 		return
 	}
 	e.setCondition(tailoring, ConditionTypeFitProfileResolved, metav1.ConditionTrue, "FitProfileResolved",

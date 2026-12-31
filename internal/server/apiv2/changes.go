@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"time"
 
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/history"
@@ -220,27 +221,39 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 	}
 	c := h.changeOf(changes[0])
 	var turns []history.Turn
-	if h.history != nil {
+	var proposed time.Time
+	if h.history != nil && !changes[0].Proposed && changes[0].Withdrawn == nil {
+		if proposed, err = h.history.ProposedAt(ctx, changes[0].ID); err != nil {
+			return nil, err
+		}
 		if turns, err = h.history.Turns(ctx, &changes[0]); err != nil {
 			return nil, err
 		}
 	}
 	return GetChange200JSONResponse{
-		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
+		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, Message: c.Message, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
 		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
 		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
-		Before: c.Before, Written: c.Written, Verification: c.Verification, Events: eventsOf(changes[0], turns),
+		Before: c.Before, Written: c.Written, Verification: c.Verification, Events: eventsOf(changes[0], proposed, turns),
 	}, nil
 }
 
 // eventsOf returns what the times in a change tell, together with turns.
-func eventsOf(c history.Change, turns []history.Turn) []ChangeEvent {
+// proposed is when one with a pull request was proposed, or the zero time.
+func eventsOf(c history.Change, proposed time.Time, turns []history.Turn) []ChangeEvent {
 	r := c.Record
-	first := history.Opened
-	if c.Proposed {
-		first = history.Proposed
+	var events []ChangeEvent
+	if w := c.Withdrawn; c.Proposed || w != nil {
+		events = append(events, ChangeEvent{Time: r.CreatedAt.UTC(), Phase: PhaseProposed})
+		if w != nil {
+			events = append(events, ChangeEvent{Time: w.Time.UTC(), Phase: PhaseWithdrawn, Message: optional(w.Reason)})
+		}
+	} else {
+		if !proposed.IsZero() {
+			events = append(events, ChangeEvent{Time: proposed.UTC(), Phase: PhaseProposed})
+		}
+		events = append(events, ChangeEvent{Time: r.CreatedAt.UTC(), Phase: PhaseOpened})
 	}
-	events := []ChangeEvent{{Time: r.CreatedAt.UTC(), Phase: ChangePhase(first)}}
 	if r.MergedAt != nil {
 		events = append(events, ChangeEvent{Time: r.MergedAt.UTC(), Phase: ChangePhase(history.Merged)})
 	}
@@ -270,9 +283,6 @@ func (h *handler) changeOf(c history.Change) Change {
 	r := c.Record
 	change := Change{
 		ID: c.ID, Workload: identityOf(c.Workload),
-		Tailoring: &service.TailoringRef{
-			Cluster: cmp.Or(c.TailoringCluster, h.Cluster), Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name,
-		},
 		Phase:    ChangePhase(c.Phase()),
 		Provider: optional(r.Provider), RequestedBy: c.RequestedBy,
 		CreatedAt: r.CreatedAt.UTC(), MergedAt: timeOf(r.MergedAt), MergeCommit: optional(r.MergeCommitSHA), RolledOutAt: timeOf(r.RolledOutAt),
@@ -280,8 +290,16 @@ func (h *handler) changeOf(c history.Change) Change {
 		Before: append([]NamedResources{}, r.Before...), Written: append([]NamedResources{}, r.Written...),
 		Baseline: filled(r.Baseline), Verification: r.Verification,
 	}
-	if !c.Proposed {
+	if c.Tailoring.Name != "" {
+		change.Tailoring = &service.TailoringRef{
+			Cluster: cmp.Or(c.TailoringCluster, h.Cluster), Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name,
+		}
+	}
+	if !c.Proposed && c.Withdrawn == nil {
 		change.Number, change.URL, change.State = &r.PRNumber, optional(r.PRUrl), new(ChangeState(r.State))
+	}
+	if w := c.Withdrawn; w != nil {
+		change.Message = optional(w.Reason)
 	}
 	if w := c.WaitingFor; w != nil {
 		change.WaitingFor = &ChangeWait{Code: w.Code, Message: w.Message, Until: w.Until}

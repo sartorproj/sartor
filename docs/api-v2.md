@@ -10,11 +10,11 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 
 | Path | Returns |
 |------|---------|
-| `/server-info` | Version, state of the database, role and clusters of the caller, and what isn't available and why |
+| `/server-info` | Version, state of the database, role and clusters of the caller, what isn't available and why, and whether [analyses are late](agent.md#recommendations) |
 | `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads and open pull requests, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
 | `POST /clusters` | Adds a cluster, and returns a token and the commands that [connect](agent.md#connect-a-cluster) its agent |
 | `POST /clusters/{cluster}/bootstrap-tokens` | Another token for a cluster |
-| `/workloads` | Workloads with a Tailoring, their health, savings and last pull request. Filtered, sorted and in pages, with totals of everything that matches |
+| `/workloads` | Workloads that Sartor analyzes, because of a Tailoring or [only of a policy](policies.md#workloads-without-a-tailoring), their health, savings and last pull request. Filtered, sorted and in pages, with totals of everything that matches |
 | `…/workloads/{kind}/{name}` | One workload, with its conditions, autoscalers and where its values are in Git |
 | `…/recommendation` | Current and recommended requests and limits, the p95 and p99 usage behind them, and how they were calculated. `applicable` says whether they can be written to Git, or `notApplicableReason` why not |
 | `…/history` | One recommendation for each day |

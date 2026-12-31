@@ -32,6 +32,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // Workload identifies a workload. Its cluster is always set.
@@ -66,14 +67,25 @@ type Change struct {
 	// it waits for, if anything.
 	Proposed   bool
 	WaitingFor *Wait
+	// Withdrawn is set when it was given up before there was a pull request.
+	Withdrawn *Withdrawal
 
 	// left is true when a controller has left it some time ago.
 	left bool
 }
 
+// Withdrawal is when a change was given up, and why.
+type Withdrawal struct {
+	Time   time.Time
+	Reason string
+}
+
 // Phase returns how far c is.
 func (c *Change) Phase() Phase {
-	if c.Proposed {
+	switch {
+	case c.Withdrawn != nil:
+		return Withdrawn
+	case c.Proposed:
 		return Proposed
 	}
 	if c.Ignored && c.Record.State == provider.StateClosed {
@@ -94,7 +106,10 @@ func PointsOf(t *autoscalingv1alpha1.Tailoring, cluster string) (Workload, []Poi
 // ChangesOf returns the pull requests in the status of t, which is in cluster.
 func ChangesOf(t *autoscalingv1alpha1.Tailoring, cluster string) []Change {
 	changes := make([]Change, 0, len(t.Status.Changes))
-	tailoring := types.NamespacedName{Namespace: t.Namespace, Name: t.Name}
+	var tailoring types.NamespacedName
+	if !store.WithoutTailoring(t) {
+		tailoring = types.NamespacedName{Namespace: t.Namespace, Name: t.Name}
+	}
 	for _, record := range t.Status.Changes {
 		target := observedTarget(t)
 		if record.Target != nil {

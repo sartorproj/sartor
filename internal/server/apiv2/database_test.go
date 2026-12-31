@@ -122,7 +122,7 @@ func TestProposedChanges(t *testing.T) {
 			Workload:    history.Workload{Cluster: "east", Namespace: "apps", Group: "apps", Kind: "Deployment", Name: "web"},
 			RequestedBy: &by, TailoringCluster: "east",
 		}, "acme/apps", "sartor/x")
-		return errors.Join(err, history.Settle(t.Context(), tx, job, &history.Wait{Code: history.WaitRateLimit, Message: "later", Until: &until}))
+		return errors.Join(err, history.Postpone(t.Context(), tx, job, history.Wait{Code: history.WaitRateLimit, Message: "later", Until: &until}))
 	}))
 	var before, list ChangeList
 	c.get("/changes", &before)

@@ -61,8 +61,8 @@ type list struct {
 // decodeAtOnce is how many Tailorings are read with one query.
 const decodeAtOnce = 500
 
-// Tailorings returns the Tailorings of all clusters with their results. Each is
-// store.InCluster. While the database is away, those of the clusters with an agent
+// Tailorings returns the Tailorings of all clusters with their results, and what
+// store.WithoutTailoring is true for. Each is store.InCluster. While the database is away, those of the clusters with an agent
 // are the last ones that were read. What the items refer to must not be changed.
 func (f *Fleet) Tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
 	order, items, ownHere, err := f.known(ctx)
@@ -101,13 +101,19 @@ func (f *Fleet) known(ctx context.Context) (order []place, items map[place]liste
 	return l.order, l.items, l.own, nil
 }
 
-func (f *Fleet) refresh(ctx context.Context, l *list) error {
-	var own int64
-	err := f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&own) },
+// ownPlace returns the id of the cluster the server runs in while its Tailorings are
+// analyzed here, or else 0.
+func (f *Fleet) ownPlace(ctx context.Context) (id int64, err error) {
+	err = f.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&id) },
 		`SELECT a.cluster_id FROM agents a JOIN clusters c ON c.id = a.cluster_id
 		WHERE c.name = $1 AND a.registered_at IS NOT NULL AND a.revoked_at IS NULL AND a.snapshot_at IS NOT NULL
 			AND NOT EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND p.code = $2)`,
 		f.Cluster, clusters.ProblemControllerRunning)
+	return id, err
+}
+
+func (f *Fleet) refresh(ctx context.Context, l *list) error {
+	own, err := f.ownPlace(ctx)
 	if err != nil {
 		return err
 	}
@@ -218,7 +224,7 @@ func (s ownStore) Tailoring(ctx context.Context, key types.NamespacedName) (*aut
 	case own == 0:
 		return s.Store.Tailoring(ctx, key)
 	}
-	if l, ok := items[place{own, key}]; ok {
+	if l, ok := items[place{own, key}]; ok && !store.WithoutTailoring(l.tailoring) {
 		return l.tailoring.DeepCopy(), nil
 	}
 	return nil, notFound(key)
@@ -236,7 +242,7 @@ func (s ownStore) Tailorings(ctx context.Context, f store.Filter) ([]autoscaling
 	var out []autoscalingv1alpha1.Tailoring
 	for _, key := range order {
 		t := items[key].tailoring
-		if key.cluster == own && f.Matches(t) {
+		if key.cluster == own && !store.WithoutTailoring(t) && f.Matches(t) {
 			out = append(out, *t.DeepCopy())
 		}
 	}

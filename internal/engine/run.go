@@ -257,8 +257,8 @@ type decision struct {
 func (e *Engine) decide(t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed) decision {
 	if t.Spec.Paused {
 		return decision{
-			status: metav1.ConditionTrue, reason: "Paused", message: "Tailoring is paused, recommendations calculated but no Cut created",
-			log: "Tailoring is paused, skipping Cut creation",
+			status: metav1.ConditionTrue, reason: "Paused", message: "Tailoring is paused, recommendations calculated but no pull request opened",
+			log: "Tailoring is paused, skipping the pull request",
 		}
 	}
 	if b := e.blocked(); b != nil {

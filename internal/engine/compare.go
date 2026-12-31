@@ -126,7 +126,7 @@ func (r *PullRequestTracker) Compare(ctx context.Context, t *autoscalingv1alpha1
 			return cmp.Or(cmp.Compare(open(a), open(b)), cmp.Compare(a.Number, b.Number))
 		})
 		if !c.leaves(newest) && (newest.State == provider.StateOpen || newest.Number > s.PRNumber) {
-			r.adopt(s, newest, name)
+			r.adopt(s, newest, autoscalingv1alpha1.ChangeRecord{Provider: name})
 		}
 	}
 	return !equality.Semantic.DeepEqual(decisiveParts(before), decisiveParts(s)), nil
@@ -137,7 +137,7 @@ func (c Comparison) leaves(pr foundPullRequest) bool {
 		return false
 	}
 	return pr.State == provider.StateOpen ||
-		!c.Since.IsZero() && pr.CreatedAt != nil && !pr.CreatedAt.Before(c.Since.Add(-clockSkew))
+		!c.Since.IsZero() && openedSince(pr.PullRequest, c.Since)
 }
 
 func decisiveParts(s *autoscalingv1alpha1.TailoringStatus) []any {
@@ -155,7 +155,7 @@ func (r *PullRequestTracker) findPullRequests(
 ) (found []foundPullRequest, err error) {
 	ctx, cancel := context.WithTimeout(ctx, prCheckTimeout)
 	defer cancel()
-	p, repository, err := r.gitAccess(ctx, t)
+	p, repository, err := r.gitAccess(ctx, t, "")
 	if err != nil {
 		return nil, err
 	}
@@ -196,8 +196,8 @@ func (r *PullRequestTracker) knownPullRequest(
 	return pr, err
 }
 
-// adopt makes pr the current one of the status. What it changes isn't known.
-func (r *PullRequestTracker) adopt(s *autoscalingv1alpha1.TailoringStatus, pr foundPullRequest, providerName string) {
+// adopt makes pr the current one of the status. known is what is known about it.
+func (r *PullRequestTracker) adopt(s *autoscalingv1alpha1.TailoringStatus, pr foundPullRequest, known autoscalingv1alpha1.ChangeRecord) {
 	createdAt := metav1.NewTime(r.clock().UTC().Truncate(time.Second))
 	if pr.CreatedAt != nil {
 		createdAt = metav1.NewTime(pr.CreatedAt.UTC().Truncate(time.Second))
@@ -206,9 +206,79 @@ func (r *PullRequestTracker) adopt(s *autoscalingv1alpha1.TailoringStatus, pr fo
 	s.LastPRUpdateTime = &createdAt
 	s.ArgoCDSyncTriggered, s.ArgoCDSyncTime = false, nil
 	meta.RemoveStatusCondition(&s.Conditions, ConditionTypePRMerged)
-	addChange(s, autoscalingv1alpha1.ChangeRecord{
-		Provider: providerName, PRNumber: pr.Number, PRUrl: pr.URL, CreatedAt: createdAt, State: provider.StateOpen,
-	})
+	known.PRNumber, known.PRUrl, known.CreatedAt, known.State = pr.Number, pr.URL, createdAt, provider.StateOpen
+	record := addChange(s, known)
+	record.Before, record.Written = append(record.Before, known.Before...), append(record.Written, known.Written...)
 	ApplyPullRequest(s, pr.PullRequest)
-	RecordPullRequestState(s, pr.PullRequest, providerName)
+	RecordPullRequestState(s, pr.PullRequest, known.Provider)
+}
+
+// UnfinishedWrite is a write to Git of which nobody may have seen the end.
+type UnfinishedWrite struct {
+	// Cluster is that of the workload.
+	Cluster, Repository, Branch string
+	Since                       time.Time
+	// Record is what was going to be written, with the id of the change.
+	Record autoscalingv1alpha1.ChangeRecord
+}
+
+// FindUnfinished asks Git whether w has led to a pull request, and puts that into the
+// status of t without saving it. It tells whether the status has it now. An error means
+// that Git didn't say.
+func (r *PullRequestTracker) FindUnfinished(ctx context.Context, t *autoscalingv1alpha1.Tailoring, w UnfinishedWrite) (bool, error) {
+	if slices.ContainsFunc(t.Status.Changes, func(c autoscalingv1alpha1.ChangeRecord) bool { return c.ID == w.Record.ID }) {
+		return true, nil
+	}
+	until, err := r.Pause.Until(ctx)
+	if err != nil {
+		return false, err
+	}
+	if r.clock().Before(until) {
+		return false, &PausedError{until}
+	}
+	atelier, err := GetAtelier(ctx, r.Store)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, prCheckTimeout)
+	defer cancel()
+	p, err := NewGitProvider(ctx, r.Secrets, atelier, r.ControllerNamespace, r.NewGitProvider)
+	if err != nil {
+		return false, err
+	}
+	repository, err := provider.NormalizeRepository(string(atelier.Spec.GitProvider.Type), atelier.Spec.GitProvider.BaseURL, w.Repository)
+	if err != nil {
+		return false, err
+	}
+	pr, err := p.GetPullRequestByBranch(ctx, repository, w.Branch)
+	if errors.Is(err, provider.ErrNotFound) || err == nil && pr == nil {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("the pull requests of the branch %s can't be read: %w", w.Branch, err)
+	}
+	if !openedSince(pr, w.Since) || findChange(t.Status.Changes, pr.Number, pr.URL) != nil || !w.isAbout(pr) {
+		return false, nil
+	}
+	r.adopt(&t.Status, foundPullRequest{pr, w.Branch}, w.Record)
+	return true, nil
+}
+
+func (w UnfinishedWrite) isAbout(pr *provider.PullRequest) bool {
+	id := w.Record.Target
+	if id == nil {
+		return true
+	}
+	target := writer.TargetName{Kind: id.Kind, Name: id.Name, Namespace: id.Namespace, Component: id.Component, Cluster: w.Cluster}
+	described := writer.DescribedTarget(pr.Body)
+	if writer.SameTarget(described, target) {
+		return true
+	}
+	target.Group = id.Group // Only the kinds that Kubernetes doesn't have are described with it.
+	return writer.SameTarget(described, target)
+}
+
+// openedSince tells whether pr can come from a write that began at since.
+func openedSince(pr *provider.PullRequest, since time.Time) bool {
+	return pr.CreatedAt != nil && !pr.CreatedAt.Before(since.Add(-clockSkew))
 }

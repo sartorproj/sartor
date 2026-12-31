@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
@@ -61,6 +62,9 @@ func (s *Store) takeOver(ctx context.Context, key types.NamespacedName) error {
 		var status autoscalingv1alpha1.TailoringStatus
 		if err := json.Unmarshal(left, &status); err != nil {
 			return fmt.Errorf("what the controller left in the status of the Tailoring %s can't be read: %w", key, err)
+		}
+		if there, err := lockResult(ctx, tx, place{s.cluster, key}, uid, ptr.Deref(revision, 0)); err != nil || !there {
+			return cmp.Or(err, errResultChanged)
 		}
 		if saved != nil {
 			var own autoscalingv1alpha1.TailoringStatus

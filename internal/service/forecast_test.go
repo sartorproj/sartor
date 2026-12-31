@@ -57,5 +57,6 @@ func TestRunForecast_WaitsForASlot(t *testing.T) {
 	fc, err := s.runForecast(t.Context(), arima, history, cfg)
 	require.NoError(t, err)
 	assert.NotEmpty(t, fc.Points)
-	assert.Empty(t, s.forecastSlots, "every slot is released")
+	// The result comes a moment before the slot is free again.
+	assert.Eventually(t, func() bool { return len(s.forecastSlots) == 0 }, 5*time.Second, time.Millisecond, "every slot is released")
 }

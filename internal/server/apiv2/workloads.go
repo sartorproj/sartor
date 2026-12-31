@@ -219,11 +219,15 @@ func matchesWorkload(p ListWorkloadsParams, w managed, s service.WorkloadSavings
 		!slices.ContainsFunc(s.AutoscalerKinds, func(kind string) bool { return slices.Contains(wanted, AutoscalerFilter(kind)) }) {
 		return false
 	}
+	if p.Managed != nil && *p.Managed == store.WithoutTailoring(w.tailoring) {
+		return false
+	}
 	if p.Conflicts != nil && *p.Conflicts != (s.AutoscalerConflicts > 0) || p.Included != nil && *p.Included != s.Included {
 		return false
 	}
 	search := strings.ToLower(strings.TrimSpace(value(p.Search, "")))
-	return strings.Contains(strings.ToLower(w.Name), search) || strings.Contains(strings.ToLower(w.tailoring.Name), search)
+	return strings.Contains(strings.ToLower(w.Name), search) ||
+		!store.WithoutTailoring(w.tailoring) && strings.Contains(strings.ToLower(w.tailoring.Name), search)
 }
 
 func workloadOf(w managed, s service.WorkloadSavings) Workload {
@@ -232,8 +236,6 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 	out := Workload{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: optional(w.Component),
 		Tailoring:           refOf(t),
-		FitProfile:          summary.FitProfile,
-		FitProfileNamespace: fitProfileOf(t).Namespace,
 		Paused:              summary.Paused,
 		Ready:               stateOf(summary.ReadyCondition, summary.NotReadyReason, summary.NotReadyMessage),
 		Analyzed:            stateOf(summary.AnalyzedCondition, summary.AnalyzedReason, summary.AnalyzedMessage),
@@ -252,6 +254,13 @@ func workloadOf(w managed, s service.WorkloadSavings) Workload {
 		AutoscalerConflicts: s.AutoscalerConflicts,
 		PullRequest:         service.PullRequestOf(t),
 		GitOps:              summary.GitOps,
+	}
+	if store.WithoutTailoring(t) {
+		if a := t.Status.LastAnalysis; a != nil && a.Explanation != nil {
+			out.Strategy = optional(a.Explanation.Strategy)
+		}
+	} else {
+		out.FitProfile, out.FitProfileNamespace = &summary.FitProfile, new(fitProfileOf(t).Namespace)
 	}
 	if len(w.others) > 0 {
 		out.OtherTailorings = &w.others
@@ -307,7 +316,7 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 	status := found.tailoring.Status
 	out := GetWorkload200JSONResponse{
 		Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
-		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, FitProfileNamespace: w.FitProfileNamespace, Paused: w.Paused,
+		Tailoring: w.Tailoring, OtherTailorings: w.OtherTailorings, FitProfile: w.FitProfile, FitProfileNamespace: w.FitProfileNamespace, Strategy: w.Strategy, Paused: w.Paused,
 		TargetFound: w.TargetFound, Ready: w.Ready, Analyzed: w.Analyzed, LastAnalysis: w.LastAnalysis, NextAnalysis: w.NextAnalysis,
 		ConsecutiveFailures: w.ConsecutiveFailures, Provisioning: w.Provisioning, Containers: w.Containers,
 		Replicas: w.Replicas, PodSecondsPerDay: w.PodSecondsPerDay, Savings: w.Savings, Confidence: w.Confidence,
@@ -317,8 +326,10 @@ func (h *handler) GetWorkload(ctx context.Context, r GetWorkloadRequestObject) (
 		Conditions: status.Conditions, Scaling: status.Scaling, ProfileRecommendation: status.ProfileRecommendation,
 	}
 	spec := found.tailoring.Spec
-	spec.WriteBack.Repository = service.WithoutCredentials(spec.WriteBack.Repository)
-	out.WriteBack = &spec.WriteBack
+	if spec.WriteBack.Repository != "" {
+		spec.WriteBack.Repository = service.WithoutCredentials(spec.WriteBack.Repository)
+		out.WriteBack = &spec.WriteBack
+	}
 	out.FitProfileMode = optional(string(cmp.Or(spec.FitProfileMode, autoscalingv1alpha1.FitProfileModeRecommend)))
 	out.FitProfileMinConfidence = ptr.To(ptr.Deref(spec.FitProfileMinConfidence, autoscalingv1alpha1.DefaultFitProfileMinConfidence))
 	if out.Conditions == nil {
