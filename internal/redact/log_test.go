@@ -261,7 +261,7 @@ func TestLog_Probes(t *testing.T) {
 		"password%3D" + s, "%22password%22%3A%22" + s + "%22", `\u0022password\u0022:\u0022` + s + `\u0022`, "&quot;password&quot;:&quot;" + s + "&quot;", "<password>" + s + "</password>", `<add key="password" value="` + s + `"/>`,
 		"password=\x1b[31m" + s + "\x1b[0m", "password\uff1a" + s,
 		"postgres://u:p'" + s + "@h/d", "postgres://u:p w" + s + "@h/d", "postgres://u:p<" + s + "@h/d", "u:" + s + "@tcp(h)/d", "u:" + s + "@db.internal:5432/x", "oracle/" + s + "@//db:1521/X",
-		"https://api.telegram.org/bot123456789:AAE" + s + s + "/sendMessage", "jdbc:oracle:thin:scott/" + s + "@h:1521:x",
+		"https://api.telegram.example.com/bot123456789:AAE" + s + s + "/sendMessage", "jdbc:oracle:thin:scott/" + s + "@h:1521:x",
 		"hvs.CAESI" + s + s, "dckr_pat_" + s + s, "hf_" + s + s, "AGE-SECRET-KEY-1" + strings.ToUpper(s+s),
 		"args: [--password, " + s + "]", `["--password","` + s + `"]`, "password=REDACTED" + s,
 		`{"password":{"value":"` + s + `"}}`, "token:\t" + s, `password: !!str ` + s, "password: |" + s, "password: | " + s,
