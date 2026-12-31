@@ -124,6 +124,14 @@ type Replay struct {
 	PodHoursBefore       float64 `json:"podHoursBefore"`
 	PodHoursAfter        float64 `json:"podHoursAfter"`
 	ExtraPodHoursPercent float64 `json:"extraPodHoursPercent"`
+	// ExtraCost depends on the prices, so it is never saved.
+	ExtraCost *Cost `json:"extraCost,omitempty"`
+}
+
+// Cost is an amount of money.
+type Cost struct {
+	PerMonth float64 `json:"perMonth"`
+	Currency string  `json:"currency,omitempty"`
 }
 
 // Report is what is known about the forecast of a workload.
@@ -148,6 +156,13 @@ type LoadPoint struct {
 	Pods     int32     `json:"pods"`
 }
 
+// MeasuredPoint is a LoadPoint of the past.
+type MeasuredPoint struct {
+	LoadPoint
+	// ForecastCPUCores is what was forecast at least one lead before.
+	ForecastCPUCores *float64 `json:"forecastCpuCores,omitempty"`
+}
+
 // Point is a LoadPoint of a forecast.
 type Point struct {
 	LoadPoint
@@ -163,16 +178,17 @@ type DayCheck struct {
 	Method       *Method  `json:"method,omitempty"`
 	ErrorPercent *float64 `json:"errorPercent,omitempty"`
 	Replay       *Replay  `json:"replay,omitempty"`
+	Limits       Limits   `json:"limits"`
 }
 
 // Series are the last forecast of a workload, the load before it and the checks.
 type Series struct {
 	// CPUPerPod is the usage in cores of a pod at which the autoscaler has as many
 	// pods as it wants.
-	CPUPerPod   *float64    `json:"cpuPerPod,omitempty"`
-	MinReplicas *int32      `json:"minReplicas,omitempty"`
-	MaxReplicas *int32      `json:"maxReplicas,omitempty"`
-	Measured    []LoadPoint `json:"measured"`
-	Forecast    []Point     `json:"forecast"`
-	Checks      []DayCheck  `json:"checks"`
+	CPUPerPod   *float64        `json:"cpuPerPod,omitempty"`
+	MinReplicas *int32          `json:"minReplicas,omitempty"`
+	MaxReplicas *int32          `json:"maxReplicas,omitempty"`
+	Measured    []MeasuredPoint `json:"measured"`
+	Forecast    []Point         `json:"forecast"`
+	Checks      []DayCheck      `json:"checks"`
 }

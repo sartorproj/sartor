@@ -1451,6 +1451,15 @@ type FleetResource = service.FleetResource
 // Forecast CPU is in cores, memory in MiB.
 type Forecast = service.ForecastResponse
 
+// ForecastLimits What the forecast has to keep to become `ready`. They come from the guardrails
+// of policies, or else are 20 and 15. A forecast that is `ready` becomes `paused`
+// when it is more than 10 percentage points above one of them, so above 30 or 25
+// without a policy.
+type ForecastLimits struct {
+	MaxErrorPercent         int32 `json:"maxErrorPercent"`
+	MaxExtraPodHoursPercent int32 `json:"maxExtraPodHoursPercent"`
+}
+
 // ForecastMethod How the load is forecast: `sameTime` from the same time in the last two weeks,
 // or with `sarima`. The daily check picks the one that was closer.
 type ForecastMethod string
@@ -1477,19 +1486,36 @@ type ForecastReplay struct {
 	BadMinutesAfter int32 `json:"badMinutesAfter"`
 
 	// BadMinutesBefore Minutes with too few ready pods.
-	BadMinutesBefore     int32     `json:"badMinutesBefore"`
-	ExtraPodHoursPercent float64   `json:"extraPodHoursPercent"`
-	From                 time.Time `json:"from"`
-	PodHoursAfter        float64   `json:"podHoursAfter"`
-	PodHoursBefore       float64   `json:"podHoursBefore"`
-	To                   time.Time `json:"to"`
+	BadMinutesBefore int32 `json:"badMinutesBefore"`
+
+	// ExtraCost What the extra pod hours cost for the requests that the containers have now,
+	// with the prices of `pricing`. Negative when the forecast needs fewer. Absent
+	// without prices, when the requests aren't known, and in `checks`.
+	ExtraCost            *ForecastCost `json:"extraCost,omitempty"`
+	ExtraPodHoursPercent float64       `json:"extraPodHoursPercent"`
+	From                 time.Time     `json:"from"`
+	PodHoursAfter        float64       `json:"podHoursAfter"`
+	PodHoursBefore       float64       `json:"podHoursBefore"`
+	To                   time.Time     `json:"to"`
+}
+
+// ForecastCost What the extra pod hours cost for the requests that the containers have now,
+// with the prices of `pricing`. Negative when the forecast needs fewer. Absent
+// without prices, when the requests aren't known, and in `checks`.
+type ForecastCost struct {
+	// Currency Absent when the prices don't say it.
+	Currency *string `json:"currency,omitempty"`
+
+	// PerMonth A month has 730 hours.
+	PerMonth float64 `json:"perMonth"`
 }
 
 // ForecastState `checking` before the first check, `notCovered` when something about the
 // workload or its cluster has to change first, `waiting` when something is
 // missing that can come by itself, such as enough history, `notGoodEnough` when
-// the last check failed, `ready` when all checks passed, and `paused` when it was
-// `ready` and is now far over a limit. It is `ready` again once all checks pass.
+// the last check failed, and `ready` when all checks passed. It stays `ready` until
+// it is more than 10 percentage points above one of the `limits`. Then it is
+// `paused`, until all checks pass again.
 type ForecastState string
 
 // GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.

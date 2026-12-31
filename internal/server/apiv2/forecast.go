@@ -27,6 +27,6 @@ func (h *handler) GetScalingForecast(ctx context.Context, r GetScalingForecastRe
 		return nil, err
 	}
 	return GetScalingForecast200JSONResponse(forecast.Series{
-		Measured: []forecast.LoadPoint{}, Forecast: []forecast.Point{}, Checks: []forecast.DayCheck{},
+		Measured: []forecast.MeasuredPoint{}, Forecast: []forecast.Point{}, Checks: []forecast.DayCheck{},
 	}), nil
 }
