@@ -204,7 +204,7 @@ func main() {
 		go func() {
 			defer close(databaseDone)
 			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog,
-				recorder.Job(), sender.Job(), received.Job())
+				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob())
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)

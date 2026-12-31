@@ -186,6 +186,19 @@ func (f *fixture) one() *Detail {
 	return d
 }
 
+func (f *fixture) detail(id string) *Detail {
+	f.t.Helper()
+	d, err := f.Get(f.t.Context(), visible.Everything(), id)
+	require.NoError(f.t, err)
+	return d
+}
+
+// placed runs PlaceJob.
+func (f *fixture) placed() {
+	f.t.Helper()
+	require.NoError(f.t, f.placeAgain(f.t.Context(), f.db.InTx))
+}
+
 func (f *fixture) maintained() {
 	f.t.Helper()
 	require.NoError(f.t, f.maintain(f.t.Context(), f.db.InTx))

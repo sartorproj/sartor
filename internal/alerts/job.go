@@ -227,7 +227,7 @@ func (h heartbeat) signal(gone bool, now time.Time) placed {
 		Severity: integration.Warning, Title: "The alert Watchdog has stopped",
 		Description: "It always fires while alerts are evaluated and sent. Without it, others may not arrive either.",
 		Labels:      map[string]string{labelAlertName: "WatchdogMissing"},
-	}, place: place{unmatched: "It is about the alerts themselves"}}
+	}, place: place{unmatched: unmatchedWatchdog}}
 	if gone {
 		s.State, s.StartsAt = integration.Firing, &now
 	}

@@ -45,6 +45,12 @@ const (
 	kindCronJob     = "CronJob"
 )
 
+// Why alerts have no workload and never get one.
+const (
+	unmatchedRestricted = "The service doesn't say what it is about, because not everybody may see it"
+	unmatchedWatchdog   = "It is about the alerts themselves"
+)
+
 // place is what a signal is about, as far as it is known.
 type place struct {
 	cluster   *int64
@@ -148,6 +154,17 @@ type known struct {
 	waiting bool
 }
 
+// matcherFor returns a matcher that knows the settings of a receiver.
+func (a *Alerts) matcherFor(receiver string) *matcher {
+	m := a.newMatcher()
+	if door := a.doors[receiver]; door != nil {
+		if p, ok := door.receiver.(Placer); ok {
+			m.defaultCluster, m.defaultSetting = p.DefaultCluster()
+		}
+	}
+	return m
+}
+
 func (a *Alerts) newMatcher() *matcher {
 	return &matcher{Alerts: a, clusters: map[string]*known{}, namespaces: map[string][]targetkind.Ref{}, found: map[string]place{}}
 }
@@ -156,7 +173,7 @@ func (a *Alerts) newMatcher() *matcher {
 func (m *matcher) match(ctx context.Context, s integration.Signal) (place, error) {
 	switch {
 	case s.Restricted:
-		return place{unmatched: "The service doesn't say what it is about, because not everybody may see it"}, nil
+		return place{unmatched: unmatchedRestricted}, nil
 	case s.Cluster == "":
 		return place{unmatched: "The alert doesn't say which cluster it is from"}, nil
 	}
