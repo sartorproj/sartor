@@ -1,4 +1,5 @@
 containerUsage 1: cluster:String clusterAttribute:String end:UInt32 kind:String lookback:UInt32 namespace:String podRegex:String podsBy:String start:UInt32 step:UInt32 workloads:Array(String) -> container cpu_p95 cpu_p99 mem_p95 mem_p99 oldest_sample
+cpuLoad 1: cluster:String clusterAttribute:String container:String end:UInt32 kind:String lookback:UInt32 namespace:String podRegex:String podsBy:String start:UInt32 step:UInt32 workloads:Array(String) -> ts cpu
 fleetRequests 1: allWorkloads:Bool clusterAttribute:String clusters:Array(String) end:UInt32 lookback:UInt32 namespaces:Array(String) start:UInt32 step:UInt32 -> ts cluster cpu_request mem_request cpu_limit mem_limit cpu_unlimited mem_unlimited
 fleetUsage 1: allWorkloads:Bool clusterAttribute:String clusters:Array(String) end:UInt32 lookback:UInt32 namespaces:Array(String) start:UInt32 step:UInt32 -> ts cluster cpu mem
 gpuClusters 1: clusterAttribute:String end:UInt32 lookback:UInt32 start:UInt32 step:UInt32 -> labels value
