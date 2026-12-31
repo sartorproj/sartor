@@ -167,3 +167,9 @@ func TestScope_SQL(t *testing.T) {
 		assert.Equal(t, want, got, "%v", scope)
 	}
 }
+
+func TestReadLogs(t *testing.T) {
+	for role, may := range map[Role]bool{Viewer: false, Operator: true, Approver: true, Admin: true, "other": false} {
+		assert.Equal(t, may, role.May(ReadLogs), role)
+	}
+}

@@ -160,15 +160,17 @@ func setMetrics(ctx context.Context, tx pgx.Tx, name string, source *MetricsSour
 
 // The times between two checks of central metrics.
 const (
-	checkCentral      = 10 * time.Minute
-	checkCentralAgain = time.Minute
+	CheckCentral      = 10 * time.Minute
+	CheckCentralAgain = time.Minute
 )
 
 // ClaimMetricsCheck tells whether the central metrics of a cluster have to be
-// checked, and keeps other servers from doing it too.
+// checked, and keeps other servers from doing it too. Before the first result they can all
+// do it, so that nobody takes the claim for a result.
 func (s *Store) ClaimMetricsCheck(ctx context.Context, cluster int64) (bool, error) {
-	claimed, err := s.db.Exec(ctx, `UPDATE agents SET metrics_checked_at = now() WHERE cluster_id = $1 AND (metrics_checked_at IS NULL
-		OR metrics_checked_at <= now() - CASE WHEN metrics_error = '' THEN $2::interval ELSE $3::interval END)`, cluster, checkCentral, checkCentralAgain)
+	claimed, err := s.db.Exec(ctx, `UPDATE agents SET metrics_checked_at = CASE WHEN metrics_checked_at IS NOT NULL THEN now() END
+		WHERE cluster_id = $1 AND (metrics_checked_at IS NULL
+		OR metrics_checked_at <= now() - CASE WHEN metrics_error = '' THEN $2::interval ELSE $3::interval END)`, cluster, CheckCentral, CheckCentralAgain)
 	return claimed > 0, err
 }
 

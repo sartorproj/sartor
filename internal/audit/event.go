@@ -105,6 +105,17 @@ const (
 	ChangeVerified     Action = "change.verified"
 	ChangeRegressed    Action = "change.regressed"
 	ChangeInconclusive Action = "change.inconclusive"
+
+	IntegrationTest  Action = "integration.test"
+	AlertRouteCreate Action = "alert_route.create"
+	AlertRouteUpdate Action = "alert_route.update"
+	AlertRouteDelete Action = "alert_route.delete"
+	FixPropose       Action = "fix.propose"
+
+	// Those of alerts are only sent to webhooks that name them, see onlyWhenNamed.
+	AlertFired    Action = "alert.fired"
+	AlertResolved Action = "alert.resolved"
+	AlertLogsRead Action = "alert.logs_read"
 )
 
 // Actions has every action. The OpenAPI document describes them.
@@ -118,7 +129,13 @@ var Actions = []Action{
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
 	PolicyCreate, PolicyUpdate, PolicyDelete, OverrideCreate, OverrideUpdate, OverrideDelete,
 	ChangeOpening, ChangeOpened, ChangeReopened, ChangeMerged, ChangeClosed, ChangeVerified, ChangeRegressed, ChangeInconclusive,
+	IntegrationTest, AlertRouteCreate, AlertRouteUpdate, AlertRouteDelete, FixPropose,
+	AlertFired, AlertResolved, AlertLogsRead,
 }
+
+// onlyWhenNamed are the groups that a webhook doesn't get when it asks for all
+// actions. There can be very many of them, and they came later than such webhooks.
+var onlyWhenNamed = []string{"alert"}
 
 // anyInGroup follows the name of a group in a pattern.
 const anyInGroup = ".*"
@@ -145,12 +162,15 @@ const (
 // The types of objects.
 const (
 	TypeAccessRule        = "accessRule"
+	TypeAlert             = "alert"
+	TypeAlertRoute        = "alertRoute"
 	TypeAPIKey            = "apiKey"
 	TypeArgoCDApplication = "argocdApplication"
 	TypeAuditLog          = "auditLog"
 	TypeChange            = "change"
 	TypeCluster           = "cluster"
 	TypeGroup             = "group"
+	TypeIntegration       = "integration"
 	TypeOperation         = "operation"
 	TypePersonalToken     = "personalToken"
 	TypePolicy            = "policy"

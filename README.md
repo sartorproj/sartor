@@ -116,6 +116,7 @@ spec:
 - [GPUs](docs/gpu.md) - How GPUs are used, and which nodes can go
 - [Nodes That Can't Be Removed](docs/consolidation.md) - What keeps Karpenter or the Cluster Autoscaler from removing nodes, and what they cost
 - [Configuration Reference](docs/configuration.md)
+- [Developing Integrations](docs/developing-integrations.md) - Add a service for messages, alerts, logs or metrics
 - [Target Kinds](docs/target-kinds.md) - Resources of operators, and definitions for your own kinds
 - [Recommendation Strategies](docs/recommendation-strategies.md) - Percentile, DSP and ARIMA strategies
 - [Intent Profiles Explained](docs/intent-profiles.md)

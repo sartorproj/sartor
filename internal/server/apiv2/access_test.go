@@ -111,6 +111,7 @@ func newHidingTester(t *testing.T) (*tester, *database.DB) {
 		_, err := db.Exec(t.Context(), sql)
 		require.NoError(t, err)
 	}
+	addAlertsAndChanges(t, db)
 	require.NoError(t, clusters.NewStore(db).SetMetricsCheck(t.Context(), east.ID, hidden))
 	kube := fakeClient(own, prometheus(t), deployment("shop", hidden+"-own"))
 	f := fleet.New(fleet.Options{
@@ -160,11 +161,12 @@ func TestNamespaceKey(t *testing.T) {
 	seen := map[string]string{
 		"cluster": "east", "namespace": "shop", "kind": "Deployment", "name": "web", "change": changes.Items[0].ID, "policy": "shop", "webhook": "none", "rule": "none",
 		"provider": "none", "token": "none", "user": "none",
+		"alert": "shop-alert", "incident": hidden, "route": hidden, "integration": "kargo", "receiver": "none",
 	}
 	concealed := maps.Clone(seen)
-	maps.Copy(concealed, map[string]string{"namespace": hidden, "name": hidden + "-web", "change": secretChange, "policy": hidden + "-policy", "webhook": hidden})
+	maps.Copy(concealed, map[string]string{"namespace": hidden, "name": hidden + "-web", "change": secretChange, "policy": hidden + "-policy", "webhook": hidden, "alert": hidden + "-alert"})
 	nothing := maps.Clone(concealed)
-	maps.Copy(nothing, map[string]string{"namespace": "zznothing", "name": "zznothing-web", "change": "chg_nothing", "policy": "zznothing-policy", "webhook": "zznothing"})
+	maps.Copy(nothing, map[string]string{"namespace": "zznothing", "name": "zznothing-web", "change": "chg_nothing", "policy": "zznothing-policy", "webhook": "zznothing", "alert": "zznothing-alert", "incident": "zznothing", "route": "zznothing"})
 	at := func(template string, values map[string]string) string {
 		for name, value := range values {
 			template = strings.ReplaceAll(template, "{"+name+"}", value)
@@ -173,7 +175,7 @@ func TestNamespaceKey(t *testing.T) {
 		return template
 	}
 	bodies := map[string]string{
-		http.MethodPut: `{"paused": true, "priority": 9}`, http.MethodPost: `{"override": {"paused": true}, "name": "x"}`,
+		http.MethodPut: `{"paused": true, "priority": 9}`, http.MethodPost: `{"override": {"paused": true}, "name": "x", "version": "x"}`,
 	}
 	queries := map[string]string{"getWorkloadMetrics": "?container=app&resource=cpu", "getMetrics": "?container=app&resource=cpu", "getForecast": "?container=app&resource=cpu"}
 	asked := 0
@@ -188,7 +190,7 @@ func TestNamespaceKey(t *testing.T) {
 			}
 			assert.NotEqual(t, http.StatusInternalServerError, rec.Code, "%s: %s", name, rec.Body)
 			asked++
-			if !strings.Contains(template, "{namespace}") && !strings.Contains(template, "{change}") && !strings.Contains(template, "{policy}") {
+			if !slices.ContainsFunc([]string{"{namespace}", "{change}", "{policy}", "{alert}", "{incident}", "{route}"}, func(part string) bool { return strings.Contains(template, part) }) {
 				continue
 			}
 			// What can't be seen looks like what doesn't exist.
