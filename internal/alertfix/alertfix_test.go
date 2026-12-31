@@ -704,27 +704,17 @@ func TestFix_OpenPullRequest(t *testing.T) {
 }
 
 func TestCarries(t *testing.T) {
-	values := func(memory, cpu string) []autoscalingv1alpha1.ContainerResourcesRecord {
-		l := &autoscalingv1alpha1.ResourceValues{}
-		if memory != "" {
-			l.Memory = new(resource.MustParse(memory))
-		}
-		if cpu != "" {
-			l.CPU = new(resource.MustParse(cpu))
-		}
-		return []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Limits: l}}}
-	}
 	for _, tt := range []struct {
 		written, after []autoscalingv1alpha1.ContainerResourcesRecord
 		want           bool
 	}{
-		{values("615Mi", ""), values("615Mi", ""), true},
-		{values("1Gi", "1"), values("615Mi", ""), true},
-		{values("600Mi", ""), values("615Mi", ""), true},
-		{values("520Mi", ""), values("615Mi", ""), false},
-		{values("", "1"), values("615Mi", "1"), true},
-		{values("", "1"), values("615Mi", ""), false},
-		{nil, values("615Mi", ""), false},
+		{limits("", "615Mi"), limits("", "615Mi"), true},
+		{limits("1", "1Gi"), limits("", "615Mi"), true},
+		{limits("", "600Mi"), limits("", "615Mi"), true},
+		{limits("", "520Mi"), limits("", "615Mi"), false},
+		{limits("1", ""), limits("1", "615Mi"), true},
+		{limits("1", ""), limits("", "615Mi"), false},
+		{nil, limits("", "615Mi"), false},
 	} {
 		assert.Equal(t, tt.want, carries(&autoscalingv1alpha1.ChangeRecord{Written: tt.written}, tt.after), "%+v", tt)
 	}
@@ -893,7 +883,7 @@ func TestFix_NoWorkload(t *testing.T) {
 
 func TestOutcome(t *testing.T) {
 	after := []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
-		Limits: &autoscalingv1alpha1.ResourceValues{Memory: resource.NewQuantity(1<<30, resource.BinarySI)},
+		Limits: values("1", "1Gi"),
 	}}}
 	signals := func(name string, kills int32) []autoscalingv1alpha1.ContainerSignals {
 		return []autoscalingv1alpha1.ContainerSignals{{Name: name, OOMKills: &kills}}
@@ -908,6 +898,7 @@ func TestOutcome(t *testing.T) {
 		"killed again":     {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, After: signals("app", 1)}, DidNotHelp},
 		"another one died": {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, After: signals("other", 1)}, Helped},
 		"verified":         {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, After: signals("app", 0)}, Helped},
+		"slowed down":      {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationVerified, After: []autoscalingv1alpha1.ContainerSignals{{Name: "app", CPUThrottledPercent: new(int32(40))}}}, DidNotHelp},
 		"worse":            {&autoscalingv1alpha1.ChangeVerification{Phase: autoscalingv1alpha1.VerificationRegressed}, DidNotHelp},
 		"another phase":    {&autoscalingv1alpha1.ChangeVerification{Phase: "Skipped"}, Unclear},
 	} {

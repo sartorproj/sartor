@@ -17,19 +17,27 @@ limitations under the License.
 package alertfix
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
@@ -118,9 +126,27 @@ func TestJudge(t *testing.T) {
 			e.Usage.Status, e.Usage.Message = troubleshoot.Unavailable, "Prometheus is away"
 			return e
 		}, reason: "UsageUnknown", says: "Prometheus is away"},
-		"slowed down":           {evidence: slow(20, new(int32(0)))},
-		"kills aren't counted":  {evidence: slow(0, nil), reason: "TooEarly", says: "killed for its memory as well"},
-		"kills are never known": {evidence: slow(20, nil)},
+		"slowed down":             {evidence: slow(20, new(int32(0)))},
+		"kills aren't counted":    {evidence: slow(0, nil), reason: "TooEarly", says: "killed for its memory as well"},
+		"kills are never known":   {evidence: slow(20, nil)},
+		"an unknown image before": {changes: []change{{ago: 20, kind: "rollout", object: "Deployment", reason: "Started", revision: "2", fields: `[{"path": "` + app + `image", "after": "web:v2"}]`}}, reason: "OtherChange", says: "maybe with another image"},
+		"a first limit":           {changes: []change{{ago: 5, kind: "spec", object: "Deployment", fields: `[{"path": "` + app + `resources.limits.memory", "after": "512Mi"}]`}}, reason: "OtherChange", says: "were lowered"},
+		"it was created":          {changes: []change{{ago: 5, kind: "spec", object: "Deployment", reason: "Created", fields: "[]"}}},
+		"a lower limit from Sartor": {changes: []change{spec(app+"resources.limits.memory", "1Gi", "512Mi")}, evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed)
+			live := metav1.NewTime(time.Now().Add(-6 * time.Minute))
+			e.Sartor.Items = []history.Change{{}, {Record: autoscalingv1alpha1.ChangeRecord{MergedAt: new(metav1.NewTime(live.Add(-2 * time.Hour))), RolledOutAt: &live}}}
+			return e
+		}},
+		"an old kill": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			return outOfMemory(killed.Add(-20 * time.Minute))
+		}, reason: "CauseUnclear"},
+		"only the analysis knows the kill": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed)
+			e.Usage.Containers = nil
+			e.Sizing.Containers = []troubleshoot.ContainerSizing{{Container: "app", Signals: &autoscalingv1alpha1.ContainerSignals{LastOOMKill: new(metav1.NewTime(killed))}}}
+			return e
+		}},
 		"a shared ConfigMap": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			e := outOfMemory(killed)
 			e.Changes.Items = []clusterchanges.Change{{
@@ -167,4 +193,161 @@ func TestJudge(t *testing.T) {
 			assert.Contains(t, why.Message, tt.says)
 		})
 	}
+}
+
+// TestShortOf_Patched has a limit that the agent has raised twice. Git still has the first one.
+func TestShortOf_Patched(t *testing.T) {
+	killed := time.Now().Add(-2 * time.Minute)
+	patch := func(ago time.Duration, before string) clusterchanges.Change {
+		return clusterchanges.Change{Kind: clusterchanges.OOMPatch, Position: clusterchanges.Position{At: killed.Add(-ago)}, Fields: []clusterchanges.Field{
+			{Path: "spec.replicas"}, {Path: "spec.template.spec.containers[name=app].resources.limits.memory", Before: &before},
+		}}
+	}
+	s := shortOf(&alert{started: time.Now().Add(-time.Minute)}, outOfMemory(killed), []clusterchanges.Change{patch(0, "615Mi"), patch(5*time.Minute, "512Mi")})
+	require.NotNil(t, s)
+	require.Len(t, s.short(), 1)
+	assert.Equal(t, "512Mi", s.short()[0].Patched.String())
+}
+
+func TestGapText(t *testing.T) {
+	ended := new(time.Now())
+	for _, tt := range []struct {
+		reason    clusterchanges.Reason
+		to        *time.Time
+		text, how string
+	}{
+		{clusterchanges.Off, nil, "doesn't record changes", "--record-changes"},
+		{clusterchanges.Off, ended, "didn't record changes then", "later alerts can have a fix"},
+		{clusterchanges.NoAgent, nil, "no agent", "install the agent"},
+		{clusterchanges.AgentTooOld, nil, "too old", "update the agent"},
+		{clusterchanges.AgentAway, nil, "wasn't connected", "once it is connected"},
+		{clusterchanges.BufferFull, ended, "couldn't keep all changes", "later alerts can have a fix"},
+		{"forbidden", nil, "may not read them", "recorder_role.yaml"},
+		{"another", ended, "weren't recorded", "later alerts can have a fix"},
+	} {
+		g := clusterchanges.Gap{Reason: tt.reason, To: tt.to}
+		assert.Contains(t, gapText(g), tt.text)
+		assert.Contains(t, howToRecord(g), tt.how, tt.reason)
+	}
+}
+
+func values(cpu, memory string) *autoscalingv1alpha1.ResourceValues {
+	v := &autoscalingv1alpha1.ResourceValues{}
+	if cpu != "" {
+		v.CPU = new(resource.MustParse(cpu))
+	}
+	if memory != "" {
+		v.Memory = new(resource.MustParse(memory))
+	}
+	return v
+}
+
+func limits(cpu, memory string) []autoscalingv1alpha1.ContainerResourcesRecord {
+	return []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Limits: values(cpu, memory)}}}
+}
+
+func analysisOf(cpu, memory string) *autoscalingv1alpha1.AnalysisResult {
+	return &autoscalingv1alpha1.AnalysisResult{Containers: []autoscalingv1alpha1.ContainerRecommendation{{
+		Name: "app", Recommended: autoscalingv1alpha1.ResourceRequirements{Limits: values(cpu, memory)},
+	}}}
+}
+
+func TestExplain(t *testing.T) {
+	at := func(v string) map[string]*resource.Quantity {
+		return map[string]*resource.Quantity{"app": new(resource.MustParse(v))}
+	}
+	killed := ran{container: "app", killed: time.Now()}
+	patched := killed
+	patched.patched = new(resource.MustParse("512Mi"))
+	slow := ran{container: "app", throttled: 60}
+	request := []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Requests: values("", "615Mi")}}}
+	for name, tt := range map[string]struct {
+		ran   ran
+		basis engine.Basis
+		after []autoscalingv1alpha1.ContainerResourcesRecord
+		says  []string
+	}{
+		"memory limit":    {killed, engine.Basis{Analysis: analysisOf("", "615Mi"), KilledAt: at("512Mi")}, limits("", "615Mi"), []string{"memory limit of 615Mi, which is 20% more"}},
+		"memory request":  {killed, engine.Basis{Analysis: analysisOf("", ""), KilledAt: at("512Mi")}, request, []string{"memory request of 615Mi"}},
+		"raised already":  {patched, engine.Basis{Analysis: analysisOf("", "615Mi"), KilledAt: at("512Mi")}, limits("", "615Mi"), []string{"makes Git agree with that"}},
+		"nothing of it":   {killed, engine.Basis{Analysis: analysisOf("", "")}, limits("1", ""), []string{"needed more memory than it was allowed"}},
+		"cpu":             {slow, engine.Basis{Analysis: analysisOf("750m", ""), ThrottledAt: at("500m")}, limits("750m", ""), []string{"60% of the time", "750m, which is 50% more", "room for the peaks"}},
+		"cpu, limited":    {slow, engine.Basis{Analysis: analysisOf("750m", ""), ThrottledAt: at("500m")}, limits("550m", ""), []string{"recommends 750m", "may not be enough"}},
+		"cpu, not raised": {slow, engine.Basis{Analysis: &autoscalingv1alpha1.AnalysisResult{}}, limits("", "1Gi"), []string{"60% of the time"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := ran{container: "proxy", throttled: 90}
+			text := strings.Join(explain(&shortage{containers: []ran{tt.ran, other}}, &tt.basis, &engine.Raised{
+				Before: limits("500m", "512Mi"), After: tt.after, Notes: map[string][]string{"app": {"A note"}},
+			}), ". ")
+			for _, says := range append(tt.says, "A note") {
+				assert.Contains(t, text, says)
+			}
+			assert.NotContains(t, text, "proxy")
+		})
+	}
+}
+
+func TestNewer(t *testing.T) {
+	p := &proposal{Basis: &engine.Basis{Analysis: analysisOf("750m", "615Mi")}, For: &fleet.FixFor{Short: []engine.Short{{Container: "app", Memory: true}, {Container: "proxy", CPU: true}}}}
+	assert.False(t, newer(p, nil))
+	assert.False(t, newer(p, analysisOf("2", "620Mi")), "nearly the same, and cpu doesn't matter")
+	assert.True(t, newer(p, analysisOf("750m", "1Gi")))
+	p.For.Short[0] = engine.Short{Container: "app", CPU: true}
+	assert.True(t, newer(p, analysisOf("2", "615Mi")))
+	p.Basis.Analysis.Timestamp = metav1.Now()
+	assert.False(t, newer(p, analysisOf("2", "1Gi")), "it is older")
+}
+
+func TestAlike(t *testing.T) {
+	of := func(cpu, memory string) *proposal {
+		return &proposal{Before: limits("500m", "512Mi"), After: limits(cpu, memory)}
+	}
+	assert.True(t, alike(of("", "615Mi"), of("", "620Mi")))
+	assert.False(t, alike(of("", "615Mi"), of("", "700Mi")))
+	assert.False(t, alike(of("", "615Mi"), of("1", "615Mi")))
+	assert.False(t, alike(of("", "615Mi"), &proposal{Before: limits("500m", "513Mi"), After: limits("", "615Mi")}), "what is live counts exactly")
+	assert.False(t, alike(of("", "615Mi"), &proposal{}))
+	moved, renamed, none := of("", "615Mi"), of("", "615Mi"), of("", "615Mi")
+	moved.Target = &Target{Path: "web.yaml"}
+	renamed.After[0].Name = "proxy"
+	none.After[0].Limits = nil
+	assert.False(t, alike(of("", "615Mi"), moved))
+	assert.False(t, alike(of("", "615Mi"), renamed))
+	assert.False(t, alike(of("", "615Mi"), none))
+	assert.False(t, alike(none, of("", "615Mi")))
+}
+
+func TestCovers(t *testing.T) {
+	requests := []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Requests: values("1", "")}}}
+	assert.True(t, covers(limits("1", "1Gi"), limits("", "615Mi")))
+	assert.False(t, covers(limits("1", ""), limits("", "615Mi")))
+	assert.False(t, covers(limits("1", "1Gi"), requests))
+	assert.False(t, covers(nil, requests))
+}
+
+func TestCostOf(t *testing.T) {
+	fix := &fleet.Fix{
+		Raised: &engine.Raised{
+			Before: []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app"}},
+			After:  []autoscalingv1alpha1.ContainerResourcesRecord{{Name: "app", ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{Requests: values("500m", "1Gi")}}},
+		},
+		Basis: &engine.Basis{Analysis: &autoscalingv1alpha1.AnalysisResult{Replicas: new(int32(1))}},
+	}
+	prices := pricing.Prices{Currency: "EUR", CPUPricePerCoreHour: new(0.04), MemPricePerGiBHour: new(0.005)}
+	f := New(Options{Prices: func(context.Context) pricing.Prices { return prices }})
+	cost, text := f.costOf(t.Context(), fix)
+	require.NotNil(t, cost)
+	assert.InDelta(t, 0.025*pricing.HoursPerMonth, cost.Difference, 0.001)
+	assert.Contains(t, text, "EUR more in a month, with 1 pod")
+	assert.NotContains(t, text, "pods")
+	prices.CPUPricePerCoreHour = nil
+	cost, text = f.costOf(t.Context(), fix)
+	assert.Nil(t, cost)
+	assert.Contains(t, text, "isn't known")
+}
+
+func TestAgo(t *testing.T) {
+	now := time.Now()
+	assert.Contains(t, ago(now.Add(-time.Minute), now), "at about the same time")
 }

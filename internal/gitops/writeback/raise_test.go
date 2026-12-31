@@ -93,3 +93,15 @@ func TestApply_OnlyRaises(t *testing.T) {
 	assert.Equal(t, commits, p.Commits())
 	assert.Len(t, p.PullRequests(), 1)
 }
+
+func TestApply_RaiseUnreadable(t *testing.T) {
+	for name, content := range map[string]string{"not YAML": "api: [", "other values": "api:\n  resources: none\n"} {
+		req := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, "values.yaml", "api.resources")
+		req.Updates = []writer.ResourceUpdate{{ContainerName: "api", Requests: &writer.ResourceValues{Memory: q("256Mi")}}}
+		req.Raise = &Raise{Describe: func(Plan) string { return "" }}
+		p := fake.New("main", map[string]string{"values.yaml": content})
+		_, err := Apply(t.Context(), p, req)
+		require.ErrorContains(t, err, "values.yaml", name)
+		assert.Zero(t, p.Commits())
+	}
+}
