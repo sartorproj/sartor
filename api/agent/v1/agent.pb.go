@@ -3486,11 +3486,15 @@ type PodLogsQuery struct {
 	Pod       string                 `protobuf:"bytes,2,opt,name=pod,proto3" json:"pod,omitempty"`
 	Container string                 `protobuf:"bytes,3,opt,name=container,proto3" json:"container,omitempty"`
 	// previous asks for the container before the last restart.
-	Previous      bool                   `protobuf:"varint,4,opt,name=previous,proto3" json:"previous,omitempty"`
-	Since         *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=since,proto3" json:"since,omitempty"`
-	Until         *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=until,proto3" json:"until,omitempty"`
-	MaxLines      int32                  `protobuf:"varint,7,opt,name=max_lines,json=maxLines,proto3" json:"max_lines,omitempty"`
-	MaxBytes      int32                  `protobuf:"varint,8,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
+	Previous bool                   `protobuf:"varint,4,opt,name=previous,proto3" json:"previous,omitempty"`
+	Since    *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=since,proto3" json:"since,omitempty"`
+	Until    *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=until,proto3" json:"until,omitempty"`
+	MaxLines int32                  `protobuf:"varint,7,opt,name=max_lines,json=maxLines,proto3" json:"max_lines,omitempty"`
+	MaxBytes int32                  `protobuf:"varint,8,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
+	// start is the time between since and until that matters most. When there is too
+	// much in the log to read from since up to it, the agent reads again from shortly
+	// before it.
+	Start         *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=start,proto3" json:"start,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3581,6 +3585,13 @@ func (x *PodLogsQuery) GetMaxBytes() int32 {
 	return 0
 }
 
+func (x *PodLogsQuery) GetStart() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Start
+	}
+	return nil
+}
+
 type PodLogs struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Lines []*PodLogLine          `protobuf:"bytes,1,rep,name=lines,proto3" json:"lines,omitempty"`
@@ -3588,7 +3599,10 @@ type PodLogs struct {
 	Truncated bool `protobuf:"varint,2,opt,name=truncated,proto3" json:"truncated,omitempty"`
 	// redacted is how many values the agent removed, because they looked like
 	// credentials or personal data.
-	Redacted      int32 `protobuf:"varint,3,opt,name=redacted,proto3" json:"redacted,omitempty"`
+	Redacted int32 `protobuf:"varint,3,opt,name=redacted,proto3" json:"redacted,omitempty"`
+	// before_start is true when the agent couldn't read up to the start that it was asked
+	// for, because there was too much in the log. All lines are then from before it.
+	BeforeStart   bool `protobuf:"varint,4,opt,name=before_start,json=beforeStart,proto3" json:"before_start,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3642,6 +3656,13 @@ func (x *PodLogs) GetRedacted() int32 {
 		return x.Redacted
 	}
 	return 0
+}
+
+func (x *PodLogs) GetBeforeStart() bool {
+	if x != nil {
+		return x.BeforeStart
+	}
+	return false
 }
 
 type PodLogLine struct {
@@ -3930,7 +3951,7 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x05after\x18\x03 \x01(\tH\x01R\x05after\x88\x01\x01\x12%\n" +
 	"\x0evalue_withheld\x18\x04 \x01(\bR\rvalueWithheldB\t\n" +
 	"\a_beforeB\b\n" +
-	"\x06_after\"\x96\x02\n" +
+	"\x06_after\"\xc8\x02\n" +
 	"\fPodLogsQuery\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x10\n" +
 	"\x03pod\x18\x02 \x01(\tR\x03pod\x12\x1c\n" +
@@ -3939,11 +3960,13 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\x05since\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x120\n" +
 	"\x05until\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\x05until\x12\x1b\n" +
 	"\tmax_lines\x18\a \x01(\x05R\bmaxLines\x12\x1b\n" +
-	"\tmax_bytes\x18\b \x01(\x05R\bmaxBytes\"v\n" +
+	"\tmax_bytes\x18\b \x01(\x05R\bmaxBytes\x120\n" +
+	"\x05start\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\x05start\"\x99\x01\n" +
 	"\aPodLogs\x121\n" +
 	"\x05lines\x18\x01 \x03(\v2\x1b.sartor.agent.v1.PodLogLineR\x05lines\x12\x1c\n" +
 	"\ttruncated\x18\x02 \x01(\bR\ttruncated\x12\x1a\n" +
-	"\bredacted\x18\x03 \x01(\x05R\bredacted\"P\n" +
+	"\bredacted\x18\x03 \x01(\x05R\bredacted\x12!\n" +
+	"\fbefore_start\x18\x04 \x01(\bR\vbeforeStart\"P\n" +
 	"\n" +
 	"PodLogLine\x12.\n" +
 	"\x04time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x12\n" +
@@ -4130,17 +4153,18 @@ var file_v1_agent_proto_depIdxs = []int32{
 	45, // 61: sartor.agent.v1.RecordedChange.fields:type_name -> sartor.agent.v1.FieldChange
 	52, // 62: sartor.agent.v1.PodLogsQuery.since:type_name -> google.protobuf.Timestamp
 	52, // 63: sartor.agent.v1.PodLogsQuery.until:type_name -> google.protobuf.Timestamp
-	48, // 64: sartor.agent.v1.PodLogs.lines:type_name -> sartor.agent.v1.PodLogLine
-	52, // 65: sartor.agent.v1.PodLogLine.time:type_name -> google.protobuf.Timestamp
-	5,  // 66: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
-	8,  // 67: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
-	6,  // 68: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
-	9,  // 69: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
-	68, // [68:70] is the sub-list for method output_type
-	66, // [66:68] is the sub-list for method input_type
-	66, // [66:66] is the sub-list for extension type_name
-	66, // [66:66] is the sub-list for extension extendee
-	0,  // [0:66] is the sub-list for field type_name
+	52, // 64: sartor.agent.v1.PodLogsQuery.start:type_name -> google.protobuf.Timestamp
+	48, // 65: sartor.agent.v1.PodLogs.lines:type_name -> sartor.agent.v1.PodLogLine
+	52, // 66: sartor.agent.v1.PodLogLine.time:type_name -> google.protobuf.Timestamp
+	5,  // 67: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
+	8,  // 68: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
+	6,  // 69: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
+	9,  // 70: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
+	69, // [69:71] is the sub-list for method output_type
+	67, // [67:69] is the sub-list for method input_type
+	67, // [67:67] is the sub-list for extension type_name
+	67, // [67:67] is the sub-list for extension extendee
+	0,  // [0:67] is the sub-list for field type_name
 }
 
 func init() { file_v1_agent_proto_init() }

@@ -103,6 +103,27 @@ func TestLog(t *testing.T) {
 		`https:\/\/user:` + secret + `@example.com\/a`:    `https:\/\/user:REDACTED\/a`,
 		"to jane.doe%40example.com":                       "to REDACTED",
 
+		`{\x22password\x22:\x22` + secret + `\x22}`:               `{\x22password\x22:\x22REDACTED\x22}`,
+		`"https:\/\/hooks.` + `slack.com\/services\/T0\/B0\/abc"`: `"REDACTED"`,
+		`url=https%3A%2F%2Fhooks.` + `slack.com%2Fservices%2FT0`:  "url=REDACTED",
+
+		// other languages
+		"ALTER ROLE app WITH LOGIN PASSWORD '" + secret + "'":             "ALTER ROLE app WITH LOGIN PASSWORD 'REDACTED'",
+		`<x:Password Type="text">` + secret + `</x:Password>`:             `<x:Password Type="text">REDACTED</x:Password>`,
+		`<property name="password">` + secret + `</property>`:             `<property name="password">REDACTED</property>`,
+		`<property name="password" type="text">` + secret + `</property>`: `<property name="password" type="text">REDACTED</property>`,
+		`{'password': b'` + secret + `', 'a': 1}`:                         `{'password': b'REDACTED', 'a': 1}`,
+		`{'password': u'` + secret + `'}`:                                 `{'password': u'REDACTED'}`,
+		`password=r"` + secret + `"`:                                      `password=r"REDACTED"`,
+		"DB_PASS=987654":                                                  "DB_PASS=REDACTED",
+		"MYSQL_PASS: 987654":                                              "MYSQL_PASS: REDACTED",
+		"credentials=1234567":                                             "credentials=REDACTED",
+
+		// addresses without a scheme
+		"GET /cb?code=" + strange + "&state=1 200": "GET /cb?code=REDACTED&state=1 200",
+		"GET /f?a=1&sig=" + strange + "%3D 200":    "GET /f?a=1&sig=REDACTED 200",
+		`"GET /cb?a=1\u0026code=` + strange + `"`:  `"GET /cb?a=1\u0026code=REDACTED"`,
+
 		// headers
 		`Cookie: theme="dark"; session=` + secret:         "Cookie: REDACTED",
 		`{"h":"Cookie: a=\"b\"; c=` + secret + `","x":1}`: `{"h":"Cookie: REDACTED","x":1}`,
@@ -176,6 +197,18 @@ func TestLog(t *testing.T) {
 	}
 }
 
+// Of an address with escapes nothing is left if any value in it may be secret.
+func TestLog_EscapedQuery(t *testing.T) {
+	for _, line := range []string{
+		`"https:\/\/files.example.com\/f?sv=1&sig=hunter-2"`, `"https:\/\/files.example.com\/f?sv=1&token=hunter-2"`,
+		`"https:\/\/files.example.com\/f?sv=hunter-2"`,
+	} {
+		got, removed := Log(line)
+		assert.Equal(t, `"REDACTED"`, got)
+		assert.Positive(t, removed)
+	}
+}
+
 func TestLog_NothingToRemove(t *testing.T) {
 	for _, line := range []string{
 		"", " ", "GET /healthz 200 1.2ms", "ÄÖ 日本 \xff\xfe",
@@ -200,12 +233,25 @@ func TestLog_NothingToRemove(t *testing.T) {
 		"secret: open /etc/secret/x: no such file or directory", `secret "db-creds" not found`, "references non-existent secret key: password",
 		`secrets is forbidden: User "system:serviceaccount:shop:web" cannot list resource "secrets" in API group ""`,
 		"authorization: RBAC: access denied for the user", "Authorization: Failed to reach http://opa:8181/v1/data",
-		`{"credentials":{"user":"x"},"secret":{"name":"db"}}`, "tokens=512 max_token=4096", "bypass=true", "first pass: done", "http://web:8080\" said bob@x",
+		`{"credentials":{"user":"x"},"secret":{"name":"db"}}`, "tokens=512 max_token=4096", "GET /errors?code=404 200", "exit code=137 sig=9",
+		`<token type="x"/>`, `<a href="x">basic</a>`, "bypass=true", "first pass: done", "http://web:8080\" said bob@x",
 		"a file in /var/lib/Data1/aaaaaaaaaa/bbbbbbbbbb/cccccccccc/dddddddddd/eeeeeeeeee/f is gone",
 	} {
 		got, removed := Log(line)
 		assert.Equal(t, line, got)
 		assert.Zero(t, removed, line)
+	}
+}
+
+func TestNext(t *testing.T) {
+	for line, want := range map[string]Follows{
+		"": FollowsNothing, "ready": FollowsNothing, `{"token":"abc","ms":12}`: FollowsNothing, "the flag needs a token": FollowsNothing,
+		"bypass:": FollowsNothing, "user:": FollowsNothing, "password=x": FollowsNothing,
+		"password:": FollowsValue, `"api_key" => "`: FollowsValue, "DB_PASSWORD_1 = ": FollowsValue, "password[0]:": FollowsValue,
+		"tokens: [": FollowsList, "password: |": FollowsBlock, "password: >-2": FollowsBlock,
+		"- name: DB_PASSWORD": FollowsPair, `"key": "token",`: FollowsPair,
+	} {
+		assert.Equal(t, want, Next(line), line)
 	}
 }
 

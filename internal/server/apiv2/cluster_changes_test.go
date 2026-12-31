@@ -444,10 +444,12 @@ func TestClusterChanges_GapOfAClockAhead(t *testing.T) {
 			closed := gap(at(100), at(400))
 			batch(now.Add(at(400)), closed)
 			batch(now.Add(at(450)), closed)
-			if ahead <= time.Minute {
-				batch(now.Add(2*time.Minute), closed)
+			if ahead > 5*time.Minute {
+				// Too far ahead to tell from another gap of the same length: kept twice.
+				assert.Equal(t, []string{"100ms 400ms", "150ms 450ms"}, stored())
+				return
 			}
-			assert.Equal(t, []string{"100ms 400ms"}, stored(), "once, also when its time isn't in the future any more")
+			assert.Equal(t, []string{"100ms 400ms"}, stored(), "once, while its time is still in the future")
 
 			second := gap(at(500), at(700))
 			batch(now.Add(at(700)), closed, second)
@@ -459,6 +461,84 @@ func TestClusterChanges_GapOfAClockAhead(t *testing.T) {
 			batch(now.Add(at(900)), gap(at(800), at(900)))
 			batch(now.Add(at(950)), gap(at(800), at(900)))
 			assert.Equal(t, []string{"100ms 400ms", "500ms 700ms", "800ms 900ms"}, stored())
+		})
+	}
+}
+
+// Three breaks of the same length, two minutes apart, with a clock that is right:
+// every one is stored.
+func TestClusterChanges_SecondGapOfSameLength(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	since := now.Add(-10 * time.Hour)
+	db := databasetest.New(t)
+	id := addAgent(t, db, "east", agentlink.CapabilityChanges)
+	batch := func(received time.Time, gaps ...clusterchanges.Unwatched) {
+		t.Helper()
+		save(t, db, id, clusterchanges.Batch{Since: &since, Received: received, Gaps: gaps})
+	}
+	batch(now)
+	for i := range 3 {
+		from := now.Add(time.Duration(i+1) * 2 * time.Minute)
+		to := from.Add(1012 * time.Millisecond)
+		batch(from.Add(2*time.Second), clusterchanges.Unwatched{From: from, To: &to, Kinds: []clusterchanges.Kind{clusterchanges.Node}, Reason: "watchFailed"})
+	}
+	gaps, err := clusterchanges.Gaps(t.Context(), db, clusterchanges.Query{Scope: visible.Everything(), Since: now.Add(-time.Hour), Before: now.Add(10 * time.Minute), Limit: 100}, "", now.Add(10*time.Minute))
+	require.NoError(t, err)
+	var stored []string
+	for _, g := range gaps {
+		if g.Cluster == "east" && g.Reason == "watchFailed" {
+			stored = append(stored, fmt.Sprint(g.From.Sub(now), " ", g.To.Sub(now)))
+		}
+	}
+	assert.Equal(t, []string{"2m0s 2m1.012s", "4m0s 4m1.012s", "6m0s 6m1.012s"}, stored)
+}
+
+// A gap that is sent again when it can no longer be told from another one of the same
+// length is stored again, rather than hiding that other one: when its time is past
+// already, and when the clock is ahead by more than what is allowed.
+func TestClusterChanges_GapSentAgainIsKeptTwice(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	since := now.Add(-10 * time.Hour)
+	for _, tt := range []struct {
+		name  string
+		ahead time.Duration
+		again time.Duration
+		want  []string
+	}{
+		{"after its time", time.Second, 2 * time.Minute, []string{"100ms 400ms", "1.1s 1.4s"}},
+		{"an hour ahead", time.Hour, 450 * time.Millisecond, []string{"100ms 400ms", "150ms 450ms"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db := databasetest.New(t)
+			id := addAgent(t, db, "east", agentlink.CapabilityChanges)
+			batch := func(received time.Time, gaps ...clusterchanges.Unwatched) {
+				t.Helper()
+				save(t, db, id, clusterchanges.Batch{Since: &since, Received: received, Gaps: gaps})
+			}
+			stored := func() (out []string) {
+				t.Helper()
+				require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error {
+					var from time.Time
+					var to *time.Time
+					if err := rows.Scan(&from, &to); err != nil {
+						return err
+					}
+					s := fmt.Sprint(from.Sub(now), " ")
+					if to != nil {
+						s += fmt.Sprint(to.Sub(now))
+					}
+					out = append(out, s)
+					return nil
+				}, "SELECT from_at, to_at FROM recorder_gaps WHERE cluster_id = $1 AND kinds <> '{}' ORDER BY from_at", id))
+				return out
+			}
+			batch(now)
+			from := now.Add(tt.ahead + 100*time.Millisecond)
+			to := now.Add(tt.ahead + 400*time.Millisecond)
+			gap := clusterchanges.Unwatched{From: from, To: &to, Kinds: []clusterchanges.Kind{clusterchanges.Node}, Reason: "watchFailed"}
+			batch(now.Add(400*time.Millisecond), gap)
+			batch(now.Add(tt.again), gap)
+			assert.Equal(t, tt.want, stored())
 		})
 	}
 }

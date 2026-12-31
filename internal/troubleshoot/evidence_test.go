@@ -560,7 +560,7 @@ func TestMovedWhileCollecting(t *testing.T) {
 	w.signal("a", "fourth", 0)
 	w.signal("a", "fifth", 0)
 	w.look()
-	assert.Contains(t, w.waiting(), firstMessage+"/reply/1/signals-4: There are 4 alerts in this group now")
+	assert.Contains(t, w.waiting(), firstMessage+"/reply/1/signals-4: 4 alerts in this group fire now")
 }
 
 func TestParsePublicURL(t *testing.T) {
@@ -611,6 +611,9 @@ status: {lastPromotion: {name: both}}`),
 
 	e := w.evidence("a")
 	require.Len(t, e.Promotions.Items, 1, "the other one didn't change it")
+	w.look()
+	require.NotEmpty(t, w.content(firstMessage).Title)
+	assert.NotContains(t, fmt.Sprint(w.content(firstMessage).Facts), "store/prod", "Kargo is in a cluster that people there may not see")
 	p := e.Promotions.Items[0]
 	assert.Equal(t, "both", p.Name)
 	assert.Equal(t, "it changed vault too", p.Message)
@@ -638,4 +641,57 @@ status: {lastPromotion: {name: both}}`),
 			assert.True(t, p.Missing)
 		}
 	}
+}
+
+// TestPromotions_Many has Kargo in the cluster of the alert, with few promotions and with many.
+func TestPromotions_Many(t *testing.T) {
+	w := newWorld(t)
+	kargo := func(kind, name string, at time.Time, more string) client.Object {
+		u := &unstructured.Unstructured{}
+		require.NoError(t, yaml.Unmarshal([]byte(fmt.Sprintf(`apiVersion: kargo.akuity.io/v1alpha1
+kind: %s
+metadata: {name: %s, namespace: store, creationTimestamp: "%s"}
+%s`, kind, name, at.UTC().Format(time.RFC3339), more)), &u.Object))
+		return u
+	}
+	promotion := func(name string, ago, took time.Duration) client.Object {
+		at := time.Now().Add(-ago)
+		return kargo("Promotion", name, at, fmt.Sprintf(`spec: {stage: prod, freight: f1, steps: [{uses: argocd-update, config: {apps: [{name: web}]}}]}
+status: {phase: Succeeded, startedAt: "%s", finishedAt: "%s"}`, at.UTC().Format(time.RFC3339), at.Add(took).UTC().Format(time.RFC3339)))
+	}
+	objects := append(make([]client.Object, 0, 4+maxPromotions),
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "shop", Annotations: map[string]string{
+			"argocd.argoproj.io/tracking-id": "web:apps/Deployment:shop/web",
+		}}},
+		kargo("Stage", "prod", time.Now().Add(-time.Hour), `spec: {promotionTemplate: {spec: {steps: [{uses: argocd-update, config: {apps: [{name: web}]}}]}}}
+status: {lastPromotion: {name: slow}}`),
+		promotion("old", 20*time.Hour, time.Minute), promotion("slow", 20*time.Hour, 20*time.Hour-15*time.Minute),
+	)
+
+	fleettest.NewCluster(t, w.db, "east", objects...)
+	w.signals(quiet())
+	w.alert("a", 10*time.Minute)
+	w.look()
+	w.collect()
+	p := w.evidence("a").Promotions
+	require.Len(t, p.Items, 1, "the other one was over long before")
+	assert.Equal(t, "slow", p.Items[0].Name)
+	assert.Equal(t, Ready, p.Status, p.Message)
+	w.look()
+	facts := w.content(firstMessage).Facts
+	i := slices.IndexFunc(facts, func(f integration.Fact) bool { return f.Label == "Promotion" })
+	require.GreaterOrEqual(t, i, 0, facts)
+	assert.Contains(t, facts[i].Value, "store/prod: Succeeded, created ")
+
+	w = newWorld(t)
+	for i := range maxPromotions {
+		objects = append(objects, promotion(fmt.Sprintf("n%02d", i), 11*time.Minute+time.Duration(i)*time.Second, time.Second))
+	}
+	fleettest.NewCluster(t, w.db, "east", objects...)
+	w.signals(quiet())
+	p = w.investigated().Promotions
+	assert.Len(t, p.Items, maxPromotions)
+	assert.Equal(t, "n00", p.Items[0].Name)
+	assert.Equal(t, Partial, p.Status)
+	assert.Contains(t, p.Message, "There are more promotions")
 }

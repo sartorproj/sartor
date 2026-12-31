@@ -28,6 +28,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusterchanges"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/redact"
@@ -80,6 +81,8 @@ const (
 	stale = 10 * time.Minute
 	// startsWithin is how much later than the start something can still belong to it.
 	startsWithin = time.Minute
+	// rightAfter is how long after a rollout a failure still clearly belongs to it.
+	rightAfter = 5 * time.Minute
 	// throttled is the share of time from which on throttling is worth a mention.
 	throttled = 25.0
 	// maxFailures is how many kinds of failures are reasons for a cause.
@@ -192,7 +195,7 @@ func (r *rules) failures() (out []clusterchanges.Change) {
 func (r *rules) triggers(c *clusterchanges.Change) bool {
 	switch c.Kind {
 	case clusterchanges.Rollout:
-		return c.Reason != completed
+		return c.Reason != completed && failures[c.Reason] == ""
 	case clusterchanges.Spec, clusterchanges.Config, clusterchanges.OOMPatch:
 		return true
 	}
@@ -357,7 +360,7 @@ func (r *rules) failed() *Cause {
 		c.Reasons = append(c.Reasons, "That began only after the alert")
 	case r.twice:
 		c.Reasons = append(c.Reasons, "Something else was changed later, and pods also failed after that")
-	case r.gapAfter(t.At):
+	case r.gapAfter(t):
 		c.Reasons = append(c.Reasons, "Between the change and the failure something else can have changed, which wasn't recorded")
 	case t.Kind == clusterchanges.Config && !r.restarted(t):
 		c.Reasons = append(c.Reasons, "Most containers read a ConfigMap only when they start, and nothing shows that one was started in between")
@@ -379,15 +382,43 @@ func (r *rules) restarted(t *clusterchanges.Change) bool {
 
 // gapAfter tells whether something other than warnings and nodes can be missing between a
 // change and the first failure.
-func (r *rules) gapAfter(at time.Time) bool {
-	until := r.failing[0].At
+func (r *rules) gapAfter(t *clusterchanges.Change) bool {
+	until, brokeItself := r.failing[0].At, r.brokeItself(t)
 	return slices.ContainsFunc(r.e.Changes.Gaps, func(g clusterchanges.Gap) bool {
-		if g.From != nil && !g.From.Before(until) || g.To != nil && !g.To.After(at) {
+		if g.From != nil && !g.From.Before(until) || g.To != nil && !g.To.After(t.At) {
+			return false
+		}
+		// ConfigMaps aren't recorded by default, so without this nothing would ever be likely.
+		if g.Reason == clusterchanges.Off && len(g.Kinds) == 1 && g.Kinds[0] == clusterchanges.Config && brokeItself {
 			return false
 		}
 		return len(g.Kinds) == 0 || slices.ContainsFunc(g.Kinds, func(k clusterchanges.Kind) bool {
 			return k == clusterchanges.Spec || k == clusterchanges.Rollout || k == clusterchanges.Config
 		})
+	})
+}
+
+// brokeItself tells whether a change of the containers of the workload was rolled out, and the
+// first failure came right after that. A restart alone isn't such a change, because it is also
+// how containers get another ConfigMap.
+func (r *rules) brokeItself(t *clusterchanges.Change) bool {
+	first := r.failing[0].At
+	own := func(c *clusterchanges.Change) bool {
+		w := r.a.workload()
+		return c.Object == agentlink.Key{Group: w.Group, Kind: w.Kind, Namespace: w.Namespace, Name: w.Name}
+	}
+	return own(t) && slices.ContainsFunc(t.Fields, func(f clusterchanges.Field) bool {
+		if !strings.HasPrefix(f.Path, "spec.template.spec.") {
+			return false
+		}
+		if t.Kind == clusterchanges.Rollout {
+			// It has all images, also those that stay, and what was before isn't always known.
+			return f.Before != nil && f.After != nil && *f.Before != *f.After
+		}
+		return true
+	}) && slices.ContainsFunc(r.e.Changes.Items, func(c clusterchanges.Change) bool {
+		since := first.Sub(c.At)
+		return c.Kind == clusterchanges.Rollout && r.triggers(&c) && own(&c) && c.At.After(t.At.Add(-time.Minute)) && since >= -time.Minute && since <= rightAfter
 	})
 }
 
@@ -419,7 +450,7 @@ func (r *rules) others(t *clusterchanges.Change) (out []*clusterchanges.Change) 
 		c := &r.e.Changes.Items[i]
 		since := c.At.Sub(r.a.started)
 		// The settings and the rollout that they start are one change.
-		if c.ChangeID != t.ChangeID && r.triggers(c) && failures[c.Reason] == "" && since >= -near && since <= late && c.At.Sub(t.At).Abs() > time.Minute {
+		if c.ChangeID != t.ChangeID && r.triggers(c) && since >= -near && since <= late && c.At.Sub(t.At).Abs() > time.Minute {
 			out = append(out, c)
 		}
 	}
