@@ -325,8 +325,8 @@ func TestAttack_SCIMCredentials(t *testing.T) {
 		if publicOperations[r.path] != "" {
 			continue
 		}
-		if strings.HasPrefix(r.path, "/api/v2/alert-receivers/") {
-			continue // services send alerts here without credentials; the receiver checks them itself
+		if strings.HasPrefix(r.path, auth.PathReceivers) {
+			continue // No credential of the server counts there, see below.
 		}
 		for _, headers := range []map[string]string{bearer(token), {"X-API-Key": token}} {
 			rec := do(s, r.method, r.path, headers, "{}")
@@ -334,6 +334,11 @@ func TestAttack_SCIMCredentials(t *testing.T) {
 		}
 	}
 	assert.Contains(t, denied, do(s, http.MethodPost, mcpPath, bearer(token), initializeBody).Code)
+	for _, headers := range []map[string]string{bearer(token), {"X-API-Key": token}} {
+		attackReceivers(t, s.guarded, func(path, body string) *httptest.ResponseRecorder {
+			return do(s, http.MethodPost, path, headers, body)
+		})
+	}
 
 	attempts := map[string]map[string]string{
 		"nothing": nil, "Secret": bearer(testAPIKey), "admin key": bearer(s.key(apikey.Key{Role: access.Admin})),

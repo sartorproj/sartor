@@ -519,8 +519,8 @@ func TestAttack_CrossSite(t *testing.T) {
 		if r.path == "/api/v2/saml/provider/acs" {
 			continue // the identity provider posts its answer from another site, on purpose; TestAttack_SAML covers it
 		}
-		if strings.HasPrefix(r.path, "/api/v2/alert-receivers/") {
-			continue // services send alerts here without a browser; they are checked by the receiver, not by a session
+		if strings.HasPrefix(r.path, auth.PathReceivers) {
+			continue // A session doesn't count there, see below.
 		}
 		tried++
 		for _, headers := range foreign {
@@ -533,11 +533,56 @@ func TestAttack_CrossSite(t *testing.T) {
 		}
 	}
 	assert.Greater(t, tried, 15)
+	for _, headers := range append(foreign, []string{"Sec-Fetch-Site", "same-origin"}) {
+		for _, kind := range []string{"application/json", "text/plain", "application/x-www-form-urlencoded"} {
+			attackReceivers(t, s.guarded, func(path, body string) *httptest.ResponseRecorder {
+				return alice.Send(http.MethodPost, path, body, append(slices.Clone(headers), "Content-Type", kind)...)
+			})
+		}
+	}
 	assert.Len(t, s.events(audit.Query{}), before)
 	assert.NotNil(t, s.session(alice).Caller, "nobody was signed out")
 	rec := alice.Send(http.MethodPost, "/api/v2/auth/logout", "", "Sec-Fetch-Site", "", "Origin", signintest.PublicURL)
 	assert.Equal(t, http.StatusOK, rec.Code, "an older browser")
 	assert.Nil(t, s.session(alice).Caller)
+}
+
+// TestAttack_AlertsWithoutRights reads and changes alerts, incidents, integrations, messages and
+// promotions as somebody who signed in and has no rights, and as admins.
+func TestAttack_AlertsWithoutRights(t *testing.T) {
+	s := newSignedIn(t)
+	s.settings.Write(t, "recovery-key", strings.Repeat("r", 32))
+	carol, admin, recovered := s.as(map[string]any{"sub": "carol"}), s.as(admins), signintest.NewBrowser(s)
+	rec := recovered.Send(http.MethodPost, "/api/v2/auth/recovery", `{"key": "`+strings.Repeat("r", 32)+`"}`)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	carolToken, adminToken := bearer(s.token(carol, "write").Token), bearer(s.token(admin, "write").Token)
+	before := len(s.events(audit.Query{}))
+
+	var routes []route
+	for _, r := range allRoutes(t) {
+		first, _, _ := strings.Cut(strings.TrimPrefix(r.path, "/api/v2/"), "/")
+		switch first {
+		case "alerts", "alert-routes", "incidents", "integrations", "messages", "cluster-changes", "promotions", "promotion-stages":
+			routes = append(routes, r)
+		}
+	}
+	require.GreaterOrEqual(t, len(routes), 19)
+	for _, r := range routes {
+		assert.Equal(t, http.StatusForbidden, carol.Send(r.method, r.path, "{}").Code, "session: %s %s", r.method, r.path)
+		assert.Equal(t, http.StatusForbidden, do(s, r.method, r.path, carolToken, "{}").Code, "token: %s %s", r.method, r.path)
+	}
+	events := s.events(audit.Query{})
+	for _, e := range events[:len(events)-before] {
+		assert.Equal(t, audit.AccessRefused, e.Action, "%+v", e)
+	}
+	for _, r := range routes {
+		for name, rec := range map[string]*httptest.ResponseRecorder{
+			"session": admin.Send(r.method, r.path, "{}"), "token": do(s, r.method, r.path, adminToken, "{}"),
+			"recovery": recovered.Send(r.method, r.path, "{}"),
+		} {
+			assert.NotContains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, rec.Code, "%s: %s %s", name, r.method, r.path)
+		}
+	}
 }
 
 // TestAttack_OldCookies has a cookie from before a sign-in, and one from after its end.
