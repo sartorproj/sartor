@@ -24,8 +24,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -46,6 +48,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agent"
 	"github.com/sartorproj/sartor/internal/agent/collect"
 	"github.com/sartorproj/sartor/internal/agent/query"
+	"github.com/sartorproj/sartor/internal/agent/record"
 	"github.com/sartorproj/sartor/internal/controller"
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/oom"
@@ -73,6 +76,7 @@ type flags struct {
 	clickhouseConfig, clickhouseCreds    string
 	prometheusInsecure, oomPatching      bool
 	collectNodes                         bool
+	recordChanges, recordConfig          bool
 	metricsAddr, probeAddr               string
 	metricsSecure                        bool
 }
@@ -114,6 +118,11 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.collectNodes, "collect-nodes", false,
 		"If set, send the nodes, the pods with what decides where they can run, disruption budgets, volumes and "+
 			"the settings of the node autoscaler every 10 minutes. Requires the permissions in nodes_role.yaml.")
+	fs.BoolVar(&f.recordChanges, "record-changes", false,
+		"If set, record rollouts, changed settings of workloads and autoscalers, warnings of Kubernetes and what happens to "+
+			"nodes, and send it. Requires the permissions in recorder_role.yaml.")
+	fs.BoolVar(&f.recordConfig, "record-config", false,
+		"If set, also record which keys of ConfigMaps change, never their values. Requires --record-changes and the permissions in config_role.yaml.")
 	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to, or 0 to turn it off.")
 	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,
@@ -151,6 +160,9 @@ func (f *flags) options() (agent.Options, error) {
 	}
 	if f.identitySecret == "" {
 		return o, errors.New("--identity-secret is empty")
+	}
+	if f.recordConfig && !f.recordChanges {
+		return o, errors.New("--record-config needs --record-changes")
 	}
 	kinds, err := targetkind.Load(f.targetKinds)
 	if err != nil {
@@ -252,9 +264,21 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		o.Nodes = nodescollect.NewCollector(reader, ctrl.Log.WithName("nodes"))
 	}
 
+	collectors := o.Collectors
+	if f.recordChanges {
+		o.Recorder = record.New(dyn, o.Collectors, f.recordConfig, ctrl.Log.WithName("record"))
+		collectors = slices.Concat(o.Collectors, o.Recorder.Collectors())
+		err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			o.Recorder.Run(ctx)
+			return nil
+		}))
+		if err != nil {
+			return err
+		}
+	}
 	runner := collect.NewRunner(dyn, disco, ctrl.Log.WithName("collect"))
 	err = mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		runner.Run(ctx, o.Collectors)
+		runner.Run(ctx, collectors)
 		return nil
 	}))
 	if err != nil {
@@ -265,10 +289,20 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 	}
 	if o.OOMPatching {
 		setupLog.Info("OOM patching enabled; only workloads with a non-paused Tailoring are patched")
+		var patched func(oom.OOMEvent, *resource.Quantity)
+		if o.Recorder != nil {
+			patched = func(e oom.OOMEvent, limit *resource.Quantity) {
+				before := ""
+				if e.CurrentMemoryLimit != nil {
+					before = e.CurrentMemoryLimit.String()
+				}
+				o.Recorder.OOMPatched(e.Namespace, e.OwnerKind, e.OwnerName, e.ContainerName, before, limit.String())
+			}
+		}
 		oomController := &controller.OOMController{
 			Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			Interceptor: oom.NewInterceptor(mgr.GetClient(), oom.InterceptorConfig{
-				MemoryIncreasePercent: oom.DefaultMemoryIncrease, Enabled: true,
+				MemoryIncreasePercent: oom.DefaultMemoryIncrease, Enabled: true, Patched: patched,
 			}),
 		}
 		if err := oomController.SetupWithManager(mgr); err != nil {
