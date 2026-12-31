@@ -73,6 +73,9 @@ type State string
 const (
 	Firing   State = "firing"
 	Resolved State = "resolved"
+	// UnknownState is for signals about incidents that are Restricted, when the service
+	// doesn't say whether they are over.
+	UnknownState State = "unknown"
 	// NoState is for messages that aren't about an alert.
 	NoState State = ""
 )

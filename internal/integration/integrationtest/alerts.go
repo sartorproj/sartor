@@ -18,6 +18,7 @@ package integrationtest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -77,6 +78,12 @@ func (r *run) alerts(t *testing.T, a integration.Receiver) {
 		assert.Equal(t, *c.Refresh, got)
 		usable(t, got)
 		r.fails(t, true, func(ctx context.Context) error { _, err := ask(ctx); return err })
+		for _, f := range failures {
+			r.fake.fail(&f)
+			_, err := ask(t.Context())
+			assert.Equal(t, f.name == "404", errors.Is(err, integration.ErrGone), "%s: whether the alert is gone", f.name)
+		}
+		r.fake.fail(nil)
 		for _, strange := range append([]string{""}, strangeIDs...) {
 			_, err := refresher.Refresh(t.Context(), c.Refresh.Type, strange)
 			require.Error(t, err, "%q", strange)
@@ -193,7 +200,11 @@ func (r *run) parse(t *testing.T, a integration.Receiver) {
 func usable(t *testing.T, s integration.Signal) {
 	t.Helper()
 	assert.Contains(t, []integration.SignalType{integration.AlertSignal, integration.IncidentSignal}, s.Type)
-	assert.Contains(t, []integration.State{integration.Firing, integration.Resolved}, s.State)
+	states := []integration.State{integration.Firing, integration.Resolved}
+	if s.Restricted && s.Type == integration.IncidentSignal {
+		states = append(states, integration.UnknownState)
+	}
+	assert.Contains(t, states, s.State)
 	assert.NotEmpty(t, s.Fingerprint)
 	assert.LessOrEqual(t, len(s.Fingerprint), 512)
 	if s.Restricted {

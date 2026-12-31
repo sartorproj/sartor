@@ -1333,14 +1333,15 @@ paths:
       summary: The incidents of the services that send them
       description: |
         They aren't about a cluster, so only callers who can see everything get
-        them. They are kept for 90 days after they ended.
+        them. They are kept for 90 days after they ended, or after the last news of
+        those whose `state` is `unknown`.
       parameters:
         - name: state
           in: query
           description: Can be repeated.
           schema:
             type: array
-            items: {$ref: "#/components/schemas/AlertState"}
+            items: {$ref: "#/components/schemas/IncidentState"}
         - name: since
           in: query
           description: Only incidents that were still going on at this time, or began later.
@@ -4442,6 +4443,11 @@ components:
       description: "`lost` means that the service doesn't report it any more, without having said that it is resolved."
       enum: [firing, resolved, lost]
       x-enum-varnames: [AlertFiring, AlertResolved, AlertLost]
+    IncidentState:
+      type: string
+      description: "`unknown` is only for incidents that are `restricted`, when the service doesn't say whether they are over. They don't count as open."
+      enum: [firing, resolved, unknown]
+      x-enum-varnames: [IncidentFiring, IncidentResolved, IncidentUnknown]
     AlertSeverity:
       type: string
       description: "`unknown` when the service doesn't say it in a way that Sartor knows."
@@ -4756,12 +4762,12 @@ components:
         id: {type: string}
         receiver: {type: string}
         externalId: {type: string, description: What the service calls it.}
-        state: {$ref: "#/components/schemas/AlertState"}
+        state: {$ref: "#/components/schemas/IncidentState"}
         severity: {$ref: "#/components/schemas/AlertSeverity"}
         title: {type: string}
         restricted: {type: boolean, description: "Whether the service hides it from some people. Sartor then knows only its id, and `title` says that."}
         sourceURL: {type: string}
-        startedAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time, description: "When it began, or when Sartor first heard of it if the service doesn't say that."}
         endedAt: {type: string, format: date-time}
         lastSeenAt: {type: string, format: date-time}
     IncidentList:
