@@ -185,6 +185,17 @@ type Object struct {
 	Name      string `json:"name"`
 }
 
+// BlockerRef names a blocker without its details.
+type BlockerRef struct {
+	ID     string `json:"id"`
+	Code   Code   `json:"code"`
+	Effect Effect `json:"effect"`
+	Object Object `json:"object"`
+}
+
+// MaxListed is how many workloads and other blockers a blocker lists.
+const MaxListed = 20
+
 // Blocker is one thing to fix, which can hold many nodes.
 type Blocker struct {
 	Cluster string `json:"cluster"`
@@ -197,9 +208,11 @@ type Blocker struct {
 	Object Object `json:"object"`
 	// Related are other objects it is about, such as the second budget.
 	Related []Object `json:"related,omitempty"`
-	// Workloads are those whose pods can't move. Not for settings of nodes and pools.
-	Workloads []Object `json:"workloads,omitempty"`
-	Message   string   `json:"message"`
+	// Workloads are the first MaxListed of those whose pods can't move, and
+	// WorkloadCount is how many there are. Not for settings of nodes and pools.
+	Workloads     []Object `json:"workloads,omitempty"`
+	WorkloadCount int      `json:"workloadCount"`
+	Message       string   `json:"message"`
 	// Fix is empty for what goes by itself.
 	Fix *Fix `json:"fix,omitempty"`
 	// Nodes and Pods are how many it holds.
@@ -212,6 +225,10 @@ type Blocker struct {
 	Currency string `json:"currency,omitempty"`
 	// Reason is why Alone has no node, or no amount.
 	Reason Reason `json:"reason,omitempty"`
+	// OtherBlockers are the first MaxListed of those that hold the same nodes,
+	// with ReasonOtherBlockers, and OtherBlockerCount is how many there are.
+	OtherBlockers     []BlockerRef `json:"otherBlockers,omitempty"`
+	OtherBlockerCount int          `json:"otherBlockerCount,omitempty"`
 	// Since is when it was first seen.
 	Since time.Time `json:"since"`
 	// ResolvedAt is when it was found to be gone.
@@ -301,8 +318,8 @@ type Node struct {
 	MemoryRequested float64 `json:"memoryRequested"`
 	Outcome         Outcome `json:"outcome"`
 	Message         string  `json:"message"`
-	// Blockers are the IDs of the blockers.
-	Blockers []string `json:"blockers"`
+	// Blockers are all of its blockers, those with the effect Blocks first.
+	Blockers []BlockerRef `json:"blockers"`
 	// Price is absent when it isn't known, and then NoPrice says why.
 	Price   *NodePrice    `json:"price,omitempty"`
 	NoPrice NoPriceReason `json:"noPrice,omitempty"`

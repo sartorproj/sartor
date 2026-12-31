@@ -525,6 +525,12 @@ paths:
           in: query
           description: Only blockers of an object or a workload with exactly this name.
           schema: {type: string, maxLength: 253}
+        - name: search
+          in: query
+          description: |
+            Part of the name of the object, a related object or a workload, in upper or lower
+            case. It also finds workloads beyond the 20 that are listed.
+          schema: {type: string, maxLength: 253}
         - name: code
           in: query
           description: Can be repeated.
@@ -548,7 +554,9 @@ paths:
           in: query
           description: |
             `saving` sorts by the amount of `alone`, then by that of `together` and the
-            number of nodes. `since` sorts by when they were first seen.
+            number of nodes. `since` sorts by when they were first seen. Amounts are compared
+            as plain numbers and not converted, so with clusters in different currencies
+            the order says nothing across them: use `cluster` to compare within one.
           schema:
             type: string
             enum: [saving, nodes, since]
@@ -600,7 +608,10 @@ paths:
           schema: {type: string, maxLength: 253}
         - name: sort
           in: query
-          description: "`saving` sorts by `savingPerMonth`, then by the price. Nodes without a price come last in descending order."
+          description: |
+            `saving` sorts by `savingPerMonth`, then by the price. Nodes without a price come
+            last in descending order. Amounts are compared as plain numbers and not converted,
+            so with clusters in different currencies the order says nothing across them.
           schema:
             type: string
             enum: [saving, price, name]
@@ -2475,9 +2486,20 @@ components:
         kind: {type: string}
         namespace: {type: string, description: Absent for nodes and pools.}
         name: {type: string}
+    ConsolidationBlockerRef:
+      type: object
+      description: A blocker without its details. `blocker` of `GET /consolidation/nodes` takes its `id`.
+      required: [id, code, effect, object]
+      x-go-type: consolidation.BlockerRef
+      x-go-type-import: *consolidation
+      properties:
+        id: {type: string}
+        code: {$ref: "#/components/schemas/ConsolidationBlockerCode"}
+        effect: {$ref: "#/components/schemas/ConsolidationEffect"}
+        object: {$ref: "#/components/schemas/ConsolidationObject"}
     ConsolidationBlocker:
       type: object
-      required: [cluster, id, code, autoscaler, effect, object, message, nodes, pods, alone, together, since]
+      required: [cluster, id, code, autoscaler, effect, object, workloadCount, message, nodes, pods, alone, together, since]
       x-go-type: consolidation.Blocker
       x-go-type-import: *consolidation
       properties:
@@ -2500,9 +2522,10 @@ components:
         workloads:
           type: array
           description: |
-            The workloads whose pods can't move because of it, at most 20. Absent for
-            settings of nodes and pools.
+            The workloads whose pods can't move because of it, sorted by name, at most 20.
+            `workloadCount` says how many there are. Absent for settings of nodes and pools.
           items: {$ref: "#/components/schemas/ConsolidationObject"}
+        workloadCount: {type: integer, description: "How many workloads it is about, also beyond the 20 in `workloads`. 0 for settings of nodes and pools."}
         message: {type: string, description: "What is wrong, in a sentence."}
         fix:
           type: object
@@ -2526,6 +2549,13 @@ components:
             them up.
         currency: {type: string, description: "Of the amounts, as in `pricing`."}
         reason: {$ref: "#/components/schemas/ConsolidationReason"}
+        otherBlockers:
+          type: array
+          description: |
+            With the reason `otherBlockers`, what else holds the same nodes, at most 20.
+            `otherBlockerCount` says how many there are.
+          items: {$ref: "#/components/schemas/ConsolidationBlockerRef"}
+        otherBlockerCount: {type: integer, description: "Absent without `otherBlockers`."}
         since: {type: string, format: date-time, description: When it was first seen.}
         resolvedAt:
           type: string
@@ -2537,7 +2567,7 @@ components:
         Why `alone` has no amount. Absent when it has one.
 
         - `recent`: the blocker or its nodes aren't a day old.
-        - `otherBlockers`: other blockers hold the same nodes. `together` is what all of them cost.
+        - `otherBlockers`: other blockers, as in `otherBlockers`, hold the same nodes. `together` is what all of them cost.
         - `noRoom`: the pods fit nowhere else.
         - `tooBusy`: the Cluster Autoscaler leaves nodes alone whose pods request more than its threshold.
         - `poolMinimum`: the pool can't get smaller.
@@ -2596,8 +2626,8 @@ components:
         message: {type: string}
         blockers:
           type: array
-          description: The `id` of each of its blockers.
-          items: {type: string}
+          description: All of its blockers, those with the effect `blocks` first. Empty when nothing holds it.
+          items: {$ref: "#/components/schemas/ConsolidationBlockerRef"}
         price:
           type: object
           description: What the node costs. Absent when that isn't known.

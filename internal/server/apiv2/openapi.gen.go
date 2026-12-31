@@ -748,6 +748,9 @@ type ConsolidationBlockerList struct {
 	Total int `json:"total"`
 }
 
+// ConsolidationBlockerRef A blocker without its details. `blocker` of `GET /consolidation/nodes` takes its `id`.
+type ConsolidationBlockerRef = consolidation.BlockerRef
+
 // ConsolidationEffect `blocks` until somebody changes something. `temporary` blockers go by themselves.
 // `mayBlock` depends on a setting that can't be read. `none` has no effect, although
 // somebody seems to expect one.
@@ -790,7 +793,7 @@ type ConsolidationPricing = consolidation.Pricing
 // ConsolidationReason Why `alone` has no amount. Absent when it has one.
 //
 // - `recent`: the blocker or its nodes aren't a day old.
-// - `otherBlockers`: other blockers hold the same nodes. `together` is what all of them cost.
+// - `otherBlockers`: other blockers, as in `otherBlockers`, hold the same nodes. `together` is what all of them cost.
 // - `noRoom`: the pods fit nowhere else.
 // - `tooBusy`: the Cluster Autoscaler leaves nodes alone whose pods request more than its threshold.
 // - `poolMinimum`: the pool can't get smaller.
@@ -1869,6 +1872,10 @@ type ListConsolidationBlockersParams struct {
 	// Name Only blockers of an object or a workload with exactly this name.
 	Name *string `form:"name,omitempty" json:"name,omitempty"`
 
+	// Search Part of the name of the object, a related object or a workload, in upper or lower
+	// case. It also finds workloads beyond the 20 that are listed.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
 	// Code Can be repeated.
 	Code *[]ConsolidationBlockerCode `form:"code,omitempty" json:"code,omitempty"`
 
@@ -1883,7 +1890,9 @@ type ListConsolidationBlockersParams struct {
 	Resolved *bool `form:"resolved,omitempty" json:"resolved,omitempty"`
 
 	// Sort `saving` sorts by the amount of `alone`, then by that of `together` and the
-	// number of nodes. `since` sorts by when they were first seen.
+	// number of nodes. `since` sorts by when they were first seen. Amounts are compared
+	// as plain numbers and not converted, so with clusters in different currencies
+	// the order says nothing across them: use `cluster` to compare within one.
 	Sort     *BlockerSort `form:"sort,omitempty" json:"sort,omitempty"`
 	Order    *SortOrder   `form:"order,omitempty" json:"order,omitempty"`
 	PageSize *PageSize    `form:"pageSize,omitempty" json:"pageSize,omitempty"`
@@ -1916,7 +1925,9 @@ type ListConsolidationNodesParams struct {
 	// Search Part of the name of the node or its pool, in upper or lower case.
 	Search *string `form:"search,omitempty" json:"search,omitempty"`
 
-	// Sort `saving` sorts by `savingPerMonth`, then by the price. Nodes without a price come last in descending order.
+	// Sort `saving` sorts by `savingPerMonth`, then by the price. Nodes without a price come
+	// last in descending order. Amounts are compared as plain numbers and not converted,
+	// so with clusters in different currencies the order says nothing across them.
 	Sort     *NodeSort  `form:"sort,omitempty" json:"sort,omitempty"`
 	Order    *SortOrder `form:"order,omitempty" json:"order,omitempty"`
 	PageSize *PageSize  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
@@ -3251,6 +3262,19 @@ func (siw *ServerInterfaceWrapper) ListConsolidationBlockers(w http.ResponseWrit
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "search" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "search", r.URL.Query(), &params.Search, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "search"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "search", Err: err})
 		}
 		return
 	}
