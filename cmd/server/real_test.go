@@ -456,11 +456,15 @@ func TestReal_StartToEnd(t *testing.T) {
 				Name: "app", Image: "docker.io/library/busybox:1.36", Command: []string{"sleep", "100000"},
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: memory},
-					Limits:   corev1.ResourceList{corev1.ResourceMemory: memory},
 				},
 			}},
 		}},
 	}}
+	// The limit isn't in the workload, but the agent sets it too, so it has to be in the approval.
+	require.NoError(t, r.kube.Create(t.Context(), &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "rules"},
+		Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+			Type: corev1.LimitTypeContainer, Default: corev1.ResourceList{corev1.ResourceMemory: memory},
+		}}}}))
 	require.NoError(t, r.kube.Create(t.Context(), web))
 	const before = "100m 64Mi/64Mi"
 	r.reaches(3, before)
@@ -481,6 +485,12 @@ func TestReal_StartToEnd(t *testing.T) {
 	c := r.asked()
 	r.say("somebody has to approve %s: %s", c.ID, briefly(c))
 	assert.Equal(t, apiv2.ApplyWithAgent, c.ApplyWith)
+	approved := func(c apiv2.ChangeDetail) string {
+		w := c.Written[0]
+		require.NotNil(t, w.Requests)
+		require.NotNil(t, w.Limits)
+		return w.Requests.CPU.String() + " " + w.Requests.Memory.String() + "/" + w.Limits.Memory.String()
+	}
 	assert.Equal(t, auth.CodeChangeDiffers, codeOf(decide(r.approver, c.ID, "approve", "another")))
 	r.agent.kill()
 	r.say("the agent was killed")
@@ -493,6 +503,7 @@ func TestReal_StartToEnd(t *testing.T) {
 	r.say("the agent was started again")
 
 	want := r.tried(before)
+	assert.Equal(t, approved(c), want, "the approver saw all values")
 	assert.Equal(t, before, r.replace(before), "new pods get the values once the first pod has done well")
 	r.active(c.ID)
 	assert.Equal(t, want, r.replace(before), "new pods get the values too")
@@ -536,6 +547,7 @@ func TestReal_StartToEnd(t *testing.T) {
 	})
 	r.say("the second change was approved: %s", briefly(second))
 	want = r.tried(before)
+	assert.Equal(t, approved(second), want)
 	r.active(second.ID)
 	const brake = "/api/v2/clusters/east/brake?namespace=shop"
 	rec = r.approver.Send(http.MethodPut, brake, `{"level": "stop", "reason": "a test"}`)
