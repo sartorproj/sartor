@@ -59,6 +59,14 @@ EOF
 - `caller.noAccess` in `/server-info` and `/auth/session` says why somebody has no rights: `no_matching_rule`, `no_groups` when the provider sent none, or `too_many_groups` when it left them out or sent more than 1000.
 - Someone with the role `admin` can end all sessions and personal tokens of a person with `DELETE /users/{user}/sessions`. The person can sign in again. To keep them out, remove them at the identity provider.
 
+## Signing out
+
+Signing out ends the session in Sartor, and then the browser goes to the identity provider to end the one there. `redirectTo` in the answer of `POST /auth/logout` has the address.
+
+- It contains the ID token of the session as `id_token_hint`, so that the provider doesn't ask again. The token has the name, the email and the groups of the person. Pages must not log the address or send it anywhere else.
+- Sartor keeps the token encrypted with `cookie-key` and deletes it with the session. After that key was changed, or if the address would be longer than 4000 characters, the token is left out, and the provider may ask the person.
+- If the provider doesn't answer within 3 seconds, `redirectTo` can be missing. The session in Sartor has ended anyway.
+
 ## Personal tokens
 
 For scripts and MCP clients, people create tokens with `POST /auth/tokens`. A token can do what its owner can at that moment, or only read with `"access": "read"`, which is the default. It is valid for up to 90 days, and nobody can have more than 20.

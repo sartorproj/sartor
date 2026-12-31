@@ -20,7 +20,6 @@ package signin
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"net/url"
@@ -189,8 +188,8 @@ type Redirect struct {
 }
 
 // Start returns the way to the identity provider.
-func (s *Service) Start(ctx context.Context, id, back string) (Redirect, error) {
-	c := s.current.Load()
+func (s *Service) Start(r *http.Request, id, back string) (Redirect, error) {
+	ctx, c := r.Context(), s.current.Load()
 	p := c.providers[id]
 	switch {
 	case p == nil:
@@ -200,16 +199,17 @@ func (s *Service) Start(ctx context.Context, id, back string) (Redirect, error) 
 	}
 	found, err := p.discover(ctx)
 	if err != nil {
-		return s.refuse(ctx, c, p, refusedAway, err), nil
+		return s.refuse(ctx, c, p, "", refusedAway, err), nil
 	}
 	begun := newPending(back, s.now())
 	sealed, err := c.seal(id, begun)
 	if err != nil {
 		return Redirect{}, err
 	}
+	name := pendingCookie(begun.State)
 	return Redirect{
 		Location: found.oauth.AuthCodeURL(begun.State, oauth2.SetAuthURLParam("nonce", begun.Nonce), oauth2.S256ChallengeOption(begun.Verifier)),
-		Cookies:  []*http.Cookie{c.cookie(loginCookie, sealed, loginPeriod)},
+		Cookies:  append(c.tooMany(r, len(c.cookieName(name))+len(sealed), s.now()), c.cookie(name, sealed, loginPeriod)),
 	}, nil
 }
 
@@ -220,36 +220,37 @@ func (s *Service) Finish(r *http.Request, id string) (Redirect, error) {
 	if p == nil {
 		return Redirect{}, ErrProvider
 	}
-	var begun pending
-	err := errNotPending
-	if cookies := r.CookiesNamed(c.cookieName(loginCookie)); len(cookies) == 1 {
-		begun, err = c.open(id, cookies[0].Value, s.now())
-	}
 	answer := r.URL.Query()
-	if err != nil || len(answer["state"]) != 1 || subtle.ConstantTimeCompare([]byte(answer.Get("state")), []byte(begun.State)) != 1 {
-		return s.refuse(ctx, c, p, refusedExpired, errNotPending), nil
+	if len(answer["state"]) != 1 {
+		return s.refuse(ctx, c, p, "", refusedExpired, errNotPending), nil
 	}
+	begun, err := c.find(r, id, answer.Get("state"), s.now())
+	if err != nil {
+		// Whoever sends a foreign state must not end a sign-in that this browser has begun.
+		return s.refuse(ctx, c, p, "", refusedExpired, errNotPending), nil
+	}
+	done := pendingCookie(begun.State)
 	found, err := p.discover(ctx)
 	if err != nil {
-		return s.refuse(ctx, c, p, refusedAway, err), nil
+		return s.refuse(ctx, c, p, done, refusedAway, err), nil
 	}
 	if code, err := checkAnswer(answer, p, found); err != nil {
-		return s.refuse(ctx, c, p, code, err), nil
+		return s.refuse(ctx, c, p, done, code, err), nil
 	}
 	who, err := p.exchange(ctx, found, answer.Get("code"), begun.Verifier, begun.Nonce)
 	var away *awayError
 	switch {
 	case errors.As(err, &away):
-		return s.refuse(ctx, c, p, refusedAway, err), nil
+		return s.refuse(ctx, c, p, done, refusedAway, err), nil
 	case err != nil:
-		return s.refuse(ctx, c, p, refusedFailed, err), nil
+		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
 	}
 	secret, err := s.begin(ctx, c.settings, p, who, s.oldSession(r))
 	if err != nil {
 		return Redirect{}, err
 	}
 	return Redirect{Location: c.PublicURL + begun.Return, Cookies: []*http.Cookie{
-		c.cookie(sessionCookie, secret, time.Duration(c.Session.MaxAge)), c.cookie(loginCookie, "", 0),
+		c.cookie(sessionCookie, secret, time.Duration(c.Session.MaxAge)), c.cookie(done, "", 0),
 	}}, nil
 }
 
@@ -272,8 +273,9 @@ func checkAnswer(answer url.Values, p *provider, found *discovered) (code string
 	return "", nil
 }
 
-// refuse leads to the page for signing in. The log says why, and nobody else.
-func (s *Service) refuse(ctx context.Context, c *state, p *provider, code string, err error) Redirect {
+// refuse leads to the page for signing in. The log says why, and nobody else. done is the cookie of
+// the sign-in that has ended with it, or empty.
+func (s *Service) refuse(ctx context.Context, c *state, p *provider, done, code string, err error) Redirect {
 	reason := plain(err.Error(), 500)
 	if code == refusedAway {
 		s.log.Info("An identity provider can't be used at the moment", "provider", p.ID, "error", reason)
@@ -281,10 +283,11 @@ func (s *Service) refuse(ctx context.Context, c *state, p *provider, code string
 		s.log.V(1).Info("Somebody couldn't sign in", "provider", p.ID, "code", code, "error", reason, "requestId", audit.RequestOf(ctx).ID)
 		s.audit.SignInRefused(ctx, reason, map[string]any{detailProvider: p.ID, "code": code})
 	}
-	return Redirect{
-		Location: c.PublicURL + "/sign-in?" + url.Values{"error": {code}, detailProvider: {p.ID}}.Encode(),
-		Cookies:  []*http.Cookie{c.cookie(loginCookie, "", 0)},
+	next := Redirect{Location: c.PublicURL + "/sign-in?" + url.Values{"error": {code}, detailProvider: {p.ID}}.Encode()}
+	if done != "" {
+		next.Cookies = []*http.Cookie{c.cookie(done, "", 0)}
 	}
+	return next
 }
 
 // Recover begins a session with the recovery key, or returns ErrNoRecovery, ErrRecoveryKey or ErrAttempts.
@@ -304,11 +307,12 @@ func (s *Service) Recover(r *http.Request, key string) (*http.Cookie, error) {
 func (s *Service) Leave(ctx context.Context, i *Identity) (next string, cookie *http.Cookie, err error) {
 	c := s.current.Load()
 	if i != nil && i.Credential != CredentialToken {
-		if err := s.End(ctx, i); err != nil {
+		sealed, err := s.end(ctx, i)
+		if err != nil {
 			return "", nil, err
 		}
 		if i.User != nil && c.providers[i.User.Provider] != nil {
-			next = c.providers[i.User.Provider].logoutURL(c.PublicURL)
+			next = c.providers[i.User.Provider].logoutURL(ctx, c.PublicURL, c.openIDToken(i.CredentialID, sealed))
 		}
 	}
 	return next, c.cookie(sessionCookie, "", 0), nil

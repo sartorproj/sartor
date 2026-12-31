@@ -49,6 +49,11 @@ const (
 	// discoverEvery how long it uses an answer.
 	discoverAgain = 5 * time.Second
 	discoverEvery = time.Hour
+	// logoutPeriod is how long signing out waits for an identity provider.
+	logoutPeriod = 3 * time.Second
+	// maxLogoutURL is what identity providers take. Some refuse a request whose first line is
+	// longer than 4096.
+	maxLogoutURL = 4000
 )
 
 // Why somebody has no groups.
@@ -176,6 +181,8 @@ type profile struct {
 	subject, name, userName, email string
 	groups                         []string
 	groupsProblem                  string
+	// idToken is only for signing out at the provider.
+	idToken string
 }
 
 // exchange gets the ID token for a code, and returns what it says.
@@ -208,7 +215,9 @@ func (p *provider) exchange(ctx context.Context, d *discovered, code, verifier, 
 	if err := p.checkClaims(token, claims, nonce); err != nil {
 		return profile{}, err
 	}
-	return p.profileOf(claims)
+	who := p.profileOf(claims)
+	who.idToken = raw
+	return who, nil
 }
 
 func (p *provider) checkClaims(token *oidc.IDToken, claims map[string]any, nonce string) error {
@@ -238,7 +247,7 @@ func notBefore(claims map[string]any) time.Time {
 	return time.Unix(int64(seconds), 0)
 }
 
-func (p *provider) profileOf(claims map[string]any) (profile, error) {
+func (p *provider) profileOf(claims map[string]any) profile {
 	text := func(name string) string { s, _ := claims[name].(string); return plain(s, maxPersonName) }
 	out := profile{subject: claims[p.SubjectClaim].(string), userName: text("preferred_username"), email: text("email")}
 	for _, name := range []string{text("name"), out.userName, out.email, plain(out.subject, maxPersonName)} {
@@ -266,7 +275,7 @@ func (p *provider) profileOf(claims map[string]any) (profile, error) {
 	case len(out.groups) == 0:
 		out.groupsProblem = NoGroups
 	}
-	return out, nil
+	return out
 }
 
 // leftOut tells whether the token says that the groups are too many for it.
@@ -278,12 +287,14 @@ func (p *provider) leftOut(claims map[string]any) bool {
 	return elsewhere[p.GroupsClaim] != nil
 }
 
-// logoutURL returns where to go to end the session at the provider too, or "".
-func (p *provider) logoutURL(publicURL string) string {
-	p.mu.Lock()
-	found := p.found
-	p.mu.Unlock()
-	if found == nil || found.logout == "" {
+// logoutURL returns where to go to end the session at the provider too, or "". With idToken, which
+// can be empty or have expired, the provider doesn't ask the person first.
+func (p *provider) logoutURL(ctx context.Context, publicURL, idToken string) string {
+	ctx, cancel := context.WithTimeout(ctx, logoutPeriod)
+	defer cancel()
+	// A server that has just started doesn't know the address yet.
+	found, err := p.discover(ctx)
+	if err != nil || found.logout == "" {
 		return ""
 	}
 	u, err := url.Parse(found.logout)
@@ -294,7 +305,16 @@ func (p *provider) logoutURL(publicURL string) string {
 	q.Set("client_id", p.ClientID)
 	q.Set("post_logout_redirect_uri", publicURL+"/sign-in")
 	u.RawQuery = q.Encode()
-	return u.String()
+	without := u.String()
+	if idToken == "" {
+		return without
+	}
+	q.Set("id_token_hint", idToken)
+	u.RawQuery = q.Encode()
+	if with := u.String(); len(with) <= maxLogoutURL {
+		return with
+	}
+	return without
 }
 
 // awayError means that the identity provider can't be reached.

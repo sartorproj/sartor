@@ -77,7 +77,7 @@ func (h *handler) StartLogin(ctx context.Context, r StartLoginRequestObject) (St
 	if h.SignIn == nil {
 		return nil, signInProblem(signin.ErrProvider)
 	}
-	next, err := h.SignIn.Start(ctx, r.Provider, value(r.Params.Return, "/"))
+	next, err := h.SignIn.Start(requestOf(ctx).WithContext(ctx), r.Provider, value(r.Params.Return, "/"))
 	if err != nil {
 		return nil, signInProblem(err)
 	}

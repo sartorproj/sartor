@@ -265,6 +265,10 @@ func (s *Service) PersonalToken(ctx context.Context, secret string) (*Identity, 
 // begin saves who has signed in, with a new session instead of the one with the secret old.
 func (s *Service) begin(ctx context.Context, c *settings, p *provider, who profile, old string) (secret string, err error) {
 	secret, id := token.New(sessionPrefix)
+	idToken, err := c.sealIDToken(id, who.idToken)
+	if err != nil {
+		return "", err
+	}
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
 		if err := forget(ctx, tx, old); err != nil {
 			return err
@@ -280,8 +284,8 @@ func (s *Service) begin(ctx context.Context, c *settings, p *provider, who profi
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO sessions (id, secret_hash, user_id, expires_at) VALUES ($1, $2, $3, now() + $4::interval)",
-			id, token.Hash(secret), user, time.Duration(c.Session.MaxAge)); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO sessions (id, secret_hash, user_id, expires_at, id_token) VALUES ($1, $2, $3, now() + $4::interval, $5)",
+			id, token.Hash(secret), user, time.Duration(c.Session.MaxAge), idToken); err != nil {
 			return err
 		}
 		details := map[string]any{detailProvider: p.ID, "groups": len(who.groups)}
@@ -309,17 +313,21 @@ func forget(ctx context.Context, tx pgx.Tx, secret string) error {
 	return err
 }
 
-// End ends the session of i.
-func (s *Service) End(ctx context.Context, i *Identity) error {
-	return s.db.InTx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "DELETE FROM sessions WHERE id = $1", i.CredentialID)
-		if err != nil || tag.RowsAffected() == 0 {
+// end ends the session of i, and returns the ID token that was kept with it.
+func (s *Service) end(ctx context.Context, i *Identity) (idToken []byte, err error) {
+	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, "DELETE FROM sessions WHERE id = $1 RETURNING id_token", i.CredentialID).Scan(&idToken)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.Event{
 			Action: audit.SessionEnd, Object: audit.Object{Type: audit.TypeSession, ID: i.CredentialID, Name: i.Actor().Name},
 		})
 	})
+	return idToken, err
 }
 
 // recover begins a session if key is the recovery key. Attempts count for all servers together.

@@ -42,6 +42,28 @@ const keycloakURL = "SARTOR_TEST_KEYCLOAK_URL"
 
 var formAction = regexp.MustCompile(`<form[^>]* action="([^"]+)"`)
 
+// keycloakBrowser has the cookies of Keycloak, and follows none of the redirects.
+func keycloakBrowser(t *testing.T) *http.Client {
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	return &http.Client{Jar: jar, CheckRedirect: func(*http.Request,
+		[]*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+}
+
+func visit(t *testing.T, client *http.Client, location string) (*http.Response, string) {
+	t.Helper()
+	get, err := http.NewRequestWithContext(t.Context(), http.MethodGet, location, nil)
+	require.NoError(t, err)
+	resp, err := client.Do(get)
+	require.NoError(t, err)
+	page, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	return resp, string(page)
+}
+
 // TestSignIn_Keycloak signs in at a real identity provider.
 func TestSignIn_Keycloak(t *testing.T) {
 	address := os.Getenv(keycloakURL)
@@ -59,25 +81,13 @@ providers:
 	g := newGuardedWith(t, &settings)
 
 	// login types the name and the password, and returns the way back to Sartor.
-	login := func(location, name string) string {
-		jar, err := cookiejar.New(nil)
-		require.NoError(t, err)
-		client := &http.Client{Jar: jar, CheckRedirect: func(*http.Request,
-			[]*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
-		get, err := http.NewRequestWithContext(t.Context(), http.MethodGet, location, nil)
-		require.NoError(t, err)
-		resp, err := client.Do(get)
-		require.NoError(t, err)
-		page, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		require.Equal(t, http.StatusOK, resp.StatusCode, string(page))
-		action := formAction.FindSubmatch(page)
-		require.NotNil(t, action, string(page))
+	login := func(client *http.Client, location, name string) string {
+		resp, page := visit(t, client, location)
+		require.Equal(t, http.StatusOK, resp.StatusCode, page)
+		action := formAction.FindStringSubmatch(page)
+		require.NotNil(t, action, page)
 		form := url.Values{"username": {name}, "password": {name}}
-		post, err := http.NewRequestWithContext(t.Context(), http.MethodPost, html.UnescapeString(string(action[1])),
+		post, err := http.NewRequestWithContext(t.Context(), http.MethodPost, html.UnescapeString(action[1]),
 			strings.NewReader(form.Encode()))
 		require.NoError(t, err)
 		post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -98,7 +108,8 @@ providers:
 		"carol": {role: "none", reason: "no_groups"},
 	} {
 		b := signintest.NewBrowser(g)
-		callback := login(b.Start(t, provider, "/workloads"), name)
+		client := keycloakBrowser(t)
+		callback := login(client, b.Start(t, provider, "/workloads"), name)
 		require.Equal(t, "http://localhost:8080/workloads", b.Finish(t, callback), name)
 		assert.Equal(t, "http://localhost:8080/sign-in?error=expired&provider=main", b.Finish(t, callback), "it works once")
 
@@ -117,12 +128,21 @@ providers:
 
 		var out apiv2.LogoutResult
 		require.NoError(t, json.Unmarshal(b.Send(http.MethodPost, "/api/v2/auth/logout", "").Body.Bytes(), &out))
-		get, err := http.NewRequestWithContext(t.Context(), http.MethodGet, *out.RedirectTo, nil)
+		resp, page := visit(t, client, b.Start(t, provider, "/"))
+		require.Equal(t, http.StatusFound, resp.StatusCode, "%s is still signed in at Keycloak: %s", name, page)
+		withoutHint, err := url.Parse(*out.RedirectTo)
 		require.NoError(t, err)
-		resp, err := http.DefaultTransport.RoundTrip(get)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		assert.Equal(t, "http://localhost:8080/sign-in", resp.Header.Get("Location"), "Keycloak accepts the way back")
+		q := withoutHint.Query()
+		q.Del("id_token_hint")
+		withoutHint.RawQuery = q.Encode()
+		resp, _ = visit(t, client, withoutHint.String())
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "without the hint Keycloak asks first")
+		resp, page = visit(t, client, *out.RedirectTo)
+		assert.Equal(t, http.StatusFound, resp.StatusCode, page)
+		assert.Equal(t, "http://localhost:8080/sign-in", resp.Header.Get("Location"), "Keycloak asks nothing")
+		resp, page = visit(t, client, b.Start(t, provider, "/"))
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Regexp(t, formAction, page, "%s has to sign in again", name)
 	}
 	assert.Len(t, ids, 3)
 }
