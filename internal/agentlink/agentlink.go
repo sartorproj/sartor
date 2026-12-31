@@ -56,6 +56,9 @@ const (
 	// CapabilityNodes is that of an agent that can collect nodes and pods, also when
 	// that is turned off, and of a server that stores them.
 	CapabilityNodes = "collector.nodes/v1"
+	// CapabilityApply is that of an agent that can change the cpu and memory of pods, and
+	// has everything it needs for it.
+	CapabilityApply = "apply/v1"
 )
 
 const (

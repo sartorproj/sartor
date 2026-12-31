@@ -7,7 +7,9 @@ syntax = "proto3";
 // have different versions, so this file only ever gets additions, and each side
 // ignores messages it doesn't know.
 //
-// There is no message that makes an agent change a workload.
+// Three messages make an agent change pods: ApplyChange, UndoChange and SetBrake. An
+// agent only follows them where that was turned on in its cluster, within its own
+// limits, and never changes anything but the cpu and memory of pods.
 package sartor.agent.v1;
 
 import "google/protobuf/duration.proto";
@@ -86,6 +88,10 @@ message ConnectResponse {
     TailoringStatus tailoring_status = 10;
     Reconnect reconnect = 11;
     SetMark set_mark = 12;
+    // Only for an agent with the capability apply/v1.
+    ApplyChange apply_change = 14;
+    UndoChange undo_change = 15;
+    SetBrake set_brake = 16;
   }
 }
 
@@ -409,4 +415,87 @@ message CommandResult {
   uint64 id = 1;
   // error is empty when it worked.
   string error = 2;
+}
+
+// WorkloadRef is a Deployment, StatefulSet or DaemonSet.
+message WorkloadRef {
+  string kind = 1;
+  string namespace = 2;
+  string name = 3;
+  // uid tells it from another one that had the same name.
+  string uid = 4;
+}
+
+// ResourceValues are the requests and limits of a container as Kubernetes
+// quantities. An empty one isn't set.
+message ResourceValues {
+  string cpu_request = 1;
+  string cpu_limit = 2;
+  string memory_request = 3;
+  string memory_limit = 4;
+}
+
+message ContainerChange {
+  string name = 1;
+  // template is what the workload has.
+  ResourceValues template = 2;
+  // from is what running pods have.
+  ResourceValues from = 3;
+  // to is what pods get. An empty value stays as in template.
+  ResourceValues to = 4;
+}
+
+// ApplyChange asks for values that somebody has approved. The agent answers when it has
+// stored them, and goes on by itself from then on. What becomes of the change is in the
+// AppliedResources, which the agent sends like all objects. The same message again
+// changes nothing.
+message ApplyChange {
+  uint64 id = 1;
+  // cluster_uid is the UID of the namespace kube-system.
+  string cluster_uid = 2;
+  // change is the id of the change on the server.
+  string change = 3;
+  // revision is larger for each change of a workload. The agent refuses one that isn't.
+  int64 revision = 4;
+  WorkloadRef workload = 5;
+  repeated ContainerChange containers = 6;
+  // sent_at is the time of the server. The agent refuses a change when its own clock is
+  // too far apart.
+  google.protobuf.Timestamp sent_at = 7;
+  // start_before is when the change ends if it hasn't begun.
+  google.protobuf.Timestamp start_before = 8;
+}
+
+// UndoChange takes a change back. New pods get what the workload has.
+message UndoChange {
+  uint64 id = 1;
+  string cluster_uid = 2;
+  string change = 3;
+  WorkloadRef workload = 4;
+  // only_more is true when no person asked for it. Then nothing gets less than it has:
+  // what the change raised stays.
+  bool only_more = 5;
+  // message is for people, and says why.
+  string message = 6;
+}
+
+enum Brake {
+  BRAKE_UNSPECIFIED = 0;
+  // Go on.
+  BRAKE_NONE = 1;
+  // No change begins or goes on. New pods still get the values.
+  BRAKE_PAUSE = 2;
+  // New pods get the values of their workload, and no pod is changed.
+  BRAKE_STOP = 3;
+}
+
+// SetBrake holds up all changes. An agent only ends a stop that came from the server.
+message SetBrake {
+  uint64 id = 1;
+  string cluster_uid = 2;
+  // namespace is empty for all of them.
+  string namespace = 3;
+  Brake brake = 4;
+  // brake_id is that of the pause or stop on the server.
+  string brake_id = 5;
 }

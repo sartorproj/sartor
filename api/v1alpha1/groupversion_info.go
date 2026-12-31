@@ -38,6 +38,7 @@ var (
 
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(GroupVersion,
+		&AppliedResources{}, &AppliedResourcesList{},
 		&Atelier{}, &AtelierList{},
 		&FitProfile{}, &FitProfileList{},
 		&Tailoring{}, &TailoringList{},

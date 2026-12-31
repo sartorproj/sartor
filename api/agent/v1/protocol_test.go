@@ -24,8 +24,8 @@ import (
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 )
 
-// The server can't make an agent change a workload. Think twice before adding a
-// message to this list: an agent does what it says with its own permissions.
+// Think twice before adding a message to this list: an agent does what it says with its
+// own permissions. Only the last three can change pods.
 func TestProtocol_WhatTheServerCanAsk(t *testing.T) {
 	fields := (&agentv1.ConnectResponse{}).ProtoReflect().Descriptor().Oneofs().ByName("message").Fields()
 	got := make([]string, 0, fields.Len())
@@ -35,5 +35,6 @@ func TestProtocol_WhatTheServerCanAsk(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"welcome", "refused", "ack", "heartbeat_reply", "resync_request", "settings", "certificate_issued",
 		"query", "cancel_query", "tailoring_status", "reconnect", "set_mark",
+		"apply_change", "undo_change", "set_brake",
 	}, got)
 }
