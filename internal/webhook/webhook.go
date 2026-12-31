@@ -246,6 +246,10 @@ func (s *Store) Put(
 // Reading and sending go on.
 func (s *Store) change(ctx context.Context, fn func(pgx.Tx) error) error {
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		// Whoever ends sessions locks them first, and then the webhooks that get the event.
+		if err := database.CheckIn(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, "LOCK TABLE webhooks IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 			return err
 		}

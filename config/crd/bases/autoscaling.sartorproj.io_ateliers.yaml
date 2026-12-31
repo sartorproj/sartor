@@ -285,13 +285,62 @@ spec:
                     required:
                     - url
                     type: object
+                  datadog:
+                    description: |-
+                      Datadog defines where in Datadog the metrics are. Required when type is
+                      datadog.
+                    properties:
+                      clusterTag:
+                        description: |-
+                          ClusterTag is the tag that identifies a workload's cluster, usually
+                          "kube_cluster_name". When set, every query matches it against the
+                          Tailoring's spec.target.cluster. It is required when the organization has
+                          the metrics of several clusters.
+                        maxLength: 100
+                        pattern: ^[a-z][a-z0-9_./-]*$
+                        type: string
+                      secretRef:
+                        description: |-
+                          SecretRef references a Secret with the keys 'api-key' and 'app-key'. It
+                          is only read from the namespace Sartor runs in. The application key only
+                          needs the scope timeseries_query. Without it, the keys in the environment
+                          of Sartor are used, if they are for the same site.
+                        properties:
+                          name:
+                            description: name is unique within a namespace to reference
+                              a secret resource.
+                            type: string
+                          namespace:
+                            description: namespace defines the space within which
+                              the secret name must be unique.
+                            type: string
+                        type: object
+                        x-kubernetes-map-type: atomic
+                      site:
+                        description: Site is where the organization is, as in the
+                          address of Datadog.
+                        enum:
+                        - datadoghq.com
+                        - us3.datadoghq.com
+                        - us5.datadoghq.com
+                        - datadoghq.eu
+                        - ap1.datadoghq.com
+                        - ap2.datadoghq.com
+                        - uk1.datadoghq.com
+                        - ddog-gov.com
+                        - us2.ddog-gov.com
+                        type: string
+                    required:
+                    - site
+                    type: object
                   type:
                     description: |-
-                      Type is the backend: prometheus reads spec.prometheus, clickhouse reads
-                      the clickhouse settings below.
+                      Type is the backend: prometheus reads spec.prometheus, clickhouse and
+                      datadog read the settings with their name below.
                     enum:
                     - prometheus
                     - clickhouse
+                    - datadog
                     type: string
                 required:
                 - type
@@ -299,6 +348,8 @@ spec:
                 x-kubernetes-validations:
                 - message: clickhouse is required when type is clickhouse
                   rule: self.type != 'clickhouse' || has(self.clickhouse)
+                - message: datadog is required when type is datadog
+                  rule: self.type != 'datadog' || has(self.datadog)
               opencost:
                 description: OpenCost defines OpenCost integration settings for cost
                   visibility.
@@ -450,7 +501,7 @@ spec:
               prometheus:
                 description: |-
                   Prometheus defines the Prometheus server connection settings. Required
-                  unless metricsSource.type is clickhouse.
+                  unless metricsSource.type is clickhouse or datadog.
                 properties:
                   clusterLabel:
                     description: |-
@@ -607,8 +658,9 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: prometheus is required unless metricsSource.type is clickhouse
+                or datadog
               rule: has(self.prometheus) || (has(self.metricsSource) && self.metricsSource.type
-                == 'clickhouse')
+                in ['clickhouse', 'datadog'])
           status:
             description: Status defines the observed state of Atelier.
             properties:
@@ -723,6 +775,7 @@ spec:
                 enum:
                 - prometheus
                 - clickhouse
+                - datadog
                 type: string
               openCostConnected:
                 description: OpenCostConnected indicates whether the OpenCost connection

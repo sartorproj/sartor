@@ -56,10 +56,10 @@ func TestHistoryInTheDatabase(t *testing.T) {
 	var info ServerInfo
 	c.get("/server-info", &info)
 	assert.Equal(t, DatabaseReady, info.Database)
-	require.Len(t, info.Missing, 5)
+	require.Len(t, info.Missing, 6)
 	assert.Equal(t, "signIn", info.Missing[0].Feature)
 	assert.Equal(t, "agents", info.Missing[1].Feature)
-	assert.Equal(t, "approvals", info.Missing[4].Feature)
+	assert.Equal(t, "approvals", info.Missing[5].Feature)
 
 	var past History
 	c.get(webPath+"/history", &past)
