@@ -85,11 +85,11 @@ func NormalizeRepository(providerType, baseURL, repo string) (string, error) {
 	return path, nil
 }
 
-// RepositoryOf returns the URL of the repository with the pull request at url, or "" if
+// RepositoryOf returns the URL of the repository with the pull request at address, or "" if
 // it doesn't look like one.
-func RepositoryOf(url string) string {
+func RepositoryOf(address string) string {
 	for _, path := range []string{"/-/merge_requests/", "/pull/"} {
-		if repository, _, ok := strings.Cut(url, path); ok {
+		if repository, _, ok := strings.Cut(address, path); ok {
 			return repository
 		}
 	}

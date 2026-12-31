@@ -2226,7 +2226,7 @@ components:
         time: {type: string, format: date-time}
         phase: {$ref: "#/components/schemas/ChangePhase"}
         actor: {$ref: "#/components/schemas/AuditActor"}
-        message: {type: string}
+        message: {type: string, description: "More about it, such as why a change was `withdrawn`."}
     NamedResources:
       type: object
       required: [name]

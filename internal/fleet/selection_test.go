@@ -380,3 +380,32 @@ func TestSelection_Hidden(t *testing.T) {
 	require.Len(t, shown, 1, "API v1 and MCP don't know them")
 	assert.Equal(t, "own", shown[0].Name)
 }
+
+// TestSelection_Limit has more workloads than may wait for their first analysis at once.
+func TestSelection_Limit(t *testing.T) {
+	f := newFixture(t)
+	f.policy("all", forAll)
+	objects := append(make([]client.Object, 0, maxWaiting+53), deployment("own"), tailoring("own"), namespaceObject())
+	for i := range maxWaiting + 50 {
+		objects = append(objects, deployment(fmt.Sprintf("w%03d", i)))
+	}
+	f.cluster("east", usage(0.1), objects...)
+	server := f.server(f.db)
+	require.NoError(t, server.syncJobs(t.Context()))
+	f.sync(server)
+	assert.Len(t, f.names(), maxWaiting-1, "the analysis of own is due as well")
+	f.sync(server)
+	assert.Len(t, f.names(), maxWaiting-1, "nothing was analyzed yet")
+
+	f.exec("UPDATE jobs SET run_at = now() + interval '1 hour' WHERE kind = 'analyze' AND key LIKE '%w00%'")
+	f.sync(server)
+	assert.Equal(t, maxWaiting, f.count("jobs WHERE kind = 'analyze' AND run_at <= now()"), "as many as were analyzed")
+	f.exec("UPDATE jobs SET run_at = now() + interval '1 hour' WHERE kind = 'analyze'")
+	f.sync(server)
+	assert.Len(t, f.names(), maxWaiting+50)
+
+	f.exec("UPDATE jobs SET run_at = now()")
+	f.deletePolicy("all")
+	f.sync(server)
+	assert.Empty(t, f.names(), "the limit doesn't keep what has to go")
+}

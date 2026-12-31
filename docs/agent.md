@@ -95,7 +95,7 @@ It waits for the database, and can be repeated: it changes nothing if the cluste
 
 ## Recommendations
 
-With `--enable-analysis`, the server analyzes the Tailorings of all clusters with an agent, as the controller does in its own cluster. It also needs an [Atelier](configuration.md) in the cluster the server runs in, which is where the settings for all clusters are.
+With `--enable-analysis`, the server analyzes the Tailorings of all clusters with an agent, as the controller does in its own cluster, and the [workloads that a policy selects](policies.md#workloads-without-a-tailoring). It also needs an [Atelier](configuration.md) in the cluster the server runs in, which is where the settings for all clusters are.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -128,7 +128,7 @@ With `--enable-git-writeback`, the server opens and updates pull requests for th
 | `--enable-git-writeback` | `false` | Open pull requests. Needs `--enable-analysis` |
 | `--pr-check-interval` | `5m` | How often the state of an open pull request is checked, at least `1m` |
 
-The provider, its token and `prSettings` come from the [Atelier](configuration.md) in the cluster of the server, whose Secret the server must be able to read. The repository and the file come from the Tailoring. Agents know nothing about Git.
+The provider, its token and `prSettings` come from the [Atelier](configuration.md) in the cluster of the server, whose Secret the server must be able to read. The repository and the file come from the Tailoring, or for a [workload without one](policies.md#workloads-without-a-tailoring) from its override. Agents know nothing about Git.
 
 - **The branch** is `sartor/<cluster>_<namespace>_<kind>_<name>`, where `sartor/` is `prSettings.branchPrefix`. In a cluster that had a controller it [stays the old one](#changing-from-a-controller-to-the-server). If a name is too long or has other characters than lower case letters, digits, `-` and `.`, it ends with a hash. The title and the text name the cluster, so several clusters can share a repository.
 - **One pull request for each workload.** If several Tailorings select it, only one counts: the one in the cluster of the workload, or else the oldest. The others have the reason `Superseded` in their `Ready` condition.
@@ -137,7 +137,7 @@ The provider, its token and `prSettings` come from the [Atelier](configuration.m
 - **While the agent is away**, nothing new is written for its cluster. Merged and closed pull requests are still noticed.
 - **While the database is away**, nothing is written at all.
 - **Limits of the Git provider** count for all clusters and replicas together. When it refuses because of too many requests, nothing is asked until the time it names, but for an hour at most. If it then still refuses, the server waits again. Afterwards the workloads go on within five minutes, not all at once.
-- **If a Tailoring is deleted** while its pull request is open, the pull request stays as it is. Sartor doesn't follow it any more.
+- **If a Tailoring is deleted** while its pull request is open, the pull request stays as it is. Sartor only goes on with it when a [policy](policies.md#workloads-without-a-tailoring) selects the workload.
 
 ### Changing from a controller to the server
 

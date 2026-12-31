@@ -715,8 +715,10 @@ type ChangeDetail struct {
 // ChangeEvent defines model for ChangeEvent.
 type ChangeEvent struct {
 	// Actor Who did it, as they were called at that time.
-	Actor   AuditActor `json:"actor"`
-	Message *string    `json:"message,omitempty"`
+	Actor AuditActor `json:"actor"`
+
+	// Message More about it, such as why a change was `withdrawn`.
+	Message *string `json:"message,omitempty"`
 
 	// Phase How far a change is.
 	//

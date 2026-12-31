@@ -279,7 +279,7 @@ func (f *Fleet) adopt(ctx context.Context, results *Store, home *clusters.Place,
 	}
 	moved := false
 	err = results.inTx(ctx, func(tx pgx.Tx) error {
-		moved, err = f.move(ctx, tx, results, home, from, t, w)
+		moved, err = f.move(ctx, tx, home, from, t, w)
 		return err
 	})
 	return moved, err
@@ -314,7 +314,7 @@ func (f *Fleet) formerOf(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 
 // move is adopt for one former result. It returns false when that is gone already.
 func (f *Fleet) move(
-	ctx context.Context, tx pgx.Tx, results *Store, home *clusters.Place, from *former, t *autoscalingv1alpha1.Tailoring, w policies.Workload,
+	ctx context.Context, tx pgx.Tx, home *clusters.Place, from *former, t *autoscalingv1alpha1.Tailoring, w policies.Workload,
 ) (bool, error) {
 	var status []byte
 	err := tx.QueryRow(ctx, "DELETE FROM tailoring_status WHERE cluster_id = $1 AND namespace = $2 AND name = $3 AND uid = $4 RETURNING status",
