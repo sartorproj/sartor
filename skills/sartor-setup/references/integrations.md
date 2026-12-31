@@ -52,8 +52,9 @@ route:
   routes:
     - receiver: sartor        # New, and the first one
       continue: true
-    # ... the routes that were there, unchanged
-    - receiver: EXISTING      # New, and the last one: the same receiver as at the top
+    - receiver: EXISTING      # New: wraps the existing receiver and all its routes
+      routes:
+        # ... the routes that were there, unchanged (leave out `routes` if there were none)
 receivers:
   - name: sartor
     webhook_configs:
@@ -65,7 +66,7 @@ receivers:
             credentials_file: /etc/alertmanager/secrets/sartor-alertmanager/token
 ```
 
-   **Without the last route, people miss alerts.** The receiver at the top only gets what no route matches, and the new route matches everything. `amtool check-config` doesn't notice that. Compare where alerts go before and after, for some sets of labels, and show the user both results. Only `sartor` may be new:
+   **Nest the existing routes under `receiver: EXISTING`.** The receiver at the top only gets what no route matches, and the new `sartor` route matches everything; without the wrapper, `EXISTING` gets nothing, and putting `EXISTING` as a last sibling route would also send alerts from any existing `continue: true` route to `EXISTING`. `amtool check-config` doesn't notice either mistake. Compare where alerts go before and after — including labels that hit any `continue: true` route — and show the user both results. Only `sartor` may be new:
 
 ```bash
 amtool config routes test --config.file=FILE severity=critical namespace=NAMESPACE
