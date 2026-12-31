@@ -39,6 +39,10 @@ import (
 // the user's choice, not a property of the usage pattern.
 const ParamMaxChangePercent = "maxChangePercent"
 
+// DefaultMaxChangePercent is the per-PR change limit when neither a FitProfile
+// nor a policy sets maxChangePercent. Values >= 100 disable the limit.
+const DefaultMaxChangePercent = 50
+
 // ProfileOptions turns on the recommendation of strategy settings.
 type ProfileOptions struct {
 	// Auto sizes the workload with the recommended settings when their

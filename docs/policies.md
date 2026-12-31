@@ -26,7 +26,7 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
 - **`scope`** selects the workloads that match any item of `include` and none of `exclude`. All fields of an item must match: `clusters`, `namespaces`, `kinds` and `names`, where `*` stands for any characters. Without `include` it is about all workloads.
 - **`settings.autoscaling`** says whether the [targets of autoscalers](configuration.md#autoscalingpolicy) become fixed values. By default they stay.
 - **`priority`** is a number that no other policy has. The highest one counts first.
-- **`preset`** fills in what `settings` and `guardrails` leave out. `GET /policy-presets` shows the values of `conservative`, `balanced` and `savings`.
+- **`preset`** fills in what `settings` and `guardrails` leave out. `GET /policy-presets` shows the values of `conservative`, `balanced` and `savings`. When neither a policy nor the FitProfile sets `maxChangePercent`, write-back defaults to `50` (50% per pull request); set `settings.strategyParameters.maxChangePercent: 100` (or higher) to disable the limit when no policy guardrail sets one.
 - **`enabled: false`** keeps a policy without using it.
 
 `POST /policies:preview` shows what a policy would change, and what deleting one would, before you save it.

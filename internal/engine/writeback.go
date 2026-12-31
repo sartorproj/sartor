@@ -418,12 +418,13 @@ func (e *Engine) WriteBackGuard(
 	params := profile.params
 
 	guard := writeback.Guard{
-		MinCPU:    rails.MinCPU,
-		MaxCPU:    rails.MaxCPU,
-		MinMemory: rails.MinMemory,
-		MaxMemory: rails.MaxMemory,
+		MinCPU:           rails.MinCPU,
+		MaxCPU:           rails.MaxCPU,
+		MinMemory:        rails.MinMemory,
+		MaxMemory:        rails.MaxMemory,
+		MaxChangePercent: analysis.DefaultMaxChangePercent,
 	}
-	if v, ok := params["maxChangePercent"].(float64); ok && v >= 0 {
+	if v, ok := params[analysis.ParamMaxChangePercent].(float64); ok && v >= 0 {
 		guard.MaxChangePercent = v
 	}
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {

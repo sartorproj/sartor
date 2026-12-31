@@ -202,7 +202,7 @@ var fields = []field{
 	}),
 	pointer("strategy", func(s *Settings) *string { return s.Strategy }),
 	// Parameters are never combined with the strategy of another layer.
-	{"strategyParameters", func(s *Settings) any {
+	{settingStrategyParameters, func(s *Settings) any {
 		switch {
 		case s.Strategy == nil:
 			return nil
@@ -356,7 +356,10 @@ func quantityRail(name string, sign int, of func(Guardrails) *resource.Quantity)
 	}}
 }
 
-const railMaxChange = "maxChangePercent"
+const (
+	railMaxChange             = "maxChangePercent"
+	settingStrategyParameters = "strategyParameters"
+)
 
 var rails = []rail{
 	quantityRail("maxCPU", -1, func(g Guardrails) *resource.Quantity { return g.MaxCPU }),
@@ -425,6 +428,9 @@ func (r *Result) resolveGuardrails(in Input) (conflicts []string) {
 			}
 		}
 		slices.SortStableFunc(values, func(a, b Value) int { return rail.stricter(b.Value, a.Value) })
+		if len(values) == 0 && rail.name == railMaxChange && !maxChangeUnlimited(r, in) {
+			values = append(values, Value{int32(analysis.DefaultMaxChangePercent), Source{Type: FromDefault}})
+		}
 		if len(values) > 0 {
 			winners[rail.name] = values[0]
 		}
@@ -443,6 +449,27 @@ func (r *Result) resolveGuardrails(in Input) (conflicts []string) {
 		}
 	}
 	return conflicts
+}
+
+// maxChangeUnlimited reports whether the FitProfile or a policy's strategy
+// parameters explicitly disabled maxChangePercent (>= 100).
+func maxChangeUnlimited(r *Result, in Input) bool {
+	if in.FitProfile != nil {
+		if v, ok := parametersOf(in.FitProfile)[railMaxChange].(float64); ok && v >= 100 {
+			return true
+		}
+	}
+	for _, s := range r.Settings {
+		if s.Name != settingStrategyParameters {
+			continue
+		}
+		if params, ok := s.Value.Value.(map[string]any); ok {
+			if v, ok := params[railMaxChange].(float64); ok && v >= 100 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // String names the source in a sentence.

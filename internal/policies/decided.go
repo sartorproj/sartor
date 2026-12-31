@@ -65,7 +65,7 @@ func (r *Result) Decided() (s Settings) {
 			p.RuntimeMemoryCap.OverheadPercent = as[int32](v)
 		case "strategy":
 			s.Strategy = as[string](v)
-		case "strategyParameters":
+		case settingStrategyParameters:
 			s.StrategyParameters = *as[map[string]any](v)
 		}
 	}
