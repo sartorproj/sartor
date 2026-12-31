@@ -38,11 +38,41 @@ var (
 	ErrOverrideNotFound = errors.New("the workload has no override")
 	ErrTooMany          = fmt.Errorf("there can't be more than %d policies", MaxPolicies)
 	ErrRevision         = errors.New("it isn't what it was when it was read")
-	ErrPriorityTaken    = errors.New("another policy has this priority")
+	ErrNoRevision       = errors.New("it exists already. Send its ETag as If-Match to replace it")
 	// ErrOtherClusters means that the policy is also about clusters that the
 	// caller has nothing to do with.
 	ErrOtherClusters = errors.New("this policy is also about clusters that this API key can't be used for")
 )
+
+// PriorityTakenError means that another policy has the priority.
+type PriorityTakenError struct {
+	// Policy is its name, or empty if the caller can't see it.
+	Policy string
+}
+
+func (e *PriorityTakenError) Error() string {
+	if e.Policy == "" {
+		return "another policy has this priority"
+	}
+	return fmt.Sprintf("the policy %q has this priority", e.Policy)
+}
+
+// Condition says what must be true for something to be saved, so that nobody
+// overwrites what they haven't seen.
+type Condition struct {
+	// Revision is that of what is replaced.
+	Revision *int64
+	// New means that there is nothing yet.
+	New bool
+}
+
+// check returns why it isn't true. current is nil if there is nothing.
+func (c Condition) check(current *Revision) error {
+	if c.New && current != nil || c.Revision != nil && (current == nil || current.Number != *c.Revision) {
+		return ErrRevision
+	}
+	return nil
+}
 
 // Store has the policies and overrides in the database.
 type Store struct{ db *database.DB }
@@ -143,9 +173,9 @@ func Check(scope []string, name string, c Content) error {
 	return nil
 }
 
-// Put creates or replaces the policy with this name. If revision isn't nil, it only
-// replaces that one. Putting the same again changes nothing.
-func (s *Store) Put(ctx context.Context, scope []string, name string, revision *int64, c Content) (p Policy, created bool, err error) {
+// Put creates or replaces the policy with this name. To replace it, the condition
+// needs its revision. Putting the same again changes nothing, and needs none.
+func (s *Store) Put(ctx context.Context, scope []string, name string, condition Condition, c Content) (p Policy, created bool, err error) {
 	if err := Check(scope, name, c); err != nil {
 		return Policy{}, false, err
 	}
@@ -154,27 +184,35 @@ func (s *Store) Put(ctx context.Context, scope []string, name string, revision *
 		if created = errors.Is(err, ErrNotFound); err != nil && !created {
 			return err
 		}
-		switch {
-		case created && revision != nil, !created && revision != nil && *revision != old.Revision.Number:
-			return ErrRevision
-		case !created && !old.Scope.only(scope):
-			return ErrOtherClusters
+		var current *Revision
+		if !created {
+			current = &old.Revision
+			if !old.Scope.only(scope) {
+				return ErrOtherClusters
+			}
 		}
-		var count, same int
-		err = tx.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE priority = $1 AND name <> $2) FROM policies", c.Priority, name).
-			Scan(&count, &same)
-		switch {
-		case err != nil:
+		if err := condition.check(current); err != nil {
 			return err
-		case same > 0:
-			return ErrPriorityTaken
-		case created && count >= MaxPolicies:
-			return ErrTooMany
 		}
 		differs := changed(old.Content, c)
 		if !created && len(differs) == 0 {
 			p = old
 			return nil
+		}
+		if !created && condition.Revision == nil {
+			return ErrNoRevision
+		}
+		if err := checkPriority(ctx, tx, scope, name, c.Priority); err != nil {
+			return err
+		}
+		if created {
+			var count int
+			if err := tx.QueryRow(ctx, "SELECT count(*) FROM policies").Scan(&count); err != nil {
+				return err
+			}
+			if count >= MaxPolicies {
+				return ErrTooMany
+			}
 		}
 		action := audit.PolicyUpdate
 		query := `UPDATE policies SET priority = $2, description = $3, enabled = $4, scope = $5, mode = $6, preset = $7, settings = $8,
@@ -199,6 +237,61 @@ func (s *Store) Put(ctx context.Context, scope []string, name string, revision *
 		return Policy{}, false, err
 	}
 	return p, created, nil
+}
+
+func checkPriority(ctx context.Context, tx pgx.Tx, scope []string, name string, priority int32) error {
+	var other string
+	err := tx.QueryRow(ctx, "SELECT name FROM policies WHERE priority = $1 AND name <> $2", priority, name).Scan(&other)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := getPolicy(ctx, tx, scope, other); errors.Is(err, ErrNotFound) {
+		other = ""
+	} else if err != nil {
+		return err
+	}
+	return &PriorityTakenError{Policy: other}
+}
+
+// Replaced returns all policies as they would be if the caller put c under this name,
+// or deleted that policy if c is nil.
+func (s *Store) Replaced(ctx context.Context, scope []string, name string, c *Content) (before, after []Policy, err error) {
+	if c != nil {
+		if err := Check(scope, name, *c); err != nil {
+			return nil, nil, err
+		}
+	}
+	if before, err = s.All(ctx); err != nil {
+		return nil, nil, err
+	}
+	found := false
+	for _, p := range before {
+		_, seen := p.Scope.visible(scope)
+		switch {
+		case p.Name != name:
+			after = append(after, p)
+			if c != nil && p.Priority == c.Priority {
+				if !seen {
+					return nil, nil, &PriorityTakenError{}
+				}
+				return nil, nil, &PriorityTakenError{Policy: p.Name}
+			}
+		case !p.Scope.only(scope) && (seen || c != nil):
+			return nil, nil, ErrOtherClusters
+		default:
+			found = seen
+		}
+	}
+	if c == nil {
+		if !found {
+			return nil, nil, ErrNotFound
+		}
+		return before, after, nil
+	}
+	return before, append(after, Policy{Name: name, Content: *c}), nil
 }
 
 func (p Policy) event(action audit.Action, changed []string) audit.Event {
@@ -322,8 +415,8 @@ func (s *Store) changeOverrides(ctx context.Context, fn func(pgx.Tx) error) erro
 
 // PutOverride creates or replaces the override of a workload, as Put does with a
 // policy.
-func (s *Store) PutOverride(ctx context.Context, w Workload, revision *int64, c OverrideContent) (o Override, created bool, err error) {
-	if err := c.check(); err != nil {
+func (s *Store) PutOverride(ctx context.Context, w Workload, condition Condition, c OverrideContent) (o Override, created bool, err error) {
+	if err := c.Check(); err != nil {
 		return Override{}, false, err
 	}
 	err = s.changeOverrides(ctx, func(tx pgx.Tx) error {
@@ -331,13 +424,20 @@ func (s *Store) PutOverride(ctx context.Context, w Workload, revision *int64, c 
 		if created = errors.Is(err, ErrOverrideNotFound); err != nil && !created {
 			return err
 		}
-		if revision != nil && (created || *revision != old.Revision.Number) {
-			return ErrRevision
+		var current *Revision
+		if !created {
+			current = &old.Revision
+		}
+		if err := condition.check(current); err != nil {
+			return err
 		}
 		differs := changed(old.OverrideContent, c)
 		if !created && len(differs) == 0 {
 			o = old
 			return nil
+		}
+		if !created && condition.Revision == nil {
+			return ErrNoRevision
 		}
 		action := audit.OverrideUpdate
 		query := `UPDATE workload_overrides SET reason = $7, paused = $8, settings = $9, write_back = $10,

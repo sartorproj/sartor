@@ -38,27 +38,31 @@ func TestStore_Policies(t *testing.T) {
 	body := `{"description": "d", "priority": 10, "scope": {"include": [{"clusters": ["east", "west"]}]}, "mode": "write", "preset": "balanced",
 		"settings": {"strategy": "percentile", "strategyParameters": {"requestsBufferPercent": 20}, "analysisWindow": "7d"}, "guardrails": {"maxCPU": "2000m"}}`
 	c := content(t, body)
-	p, created, err := s.Put(ctx, nil, "shop", nil, c)
+	p, created, err := s.Put(ctx, nil, "shop", Condition{}, c)
 	require.NoError(t, err)
 	assert.True(t, created)
 	assert.Equal(t, "ann", p.Revision.CreatedBy.Name)
 	assert.Empty(t, changed(c, p.Content), "it is read as it was written")
 
-	again, created, err := s.Put(ctx, nil, "shop", new(p.Revision.Number), content(t, body))
+	again, created, err := s.Put(ctx, nil, "shop", Condition{Revision: new(p.Revision.Number)}, content(t, body))
 	require.NoError(t, err)
 	assert.False(t, created)
 	assert.Equal(t, p.Revision, again.Revision)
 
 	c.Priority, c.Mode = 11, ""
-	next, _, err := s.Put(ctx, nil, "shop", nil, c)
+	_, _, err = s.Put(ctx, nil, "shop", Condition{}, c)
+	require.ErrorIs(t, err, ErrNoRevision)
+	_, _, err = s.Put(ctx, nil, "shop", Condition{New: true}, content(t, body))
+	require.ErrorIs(t, err, ErrRevision)
+	next, _, err := s.Put(ctx, nil, "shop", Condition{Revision: &p.Revision.Number}, c)
 	require.NoError(t, err)
 	assert.NotEqual(t, p.Revision.Number, next.Revision.Number)
-	_, _, err = s.Put(ctx, nil, "shop", &p.Revision.Number, c)
+	_, _, err = s.Put(ctx, nil, "shop", Condition{Revision: &p.Revision.Number}, c)
 	require.ErrorIs(t, err, ErrRevision)
-	_, _, err = s.Put(ctx, nil, "new", new(int64(1)), content(t, `{"priority": 1}`))
+	_, _, err = s.Put(ctx, nil, "new", Condition{Revision: new(int64(1))}, content(t, `{"priority": 1}`))
 	require.ErrorIs(t, err, ErrRevision)
-	_, _, err = s.Put(ctx, nil, "new", nil, content(t, `{"priority": 11}`))
-	require.ErrorIs(t, err, ErrPriorityTaken)
+	_, _, err = s.Put(ctx, nil, "new", Condition{}, content(t, `{"priority": 11}`))
+	require.ErrorContains(t, err, `"shop"`)
 
 	// East can see it, but it is also about west.
 	east, north := []string{"east"}, []string{"north"}
@@ -66,15 +70,28 @@ func TestStore_Policies(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Scope{Include: []Selector{{Clusters: east}}, OtherClusters: true}, seen.Scope)
 	mine := content(t, `{"priority": 5, "scope": {"include": [{"clusters": ["east"]}]}}`)
-	_, _, err = s.Put(ctx, east, "shop", nil, mine)
+	_, _, err = s.Put(ctx, east, "shop", Condition{}, mine)
 	require.ErrorIs(t, err, ErrOtherClusters)
 	require.ErrorIs(t, s.Delete(ctx, east, "shop", nil), ErrOtherClusters)
 	_, err = s.Get(ctx, north, "shop")
 	require.ErrorIs(t, err, ErrNotFound)
 	require.ErrorIs(t, s.Delete(ctx, north, "shop", nil), ErrNotFound)
-	_, _, err = s.Put(ctx, east, "mine", nil, content(t, `{"priority": 5}`))
+	taken := content(t, `{"priority": 11, "scope": {"include": [{"clusters": ["north"]}]}}`)
+	_, _, err = s.Put(ctx, north, "mine", Condition{}, taken)
+	require.EqualError(t, err, "another policy has this priority", "it doesn't tell which")
+	_, _, err = s.Replaced(ctx, north, "mine", &taken)
+	require.EqualError(t, err, "another policy has this priority")
+	_, _, err = s.Replaced(ctx, north, "shop", nil)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, _, err = s.Replaced(ctx, east, "shop", nil)
+	require.ErrorIs(t, err, ErrOtherClusters)
+	before, after, err := s.Replaced(ctx, nil, "shop", nil)
+	require.NoError(t, err)
+	assert.Len(t, before, 1)
+	assert.Empty(t, after)
+	_, _, err = s.Put(ctx, east, "mine", Condition{}, content(t, `{"priority": 5}`))
 	require.ErrorContains(t, err, "limited to some clusters")
-	_, _, err = s.Put(ctx, east, "mine", nil, mine)
+	_, _, err = s.Put(ctx, east, "mine", Condition{}, mine)
 	require.NoError(t, err)
 	list, err := s.List(ctx, nil)
 	require.NoError(t, err)
@@ -101,13 +118,13 @@ func TestStore_AtOnce(t *testing.T) {
 	errs := make([]error, 8)
 	var wait sync.WaitGroup
 	for i := range errs {
-		wait.Go(func() { _, _, errs[i] = s.Put(t.Context(), nil, fmt.Sprintf("p%d", i), nil, c) })
+		wait.Go(func() { _, _, errs[i] = s.Put(t.Context(), nil, fmt.Sprintf("p%d", i), Condition{}, c) })
 	}
 	wait.Wait()
 	taken := 0
 	for _, err := range errs {
 		if err != nil {
-			require.ErrorIs(t, err, ErrPriorityTaken)
+			require.ErrorAs(t, err, new(*PriorityTakenError))
 			taken++
 		}
 	}
@@ -121,25 +138,29 @@ func TestStore_Overrides(t *testing.T) {
 	var c OverrideContent
 	require.NoError(t, json.Unmarshal([]byte(`{"reason": "r", "paused": true, "settings": {"minChangePercent": 5}, "writeBack":
 		{"repository": "a", "path": "b", "type": "raw"}}`), &c))
-	o, created, err := s.PutOverride(ctx, web, nil, c)
+	o, created, err := s.PutOverride(ctx, web, Condition{}, c)
 	require.NoError(t, err)
 	assert.True(t, created)
 	assert.Equal(t, web, o.Workload)
 	assert.Empty(t, changed(c, o.OverrideContent))
-	again, created, err := s.PutOverride(ctx, web, nil, c)
+	again, created, err := s.PutOverride(ctx, web, Condition{}, c)
 	require.NoError(t, err)
 	assert.False(t, created)
 	assert.Equal(t, o.Revision, again.Revision)
 	c.WriteBack = nil
-	next, _, err := s.PutOverride(ctx, web, &o.Revision.Number, c)
+	_, _, err = s.PutOverride(ctx, web, Condition{}, c)
+	require.ErrorIs(t, err, ErrNoRevision)
+	_, _, err = s.PutOverride(ctx, web, Condition{New: true}, c)
+	require.ErrorIs(t, err, ErrRevision)
+	next, _, err := s.PutOverride(ctx, web, Condition{Revision: &o.Revision.Number}, c)
 	require.NoError(t, err)
 	assert.Nil(t, next.WriteBack)
-	_, _, err = s.PutOverride(ctx, web, &o.Revision.Number, c)
+	_, _, err = s.PutOverride(ctx, web, Condition{Revision: &o.Revision.Number}, c)
 	require.ErrorIs(t, err, ErrRevision)
 
 	other := web
 	other.Cluster, other.Component = "west", "api"
-	_, _, err = s.PutOverride(ctx, other, nil, OverrideContent{})
+	_, _, err = s.PutOverride(ctx, other, Condition{}, OverrideContent{})
 	require.NoError(t, err)
 	list, err := s.Overrides(ctx, OverrideQuery{Limit: 1})
 	require.NoError(t, err)

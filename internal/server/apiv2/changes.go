@@ -102,6 +102,10 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 	}
 	var phases []history.Phase
 	for _, phase := range value(p.Phase, nil) {
+		if phase == AnyPhase {
+			phases = nil
+			break
+		}
 		phases = append(phases, history.Phase(phase))
 	}
 	// One more tells whether there is another page.

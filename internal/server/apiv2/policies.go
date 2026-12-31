@@ -19,6 +19,7 @@ package apiv2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -48,14 +49,31 @@ func policyProblem(err error) error {
 	if errors.As(err, &wrong) {
 		return invalid(strings.ToUpper(err.Error()[:1]) + err.Error()[1:])
 	}
+	var taken *policies.PriorityTakenError
+	if errors.As(err, &taken) {
+		return &auth.Problem{Status: http.StatusConflict, Code: auth.CodePriorityTaken, Policy: taken.Policy,
+			Detail: strings.ToUpper(err.Error()[:1]) + err.Error()[1:]}
+	}
 	return knownProblem(err, []known{
 		{policies.ErrNotFound, http.StatusNotFound, auth.CodeNotFound},
 		{policies.ErrOverrideNotFound, http.StatusNotFound, auth.CodeNotFound},
 		{policies.ErrTooMany, http.StatusConflict, auth.CodeTooManyPolicies},
-		{policies.ErrPriorityTaken, http.StatusConflict, auth.CodePriorityTaken},
+		{policies.ErrNoRevision, http.StatusPreconditionRequired, auth.CodeRevisionRequired},
 		{policies.ErrRevision, http.StatusPreconditionFailed, auth.CodeRevisionMismatch},
 		{policies.ErrOtherClusters, http.StatusForbidden, auth.CodeForbidden},
 	})
+}
+
+// conditionIn returns what the headers of a PUT ask for.
+func conditionIn(match, noneMatch *string) (c policies.Condition, err error) {
+	if noneMatch != nil {
+		if *noneMatch != "*" || match != nil {
+			return c, invalid("If-None-Match can only be *, without If-Match")
+		}
+		c.New = true
+	}
+	c.Revision, err = revisionIn(match, policies.ErrRevision)
+	return c, err
 }
 
 func policyOf(p policies.Policy) Policy {
@@ -77,8 +95,17 @@ func (h *handler) ListPolicies(ctx context.Context, _ ListPoliciesRequestObject)
 		return nil, err
 	}
 	list := ListPolicies200JSONResponse{Items: []Policy{}}
+	if len(all) == 0 {
+		return list, nil
+	}
+	workloads, err := h.gather(ctx, scope, "", "")
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range all {
-		list.Items = append(list.Items, policyOf(p))
+		item := policyOf(p)
+		item.Matching = new(count(workloads, p.Scope))
+		list.Items = append(list.Items, item)
 	}
 	return list, nil
 }
@@ -100,11 +127,11 @@ func (h *handler) PutPolicy(ctx context.Context, r PutPolicyRequestObject) (PutP
 	if err != nil {
 		return nil, err
 	}
-	revision, err := revisionIn(r.Params.IfMatch, policies.ErrRevision)
+	condition, err := conditionIn(r.Params.IfMatch, r.Params.IfNoneMatch)
 	if err != nil {
 		return nil, policyProblem(err)
 	}
-	p, created, err := h.policies.Put(ctx, scope, r.Policy, revision, *r.Body)
+	p, created, err := h.policies.Put(ctx, scope, r.Policy, condition, *r.Body)
 	if err != nil {
 		return nil, policyProblem(err)
 	}
@@ -242,7 +269,7 @@ func (h *handler) PutOverride(ctx context.Context, r PutOverrideRequestObject) (
 	if err := h.mayOverride(ctx, p); err != nil {
 		return nil, err
 	}
-	revision, err := revisionIn(r.Params.IfMatch, policies.ErrRevision)
+	condition, err := conditionIn(r.Params.IfMatch, r.Params.IfNoneMatch)
 	if err != nil {
 		return nil, policyProblem(err)
 	}
@@ -250,11 +277,10 @@ func (h *handler) PutOverride(ctx context.Context, r PutOverrideRequestObject) (
 	if err != nil {
 		return nil, err
 	}
-	if found.tailoring != nil && (r.Body.WriteBack != nil || r.Body.Settings.Strategy != nil) {
-		return nil, invalid("writeBack and settings.strategy are only for workloads without a Tailoring. The Tailoring " +
-			found.tailoring.Namespace + "/" + found.tailoring.Name + " decides about them")
+	if err := found.takes(r.Body); err != nil {
+		return nil, err
 	}
-	o, created, err := h.policies.PutOverride(ctx, policies.Workload(found.Workload), revision, *r.Body)
+	o, created, err := h.policies.PutOverride(ctx, policies.Workload(found.Workload), condition, *r.Body)
 	if err != nil {
 		return nil, policyProblem(err)
 	}
@@ -282,4 +308,93 @@ func (h *handler) DeleteOverride(ctx context.Context, r DeleteOverrideRequestObj
 		return nil, policyProblem(err)
 	}
 	return DeleteOverride204Response{}, nil
+}
+
+// takes tells whether the workload can have such an override.
+func (w *foundWorkload) takes(o *policies.OverrideContent) error {
+	if w.tailoring != nil && (o.WriteBack != nil || o.Settings.Strategy != nil) {
+		return invalid(fmt.Sprintf("writeBack and settings.strategy are only for workloads without a Tailoring. The Tailoring %s/%s decides about them",
+			w.tailoring.Namespace, w.tailoring.Name))
+	}
+	return nil
+}
+
+// maxPreview is how many workloads a preview shows.
+const maxPreview = 200
+
+func (h *handler) PreviewPolicy(ctx context.Context, r PreviewPolicyRequestObject) (PreviewPolicyResponseObject, error) {
+	scope, err := h.policyWriter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	before, after, err := h.policies.Replaced(ctx, scope, r.Body.Name, r.Body.Policy)
+	if err != nil {
+		return nil, policyProblem(err)
+	}
+	workloads, err := h.gather(ctx, scope, "", "")
+	if err != nil {
+		return nil, err
+	}
+	overrides, err := h.policies.Overrides(ctx, policies.OverrideQuery{Clusters: scope})
+	if err != nil {
+		return nil, err
+	}
+	of := make(map[policies.Workload]*policies.Override, len(overrides))
+	for i := range overrides {
+		of[overrides[i].Workload] = &overrides[i]
+	}
+	atelier, err := h.atelier(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := PreviewPolicy200JSONResponse{Items: []PolicyPreviewItem{}}
+	if r.Body.Policy != nil && r.Body.Policy.Enabled {
+		out.Matching = count(workloads, r.Body.Policy.Scope)
+	}
+	for i := range workloads {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		in := workloads[i].input(atelier)
+		in.Override, in.Policies = of[in.Workload], before
+		old := policies.Resolve(in)
+		in.Policies = after
+		differences := policies.Differences(old, policies.Resolve(in))
+		if len(differences) == 0 {
+			continue
+		}
+		if out.Changed++; out.Changed <= maxPreview {
+			out.Items = append(out.Items, PolicyPreviewItem{Workload: identityOf(workloads[i].Workload), Changes: differences})
+		}
+	}
+	return out, nil
+}
+
+func (h *handler) PreviewOverride(ctx context.Context, r PreviewOverrideRequestObject) (PreviewOverrideResponseObject, error) {
+	p := path{r.Cluster, r.Namespace, r.Kind, r.Name, r.Params.Component}
+	if err := h.mayOverride(ctx, p); err != nil {
+		return nil, err
+	}
+	w, err := h.find(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	in, err := h.inputOf(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	old := policies.Resolve(in)
+	in.Override = nil
+	if o := r.Body.Override; o != nil {
+		if err := o.Check(); err != nil {
+			return nil, policyProblem(err)
+		}
+		if err := w.takes(o); err != nil {
+			return nil, err
+		}
+		in.Override = &policies.Override{Workload: in.Workload, OverrideContent: *o}
+	}
+	return PreviewOverride200JSONResponse{
+		Workload: identityOf(w.Workload), Changes: policies.Differences(old, policies.Resolve(in)),
+	}, nil
 }

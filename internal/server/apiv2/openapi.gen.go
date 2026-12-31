@@ -331,6 +331,51 @@ func (e FleetWindow) Valid() bool {
 	}
 }
 
+// Defines values for ListChangesParamsPhase.
+const (
+	AnyPhase         ListChangesParamsPhase = "all"
+	OnlyClosed       ListChangesParamsPhase = "closed"
+	OnlyIgnored      ListChangesParamsPhase = "ignored"
+	OnlyInconclusive ListChangesParamsPhase = "inconclusive"
+	OnlyMerged       ListChangesParamsPhase = "merged"
+	OnlyOpened       ListChangesParamsPhase = "opened"
+	OnlyProposed     ListChangesParamsPhase = "proposed"
+	OnlyRegressed    ListChangesParamsPhase = "regressed"
+	OnlyRolledOut    ListChangesParamsPhase = "rolledOut"
+	OnlyVerified     ListChangesParamsPhase = "verified"
+	OnlyWithdrawn    ListChangesParamsPhase = "withdrawn"
+)
+
+// Valid indicates whether the value is a known member of the ListChangesParamsPhase enum.
+func (e ListChangesParamsPhase) Valid() bool {
+	switch e {
+	case AnyPhase:
+		return true
+	case OnlyClosed:
+		return true
+	case OnlyIgnored:
+		return true
+	case OnlyInconclusive:
+		return true
+	case OnlyMerged:
+		return true
+	case OnlyOpened:
+		return true
+	case OnlyProposed:
+		return true
+	case OnlyRegressed:
+		return true
+	case OnlyRolledOut:
+		return true
+	case OnlyVerified:
+		return true
+	case OnlyWithdrawn:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Aggregation.
 const (
 	Avg Aggregation = "avg"
@@ -1035,6 +1080,7 @@ type AppliedPolicy struct {
 	// policies, the one with the highest priority that has a mode decides.
 	// `write` can't turn on what a Tailoring, an override, or an annotation of
 	// the workload turned off.
+	// So `recommend` in a policy with a lower priority doesn't protect a workload.
 	Mode     *PolicyMode `json:"mode,omitempty"`
 	Name     string      `json:"name"`
 	Priority int32       `json:"priority"`
@@ -1230,6 +1276,19 @@ type OverrideList struct {
 	NextPageToken *string `json:"nextPageToken,omitempty"`
 }
 
+// OverridePreview defines model for OverridePreview.
+type OverridePreview struct {
+	// Changes The settings that would change, sorted by name.
+	Changes  []SettingChange  `json:"changes"`
+	Workload WorkloadIdentity `json:"workload"`
+}
+
+// OverridePreviewInput defines model for OverridePreviewInput.
+type OverridePreviewInput struct {
+	// Override What it would be. Leave it out to see what happens without the override.
+	Override *OverrideInput `json:"override,omitempty"`
+}
+
 // Policy defines model for Policy.
 type Policy struct {
 	CreatedAt time.Time `json:"createdAt"`
@@ -1245,10 +1304,15 @@ type Policy struct {
 	// apply, whatever their priority, and a Tailoring can't loosen them.
 	Guardrails Guardrails `json:"guardrails"`
 
+	// Matching How many workloads the policy selects in the clusters that the caller
+	// can see, whether it is enabled or not. Only in the list.
+	Matching *int `json:"matching,omitempty"`
+
 	// Mode `recommend` never writes to Git, `write` opens pull requests. Of several
 	// policies, the one with the highest priority that has a mode decides.
 	// `write` can't turn on what a Tailoring, an override, or an annotation of
 	// the workload turned off.
+	// So `recommend` in a policy with a lower priority doesn't protect a workload.
 	Mode *PolicyMode `json:"mode,omitempty"`
 	Name string      `json:"name"`
 
@@ -1285,6 +1349,7 @@ type PolicyList struct {
 // policies, the one with the highest priority that has a mode decides.
 // `write` can't turn on what a Tailoring, an override, or an annotation of
 // the workload turned off.
+// So `recommend` in a policy with a lower priority doesn't protect a workload.
 type PolicyMode = policies.Mode
 
 // PolicyPreset defines model for PolicyPreset.
@@ -1305,15 +1370,6 @@ type PolicyPreview struct {
 
 	// Matching How many workloads the policy would apply to.
 	Matching int `json:"matching"`
-}
-
-// SettingChange defines model for PolicyPreview.items.changes.
-type SettingChange struct {
-	After  *SettingValue `json:"after,omitempty"`
-	Before *SettingValue `json:"before,omitempty"`
-
-	// Name As in `EffectiveSettings`, with `guardrails.` before the name of a guardrail, or `writes`.
-	Name string `json:"name"`
 }
 
 // PolicyPreviewItem defines model for PolicyPreview.items.
@@ -1427,6 +1483,9 @@ type ServerInfo struct {
 	Missing []MissingFeature `json:"missing"`
 	Version string           `json:"version"`
 }
+
+// SettingChange defines model for SettingChange.
+type SettingChange = policies.Difference
 
 // SettingSource Where a value comes from.
 type SettingSource = policies.Source
@@ -1869,6 +1928,9 @@ type ContainerQuery = string
 // IfMatch defines model for IfMatch.
 type IfMatch = string
 
+// IfNoneMatch defines model for IfNoneMatch.
+type IfNoneMatch = string
+
 // KindFilter defines model for KindFilter.
 type KindFilter = []string
 
@@ -1980,14 +2042,17 @@ type ListChangesParams struct {
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 	State     *ChangeState    `form:"state,omitempty" json:"state,omitempty"`
 
-	// Phase How far the change is. Can be repeated.
-	Phase    *[]ChangePhase `form:"phase,omitempty" json:"phase,omitempty"`
-	PageSize *PageSize      `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+	// Phase How far the change is. Can be repeated. `all` is for every phase.
+	Phase    *[]ListChangesParamsPhase `form:"phase,omitempty" json:"phase,omitempty"`
+	PageSize *PageSize                 `form:"pageSize,omitempty" json:"pageSize,omitempty"`
 
 	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
 	// have to be the same as there.
 	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
 }
+
+// ListChangesParamsPhase defines parameters for ListChanges.
+type ListChangesParamsPhase string
 
 // GetWorkloadParams defines parameters for GetWorkload.
 type GetWorkloadParams struct {
@@ -2068,6 +2133,15 @@ type PutOverrideParams struct {
 
 	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
 	IfMatch *IfMatch `json:"If-Match,omitempty"`
+
+	// IfNoneMatch Only `*`, which creates something new, and is answered with `412` if it exists.
+	IfNoneMatch *IfNoneMatch `json:"If-None-Match,omitempty"`
+}
+
+// PreviewOverrideParams defines parameters for PreviewOverride.
+type PreviewOverrideParams struct {
+	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 }
 
 // GetRecommendationParams defines parameters for GetRecommendation.
@@ -2174,6 +2248,9 @@ type DeletePolicyParams struct {
 type PutPolicyParams struct {
 	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
 	IfMatch *IfMatch `json:"If-Match,omitempty"`
+
+	// IfNoneMatch Only `*`, which creates something new, and is answered with `412` if it exists.
+	IfNoneMatch *IfNoneMatch `json:"If-None-Match,omitempty"`
 }
 
 // PutWebhookParams defines parameters for PutWebhook.
@@ -2243,6 +2320,9 @@ type CreateBootstrapTokenJSONRequestBody = NewBootstrapToken
 
 // PutOverrideJSONRequestBody defines body for PutOverride for application/json ContentType.
 type PutOverrideJSONRequestBody = OverrideInput
+
+// PreviewOverrideJSONRequestBody defines body for PreviewOverride for application/json ContentType.
+type PreviewOverrideJSONRequestBody = OverridePreviewInput
 
 // PutPolicyJSONRequestBody defines body for PutPolicy for application/json ContentType.
 type PutPolicyJSONRequestBody = PolicyInput
@@ -2315,6 +2395,9 @@ type ServerInterface interface {
 	// PutOverride Create or replace the override of a workload
 	// (PUT /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override)
 	PutOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params PutOverrideParams)
+	// PreviewOverride See what an override would change, without saving it
+	// (POST /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override:preview)
+	PreviewOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params PreviewOverrideParams)
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetRecommendationParams)
@@ -3699,8 +3782,96 @@ func (siw *ServerInterfaceWrapper) PutOverride(w http.ResponseWriter, r *http.Re
 
 	}
 
+	// ------------- Optional header parameter "If-None-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-None-Match")]; found {
+		var IfNoneMatch IfNoneMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-None-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-None-Match", valueList[0], &IfNoneMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-None-Match", Err: err})
+			return
+		}
+
+		params.IfNoneMatch = &IfNoneMatch
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PutOverride(w, r, cluster, namespace, kind, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PreviewOverride operation middleware
+func (siw *ServerInterfaceWrapper) PreviewOverride(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace NamespacePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "kind" -------------
+	var kind KindPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name NamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PreviewOverrideParams
+
+	// ------------- Optional query parameter "component" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "component", r.URL.Query(), &params.Component, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "component"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PreviewOverride(w, r, cluster, namespace, kind, name, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4368,6 +4539,25 @@ func (siw *ServerInterfaceWrapper) PutPolicy(w http.ResponseWriter, r *http.Requ
 
 	}
 
+	// ------------- Optional header parameter "If-None-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-None-Match")]; found {
+		var IfNoneMatch IfNoneMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-None-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-None-Match", valueList[0], &IfNoneMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-None-Match", Err: err})
+			return
+		}
+
+		params.IfNoneMatch = &IfNoneMatch
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.PutPolicy(w, r, policy, params)
 	}))
@@ -4993,6 +5183,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override", wrapper.DeleteOverride)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override", wrapper.GetOverride)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override", wrapper.PutOverride)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override:preview", wrapper.PreviewOverride)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation", wrapper.GetRecommendation)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/history", wrapper.GetHistory)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/metrics", wrapper.GetMetrics)
@@ -5893,6 +6084,50 @@ type PutOverridedefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response PutOverridedefaultApplicationProblemPlusJSONResponse) VisitPutOverrideResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewOverrideRequestObject struct {
+	Cluster   ClusterPath   `json:"cluster"`
+	Namespace NamespacePath `json:"namespace"`
+	Kind      KindPath      `json:"kind"`
+	Name      NamePath      `json:"name"`
+	Params    PreviewOverrideParams
+	Body      *PreviewOverrideJSONRequestBody
+}
+
+type PreviewOverrideResponseObject interface {
+	VisitPreviewOverrideResponse(w http.ResponseWriter) error
+}
+
+type PreviewOverride200JSONResponse OverridePreview
+
+func (response PreviewOverride200JSONResponse) VisitPreviewOverrideResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewOverridedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PreviewOverridedefaultApplicationProblemPlusJSONResponse) VisitPreviewOverrideResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -7100,6 +7335,9 @@ type StrictServerInterface interface {
 	// PutOverride Create or replace the override of a workload
 	// (PUT /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override)
 	PutOverride(ctx context.Context, request PutOverrideRequestObject) (PutOverrideResponseObject, error)
+	// PreviewOverride See what an override would change, without saving it
+	// (POST /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override:preview)
+	PreviewOverride(ctx context.Context, request PreviewOverrideRequestObject) (PreviewOverrideResponseObject, error)
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(ctx context.Context, request GetRecommendationRequestObject) (GetRecommendationResponseObject, error)
@@ -7786,6 +8024,43 @@ func (sh *strictHandler) PutOverride(w http.ResponseWriter, r *http.Request, clu
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PutOverrideResponseObject); ok {
 		if err := validResponse.VisitPutOverrideResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PreviewOverride operation middleware
+func (sh *strictHandler) PreviewOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params PreviewOverrideParams) {
+	var request PreviewOverrideRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Kind = kind
+	request.Name = name
+	request.Params = params
+
+	var body PreviewOverrideJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PreviewOverride(ctx, request.(PreviewOverrideRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PreviewOverride")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PreviewOverrideResponseObject); ok {
+		if err := validResponse.VisitPreviewOverrideResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

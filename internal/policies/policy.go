@@ -147,6 +147,11 @@ func (c *OverrideContent) UnmarshalJSON(data []byte) error {
 	if err := decode(data, &in); err != nil {
 		return err
 	}
+	if in.WriteBack != nil && in.WriteBack.Flux != nil && in.WriteBack.Flux.ValuesConfigMap != nil {
+		// Kubernetes adds it to a Tailoring.
+		m := in.WriteBack.Flux.ValuesConfigMap
+		m.Key = cmp.Or(m.Key, "values.yaml")
+	}
 	*c = OverrideContent(in)
 	return nil
 }
@@ -158,7 +163,8 @@ type Override struct {
 	Revision Revision
 }
 
-func (c *OverrideContent) check() error {
+// Check tells whether c could be saved.
+func (c *OverrideContent) Check() error {
 	if len([]rune(c.Reason)) > maxDescription {
 		return invalidf("reason has more than %d characters", maxDescription)
 	}

@@ -227,21 +227,6 @@ func itemOf(list client.ObjectList, gvk schema.GroupVersionKind) (func() client.
 	return func() client.Object { return reflect.New(typ).Interface().(client.Object) }, nil
 }
 
-// Named returns the objects of a kind with this name, whatever their API group is.
-func (r *Reader) Named(ctx context.Context, kind string, key client.ObjectKey) (list []*unstructured.Unstructured, err error) {
-	err = r.db.Query(ctx, func(rows pgx.Rows) error {
-		var content []byte
-		if err := rows.Scan(&content); err != nil {
-			return err
-		}
-		obj := &unstructured.Unstructured{}
-		list = append(list, obj)
-		return json.Unmarshal(content, obj)
-	}, "SELECT content FROM cluster_objects WHERE cluster_id = $1 AND kind = $2 AND namespace = $3 AND name = $4 ORDER BY api_group",
-		r.cluster, kind, key.Namespace, key.Name)
-	return list, err
-}
-
 // Memory implements workload.MemoryReader.
 func (r *Reader) Memory(ctx context.Context, gk schema.GroupKind, key client.ObjectKey) (workload.Memory, error) {
 	var out workload.Memory

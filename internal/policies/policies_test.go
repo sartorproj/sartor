@@ -159,13 +159,13 @@ func TestOverride_Refused(t *testing.T) {
 		var c OverrideContent
 		err := json.Unmarshal([]byte(body), &c)
 		if err == nil {
-			err = c.check()
+			err = c.Check()
 		}
 		require.ErrorContains(t, err, detail, body)
 	}
 	var c OverrideContent
 	require.NoError(t, json.Unmarshal([]byte(`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "helmValuePath": "c"}}`), &c))
-	require.NoError(t, c.check())
+	require.NoError(t, c.Check())
 }
 
 func TestParseDuration(t *testing.T) {
@@ -240,19 +240,19 @@ func TestResolve_Order(t *testing.T) {
 			policy(t, "other", `{"priority": 4, "scope": {"include": [{"names": ["api"]}]}, "settings": {"analysisWindow": "6d"}}`),
 		},
 		Atelier: &autoscalingv1alpha1.Atelier{
-			ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: autoscalingv1alpha1.AtelierSpec{DefaultAnalysisWindow: new(autoscalingv1alpha1.Duration("8d"))},
+			ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: autoscalingv1alpha1.AtelierSpec{DefaultAnalysisWindow: new(autoscalingv1alpha1.Duration("192h"))},
 		},
 	}
-	in.Tailoring.Spec.AnalysisWindow = new(autoscalingv1alpha1.Duration("2d"))
+	in.Tailoring.Spec.AnalysisWindow = new(autoscalingv1alpha1.Duration("48h"))
 	r := Resolve(in)
 	require.Len(t, r.Policies, 2)
 	assert.Equal(t, "high", r.Policies[0].Name)
 	window := find(t, r.Settings, "analysisWindow")
-	values := []any{window.Value.Value}
+	values := append(make([]any, 0, 1+len(window.Overrode)), window.Value.Value)
 	for _, v := range window.Overrode {
 		values = append(values, v.Value)
 	}
-	assert.Equal(t, []any{"2d", "3d", "5d", "14d", "4d", "8d", "7d"}, values)
+	assert.Equal(t, []any{"48h", "3d", "5d", "14d", "4d", "192h", "7d"}, values)
 	assert.Equal(t, Source{Type: FromTailoring, Name: "web", Namespace: "shop-eu", Cluster: "east"}, window.Source)
 	assert.Equal(t, Source{Type: FromPolicy, Name: "high", Preset: "conservative"}, window.Overrode[2].Source)
 	assert.Equal(t, "high", find(t, r.Settings, "minChangePercent").Source.Name, "a preset counts like the policy")
@@ -332,4 +332,27 @@ func TestResolve_Writes(t *testing.T) {
 	assert.Equal(t, file, Resolve(in).WriteBack)
 	in.Tailoring = tailoring()
 	assert.Equal(t, FromTailoring, Resolve(in).WriteBackSource.Type)
+}
+
+func TestDifferences(t *testing.T) {
+	in := Input{Workload: web, Tailoring: tailoring(), Policies: []Policy{policy(t, "a", `{"priority": 1, "settings": {"analysisWindow": "7d"}}`)}}
+	before := Resolve(in)
+	assert.Empty(t, Differences(before, before))
+	// The same value from another policy is no difference.
+	same := policy(t, "b", `{"priority": 2, "settings": {"analysisWindow": "168h"}}`)
+	in.Policies = append(in.Policies, same)
+	assert.Empty(t, Differences(before, Resolve(in)))
+
+	in.Policies = []Policy{policy(t, "c", `{"priority": 3, "mode": "recommend", "settings": {"analysisWindow": "14d"}, "guardrails": {"maxCPU": "1"}}`)}
+	got := Differences(before, Resolve(in))
+	names := make([]string, 0, len(got))
+	for _, d := range got {
+		names = append(names, d.Name)
+	}
+	assert.Equal(t, []string{"analysisWindow", "guardrails.maxCPU", "writes"}, names)
+	assert.Equal(t, "7d", got[0].Before.Value)
+	assert.Equal(t, "14d", got[0].After.Value)
+	assert.Nil(t, got[1].Before)
+	assert.Equal(t, false, got[2].After.Value)
+	assert.Equal(t, "c", got[2].After.Source.Name)
 }

@@ -22,19 +22,24 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 const eastPath = "/clusters/east/namespaces/apps/workloads/Deployment/"
@@ -50,6 +55,13 @@ func codesOf(e EffectiveSettings) (codes []string) {
 	return codes
 }
 
+func namesOf(changes []SettingChange) (names []string) {
+	for _, c := range changes {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
 func settingOf(t *testing.T, list []EffectiveSetting, name string) EffectiveSetting {
 	t.Helper()
 	i := slices.IndexFunc(list, func(s EffectiveSetting) bool { return s.Name == name })
@@ -57,16 +69,27 @@ func settingOf(t *testing.T, list []EffectiveSetting, name string) EffectiveSett
 	return list[i]
 }
 
+// newPolicyTester returns a server that knows the clusters with an agent.
+func newPolicyTester(t *testing.T, db *database.DB, objs ...client.Object) *tester {
+	t.Helper()
+	kube := fakeClient(objs...)
+	f := fleet.New(fleet.Options{
+		DB: db, Clusters: clusters.NewStore(db), Agents: fleettest.NewAgents(), Kubernetes: kube, Own: store.Kubernetes{Client: kube},
+		Cluster: home, Log: logr.Discard(),
+	})
+	return newTesterFor(t, Options{Database: db, Agents: clusters.NewStore(db), Fleet: f}, kube)
+}
+
 func TestPolicies(t *testing.T) {
 	db := databasetest.New(t)
 	own := tailoring("", "apps", "web")
-	own.Spec.AnalysisWindow = new(autoscalingv1alpha1.Duration("3d"))
+	own.Spec.AnalysisWindow = new(autoscalingv1alpha1.Duration("72h"))
 	profile := &autoscalingv1alpha1.FitProfile{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: "balanced"}, Spec: autoscalingv1alpha1.FitProfileSpec{Strategy: "percentile"},
 	}
 	east := fleettest.NewCluster(t, db, "east", own, profile, bareDeployment("web", nil),
 		bareDeployment("api", map[string]string{policies.AnnotationWriteBack: "disabled"}))
-	c := newTester(t, Options{Database: db, Agents: clusters.NewStore(db)}, tailoring("", "apps", "web"), tailoring("east", "apps", "api"), prometheus(t))
+	c := newPolicyTester(t, db, tailoring("", "apps", "web"), tailoring("east", "apps", "api"), prometheus(t))
 	admin, operator, viewer := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Operator), newKey(t, db, apikey.Viewer)
 	limited := newKey(t, db, apikey.Admin, "west")
 
@@ -91,6 +114,8 @@ func TestPolicies(t *testing.T) {
 	assert.Equal(t, p, one)
 	var list PolicyList
 	c.get("/policies", &list, viewer...)
+	assert.Equal(t, 2, *list.Items[0].Matching)
+	list.Items[0].Matching = nil
 	assert.Equal(t, []Policy{p}, list.Items)
 	c.get("/policies", &list, limited...)
 	assert.Empty(t, list.Items)
@@ -99,7 +124,15 @@ func TestPolicies(t *testing.T) {
 	assert.NotEmpty(t, presets.Items)
 
 	refused(http.MethodPut, "/policies/other", body, http.StatusForbidden, auth.CodeForbidden, operator...)
-	refused(http.MethodPut, "/policies/other", body, http.StatusConflict, auth.CodePriorityTaken, admin...)
+	taken := c.problemOf(c.sendBody(http.MethodPut, "/policies/other", body, admin...), "/policies/other", http.StatusConflict, auth.CodePriorityTaken)
+	assert.Equal(t, "east", taken.Policy)
+	west := `{"priority": 10, "scope": {"include": [{"clusters": ["west"]}]}}`
+	taken = c.problemOf(c.sendBody(http.MethodPut, "/policies/other", west, limited...), "/policies/other", http.StatusConflict, auth.CodePriorityTaken)
+	assert.Empty(t, taken.Policy, "the key can't see it")
+	refused(http.MethodPut, "/policies/east", west, http.StatusForbidden, auth.CodeForbidden, limited...)
+	refused(http.MethodPut, "/policies/east", west, http.StatusPreconditionRequired, auth.CodeRevisionRequired, admin...)
+	refused(http.MethodPut, "/policies/east", body, http.StatusPreconditionFailed, auth.CodeRevisionMismatch, append(slices.Clone(admin), "If-None-Match", "*")...)
+	refused(http.MethodPut, "/policies/east", body, http.StatusBadRequest, auth.CodeInvalidParameter, append(slices.Clone(admin), "If-None-Match", `"1"`)...)
 	refused(http.MethodPut, "/policies/other", body, http.StatusBadRequest, auth.CodeInvalidParameter, limited...)
 	refused(http.MethodPut, "/policies/other", `{"priority": 1, "a": 1}`, http.StatusBadRequest, auth.CodeInvalidParameter, admin...)
 	refused(http.MethodPut, "/policies/east", body, http.StatusPreconditionFailed, auth.CodeRevisionMismatch, append(slices.Clone(admin), "If-Match", `"0"`)...)
@@ -112,7 +145,7 @@ func TestPolicies(t *testing.T) {
 	require.NotNil(t, e.Tailoring)
 	require.Len(t, e.Policies, 1)
 	window := settingOf(t, e.Settings, "analysisWindow")
-	assert.Equal(t, "3d", window.Value.Value)
+	assert.Equal(t, "72h", window.Value.Value)
 	assert.Equal(t, policies.Source{Type: policies.FromTailoring, Namespace: "apps", Name: "web", Cluster: "east"}, window.Source)
 	assert.Equal(t, "14d", window.Overrode[0].Value)
 	assert.Equal(t, policies.FromFitProfile, settingOf(t, e.Settings, "strategy").Source.Type)
@@ -121,12 +154,15 @@ func TestPolicies(t *testing.T) {
 
 	// One elsewhere that names the cluster.
 	c.get(eastPath+"api/effective-settings", &e, viewer...)
-	assert.Equal(t, home, settingOf(t, e.Settings, "strategy").Source.Cluster+home)
+	assert.Equal(t, home, e.Tailoring.Cluster)
 	assert.Contains(t, codesOf(e), policies.BlockOptedOut)
-	require.NotNil(t, e.Tailoring)
 
 	// None at all.
-	east.Send(t, bareDeployment("job", nil))
+	created := bareDeployment("created", nil)
+	created.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "job", UID: "1", Controller: new(true)}}
+	east.Send(t, bareDeployment("job", nil), created)
+	c.get("/policies", &list, viewer...)
+	assert.Equal(t, 2, *list.Items[0].Matching, "api, which still has a Tailoring, and job, but not what job has created")
 	east.Set(t, "closed_at = now()")
 	job := eastPath + "job/override"
 	var o Override
@@ -154,6 +190,36 @@ func TestPolicies(t *testing.T) {
 	refused(http.MethodGet, eastPath+"job/effective-settings", "", http.StatusForbidden, auth.CodeForbidden, limited...)
 	refused(http.MethodGet, webPath+"/override", "", http.StatusNotFound, auth.CodeNotFound, viewer...)
 	put(webPath+"/override", `{"paused": true}`, http.StatusCreated, &o, operator)
+
+	// Previews save nothing.
+	post := func(path, body string, out any, key []string) {
+		t.Helper()
+		c.answer(http.MethodPost, path, c.sendBody(http.MethodPost, path, body, key...), http.StatusOK, out)
+	}
+	var change OverridePreview
+	post(job+":preview", `{}`, &change, operator)
+	assert.Equal(t, []string{"analysisWindow"}, namesOf(change.Changes))
+	assert.Equal(t, "14d", change.Changes[0].After.Value)
+	post(job+":preview", `{"override": `+settings+`}`, &change, operator)
+	assert.Empty(t, change.Changes)
+	refused(http.MethodPost, job+":preview", `{}`, http.StatusForbidden, auth.CodeForbidden, viewer...)
+	refused(http.MethodPost, job+":preview", `{"override": {"settings": {"analysisWindow": "x"}}}`, http.StatusBadRequest, auth.CodeInvalidParameter, operator...)
+
+	var preview PolicyPreview
+	post("/policies:preview", `{"name": "east", "policy": `+body+`}`, &preview, admin)
+	assert.Empty(t, preview.Items)
+	assert.Equal(t, 2, preview.Matching)
+	post("/policies:preview", `{"name": "east"}`, &preview, admin)
+	require.Len(t, preview.Items, 2)
+	assert.Equal(t, 2, preview.Changed)
+	assert.Zero(t, preview.Matching)
+	assert.Equal(t, "job", preview.Items[1].Workload.Name)
+	assert.Contains(t, namesOf(preview.Items[1].Changes), "guardrails.maxCPU")
+	assert.NotContains(t, namesOf(preview.Items[1].Changes), "analysisWindow", "the override decides about it")
+	refused(http.MethodPost, "/policies:preview", `{"name": "east"}`, http.StatusForbidden, auth.CodeForbidden, operator...)
+	refused(http.MethodPost, "/policies:preview", `{"name": "east"}`, http.StatusNotFound, auth.CodeNotFound, limited...)
+	refused(http.MethodPost, "/policies:preview", `{"name": "none"}`, http.StatusNotFound, auth.CodeNotFound, admin...)
+	refused(http.MethodPost, "/policies:preview", `{"name": "other", "policy": `+body+`}`, http.StatusConflict, auth.CodePriorityTaken, admin...)
 
 	var overrides OverrideList
 	c.get("/overrides?pageSize=1", &overrides, viewer...)
@@ -232,6 +298,9 @@ func TestChanges_PhasesInTheDatabase(t *testing.T) {
 		assert.Len(t, a.Items, count, phase)
 		assert.Equal(t, b.Items, a.Items, phase)
 	}
+	var every ChangeList
+	saved.get("/changes?phase=all&phase=opened", &every)
+	assert.Len(t, every.Items, 8)
 	var one ChangeDetail
 	saved.get("/changes/"+history.ChangesOf(all, home)[3].ID, &one)
 	assert.Equal(t, PhaseVerified, one.Phase)

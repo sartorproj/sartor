@@ -265,8 +265,13 @@ paths:
         Needs the role `operator`. What is left out isn't set any more. Sending the
         same again changes nothing. The override wins over policies but not over
         what the Tailoring sets, and guardrails still apply.
+
+        To change one that exists, send its `ETag` as `If-Match`. Without it the
+        answer is `428` and `revision_required`, so that nobody overwrites what
+        somebody else has just saved.
       parameters:
         - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IfNoneMatch"
       requestBody:
         required: true
         content:
@@ -298,6 +303,26 @@ paths:
       responses:
         "204":
           description: The override is gone
+        default: {$ref: "#/components/responses/Problem"}
+
+  /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override:preview:
+    parameters: *workload
+    post:
+      operationId: previewOverride
+      tags: [policies]
+      summary: See what an override would change, without saving it
+      description: Everybody who can write the override can do this.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/OverridePreviewInput"}
+      responses:
+        "200":
+          description: What would change
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OverridePreview"}
         default: {$ref: "#/components/responses/Problem"}
 
   /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation:
@@ -426,10 +451,13 @@ paths:
           schema: {$ref: "#/components/schemas/ChangeState"}
         - name: phase
           in: query
-          description: How far the change is. Can be repeated.
+          description: How far the change is. Can be repeated. `all` is for every phase.
           schema:
             type: array
-            items: {$ref: "#/components/schemas/ChangePhase"}
+            items:
+              type: string
+              enum: [all, proposed, opened, merged, rolledOut, verified, regressed, inconclusive, closed, ignored, withdrawn]
+              x-enum-varnames: [AnyPhase, OnlyProposed, OnlyOpened, OnlyMerged, OnlyRolledOut, OnlyVerified, OnlyRegressed, OnlyInconclusive, OnlyClosed, OnlyIgnored, OnlyWithdrawn]
         - $ref: "#/components/parameters/PageSize"
         - $ref: "#/components/parameters/PageToken"
       responses:
@@ -500,13 +528,20 @@ paths:
         same again changes nothing. Workloads get the new settings with their next
         analysis, which starts within a few minutes.
 
-        API keys that are limited to some clusters can only write policies whose
-        `scope.include` names no others.
+        To change one that exists, send its `ETag` as `If-Match`. Without it the
+        answer is `428` and `revision_required`, so that nobody overwrites what
+        somebody else has just saved.
+
+        API keys that are limited to some clusters can only write policies that
+        name clusters in each item of `scope.include`, and no others anywhere in
+        `scope`. If the policy that exists isn't like that, for example because
+        `scope.otherClusters` is true, the answer is `403`.
 
         A priority that another policy has is answered with `409` and
-        `priority_taken`.
+        `priority_taken`, and `policy` names it.
       parameters:
         - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IfNoneMatch"
       requestBody:
         required: true
         content:
@@ -532,7 +567,9 @@ paths:
       operationId: deletePolicy
       tags: [policies]
       summary: Delete a policy
-      description: Needs the role `admin`.
+      description: |
+        Needs the role `admin`. API keys that are limited to some clusters get
+        `403` for a policy that they couldn't write.
       parameters:
         - $ref: "#/components/parameters/IfMatch"
       responses:
@@ -1074,6 +1111,11 @@ components:
       in: header
       description: The `ETag` of what to change. If it is another one by now, nothing is changed.
       schema: {type: string}
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      description: Only `*`, which creates something new, and is answered with `412` if it exists.
+      schema: {type: string}
     PolicyPath:
       name: policy
       in: path
@@ -1186,7 +1228,7 @@ components:
             `method_not_allowed`, `database_unavailable`, `agent_unavailable`, `metrics_unavailable`, `timeout`,
             `internal_error`, `database_required`, `encryption_key_required`,
             `request_too_large`, `revision_mismatch`, `webhook_disabled`,
-            `too_many_webhooks`, `priority_taken`, `too_many_policies`,
+            `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
             `agents_required`, `cluster_exists` or `cluster_revoked`. There can
             be others.
         detail: {type: string}
@@ -1194,6 +1236,9 @@ components:
           type: array
           description: Values to choose from, for example the components of the workload.
           items: {type: string}
+        policy:
+          type: string
+          description: The policy that has the priority, with `priority_taken`. Absent when the caller can't see it.
 
     ServerInfo:
       type: object
@@ -2101,6 +2146,7 @@ components:
         policies, the one with the highest priority that has a mode decides.
         `write` can't turn on what a Tailoring, an override, or an annotation of
         the workload turned off.
+        So `recommend` in a policy with a lower priority doesn't protect a workload.
       enum: [recommend, write]
     WorkloadSelector:
       x-go-type: policies.Selector
@@ -2283,6 +2329,11 @@ components:
           type: integer
           format: int64
           description: The number in the `ETag`.
+        matching:
+          type: integer
+          description: |
+            How many workloads the policy selects in the clusters that the caller
+            can see, whether it is enabled or not. Only in the list.
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         createdBy: {$ref: "#/components/schemas/AuditActor"}
@@ -2343,16 +2394,36 @@ components:
               workload: {$ref: "#/components/schemas/WorkloadIdentity"}
               changes:
                 type: array
-                items:
-                  type: object
-                  required: [name]
-                  x-go-type-name: SettingChange
-                  properties:
-                    name:
-                      type: string
-                      description: As in `EffectiveSettings`, with `guardrails.` before the name of a guardrail, or `writes`.
-                    before: {$ref: "#/components/schemas/SettingValue"}
-                    after: {$ref: "#/components/schemas/SettingValue"}
+                items: {$ref: "#/components/schemas/SettingChange"}
+    SettingChange:
+      x-go-type: policies.Difference
+      x-go-type-import: *policies
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: |
+            As in `EffectiveSettings`, with `guardrails.` before the name of a
+            guardrail, or `writes` for whether the settings allow pull requests.
+        before: {$ref: "#/components/schemas/SettingValue"}
+        after: {$ref: "#/components/schemas/SettingValue"}
+    OverridePreviewInput:
+      type: object
+      additionalProperties: false
+      properties:
+        override:
+          allOf: [{$ref: "#/components/schemas/OverrideInput"}]
+          description: What it would be. Leave it out to see what happens without the override.
+    OverridePreview:
+      type: object
+      required: [workload, changes]
+      properties:
+        workload: {$ref: "#/components/schemas/WorkloadIdentity"}
+        changes:
+          type: array
+          description: The settings that would change, sorted by name.
+          items: {$ref: "#/components/schemas/SettingChange"}
     OverrideInput:
       x-go-type: policies.OverrideContent
       x-go-type-import: *policies
@@ -2427,7 +2498,13 @@ components:
           properties:
             name: {type: string}
             namespace: {type: string}
-            valuesConfigMap: {type: string}
+            valuesConfigMap:
+              type: object
+              description: The ConfigMap in the file that has the values, if the HelmRelease gets them with `valuesFrom`.
+              required: [name]
+              properties:
+                name: {type: string}
+                key: {type: string, default: values.yaml}
         includeInitContainers: {type: boolean}
 
     SettingSource:

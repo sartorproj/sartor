@@ -48,6 +48,7 @@ const (
 	CodePriorityTaken       = "priority_taken"
 	CodeTooManyPolicies     = "too_many_policies"
 	CodeRevisionMismatch    = "revision_mismatch"
+	CodeRevisionRequired    = "revision_required"
 	CodeRequestTooLarge     = "request_too_large"
 )
 
@@ -60,6 +61,8 @@ type Problem struct {
 	// Choices are values to choose from, for example when a request could mean
 	// several workloads.
 	Choices []string `json:"choices,omitempty"`
+	// Policy is the policy that is in the way.
+	Policy string `json:"policy,omitempty"`
 }
 
 func (p *Problem) Error() string { return p.Detail }

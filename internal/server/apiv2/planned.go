@@ -32,7 +32,3 @@ func (h *handler) CreateBootstrapToken(context.Context, CreateBootstrapTokenRequ
 func (h *handler) CreateCluster(context.Context, CreateClusterRequestObject) (CreateClusterResponseObject, error) {
 	return nil, errPlanned
 }
-
-func (h *handler) PreviewPolicy(context.Context, PreviewPolicyRequestObject) (PreviewPolicyResponseObject, error) {
-	return nil, errPlanned
-}

@@ -154,7 +154,7 @@ type ChangeQuery struct {
 
 // Selects tells whether q selects c, whatever Except has.
 func (q *ChangeQuery) Selects(c *Change) bool {
-	return q.Filter.Matches(c.Workload) && (q.State == "" || q.State == c.Record.State) && (q.ID == "" || q.ID == c.ID) &&
+	return q.Matches(c.Workload) && (q.State == "" || q.State == c.Record.State) && (q.ID == "" || q.ID == c.ID) &&
 		(q.Phases == nil || slices.Contains(q.Phases, c.Phase())) && (q.After == nil || q.After.Before(*c))
 }
 
