@@ -5013,7 +5013,8 @@ components:
               address in a minute is recorded, and `details.attempts` counts the others.
             - `session.recover`: Somebody signed in with the recovery key.
             - `session.end_all`: All sessions and personal tokens were ended, with
-              `server sessions end-all` or after the database was restored.
+              `server sessions end-all` or after the database was restored. `details.noticedBy`
+              is then the cluster whose agent proved it.
             - `personal_token.create` and `personal_token.revoke`
             - `user.end_sessions`: The sessions and personal tokens of a person were ended.
             - `access.refused`: Somebody tried to change something without the
