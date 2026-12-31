@@ -149,6 +149,8 @@ type attempt struct {
 	webhook              string
 	sealedURL, sealedKey []byte
 	event                audit.Event
+	// limited is true for a webhook that is only for some clusters.
+	limited bool
 }
 
 // sendNext sends one event to the webhook. It returns false when there is none
@@ -159,7 +161,7 @@ type attempt struct {
 func (s *Sender) sendNext(ctx context.Context, lease *jobs.Lease, webhook int64) (bool, error) {
 	var a attempt
 	err := lease.InTx(ctx, func(tx pgx.Tx) error {
-		fields := append([]any{&a.delivery, &a.number, &a.webhook, &a.sealedURL, &a.sealedKey}, audit.EventFields(&a.event)...)
+		fields := append([]any{&a.delivery, &a.number, &a.webhook, &a.sealedURL, &a.sealedKey, &a.limited}, audit.EventFields(&a.event)...)
 		return tx.QueryRow(ctx, `UPDATE webhook_deliveries d
 			SET attempts = attempts + 1, last_attempt_at = now(), next_attempt_at = now() + ($2::interval[])[attempts + 1]
 			FROM webhooks w, audit_events e
@@ -168,7 +170,7 @@ func (s *Sender) sendNext(ctx context.Context, lease *jobs.Lease, webhook int64)
 				WHERE webhook_id = $1 AND state = 'pending' AND next_attempt_at <= now() AND attempts < $3
 				ORDER BY next_attempt_at, id LIMIT 1
 			)
-			RETURNING d.id, d.attempts, w.name, w.encrypted_url, w.encrypted_secret, `+audit.EventColumns,
+			RETURNING d.id, d.attempts, w.name, w.encrypted_url, w.encrypted_secret, w.clusters IS NOT NULL, `+audit.EventColumns,
 			webhook, append(delays[:len(delays):len(delays)], time.Minute), maxAttempts).Scan(fields...)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -178,6 +180,9 @@ func (s *Sender) sendNext(ctx context.Context, lease *jobs.Lease, webhook int64)
 		return false, err
 	}
 	a.event.Address = "" // It is only for those who can read the audit log.
+	if a.limited {
+		a.event.HideOthers() // A file doesn't say in which cluster something is.
+	}
 
 	status, problem := s.send(ctx, a)
 	if ctx.Err() != nil {

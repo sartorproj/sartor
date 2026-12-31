@@ -1940,7 +1940,8 @@ type ChangeApproval struct {
 	// FileChanges Every value that changes in Git, in all files, also those that follow from the others,
 	// such as the bounds of a VerticalPodAutoscaler that would otherwise be in the way. Sartor
 	// writes nothing else. When the files change so that it would, it asks again. Comments
-	// and formatting aren't in it. Empty when Git has all values already.
+	// and formatting aren't in it. Nobody is asked when Git has all values already, so this
+	// is only empty for a request of a version without it, or with `hiddenFileChanges`.
 	FileChanges []FileChange `json:"fileChanges"`
 
 	// Flux The HelmRelease or Kustomization of Flux in the file, as `flux` of a `WriteBack`.
@@ -1951,6 +1952,10 @@ type ChangeApproval struct {
 
 	// HelmValuePath Where the Helm values have the resources.
 	HelmValuePath *string `json:"helmValuePath,omitempty"`
+
+	// HiddenFileChanges True when `fileChanges` leaves out values of something else than the workload, which are
+	// in a namespace that the caller can't see. The `digest` stands for them too.
+	HiddenFileChanges bool `json:"hiddenFileChanges"`
 
 	// MayDecide What the caller can do about a `pending` request. Absent in the other states. It is only for
 	// showing the right buttons, and everything is checked again.
