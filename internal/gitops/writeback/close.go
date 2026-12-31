@@ -33,23 +33,23 @@ import (
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 )
 
-// tooLow is a value of the open pull request that should be higher.
-type tooLow struct {
+// raisedValue is a value of the open pull request that should be higher.
+type raisedValue struct {
 	container string
 	lowValue
 }
 
-// tooLow returns what the open pull request sets too low, as far as its record tells: values
+// lowInOpen returns what the open pull request sets too low, as far as its record tells: values
 // below the live ones of a container in NoShrink, and those that req raises by at least percent.
-func (r Request) tooLow(percent int32) (low []tooLow) {
+func (r Request) lowInOpen(percent int32) (low []raisedValue) {
 	if r.Change == nil || r.Change.State != provider.StateOpen {
 		return nil
 	}
 	add := func(container string, values ...lowValue) {
 		for _, v := range values {
-			same := func(o tooLow) bool { return o.container == container && o.res == v.res && o.limit == v.limit }
+			same := func(o raisedValue) bool { return o.container == container && o.res == v.res && o.limit == v.limit }
 			if !slices.ContainsFunc(low, same) {
-				low = append(low, tooLow{container, v})
+				low = append(low, raisedValue{container, v})
 			}
 		}
 	}
@@ -90,7 +90,7 @@ func raises(from, to *resource.Quantity, percent int32) bool {
 
 // OpenTooLow tells whether merging the open pull request would leave the workload with too
 // little, as far as its record tells.
-func OpenTooLow(req Request, percent int32) bool { return len(req.tooLow(percent)) > 0 }
+func OpenTooLow(req Request, percent int32) bool { return len(req.lowInOpen(percent)) > 0 }
 
 // InOpen tells whether the open pull request has the values of r already, or some that differ by
 // less than percent, as far as its record tells.
@@ -130,7 +130,7 @@ const (
 // When it can't be closed, its description gets a warning, and both the pull request and an error
 // are returned.
 func CloseLow(ctx context.Context, p provider.Provider, req Request, percent int32) (*provider.PullRequest, error) {
-	low := req.tooLow(percent)
+	low := req.lowInOpen(percent)
 	if len(low) == 0 {
 		return nil, nil
 	}
