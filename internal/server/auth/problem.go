@@ -43,6 +43,8 @@ const (
 	CodeEncryptionRequired  = "encryption_key_required"
 	CodeWebhookDisabled     = "webhook_disabled"
 	CodeTooManyWebhooks     = "too_many_webhooks"
+	CodePriorityTaken       = "priority_taken"
+	CodeTooManyPolicies     = "too_many_policies"
 	CodeRevisionMismatch    = "revision_mismatch"
 	CodeRequestTooLarge     = "request_too_large"
 )

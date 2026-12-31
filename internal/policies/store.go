@@ -1,0 +1,393 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package policies
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/database"
+)
+
+// MaxPolicies is how many there can be.
+const MaxPolicies = 500
+
+// What can go wrong besides an InvalidError.
+var (
+	ErrNotFound         = errors.New("there is no such policy")
+	ErrOverrideNotFound = errors.New("the workload has no override")
+	ErrTooMany          = fmt.Errorf("there can't be more than %d policies", MaxPolicies)
+	ErrRevision         = errors.New("it isn't what it was when it was read")
+	ErrPriorityTaken    = errors.New("another policy has this priority")
+	// ErrOtherClusters means that the policy is also about clusters that the
+	// caller has nothing to do with.
+	ErrOtherClusters = errors.New("this policy is also about clusters that this API key can't be used for")
+)
+
+// Store has the policies and overrides in the database.
+type Store struct{ db *database.DB }
+
+// NewStore returns those in db.
+func NewStore(db *database.DB) *Store { return &Store{db: db} }
+
+const (
+	revisionColumns = ", revision, created_at, created_by, updated_at, updated_by"
+	policyColumns   = "name, priority, description, enabled, scope, mode, preset, settings, guardrails" + revisionColumns
+)
+
+func (r *Revision) fields() []any {
+	return []any{&r.Number, &r.CreatedAt, &r.CreatedBy, &r.UpdatedAt, &r.UpdatedBy}
+}
+
+func (p *Policy) fields() []any {
+	return append([]any{&p.Name, &p.Priority, &p.Description, &p.Enabled, &p.Scope, &p.Mode, &p.Preset, &p.Settings, &p.Guardrails},
+		p.Revision.fields()...)
+}
+
+// All returns every policy, the highest priority first. It is for what Sartor does
+// itself, and for the settings of a workload that the caller can see.
+func (s *Store) All(ctx context.Context) (list []Policy, err error) {
+	err = s.db.Query(ctx, func(rows pgx.Rows) error {
+		var p Policy
+		if err := rows.Scan(p.fields()...); err != nil {
+			return err
+		}
+		list = append(list, p)
+		return nil
+	}, "SELECT "+policyColumns+" FROM policies ORDER BY priority DESC")
+	return list, err
+}
+
+// List returns the policies, the highest priority first. scope are the only clusters
+// the caller may see, or nil for all, here and in the other methods. The caller sees
+// the policies that can apply there, without the names of other clusters.
+func (s *Store) List(ctx context.Context, scope []string) ([]Policy, error) {
+	all, err := s.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var list []Policy
+	for _, p := range all {
+		if seen, ok := p.Scope.visible(scope); ok {
+			p.Scope = seen
+			list = append(list, p)
+		}
+	}
+	return list, nil
+}
+
+// Get returns one policy, or ErrNotFound.
+func (s *Store) Get(ctx context.Context, scope []string, name string) (p Policy, err error) {
+	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
+		p, err = getPolicy(ctx, tx, scope, name)
+		return err
+	})
+	return p, err
+}
+
+func getPolicy(ctx context.Context, tx pgx.Tx, scope []string, name string) (p Policy, err error) {
+	err = tx.QueryRow(ctx, "SELECT "+policyColumns+" FROM policies WHERE name = $1", name).Scan(p.fields()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	if err != nil {
+		return p, err
+	}
+	seen, ok := p.Scope.visible(scope)
+	if !ok {
+		return Policy{}, ErrNotFound
+	}
+	p.Scope = seen
+	return p, nil
+}
+
+// changePolicies runs fn in a transaction. Those that change policies wait for each
+// other, so that no two get the same name or priority. Reading goes on.
+func (s *Store) changePolicies(ctx context.Context, fn func(pgx.Tx) error) error {
+	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "LOCK TABLE policies IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+// Check tells whether the caller could save this policy.
+func Check(scope []string, name string, c Content) error {
+	if err := c.check(name); err != nil {
+		return err
+	}
+	if !c.Scope.only(scope) {
+		return invalidf("this API key is limited to some clusters, so each item of scope.include must name clusters, and no others")
+	}
+	return nil
+}
+
+// Put creates or replaces the policy with this name. If revision isn't nil, it only
+// replaces that one. Putting the same again changes nothing.
+func (s *Store) Put(ctx context.Context, scope []string, name string, revision *int64, c Content) (p Policy, created bool, err error) {
+	if err := Check(scope, name, c); err != nil {
+		return Policy{}, false, err
+	}
+	err = s.changePolicies(ctx, func(tx pgx.Tx) error {
+		old, err := getPolicy(ctx, tx, nil, name)
+		if created = errors.Is(err, ErrNotFound); err != nil && !created {
+			return err
+		}
+		switch {
+		case created && revision != nil, !created && revision != nil && *revision != old.Revision.Number:
+			return ErrRevision
+		case !created && !old.Scope.only(scope):
+			return ErrOtherClusters
+		}
+		var count, same int
+		err = tx.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE priority = $1 AND name <> $2) FROM policies", c.Priority, name).
+			Scan(&count, &same)
+		switch {
+		case err != nil:
+			return err
+		case same > 0:
+			return ErrPriorityTaken
+		case created && count >= MaxPolicies:
+			return ErrTooMany
+		}
+		differs := changed(old.Content, c)
+		if !created && len(differs) == 0 {
+			p = old
+			return nil
+		}
+		action := audit.PolicyUpdate
+		query := `UPDATE policies SET priority = $2, description = $3, enabled = $4, scope = $5, mode = $6, preset = $7, settings = $8,
+			guardrails = $9, revision = nextval(pg_get_serial_sequence('policies', 'revision')), updated_at = now(), updated_by = $10
+			WHERE name = $1 RETURNING ` + policyColumns
+		if created {
+			action = audit.PolicyCreate
+			query = `INSERT INTO policies (name, priority, description, enabled, scope, mode, preset, settings, guardrails, created_by, updated_by)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) RETURNING ` + policyColumns
+		}
+		err = tx.QueryRow(ctx, query, name, c.Priority, c.Description, c.Enabled, c.Scope, c.Mode, c.Preset, c.Settings, c.Guardrails,
+			actor.From(ctx)).Scan(p.fields()...)
+		if err != nil {
+			return err
+		}
+		if created {
+			differs = nil
+		}
+		return audit.Record(ctx, tx, p.event(action, differs))
+	})
+	if err != nil {
+		return Policy{}, false, err
+	}
+	return p, created, nil
+}
+
+func (p Policy) event(action audit.Action, changed []string) audit.Event {
+	details := map[string]any{
+		"priority": p.Priority, "enabled": p.Enabled, "scope": p.Scope, "settings": p.Settings, "guardrails": p.Guardrails,
+	}
+	for name, value := range map[string]string{"mode": string(p.Mode), "preset": p.Preset} {
+		if value != "" {
+			details[name] = value
+		}
+	}
+	return audit.Event{Action: action, Object: audit.Object{Type: audit.TypePolicy, Name: p.Name}, Details: withChanged(details, changed)}
+}
+
+func withChanged(details map[string]any, changed []string) map[string]any {
+	if len(changed) > 0 {
+		details["changed"] = changed
+	}
+	return details
+}
+
+// Delete removes a policy. If revision isn't nil, it only removes that one.
+func (s *Store) Delete(ctx context.Context, scope []string, name string, revision *int64) error {
+	return s.changePolicies(ctx, func(tx pgx.Tx) error {
+		if _, err := getPolicy(ctx, tx, scope, name); err != nil {
+			return err
+		}
+		p, err := getPolicy(ctx, tx, nil, name)
+		switch {
+		case err != nil:
+			return err
+		case !p.Scope.only(scope):
+			return ErrOtherClusters
+		case revision != nil && *revision != p.Revision.Number:
+			return ErrRevision
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM policies WHERE name = $1", name); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, p.event(audit.PolicyDelete, nil))
+	})
+}
+
+const (
+	workloadColumns = "cluster, namespace, kind, name, component, api_group"
+	overrideColumns = workloadColumns + ", reason, paused, settings, write_back" + revisionColumns
+	thisWorkload    = "(" + workloadColumns + ") = ($1, $2, $3, $4, $5, $6)"
+)
+
+func (o *Override) fields() []any {
+	w := &o.Workload
+	return append([]any{&w.Cluster, &w.Namespace, &w.Kind, &w.Name, &w.Component, &w.Group, &o.Reason, &o.Paused, &o.Settings, &o.WriteBack},
+		o.Revision.fields()...)
+}
+
+func key(w Workload) []any {
+	return []any{w.Cluster, w.Namespace, w.Kind, w.Name, w.Component, w.Group}
+}
+
+// OverrideQuery selects overrides. Nil selects all.
+type OverrideQuery struct {
+	Clusters, Namespaces []string
+	Kind, Name           *string
+	// After is the last workload of the page before.
+	After *Workload
+	// Limit is 0 for all.
+	Limit int
+}
+
+// Overrides returns the overrides by workload. The clusters of the query are those
+// the caller may see.
+func (s *Store) Overrides(ctx context.Context, q OverrideQuery) (list []Override, err error) {
+	var after Workload
+	if q.After != nil {
+		after = *q.After
+	}
+	var limit *int
+	if q.Limit > 0 {
+		limit = &q.Limit
+	}
+	args := append(key(after), q.After == nil, q.Clusters, q.Namespaces, q.Kind, q.Name, limit)
+	err = s.db.Query(ctx, func(rows pgx.Rows) error {
+		var o Override
+		if err := rows.Scan(o.fields()...); err != nil {
+			return err
+		}
+		list = append(list, o)
+		return nil
+	}, "SELECT "+overrideColumns+" FROM workload_overrides WHERE ($7 OR ("+workloadColumns+`) > ($1, $2, $3, $4, $5, $6))
+		AND ($8::text[] IS NULL OR cluster = ANY($8)) AND ($9::text[] IS NULL OR namespace = ANY($9))
+		AND ($10::text IS NULL OR kind = $10) AND ($11::text IS NULL OR name = $11)
+		ORDER BY `+workloadColumns+" LIMIT $12", args...)
+	return list, err
+}
+
+// Override returns that of a workload, or ErrOverrideNotFound.
+func (s *Store) Override(ctx context.Context, w Workload) (o Override, err error) {
+	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
+		o, err = getOverride(ctx, tx, w)
+		return err
+	})
+	return o, err
+}
+
+func getOverride(ctx context.Context, tx pgx.Tx, w Workload) (o Override, err error) {
+	err = tx.QueryRow(ctx, "SELECT "+overrideColumns+" FROM workload_overrides WHERE "+thisWorkload, key(w)...).Scan(o.fields()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrOverrideNotFound
+	}
+	return o, err
+}
+
+func (s *Store) changeOverrides(ctx context.Context, fn func(pgx.Tx) error) error {
+	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "LOCK TABLE workload_overrides IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+// PutOverride creates or replaces the override of a workload, as Put does with a
+// policy.
+func (s *Store) PutOverride(ctx context.Context, w Workload, revision *int64, c OverrideContent) (o Override, created bool, err error) {
+	if err := c.check(); err != nil {
+		return Override{}, false, err
+	}
+	err = s.changeOverrides(ctx, func(tx pgx.Tx) error {
+		old, err := getOverride(ctx, tx, w)
+		if created = errors.Is(err, ErrOverrideNotFound); err != nil && !created {
+			return err
+		}
+		if revision != nil && (created || *revision != old.Revision.Number) {
+			return ErrRevision
+		}
+		differs := changed(old.OverrideContent, c)
+		if !created && len(differs) == 0 {
+			o = old
+			return nil
+		}
+		action := audit.OverrideUpdate
+		query := `UPDATE workload_overrides SET reason = $7, paused = $8, settings = $9, write_back = $10,
+			revision = nextval(pg_get_serial_sequence('workload_overrides', 'revision')), updated_at = now(), updated_by = $11
+			WHERE ` + thisWorkload + " RETURNING " + overrideColumns
+		if created {
+			action, differs = audit.OverrideCreate, nil
+			query = "INSERT INTO workload_overrides (" + workloadColumns + `, reason, paused, settings, write_back, created_by, updated_by)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) RETURNING ` + overrideColumns
+		}
+		args := slices.Concat(key(w), []any{c.Reason, c.Paused, c.Settings, c.WriteBack, actor.From(ctx)})
+		if err := tx.QueryRow(ctx, query, args...).Scan(o.fields()...); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, o.event(action, differs))
+	})
+	if err != nil {
+		return Override{}, false, err
+	}
+	return o, created, nil
+}
+
+func (o Override) event(action audit.Action, changed []string) audit.Event {
+	w := o.Workload
+	details := map[string]any{"paused": o.Paused, "settings": o.Settings}
+	if o.Reason != "" {
+		details["reason"] = o.Reason
+	}
+	if o.WriteBack != nil {
+		details["writeBack"] = o.WriteBack
+	}
+	return audit.Event{Action: action, Object: audit.Object{
+		Type: audit.TypeWorkload, Cluster: w.Cluster, Namespace: w.Namespace, Group: w.Group, Kind: w.Kind, Name: w.Name, Component: w.Component,
+	}, Details: withChanged(details, changed)}
+}
+
+// DeleteOverride removes the override of a workload. If revision isn't nil, it only
+// removes that one.
+func (s *Store) DeleteOverride(ctx context.Context, w Workload, revision *int64) error {
+	return s.changeOverrides(ctx, func(tx pgx.Tx) error {
+		o, err := getOverride(ctx, tx, w)
+		if err != nil {
+			return err
+		}
+		if revision != nil && *revision != o.Revision.Number {
+			return ErrRevision
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM workload_overrides WHERE "+thisWorkload, key(w)...); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, o.event(audit.OverrideDelete, nil))
+	})
+}

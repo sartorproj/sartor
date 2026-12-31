@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/webhook"
@@ -69,6 +70,8 @@ type handler struct {
 	lists   tailoringCache
 	listAge time.Duration
 	history *history.Reader
+	// policies is nil without a database.
+	policies *policies.Store
 }
 
 var _ StrictServerInterface = (*handler)(nil)
@@ -83,7 +86,7 @@ func New(o Options) http.Handler {
 func newHandler(o Options) *handler {
 	h := &handler{Options: o, listAge: maxListAge}
 	if o.Database != nil {
-		h.history = history.NewReader(o.Database)
+		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
 	}
 	return h
 }
@@ -204,6 +207,7 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 			MissingFeature{Feature: "longHistory", Reason: "Without a PostgreSQL database there is only as much history as the status of a Tailoring has room for"},
 			MissingFeature{Feature: "auditEvents", Reason: "Keeping who did what needs a PostgreSQL database"},
 			MissingFeature{Feature: "webhooks", Reason: "Webhooks need a PostgreSQL database"},
+			MissingFeature{Feature: "policies", Reason: "Policies and overrides need a PostgreSQL database"},
 		)
 	} else if h.Webhooks == nil || !h.Webhooks.HasKey() {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "webhooks", Reason: "Webhooks need a key to encrypt their secrets, in " + webhook.KeyVariable})

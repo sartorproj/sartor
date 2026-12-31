@@ -33,50 +33,6 @@ func (h *handler) CreateCluster(context.Context, CreateClusterRequestObject) (Cr
 	return nil, errPlanned
 }
 
-func (h *handler) GetChange(context.Context, GetChangeRequestObject) (GetChangeResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) GetEffectiveSettings(context.Context, GetEffectiveSettingsRequestObject) (GetEffectiveSettingsResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) GetOverride(context.Context, GetOverrideRequestObject) (GetOverrideResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) PutOverride(context.Context, PutOverrideRequestObject) (PutOverrideResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) DeleteOverride(context.Context, DeleteOverrideRequestObject) (DeleteOverrideResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) ListOverrides(context.Context, ListOverridesRequestObject) (ListOverridesResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) ListPolicies(context.Context, ListPoliciesRequestObject) (ListPoliciesResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) GetPolicy(context.Context, GetPolicyRequestObject) (GetPolicyResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) PutPolicy(context.Context, PutPolicyRequestObject) (PutPolicyResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) DeletePolicy(context.Context, DeletePolicyRequestObject) (DeletePolicyResponseObject, error) {
-	return nil, errPlanned
-}
-
 func (h *handler) PreviewPolicy(context.Context, PreviewPolicyRequestObject) (PreviewPolicyResponseObject, error) {
-	return nil, errPlanned
-}
-
-func (h *handler) ListPolicyPresets(context.Context, ListPolicyPresetsRequestObject) (ListPolicyPresetsResponseObject, error) {
 	return nil, errPlanned
 }

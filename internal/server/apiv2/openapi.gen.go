@@ -18,6 +18,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
@@ -234,60 +235,6 @@ func (e MetricsSource) Valid() bool {
 	}
 }
 
-// Defines values for PolicyMode.
-const (
-	ModeRecommend PolicyMode = "recommend"
-	ModeWrite     PolicyMode = "write"
-)
-
-// Valid indicates whether the value is a known member of the PolicyMode enum.
-func (e PolicyMode) Valid() bool {
-	switch e {
-	case ModeRecommend:
-		return true
-	case ModeWrite:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RecommendationPolicyLimitsCPU.
-const (
-	LimitRatio RecommendationPolicyLimitsCPU = "limit-ratio"
-	NoLimit    RecommendationPolicyLimitsCPU = "no-limit"
-)
-
-// Valid indicates whether the value is a known member of the RecommendationPolicyLimitsCPU enum.
-func (e RecommendationPolicyLimitsCPU) Valid() bool {
-	switch e {
-	case LimitRatio:
-		return true
-	case NoLimit:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RecommendationPolicyLimitsMemory.
-const (
-	LimitEqualsRequest  RecommendationPolicyLimitsMemory = "limit-equals-request"
-	RequestPlusHeadroom RecommendationPolicyLimitsMemory = "request-plus-headroom"
-)
-
-// Valid indicates whether the value is a known member of the RecommendationPolicyLimitsMemory enum.
-func (e RecommendationPolicyLimitsMemory) Valid() bool {
-	switch e {
-	case LimitEqualsRequest:
-		return true
-	case RequestPlusHeadroom:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for Resource.
 const (
 	ResourceCPU    Resource = "cpu"
@@ -300,24 +247,6 @@ func (e Resource) Valid() bool {
 	case ResourceCPU:
 		return true
 	case ResourceMemory:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for SizingSettingsFitProfileMode.
-const (
-	Auto      SizingSettingsFitProfileMode = "auto"
-	Recommend SizingSettingsFitProfileMode = "recommend"
-)
-
-// Valid indicates whether the value is a known member of the SizingSettingsFitProfileMode enum.
-func (e SizingSettingsFitProfileMode) Valid() bool {
-	switch e {
-	case Auto:
-		return true
-	case Recommend:
 		return true
 	default:
 		return false
@@ -1037,20 +966,7 @@ type DiscoveryState string
 type DiscoveryTotals = scan.Totals
 
 // EffectiveSetting defines model for EffectiveSetting.
-type EffectiveSetting struct {
-	// Name The name in `SizingSettings` or `Guardrails`, with dots for what is
-	// nested, as in `recommendationPolicy.limits.cpu`.
-	Name string `json:"name"`
-
-	// Overrode The values that would apply without this one, the next first.
-	Overrode []SettingValue `json:"overrode"`
-
-	// Source Where a value comes from.
-	Source SettingSource `json:"source"`
-
-	// Value The value that applies.
-	Value any `json:"value"`
-}
+type EffectiveSetting = policies.Setting
 
 // EffectiveSettings defines model for EffectiveSettings.
 type EffectiveSettings struct {
@@ -1060,7 +976,7 @@ type EffectiveSettings struct {
 	// Policies The policies that apply to the workload, the highest priority first.
 	Policies []AppliedPolicy `json:"policies"`
 
-	// Settings All settings, sorted by name.
+	// Settings All settings that have a value, sorted by name.
 	Settings []EffectiveSetting `json:"settings"`
 
 	// Tailoring The Tailoring that decides. Absent when the workload has none.
@@ -1082,27 +998,11 @@ type AppliedPolicy struct {
 	Priority int32       `json:"priority"`
 }
 
-// WriteBlock defines model for EffectiveSettings.writes.blockedBy.
-type WriteBlock struct {
-	// Code `optedOut` by an annotation of the workload or its namespace,
-	// `paused` by its Tailoring or override, `recommendOnly` by a
-	// policy, `guardrailConflict` when no value fits all guardrails,
-	// `noFile` when Sartor doesn't know the file in Git,
-	// `writesDisabled` for this server, `ignored` by the label
-	// of the last pull request, or `clusterUnavailable`. There can
-	// be others.
-	Code    string `json:"code"`
-	Message string `json:"message"`
-
-	// Source Where a value comes from.
-	Source *SettingSource `json:"source,omitempty"`
-}
-
 // EffectiveWrites Whether Sartor opens pull requests for the workload.
 type EffectiveWrites struct {
 	// BlockedBy Everything that stops them. Empty when they are enabled.
-	BlockedBy []WriteBlock `json:"blockedBy"`
-	Enabled   bool         `json:"enabled"`
+	BlockedBy []policies.Block `json:"blockedBy"`
+	Enabled   bool             `json:"enabled"`
 
 	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
 	// of a Tailoring. Only for workloads without a Tailoring, which has its own.
@@ -1171,18 +1071,7 @@ type GitOps = autoscalingv1alpha1.GitOpsStatus
 
 // Guardrails Limits for what Sartor recommends and writes. Those of all matching policies
 // apply, whatever their priority, and a Tailoring can't loosen them.
-type Guardrails struct {
-	// MaxCPU The highest request of a container.
-	MaxCPU *string `json:"maxCPU,omitempty"`
-
-	// MaxChangePercent How far one pull request can move a request, in percent of its value now.
-	MaxChangePercent *int32  `json:"maxChangePercent,omitempty"`
-	MaxMemory        *string `json:"maxMemory,omitempty"`
-
-	// MinCPU The lowest request of a container, such as `50m`.
-	MinCPU    *string `json:"minCPU,omitempty"`
-	MinMemory *string `json:"minMemory,omitempty"`
-}
+type Guardrails = policies.Guardrails
 
 // History defines model for History.
 type History struct {
@@ -1289,20 +1178,7 @@ type Override struct {
 }
 
 // OverrideInput defines model for OverrideInput.
-type OverrideInput struct {
-	// Paused True for no pull requests. False doesn't turn on what something else turned off.
-	Paused *bool `json:"paused,omitempty"`
-
-	// Reason Why the workload is different, for those who read it later.
-	Reason *string `json:"reason,omitempty"`
-
-	// Settings How to size a workload. What is left out is decided by the next policy, or the Atelier.
-	Settings *SizingSettings `json:"settings,omitempty"`
-
-	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
-	// of a Tailoring. Only for workloads without a Tailoring, which has its own.
-	WriteBack *WriteBack `json:"writeBack,omitempty"`
-}
+type OverrideInput = policies.OverrideContent
 
 // OverrideList defines model for OverrideList.
 type OverrideList struct {
@@ -1356,35 +1232,7 @@ type Policy struct {
 }
 
 // PolicyInput defines model for PolicyInput.
-type PolicyInput struct {
-	Description *string `json:"description,omitempty"`
-
-	// Enabled A policy that isn't enabled does nothing.
-	Enabled *bool `json:"enabled,omitempty"`
-
-	// Guardrails Limits for what Sartor recommends and writes. Those of all matching policies
-	// apply, whatever their priority, and a Tailoring can't loosen them.
-	Guardrails *Guardrails `json:"guardrails,omitempty"`
-
-	// Mode `recommend` never writes to Git, `write` opens pull requests. Of several
-	// policies, the one with the highest priority that has a mode decides.
-	// `write` can't turn on what a Tailoring, an override, or an annotation of
-	// the workload turned off.
-	Mode *PolicyMode `json:"mode,omitempty"`
-
-	// Preset A name from `/policy-presets`. It has the settings and guardrails that
-	// the policy leaves out.
-	Preset *string `json:"preset,omitempty"`
-
-	// Priority The highest one wins. Each policy has another one.
-	Priority int32 `json:"priority"`
-
-	// Scope The workloads that match any of `include` and none of `exclude`.
-	Scope *PolicyScope `json:"scope,omitempty"`
-
-	// Settings How to size a workload. What is left out is decided by the next policy, or the Atelier.
-	Settings *SizingSettings `json:"settings,omitempty"`
-}
+type PolicyInput = policies.Content
 
 // PolicyList defines model for PolicyList.
 type PolicyList struct {
@@ -1395,20 +1243,10 @@ type PolicyList struct {
 // policies, the one with the highest priority that has a mode decides.
 // `write` can't turn on what a Tailoring, an override, or an annotation of
 // the workload turned off.
-type PolicyMode string
+type PolicyMode = policies.Mode
 
 // PolicyPreset defines model for PolicyPreset.
-type PolicyPreset struct {
-	Description string `json:"description"`
-
-	// Guardrails Limits for what Sartor recommends and writes. Those of all matching policies
-	// apply, whatever their priority, and a Tailoring can't loosen them.
-	Guardrails Guardrails `json:"guardrails"`
-	Name       string     `json:"name"`
-
-	// Settings How to size a workload. What is left out is decided by the next policy, or the Atelier.
-	Settings SizingSettings `json:"settings"`
-}
+type PolicyPreset = policies.Preset
 
 // PolicyPresetList defines model for PolicyPresetList.
 type PolicyPresetList struct {
@@ -1452,15 +1290,7 @@ type PolicyPreviewInput struct {
 }
 
 // PolicyScope The workloads that match any of `include` and none of `exclude`.
-type PolicyScope struct {
-	Exclude *[]WorkloadSelector `json:"exclude,omitempty"`
-
-	// Include Everything when it is left out.
-	Include *[]WorkloadSelector `json:"include,omitempty"`
-
-	// OtherClusters True when the policy also names clusters that the caller can't see.
-	OtherClusters *bool `json:"otherClusters,omitempty"`
-}
+type PolicyScope = policies.Scope
 
 // Pricing The prices of the Atelier. Absent when it sets none.
 type Pricing = service.SavingsPricing
@@ -1511,28 +1341,7 @@ type Recommendation struct {
 }
 
 // RecommendationPolicy As `spec.recommendationPolicy` of a Tailoring. Each value is decided on its own.
-type RecommendationPolicy struct {
-	Limits *struct {
-		CPU *RecommendationPolicyLimitsCPU `json:"cpu,omitempty"`
-
-		// CPULimitRatio A multiple of the request, such as `1.5`.
-		CPULimitRatio         *string                           `json:"cpuLimitRatio,omitempty"`
-		Memory                *RecommendationPolicyLimitsMemory `json:"memory,omitempty"`
-		MemoryHeadroomPercent *int32                            `json:"memoryHeadroomPercent,omitempty"`
-	} `json:"limits,omitempty"`
-	MemoryRequestPercentile *int32 `json:"memoryRequestPercentile,omitempty"`
-	RuntimeMemoryCap        *struct {
-		Enabled         *bool   `json:"enabled,omitempty"`
-		MinOverhead     *string `json:"minOverhead,omitempty"`
-		OverheadPercent *int32  `json:"overheadPercent,omitempty"`
-	} `json:"runtimeMemoryCap,omitempty"`
-}
-
-// RecommendationPolicyLimitsCPU defines model for RecommendationPolicy.Limits.CPU.
-type RecommendationPolicyLimitsCPU string
-
-// RecommendationPolicyLimitsMemory defines model for RecommendationPolicy.Limits.Memory.
-type RecommendationPolicyLimitsMemory string
+type RecommendationPolicy = policies.RecommendationPolicy
 
 // Resource defines model for Resource.
 type Resource string
@@ -1578,31 +1387,10 @@ type ServerInfo struct {
 }
 
 // SettingSource Where a value comes from.
-type SettingSource struct {
-	Cluster *string `json:"cluster,omitempty"`
-
-	// Name Of the Tailoring, Fit Profile, policy or Atelier.
-	Name      *string `json:"name,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-
-	// Preset The preset of the policy, if the value is from there.
-	Preset *string `json:"preset,omitempty"`
-
-	// Type `tailoring`, `fitProfile`, `override`, `policy`, `atelier`, `default` for
-	// what is built into Sartor, or `workload` for an annotation. There can be
-	// others.
-	Type string `json:"type"`
-}
+type SettingSource = policies.Source
 
 // SettingValue defines model for SettingValue.
-type SettingValue struct {
-	// Source Where a value comes from.
-	Source SettingSource `json:"source"`
-
-	// Value A string, number, boolean, list or object, as in `SizingSettings` or
-	// `Guardrails`.
-	Value any `json:"value"`
-}
+type SettingValue = policies.Value
 
 // Settings defines model for Settings.
 type Settings struct {
@@ -1660,37 +1448,7 @@ type Signals struct {
 }
 
 // SizingSettings How to size a workload. What is left out is decided by the next policy, or the Atelier.
-type SizingSettings struct {
-	// AnalysisWindow How much usage to analyze, such as `7d` or `36h`.
-	AnalysisWindow *string `json:"analysisWindow,omitempty"`
-
-	// CooldownPeriod The time between two pull requests for a workload, such as `7d`.
-	CooldownPeriod *string `json:"cooldownPeriod,omitempty"`
-
-	// ExcludeContainers The containers to leave as they are.
-	ExcludeContainers *[]string `json:"excludeContainers,omitempty"`
-
-	// FitProfileMinConfidence The confidence, in percent, from which `auto` changes the strategy.
-	FitProfileMinConfidence *int32 `json:"fitProfileMinConfidence,omitempty"`
-
-	// FitProfileMode `auto` uses the strategy that suits the usage of the workload, `recommend` only names it.
-	FitProfileMode *SizingSettingsFitProfileMode `json:"fitProfileMode,omitempty"`
-
-	// MinChangePercent How much a value has to change, in percent, before there is a pull request.
-	MinChangePercent *int32 `json:"minChangePercent,omitempty"`
-
-	// RecommendationPolicy As `spec.recommendationPolicy` of a Tailoring. Each value is decided on its own.
-	RecommendationPolicy *RecommendationPolicy `json:"recommendationPolicy,omitempty"`
-
-	// Strategy A name from `/strategies`. Only for workloads without a Tailoring, because these have a Fit Profile.
-	Strategy *string `json:"strategy,omitempty"`
-
-	// StrategyParameters The parameters of `strategy`, which has to be set too.
-	StrategyParameters *map[string]any `json:"strategyParameters,omitempty"`
-}
-
-// SizingSettingsFitProfileMode `auto` uses the strategy that suits the usage of the workload, `recommend` only names it.
-type SizingSettingsFitProfileMode string
+type SizingSettings = policies.Settings
 
 // SkippedWorkload defines model for SkippedWorkload.
 type SkippedWorkload struct {
@@ -2048,14 +1806,7 @@ type WorkloadSavings struct {
 
 // WorkloadSelector Workloads that match all of these. In names, `*` stands for any characters,
 // and what is left out matches everything.
-type WorkloadSelector struct {
-	Clusters *[]string `json:"clusters,omitempty"`
-
-	// Kinds As `Kind` or `Kind.group`.
-	Kinds      *[]string `json:"kinds,omitempty"`
-	Names      *[]string `json:"names,omitempty"`
-	Namespaces *[]string `json:"namespaces,omitempty"`
-}
+type WorkloadSelector = policies.Selector
 
 // WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
 // of a Tailoring. Only for workloads without a Tailoring, which has its own.

@@ -20,6 +20,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/service"
 )
@@ -97,8 +98,14 @@ func (h *handler) ListChanges(ctx context.Context, r ListChangesRequestObject) (
 		kind := parseKind(*p.Kind)
 		filter.Kind, filter.Group = kind.kind, kind.group
 	}
+	var phases []history.Phase
+	for _, phase := range value(p.Phase, nil) {
+		phases = append(phases, history.Phase(phase))
+	}
 	// One more tells whether there is another page.
-	changes, err := h.changes(ctx, history.ChangeQuery{Filter: filter, State: string(value(p.State, "")), After: last, Limit: size + 1})
+	changes, err := h.changes(ctx, history.ChangeQuery{
+		Filter: filter, State: string(value(p.State, "")), Phases: phases, After: last, Limit: size + 1,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +137,7 @@ func (h *handler) changes(ctx context.Context, q history.ChangeQuery) ([]history
 			// The database can be behind the status, so it is not asked about any
 			// of these, also not about those that don't match.
 			q.Except = append(q.Except, c.ID)
-			if q.Matches(c.Workload) && (q.State == "" || q.State == c.Record.State) && (q.After == nil || q.After.Before(c)) {
+			if q.Selects(&c) {
 				changes = append(changes, c)
 			}
 		}
@@ -146,11 +153,54 @@ func (h *handler) changes(ctx context.Context, q history.ChangeQuery) ([]history
 	return changes[:min(len(changes), q.Limit)], nil
 }
 
+func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetChangeResponseObject, error) {
+	clusters, err := clustersOf(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := h.changes(ctx, history.ChangeQuery{Filter: history.Filter{Clusters: clusters}, ID: r.Change, Limit: 1})
+	if err != nil {
+		return nil, err
+	}
+	if len(changes) == 0 {
+		return nil, notFound("There is no such change")
+	}
+	c := changeOf(changes[0])
+	return GetChange200JSONResponse{
+		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
+		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
+		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
+		Before: c.Before, Written: c.Written, Verification: c.Verification, Events: eventsOf(changes[0]),
+	}, nil
+}
+
+// eventsOf returns what the times in a change tell. That of closing it isn't known.
+func eventsOf(c history.Change) []ChangeEvent {
+	r := c.Record
+	events := []ChangeEvent{{Time: r.CreatedAt.UTC(), Phase: ChangePhase(history.Opened)}}
+	if r.MergedAt != nil {
+		events = append(events, ChangeEvent{Time: r.MergedAt.UTC(), Phase: ChangePhase(history.Merged)})
+	}
+	if r.RolledOutAt != nil {
+		events = append(events, ChangeEvent{Time: r.RolledOutAt.UTC(), Phase: ChangePhase(history.RolledOut)})
+	}
+	switch phase := c.Phase(); phase {
+	case history.Verified, history.Regressed, history.Inconclusive:
+		if at := r.Verification.CheckedAt; at != nil {
+			events = append(events, ChangeEvent{Time: at.UTC(), Phase: ChangePhase(phase), Message: optional(r.Verification.Message)})
+		}
+	}
+	for i := range events {
+		events[i].Actor = actor.From(context.Background())
+	}
+	return events
+}
+
 func changeOf(c history.Change) Change {
 	r := c.Record
 	return Change{
 		ID: c.ID, Workload: identityOf(c.Workload), Tailoring: &service.TailoringRef{Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name},
-		Phase:    ChangePhase(history.PhaseOf(&r)),
+		Phase:    ChangePhase(c.Phase()),
 		Provider: optional(r.Provider), Number: &r.PRNumber, URL: optional(r.PRUrl), State: new(ChangeState(r.State)),
 		CreatedAt: r.CreatedAt.UTC(), MergedAt: timeOf(r.MergedAt), MergeCommit: optional(r.MergeCommitSHA), RolledOutAt: timeOf(r.RolledOutAt),
 		Replicas: r.Replicas, PodSecondsPerDay: r.PodSecondsPerDay,

@@ -30,6 +30,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
 // Workload identifies a workload. Its cluster is always set.
@@ -52,6 +53,16 @@ type Change struct {
 	// Tailoring is the Tailoring it was opened for.
 	Tailoring types.NamespacedName
 	Record    autoscalingv1alpha1.ChangeRecord
+	// Ignored is true when it was closed with the label sartor-ignore.
+	Ignored bool
+}
+
+// Phase returns how far c is.
+func (c *Change) Phase() Phase {
+	if c.Ignored && c.Record.State == provider.StateClosed {
+		return Ignored
+	}
+	return PhaseOf(&c.Record)
 }
 
 // PointsOf returns the points in the status of t and the workload they are about.
@@ -74,6 +85,7 @@ func ChangesOf(t *autoscalingv1alpha1.Tailoring, ownCluster string) []Change {
 		}
 		changes = append(changes, Change{
 			ID: changeID(tailoring, &record, ownCluster), Workload: In(ownCluster, target), Tailoring: tailoring, Record: record,
+			Ignored: t.Status.Ignored && record.PRNumber == t.Status.PRNumber && record.PRUrl == t.Status.PRUrl,
 		})
 	}
 	return changes

@@ -141,12 +141,29 @@ type ChangeQuery struct {
 	Filter
 	// State is open, merged or closed, or "" for all.
 	State string
+	// ID is that of the only one, or "" for all.
+	ID string
+	// Phases are nil for all.
+	Phases []Phase
 	// After is the last change of the page before.
 	After *Position
 	// Except has the ids of changes that are left out.
 	Except []string
 	Limit  int
 }
+
+// Selects tells whether q selects c, whatever Except has.
+func (q *ChangeQuery) Selects(c *Change) bool {
+	return q.Filter.Matches(c.Workload) && (q.State == "" || q.State == c.Record.State) && (q.ID == "" || q.ID == c.ID) &&
+		(q.Phases == nil || slices.Contains(q.Phases, c.Phase())) && (q.After == nil || q.After.Before(*c))
+}
+
+// phaseOf is Change.Phase for a row of changes. Only the status of a Tailoring tells
+// what is ignored.
+const phaseOf = `CASE WHEN h.state = 'closed' THEN 'closed' WHEN h.state <> 'merged' THEN 'opened'
+	ELSE CASE h.record->'verification'->>'phase'
+		WHEN 'Verified' THEN 'verified' WHEN 'Regressed' THEN 'regressed' WHEN 'Inconclusive' THEN 'inconclusive'
+		ELSE CASE WHEN h.record->>'rolledOutAt' IS NULL THEN 'merged' ELSE 'rolledOut' END END END`
 
 // Position is a place in the list of changes.
 type Position struct {
@@ -165,6 +182,12 @@ func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, 
 	where := q.conditions()
 	if q.State != "" {
 		where.add("h.state = %s", q.State)
+	}
+	if q.ID != "" {
+		where.add("h.id = %s", q.ID)
+	}
+	if q.Phases != nil {
+		where.add(phaseOf+" = ANY(%s)", q.Phases)
 	}
 	if q.After != nil {
 		where.add(`(h.created_at < %s OR h.created_at = %s AND h.id > %s)`, q.After.CreatedAt, q.After.CreatedAt, q.After.ID)
