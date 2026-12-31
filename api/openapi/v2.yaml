@@ -1321,7 +1321,8 @@ paths:
         For when nobody can sign in as admin. The session has the role `admin` for an hour, and
         can't create personal tokens or approve. The answer is `404` when the server has
         no recovery key, `403` and `recovery_key_invalid` for a wrong one, and `429` and
-        `too_many_attempts` after 5 attempts within a minute, whoever made them.
+        `too_many_attempts` for a wrong one after 5 others within a minute, whoever sent
+        them. The right key always works.
       security: [{}]
       requestBody:
         required: true

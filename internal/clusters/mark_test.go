@@ -30,6 +30,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
 )
 
 // markFixture has somebody who is signed in.
@@ -227,6 +229,58 @@ func TestAttack_Mark(t *testing.T) {
 		assert.False(t, f.signedIn())
 		assert.Len(t, f.logs, n+1)
 	})
+}
+
+// TestMark_RestoredHalfDone lets the database refuse each statement, and loses it at every message, while an
+// agent proves that it was restored. Either all sessions end and it is known why, or the next try notices it again.
+func TestMark_RestoredHalfDone(t *testing.T) {
+	proxy := databasetest.NewProxy(t, databasetest.URL(t))
+	f := &markFixture{fixture: fixtureFor(t, databasetest.Connect(t, proxy.URL), "shop"), certificates: map[string]*x509.Certificate{}}
+	f.exec("INSERT INTO users (id, provider, issuer, subject, name) VALUES ('anna', 'example', 'https://id.example.com', 'anna', 'Anna')")
+	f.signIn()
+	f.certificates["shop"] = f.registered("shop", "uid-shop")
+	s := f.connect("shop", "")
+	held := f.mark(s, "")
+	lost := f.mark(s, held)
+	f.lose(lost)
+	stored := func() (all string) {
+		for _, table := range []string{"sessions", "personal_tokens", "sign_in", "agent_marks", "audit_events"} {
+			var text string
+			f.one("SELECT coalesce(string_agg(r::text, ' ' ORDER BY r::text), '') FROM "+table+" r", &text)
+			all += table + text
+		}
+		return all
+	}
+	before := stored()
+
+	f.exec("CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$")
+	for _, statement := range []string{"INSERT ON agent_marks", "UPDATE ON sign_in", "DELETE ON sessions", "DELETE ON personal_tokens",
+		"INSERT ON audit_events", "UPDATE ON tailoring_status", "DELETE ON agent_marks"} {
+		_, table, _ := strings.Cut(statement, " ON ")
+		f.exec("CREATE TRIGGER refuse BEFORE " + statement + " FOR EACH STATEMENT EXECUTE FUNCTION refuse()")
+		mark, err := f.NewMark(t.Context(), s, lost)
+		require.ErrorContains(t, err, "refused", statement)
+		assert.Empty(t, mark, statement)
+		assert.Equal(t, before, stored(), statement)
+		f.exec("DROP TRIGGER refuse ON " + table)
+	}
+	for n := 1; ; n++ {
+		require.Less(t, n, 100)
+		f.exec("SELECT 1") // so that there is a connection
+		proxy.CutAt(n)
+		_, err := f.NewMark(t.Context(), s, lost)
+		proxy.Restore()
+		if err == nil {
+			require.Greater(t, n, 7)
+			break
+		}
+		require.ErrorIs(t, err, database.ErrUnavailable, n)
+		require.Equal(t, before, stored(), n)
+	}
+	assert.False(t, f.signedIn())
+	var events int
+	f.one("SELECT count(*) FROM audit_events WHERE action = 'session.end_all'", &events)
+	assert.Equal(t, 1, events)
 }
 
 // TestMark_Key checks that each database has its own.

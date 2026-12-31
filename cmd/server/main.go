@@ -455,7 +455,8 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if opts.enableMCP {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
-	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil, SignIn: opts.signIn}
+	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil,
+		SignIn: opts.signIn, Origins: opts.corsOrigins}
 	if opts.audit != nil {
 		keys.Refused = opts.audit.Refused
 	}

@@ -209,8 +209,8 @@ func TestAttack_ApproveWith(t *testing.T) {
 	digest := a.read(a.alice, id).Approval.Digest
 	key := a.key(apikey.Key{Role: access.Admin})
 	recovery := signintest.NewBrowser(a)
-	a.settings.Write(t, "recovery-key", strings.Repeat("k", 40))
-	rec := recovery.Send(http.MethodPost, "/api/v2/auth/recovery", fmt.Sprintf(`{"key": %q}`, strings.Repeat("k", 40)))
+	a.settings.Write(t, "recovery-key", signintest.RandomKey("recovery"))
+	rec := recovery.Send(http.MethodPost, "/api/v2/auth/recovery", fmt.Sprintf(`{"key": %q}`, signintest.RandomKey("recovery")))
 	require.Less(t, rec.Code, 300, rec.Body.String())
 	for _, how := range []string{"approve", "reject"} {
 		path, body := "/api/v2/changes/"+id+"/"+how, fmt.Sprintf(`{"digest": %q, "comment": "x"}`, digest)

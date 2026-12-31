@@ -43,6 +43,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
+	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/signin/signintest"
 	"github.com/sartorproj/sartor/internal/webhook"
@@ -64,11 +65,14 @@ func newGuardedWith(t *testing.T, settings *signintest.Settings) *guarded {
 	return newGuardedOn(t, databasetest.New(t), settings, testKeys)
 }
 
+// otherPage may use the API with an API key of its own.
+const otherPage = "https://dashboard.example.com"
+
 // newGuardedOn returns one more server with the same database, and with these keys in its Secret.
 func newGuardedOn(t *testing.T, db *database.DB, settings *signintest.Settings, keys map[string]bool) *guarded {
 	log := audit.NewLog(db, "home", logr.Discard())
 	options := handlerOptions{apiKeys: keys, clusterName: "home", enableMCP: true,
-		mcpWrites: &service.ApplyOptions{Audit: log}, trustedProxies: 1}
+		mcpWrites: &service.ApplyOptions{Audit: log}, trustedProxies: 1, corsOrigins: []string{otherPage}}
 	options.useDatabase(db, log, webhook.NewStore(db, nil, webhook.Networks{}))
 	if settings != nil {
 		var err error
@@ -155,9 +159,8 @@ func attackWithoutCredential(t *testing.T, g *guarded) {
 					{"X-Sartor-Max-Role": "admin"},
 				} {
 					rec := do(g, method, path, headers, "{}")
-					// The receivers check the services that send alerts, and there is none here.
 					if method == http.MethodPost && receiver[path] {
-						assert.GreaterOrEqual(t, rec.Code, 400, path)
+						assert.Contains(t, receiverRefuses, rec.Code, path)
 						continue
 					}
 					assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s %s: %s", method, path, rec.Body)
@@ -166,6 +169,35 @@ func attackWithoutCredential(t *testing.T, g *guarded) {
 		}
 	}
 	assert.Empty(t, g.events(audit.Query{}), "nothing was done, and those without a key don't fill the audit log")
+	assert.Zero(t, g.received())
+}
+
+// receiverRefuses has what a receiver of alerts can answer to a delivery that doesn't come from its
+// service. The server passes these on without looking at credentials, because services have none
+// of its own: only the receiver can check where a delivery comes from. 501 is for a server that has
+// no receivers. 400 isn't here, because it would mean that the delivery was read.
+var receiverRefuses = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusNotImplemented}
+
+// attackReceivers sends alerts with credentials that are for something else.
+func attackReceivers(t *testing.T, g *guarded, send func(path, body string) *httptest.ResponseRecorder) {
+	t.Helper()
+	const firing = `{"version": "4", "groupKey": "a", "status": "firing", "receiver": "sartor", "alerts": [{"status": "firing",
+		"labels": {"alertname": "A"}, "startsAt": "2026-01-01T00:00:00Z", "fingerprint": "a"}]}`
+	for _, name := range []string{"receiver", "alertmanager"} {
+		for _, body := range []string{"{}", firing} {
+			rec := send(auth.PathReceivers+name, body)
+			assert.Contains(t, receiverRefuses, rec.Code, "%s: %s", name, rec.Body)
+		}
+	}
+	assert.Zero(t, g.received())
+}
+
+// received returns how many alerts and incidents were stored.
+func (g *guarded) received() (n int) {
+	g.Helper()
+	require.NoError(g, g.db.Query(g.Context(), scanInto(&n),
+		"SELECT (SELECT count(*) FROM alerts) + (SELECT count(*) FROM alert_signals) + (SELECT count(*) FROM incidents)"))
+	return n
 }
 
 // publicOperations are what needs no credentials, by path.
