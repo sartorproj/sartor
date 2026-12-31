@@ -1886,7 +1886,8 @@ type ListConsolidationBlockersParams struct {
 	Effect *[]ConsolidationEffect `form:"effect,omitempty" json:"effect,omitempty"`
 
 	// Resolved `true` lists the blockers that were gone in the last 30 days instead of those
-	// that are there. They have what was known when they were last seen.
+	// that are there. They have what was known when they were last seen. What was
+	// `temporary` isn't kept.
 	Resolved *bool `form:"resolved,omitempty" json:"resolved,omitempty"`
 
 	// Sort `saving` sorts by the amount of `alone`, then by that of `together` and the

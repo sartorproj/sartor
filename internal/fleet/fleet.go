@@ -39,6 +39,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/jobs"
@@ -80,6 +81,9 @@ type Options struct {
 	// never. Scan does that.
 	Discovery *service.DiscoveryOptions
 	Scan      Scan
+	// NodePrices says what nodes are priced with, given an Atelier or nil. Without it
+	// those are list prices.
+	NodePrices func(context.Context, *autoscalingv1alpha1.Atelier) consolidation.Prices
 	// Interval is the time between two analyses of a Tailoring.
 	Interval time.Duration
 	Log      logr.Logger
@@ -101,7 +105,8 @@ type Fleet struct {
 	// places are the clusters as they were last read.
 	places atomic.Pointer[[]clusters.Place]
 
-	discoveries discoveries
+	discoveries    discoveries
+	consolidations consolidations
 }
 
 const (
@@ -138,6 +143,8 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
+	running.Go(func() { f.repeat(ctx, "find the clusters with new nodes", syncEvery, f.syncConsolidations) })
+	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.checks()) })
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
 		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })

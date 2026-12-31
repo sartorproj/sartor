@@ -41,6 +41,8 @@ type Handler struct {
 	client     client.Client
 	calculator *recommender.Calculator
 	audit      *audit.Log
+	// fleet is nil when no cluster with an agent is analyzed.
+	fleet *fleet.Fleet
 }
 
 // NewHandler creates a new API Handler that reads the cluster of c.
@@ -60,6 +62,7 @@ func (h *Handler) Service() *service.Service { return h.service }
 func (h *Handler) SetFleet(f *fleet.Fleet) {
 	if f != nil {
 		h.service.Store = f.OwnStore()
+		h.fleet = f
 	}
 }
 

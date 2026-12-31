@@ -224,6 +224,10 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	if _, err := h.Service.Discovery(); err != nil {
 		info.Missing = append(info.Missing, MissingFeature{Feature: "discovery", Reason: "Workloads without a Tailoring aren't looked for: " + err.Error()})
 	}
+	if h.Fleet == nil {
+		info.Missing = append(info.Missing, MissingFeature{Feature: "consolidation",
+			Reason: "What keeps nodes from being removed is only looked for in clusters with an agent, by a server with --enable-analysis"})
+	}
 	return info, nil
 }
 

@@ -548,7 +548,8 @@ paths:
           in: query
           description: |
             `true` lists the blockers that were gone in the last 30 days instead of those
-            that are there. They have what was known when they were last seen.
+            that are there. They have what was known when they were last seen. What was
+            `temporary` isn't kept.
           schema: {type: boolean, default: false}
         - name: sort
           in: query
