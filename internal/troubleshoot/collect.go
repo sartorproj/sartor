@@ -307,7 +307,7 @@ func covered(gaps []clusterchanges.Gap, some bool) (Status, string) {
 }
 
 var gapReasons = map[clusterchanges.Reason]string{
-	clusterchanges.Off:         "recording is turned off in the agent",
+	clusterchanges.Off:         "recording is off in the agent",
 	clusterchanges.NoAgent:     "the cluster has no agent",
 	clusterchanges.AgentTooOld: "the agent of the cluster is too old to record changes",
 	clusterchanges.AgentAway:   "the agent of the cluster wasn't connected",
@@ -341,7 +341,11 @@ func gapText(g clusterchanges.Gap) string {
 	case g.To != nil:
 		when = " until " + g.To.UTC().Format(clock) + " UTC"
 	}
-	return what + when + " can be missing: " + cmp.Or(gapReasons[g.Reason], "the agent didn't record them")
+	reason := gapReasons[g.Reason]
+	if g.Reason == clusterchanges.Off && g.To != nil {
+		reason = "recording was off in the agent"
+	}
+	return what + when + " can be missing: " + cmp.Or(reason, "the agent didn't record them")
 }
 
 // tailoringsOf returns those of a workload, which has one for each component.
@@ -392,7 +396,7 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 		return u.failed(ctx, err)
 	}
 	if src == nil {
-		u.Status, u.Message = Off, "No source of metrics is set up for this cluster"
+		u.Status, u.Message = Off, "This server isn't set up to read the metrics of the cluster"
 		return nil
 	}
 	w.Cluster = label

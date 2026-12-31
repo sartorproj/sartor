@@ -84,8 +84,8 @@ func TestCause(t *testing.T) {
 			w.signals(quiet())
 			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
 			w.change(clusterchanges.Rollout, 14*time.Minute, "Started", "", "[]")
-			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "BackOff", "Back-off restarting failed container app", "[]")
-		}, Likely, Rollout, "Likely cause: Deployment web was changed (image of app web:v1 → web:v2) 4 minutes before the alert", "caused by"},
+			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "BackOff", "Back-off restarting failed container app in pod web-1_shop(f37ab62a-ddd9-4477-9412-3cbcaad1e027)", "[]")
+		}, Likely, Rollout, "Likely cause: Deployment web was changed (image of app web:v1 → web:v2) 4 minutes before the alert", "f37ab62a"},
 		"a rollout without a failure": {func(w *world) {
 			w.signals(quiet())
 			w.change(clusterchanges.Rollout, 14*time.Minute, "Started", "", image)
@@ -171,7 +171,7 @@ func TestIncomplete(t *testing.T) {
 		"the recorder is off": {func(w *world) {
 			w.exec(recorder)
 			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, reason) SELECT id, now() - interval '3 hours', 'off' FROM clusters")
-		}, Off, Ready, []string{"recording is turned off in the agent"}},
+		}, Off, Ready, []string{"recording is off in the agent"}},
 		"no agent":     {func(w *world) { w.exec("DELETE FROM agents") }, Off, Ready, []string{"the cluster has no agent"}},
 		"an old agent": {func(w *world) { w.exec("DELETE FROM recorders"); w.exec("UPDATE agents SET capabilities = '{}'") }, AgentTooOld, Ready, []string{"too old"}},
 		"no permission": {func(w *world) {

@@ -19,6 +19,7 @@ package troubleshoot
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -250,7 +251,7 @@ func (r *rules) failed() *Cause {
 			continue
 		}
 		told[what] = true
-		text := "Since " + apart(f.At, r.a.started) + ", " + what
+		text := upper(what) + ", first seen " + apart(f.At, r.a.started)
 		if m := firstLine(f.Message); m != "" {
 			text += ": " + m
 		}
@@ -463,7 +464,7 @@ func describe(c *clusterchanges.Change) string {
 		if c.Count > 1 {
 			text += " (" + times(int(c.Count)) + ")"
 		}
-		return strings.ToUpper(text[:min(1, len(text))]) + text[min(1, len(text)):]
+		return upper(text)
 	case c.Reason == "Created", c.Reason == "Deleted":
 		return name + " was " + strings.ToLower(c.Reason)
 	}
@@ -509,9 +510,19 @@ func valueOf(v *string) string {
 	return short(*v, 120)
 }
 
+// podRE is how the kubelet names a pod: with its namespace and UID, which nobody needs.
+var podRE = regexp.MustCompile(`_[a-z0-9-]+\([0-9a-f-]{36}\)`)
+
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(redact.Text(s)), "\n")
-	return short(line, 160)
+	return short(strings.TrimRight(podRE.ReplaceAllString(line, ""), ": "), 160)
+}
+
+func upper(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // short also leaves out what can't be seen, or turns the direction of the text around it.

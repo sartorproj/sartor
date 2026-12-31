@@ -345,6 +345,43 @@ func TestRouter_OldNews(t *testing.T) {
 	assert.True(t, w.evidence("ancient").Complete)
 }
 
+// TestRouter_Flapping has an alert that comes and goes all the time.
+func TestRouter_Flapping(t *testing.T) {
+	for chat, limit := range map[string]int{"threads": 7, "plain": 7} {
+		w := newWorld(t)
+		w.cluster()
+		w.route("r", 1, Content{Destinations: []Destination{{Integration: chat, Channel: "ops"}}})
+		w.alert("a", time.Minute)
+		w.look()
+		w.collect()
+		w.look()
+		heard := 0
+		for i := range 8 {
+			for _, m := range w.waiting() {
+				if chat == "plain" || strings.Contains(m, "/reply/") || i == 0 {
+					heard++
+				}
+			}
+			w.resolve("a")
+			w.look()
+			for _, m := range w.waiting() {
+				if chat == "plain" || strings.Contains(m, "/reply/") {
+					heard++
+				}
+			}
+			w.fireAgain("a")
+			w.look()
+		}
+		assert.Equal(t, limit, heard, chat)
+		w.waiting()
+		if chat == "threads" {
+			assert.Equal(t, integration.Firing, w.content("alert/a/threads/ops").State, "the message still says how it is")
+		} else {
+			assert.Contains(t, w.content("alert/a/plain/ops").Text, "It has fired 4 times now")
+		}
+	}
+}
+
 func TestRouter_Lost(t *testing.T) {
 	w := newWorld(t)
 	w.cluster()

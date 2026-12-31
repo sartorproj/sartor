@@ -295,6 +295,12 @@ func (t *Troubleshooter) Evidence(ctx context.Context, scope visible.Scope, aler
 	})
 	if e != nil {
 		e.Promotions.limit(scope)
+		for i := range e.Changes.Gaps {
+			// How many are missing in the whole cluster is only for who sees all of it.
+			if g := &e.Changes.Gaps[i]; !scope.Includes(g.Cluster, "") {
+				g.Dropped = 0
+			}
+		}
 	}
 	return e, found, err
 }

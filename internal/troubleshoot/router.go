@@ -49,6 +49,9 @@ const (
 	recent = "1 day"
 	// news is how long ago an alert can have ended for people to hear of it only then.
 	news = 10 * time.Minute
+	// flapping is how often an alert fires, with only short breaks, until people don't hear
+	// of each time any more.
+	flapping = 4
 	// retry is when an alert is tried again after something went wrong with it.
 	retry = 30 * time.Second
 )
@@ -279,7 +282,13 @@ func (t *Troubleshooter) notify(ctx context.Context, tx pgx.Tx, a *subject, n *n
 		m.Fallback = new(messages.Destination(*n.fallback))
 	}
 	told := n.toldAt
+	restless := a.generation >= flapping
+	if restless && a.generation == flapping && a.isFiring() && !t.canUpdate(n.Destination) {
+		m.Content.Text += "\n\n" + "It has fired " + times(flapping) + " now. There are no more messages about it until it was quiet for some time."
+	}
 	switch {
+	case !held && restless && !t.canUpdate(n.Destination) && (a.generation > flapping || !a.isFiring()):
+		// It would be one more message each time.
 	case storm == nil:
 		told = &a.now
 		if err := t.messages.Put(ctx, tx, m); err != nil {
@@ -329,6 +338,12 @@ func (t *Troubleshooter) reply(ctx context.Context, tx pgx.Tx, a *subject, n *no
 	}
 	ended := !a.isFiring() && (again || n.state == stateFiring)
 	switch {
+	case gotWorse && !again:
+		return say("severity-"+a.severity, "The severity is "+a.severity+" now", integration.NoState)
+	case a.generation > flapping || a.generation == flapping && !again:
+		return nil
+	case a.generation == flapping:
+		return say("again", "It has fired "+times(flapping)+" now. From now on only the message itself changes", integration.NoState)
 	case ended && a.state == stateLost:
 		return say("lost", "Nobody reports this alert any more, so it isn't known whether it is over", integration.UnknownState)
 	case ended:
@@ -337,8 +352,6 @@ func (t *Troubleshooter) reply(ctx context.Context, tx pgx.Tx, a *subject, n *no
 		return nil
 	case again || n.state != stateFiring:
 		return say("again", "It fires again", integration.Firing)
-	case gotWorse:
-		return say("severity-"+a.severity, "The severity is "+a.severity+" now", integration.NoState)
 	case n.signals > 0 && a.signals >= 2*n.signals:
 		return say(fmt.Sprintf("signals-%d", a.signals), fmt.Sprintf("There are %d alerts in this group now", a.signals), integration.NoState)
 	}

@@ -15,7 +15,7 @@ Set `--public-url` of the server to the address of the UI, such as `https://sart
 > **Pod web-7c9d8b6f5-x2x4z crashes again and again** (firing, critical)
 >
 > **Likely cause:** Deployment web was changed (image of app web:v1 → web:v2) 4 minutes before the alert
-> - Since 3 minutes before the alert, containers fail again and again: Back-off restarting failed container app
+> - Containers fail again and again, first seen 3 minutes before the alert: Back-off restarting failed container app in pod web-7c9d8b6f5-x2x4z
 > - Containers were restarted 5 times around the alert
 >
 > Cluster: east · Workload: Deployment shop/web · Since: 2026-01-01 10:04 UTC
@@ -37,7 +37,7 @@ A change counts if it was at most 30 minutes before the alert. **Not everything 
 | Part | What |
 |------|------|
 | `changes` | What the agent recorded for the workload, and for ConfigMaps it uses, from 2 hours before the start to 15 minutes after it. At most 50, the nearest first |
-| `usage` | CPU and memory from an hour before to an hour after, restarts, OOM kills and throttling. From the metrics of the agent or the central ones |
+| `usage` | CPU and memory from an hour before to an hour after, restarts, OOM kills and throttling. From the metrics that also [recommendations](agent.md#recommendations) use, so it needs an Atelier, and `--enable-analysis` to ask an agent |
 | `sizing` | The last recommendation for the workload |
 | `sartorChanges` | Sartor's pull requests that are open, or went live within a day before. At most 5 |
 | `promotions` | Those of [Kargo](agent.md#kargo) for the workload |
@@ -51,6 +51,7 @@ Sartor collects it right away, again after 2 and 10 minutes, and when the hour a
 
 - **One for each alert and channel.** It waits for the evidence, but at most 20 seconds. After that, Sartor changes it.
 - **In the thread** of the message, people hear when the alert is over, fires again, gets a higher severity, isn't reported any more, or has at least twice as many alerts in its group. All else changes the message in silence.
+- **An alert that comes and goes** is heard of 4 times. After that, only the message itself changes, and in Teams there are no more messages until it was quiet for 30 minutes.
 - **Microsoft Teams** can't change messages and has no threads. There is one message when it fires and one when it is over.
 - **Many alerts at once:** after 20 alerts in 10 minutes for the same route and channel, all others are in one summary with the worst of them. It is updated every minute. When it calms down, new alerts have their own messages again.
 - **Old alerts:** nobody hears of an alert that ended more than 10 minutes before Sartor saw it.

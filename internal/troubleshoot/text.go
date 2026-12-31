@@ -164,7 +164,12 @@ func restartsOf(e *Evidence) string {
 
 // changeLines are the nearest changes, what changed before what failed.
 func changeLines(a *subject, e *Evidence) []integration.ChangeLine {
-	list := slices.Clone(e.Changes.Items)
+	list := slices.DeleteFunc(slices.Clone(e.Changes.Items), func(c clusterchanges.Change) bool {
+		// The rollout that follows from a change says nothing more.
+		return c.Kind == clusterchanges.Rollout && c.Reason == "Started" && slices.ContainsFunc(e.Changes.Items, func(o clusterchanges.Change) bool {
+			return o.Kind == clusterchanges.Spec && o.Object == c.Object && !onlyReplicas(&o) && o.At.Sub(c.At).Abs() < time.Minute
+		})
+	})
 	slices.SortStableFunc(list, func(x, y clusterchanges.Change) int {
 		return rank(&x) - rank(&y)
 	})
