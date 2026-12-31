@@ -549,3 +549,53 @@ func TestSwitch_AllInOne(t *testing.T) {
 		})
 	}
 }
+
+// TestRestored_Interrupted loses the connection to the database at every step of the
+// comparison after a restore.
+func TestRestored_Interrupted(t *testing.T) {
+	for n := 1; n <= 40; n += 3 {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			git := f.git()
+			east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+			server := f.server(f.db)
+			f.sync(server)
+			restore := f.backup()
+			stop := f.analyze(server)
+			f.waitForPR(east)
+			stop()
+			git.SetPRState(1, provider.StateClosed, false, engine.SartorIgnoreLabel)
+			restore()
+			east.Restored(t)
+			require.True(t, f.restoredProblem())
+			f.sync(server)
+
+			proxy := databasetest.NewProxy(t, f.url)
+			db := databasetest.Connect(t, proxy.URL)
+			_, err := db.Exec(t.Context(), "SELECT 1")
+			require.NoError(t, err)
+			proxy.CutAt(n)
+			time.AfterFunc(300*time.Millisecond, proxy.Restore)
+			later := f.server(db)
+			later.Now = func() time.Time { return time.Now().Add(7 * time.Hour) }
+			f.track(later)
+			f.analyze(later)
+			start := time.Now()
+			f.eventually(func() bool {
+				f.exec("UPDATE jobs SET run_at = now() WHERE failures > 0")
+				if time.Since(start) > 3*time.Second {
+					// Nobody knows of a lease whose answer was lost.
+					start = time.Now()
+					f.exec("UPDATE jobs SET leased_until = NULL, run_at = now()")
+				}
+				_ = server.syncJobs(t.Context())
+				s := f.status(east, "api")
+				return s != nil && s.Ignored && s.LastAnalysis != nil && !f.restoredProblem()
+			}, "it isn't compared")
+			assert.Equal(t, 1, git.Commits())
+			assert.Len(t, git.PullRequests(), 1)
+			assert.Equal(t, 1, f.count("changes"))
+		})
+	}
+}
