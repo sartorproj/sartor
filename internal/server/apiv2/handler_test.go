@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -33,6 +32,7 @@ import (
 
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
@@ -53,7 +53,7 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 6)
+	assert.Len(t, info.Missing, 7)
 	assert.Equal(t, Caller{Role: "admin"}, info.Caller)
 
 	var clusters ClusterList
@@ -137,6 +137,15 @@ func TestSpecification(t *testing.T) {
 	c.get("/analytics/top-gains", &gains)
 	assert.Equal(t, 20, gains.Limit)
 	assert.Equal(t, home, gains.ByCPU[0].Cluster)
+	var ended ChangeList
+	c.get("/changes?phase=verified&phase=closed", &ended)
+	require.Len(t, ended.Items, 2)
+	var one ChangeDetail
+	c.get("/changes/"+ended.Items[0].ID, &one)
+	assert.Equal(t, history.Verified, history.Phase(one.Phase))
+	assert.Equal(t, history.Verified, history.Phase(one.Events[len(one.Events)-1].Phase))
+	assert.Equal(t, "sartor", one.Events[0].Actor.Name)
+	c.problem("/changes/none", http.StatusNotFound, auth.CodeNotFound)
 	var verified VerifiedSavings
 	c.get("/analytics/verified-savings", &verified)
 	assert.Equal(t, 1, verified.Counts.Verified)
@@ -205,9 +214,9 @@ func TestSpecification(t *testing.T) {
 	assert.NotEmpty(t, now.Nodes)
 
 	for path, item := range c.spec.Paths.Map() {
-		// These need a database: see TestWebhooks.
-		if tag := slices.Collect(maps.Values(item.Operations()))[0].Tags[0]; tag != "audit" && tag != "webhooks" {
-			assert.True(t, c.answered[item.Get.OperationID], "%s was never asked for", path)
+		// The others need a database: see TestWebhooks and TestPolicies.
+		if op := item.Get; op != nil && !slices.Contains([]string{"audit", "webhooks", "policies"}, op.Tags[0]) {
+			assert.True(t, c.answered[op.OperationID], "%s was never asked for", path)
 		}
 	}
 }

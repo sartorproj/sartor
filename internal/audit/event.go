@@ -62,6 +62,12 @@ const (
 	WebhookCreate       Action = "webhook.create"
 	WebhookUpdate       Action = "webhook.update"
 	WebhookDelete       Action = "webhook.delete"
+	PolicyCreate        Action = "policy.create"
+	PolicyUpdate        Action = "policy.update"
+	PolicyDelete        Action = "policy.delete"
+	OverrideCreate      Action = "override.create"
+	OverrideUpdate      Action = "override.update"
+	OverrideDelete      Action = "override.delete"
 	// WebhookTest is only sent to the webhook that is tested.
 	WebhookTest Action = "webhook.test"
 
@@ -80,6 +86,7 @@ var Actions = []Action{
 	ClusterCreate, ClusterUpdate, ClusterRevoke, ClusterRemove, ClusterRegister, ClusterTokenCreate,
 	ArgoCDSync, ArgoCDRefresh, RecommendationApply,
 	WebhookCreate, WebhookUpdate, WebhookDelete, WebhookTest,
+	PolicyCreate, PolicyUpdate, PolicyDelete, OverrideCreate, OverrideUpdate, OverrideDelete,
 	ChangeOpened, ChangeReopened, ChangeMerged, ChangeClosed, ChangeVerified, ChangeRegressed, ChangeInconclusive,
 }
 
@@ -111,6 +118,7 @@ const (
 	TypeArgoCDApplication = "argocdApplication"
 	TypeChange            = "change"
 	TypeCluster           = "cluster"
+	TypePolicy            = "policy"
 	TypeWebhook           = "webhook"
 	TypeWorkload          = "workload"
 )

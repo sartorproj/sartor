@@ -51,6 +51,9 @@ type Keys struct {
 	Database *apikey.Store
 	// Required means that every request needs a key, even if there is none.
 	Required bool
+	// ByCluster is a path besides PathV2 that keys for some clusters can use,
+	// because its handler checks the cluster of everything. It can be empty.
+	ByCluster string
 }
 
 // Caller is who sent a request.
@@ -101,6 +104,8 @@ func (a Action) role() apikey.Role {
 type Object struct {
 	// Cluster is empty for what isn't in a single one.
 	Cluster string
+	// Namespace is that of a workload. No key is limited to namespaces yet.
+	Namespace string
 }
 
 // May tells whether the caller may do this. Everything that depends on who
@@ -110,6 +115,11 @@ func (c Caller) May(a Action, o Object) bool {
 		return false
 	}
 	return c.Role.Includes(a.role()) && (c.Clusters == nil || slices.Contains(c.Clusters, o.Cluster))
+}
+
+// MayInSome tells whether the caller may do this in at least one cluster.
+func (c Caller) MayInSome(a Action) bool {
+	return c.May(a, Object{}) || slices.ContainsFunc(c.Clusters, func(name string) bool { return c.May(a, Object{Cluster: name}) })
 }
 
 // refusal is why a request is refused.
@@ -173,7 +183,7 @@ func (k Keys) admit(r *http.Request) (Caller, *refusal) {
 			c.Role = c.Role.Weaker(limit)
 		}
 	}
-	if c.Clusters != nil && !isV2(r) {
+	if c.Clusters != nil && !isV2(r) && (k.ByCluster == "" || r.URL.Path != k.ByCluster) {
 		return c, &refusal{http.StatusForbidden, CodeForbidden,
 			"This API key is limited to some clusters and can only be used with " + PathV2}
 	}

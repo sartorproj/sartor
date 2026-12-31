@@ -139,6 +139,18 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	if t.Spec.WriteBack.IncludeInitContainers {
 		view.IncludeSidecars()
 	}
+	if e.Decide != nil {
+		decided, err := e.Decide(ctx, t, atelier, view.Object)
+		if err != nil {
+			logger.Error(err, "Failed to read the policies")
+			if ctx.Err() != nil {
+				return nil, &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, "the metrics backend took all the time there is for an analysis"}
+			}
+			return nil, &failure{ConditionTypeAnalyzed, "PoliciesUnreadable", fmt.Sprintf("the policies can't be read: %v", err)}
+		}
+		e.ApplyDecided(t, decided)
+		atelier = decided.Atelier
+	}
 	ownerTargeted := e.checkOwner(ctx, t, logger)
 	e.setWorkloadStatus(t, view)
 	e.setGitOpsStatus(ctx, t, atelier, target, view)
@@ -173,7 +185,7 @@ func (e *Engine) analyze(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		return nil, &failure{ConditionTypeAnalyzed, "CalculationError", err.Error()}
 	case err != nil:
 		logger.Error(err, "Failed to get container metrics")
-		return nil, &failure{ConditionTypeAnalyzed, "MetricsQueryError", err.Error()}
+		return nil, &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, err.Error()}
 	}
 	return &analyzed{settings: profile, input: input, windowFallback: windowFallback, Result: result}, nil
 }
@@ -196,6 +208,7 @@ func (e *Engine) recordAnalysis(ctx context.Context, t *autoscalingv1alpha1.Tail
 	t.Status.ObservedGeneration = t.Generation
 	t.Status.ConsecutiveFailures = 0
 	e.verifyChanges(ctx, c.metrics, t, a.input, logger)
+	t.Status.NextAnalysisTime = nil
 	t.Status.NextAnalysisTime = &metav1.Time{Time: e.nextAnalysisAt(t)}
 	switch {
 	case a.settings.fallback != "":
@@ -241,6 +254,12 @@ func (e *Engine) decide(t *autoscalingv1alpha1.Tailoring, c *collected, a *analy
 		return decision{
 			status: metav1.ConditionTrue, reason: "Paused", message: "Tailoring is paused, recommendations calculated but no Cut created",
 			log: "Tailoring is paused, skipping Cut creation",
+		}
+	}
+	if b := e.blocked(); b != nil {
+		return decision{
+			status: metav1.ConditionTrue, reason: b.Reason, message: b.Message,
+			log: "Nothing is written to Git", details: []any{"reason", b.Reason, "message", b.Message},
 		}
 	}
 	if reason, message := withheld(c.target, c.ownerTargeted); reason != "" {

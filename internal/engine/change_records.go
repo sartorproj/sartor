@@ -40,6 +40,7 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 	record := findChange(s.Changes, result.PR.Number, result.PR.URL)
 	if record == nil {
 		record = addChange(s, autoscalingv1alpha1.ChangeRecord{
+			ID:        result.ChangeID,
 			Target:    req.Workload.DeepCopy(),
 			Provider:  req.Provider,
 			PRNumber:  result.PR.Number,

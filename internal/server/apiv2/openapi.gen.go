@@ -18,6 +18,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
@@ -93,6 +94,48 @@ func (e AutoscalerFilter) Valid() bool {
 	case None:
 		return true
 	case VPA:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ChangePhase.
+const (
+	PhaseClosed       ChangePhase = "closed"
+	PhaseIgnored      ChangePhase = "ignored"
+	PhaseInconclusive ChangePhase = "inconclusive"
+	PhaseMerged       ChangePhase = "merged"
+	PhaseOpened       ChangePhase = "opened"
+	PhaseProposed     ChangePhase = "proposed"
+	PhaseRegressed    ChangePhase = "regressed"
+	PhaseRolledOut    ChangePhase = "rolledOut"
+	PhaseVerified     ChangePhase = "verified"
+	PhaseWithdrawn    ChangePhase = "withdrawn"
+)
+
+// Valid indicates whether the value is a known member of the ChangePhase enum.
+func (e ChangePhase) Valid() bool {
+	switch e {
+	case PhaseClosed:
+		return true
+	case PhaseIgnored:
+		return true
+	case PhaseInconclusive:
+		return true
+	case PhaseMerged:
+		return true
+	case PhaseOpened:
+		return true
+	case PhaseProposed:
+		return true
+	case PhaseRegressed:
+		return true
+	case PhaseRolledOut:
+		return true
+	case PhaseVerified:
+		return true
+	case PhaseWithdrawn:
 		return true
 	default:
 		return false
@@ -189,6 +232,27 @@ func (e DiscoveryState) Valid() bool {
 	}
 }
 
+// Defines values for MetricsSource.
+const (
+	MetricsAgent   MetricsSource = "agent"
+	MetricsAuto    MetricsSource = "auto"
+	MetricsCentral MetricsSource = "central"
+)
+
+// Valid indicates whether the value is a known member of the MetricsSource enum.
+func (e MetricsSource) Valid() bool {
+	switch e {
+	case MetricsAgent:
+		return true
+	case MetricsAuto:
+		return true
+	case MetricsCentral:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Resource.
 const (
 	ResourceCPU    Resource = "cpu"
@@ -261,6 +325,51 @@ func (e FleetWindow) Valid() bool {
 	case N336H:
 		return true
 	case N720H:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListChangesParamsPhase.
+const (
+	AnyPhase         ListChangesParamsPhase = "all"
+	OnlyClosed       ListChangesParamsPhase = "closed"
+	OnlyIgnored      ListChangesParamsPhase = "ignored"
+	OnlyInconclusive ListChangesParamsPhase = "inconclusive"
+	OnlyMerged       ListChangesParamsPhase = "merged"
+	OnlyOpened       ListChangesParamsPhase = "opened"
+	OnlyProposed     ListChangesParamsPhase = "proposed"
+	OnlyRegressed    ListChangesParamsPhase = "regressed"
+	OnlyRolledOut    ListChangesParamsPhase = "rolledOut"
+	OnlyVerified     ListChangesParamsPhase = "verified"
+	OnlyWithdrawn    ListChangesParamsPhase = "withdrawn"
+)
+
+// Valid indicates whether the value is a known member of the ListChangesParamsPhase enum.
+func (e ListChangesParamsPhase) Valid() bool {
+	switch e {
+	case AnyPhase:
+		return true
+	case OnlyClosed:
+		return true
+	case OnlyIgnored:
+		return true
+	case OnlyInconclusive:
+		return true
+	case OnlyMerged:
+		return true
+	case OnlyOpened:
+		return true
+	case OnlyProposed:
+		return true
+	case OnlyRegressed:
+		return true
+	case OnlyRolledOut:
+		return true
+	case OnlyVerified:
+		return true
+	case OnlyWithdrawn:
 		return true
 	default:
 		return false
@@ -480,7 +589,8 @@ type Caller struct {
 	Role string `json:"role"`
 }
 
-// Change defines model for Change.
+// Change A change of the requests and limits of a workload in Git, usually a pull or
+// merge request. `number`, `url` and `state` are absent until that exists.
 type Change struct {
 	// Baseline The signals of the containers before the change, to compare with those in `verification`.
 	Baseline *[]ContainerSignals `json:"baseline,omitempty"`
@@ -489,30 +599,139 @@ type Change struct {
 	BaselineWindow *string `json:"baselineWindow,omitempty"`
 
 	// Before The resources before the change.
-	Before           []NamedResources `json:"before"`
-	CreatedAt        time.Time        `json:"createdAt"`
-	ID               string           `json:"id"`
-	MergeCommit      *string          `json:"mergeCommit,omitempty"`
-	MergedAt         *time.Time       `json:"mergedAt,omitempty"`
-	Number           int              `json:"number"`
-	PodSecondsPerDay *int64           `json:"podSecondsPerDay,omitempty"`
+	Before      []NamedResources `json:"before"`
+	CreatedAt   time.Time        `json:"createdAt"`
+	ID          string           `json:"id"`
+	MergeCommit *string          `json:"mergeCommit,omitempty"`
+	MergedAt    *time.Time       `json:"mergedAt,omitempty"`
+	Number      *int             `json:"number,omitempty"`
+
+	// Phase How far a change is.
+	//
+	// - `proposed`: There is no pull request yet. `waitingFor` says why.
+	// - `opened`: The pull request is open.
+	// - `merged`: The new values aren't in the cluster yet.
+	// - `rolledOut`: The pods have the new values, and Sartor watches them.
+	// - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
+	//   when the values never arrived.
+	// - `closed`, `ignored`: The pull request was closed without merging it.
+	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
+	// - `withdrawn`: The change was given up before there was a pull request.
+	//
+	// There can be others, for example between `proposed` and `opened`.
+	Phase            ChangePhase `json:"phase"`
+	PodSecondsPerDay *int64      `json:"podSecondsPerDay,omitempty"`
 
 	// Provider The Git provider, such as `github` or `gitlab`.
 	Provider *string `json:"provider,omitempty"`
 	Replicas *int32  `json:"replicas,omitempty"`
 
+	// RequestedBy Who did it, as they were called at that time.
+	RequestedBy *AuditActor `json:"requestedBy,omitempty"`
+
 	// RolledOutAt When the new values were first seen in the cluster.
 	RolledOutAt *time.Time   `json:"rolledOutAt,omitempty"`
-	State       ChangeState  `json:"state"`
-	Tailoring   TailoringRef `json:"tailoring"`
-	URL         *string      `json:"url,omitempty"`
+	State       *ChangeState `json:"state,omitempty"`
+
+	// Tailoring Absent when the workload has none.
+	Tailoring *TailoringRef `json:"tailoring,omitempty"`
+	URL       *string       `json:"url,omitempty"`
 
 	// Verification What was seen after the rollout, as in `status.changes` of the Tailoring.
 	Verification *autoscalingv1alpha1.ChangeVerification `json:"verification,omitempty"`
-	Workload     WorkloadIdentity                        `json:"workload"`
+
+	// WaitingFor What the change waits for, if Sartor can't go on at the moment.
+	WaitingFor *ChangeWait      `json:"waitingFor,omitempty"`
+	Workload   WorkloadIdentity `json:"workload"`
 
 	// Written The resources that Sartor wrote.
 	Written []NamedResources `json:"written"`
+}
+
+// ChangeDetail defines model for ChangeDetail.
+type ChangeDetail struct {
+	// Baseline The signals of the containers before the change, to compare with those in `verification`.
+	Baseline *[]ContainerSignals `json:"baseline,omitempty"`
+
+	// BaselineWindow The time that `baseline` covers, as a Go duration.
+	BaselineWindow *string `json:"baselineWindow,omitempty"`
+
+	// Before The resources before the change.
+	Before    []NamedResources `json:"before"`
+	CreatedAt time.Time        `json:"createdAt"`
+
+	// Events What happened to it, the oldest first. `closed`, `ignored` and an
+	// `opened` after them have the time when Sartor noticed it, and are
+	// missing without a database or if that was before it had audit events.
+	Events      []ChangeEvent `json:"events"`
+	ID          string        `json:"id"`
+	MergeCommit *string       `json:"mergeCommit,omitempty"`
+	MergedAt    *time.Time    `json:"mergedAt,omitempty"`
+	Number      *int          `json:"number,omitempty"`
+
+	// Phase How far a change is.
+	//
+	// - `proposed`: There is no pull request yet. `waitingFor` says why.
+	// - `opened`: The pull request is open.
+	// - `merged`: The new values aren't in the cluster yet.
+	// - `rolledOut`: The pods have the new values, and Sartor watches them.
+	// - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
+	//   when the values never arrived.
+	// - `closed`, `ignored`: The pull request was closed without merging it.
+	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
+	// - `withdrawn`: The change was given up before there was a pull request.
+	//
+	// There can be others, for example between `proposed` and `opened`.
+	Phase            ChangePhase `json:"phase"`
+	PodSecondsPerDay *int64      `json:"podSecondsPerDay,omitempty"`
+
+	// Provider The Git provider, such as `github` or `gitlab`.
+	Provider *string `json:"provider,omitempty"`
+	Replicas *int32  `json:"replicas,omitempty"`
+
+	// RequestedBy Who did it, as they were called at that time.
+	RequestedBy *AuditActor `json:"requestedBy,omitempty"`
+
+	// RolledOutAt When the new values were first seen in the cluster.
+	RolledOutAt *time.Time   `json:"rolledOutAt,omitempty"`
+	State       *ChangeState `json:"state,omitempty"`
+
+	// Tailoring Absent when the workload has none.
+	Tailoring *TailoringRef `json:"tailoring,omitempty"`
+	URL       *string       `json:"url,omitempty"`
+
+	// Verification What was seen after the rollout, as in `status.changes` of the Tailoring.
+	Verification *autoscalingv1alpha1.ChangeVerification `json:"verification,omitempty"`
+
+	// WaitingFor What the change waits for, if Sartor can't go on at the moment.
+	WaitingFor *ChangeWait      `json:"waitingFor,omitempty"`
+	Workload   WorkloadIdentity `json:"workload"`
+
+	// Written The resources that Sartor wrote.
+	Written []NamedResources `json:"written"`
+}
+
+// ChangeEvent defines model for ChangeEvent.
+type ChangeEvent struct {
+	// Actor Who did it, as they were called at that time.
+	Actor   AuditActor `json:"actor"`
+	Message *string    `json:"message,omitempty"`
+
+	// Phase How far a change is.
+	//
+	// - `proposed`: There is no pull request yet. `waitingFor` says why.
+	// - `opened`: The pull request is open.
+	// - `merged`: The new values aren't in the cluster yet.
+	// - `rolledOut`: The pods have the new values, and Sartor watches them.
+	// - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
+	//   when the values never arrived.
+	// - `closed`, `ignored`: The pull request was closed without merging it.
+	//   `ignored` when it has the label `sartor-ignore`, so there won't be another.
+	// - `withdrawn`: The change was given up before there was a pull request.
+	//
+	// There can be others, for example between `proposed` and `opened`.
+	Phase ChangePhase `json:"phase"`
+	Time  time.Time   `json:"time"`
 }
 
 // ChangeList defines model for ChangeList.
@@ -521,10 +740,43 @@ type ChangeList struct {
 
 	// NextPageToken Absent on the last page.
 	NextPageToken *string `json:"nextPageToken,omitempty"`
+
+	// Phases How many of them are in each phase. Phases without any are left out.
+	Phases map[string]int `json:"phases"`
+
+	// Total How many changes match on all pages.
+	Total int `json:"total"`
 }
+
+// ChangePhase How far a change is.
+//
+//   - `proposed`: There is no pull request yet. `waitingFor` says why.
+//   - `opened`: The pull request is open.
+//   - `merged`: The new values aren't in the cluster yet.
+//   - `rolledOut`: The pods have the new values, and Sartor watches them.
+//   - `verified`, `regressed`, `inconclusive`: What it saw. `inconclusive` also
+//     when the values never arrived.
+//   - `closed`, `ignored`: The pull request was closed without merging it.
+//     `ignored` when it has the label `sartor-ignore`, so there won't be another.
+//   - `withdrawn`: The change was given up before there was a pull request.
+//
+// There can be others, for example between `proposed` and `opened`.
+type ChangePhase string
 
 // ChangeState defines model for ChangeState.
 type ChangeState string
+
+// ChangeWait What the change waits for, if Sartor can't go on at the moment.
+type ChangeWait struct {
+	// Code `gitRateLimit`, `gitUnavailable`, `gitRefused`, `clusterUnavailable`, or
+	// `controllerPullRequest` while one that a controller opened is still
+	// open. There can be others.
+	Code    string `json:"code"`
+	Message string `json:"message"`
+
+	// Until When Sartor tries again, if that is known.
+	Until *time.Time `json:"until,omitempty"`
+}
 
 // Cluster defines model for Cluster.
 type Cluster struct {
@@ -593,6 +845,29 @@ type ClusterList struct {
 	// AgentsUnavailable True while the database is not available. Then no cluster has `agent`, and those without a workload with a Tailoring are missing. `GET /clusters/{cluster}` answers with `database_unavailable` meanwhile.
 	AgentsUnavailable *bool     `json:"agentsUnavailable,omitempty"`
 	Items             []Cluster `json:"items"`
+}
+
+// ClusterRegistration defines model for ClusterRegistration.
+type ClusterRegistration struct {
+	// CaHash The hash of the server's certificate authority, which the agent checks.
+	CaHash  string `json:"caHash"`
+	Cluster string `json:"cluster"`
+
+	// Commands What to run in the new cluster, in this order. They contain the token.
+	Commands []InstallCommand `json:"commands"`
+
+	// Servers The addresses for `--server` of the agent. Empty when the server wasn't told its own.
+	Servers []string `json:"servers"`
+
+	// Token The bootstrap token. It works once, and can't be shown again.
+	Token          string    `json:"token"`
+	TokenExpiresAt time.Time `json:"tokenExpiresAt"`
+}
+
+// InstallCommand defines model for ClusterRegistration.commands.
+type InstallCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
 }
 
 // Condition defines model for Condition.
@@ -804,6 +1079,55 @@ type DiscoveryState string
 // confidence is low are in `lowConfidence` only.
 type DiscoveryTotals = scan.Totals
 
+// EffectiveSetting defines model for EffectiveSetting.
+type EffectiveSetting = policies.Setting
+
+// EffectiveSettings defines model for EffectiveSettings.
+type EffectiveSettings struct {
+	// Guardrails The guardrails that apply, sorted by name. `overrode` has those that are less strict.
+	Guardrails []EffectiveSetting `json:"guardrails"`
+
+	// Policies The policies that apply to the workload, the highest priority first.
+	Policies []AppliedPolicy `json:"policies"`
+
+	// Settings All settings that have a value, sorted by name.
+	Settings []EffectiveSetting `json:"settings"`
+
+	// Tailoring The Tailoring that decides. Absent when the workload has none.
+	Tailoring *TailoringRef    `json:"tailoring,omitempty"`
+	Workload  WorkloadIdentity `json:"workload"`
+
+	// Writes Whether Sartor opens pull requests for the workload.
+	Writes EffectiveWrites `json:"writes"`
+}
+
+// AppliedPolicy defines model for EffectiveSettings.policies.
+type AppliedPolicy struct {
+	// Mode `recommend` never writes to Git, `write` opens pull requests. Of several
+	// policies, the one with the highest priority that has a mode decides.
+	// `write` can't turn on what a Tailoring, an override, or an annotation of
+	// the workload turned off.
+	// So `recommend` in a policy with a lower priority doesn't protect a workload.
+	Mode     *PolicyMode `json:"mode,omitempty"`
+	Name     string      `json:"name"`
+	Priority int32       `json:"priority"`
+}
+
+// EffectiveWrites Whether Sartor opens pull requests for the workload.
+type EffectiveWrites struct {
+	// BlockedBy Everything that stops them. Empty when they are enabled.
+	BlockedBy []policies.Block `json:"blockedBy"`
+	Enabled   bool             `json:"enabled"`
+
+	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
+	// of a Tailoring. An override can only have it for a workload without a
+	// Tailoring. The repository is without credentials.
+	WriteBack *WriteBack `json:"writeBack,omitempty"`
+
+	// WriteBackSource Where a value comes from.
+	WriteBackSource *SettingSource `json:"writeBackSource,omitempty"`
+}
+
 // EstimatedSaving The current requests minus the recommended ones, for all replicas. Negative when they go up.
 type EstimatedSaving = service.EstimatedSaving
 
@@ -861,6 +1185,10 @@ type Forecast = service.ForecastResponse
 // GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 type GitOps = autoscalingv1alpha1.GitOpsStatus
 
+// Guardrails Limits for what Sartor recommends and writes. Those of all matching policies
+// apply, whatever their priority, and a Tailoring can't loosen them.
+type Guardrails = policies.Guardrails
+
 // History defines model for History.
 type History struct {
 	Items    []HistoryPoint   `json:"items"`
@@ -880,9 +1208,14 @@ type Integration struct {
 	URL *string `json:"url,omitempty"`
 }
 
+// MetricsSource Where the usage of the workloads is read from: from a metrics backend in the
+// cluster through its `agent`, or from the `central` one of the Atelier. `auto`
+// takes the agent if it has a backend.
+type MetricsSource string
+
 // MissingFeature defines model for MissingFeature.
 type MissingFeature struct {
-	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents` or `webhooks`.
+	// Feature `apiKeys`, `longHistory`, `agents`, `discovery`, `auditEvents`, `webhooks`, `policies` or `gitWriteback`.
 	Feature string `json:"feature"`
 	Reason  string `json:"reason"`
 }
@@ -897,12 +1230,197 @@ type NamespaceCost struct {
 	Name      string          `json:"name"`
 }
 
+// NewBootstrapToken defines model for NewBootstrapToken.
+type NewBootstrapToken struct {
+	// Replaces Whether another cluster may take the place of the one that has the name now, for example after it was built again.
+	Replaces *bool `json:"replaces,omitempty"`
+
+	// TokenMinutes For how many minutes the token can be used.
+	TokenMinutes *TokenMinutes `json:"tokenMinutes,omitempty"`
+}
+
+// NewCluster defines model for NewCluster.
+type NewCluster struct {
+	// MetricsLabel The value of the cluster label in the central metrics, if it isn't the name.
+	MetricsLabel *string `json:"metricsLabel,omitempty"`
+
+	// MetricsSource Where the usage of the workloads is read from: from a metrics backend in the
+	// cluster through its `agent`, or from the `central` one of the Atelier. `auto`
+	// takes the agent if it has a backend.
+	MetricsSource *MetricsSource `json:"metricsSource,omitempty"`
+
+	// Name How Sartor calls the cluster. It can't be changed. At most 63 lower case
+	// letters, digits, `-` and `.`, beginning and ending with a letter or digit.
+	// A cluster that Sartor already knows, for example from a Tailoring, keeps
+	// its name, whatever that is. If your metrics have a cluster label with
+	// another value, set `metricsLabel`.
+	Name string `json:"name"`
+
+	// TokenMinutes For how many minutes the token can be used.
+	TokenMinutes *TokenMinutes `json:"tokenMinutes,omitempty"`
+}
+
 // NodeCost defines model for NodeCost.
 type NodeCost struct {
 	Capacity ResourceAmounts `json:"capacity"`
 	Hourly   float64         `json:"hourly"`
 	Name     string          `json:"name"`
 }
+
+// Override defines model for Override.
+type Override struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// CreatedBy Who did it, as they were called at that time.
+	CreatedBy AuditActor `json:"createdBy"`
+
+	// Paused True for no pull requests. False doesn't turn on what something else turned off.
+	Paused bool `json:"paused"`
+
+	// Reason Why the workload is different, for those who read it later.
+	Reason *string `json:"reason,omitempty"`
+
+	// Revision The number in the `ETag`.
+	Revision int64 `json:"revision"`
+
+	// Settings How to size a workload. What is left out is decided by the next policy, or the Atelier.
+	Settings  SizingSettings `json:"settings"`
+	UpdatedAt time.Time      `json:"updatedAt"`
+
+	// UpdatedBy Who did it, as they were called at that time.
+	UpdatedBy AuditActor       `json:"updatedBy"`
+	Workload  WorkloadIdentity `json:"workload"`
+
+	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
+	// of a Tailoring. An override can only have it for a workload without a
+	// Tailoring. The repository is without credentials.
+	WriteBack *WriteBack `json:"writeBack,omitempty"`
+}
+
+// OverrideInput defines model for OverrideInput.
+type OverrideInput = policies.OverrideContent
+
+// OverrideList defines model for OverrideList.
+type OverrideList struct {
+	Items []Override `json:"items"`
+
+	// NextPageToken Absent on the last page.
+	NextPageToken *string `json:"nextPageToken,omitempty"`
+}
+
+// OverridePreview defines model for OverridePreview.
+type OverridePreview struct {
+	// Changes The settings that would change, sorted by name.
+	Changes  []SettingChange  `json:"changes"`
+	Workload WorkloadIdentity `json:"workload"`
+}
+
+// OverridePreviewInput defines model for OverridePreviewInput.
+type OverridePreviewInput struct {
+	// Override What it would be. Leave it out to see what happens without the override.
+	Override *OverrideInput `json:"override,omitempty"`
+}
+
+// Policy defines model for Policy.
+type Policy struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// CreatedBy Who did it, as they were called at that time.
+	CreatedBy   AuditActor `json:"createdBy"`
+	Description *string    `json:"description,omitempty"`
+
+	// Enabled A policy that isn't enabled does nothing.
+	Enabled bool `json:"enabled"`
+
+	// Guardrails Limits for what Sartor recommends and writes. Those of all matching policies
+	// apply, whatever their priority, and a Tailoring can't loosen them.
+	Guardrails Guardrails `json:"guardrails"`
+
+	// Matching How many workloads the policy selects in the clusters that the caller
+	// can see, whether it is enabled or not. Only in the list.
+	Matching *int `json:"matching,omitempty"`
+
+	// Mode `recommend` never writes to Git, `write` opens pull requests. Of several
+	// policies, the one with the highest priority that has a mode decides.
+	// `write` can't turn on what a Tailoring, an override, or an annotation of
+	// the workload turned off.
+	// So `recommend` in a policy with a lower priority doesn't protect a workload.
+	Mode *PolicyMode `json:"mode,omitempty"`
+	Name string      `json:"name"`
+
+	// Preset A name from `/policy-presets`. It has the settings and guardrails that
+	// the policy leaves out.
+	Preset *string `json:"preset,omitempty"`
+
+	// Priority The highest one wins. Each policy has another one.
+	Priority int32 `json:"priority"`
+
+	// Revision The number in the `ETag`.
+	Revision int64 `json:"revision"`
+
+	// Scope The workloads that match any of `include` and none of `exclude`.
+	Scope PolicyScope `json:"scope"`
+
+	// Settings How to size a workload. What is left out is decided by the next policy, or the Atelier.
+	Settings  SizingSettings `json:"settings"`
+	UpdatedAt time.Time      `json:"updatedAt"`
+
+	// UpdatedBy Who did it, as they were called at that time.
+	UpdatedBy AuditActor `json:"updatedBy"`
+}
+
+// PolicyInput defines model for PolicyInput.
+type PolicyInput = policies.Content
+
+// PolicyList defines model for PolicyList.
+type PolicyList struct {
+	Items []Policy `json:"items"`
+}
+
+// PolicyMode `recommend` never writes to Git, `write` opens pull requests. Of several
+// policies, the one with the highest priority that has a mode decides.
+// `write` can't turn on what a Tailoring, an override, or an annotation of
+// the workload turned off.
+// So `recommend` in a policy with a lower priority doesn't protect a workload.
+type PolicyMode = policies.Mode
+
+// PolicyPreset defines model for PolicyPreset.
+type PolicyPreset = policies.Preset
+
+// PolicyPresetList defines model for PolicyPresetList.
+type PolicyPresetList struct {
+	Items []PolicyPreset `json:"items"`
+}
+
+// PolicyPreview defines model for PolicyPreview.
+type PolicyPreview struct {
+	// Changed How many workloads would get other settings, also those it no longer applies to.
+	Changed int `json:"changed"`
+
+	// Items The first 200 workloads that would change, sorted by workload.
+	Items []PolicyPreviewItem `json:"items"`
+
+	// Matching How many workloads the policy would apply to.
+	Matching int `json:"matching"`
+}
+
+// PolicyPreviewItem defines model for PolicyPreview.items.
+type PolicyPreviewItem struct {
+	Changes  []SettingChange  `json:"changes"`
+	Workload WorkloadIdentity `json:"workload"`
+}
+
+// PolicyPreviewInput defines model for PolicyPreviewInput.
+type PolicyPreviewInput struct {
+	// Name The policy to create, replace or delete.
+	Name string `json:"name"`
+
+	// Policy What it would be. Leave it out to see what happens without the policy.
+	Policy *PolicyInput `json:"policy,omitempty"`
+}
+
+// PolicyScope The workloads that match any of `include` and none of `exclude`.
+type PolicyScope = policies.Scope
 
 // Pricing The prices of the Atelier. Absent when it sets none.
 type Pricing = service.SavingsPricing
@@ -944,7 +1462,10 @@ type Recommendation struct {
 	Explanation          *autoscalingv1alpha1.RecommendationExplanation `json:"explanation,omitempty"`
 	NotApplicableMessage *string                                        `json:"notApplicableMessage,omitempty"`
 
-	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster, which doesn't write to Git yet.
+	// NotApplicableReason Such as `paused`, or `recommendOnly` when the server analyzes the cluster and
+	// doesn't write to Git. What stopped the last analysis from writing is also
+	// here: `optedOut`, `guardrailConflict`, `namespaceUnknown`, `superseded` or
+	// `controllerPullRequest`.
 	NotApplicableReason *string `json:"notApplicableReason,omitempty"`
 
 	// PullRequest The last pull or merge request for the workload.
@@ -962,6 +1483,9 @@ type Recommendation struct {
 	Usage    *[]ContainerUsage `json:"usage,omitempty"`
 	Workload WorkloadIdentity  `json:"workload"`
 }
+
+// RecommendationPolicy As `spec.recommendationPolicy` of a Tailoring. Each value is decided on its own.
+type RecommendationPolicy = policies.RecommendationPolicy
 
 // Resource defines model for Resource.
 type Resource string
@@ -1008,6 +1532,15 @@ type ServerInfo struct {
 	Missing []MissingFeature `json:"missing"`
 	Version string           `json:"version"`
 }
+
+// SettingChange defines model for SettingChange.
+type SettingChange = policies.Difference
+
+// SettingSource Where a value comes from.
+type SettingSource = policies.Source
+
+// SettingValue defines model for SettingValue.
+type SettingValue = policies.Value
 
 // Settings defines model for Settings.
 type Settings struct {
@@ -1064,6 +1597,9 @@ type Signals struct {
 	OomKills *int32 `json:"oomKills,omitempty"`
 }
 
+// SizingSettings How to size a workload. What is left out is decided by the next policy, or the Atelier.
+type SizingSettings = policies.Settings
+
 // SkippedWorkload defines model for SkippedWorkload.
 type SkippedWorkload struct {
 	Message *string `json:"message,omitempty"`
@@ -1113,6 +1649,9 @@ type StrategyList struct {
 
 // TailoringRef defines model for TailoringRef.
 type TailoringRef = service.TailoringRef
+
+// TokenMinutes For how many minutes the token can be used.
+type TokenMinutes = int
 
 // TopGains defines model for TopGains.
 type TopGains = service.TopGainsReport
@@ -1369,7 +1908,9 @@ type WorkloadDetail struct {
 	// TargetFound Whether the last analysis found the workload. Absent before that.
 	TargetFound *bool `json:"targetFound,omitempty"`
 
-	// WriteBack Where the values are in Git, as in `spec.writeBack` of the Tailoring. The repository is without credentials.
+	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
+	// of a Tailoring. An override can only have it for a workload without a
+	// Tailoring. The repository is without credentials.
 	WriteBack *WriteBack `json:"writeBack,omitempty"`
 }
 
@@ -1428,7 +1969,13 @@ type WorkloadSavings struct {
 	Memory *WorkloadMemory `json:"memory,omitempty"`
 }
 
-// WriteBack Where the values are in Git, as in `spec.writeBack` of the Tailoring. The repository is without credentials.
+// WorkloadSelector Workloads that match all of these. In names, `*` stands for any characters,
+// and what is left out matches everything.
+type WorkloadSelector = policies.Selector
+
+// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
+// of a Tailoring. An override can only have it for a workload without a
+// Tailoring. The repository is without credentials.
 type WriteBack = autoscalingv1alpha1.WriteBackConfig
 
 // ClusterFilter defines model for ClusterFilter.
@@ -1442,6 +1989,12 @@ type ComponentQuery = string
 
 // ContainerQuery defines model for ContainerQuery.
 type ContainerQuery = string
+
+// IfMatch defines model for IfMatch.
+type IfMatch = string
+
+// IfNoneMatch defines model for IfNoneMatch.
+type IfNoneMatch = string
 
 // KindFilter defines model for KindFilter.
 type KindFilter = []string
@@ -1463,6 +2016,9 @@ type PageSize = int
 
 // PageToken defines model for PageToken.
 type PageToken = string
+
+// PolicyPath defines model for PolicyPath.
+type PolicyPath = string
 
 // ResourceQuery defines model for ResourceQuery.
 type ResourceQuery = Resource
@@ -1550,15 +2106,33 @@ type ListChangesParams struct {
 	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 	State     *ChangeState    `form:"state,omitempty" json:"state,omitempty"`
-	PageSize  *PageSize       `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// Phase How far the change is. Can be repeated. `all` is for every phase.
+	Phase *[]ListChangesParamsPhase `form:"phase,omitempty" json:"phase,omitempty"`
+
+	// Since Only changes created at this time or later.
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+
+	// Before Only changes created before this time.
+	Before   *time.Time `form:"before,omitempty" json:"before,omitempty"`
+	PageSize *PageSize  `form:"pageSize,omitempty" json:"pageSize,omitempty"`
 
 	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
 	// have to be the same as there.
 	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
 }
 
+// ListChangesParamsPhase defines parameters for ListChanges.
+type ListChangesParamsPhase string
+
 // GetWorkloadParams defines parameters for GetWorkload.
 type GetWorkloadParams struct {
+	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
+}
+
+// GetEffectiveSettingsParams defines parameters for GetEffectiveSettings.
+type GetEffectiveSettingsParams struct {
 	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
 	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
 }
@@ -1607,6 +2181,39 @@ type GetMetricsParams struct {
 
 // Aggregation defines parameters for GetMetrics.
 type Aggregation string
+
+// DeleteOverrideParams defines parameters for DeleteOverride.
+type DeleteOverrideParams struct {
+	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
+
+	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
+	IfMatch *IfMatch `json:"If-Match,omitempty"`
+}
+
+// GetOverrideParams defines parameters for GetOverride.
+type GetOverrideParams struct {
+	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
+}
+
+// PutOverrideParams defines parameters for PutOverride.
+type PutOverrideParams struct {
+	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
+
+	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
+	IfMatch *IfMatch `json:"If-Match,omitempty"`
+
+	// IfNoneMatch Only `*`, which creates something new, and is answered with `412` if it exists.
+	IfNoneMatch *IfNoneMatch `json:"If-None-Match,omitempty"`
+}
+
+// PreviewOverrideParams defines parameters for PreviewOverride.
+type PreviewOverrideParams struct {
+	// Component The part of the workload, for kinds with several. Needed when Sartor sizes more than one.
+	Component *ComponentQuery `form:"component,omitempty" json:"component,omitempty"`
+}
 
 // GetRecommendationParams defines parameters for GetRecommendation.
 type GetRecommendationParams struct {
@@ -1688,6 +2295,35 @@ type ListFitProfilesParams struct {
 	Namespace *[]string `form:"namespace,omitempty" json:"namespace,omitempty"`
 }
 
+// ListOverridesParams defines parameters for ListOverrides.
+type ListOverridesParams struct {
+	// Cluster Only workloads in this cluster. Can be repeated.
+	Cluster *ClusterFilter `form:"cluster,omitempty" json:"cluster,omitempty"`
+
+	// Namespace Only workloads in this namespace. Can be repeated.
+	Namespace *NamespaceFilter `form:"namespace,omitempty" json:"namespace,omitempty"`
+	PageSize  *PageSize        `form:"pageSize,omitempty" json:"pageSize,omitempty"`
+
+	// PageToken `nextPageToken` of the page before. All other parameters except `pageSize`
+	// have to be the same as there.
+	PageToken *PageToken `form:"pageToken,omitempty" json:"pageToken,omitempty"`
+}
+
+// DeletePolicyParams defines parameters for DeletePolicy.
+type DeletePolicyParams struct {
+	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
+	IfMatch *IfMatch `json:"If-Match,omitempty"`
+}
+
+// PutPolicyParams defines parameters for PutPolicy.
+type PutPolicyParams struct {
+	// IfMatch The `ETag` of what to change. If it is another one by now, nothing is changed.
+	IfMatch *IfMatch `json:"If-Match,omitempty"`
+
+	// IfNoneMatch Only `*`, which creates something new, and is answered with `412` if it exists.
+	IfNoneMatch *IfNoneMatch `json:"If-None-Match,omitempty"`
+}
+
 // PutWebhookParams defines parameters for PutWebhook.
 type PutWebhookParams struct {
 	// IfMatch The `ETag` of the webhook to change. If it is another one by now, nothing is changed.
@@ -1747,6 +2383,24 @@ type WorkloadSort string
 // SortOrder defines parameters for ListWorkloads.
 type SortOrder string
 
+// CreateClusterJSONRequestBody defines body for CreateCluster for application/json ContentType.
+type CreateClusterJSONRequestBody = NewCluster
+
+// CreateBootstrapTokenJSONRequestBody defines body for CreateBootstrapToken for application/json ContentType.
+type CreateBootstrapTokenJSONRequestBody = NewBootstrapToken
+
+// PutOverrideJSONRequestBody defines body for PutOverride for application/json ContentType.
+type PutOverrideJSONRequestBody = OverrideInput
+
+// PreviewOverrideJSONRequestBody defines body for PreviewOverride for application/json ContentType.
+type PreviewOverrideJSONRequestBody = OverridePreviewInput
+
+// PutPolicyJSONRequestBody defines body for PutPolicy for application/json ContentType.
+type PutPolicyJSONRequestBody = PolicyInput
+
+// PreviewPolicyJSONRequestBody defines body for PreviewPolicy for application/json ContentType.
+type PreviewPolicyJSONRequestBody = PolicyPreviewInput
+
 // PutWebhookJSONRequestBody defines body for PutWebhook for application/json ContentType.
 type PutWebhookJSONRequestBody = WebhookSettings
 
@@ -1770,18 +2424,30 @@ type ServerInterface interface {
 	// ListChanges The pull and merge requests that Sartor opened
 	// (GET /changes)
 	ListChanges(w http.ResponseWriter, r *http.Request, params ListChangesParams)
+	// GetChange One change, with everything that happened to it
+	// (GET /changes/{change})
+	GetChange(w http.ResponseWriter, r *http.Request, change string)
 	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(w http.ResponseWriter, r *http.Request)
+	// CreateCluster Add a cluster, and get what its agent needs to connect
+	// (POST /clusters)
+	CreateCluster(w http.ResponseWriter, r *http.Request)
 	// GetCluster One cluster
 	// (GET /clusters/{cluster})
 	GetCluster(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
+	// CreateBootstrapToken Get another bootstrap token for a cluster
+	// (POST /clusters/{cluster}/bootstrap-tokens)
+	CreateBootstrapToken(w http.ResponseWriter, r *http.Request, cluster ClusterPath)
 	// GetFitProfile One Fit Profile
 	// (GET /clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name})
 	GetFitProfile(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace string, name string)
 	// GetWorkload One workload
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name})
 	GetWorkload(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetWorkloadParams)
+	// GetEffectiveSettings The settings that apply to a workload, and where each comes from
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/effective-settings)
+	GetEffectiveSettings(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetEffectiveSettingsParams)
 	// GetForecast A forecast of the usage of one container
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/forecast)
 	GetForecast(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetForecastParams)
@@ -1791,6 +2457,18 @@ type ServerInterface interface {
 	// GetMetrics The usage of one container over time
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/metrics)
 	GetMetrics(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetMetricsParams)
+	// DeleteOverride Delete the override of a workload
+	// (DELETE /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override)
+	DeleteOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params DeleteOverrideParams)
+	// GetOverride The override of a workload
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override)
+	GetOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetOverrideParams)
+	// PutOverride Create or replace the override of a workload
+	// (PUT /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override)
+	PutOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params PutOverrideParams)
+	// PreviewOverride See what an override would change, without saving it
+	// (POST /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override:preview)
+	PreviewOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params PreviewOverrideParams)
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetRecommendationParams)
@@ -1815,6 +2493,27 @@ type ServerInterface interface {
 	// GetSpecification This document
 	// (GET /openapi.yaml)
 	GetSpecification(w http.ResponseWriter, r *http.Request)
+	// ListOverrides The overrides of all workloads
+	// (GET /overrides)
+	ListOverrides(w http.ResponseWriter, r *http.Request, params ListOverridesParams)
+	// ListPolicies The policies, the highest priority first
+	// (GET /policies)
+	ListPolicies(w http.ResponseWriter, r *http.Request)
+	// DeletePolicy Delete a policy
+	// (DELETE /policies/{policy})
+	DeletePolicy(w http.ResponseWriter, r *http.Request, policy PolicyPath, params DeletePolicyParams)
+	// GetPolicy One policy
+	// (GET /policies/{policy})
+	GetPolicy(w http.ResponseWriter, r *http.Request, policy PolicyPath)
+	// PutPolicy Create or replace a policy
+	// (PUT /policies/{policy})
+	PutPolicy(w http.ResponseWriter, r *http.Request, policy PolicyPath, params PutPolicyParams)
+	// PreviewPolicy See which workloads a policy would change, without saving it
+	// (POST /policies:preview)
+	PreviewPolicy(w http.ResponseWriter, r *http.Request)
+	// ListPolicyPresets Settings and guardrails that come with Sartor, to start a policy from
+	// (GET /policy-presets)
+	ListPolicyPresets(w http.ResponseWriter, r *http.Request)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(w http.ResponseWriter, r *http.Request)
@@ -2241,6 +2940,45 @@ func (siw *ServerInterfaceWrapper) ListChanges(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// ------------- Optional query parameter "phase" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "phase", r.URL.Query(), &params.Phase, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "phase"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "phase", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "since" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "since", r.URL.Query(), &params.Since, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "since"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "since", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "string", Format: "date-time"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "pageSize" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
@@ -2278,11 +3016,51 @@ func (siw *ServerInterfaceWrapper) ListChanges(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// GetChange operation middleware
+func (siw *ServerInterfaceWrapper) GetChange(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "change" -------------
+	var change string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "change", r.PathValue("change"), &change, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "change", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetChange(w, r, change)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListClusters operation middleware
 func (siw *ServerInterfaceWrapper) ListClusters(w http.ResponseWriter, r *http.Request) {
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListClusters(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateCluster operation middleware
+func (siw *ServerInterfaceWrapper) CreateCluster(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateCluster(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2309,6 +3087,32 @@ func (siw *ServerInterfaceWrapper) GetCluster(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetCluster(w, r, cluster)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateBootstrapToken operation middleware
+func (siw *ServerInterfaceWrapper) CreateBootstrapToken(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateBootstrapToken(w, r, cluster)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2422,6 +3226,75 @@ func (siw *ServerInterfaceWrapper) GetWorkload(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetWorkload(w, r, cluster, namespace, kind, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetEffectiveSettings operation middleware
+func (siw *ServerInterfaceWrapper) GetEffectiveSettings(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace NamespacePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "kind" -------------
+	var kind KindPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name NamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetEffectiveSettingsParams
+
+	// ------------- Optional query parameter "component" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "component", r.URL.Query(), &params.Component, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "component"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEffectiveSettings(w, r, cluster, namespace, kind, name, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2759,6 +3632,343 @@ func (siw *ServerInterfaceWrapper) GetMetrics(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetMetrics(w, r, cluster, namespace, kind, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteOverride operation middleware
+func (siw *ServerInterfaceWrapper) DeleteOverride(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace NamespacePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "kind" -------------
+	var kind KindPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name NamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteOverrideParams
+
+	// ------------- Optional query parameter "component" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "component", r.URL.Query(), &params.Component, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "component"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		}
+		return
+	}
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteOverride(w, r, cluster, namespace, kind, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetOverride operation middleware
+func (siw *ServerInterfaceWrapper) GetOverride(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace NamespacePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "kind" -------------
+	var kind KindPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name NamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetOverrideParams
+
+	// ------------- Optional query parameter "component" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "component", r.URL.Query(), &params.Component, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "component"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetOverride(w, r, cluster, namespace, kind, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutOverride operation middleware
+func (siw *ServerInterfaceWrapper) PutOverride(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace NamespacePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "kind" -------------
+	var kind KindPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name NamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutOverrideParams
+
+	// ------------- Optional query parameter "component" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "component", r.URL.Query(), &params.Component, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "component"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		}
+		return
+	}
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	// ------------- Optional header parameter "If-None-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-None-Match")]; found {
+		var IfNoneMatch IfNoneMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-None-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-None-Match", valueList[0], &IfNoneMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-None-Match", Err: err})
+			return
+		}
+
+		params.IfNoneMatch = &IfNoneMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutOverride(w, r, cluster, namespace, kind, name, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PreviewOverride operation middleware
+func (siw *ServerInterfaceWrapper) PreviewOverride(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "cluster" -------------
+	var cluster ClusterPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cluster", r.PathValue("cluster"), &cluster, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "namespace" -------------
+	var namespace NamespacePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "namespace", r.PathValue("namespace"), &namespace, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "kind" -------------
+	var kind KindPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", r.PathValue("kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "name" -------------
+	var name NamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", r.PathValue("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PreviewOverrideParams
+
+	// ------------- Optional query parameter "component" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "component", r.URL.Query(), &params.Component, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "component"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "component", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PreviewOverride(w, r, cluster, namespace, kind, name, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3216,6 +4426,265 @@ func (siw *ServerInterfaceWrapper) GetSpecification(w http.ResponseWriter, r *ht
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetSpecification(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListOverrides operation middleware
+func (siw *ServerInterfaceWrapper) ListOverrides(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListOverridesParams
+
+	// ------------- Optional query parameter "cluster" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cluster", r.URL.Query(), &params.Cluster, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cluster"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cluster", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "namespace" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "namespace", r.URL.Query(), &params.Namespace, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "namespace"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "namespace", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageSize" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageSize", r.URL.Query(), &params.PageSize, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageSize"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageSize", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pageToken" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pageToken", r.URL.Query(), &params.PageToken, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pageToken"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pageToken", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListOverrides(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListPolicies operation middleware
+func (siw *ServerInterfaceWrapper) ListPolicies(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListPolicies(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeletePolicy operation middleware
+func (siw *ServerInterfaceWrapper) DeletePolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "policy" -------------
+	var policy PolicyPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "policy", r.PathValue("policy"), &policy, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "policy", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeletePolicyParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeletePolicy(w, r, policy, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetPolicy operation middleware
+func (siw *ServerInterfaceWrapper) GetPolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "policy" -------------
+	var policy PolicyPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "policy", r.PathValue("policy"), &policy, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "policy", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPolicy(w, r, policy)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutPolicy operation middleware
+func (siw *ServerInterfaceWrapper) PutPolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "policy" -------------
+	var policy PolicyPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "policy", r.PathValue("policy"), &policy, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "policy", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutPolicyParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	// ------------- Optional header parameter "If-None-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-None-Match")]; found {
+		var IfNoneMatch IfNoneMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-None-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-None-Match", valueList[0], &IfNoneMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-None-Match", Err: err})
+			return
+		}
+
+		params.IfNoneMatch = &IfNoneMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutPolicy(w, r, policy, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PreviewPolicy operation middleware
+func (siw *ServerInterfaceWrapper) PreviewPolicy(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PreviewPolicy(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListPolicyPresets operation middleware
+func (siw *ServerInterfaceWrapper) ListPolicyPresets(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListPolicyPresets(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3802,14 +5271,29 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/server-info", wrapper.GetServerInfo)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/openapi.yaml", wrapper.GetSpecification)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters", wrapper.ListClusters)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters", wrapper.CreateCluster)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}", wrapper.GetCluster)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters/{cluster}/bootstrap-tokens", wrapper.CreateBootstrapToken)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workloads", wrapper.ListWorkloads)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}", wrapper.GetWorkload)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/effective-settings", wrapper.GetEffectiveSettings)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override", wrapper.DeleteOverride)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override", wrapper.GetOverride)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override", wrapper.PutOverride)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override:preview", wrapper.PreviewOverride)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation", wrapper.GetRecommendation)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/history", wrapper.GetHistory)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/metrics", wrapper.GetMetrics)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/forecast", wrapper.GetForecast)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes", wrapper.ListChanges)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/changes/{change}", wrapper.GetChange)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies", wrapper.ListPolicies)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/policies/{policy}", wrapper.DeletePolicy)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policies/{policy}", wrapper.GetPolicy)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/policies/{policy}", wrapper.PutPolicy)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/policies:preview", wrapper.PreviewPolicy)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/policy-presets", wrapper.ListPolicyPresets)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/overrides", wrapper.ListOverrides)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/analytics/savings", wrapper.GetSavings)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/analytics/top-gains", wrapper.GetTopGains)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/analytics/verified-savings", wrapper.GetVerifiedSavings)
@@ -4071,6 +5555,45 @@ func (response ListChangesdefaultApplicationProblemPlusJSONResponse) VisitListCh
 	return err
 }
 
+type GetChangeRequestObject struct {
+	Change string `json:"change"`
+}
+
+type GetChangeResponseObject interface {
+	VisitGetChangeResponse(w http.ResponseWriter) error
+}
+
+type GetChange200JSONResponse ChangeDetail
+
+func (response GetChange200JSONResponse) VisitGetChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetChangedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetChangedefaultApplicationProblemPlusJSONResponse) VisitGetChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListClustersRequestObject struct {
 }
 
@@ -4098,6 +5621,45 @@ type ListClustersdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListClustersdefaultApplicationProblemPlusJSONResponse) VisitListClustersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateClusterRequestObject struct {
+	Body *CreateClusterJSONRequestBody
+}
+
+type CreateClusterResponseObject interface {
+	VisitCreateClusterResponse(w http.ResponseWriter) error
+}
+
+type CreateCluster201JSONResponse ClusterRegistration
+
+func (response CreateCluster201JSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateClusterdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response CreateClusterdefaultApplicationProblemPlusJSONResponse) VisitCreateClusterResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -4137,6 +5699,46 @@ type GetClusterdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetClusterdefaultApplicationProblemPlusJSONResponse) VisitGetClusterResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBootstrapTokenRequestObject struct {
+	Cluster ClusterPath `json:"cluster"`
+	Body    *CreateBootstrapTokenJSONRequestBody
+}
+
+type CreateBootstrapTokenResponseObject interface {
+	VisitCreateBootstrapTokenResponse(w http.ResponseWriter) error
+}
+
+type CreateBootstrapToken201JSONResponse ClusterRegistration
+
+func (response CreateBootstrapToken201JSONResponse) VisitCreateBootstrapTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBootstrapTokendefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response CreateBootstrapTokendefaultApplicationProblemPlusJSONResponse) VisitCreateBootstrapTokenResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -4221,6 +5823,49 @@ type GetWorkloaddefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetWorkloaddefaultApplicationProblemPlusJSONResponse) VisitGetWorkloadResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetEffectiveSettingsRequestObject struct {
+	Cluster   ClusterPath   `json:"cluster"`
+	Namespace NamespacePath `json:"namespace"`
+	Kind      KindPath      `json:"kind"`
+	Name      NamePath      `json:"name"`
+	Params    GetEffectiveSettingsParams
+}
+
+type GetEffectiveSettingsResponseObject interface {
+	VisitGetEffectiveSettingsResponse(w http.ResponseWriter) error
+}
+
+type GetEffectiveSettings200JSONResponse EffectiveSettings
+
+func (response GetEffectiveSettings200JSONResponse) VisitGetEffectiveSettingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetEffectiveSettingsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetEffectiveSettingsdefaultApplicationProblemPlusJSONResponse) VisitGetEffectiveSettingsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -4350,6 +5995,236 @@ type GetMetricsdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetMetricsdefaultApplicationProblemPlusJSONResponse) VisitGetMetricsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteOverrideRequestObject struct {
+	Cluster   ClusterPath   `json:"cluster"`
+	Namespace NamespacePath `json:"namespace"`
+	Kind      KindPath      `json:"kind"`
+	Name      NamePath      `json:"name"`
+	Params    DeleteOverrideParams
+}
+
+type DeleteOverrideResponseObject interface {
+	VisitDeleteOverrideResponse(w http.ResponseWriter) error
+}
+
+type DeleteOverride204Response struct {
+}
+
+func (response DeleteOverride204Response) VisitDeleteOverrideResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteOverridedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DeleteOverridedefaultApplicationProblemPlusJSONResponse) VisitDeleteOverrideResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOverrideRequestObject struct {
+	Cluster   ClusterPath   `json:"cluster"`
+	Namespace NamespacePath `json:"namespace"`
+	Kind      KindPath      `json:"kind"`
+	Name      NamePath      `json:"name"`
+	Params    GetOverrideParams
+}
+
+type GetOverrideResponseObject interface {
+	VisitGetOverrideResponse(w http.ResponseWriter) error
+}
+
+type GetOverride200ResponseHeaders struct {
+	ETag *string
+}
+
+type GetOverride200JSONResponse struct {
+	Body    Override
+	Headers GetOverride200ResponseHeaders
+}
+
+func (response GetOverride200JSONResponse) VisitGetOverrideResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOverridedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetOverridedefaultApplicationProblemPlusJSONResponse) VisitGetOverrideResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOverrideRequestObject struct {
+	Cluster   ClusterPath   `json:"cluster"`
+	Namespace NamespacePath `json:"namespace"`
+	Kind      KindPath      `json:"kind"`
+	Name      NamePath      `json:"name"`
+	Params    PutOverrideParams
+	Body      *PutOverrideJSONRequestBody
+}
+
+type PutOverrideResponseObject interface {
+	VisitPutOverrideResponse(w http.ResponseWriter) error
+}
+
+type PutOverride200ResponseHeaders struct {
+	ETag *string
+}
+
+type PutOverride200JSONResponse struct {
+	Body    Override
+	Headers PutOverride200ResponseHeaders
+}
+
+func (response PutOverride200JSONResponse) VisitPutOverrideResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOverride201ResponseHeaders struct {
+	ETag *string
+}
+
+type PutOverride201JSONResponse struct {
+	Body    Override
+	Headers PutOverride201ResponseHeaders
+}
+
+func (response PutOverride201JSONResponse) VisitPutOverrideResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOverridedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutOverridedefaultApplicationProblemPlusJSONResponse) VisitPutOverrideResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewOverrideRequestObject struct {
+	Cluster   ClusterPath   `json:"cluster"`
+	Namespace NamespacePath `json:"namespace"`
+	Kind      KindPath      `json:"kind"`
+	Name      NamePath      `json:"name"`
+	Params    PreviewOverrideParams
+	Body      *PreviewOverrideJSONRequestBody
+}
+
+type PreviewOverrideResponseObject interface {
+	VisitPreviewOverrideResponse(w http.ResponseWriter) error
+}
+
+type PreviewOverride200JSONResponse OverridePreview
+
+func (response PreviewOverride200JSONResponse) VisitPreviewOverrideResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewOverridedefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PreviewOverridedefaultApplicationProblemPlusJSONResponse) VisitPreviewOverrideResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -4670,6 +6545,336 @@ type GetSpecificationdefaultApplicationProblemPlusJSONResponse struct {
 }
 
 func (response GetSpecificationdefaultApplicationProblemPlusJSONResponse) VisitGetSpecificationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListOverridesRequestObject struct {
+	Params ListOverridesParams
+}
+
+type ListOverridesResponseObject interface {
+	VisitListOverridesResponse(w http.ResponseWriter) error
+}
+
+type ListOverrides200JSONResponse OverrideList
+
+func (response ListOverrides200JSONResponse) VisitListOverridesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListOverridesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListOverridesdefaultApplicationProblemPlusJSONResponse) VisitListOverridesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPoliciesRequestObject struct {
+}
+
+type ListPoliciesResponseObject interface {
+	VisitListPoliciesResponse(w http.ResponseWriter) error
+}
+
+type ListPolicies200JSONResponse PolicyList
+
+func (response ListPolicies200JSONResponse) VisitListPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPoliciesdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListPoliciesdefaultApplicationProblemPlusJSONResponse) VisitListPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeletePolicyRequestObject struct {
+	Policy PolicyPath `json:"policy"`
+	Params DeletePolicyParams
+}
+
+type DeletePolicyResponseObject interface {
+	VisitDeletePolicyResponse(w http.ResponseWriter) error
+}
+
+type DeletePolicy204Response struct {
+}
+
+func (response DeletePolicy204Response) VisitDeletePolicyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeletePolicydefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response DeletePolicydefaultApplicationProblemPlusJSONResponse) VisitDeletePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPolicyRequestObject struct {
+	Policy PolicyPath `json:"policy"`
+}
+
+type GetPolicyResponseObject interface {
+	VisitGetPolicyResponse(w http.ResponseWriter) error
+}
+
+type GetPolicy200ResponseHeaders struct {
+	ETag *string
+}
+
+type GetPolicy200JSONResponse struct {
+	Body    Policy
+	Headers GetPolicy200ResponseHeaders
+}
+
+func (response GetPolicy200JSONResponse) VisitGetPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPolicydefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response GetPolicydefaultApplicationProblemPlusJSONResponse) VisitGetPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPolicyRequestObject struct {
+	Policy PolicyPath `json:"policy"`
+	Params PutPolicyParams
+	Body   *PutPolicyJSONRequestBody
+}
+
+type PutPolicyResponseObject interface {
+	VisitPutPolicyResponse(w http.ResponseWriter) error
+}
+
+type PutPolicy200ResponseHeaders struct {
+	ETag *string
+}
+
+type PutPolicy200JSONResponse struct {
+	Body    Policy
+	Headers PutPolicy200ResponseHeaders
+}
+
+func (response PutPolicy200JSONResponse) VisitPutPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPolicy201ResponseHeaders struct {
+	ETag *string
+}
+
+type PutPolicy201JSONResponse struct {
+	Body    Policy
+	Headers PutPolicy201ResponseHeaders
+}
+
+func (response PutPolicy201JSONResponse) VisitPutPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPolicydefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PutPolicydefaultApplicationProblemPlusJSONResponse) VisitPutPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewPolicyRequestObject struct {
+	Body *PreviewPolicyJSONRequestBody
+}
+
+type PreviewPolicyResponseObject interface {
+	VisitPreviewPolicyResponse(w http.ResponseWriter) error
+}
+
+type PreviewPolicy200JSONResponse PolicyPreview
+
+func (response PreviewPolicy200JSONResponse) VisitPreviewPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewPolicydefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response PreviewPolicydefaultApplicationProblemPlusJSONResponse) VisitPreviewPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPolicyPresetsRequestObject struct {
+}
+
+type ListPolicyPresetsResponseObject interface {
+	VisitListPolicyPresetsResponse(w http.ResponseWriter) error
+}
+
+type ListPolicyPresets200JSONResponse PolicyPresetList
+
+func (response ListPolicyPresets200JSONResponse) VisitListPolicyPresetsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPolicyPresetsdefaultApplicationProblemPlusJSONResponse struct {
+	Body       Problem
+	StatusCode int
+}
+
+func (response ListPolicyPresetsdefaultApplicationProblemPlusJSONResponse) VisitListPolicyPresetsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
@@ -5185,18 +7390,30 @@ type StrictServerInterface interface {
 	// ListChanges The pull and merge requests that Sartor opened
 	// (GET /changes)
 	ListChanges(ctx context.Context, request ListChangesRequestObject) (ListChangesResponseObject, error)
+	// GetChange One change, with everything that happened to it
+	// (GET /changes/{change})
+	GetChange(ctx context.Context, request GetChangeRequestObject) (GetChangeResponseObject, error)
 	// ListClusters The clusters with workloads or an agent, and the one Sartor runs in
 	// (GET /clusters)
 	ListClusters(ctx context.Context, request ListClustersRequestObject) (ListClustersResponseObject, error)
+	// CreateCluster Add a cluster, and get what its agent needs to connect
+	// (POST /clusters)
+	CreateCluster(ctx context.Context, request CreateClusterRequestObject) (CreateClusterResponseObject, error)
 	// GetCluster One cluster
 	// (GET /clusters/{cluster})
 	GetCluster(ctx context.Context, request GetClusterRequestObject) (GetClusterResponseObject, error)
+	// CreateBootstrapToken Get another bootstrap token for a cluster
+	// (POST /clusters/{cluster}/bootstrap-tokens)
+	CreateBootstrapToken(ctx context.Context, request CreateBootstrapTokenRequestObject) (CreateBootstrapTokenResponseObject, error)
 	// GetFitProfile One Fit Profile
 	// (GET /clusters/{cluster}/namespaces/{namespace}/fit-profiles/{name})
 	GetFitProfile(ctx context.Context, request GetFitProfileRequestObject) (GetFitProfileResponseObject, error)
 	// GetWorkload One workload
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name})
 	GetWorkload(ctx context.Context, request GetWorkloadRequestObject) (GetWorkloadResponseObject, error)
+	// GetEffectiveSettings The settings that apply to a workload, and where each comes from
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/effective-settings)
+	GetEffectiveSettings(ctx context.Context, request GetEffectiveSettingsRequestObject) (GetEffectiveSettingsResponseObject, error)
 	// GetForecast A forecast of the usage of one container
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/forecast)
 	GetForecast(ctx context.Context, request GetForecastRequestObject) (GetForecastResponseObject, error)
@@ -5206,6 +7423,18 @@ type StrictServerInterface interface {
 	// GetMetrics The usage of one container over time
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/metrics)
 	GetMetrics(ctx context.Context, request GetMetricsRequestObject) (GetMetricsResponseObject, error)
+	// DeleteOverride Delete the override of a workload
+	// (DELETE /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override)
+	DeleteOverride(ctx context.Context, request DeleteOverrideRequestObject) (DeleteOverrideResponseObject, error)
+	// GetOverride The override of a workload
+	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override)
+	GetOverride(ctx context.Context, request GetOverrideRequestObject) (GetOverrideResponseObject, error)
+	// PutOverride Create or replace the override of a workload
+	// (PUT /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override)
+	PutOverride(ctx context.Context, request PutOverrideRequestObject) (PutOverrideResponseObject, error)
+	// PreviewOverride See what an override would change, without saving it
+	// (POST /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/override:preview)
+	PreviewOverride(ctx context.Context, request PreviewOverrideRequestObject) (PreviewOverrideResponseObject, error)
 	// GetRecommendation The current recommendation for a workload, and how it was calculated
 	// (GET /clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}/recommendation)
 	GetRecommendation(ctx context.Context, request GetRecommendationRequestObject) (GetRecommendationResponseObject, error)
@@ -5230,6 +7459,27 @@ type StrictServerInterface interface {
 	// GetSpecification This document
 	// (GET /openapi.yaml)
 	GetSpecification(ctx context.Context, request GetSpecificationRequestObject) (GetSpecificationResponseObject, error)
+	// ListOverrides The overrides of all workloads
+	// (GET /overrides)
+	ListOverrides(ctx context.Context, request ListOverridesRequestObject) (ListOverridesResponseObject, error)
+	// ListPolicies The policies, the highest priority first
+	// (GET /policies)
+	ListPolicies(ctx context.Context, request ListPoliciesRequestObject) (ListPoliciesResponseObject, error)
+	// DeletePolicy Delete a policy
+	// (DELETE /policies/{policy})
+	DeletePolicy(ctx context.Context, request DeletePolicyRequestObject) (DeletePolicyResponseObject, error)
+	// GetPolicy One policy
+	// (GET /policies/{policy})
+	GetPolicy(ctx context.Context, request GetPolicyRequestObject) (GetPolicyResponseObject, error)
+	// PutPolicy Create or replace a policy
+	// (PUT /policies/{policy})
+	PutPolicy(ctx context.Context, request PutPolicyRequestObject) (PutPolicyResponseObject, error)
+	// PreviewPolicy See which workloads a policy would change, without saving it
+	// (POST /policies:preview)
+	PreviewPolicy(ctx context.Context, request PreviewPolicyRequestObject) (PreviewPolicyResponseObject, error)
+	// ListPolicyPresets Settings and guardrails that come with Sartor, to start a policy from
+	// (GET /policy-presets)
+	ListPolicyPresets(ctx context.Context, request ListPolicyPresetsRequestObject) (ListPolicyPresetsResponseObject, error)
 	// GetServerInfo What this server offers, and what the caller may do
 	// (GET /server-info)
 	GetServerInfo(ctx context.Context, request GetServerInfoRequestObject) (GetServerInfoResponseObject, error)
@@ -5463,6 +7713,32 @@ func (sh *strictHandler) ListChanges(w http.ResponseWriter, r *http.Request, par
 	}
 }
 
+// GetChange operation middleware
+func (sh *strictHandler) GetChange(w http.ResponseWriter, r *http.Request, change string) {
+	var request GetChangeRequestObject
+
+	request.Change = change
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetChange(ctx, request.(GetChangeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetChange")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetChangeResponseObject); ok {
+		if err := validResponse.VisitGetChangeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListClusters operation middleware
 func (sh *strictHandler) ListClusters(w http.ResponseWriter, r *http.Request) {
 	var request ListClustersRequestObject
@@ -5480,6 +7756,37 @@ func (sh *strictHandler) ListClusters(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListClustersResponseObject); ok {
 		if err := validResponse.VisitListClustersResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateCluster operation middleware
+func (sh *strictHandler) CreateCluster(w http.ResponseWriter, r *http.Request) {
+	var request CreateClusterRequestObject
+
+	var body CreateClusterJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateCluster(ctx, request.(CreateClusterRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateCluster")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateClusterResponseObject); ok {
+		if err := validResponse.VisitCreateClusterResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -5506,6 +7813,39 @@ func (sh *strictHandler) GetCluster(w http.ResponseWriter, r *http.Request, clus
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetClusterResponseObject); ok {
 		if err := validResponse.VisitGetClusterResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateBootstrapToken operation middleware
+func (sh *strictHandler) CreateBootstrapToken(w http.ResponseWriter, r *http.Request, cluster ClusterPath) {
+	var request CreateBootstrapTokenRequestObject
+
+	request.Cluster = cluster
+
+	var body CreateBootstrapTokenJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateBootstrapToken(ctx, request.(CreateBootstrapTokenRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateBootstrapToken")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateBootstrapTokenResponseObject); ok {
+		if err := validResponse.VisitCreateBootstrapTokenResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -5564,6 +7904,36 @@ func (sh *strictHandler) GetWorkload(w http.ResponseWriter, r *http.Request, clu
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetWorkloadResponseObject); ok {
 		if err := validResponse.VisitGetWorkloadResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetEffectiveSettings operation middleware
+func (sh *strictHandler) GetEffectiveSettings(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetEffectiveSettingsParams) {
+	var request GetEffectiveSettingsRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Kind = kind
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetEffectiveSettings(ctx, request.(GetEffectiveSettingsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEffectiveSettings")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEffectiveSettingsResponseObject); ok {
+		if err := validResponse.VisitGetEffectiveSettingsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -5654,6 +8024,140 @@ func (sh *strictHandler) GetMetrics(w http.ResponseWriter, r *http.Request, clus
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMetricsResponseObject); ok {
 		if err := validResponse.VisitGetMetricsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteOverride operation middleware
+func (sh *strictHandler) DeleteOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params DeleteOverrideParams) {
+	var request DeleteOverrideRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Kind = kind
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteOverride(ctx, request.(DeleteOverrideRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteOverride")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteOverrideResponseObject); ok {
+		if err := validResponse.VisitDeleteOverrideResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetOverride operation middleware
+func (sh *strictHandler) GetOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params GetOverrideParams) {
+	var request GetOverrideRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Kind = kind
+	request.Name = name
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetOverride(ctx, request.(GetOverrideRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetOverride")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetOverrideResponseObject); ok {
+		if err := validResponse.VisitGetOverrideResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutOverride operation middleware
+func (sh *strictHandler) PutOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params PutOverrideParams) {
+	var request PutOverrideRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Kind = kind
+	request.Name = name
+	request.Params = params
+
+	var body PutOverrideJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutOverride(ctx, request.(PutOverrideRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutOverride")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutOverrideResponseObject); ok {
+		if err := validResponse.VisitPutOverrideResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PreviewOverride operation middleware
+func (sh *strictHandler) PreviewOverride(w http.ResponseWriter, r *http.Request, cluster ClusterPath, namespace NamespacePath, kind KindPath, name NamePath, params PreviewOverrideParams) {
+	var request PreviewOverrideRequestObject
+
+	request.Cluster = cluster
+	request.Namespace = namespace
+	request.Kind = kind
+	request.Name = name
+	request.Params = params
+
+	var body PreviewOverrideJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PreviewOverride(ctx, request.(PreviewOverrideRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PreviewOverride")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PreviewOverrideResponseObject); ok {
+		if err := validResponse.VisitPreviewOverrideResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -5862,6 +8366,198 @@ func (sh *strictHandler) GetSpecification(w http.ResponseWriter, r *http.Request
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetSpecificationResponseObject); ok {
 		if err := validResponse.VisitGetSpecificationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListOverrides operation middleware
+func (sh *strictHandler) ListOverrides(w http.ResponseWriter, r *http.Request, params ListOverridesParams) {
+	var request ListOverridesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListOverrides(ctx, request.(ListOverridesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListOverrides")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListOverridesResponseObject); ok {
+		if err := validResponse.VisitListOverridesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListPolicies operation middleware
+func (sh *strictHandler) ListPolicies(w http.ResponseWriter, r *http.Request) {
+	var request ListPoliciesRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListPolicies(ctx, request.(ListPoliciesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListPolicies")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListPoliciesResponseObject); ok {
+		if err := validResponse.VisitListPoliciesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeletePolicy operation middleware
+func (sh *strictHandler) DeletePolicy(w http.ResponseWriter, r *http.Request, policy PolicyPath, params DeletePolicyParams) {
+	var request DeletePolicyRequestObject
+
+	request.Policy = policy
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeletePolicy(ctx, request.(DeletePolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeletePolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeletePolicyResponseObject); ok {
+		if err := validResponse.VisitDeletePolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetPolicy operation middleware
+func (sh *strictHandler) GetPolicy(w http.ResponseWriter, r *http.Request, policy PolicyPath) {
+	var request GetPolicyRequestObject
+
+	request.Policy = policy
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetPolicy(ctx, request.(GetPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetPolicyResponseObject); ok {
+		if err := validResponse.VisitGetPolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutPolicy operation middleware
+func (sh *strictHandler) PutPolicy(w http.ResponseWriter, r *http.Request, policy PolicyPath, params PutPolicyParams) {
+	var request PutPolicyRequestObject
+
+	request.Policy = policy
+	request.Params = params
+
+	var body PutPolicyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutPolicy(ctx, request.(PutPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutPolicyResponseObject); ok {
+		if err := validResponse.VisitPutPolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PreviewPolicy operation middleware
+func (sh *strictHandler) PreviewPolicy(w http.ResponseWriter, r *http.Request) {
+	var request PreviewPolicyRequestObject
+
+	var body PreviewPolicyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PreviewPolicy(ctx, request.(PreviewPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PreviewPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PreviewPolicyResponseObject); ok {
+		if err := validResponse.VisitPreviewPolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListPolicyPresets operation middleware
+func (sh *strictHandler) ListPolicyPresets(w http.ResponseWriter, r *http.Request) {
+	var request ListPolicyPresetsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListPolicyPresets(ctx, request.(ListPolicyPresetsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListPolicyPresets")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListPolicyPresetsResponseObject); ok {
+		if err := validResponse.VisitListPolicyPresetsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

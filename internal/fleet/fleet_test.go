@@ -48,6 +48,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/store"
 )
@@ -86,6 +87,10 @@ type fixture struct {
 	agents *fleettest.Agents
 	// atelier can be changed before the first server.
 	atelier *autoscalingv1alpha1.Atelier
+	// gitProvider is what servers write to, if any.
+	gitProvider provider.Provider
+	// own is in the cluster of the servers.
+	own []client.Object
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -113,8 +118,11 @@ func (f *fixture) cluster(name string, prometheus *fleettest.Prometheus, objects
 
 func (f *fixture) server(db *database.DB) *Fleet {
 	f.t.Helper()
-	kube := fake.NewClientBuilder().WithScheme(fleettest.Scheme(f.t)).WithObjects(f.atelier).Build()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "sartor", Name: "git"}, Data: map[string][]byte{"token": []byte("t")}}
+	kube := fake.NewClientBuilder().WithScheme(fleettest.Scheme(f.t)).WithObjects(append(f.own, f.atelier, secret)...).Build()
+	git := f.gitProvider
 	return New(Options{
+		WriteToGit: git != nil, NewGitProvider: func(provider.Config) (provider.Provider, error) { return git, nil },
 		DB: db, Clusters: clusters.NewStore(db), Agents: f.agents, Kubernetes: kube, Namespace: "sartor",
 		Own: store.Kubernetes{Client: kube}, Cluster: "server", Log: logr.Discard(),
 		Jitter: func(*autoscalingv1alpha1.Tailoring) float64 { return 0 },

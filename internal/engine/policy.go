@@ -32,12 +32,16 @@ import (
 const ConditionTypeRuntimeMemoryCap = "RuntimeMemoryCap"
 
 // recommendationPolicy resolves the effective policy of t.
-func recommendationPolicy(atelier *autoscalingv1alpha1.Atelier, t *autoscalingv1alpha1.Tailoring) policy.Config {
+func (e *Engine) recommendationPolicy(atelier *autoscalingv1alpha1.Atelier, t *autoscalingv1alpha1.Tailoring) policy.Config {
 	var global *autoscalingv1alpha1.RecommendationPolicy
 	if atelier != nil {
 		global = atelier.Spec.RecommendationPolicy
 	}
-	return policy.Resolve(global, t.Spec.RecommendationPolicy)
+	c := policy.Resolve(global, t.Spec.RecommendationPolicy)
+	if e.decided != nil && e.decided.PolicySource != "" {
+		c.Source = strings.Replace(c.Source, "Atelier", e.decided.PolicySource, 1)
+	}
+	return c
 }
 
 // setRuntimeCapCondition reports whether a runtime cap raised a memory

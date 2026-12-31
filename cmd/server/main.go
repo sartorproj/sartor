@@ -211,7 +211,7 @@ func main() {
 		options.useDatabase(db, auditLog, webhookStore)
 	}
 	if agentServer != nil {
-		options.agents, options.fleet = agentServer.store, analyses
+		options.agents, options.agentAccess, options.fleet = agentServer.store, agentServer.access, analyses
 	}
 	if access.mcpAllowWrites {
 		options.mcpWrites = &service.ApplyOptions{
@@ -268,10 +268,11 @@ func main() {
 	setupLog.Info("server stopped")
 }
 
-// tailoringsOf returns what lists the Tailorings of all clusters. analyses can be nil.
+// tailoringsOf returns what lists the Tailorings that a controller analyzes. analyses,
+// which keeps the history of the others itself, can be nil.
 func tailoringsOf(own store.Store, analyses *fleet.Fleet) history.Lister {
 	if analyses != nil {
-		return analyses.Tailorings
+		return analyses.Unrecorded
 	}
 	return func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
 		return own.Tailorings(ctx, store.Filter{})
@@ -315,7 +316,8 @@ type handlerOptions struct {
 	webhooks *webhook.Store
 	// agents are the clusters with an agent, or nil if none can connect. What
 	// they sent is not for everybody, so an API key is always needed then.
-	agents *clusters.Store
+	agents      *clusters.Store
+	agentAccess apiv2.AgentAccess
 	// fleet is nil unless the clusters with an agent are analyzed here.
 	fleet       *fleet.Fleet
 	corsOrigins []string
@@ -390,7 +392,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	apiHandler.RegisterRoutes(mux)
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
-		Agents: opts.agents, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
+		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)
@@ -399,6 +401,9 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
 	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil}
+	if opts.fleet != nil {
+		keys.ByCluster = mcpPath
+	}
 	return api.WrapHandler(mux, keys, opts.corsOrigins)
 }
 

@@ -219,13 +219,28 @@ func TestChangeRecords_EarlierPullRequest(t *testing.T) {
 	})
 	t.Run("rate limit", func(t *testing.T) {
 		f := setup(t, merge)
-		res, err := f.tracker.handleEarlierCheckError(context.Background(),
-			fmt.Errorf("check: %w", &provider.RateLimitError{ResetAt: f.now.Add(20 * time.Minute), Err: errors.New("403")}))
-		require.NoError(t, err)
-		assert.Equal(t, 20*time.Minute, res.RequeueAfter)
-		res, err = f.tracker.Reconcile(context.Background(), ctrl.Request{NamespacedName: f.key})
-		require.NoError(t, err)
-		assert.Equal(t, 20*time.Minute, res.RequeueAfter)
-		assert.Zero(t, f.git.CallCount("GetPullRequest"))
+		f.tracker.NewGitProvider = func(provider.Config) (provider.Provider, error) {
+			return limitedFor{f.git, 1, &provider.RateLimitError{ResetAt: f.now.Add(20 * time.Minute), Err: errors.New("403")}}, nil
+		}
+		for range 2 {
+			res, err := f.tracker.Reconcile(context.Background(), ctrl.Request{NamespacedName: f.key})
+			require.NoError(t, err)
+			assert.Equal(t, 20*time.Minute, res.RequeueAfter)
+		}
+		assert.Equal(t, 1, f.git.CallCount("GetPullRequest"), "nothing is asked during the pause")
 	})
+}
+
+// limitedFor refuses to return one pull request.
+type limitedFor struct {
+	provider.Provider
+	number int
+	err    error
+}
+
+func (p limitedFor) GetPullRequest(ctx context.Context, repository string, number int) (*provider.PullRequest, error) {
+	if number == p.number {
+		return nil, p.err
+	}
+	return p.Provider.GetPullRequest(ctx, repository, number)
 }

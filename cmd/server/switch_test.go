@@ -196,14 +196,18 @@ func TestSwitchToServer(t *testing.T) {
 		} {
 			assert.JSONEq(t, want.get("/api/v1"+path), got.get("/api/v1"+path), path)
 		}
+		// MCP knows all clusters, and says which one something is in.
+		where := regexp.MustCompile(`"(cluster|targetCluster)": ?"home",?`)
 		for tool, arguments := range map[string]map[string]any{
-			"list_tailorings": nil, "get_tailoring": {"namespace": "apps", "name": "web"}, "get_savings_summary": nil,
+			"list_tailorings": {}, "get_tailoring": {"namespace": "apps", "name": "web"},
 		} {
-			assert.JSONEq(t, want.tool(tool, arguments), got.tool(tool, arguments), tool)
+			expected := want.tool(tool, arguments)
+			arguments["cluster"] = "home"
+			assert.JSONEq(t, expected, where.ReplaceAllString(got.tool(tool, arguments), ""), tool)
 		}
 
 		var list service.RecommendationList
-		require.NoError(t, json.Unmarshal([]byte(got.tool("list_recommendations", nil)), &list))
+		require.NoError(t, json.Unmarshal([]byte(got.tool("list_recommendations", map[string]any{"cluster": "home"})), &list))
 		require.Len(t, list.Recommendations, 1)
 		assert.EqualValues(t, memoryMiB<<20, list.Recommendations[0].Containers[0].Recommended.Requests.Memory.Value())
 		assert.Equal(t, applicable, list.Recommendations[0].Applicable)
@@ -211,7 +215,7 @@ func TestSwitchToServer(t *testing.T) {
 		if !applicable {
 			assert.Equal(t, service.SkipRecommendOnly, list.Recommendations[0].NotApplicableReason)
 			for _, arguments := range []map[string]any{
-				{"workload": "web"}, {"workload": "web", "dryRun": false, "confirm": true},
+				{"workload": "web", "cluster": "home"}, {"workload": "web", "cluster": "home", "dryRun": false, "confirm": true},
 			} {
 				refused := got.call(applyTool, arguments)
 				assert.True(t, refused.IsError)

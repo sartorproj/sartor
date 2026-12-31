@@ -597,6 +597,11 @@ spec:
                         before records were kept it is the last known write or merge time.
                       format: date-time
                       type: string
+                    id:
+                      description: |-
+                        ID is what a Sartor server calls the change, already before there is a PR or
+                        MR. The controller doesn't set it.
+                      type: string
                     mergeCommitSHA:
                       description: MergeCommitSHA is the commit the merge left on
                         the base branch.
@@ -2386,6 +2391,14 @@ spec:
                 - kind
                 - names
                 type: object
+              policies:
+                description: |-
+                  Policies are the names of the policies that the last analysis used, the
+                  highest priority first. Only a server that analyzes the cluster has policies.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
               prMessage:
                 description: PRMessage contains any error or status message.
                 type: string

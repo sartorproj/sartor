@@ -133,8 +133,7 @@ func recommendationReason(t *autoscalingv1alpha1.Tailoring) string {
 type TailoringRef struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
-	// Cluster is the cluster it is in. The API v1 and MCP know only one, so they
-	// don't say.
+	// Cluster is the cluster it is in. Those who know only one cluster don't say.
 	Cluster string `json:"cluster,omitempty"`
 }
 
@@ -151,7 +150,7 @@ type Target struct {
 }
 
 func refsOf(t *autoscalingv1alpha1.Tailoring) (TailoringRef, Target) {
-	return TailoringRef{Namespace: t.Namespace, Name: t.Name}, Target{
+	return TailoringRef{Cluster: store.ClusterOf(t), Namespace: t.Namespace, Name: t.Name}, Target{
 		Group: targetGroup(t), Kind: t.Spec.Target.Kind, Name: t.Spec.Target.Name, Namespace: t.TargetNamespace(),
 		Component: t.Spec.Target.Component, Cluster: t.Spec.Target.Cluster,
 	}
@@ -262,10 +261,9 @@ func (s *Service) Recommendations(ctx context.Context, f RecommendationFilter, o
 	if err != nil {
 		return RecommendationList{}, err
 	}
-	refused := s.checkWrites(ctx)
-	var recommendOnly *RecommendOnlyError
-	if refused != nil && !errors.As(refused, &recommendOnly) {
-		return RecommendationList{}, refused
+	recommendOnly, err := recommendOnlyOf(s.checkWrites(ctx))
+	if err != nil {
+		return RecommendationList{}, err
 	}
 	start := min(offset, len(items))
 	end := min(start+limit, len(items))
@@ -277,9 +275,22 @@ func (s *Service) Recommendations(ctx context.Context, f RecommendationFilter, o
 		out.NextOffset = &end
 	}
 	for i := start; i < end; i++ {
+		if fleet, ok := s.Store.(FleetStore); ok {
+			if recommendOnly, err = recommendOnlyOf(fleet.CheckWritesIn(ctx, store.ClusterOf(&items[i]))); err != nil {
+				return RecommendationList{}, err
+			}
+		}
 		out.Recommendations = append(out.Recommendations, RecommendationOf(&items[i], recommendOnly))
 	}
 	return out, nil
+}
+
+func recommendOnlyOf(err error) (*RecommendOnlyError, error) {
+	var recommendOnly *RecommendOnlyError
+	if errors.As(err, &recommendOnly) {
+		return recommendOnly, nil
+	}
+	return nil, err
 }
 
 // RecommendationOf returns the recommendation of the last analysis of t.
@@ -312,6 +323,9 @@ func RecommendationOf(t *autoscalingv1alpha1.Tailoring, recommendOnly *Recommend
 		}
 	}
 	rec.NotApplicableReason, rec.NotApplicableMessage = applyBlocker(t)
+	if rec.NotApplicableReason == "" {
+		rec.NotApplicableReason, rec.NotApplicableMessage = lastBlocker(t)
+	}
 	if rec.NotApplicableReason == "" && recommendOnly != nil {
 		rec.NotApplicableReason, rec.NotApplicableMessage = SkipRecommendOnly, recommendOnly.Error()
 	}

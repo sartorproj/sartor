@@ -57,6 +57,7 @@ type fakePull struct {
 	Head           fakeRef             `json:"head"`
 	Base           fakeRef             `json:"base"`
 	Merged         bool                `json:"merged"`
+	CreatedAt      time.Time           `json:"created_at"`
 	MergedAt       *time.Time          `json:"merged_at"`
 	MergeCommitSHA string              `json:"merge_commit_sha"`
 }
@@ -169,6 +170,7 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 		number := len(f.pulls) + 1
 		pr := &fakePull{Number: number, State: "open", Title: in.Title, Body: in.Body, Labels: []map[string]string{},
 			HTMLURL: fmt.Sprintf("https://github.example/acme/gitops/pull/%d", number), Head: fakeRef{Ref: in.Head}, Base: fakeRef{Ref: in.Base}}
+		pr.CreatedAt = time.Now()
 		f.pulls = append(f.pulls, pr)
 		send(w, http.StatusCreated, f.view(pr))
 	})

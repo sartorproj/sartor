@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
 )
 
@@ -141,12 +142,35 @@ type ChangeQuery struct {
 	Filter
 	// State is open, merged or closed, or "" for all.
 	State string
+	// ID is that of the only one, or "" for all.
+	ID string
+	// Phases are nil for all. PullRequests leaves out what has none yet, unless Phases
+	// asks for that.
+	Phases       []Phase
+	PullRequests bool
+	// Since and Before limit when the change was created. Before isn't included.
+	Since, Before *time.Time
 	// After is the last change of the page before.
 	After *Position
 	// Except has the ids of changes that are left out.
 	Except []string
 	Limit  int
 }
+
+// Selects tells whether q selects c, whatever Except has.
+func (q *ChangeQuery) Selects(c *Change) bool {
+	created := c.Record.CreatedAt.Time
+	return (q.Since == nil || !created.Before(*q.Since)) && (q.Before == nil || created.Before(*q.Before)) &&
+		q.Matches(c.Workload) && (q.State == "" || q.State == c.Record.State) && (q.ID == "" || q.ID == c.ID) &&
+		(q.Phases == nil || slices.Contains(q.Phases, c.Phase())) && (q.After == nil || q.After.Before(*c))
+}
+
+// phaseOf is Change.Phase for a row of changes. Only the status of a Tailoring tells
+// what is ignored.
+const phaseOf = `CASE WHEN h.state = 'closed' THEN 'closed' WHEN h.state <> 'merged' THEN 'opened'
+	ELSE CASE h.record->'verification'->>'phase'
+		WHEN 'Verified' THEN 'verified' WHEN 'Regressed' THEN 'regressed' WHEN 'Inconclusive' THEN 'inconclusive'
+		ELSE CASE WHEN h.record->>'rolledOutAt' IS NULL THEN 'merged' ELSE 'rolledOut' END END END`
 
 // Position is a place in the list of changes.
 type Position struct {
@@ -160,18 +184,99 @@ func (p Position) Before(c Change) bool {
 	return created.Before(p.CreatedAt) || created.Equal(p.CreatedAt) && c.ID > p.ID
 }
 
-// Changes returns pull requests, the newest first.
-func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, err error) {
+// where returns the conditions that count for every change, as h.
+func (q *ChangeQuery) where() *conditions {
 	where := q.conditions()
-	if q.State != "" {
-		where.add("h.state = %s", q.State)
+	if q.ID != "" {
+		where.add("h.id = %s", q.ID)
+	}
+	if q.Since != nil {
+		where.add("h.created_at >= %s", *q.Since)
+	}
+	if q.Before != nil {
+		where.add("h.created_at < %s", *q.Before)
 	}
 	if q.After != nil {
 		where.add(`(h.created_at < %s OR h.created_at = %s AND h.id > %s)`, q.After.CreatedAt, q.After.CreatedAt, q.After.ID)
 	}
+	return where
+}
+
+// pullRequests returns the conditions for the table changes.
+func (q *ChangeQuery) pullRequests() *conditions {
+	where := q.where()
+	if q.State != "" {
+		where.add("h.state = %s", q.State)
+	}
+	if q.Phases != nil {
+		where.add(phaseOf+" = ANY(%s)", q.Phases)
+	}
 	if len(q.Except) > 0 {
 		where.add("h.id <> ALL(%s)", q.Except)
 	}
+	return where
+}
+
+const joinWorkloads = " h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id WHERE "
+
+// Turn is when Sartor noticed that a pull request was closed without merging it, or
+// that somebody opened it again.
+type Turn struct {
+	Time  time.Time
+	Phase Phase
+}
+
+// Turns returns those of c, the oldest first. Its record doesn't have them.
+func (r *Reader) Turns(ctx context.Context, c *Change) (turns []Turn, err error) {
+	err = r.db.Query(ctx, func(rows pgx.Rows) error {
+		var t Turn
+		var action audit.Action
+		if err := rows.Scan(&t.Time, &action); err != nil {
+			return err
+		}
+		if t.Phase = Opened; action == audit.ChangeClosed {
+			t.Phase = Closed
+		}
+		turns = append(turns, t)
+		return nil
+	}, `SELECT occurred_at, action FROM audit_events WHERE cluster = $1 AND occurred_at >= $2 AND action IN ($3, $4) AND object->>'id' = $5
+		ORDER BY occurred_at, id`, c.Workload.Cluster, c.Record.CreatedAt.Time, audit.ChangeClosed, audit.ChangeReopened, c.ID)
+	if last := len(turns) - 1; last >= 0 && turns[last].Phase == Closed && c.Phase() == Ignored {
+		turns[last].Phase = Ignored
+	}
+	return turns, err
+}
+
+// CountChanges returns how many changes q selects in each phase, whatever After and
+// Limit are.
+func (r *Reader) CountChanges(ctx context.Context, q ChangeQuery) (map[Phase]int, error) {
+	q.After = nil
+	counts := map[Phase]int{}
+	count := func(rows pgx.Rows) error {
+		var phase Phase
+		var n int
+		err := rows.Scan(&phase, &n)
+		if n > 0 {
+			counts[phase] += n
+		}
+		return err
+	}
+	where := q.pullRequests()
+	err := r.db.Query(ctx, count, "SELECT "+phaseOf+", count(*) FROM changes"+joinWorkloads+where.String()+" GROUP BY 1", where.args...)
+	if err != nil || !q.proposed() {
+		return counts, err
+	}
+	where = q.where()
+	err = r.db.Query(ctx, count, "SELECT 'proposed', count(*) FROM change_proposals"+joinWorkloads+where.String(), where.args...)
+	return counts, err
+}
+
+// Changes returns pull requests, and the changes that wait for one, the newest first.
+func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, err error) {
+	if changes, err = r.proposals(ctx, q); err != nil {
+		return nil, err
+	}
+	where := q.pullRequests()
 	err = r.db.Query(ctx, func(rows pgx.Rows) error {
 		var change Change
 		var record []byte
@@ -182,7 +287,7 @@ func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, 
 		changes = append(changes, change)
 		return json.Unmarshal(record, &changes[len(changes)-1].Record)
 	}, "SELECT "+workloadColumns+`, h.id, h.tailoring_cluster, h.tailoring_namespace, h.tailoring_name, h.record
-		FROM changes h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id
-		WHERE `+where.String()+fmt.Sprintf(` ORDER BY h.created_at DESC, h.id LIMIT %d`, q.Limit), where.args...)
-	return changes, err
+		FROM changes`+joinWorkloads+where.String()+fmt.Sprintf(` ORDER BY h.created_at DESC, h.id LIMIT %d`, q.Limit), where.args...)
+	slices.SortFunc(changes, CompareChanges)
+	return changes[:min(len(changes), q.Limit)], err
 }

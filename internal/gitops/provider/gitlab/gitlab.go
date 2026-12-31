@@ -80,6 +80,7 @@ type mergeRequest struct {
 	SHA             string     `json:"sha"`
 	MergeCommitSHA  string     `json:"merge_commit_sha"`
 	SquashCommitSHA string     `json:"squash_commit_sha"`
+	CreatedAt       *time.Time `json:"created_at"`
 	MergedAt        *time.Time `json:"merged_at"`
 	UpdatedAt       *time.Time `json:"updated_at"`
 	SourceProjectID int64      `json:"source_project_id"`
@@ -499,6 +500,7 @@ func sameHost(a, b string) bool {
 func (mr *mergeRequest) convert(repository string) *provider.PullRequest {
 	out := &provider.PullRequest{
 		Number: mr.IID, URL: mr.WebURL, Title: mr.Title, Body: mr.Description, Labels: mr.Labels, HeadSHA: mr.SHA,
+		CreatedAt: mr.CreatedAt,
 	}
 	switch mr.State {
 	case stateMerged:

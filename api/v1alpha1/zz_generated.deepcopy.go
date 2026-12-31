@@ -1973,6 +1973,11 @@ func (in *TailoringStatus) DeepCopyInto(out *TailoringStatus) {
 		*out = new(AnalysisResult)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Policies != nil {
+		in, out := &in.Policies, &out.Policies
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.ProfileRecommendation != nil {
 		in, out := &in.ProfileRecommendation, &out.ProfileRecommendation
 		*out = new(ProfileRecommendation)
