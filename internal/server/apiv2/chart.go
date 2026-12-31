@@ -35,21 +35,21 @@ import (
 func (h *handler) chart(ctx context.Context, q service.FleetQuery, scope access.Scope) (*service.FleetReport, error) {
 	asked := q.Scope
 	var failed error
-	clusters, namespaces, ok := scope.Product(func() (names []string) {
+	names, namespaces, ok := scope.Product(func() (all []string) {
 		var known []Cluster
 		known, _, failed = h.clusters(ctx)
 		for _, c := range known {
-			names = append(names, c.Name)
+			all = append(all, c.Name)
 		}
-		return names
+		return all
 	})
 	switch {
 	case failed != nil:
 		return nil, failed
-	case scope.Nowhere(), len(clusters) == 0 && clusters != nil:
+	case scope.Nowhere(), len(names) == 0 && names != nil:
 		q.Scope = service.FleetScopeManaged // It has no workloads, so nothing is asked about any pod.
 	case ok:
-		q.Clusters, q.Namespaces = setOf(clusters), setOf(namespaces)
+		q.Clusters, q.Namespaces = setOf(names), setOf(namespaces)
 	case q.Scope == service.FleetScopeAll:
 		return nil, invalid("scope: all needs a list of clusters and namespaces here. Choose one namespace of this API key with cluster and namespace, or use managed")
 	}

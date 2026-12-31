@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -41,7 +42,7 @@ import (
 const webhookPath = "/webhooks/chat"
 
 // newKey returns the header with a new API key.
-func newKey(t *testing.T, db *database.DB, role apikey.Role, clusters ...string) []string {
+func newKey(t *testing.T, db *database.DB, role access.Role, clusters ...string) []string {
 	t.Helper()
 	token, _, err := apikey.NewStore(db).Create(t.Context(),
 		apikey.Key{Name: string(role), Role: role, Clusters: clusters, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
@@ -52,7 +53,7 @@ func newKey(t *testing.T, db *database.DB, role apikey.Role, clusters ...string)
 func TestWebhooks(t *testing.T) {
 	db := databasetest.New(t)
 	c := newTester(t, Options{Database: db})
-	admin := newKey(t, db, apikey.Admin)
+	admin := newKey(t, db, access.Admin)
 	secret := "whsec_" + base64.StdEncoding.EncodeToString(slices.Repeat([]byte("hunter2!"), 4))
 	seen := ""
 	put := func(status int, body string, header ...string) (w Webhook) {
@@ -174,10 +175,10 @@ func TestAdministration(t *testing.T) {
 	db := databasetest.New(t)
 	c := newTester(t, Options{Database: db})
 	refused(c, http.StatusUnauthorized, auth.CodeKeyRequired) // although no key is needed for the rest yet
-	for _, role := range []apikey.Role{apikey.Viewer, apikey.Operator} {
+	for _, role := range []access.Role{access.Viewer, access.Operator} {
 		refused(c, http.StatusForbidden, auth.CodeForbidden, newKey(t, db, role)...)
 	}
-	admin := newKey(t, db, apikey.Admin)
+	admin := newKey(t, db, access.Admin)
 	refused(c, http.StatusForbidden, auth.CodeForbidden, append(slices.Clone(admin), "X-Sartor-Max-Role", "operator")...)
 	refused(newTester(t, Options{}), http.StatusNotImplemented, auth.CodeDatabaseRequired)
 
@@ -197,7 +198,7 @@ func TestAdministration(t *testing.T) {
 func TestAdministration_LimitedKey(t *testing.T) {
 	db := databasetest.New(t)
 	c := newTester(t, Options{Database: db})
-	admin, limited := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Admin, "a", "c")
+	admin, limited := newKey(t, db, access.Admin), newKey(t, db, access.Admin, "a", "c")
 	settings := func(clusters string) string {
 		return `{"url": "https://example.com/", "secret": "whsec_` + strings.Repeat("aaaa", 8) + `"` + clusters + `}`
 	}

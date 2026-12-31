@@ -65,3 +65,6 @@ func Overlap(a, b string) bool {
 	}
 	return possible[0]
 }
+
+// IsPattern tells whether name can stand for several ones.
+func IsPattern(name string) bool { return strings.Contains(name, anything) }

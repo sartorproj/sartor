@@ -19,6 +19,7 @@ package apikey
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,16 +40,14 @@ var creator = actor.Actor{Kind: actor.APIKey, ID: "x", Name: "admin", Credential
 // The parts of a key.
 const idLength, secretLength = 12, 52
 
-func TestRole(t *testing.T) {
-	assert.True(t, Admin.Includes(Viewer))
-	assert.True(t, Operator.Includes(Operator))
-	assert.False(t, Viewer.Includes(Operator))
-	assert.False(t, Role("").Includes(Viewer))
-	assert.False(t, Role("root").Includes(Viewer))
-	assert.Equal(t, Viewer, Admin.Weaker(Viewer))
-	assert.Equal(t, Viewer, Viewer.Weaker(Admin))
-	_, err := ParseRole("Admin")
-	require.ErrorContains(t, err, `unknown role "Admin"`)
+func TestParseRole(t *testing.T) {
+	for _, name := range []string{"Admin", "", "root", "approver"} {
+		_, err := ParseRole(name)
+		require.ErrorContains(t, err, fmt.Sprintf("unknown role %q", name))
+	}
+	role, err := ParseRole("operator")
+	require.NoError(t, err)
+	assert.Equal(t, access.Operator, role)
 }
 
 func TestStore(t *testing.T) {
@@ -58,11 +57,11 @@ func TestStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, exists)
 
-	token, created, err := s.Create(t.Context(), Key{Name: "ci", Role: Viewer, Clusters: []string{"a", "b"}, CreatedBy: creator}, time.Hour)
+	token, created, err := s.Create(t.Context(), Key{Name: "ci", Role: access.Viewer, Clusters: []string{"a", "b"}, CreatedBy: creator}, time.Hour)
 	require.NoError(t, err)
 	assert.True(t, Issued(token))
 	assert.WithinDuration(t, time.Now().Add(time.Hour), created.ExpiresAt, time.Minute)
-	other, _, err := s.Create(t.Context(), Key{Name: "ci", Role: Admin, Clusters: []string{}, CreatedBy: creator}, MaxLifetime)
+	other, _, err := s.Create(t.Context(), Key{Name: "ci", Role: access.Admin, Clusters: []string{}, CreatedBy: creator}, MaxLifetime)
 	require.NoError(t, err)
 
 	key, err := s.Check(t.Context(), token)
@@ -115,10 +114,114 @@ func TestStore(t *testing.T) {
 	assert.True(t, exists, "keys that can't be used count too")
 }
 
+// A key can't have more after an update of the server, nor in an older server that knows
+// only the first column.
+func TestStore_Limits(t *testing.T) {
+	db := databasetest.New(t)
+	s := NewStore(db)
+	for name, test := range map[string]struct {
+		clusters, namespaces, old []string
+	}{
+		"all":        {nil, nil, nil},
+		"clusters":   {[]string{"a", "b"}, nil, []string{"a", "b"}},
+		"pattern":    {[]string{"prod-*", "a"}, nil, []string{seeLimits}},
+		"namespaces": {nil, []string{"shop"}, []string{seeLimits}},
+		"both":       {[]string{"a"}, []string{"shop-*"}, []string{seeLimits}},
+	} {
+		token, created, err := s.Create(t.Context(), Key{Name: name, Role: access.Operator, Clusters: test.clusters, Namespaces: test.namespaces, CreatedBy: creator}, time.Hour)
+		require.NoError(t, err, name)
+		key, err := s.Check(t.Context(), token)
+		require.NoError(t, err, name)
+		assert.Equal(t, created, key, name)
+		assert.Equal(t, []access.Grant{{Role: access.Operator, Clusters: test.clusters, Namespaces: test.namespaces}}, key.Grants(), name)
+		var old []string
+		require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&old) }, "SELECT clusters FROM api_keys WHERE id = $1", key.ID))
+		assert.Equal(t, test.old, old, name)
+	}
+
+	// An older server took any name, and none was a pattern.
+	token, key, err := s.Create(t.Context(), Key{Name: "old", Role: access.Viewer, Clusters: []string{"b", "a"}, CreatedBy: creator}, time.Hour)
+	require.NoError(t, err)
+	for old, want := range map[string][]string{"{b,*,a}": {"b", "a"}, "{*}": {}, "{prod-*}": {}} {
+		_, err := db.Exec(t.Context(), "UPDATE api_keys SET clusters = $2::text::text[] WHERE id = $1", key.ID, old)
+		require.NoError(t, err)
+		key, err := s.Check(t.Context(), token)
+		require.NoError(t, err)
+		assert.Equal(t, want, key.Clusters, old)
+		assert.False(t, key.Grants()[0].Scope(access.Read).Some("prod-1"), old)
+	}
+	for _, wrong := range []string{
+		"UPDATE api_keys SET clusters = NULL, limit_namespaces = '{shop}'", "UPDATE api_keys SET role = 'admin', limit_namespaces = '{shop}'",
+		"UPDATE api_keys SET limit_clusters = '{}'",
+	} {
+		_, err := db.Exec(t.Context(), wrong)
+		require.Error(t, err, wrong)
+	}
+}
+
+func TestStore_LastAdmin(t *testing.T) {
+	db := databasetest.New(t)
+	s := NewStore(db)
+	create := func(role access.Role, clusters ...string) string {
+		t.Helper()
+		_, k, err := s.Create(t.Context(), Key{Name: "k", Role: role, Clusters: clusters, CreatedBy: creator}, time.Hour)
+		require.NoError(t, err)
+		return k.ID
+	}
+	first, viewer := create(access.Admin), create(access.Viewer)
+	create(access.Admin, "east")
+	require.ErrorIs(t, s.Revoke(t.Context(), first, creator), ErrLastAdmin)
+	events, err := audit.NewLog(db, "home", logr.Discard()).Events(t.Context(), audit.Query{Scope: access.Everything(), Action: "api_key.revoke", Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, events)
+	second := create(access.Admin)
+	require.NoError(t, s.Revoke(t.Context(), first, creator), "there is another one")
+	require.ErrorIs(t, s.Revoke(t.Context(), second, creator), ErrLastAdmin)
+
+	_, err = db.Exec(t.Context(), `INSERT INTO access_rules (name, description, subject_type, subject_id, role, created_by, updated_by)
+		VALUES ('ops', '', 'apiKey', $1, 'admin', '{}', '{}')`, viewer)
+	require.NoError(t, err)
+	require.NoError(t, s.Revoke(t.Context(), second, creator), "a rule makes another key one")
+	require.ErrorIs(t, s.Revoke(t.Context(), viewer, creator), ErrLastAdmin)
+	_, err = db.Exec(t.Context(), "UPDATE api_keys SET expires_at = now() WHERE id = $1", viewer)
+	require.NoError(t, err)
+	require.NoError(t, s.Revoke(t.Context(), viewer, creator), "it wasn't one any more")
+	last := create(access.Admin)
+	require.NoError(t, s.RevokeAnyway(t.Context(), last, creator))
+}
+
+// Two admins who revoke each other at the same time don't lock everybody out.
+func TestStore_LastAdminAtOnce(t *testing.T) {
+	s := NewStore(databasetest.New(t))
+	for range 10 {
+		var ids [2]string
+		for i := range ids {
+			_, k, err := s.Create(t.Context(), Key{Name: "k", Role: access.Admin, CreatedBy: creator}, time.Hour)
+			require.NoError(t, err)
+			ids[i] = k.ID
+		}
+		var errs [2]error
+		var wg sync.WaitGroup
+		for i := range ids {
+			wg.Go(func() { errs[i] = s.Revoke(t.Context(), ids[i], creator) })
+		}
+		wg.Wait()
+		failed := 0
+		for i, err := range errs {
+			if err != nil {
+				require.ErrorIs(t, err, ErrLastAdmin)
+				failed++
+				require.NoError(t, s.RevokeAnyway(t.Context(), ids[i], creator))
+			}
+		}
+		assert.Equal(t, 1, failed)
+	}
+}
+
 func TestStore_LastUse(t *testing.T) {
 	db := databasetest.New(t)
 	s := NewStore(db)
-	token, _, err := s.Create(t.Context(), Key{Name: "ci", Role: Viewer, CreatedBy: creator}, time.Hour)
+	token, _, err := s.Create(t.Context(), Key{Name: "ci", Role: access.Viewer, CreatedBy: creator}, time.Hour)
 	require.NoError(t, err)
 	lastUse := func() time.Time {
 		_, err := s.Check(t.Context(), token)
@@ -137,7 +240,7 @@ func TestStore_LastUse(t *testing.T) {
 
 func TestStore_KeepsNoSecret(t *testing.T) {
 	db := databasetest.New(t)
-	token, _, err := NewStore(db).Create(t.Context(), Key{Name: "ci", Role: Viewer, CreatedBy: creator}, time.Hour)
+	token, _, err := NewStore(db).Create(t.Context(), Key{Name: "ci", Role: access.Viewer, CreatedBy: creator}, time.Hour)
 	require.NoError(t, err)
 	var row string
 	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&row) }, "SELECT api_keys::text FROM api_keys"))
@@ -148,20 +251,23 @@ func TestStore_KeepsNoSecret(t *testing.T) {
 
 func TestStore_CreateRefuses(t *testing.T) {
 	s := NewStore(nil)
-	valid := Key{Name: "ci", Role: Viewer, CreatedBy: creator}
+	valid := Key{Name: "ci", Role: access.Viewer, CreatedBy: creator}
 	for name, test := range map[string]struct {
 		change   func(*Key)
 		lifetime time.Duration
 		want     string
 	}{
-		"no name":       {func(k *Key) { k.Name = " " }, time.Hour, "needs a name"},
-		"control":       {func(k *Key) { k.Name = "a\nb" }, time.Hour, "needs a name"},
-		"long name":     {func(k *Key) { k.Name = strings.Repeat("a", 101) }, time.Hour, "needs a name"},
-		"no role":       {func(k *Key) { k.Role = "" }, time.Hour, "unknown role"},
-		"empty cluster": {func(k *Key) { k.Clusters = []string{"a", ""} }, time.Hour, "cluster is empty"},
-		"nobody":        {func(k *Key) { k.CreatedBy = actor.Actor{} }, time.Hour, "nobody creates"},
-		"no expiry":     {func(*Key) {}, 0, "must expire"},
-		"too long":      {func(*Key) {}, MaxLifetime + time.Second, "must expire"},
+		"no name":         {func(k *Key) { k.Name = " " }, time.Hour, "needs a name"},
+		"control":         {func(k *Key) { k.Name = "a\nb" }, time.Hour, "needs a name"},
+		"long name":       {func(k *Key) { k.Name = strings.Repeat("a", 101) }, time.Hour, "needs a name"},
+		"no role":         {func(k *Key) { k.Role = "" }, time.Hour, "unknown role"},
+		"empty cluster":   {func(k *Key) { k.Clusters = []string{"a", ""} }, time.Hour, "cluster is empty"},
+		"approver":        {func(k *Key) { k.Role = access.Approver }, time.Hour, "unknown role"},
+		"empty namespace": {func(k *Key) { k.Namespaces = []string{""} }, time.Hour, "namespace is empty"},
+		"limited admin":   {func(k *Key) { k.Role, k.Namespaces = access.Admin, []string{"shop"} }, time.Hour, "can't be limited to namespaces"},
+		"nobody":          {func(k *Key) { k.CreatedBy = actor.Actor{} }, time.Hour, "nobody creates"},
+		"no expiry":       {func(*Key) {}, 0, "must expire"},
+		"too long":        {func(*Key) {}, MaxLifetime + time.Second, "must expire"},
 	} {
 		k := valid
 		test.change(&k)
@@ -173,7 +279,7 @@ func TestStore_CreateRefuses(t *testing.T) {
 func TestStore_DatabaseAway(t *testing.T) {
 	proxy := databasetest.NewProxy(t, databasetest.URL(t))
 	s := NewStore(databasetest.Connect(t, proxy.URL))
-	token, key, err := s.Create(t.Context(), Key{Name: "ci", Role: Viewer, CreatedBy: creator}, time.Hour)
+	token, key, err := s.Create(t.Context(), Key{Name: "ci", Role: access.Viewer, CreatedBy: creator}, time.Hour)
 	require.NoError(t, err)
 	proxy.Cut()
 	_, err = s.Check(t.Context(), token)

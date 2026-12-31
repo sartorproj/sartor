@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database"
@@ -37,7 +38,11 @@ const v1Path, v2Path = "/api/v1/tailorings", "/api/v2/server-info"
 // seen answers with who the middleware says is asking.
 var seen = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	c := CallerOf(r.Context())
-	_ = json.NewEncoder(w).Encode(map[string]any{"role": c.Role, "clusters": c.Clusters, "authenticated": c.Authenticated})
+	var clusters []string
+	for _, g := range c.Grants {
+		clusters = append(clusters, g.Clusters...)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"role": c.Role(), "clusters": clusters, "authenticated": c.Authenticated})
 })
 
 func ask(t *testing.T, h http.Handler, method, target string, headers ...string) (int, map[string]any) {
@@ -57,7 +62,7 @@ func ask(t *testing.T, h http.Handler, method, target string, headers ...string)
 	return w.Code, body
 }
 
-func newKey(t *testing.T, keys *apikey.Store, role apikey.Role, clusters ...string) (token, id string) {
+func newKey(t *testing.T, keys *apikey.Store, role access.Role, clusters ...string) (token, id string) {
 	t.Helper()
 	token, key, err := keys.Create(t.Context(), apikey.Key{Name: "test", Role: role, Clusters: clusters, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
 	require.NoError(t, err)
@@ -85,7 +90,7 @@ func TestMiddleware_FirstDatabaseKeyTurnsAuthenticationOn(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 
 	// Made by somebody else, for example with the keys command.
-	token, id := newKey(t, apikey.NewStore(db), apikey.Viewer)
+	token, id := newKey(t, apikey.NewStore(db), access.Viewer)
 	status, body := ask(t, h, http.MethodGet, v1Path)
 	assert.Equal(t, http.StatusUnauthorized, status)
 	assert.Equal(t, map[string]any{"success": false, "error": "API key required"}, body)
@@ -100,12 +105,12 @@ func TestMiddleware_FirstDatabaseKeyTurnsAuthenticationOn(t *testing.T) {
 func TestMiddleware_KeysThatDoNotWork(t *testing.T) {
 	db := databasetest.New(t)
 	keys := apikey.NewStore(db)
-	revoked, id := newKey(t, keys, apikey.Admin)
-	require.NoError(t, keys.Revoke(t.Context(), id, actor.Actor{Kind: actor.System}))
-	expired, id := newKey(t, keys, apikey.Admin)
+	revoked, id := newKey(t, keys, access.Admin)
+	require.NoError(t, keys.RevokeAnyway(t.Context(), id, actor.Actor{Kind: actor.System}))
+	expired, id := newKey(t, keys, access.Admin)
 	_, err := db.Exec(t.Context(), "UPDATE api_keys SET expires_at = now() WHERE id = $1", id)
 	require.NoError(t, err)
-	valid, _ := newKey(t, keys, apikey.Admin)
+	valid, _ := newKey(t, keys, access.Admin)
 	h := Middleware(Keys{Secret: map[string]bool{"secret": true}, Database: keys}, seen)
 
 	for name, test := range map[string]struct {
@@ -139,10 +144,10 @@ func TestMiddleware_KeysThatDoNotWork(t *testing.T) {
 
 func TestMiddleware_Roles(t *testing.T) {
 	keys := apikey.NewStore(databasetest.New(t))
-	viewer, _ := newKey(t, keys, apikey.Viewer)
-	operator, _ := newKey(t, keys, apikey.Operator)
-	admin, _ := newKey(t, keys, apikey.Admin)
-	limited, _ := newKey(t, keys, apikey.Admin, "a")
+	viewer, _ := newKey(t, keys, access.Viewer)
+	operator, _ := newKey(t, keys, access.Operator)
+	admin, _ := newKey(t, keys, access.Admin)
+	limited, _ := newKey(t, keys, access.Admin, "a")
 	h := Middleware(Keys{Secret: map[string]bool{"secret": true}, Database: keys}, seen)
 	const sync = "/api/v1/argocd/apps/ns/name/sync"
 
@@ -196,7 +201,7 @@ func TestMiddleware_Roles(t *testing.T) {
 func TestMiddleware_DatabaseAway(t *testing.T) {
 	proxy := databasetest.NewProxy(t, databasetest.URL(t))
 	db := databasetest.Connect(t, proxy.URL)
-	token, _ := newKey(t, apikey.NewStore(db), apikey.Viewer)
+	token, _ := newKey(t, apikey.NewStore(db), access.Viewer)
 	proxy.Cut()
 
 	withSecret := Middleware(Keys{Secret: map[string]bool{"secret": true}, Database: apikey.NewStore(db)}, seen)
@@ -239,29 +244,36 @@ func TestBearerToken(t *testing.T) {
 
 func TestCaller_May(t *testing.T) {
 	in := func(cluster string) Object { return Object{Cluster: cluster} }
-	everywhere, limited := Caller{Role: apikey.Viewer}, Caller{Role: apikey.Operator, Clusters: []string{"a"}}
-	assert.True(t, everywhere.May(Read, in("a")))
-	assert.True(t, everywhere.May(Read, Object{}))
-	assert.False(t, everywhere.May(Write, in("a")))
-	assert.True(t, limited.May(Write, in("a")))
-	assert.False(t, limited.May(Read, in("b")))
-	assert.False(t, limited.May(Read, Object{}), "it isn't only about its clusters")
-	assert.False(t, Caller{Role: apikey.Admin, Clusters: []string{}}.May(Read, in("a")))
+	everywhere, limited := Caller{Grants: anywhere(access.Viewer)}, Caller{Grants: []access.Grant{{Role: access.Operator, Clusters: []string{"a"}}}}
+	assert.True(t, everywhere.May(access.Read, in("a")))
+	assert.True(t, everywhere.May(access.Read, Object{}))
+	assert.False(t, everywhere.May(access.Write, in("a")))
+	assert.True(t, limited.May(access.Write, in("a")))
+	assert.False(t, limited.May(access.Read, in("b")))
+	assert.False(t, limited.May(access.Read, Object{}), "it isn't only about its clusters")
+	assert.False(t, Caller{Grants: []access.Grant{{Role: access.Admin, Clusters: []string{}}}}.May(access.Read, in("a")))
 
-	assert.False(t, everywhere.Scope(Read).Nowhere())
-	assert.True(t, everywhere.Scope(Write).Nowhere())
-	assert.False(t, limited.Scope(Write).Nowhere())
-	assert.True(t, limited.Scope(Administer).Nowhere())
-	assert.True(t, Caller{Role: apikey.Admin, Clusters: []string{}}.Scope(Read).Nowhere())
-	assert.False(t, Caller{}.May(Read, in("a")))
-	assert.False(t, Caller{Role: apikey.Admin}.May(Administer, in("a")), "it needs a key")
-	assert.True(t, Caller{Role: apikey.Admin, Authenticated: true}.May(Administer, Object{}))
-	assert.False(t, Caller{Role: apikey.Operator, Authenticated: true}.May(Administer, in("a")))
+	assert.False(t, everywhere.Scope(access.Read).Nowhere())
+	assert.True(t, everywhere.Scope(access.Write).Nowhere())
+	assert.False(t, limited.Scope(access.Write).Nowhere())
+	assert.True(t, limited.Scope(access.Administer).Nowhere())
+	assert.True(t, Caller{Grants: []access.Grant{{Role: access.Admin, Clusters: []string{}}}}.Scope(access.Read).Nowhere())
+	assert.False(t, Caller{}.May(access.Read, in("a")))
+	assert.False(t, Caller{Grants: anywhere(access.Admin)}.May(access.Administer, in("a")), "it needs a key")
+	assert.True(t, Caller{Grants: anywhere(access.Admin), Authenticated: true}.May(access.Administer, Object{}))
+	assert.False(t, Caller{Grants: anywhere(access.Operator), Authenticated: true}.May(access.Administer, in("a")))
+
+	both := Caller{Grants: append(anywhere(access.Viewer), access.Grant{Role: access.Operator, Clusters: []string{"prod-*"}, Namespaces: []string{"shop"}}), Authenticated: true}
+	assert.True(t, both.May(access.Read, Object{}), "grants add up")
+	assert.True(t, both.May(access.Write, Object{Cluster: "prod-1", Namespace: "shop"}))
+	assert.False(t, both.May(access.Write, Object{Cluster: "prod-1", Namespace: "pay"}))
+	assert.False(t, both.May(access.Write, in("prod-1")))
+	assert.Equal(t, access.Operator, both.Role())
 }
 
 func TestMiddleware_Actor(t *testing.T) {
 	keys := apikey.NewStore(databasetest.New(t))
-	token, id := newKey(t, keys, apikey.Admin)
+	token, id := newKey(t, keys, access.Admin)
 	var got actor.Actor
 	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = actor.From(r.Context()) })
 	h := Middleware(Keys{Secret: map[string]bool{"secret": true}, Database: keys}, next)

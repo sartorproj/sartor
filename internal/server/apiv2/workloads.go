@@ -71,7 +71,11 @@ func (h *handler) clusters(ctx context.Context) (clusters []Cluster, agentsAway 
 			if byName[a.Name] == nil {
 				byName[a.Name] = &Cluster{Name: a.Name}
 			}
-			byName[a.Name].Agent = agentOf(a, h.Version)
+			agent := agentOf(a, h.Version)
+			if !scope.Includes(a.Name, "") {
+				agent.ofNamespaces()
+			}
+			byName[a.Name].Agent = agent
 		}
 	}
 	clusters = make([]Cluster, 0, len(byName))

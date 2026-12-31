@@ -71,7 +71,7 @@ func Exactly(clusters []string) Scope {
 }
 
 func exact(names []string) []string {
-	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return strings.Contains(name, anything) })
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return IsPattern(name) })
 }
 
 // Places returns what s consists of. Nobody may change it.
@@ -139,7 +139,7 @@ func narrowed(have, asked []string) []string {
 		return have
 	}
 	return slices.DeleteFunc(append([]string{}, asked...), func(name string) bool {
-		return name == "" || strings.Contains(name, anything) || !covers(have, name)
+		return name == "" || IsPattern(name) || !covers(have, name)
 	})
 }
 
@@ -231,7 +231,7 @@ func inSQL(expression string, names []string, argument func(any) string) string 
 	}
 	var exactly, like []string
 	for _, name := range names {
-		if strings.Contains(name, anything) {
+		if IsPattern(name) {
 			like = append(like, likePattern.Replace(name))
 		} else {
 			exactly = append(exactly, name)

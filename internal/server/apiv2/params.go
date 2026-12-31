@@ -126,8 +126,16 @@ func filled[T any](list []T) *[]T {
 	return &list
 }
 
+// list returns nil for nil, which leaves it out of the answer, but keeps an empty list.
+func list[T any](values []T) *[]T {
+	if values == nil {
+		return nil
+	}
+	return &values
+}
+
 // readable is where the caller may read.
-func readable(ctx context.Context) access.Scope { return auth.CallerOf(ctx).Scope(auth.Read) }
+func readable(ctx context.Context) access.Scope { return auth.CallerOf(ctx).Scope(access.Read) }
 
 // scopeOf returns what the caller may read of these clusters and namespaces. Nil or empty
 // stands for all.
@@ -157,7 +165,7 @@ func narrowed(scope access.Scope, clusters, namespaces *[]string) (access.Scope,
 
 // notForYou doesn't tell whether the cluster exists.
 func notForYou(what string) error {
-	return &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This API key can't be used for " + what}
+	return forbidden("This API key can't be used for " + what)
 }
 
 // kindSelector is Kind or Kind.group.

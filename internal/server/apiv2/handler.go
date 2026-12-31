@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,7 +33,6 @@ import (
 
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
-	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -101,7 +101,7 @@ func newHandler(o Options) *handler {
 
 func (h *handler) routes() http.Handler {
 	mux := http.NewServeMux()
-	HandlerWithOptions(NewStrictHandlerWithOptions(h, []StrictMiddlewareFunc{checkParameters}, StrictHTTPServerOptions{
+	HandlerWithOptions(NewStrictHandlerWithOptions(h, []StrictMiddlewareFunc{h.authorize, checkParameters}, StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: badRequest, ResponseErrorHandlerFunc: failed,
 	}), StdHTTPServerOptions{BaseURL: auth.PathV2, BaseRouter: mux, ErrorHandlerFunc: badRequest})
 
@@ -209,20 +209,26 @@ func (h *handler) GetServerInfo(ctx context.Context, _ GetServerInfoRequestObjec
 	caller := auth.CallerOf(ctx)
 	info := GetServerInfo200JSONResponse{
 		Version: h.Version, Cluster: h.Cluster, Database: h.databaseState(ctx), Missing: []MissingFeature{},
-		Caller: Caller{Role: string(cmp.Or(caller.Role, apikey.Viewer)), Authenticated: caller.Authenticated},
+		Caller: Caller{Role: string(caller.Role()), Authenticated: caller.Authenticated, Grants: []Grant{}},
 	}
-	if caller.Clusters != nil {
-		info.Caller.Clusters = &caller.Clusters
+	var names []string
+	for _, g := range caller.Grants {
+		info.Caller.Grants = append(info.Caller.Grants, Grant{Role: g.Role, Clusters: list(g.Clusters), Namespaces: list(g.Namespaces)})
+		names = append(names, g.Clusters...)
+	}
+	if !slices.ContainsFunc(caller.Grants, func(g access.Grant) bool { return g.Clusters == nil }) {
+		slices.Sort(names)
+		info.Caller.Clusters = list(append([]string{}, slices.Compact(names)...))
 	}
 	if caller.Authenticated {
 		info.Caller.Subject = &CallerSubject{Type: string(caller.Actor.Kind), ID: optional(caller.Actor.ID), Name: caller.Actor.Name}
 	}
-	info.Caller.Grants = []Grant{{Role: access.Role(info.Caller.Role), Clusters: info.Caller.Clusters}}
 	if h.Database == nil {
 		info.Missing = append(info.Missing,
 			MissingFeature{Feature: "apiKeys", Reason: "API keys with a role and an expiry date need a PostgreSQL database"},
 			MissingFeature{Feature: "longHistory", Reason: "Without a PostgreSQL database there is only as much history as the status of a Tailoring has room for"},
 			MissingFeature{Feature: "auditEvents", Reason: "Keeping who did what needs a PostgreSQL database"},
+			MissingFeature{Feature: "accessRules", Reason: "Access rules need a PostgreSQL database"},
 			MissingFeature{Feature: "webhooks", Reason: "Webhooks need a PostgreSQL database"},
 			MissingFeature{Feature: "policies", Reason: "Policies and overrides need a PostgreSQL database"},
 		)

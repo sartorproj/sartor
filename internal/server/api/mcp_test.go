@@ -40,6 +40,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
@@ -95,7 +97,8 @@ func connectMCPWithWrites(t *testing.T, h *Handler, writes *service.ApplyOptions
 	t.Helper()
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	ss, err := h.newMCPServer("test", writes).Connect(ctx, serverTransport, nil)
+	admin := auth.Caller{Grants: []access.Grant{{Role: access.Admin}}, Authenticated: true}
+	ss, err := h.newMCPServer("test", writes).Connect(auth.WithCaller(ctx, admin), serverTransport, nil)
 	require.NoError(t, err)
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0"}, nil).Connect(ctx, clientTransport, nil)
 	require.NoError(t, err)

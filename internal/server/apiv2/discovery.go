@@ -50,7 +50,10 @@ func (h *handler) GetDiscovery(ctx context.Context, r GetDiscoveryRequestObject)
 		d, scanned := scans[c.Name]
 		switch {
 		case scanned:
-			describe(&item, d)
+			describe(&item, d, h.partOf(c.Name, readable(ctx), d.Report))
+			if !readable(ctx).Includes(c.Name, "") && item.Message != nil {
+				item.Message = optional("The last scan of the cluster failed")
+			}
 		case off != "":
 			item.State, item.Message = DiscoveryOff, &off
 		case c.Agent == nil:
@@ -62,10 +65,24 @@ func (h *handler) GetDiscovery(ctx context.Context, r GetDiscoveryRequestObject)
 		}
 		if !readable(ctx).All() {
 			item.Gpu = nil
+			if d.Report != nil {
+				item.Coverage = coverageOfScan(h.partOf(c.Name, scope, d.Report))
+			}
 		}
 		out.Items = append(out.Items, item)
 	}
 	return out, nil
+}
+
+func coverageOfScan(report *scan.Report) *service.Coverage {
+	namespaces := map[string]bool{}
+	for i := range report.Workloads {
+		namespaces[report.Workloads[i].Namespace] = true
+	}
+	for i := range report.Skipped {
+		namespaces[report.Skipped[i].Namespace] = true
+	}
+	return &service.Coverage{Clusters: 1, Namespaces: len(namespaces)}
 }
 
 // discoveries returns the scans of each cluster in scope that has some, or why there are none.
@@ -88,7 +105,15 @@ func (h *handler) discoveries(ctx context.Context, scope access.Scope) (scans ma
 	return scans, "", nil
 }
 
-func describe(out *ClusterDiscovery, d service.Discovery) {
+// partOf returns the part of the report on a cluster that is in scope.
+func (h *handler) partOf(cluster string, scope access.Scope, report *scan.Report) *scan.Report {
+	if report == nil || scope.Includes(cluster, "") {
+		return report
+	}
+	return report.Within(func(namespace string) bool { return scope.Includes(cluster, namespace) })
+}
+
+func describe(out *ClusterDiscovery, d service.Discovery, report *scan.Report) {
 	if d.Report == nil && d.FailedAt.IsZero() {
 		out.State = DiscoveryPending
 		return
@@ -96,7 +121,6 @@ func describe(out *ClusterDiscovery, d service.Discovery) {
 	if !d.FailedAt.IsZero() {
 		out.Message, out.FailedAt = &d.Error, utc(d.FailedAt)
 	}
-	report := d.Report
 	if report == nil {
 		out.State = DiscoveryFailed
 		return

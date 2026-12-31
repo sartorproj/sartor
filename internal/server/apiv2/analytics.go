@@ -25,6 +25,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -49,7 +50,9 @@ func (h *handler) GetSavings(ctx context.Context, r GetSavingsRequestObject) (Ge
 	}
 	var prices service.SavingsPricing
 	h.Service.AddDefaultPrices(ctx, &prices)
-	return GetSavings200JSONResponse(service.BuildSavings(items, prices)), nil
+	report := service.BuildSavings(items, prices)
+	report.Coverage = h.coverage(ctx, items)
+	return GetSavings200JSONResponse(report), nil
 }
 
 func (h *handler) GetTopGains(ctx context.Context, r GetTopGainsRequestObject) (GetTopGainsResponseObject, error) {
@@ -71,7 +74,9 @@ func (h *handler) GetVerifiedSavings(ctx context.Context, r GetVerifiedSavingsRe
 	}
 	var prices service.SavingsPricing
 	h.Service.AddDefaultPrices(ctx, &prices)
-	return GetVerifiedSavings200JSONResponse(service.BuildVerifiedSavings(items, prices)), nil
+	report := service.BuildVerifiedSavings(items, prices)
+	report.Coverage = h.coverage(ctx, items)
+	return GetVerifiedSavings200JSONResponse(report), nil
 }
 
 func (h *handler) GetFleet(ctx context.Context, r GetFleetRequestObject) (GetFleetResponseObject, error) {
@@ -93,7 +98,30 @@ func (h *handler) GetFleet(ctx context.Context, r GetFleetRequestObject) (GetFle
 	if err != nil {
 		return nil, err
 	}
+	if !readable(ctx).All() {
+		items, err := h.tailorings(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
+		out := *report // Requests can share it.
+		out.Coverage = h.coverage(ctx, items)
+		report = &out
+	}
 	return GetFleet200JSONResponse(*report), nil
+}
+
+// coverage says what the caller sees in totals of these Tailorings, or is nil if that is
+// everything.
+func (h *handler) coverage(ctx context.Context, items []autoscalingv1alpha1.Tailoring) *service.Coverage {
+	if readable(ctx).All() {
+		return nil
+	}
+	clusters, namespaces := map[string]bool{}, map[[2]string]bool{}
+	for i := range items {
+		w := h.identity(&items[i])
+		clusters[w.Cluster], namespaces[[2]string{w.Cluster, w.Namespace}] = true, true
+	}
+	return &service.Coverage{Clusters: len(clusters), Namespaces: len(namespaces)}
 }
 
 func setOf(values []string) map[string]bool {

@@ -264,7 +264,7 @@ func TestLimitedKey(t *testing.T) {
 	east := analyzed("east", "shop", "cart", "2")
 	east.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(10, "merged", 2)}
 	record(t, db, hidden, secret, east, moved)
-	token, made, err := apikey.NewStore(db).Create(t.Context(), apikey.Key{Name: "east", Role: apikey.Viewer, Clusters: []string{"east", "empty"}, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
+	token, made, err := apikey.NewStore(db).Create(t.Context(), apikey.Key{Name: "east", Role: access.Viewer, Clusters: []string{"east", "empty"}, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
 	require.NoError(t, err)
 	c := newTester(t, Options{Database: db}, hidden, secret, east, moved, prometheus(t))
 	key := []string{"Authorization", "Bearer " + token}

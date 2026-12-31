@@ -37,13 +37,6 @@ func (h *handler) policyReader(ctx context.Context) (access.Scope, error) {
 	return scopeOf(ctx, nil, nil)
 }
 
-func (h *handler) policyWriter(ctx context.Context) (access.Scope, error) {
-	if h.policies == nil {
-		return access.Scope{}, needsDatabase("Policies and overrides")
-	}
-	return administrator(ctx)
-}
-
 func policyProblem(err error) error {
 	var wrong *policies.InvalidError
 	if errors.As(err, &wrong) {
@@ -123,10 +116,7 @@ func (h *handler) GetPolicy(ctx context.Context, r GetPolicyRequestObject) (GetP
 }
 
 func (h *handler) PutPolicy(ctx context.Context, r PutPolicyRequestObject) (PutPolicyResponseObject, error) {
-	scope, err := h.policyWriter(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	condition, err := conditionIn(r.Params.IfMatch, r.Params.IfNoneMatch)
 	if err != nil {
 		return nil, policyProblem(err)
@@ -143,10 +133,7 @@ func (h *handler) PutPolicy(ctx context.Context, r PutPolicyRequestObject) (PutP
 }
 
 func (h *handler) DeletePolicy(ctx context.Context, r DeletePolicyRequestObject) (DeletePolicyResponseObject, error) {
-	scope, err := h.policyWriter(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	revision, err := revisionIn(r.Params.IfMatch, policies.ErrRevision)
 	if err == nil {
 		err = h.policies.Delete(ctx, scope, r.Policy, revision)
@@ -249,15 +236,18 @@ func (h *handler) mayOverride(ctx context.Context, p path) error {
 	if h.policies == nil {
 		return needsDatabase("Policies and overrides")
 	}
-	if _, err := p.scope(ctx); err != nil {
+	scope, err := p.scope(ctx)
+	if err != nil {
 		return err
 	}
 	caller := auth.CallerOf(ctx)
 	switch {
+	case scope.Nowhere():
+		return p.unknown()
 	case !caller.Authenticated:
 		return &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
 			Detail: `This always needs an API key with the role operator, and this server has no API keys yet. "server keys create" makes one`}
-	case !caller.May(auth.Write, auth.Object{Cluster: p.cluster, Namespace: p.namespace}):
+	case !caller.May(access.Write, auth.Object{Cluster: p.cluster, Namespace: p.namespace}):
 		return &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role operator"}
 	}
 	return nil
@@ -322,10 +312,7 @@ func (w *foundWorkload) takes(o *policies.OverrideContent) error {
 const maxPreview = 200
 
 func (h *handler) PreviewPolicy(ctx context.Context, r PreviewPolicyRequestObject) (PreviewPolicyResponseObject, error) {
-	scope, err := h.policyWriter(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	before, after, err := h.policies.Replaced(ctx, scope, r.Body.Name, r.Body.Policy)
 	if err != nil {
 		return nil, policyProblem(err)

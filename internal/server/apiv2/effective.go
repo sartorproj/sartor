@@ -115,9 +115,14 @@ func (h *handler) find(ctx context.Context, p path) (*foundWorkload, error) {
 		return nil, err
 	}
 	if !ok {
-		return nil, notFound("There is no Tailoring for " + p.String() + ", and no agent has sent such a workload")
+		return nil, p.unknown()
 	}
 	return &all[slices.Index(workloads, w)], nil
+}
+
+// unknown is the answer for a workload that nobody knows, or that the caller can't see.
+func (p path) unknown() error {
+	return notFound("There is no Tailoring for " + p.String() + ", and no agent has sent such a workload")
 }
 
 // count returns how many of the workloads a policy selects.

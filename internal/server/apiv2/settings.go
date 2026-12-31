@@ -38,15 +38,7 @@ import (
 )
 
 func (h *handler) ListFitProfiles(ctx context.Context, r ListFitProfilesRequestObject) (ListFitProfilesResponseObject, error) {
-	scope, err := scopeOf(ctx, r.Params.Cluster, r.Params.Namespace)
-	if err != nil {
-		return nil, err
-	}
-	profiles, err := h.fitProfiles(ctx, scope)
-	if err != nil {
-		return nil, err
-	}
-	used, err := h.fitProfileUse(ctx)
+	profiles, used, err := h.seenFitProfiles(ctx, r.Params.Cluster, r.Params.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +50,34 @@ func (h *handler) ListFitProfiles(ctx context.Context, r ListFitProfilesRequestO
 		return cmp.Or(strings.Compare(a.Cluster, b.Cluster), strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
 	})
 	return list, nil
+}
+
+// seenFitProfiles returns the Fit Profiles that the caller can see, and how many workloads
+// use each. Those of the workloads that the caller can see are among them, also when they
+// are in another namespace.
+func (h *handler) seenFitProfiles(ctx context.Context, clusters, namespaces *[]string) ([]fleet.FitProfile, map[profileKey]int, error) {
+	used, err := h.fitProfileUse(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	own := readable(ctx)
+	var others []access.Place
+	for p := range used {
+		if own.Some(p.cluster) && !own.Includes(p.cluster, p.Namespace) {
+			others = append(others, access.Place{Clusters: []string{p.cluster}, Namespaces: []string{p.Namespace}})
+		}
+	}
+	scope, err := narrowed(own.Or(access.In(others...)), clusters, namespaces)
+	if err != nil {
+		return nil, nil, err
+	}
+	profiles, err := h.fitProfiles(ctx, scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.DeleteFunc(profiles, func(p fleet.FitProfile) bool {
+		return !own.Includes(p.Cluster, p.Namespace) && used[profileKey{p.Cluster, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}}] == 0
+	}), used, nil
 }
 
 // fitProfiles returns the Fit Profiles in scope.
@@ -83,21 +103,13 @@ func (h *handler) fitProfiles(ctx context.Context, scope access.Scope) (list []f
 }
 
 func (h *handler) GetFitProfile(ctx context.Context, r GetFitProfileRequestObject) (GetFitProfileResponseObject, error) {
-	scope, err := path{cluster: r.Cluster, namespace: r.Namespace}.scope(ctx)
-	if err != nil {
-		return nil, err
-	}
-	profiles, err := h.fitProfiles(ctx, scope)
+	profiles, used, err := h.seenFitProfiles(ctx, &[]string{r.Cluster}, &[]string{r.Namespace})
 	if err != nil {
 		return nil, err
 	}
 	i := slices.IndexFunc(profiles, func(p fleet.FitProfile) bool { return p.Namespace == r.Namespace && p.Name == r.Name })
 	if i < 0 {
 		return nil, notFound(fmt.Sprintf("There is no Fit Profile %s/%s in the cluster %q", r.Namespace, r.Name, r.Cluster))
-	}
-	used, err := h.fitProfileUse(ctx)
-	if err != nil {
-		return nil, err
 	}
 	return GetFitProfile200JSONResponse(h.fitProfile(&profiles[i], used)), nil
 }

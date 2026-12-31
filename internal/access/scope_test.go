@@ -136,7 +136,7 @@ func TestScope_SQL(t *testing.T) {
 	db := databasetest.New(t)
 	names := []string{"", "a", "ab", "a_b", "axb", `a\b`, "a%", "*", "a*", "b"}
 	lists := [][]string{nil, {"a"}, {"a*"}, {"*"}, {"a_*"}, {`a\*`}, {"*%", "b"}, {"*b", "a"}}
-	scopes := []Scope{{}, Everything()}
+	scopes := append(make([]Scope, 0, 2+2*len(lists)*len(lists)), Scope{}, Everything())
 	for _, clusters := range lists {
 		for _, namespaces := range lists {
 			scopes = append(scopes, In(Place{clusters, namespaces}), In(Place{clusters, nil}, Place{[]string{"b"}, namespaces}))

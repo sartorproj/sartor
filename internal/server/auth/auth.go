@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sartorproj/sartor/internal/access"
@@ -51,16 +52,15 @@ type Keys struct {
 	Database *apikey.Store
 	// Required means that every request needs a key, even if there is none.
 	Required bool
-	// ByCluster is a path besides PathV2 that keys for some clusters can use,
-	// because its handler checks the cluster of everything. It can be empty.
+	// ByCluster is a path besides PathV2 that keys for some clusters or namespaces can
+	// use, because its handler checks where everything is. It can be empty.
 	ByCluster string
 }
 
 // Caller is who sent a request.
 type Caller struct {
-	Role apikey.Role
-	// Clusters are the only ones the caller may see, or nil for all.
-	Clusters []string
+	// Grants add up.
+	Grants []access.Grant
 	// Authenticated is false when no request needs a key.
 	Authenticated bool
 	// Actor is the caller as the audit log names it.
@@ -75,30 +75,15 @@ func CallerOf(ctx context.Context) Caller {
 	if c, ok := ctx.Value(callerKey{}).(Caller); ok {
 		return c
 	}
-	return Caller{Role: apikey.Viewer}
+	return Caller{Grants: anywhere(access.Viewer)}
 }
 
-// Action is something a caller can do.
-type Action string
-
-// What callers can do.
-const (
-	Read  Action = "read"
-	Write Action = "write"
-	// Administer is to see and change what is about Sartor itself, such as who
-	// did what and where it is sent. It always needs an API key.
-	Administer Action = "administer"
-)
-
-func (a Action) role() apikey.Role {
-	switch a {
-	case Read:
-		return apikey.Viewer
-	case Write:
-		return apikey.Operator
-	}
-	return apikey.Admin
+// WithCaller returns ctx for a request that c has sent.
+func WithCaller(ctx context.Context, c Caller) context.Context {
+	return actor.Into(context.WithValue(ctx, callerKey{}, c), c.Actor)
 }
+
+func anywhere(role access.Role) []access.Grant { return []access.Grant{{Role: role}} }
 
 // Object is what a caller does something with.
 type Object struct {
@@ -110,18 +95,32 @@ type Object struct {
 
 // Scope returns where the caller may do this. Everything that depends on who asks is
 // decided here.
-func (c Caller) Scope(a Action) access.Scope {
-	switch {
-	case a == Administer && !c.Authenticated, !c.Role.Includes(a.role()):
-		return access.Scope{}
-	case c.Clusters == nil:
-		return access.Everything()
+func (c Caller) Scope(a access.Action) access.Scope {
+	var scope access.Scope
+	if a == access.Administer && !c.Authenticated {
+		return scope
 	}
-	return access.Exactly(c.Clusters)
+	for _, g := range c.Grants {
+		scope = scope.Or(g.Scope(a))
+	}
+	return scope
+}
+
+// Role returns the strongest role that the caller has anywhere.
+func (c Caller) Role() access.Role {
+	role := access.Viewer
+	for _, g := range c.Grants {
+		if slices.Index(access.Roles, g.Role) > slices.Index(access.Roles, role) {
+			role = g.Role
+		}
+	}
+	return role
 }
 
 // May tells whether the caller may do this.
-func (c Caller) May(a Action, o Object) bool { return c.Scope(a).Includes(o.Cluster, o.Namespace) }
+func (c Caller) May(a access.Action, o Object) bool {
+	return c.Scope(a).Includes(o.Cluster, o.Namespace)
+}
 
 // refusal is why a request is refused.
 type refusal struct {
@@ -143,7 +142,7 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 		switch {
 		case refused == nil:
 			c.Actor.Origin = originOf(r)
-			next.ServeHTTP(w, r.WithContext(actor.Into(context.WithValue(r.Context(), callerKey{}, c), c.Actor)))
+			next.ServeHTTP(w, r.WithContext(WithCaller(r.Context(), c)))
 		case isV2(r):
 			if refused.status == http.StatusUnauthorized {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="sartor"`)
@@ -177,39 +176,46 @@ func (k Keys) admit(r *http.Request) (Caller, *refusal) {
 	}
 	for _, header := range r.Header.Values(maxRoleHeader) {
 		for value := range strings.SplitSeq(header, ",") {
-			limit, err := apikey.ParseRole(strings.TrimSpace(value))
+			limit, err := access.ParseRole(strings.TrimSpace(value))
 			if err != nil {
 				return c, &refusal{http.StatusBadRequest, CodeInvalidParameter, maxRoleHeader + ": " + err.Error()}
 			}
-			c.Role = c.Role.Weaker(limit)
+			for i := range c.Grants {
+				c.Grants[i].Role = c.Grants[i].Role.Capped(limit)
+			}
 		}
 	}
-	if c.Clusters != nil && !isV2(r) && (k.ByCluster == "" || r.URL.Path != k.ByCluster) {
-		return c, &refusal{http.StatusForbidden, CodeForbidden,
-			"This API key is limited to some clusters and can only be used with " + PathV2}
+	// Other paths know nothing of clusters and namespaces.
+	limited := !isV2(r) && (k.ByCluster == "" || r.URL.Path != k.ByCluster)
+	if can := c.Scope(access.Read); limited && !can.All() {
+		some := "clusters"
+		if !can.Whole() {
+			some = "namespaces"
+		}
+		return c, &refusal{http.StatusForbidden, CodeForbidden, "This API key is limited to some " + some + " and can only be used with " + PathV2}
 	}
-	if needed := actionOf(r).role(); !c.Role.Includes(needed) {
-		return c, &refusal{http.StatusForbidden, CodeForbidden, "This needs the role " + string(needed) + ", not only " + string(c.Role)}
+	needed := actionOf(r)
+	switch can := c.Scope(needed); {
+	case !can.Nowhere() && limited && !can.All():
+		return c, &refusal{http.StatusForbidden, CodeForbidden, "This needs the role " + string(access.For(needed)) + " for all clusters"}
+	case can.Nowhere():
+		return c, &refusal{http.StatusForbidden, CodeForbidden, "This needs the role " + string(access.For(needed)) + ", not only " + string(c.Role())}
 	}
 	return c, nil
 }
 
 // actionOf is what a request does at least. Its handler knows the object. MCP
 // sends everything with POST and offers only the tools that the caller can use.
-func actionOf(r *http.Request) Action {
-	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		return Read
+func actionOf(r *http.Request) access.Action {
+	if access.Reading(r.Method) || !strings.HasPrefix(r.URL.Path, "/api/") {
+		return access.Read
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/") {
-		return Write
-	}
-	return Read
+	return access.Write
 }
 
 // identify finds out who sent the request.
 func (k Keys) identify(r *http.Request) (Caller, *refusal) {
-	anyone := Caller{Role: apikey.Admin, Actor: actor.Actor{Kind: actor.System, Name: "anonymous"}}
+	anyone := Caller{Grants: anywhere(access.Admin), Actor: actor.Actor{Kind: actor.System, Name: "anonymous"}}
 	key := r.Header.Get("X-API-Key")
 	if key == "" {
 		key = bearerToken(r.Header.Get("Authorization"))
@@ -239,7 +245,7 @@ func (k Keys) identify(r *http.Request) (Caller, *refusal) {
 	case key == "":
 		return Caller{}, &refusal{http.StatusUnauthorized, CodeKeyRequired, "API key required"}
 	case k.Secret[key]:
-		return Caller{Role: apikey.Admin, Authenticated: true, Actor: actor.Actor{Kind: actor.APIKey, Name: "API key of the Secret"}}, nil
+		return Caller{Grants: anywhere(access.Admin), Authenticated: true, Actor: actor.Actor{Kind: actor.APIKey, Name: "API key of the Secret"}}, nil
 	case k.Database == nil || !apikey.Issued(key):
 		return Caller{}, &refusal{http.StatusUnauthorized, CodeKeyInvalid, "Invalid API key"}
 	case inURL:
@@ -257,7 +263,7 @@ func (k Keys) identify(r *http.Request) (Caller, *refusal) {
 		return Caller{}, databaseAway
 	}
 	return Caller{
-		Role: found.Role, Clusters: found.Clusters, Authenticated: true,
+		Grants: found.Grants(), Authenticated: true,
 		Actor: actor.Actor{Kind: actor.APIKey, ID: found.ID, Name: found.Name, CredentialID: found.ID},
 	}, nil
 }

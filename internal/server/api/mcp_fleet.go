@@ -41,7 +41,7 @@ import (
 
 // serviceFor returns the Service with the Tailorings of all clusters, but only those
 // for whose workloads the caller may do this. Without server mode there is one cluster.
-func (h *Handler) serviceFor(action auth.Action) *service.Service {
+func (h *Handler) serviceFor(action access.Action) *service.Service {
 	if h.fleet == nil {
 		return h.service
 	}
@@ -73,7 +73,7 @@ func (h *Handler) tailoring(ctx context.Context, in getTailoringInput) (*autosca
 	if h.fleet == nil {
 		return h.service.Tailoring(ctx, in.Namespace, in.Name)
 	}
-	items, err := h.serviceFor(auth.Read).Tailorings(ctx, in.Namespace)
+	items, err := h.serviceFor(access.Read).Tailorings(ctx, in.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,11 @@ func (h *Handler) containerQuery(ctx context.Context, req service.ContainerReque
 		return h.service.ContainerQuery(ctx, req, time.Hour)
 	}
 	cluster := cmp.Or(req.Cluster, h.fleet.Cluster)
-	if !auth.CallerOf(ctx).May(auth.Read, auth.Object{Cluster: cluster, Namespace: req.Namespace}) {
+	switch scope := auth.CallerOf(ctx).Scope(access.Read); {
+	case scope.Includes(cluster, req.Namespace):
+	case scope.Some(cluster):
+		return service.ContainerQuery{}, fmt.Errorf("this API key can't be used for the namespace %q in the cluster %q", req.Namespace, cluster)
+	default:
 		return service.ContainerQuery{}, fmt.Errorf("this API key can't be used for the cluster %q", cluster)
 	}
 	view, err := h.fleet.View(ctx)
@@ -119,7 +123,7 @@ func (h *Handler) containerQuery(ctx context.Context, req service.ContainerReque
 		return h.service.ContainerQuery(ctx, req, time.Hour)
 	}
 	req.Cluster = cluster
-	q, err := h.serviceFor(auth.Read).ContainerQuery(ctx, req, time.Hour)
+	q, err := h.serviceFor(access.Read).ContainerQuery(ctx, req, time.Hour)
 	if err != nil {
 		return q, err
 	}
@@ -138,9 +142,6 @@ func noMetricsSource(err error) error {
 func (h *Handler) gpuReport(ctx context.Context, cluster string) (*scan.Report, error) {
 	if h.fleet == nil {
 		return h.service.DiscoveryReport()
-	}
-	if !auth.CallerOf(ctx).Scope(auth.Read).All() {
-		return nil, errors.New("this needs an API key for all clusters, because the report has every cluster in the metrics")
 	}
 	own, err := h.service.DiscoveryReport()
 	if cluster == "" || cluster == h.fleet.Cluster || errors.Is(err, service.ErrDiscoveryOff) {

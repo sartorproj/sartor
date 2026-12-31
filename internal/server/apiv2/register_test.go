@@ -27,7 +27,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/access"
-	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -38,7 +37,7 @@ func TestCreateCluster(t *testing.T) {
 	store := clusters.NewStore(db)
 	found := AgentAccess{CAHash: "sha256:abc", Servers: []string{"grpcs://sartor.test:8443", "wss://sartor.test"}}
 	c := newTester(t, Options{Database: db, Agents: store, AgentAccess: found})
-	admin, limited := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Admin, "shop")
+	admin, limited := newKey(t, db, access.Admin), newKey(t, db, access.Admin, "shop")
 
 	post := func(path, body string, key []string) ClusterRegistration {
 		t.Helper()
@@ -82,7 +81,7 @@ func TestCreateCluster(t *testing.T) {
 	body := c.sendBody(http.MethodPost, "/clusters", `{"name": "x", "metricsSource": "none"}`, admin...).Body.String()
 	assert.Contains(t, body, "metricsSource must be auto, agent or central")
 	refused("/clusters", `{"name": "x"}`, limited, http.StatusForbidden, auth.CodeForbidden)
-	refused("/clusters", `{"name": "x"}`, newKey(t, db, apikey.Operator), http.StatusForbidden, auth.CodeForbidden)
+	refused("/clusters", `{"name": "x"}`, newKey(t, db, access.Operator), http.StatusForbidden, auth.CodeForbidden)
 	refused("/clusters/other/bootstrap-tokens", `{}`, admin, http.StatusNotFound, auth.CodeNotFound)
 	refused("/clusters/other/bootstrap-tokens", `{}`, limited, http.StatusNotFound, auth.CodeNotFound)
 	if list, err = store.List(t.Context(), access.Everything()); assert.NoError(t, err) {

@@ -27,43 +27,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
-// administered returns what the caller may administer.
-func (h *handler) administered(ctx context.Context) (access.Scope, error) {
-	if h.Audit == nil || h.Webhooks == nil {
-		return access.Scope{}, needsDatabase("Audit events and webhooks")
-	}
-	return administrator(ctx)
-}
-
-func needsDatabase(what string) error {
-	return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeDatabaseRequired,
-		Detail: what + " need a PostgreSQL database, and this server has none"}
-}
-
-func administrator(ctx context.Context) (access.Scope, error) {
-	caller := auth.CallerOf(ctx)
-	scope := caller.Scope(auth.Administer)
-	switch {
-	case !caller.Authenticated:
-		return scope, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
-			Detail: `This always needs an API key with the role admin, and this server has no API keys yet. "server keys create" makes one`}
-	case scope.Nowhere():
-		return scope, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role admin"}
-	}
-	return scope, nil
-}
-
 func (h *handler) ListAuditEvents(ctx context.Context, r ListAuditEventsRequestObject) (ListAuditEventsResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	p := r.Params
 	size, err := pageSize(p.PageSize)
 	if err != nil {
@@ -100,10 +70,7 @@ func (h *handler) ListAuditEvents(ctx context.Context, r ListAuditEventsRequestO
 }
 
 func (h *handler) ListWebhooks(ctx context.Context, _ ListWebhooksRequestObject) (ListWebhooksResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	webhooks, err := h.Webhooks.List(ctx, scope)
 	if err != nil {
 		return nil, err
@@ -116,10 +83,7 @@ func (h *handler) ListWebhooks(ctx context.Context, _ ListWebhooksRequestObject)
 }
 
 func (h *handler) GetWebhook(ctx context.Context, r GetWebhookRequestObject) (GetWebhookResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	w, err := h.Webhooks.Get(ctx, scope, r.Webhook)
 	if err != nil {
 		return nil, webhookProblem(err)
@@ -174,10 +138,7 @@ func (s *webhookSettings) UnmarshalJSON(data []byte) error {
 }
 
 func (h *handler) PutWebhook(ctx context.Context, r PutWebhookRequestObject) (PutWebhookResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	revision, err := revisionIn(r.Params.IfMatch, webhook.ErrRevision)
 	if err != nil {
 		return nil, webhookProblem(err)
@@ -193,10 +154,7 @@ func (h *handler) PutWebhook(ctx context.Context, r PutWebhookRequestObject) (Pu
 }
 
 func (h *handler) DeleteWebhook(ctx context.Context, r DeleteWebhookRequestObject) (DeleteWebhookResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	if err := h.Webhooks.Delete(ctx, scope, r.Webhook); err != nil {
 		return nil, webhookProblem(err)
 	}
@@ -204,10 +162,7 @@ func (h *handler) DeleteWebhook(ctx context.Context, r DeleteWebhookRequestObjec
 }
 
 func (h *handler) TestWebhook(ctx context.Context, r TestWebhookRequestObject) (TestWebhookResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	d, err := h.Webhooks.Test(ctx, scope, r.Webhook)
 	if err != nil {
 		return nil, webhookProblem(err)
@@ -218,10 +173,7 @@ func (h *handler) TestWebhook(ctx context.Context, r TestWebhookRequestObject) (
 func (h *handler) ListWebhookDeliveries(
 	ctx context.Context, r ListWebhookDeliveriesRequestObject,
 ) (ListWebhookDeliveriesResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	p := r.Params
 	size, err := pageSize(p.PageSize)
 	if err != nil {

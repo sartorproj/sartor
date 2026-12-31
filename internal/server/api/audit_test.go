@@ -45,7 +45,7 @@ func TestAudit_Apply(t *testing.T) {
 	db := databasetest.Connect(t, proxy.URL)
 	log := audit.NewLog(db, "home", logr.Discard())
 	keys := apikey.NewStore(db)
-	token, key, err := keys.Create(t.Context(), apikey.Key{Name: "bot", Role: apikey.Operator, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
+	token, key, err := keys.Create(t.Context(), apikey.Key{Name: "bot", Role: access.Operator, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
 	require.NoError(t, err)
 
 	env := newRecEnv(t, recFleet()...)
