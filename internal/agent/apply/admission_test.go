@@ -132,9 +132,9 @@ func install(t *testing.T, c client.Client, namespaces ...string) {
 	require.NoError(t, c.Create(t.Context(), Binding(namespaces)))
 }
 
-func namespaceNamed(t *testing.T, c client.Client, name string, labels map[string]string) {
+func namespaceNamed(t *testing.T, c client.Client, name string) {
 	t.Helper()
-	require.NoError(t, c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}))
+	require.NoError(t, c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}))
 	// Without a controller nobody makes it, and pods need it.
 	require.NoError(t, c.Create(t.Context(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: name}}))
 }
@@ -160,9 +160,9 @@ func created(t *testing.T, c client.Client, pod *corev1.Pod, want []string, chan
 func TestPolicy(t *testing.T) {
 	_, c := apiServer(t)
 	install(t, c, "shop", "defaults")
-	namespaceNamed(t, c, "shop", nil)
-	namespaceNamed(t, c, "other", nil)
-	namespaceNamed(t, c, "defaults", nil)
+	namespaceNamed(t, c, "shop")
+	namespaceNamed(t, c, "other")
+	namespaceNamed(t, c, "defaults")
 	require.NoError(t, c.Create(t.Context(), &corev1.LimitRange{
 		ObjectMeta: metav1.ObjectMeta{Name: "defaults", Namespace: "defaults"},
 		Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
@@ -257,7 +257,7 @@ func TestPolicy(t *testing.T) {
 func TestPolicy_BrokenRecords(t *testing.T) {
 	_, c := apiServer(t)
 	install(t, c, "shop")
-	namespaceNamed(t, c, "shop", nil)
+	namespaceNamed(t, c, "shop")
 	const before = "200m//256Mi/256Mi"
 	put := func(t *testing.T, e autoscalingv1alpha1.AppliedWorkload) error {
 		t.Helper()

@@ -99,7 +99,7 @@ func newWorld(t *testing.T, files ...string) *world {
 	t.Helper()
 	cfg, admin := apiServer(t)
 	w := &world{t: t, admin: admin, cfg: cfg}
-	namespaceNamed(t, admin, "shop", nil)
+	namespaceNamed(t, admin, "shop")
 	for _, file := range append([]string{"namespace.yaml", "rbac.yaml", "apply_policy.yaml", "apply_role.yaml"}, files...) {
 		w.apply(file)
 	}
@@ -270,8 +270,9 @@ func (w *world) pods(namespace, name string) []corev1.Pod {
 
 func (w *world) values(name string) []string {
 	w.t.Helper()
-	var out []string
-	for _, p := range w.pods("shop", name) {
+	pods := w.pods("shop", name)
+	out := make([]string, 0, len(pods))
+	for _, p := range pods {
 		out = append(out, brief(valuesOf(p.Spec.Containers[0].Resources)))
 	}
 	return out
@@ -387,7 +388,7 @@ func TestApplier(t *testing.T) {
 // What a server that somebody else controls could send. None of it may do anything.
 func TestApplier_ForgedMessages(t *testing.T) {
 	w := newWorld(t)
-	namespaceNamed(t, w.admin, "other", nil)
+	namespaceNamed(t, w.admin, "other")
 	a := w.applier(w.client())
 	w.run(a)
 	d := w.deploy("shop", "cart", 1, before)
@@ -520,7 +521,7 @@ func TestApplier_Many(t *testing.T) {
 // The agent can do what is written in config/agent, and nothing else.
 func TestPermissions(t *testing.T) {
 	w := newWorld(t)
-	namespaceNamed(t, w.admin, "other", nil)
+	namespaceNamed(t, w.admin, "other")
 	c := w.client()
 	may := func(namespace string) map[string][]string {
 		review := &authorizationv1.SelfSubjectRulesReview{Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: namespace}}
@@ -852,7 +853,7 @@ func TestApplier_Room(t *testing.T) {
 	setUp := func(t *testing.T, evicts bool, cpu string, files ...string) (*world, *Applier, *appsv1.Deployment) {
 		w := newWorld(t, files...)
 		w.node(cpu)
-		namespaceNamed(t, w.admin, "other", nil)
+		namespaceNamed(t, w.admin, "other")
 		w.deploy("other", "big", 1, "1//1Gi/")
 		a := w.applier(w.client())
 		a.evicts = evicts
@@ -947,7 +948,7 @@ func TestApplier_Rejected(t *testing.T) {
 // After the third change that did harm, the agent stops to make any.
 func TestApplier_PausesAfterHarm(t *testing.T) {
 	w := newWorld(t)
-	namespaceNamed(t, w.admin, "blog", nil)
+	namespaceNamed(t, w.admin, "blog")
 	w.patch(Binding(nil), `{"spec":{"matchResources":{"namespaceSelector":{"matchExpressions":[{"key":"kubernetes.io/metadata.name","operator":"In","values":["shop","blog"]}]}}}}`)
 	require.NoError(t, w.admin.Create(t.Context(), &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "blog", Name: "sartor-agent-apply"},

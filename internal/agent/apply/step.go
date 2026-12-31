@@ -450,7 +450,7 @@ func (s *stepper) forward() {
 		return
 	}
 	s.set(e.Phase, "", "")
-	if len(s.decision.pods) > 0 {
+	if len(s.pods) > 0 {
 		return // Something has to be taken back first.
 	}
 	if e.Phase == autoscalingv1alpha1.AppliedFirst {
@@ -460,7 +460,7 @@ func (s *stepper) forward() {
 	if len(p.can) > 0 {
 		if !p.busy && s.now.Sub(e.Since.Time) >= s.batch {
 			n := min(max((int(s.workload.wanted)+3)/4, 1), maxBatch, len(p.can))
-			s.decision.pods, e.Since = p.can[:n], metav1.NewTime(s.now)
+			s.pods, e.Since = p.can[:n], metav1.NewTime(s.now)
 		}
 		return
 	}
@@ -495,7 +495,7 @@ func (s *stepper) first(p *progress) {
 	case s.now.Sub(e.StartedAt.Time) >= s.firstMost && len(p.can) > 0:
 		s.fail(reasonFirstPodUnclear, "No pod lasted long enough to see how it does with the values.")
 	case len(p.can) > 0:
-		s.decision.pods = p.can[:1]
+		s.pods = p.can[:1]
 	default:
 		s.activate() // No running pod can be changed, so there is nothing to try.
 	}
@@ -556,9 +556,9 @@ func (s *stepper) progress() progress {
 // takeBack asks for what the pod has, so that a change doesn't happen later.
 func (s *stepper) takeBack(p *corev1.Pod) {
 	if back := actual(p, s.decision.entry.Containers); len(back) > 0 {
-		s.decision.pods = append(s.decision.pods, podWrite{pod: p, next: back, back: true})
+		s.pods = append(s.pods, podWrite{pod: p, next: back, back: true})
 	}
-	s.memory.block(p, reasonNoRoom, "", s.now.Add(s.timing.blocked))
+	s.memory.block(p, reasonNoRoom, "", s.now.Add(s.blocked))
 }
 
 func (m *memory) block(p *corev1.Pod, reason, message string, until time.Time) {
@@ -642,7 +642,7 @@ func (s *stepper) undoing() {
 		}
 	}
 	e.Wanted, e.Live, e.Notices = max(s.workload.wanted, 0), int32(live), n.list()
-	s.decision.pods = can[:min(len(can), maxBatch)]
+	s.pods = can[:min(len(can), maxBatch)]
 	if len(can) == 0 && !busy {
 		s.set(autoscalingv1alpha1.AppliedUndone, e.Reason, e.Message)
 	}
@@ -768,7 +768,7 @@ func (s *stepper) podWorse(p *corev1.Pod, since time.Time, created, over bool) *
 // rejection looks for pods that can't start with the values.
 func (s *stepper) rejection() *signal {
 	w, at := s.workload, s.decision.entry.ActiveAt.Time
-	if !w.rejected.IsZero() && s.now.Sub(latest(w.rejected, at)) >= s.timing.missing {
+	if !w.rejected.IsZero() && s.now.Sub(latest(w.rejected, at)) >= s.missing {
 		return &signal{rejected: true, reason: reasonRejected, message: "Kubernetes doesn't create new pods: " + w.rejectedReason}
 	}
 	switch {
@@ -776,7 +776,7 @@ func (s *stepper) rejection() *signal {
 		s.memory.missing = time.Time{}
 	case s.memory.missing.IsZero():
 		s.memory.missing = s.now
-	case s.now.Sub(s.memory.missing) >= s.timing.missing:
+	case s.now.Sub(s.memory.missing) >= s.missing:
 		return &signal{rejected: true, reason: reasonRejected,
 			message: fmt.Sprintf("There are fewer pods than the %d there should be, and Kubernetes doesn't create new ones.", w.wanted)}
 	}

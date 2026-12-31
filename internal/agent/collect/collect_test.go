@@ -465,3 +465,26 @@ func TestStop_KeepsObjectsOnlyWhenUnknown(t *testing.T) {
 	r.stop(c, forbidden, "v1", "x")
 	assert.Zero(t, c.Status().Count)
 }
+
+// What the agent has changed is sent with the phase of each change, and without what
+// others put into the object.
+func TestApplied(t *testing.T) {
+	c := Applied()
+	assert.NotContains(t, Capabilities(), c.Capability, "only an agent that makes changes has it")
+	u := parse(t, `
+apiVersion: autoscaling.sartorproj.io/v1alpha1
+kind: AppliedResources`+metadata+`
+stopped: true
+notices: [{reason: NodesNotReadable, message: no}]
+other: secret
+workloads:
+  Deployment/cart: {uid: u2, change: c1, phase: Watching, active: true}
+`)
+	i, err := c.item(u)
+	require.NoError(t, err)
+	got := content(t, i)
+	for _, want := range []string{`"stopped":true`, `NodesNotReadable`, `"phase":"Watching"`, `"change":"c1"`} {
+		assert.Contains(t, got, want)
+	}
+	assert.NotContains(t, got, "secret")
+}

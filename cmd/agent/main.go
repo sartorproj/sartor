@@ -125,9 +125,12 @@ func (f *flags) bind(fs *flag.FlagSet) {
 		"The namespaces, separated by commas, in which the server may ask for other CPU and memory of pods without a change "+
 			"in Git. Empty means nowhere. Requires Kubernetes 1.36, the policy in apply_policy.yaml with the same "+
 			"namespaces, and the permissions in apply_role.yaml.")
-	fs.IntVar(&f.applyMaxDecrease, "apply-max-decrease-percent", 50, "How much less one change can give a container, in percent.")
-	fs.StringVar(&f.applyFloor, "apply-floor", "cpu=10m,memory=32Mi", "The least CPU and memory a change can give a container.")
-	fs.StringVar(&f.applyCeiling, "apply-ceiling", "", "The most CPU and memory a change can give a container, such as cpu=8,memory=32Gi.")
+	fs.IntVar(&f.applyMaxDecrease, "apply-max-decrease-percent", 50,
+		"How much less one change can give a container, in percent.")
+	fs.StringVar(&f.applyFloor, "apply-floor", "cpu=10m,memory=32Mi",
+		"The least CPU and memory a change can give a container.")
+	fs.StringVar(&f.applyCeiling, "apply-ceiling", "",
+		"The most CPU and memory a change can give a container, such as cpu=8,memory=32Gi.")
 	fs.StringVar(&f.metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to, or 0 to turn it off.")
 	fs.BoolVar(&f.metricsSecure, "metrics-secure", true,

@@ -45,13 +45,11 @@ type sim struct {
 	paused bool
 	busy   bool
 	// full makes the kubelet put off every raise.
-	full bool
-	// rejects lets no pod with the values start.
-	rejects bool
-	next    int
-	writes  int
-	undone  int
-	phases  []autoscalingv1alpha1.AppliedPhase
+	full   bool
+	next   int
+	writes int
+	undone int
+	phases []autoscalingv1alpha1.AppliedPhase
 	// every is the time between two steps.
 	every time.Duration
 }
