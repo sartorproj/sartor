@@ -234,6 +234,9 @@ func (f *Fleet) writing(
 	return run, &service.Writing{Engine: run.engine, Tailoring: t, Atelier: decided.Atelier, Blocked: decided.Blocked}, nil
 }
 
+// errNotSeen starts the error for a workload that is gone.
+var errNotSeen = errors.New("the agent sees no")
+
 // target returns the workload of t for its annotations, or nil without an agent in its cluster.
 func (a *analysis) target(ctx context.Context, t *autoscalingv1alpha1.Tailoring) (metav1.Object, error) {
 	objects := a.objects()
@@ -249,7 +252,7 @@ func (a *analysis) target(ctx context.Context, t *autoscalingv1alpha1.Tailoring)
 	u.SetGroupVersionKind(schema.GroupVersionKind{Group: id.Group, Version: version, Kind: id.Kind})
 	err := objects.Get(ctx, client.ObjectKey{Namespace: id.Namespace, Name: id.Name}, u)
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-		return nil, fmt.Errorf("the agent sees no %s", id)
+		return nil, fmt.Errorf("%w %s", errNotSeen, id)
 	}
 	return u, err
 }

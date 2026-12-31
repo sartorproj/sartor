@@ -166,6 +166,7 @@ var fields = []field{
 	pointer("autoscaling.cpuRequestFloor", func(s *Settings) *autoscalingv1alpha1.CPURequestFloor {
 		return s.Autoscaling.CPURequestFloor
 	}),
+	pointer("autoscaling.forecast", func(s *Settings) *autoscalingv1alpha1.ForecastMode { return s.Autoscaling.Forecast }),
 	pointer("autoscaling.utilizationTargets", func(s *Settings) *autoscalingv1alpha1.UtilizationTargetMode {
 		return s.Autoscaling.UtilizationTargets
 	}),
@@ -375,8 +376,19 @@ func unless(v bool) int {
 	return 1
 }
 
+func percentRail(name string, of func(Guardrails) *int32) rail {
+	return rail{name, func(g Guardrails) any {
+		if p := of(g); p != nil {
+			return *p
+		}
+		return nil
+	}, func(a, b any) int { return cmp.Compare(b.(int32), a.(int32)) }}
+}
+
 const (
 	railMaxChange             = "maxChangePercent"
+	railForecastError         = "maxForecastErrorPercent"
+	railForecastExtra         = "maxForecastExtraPodHoursPercent"
 	settingStrategyParameters = "strategyParameters"
 )
 
@@ -400,12 +412,9 @@ var rails = []rail{
 	approvalRail("approval.required", func(a *ApprovalRule) any { return a.Required },
 		func(a, b any) int { return unless(b.(bool)) - unless(a.(bool)) }),
 	quantityRail("maxCPU", -1, func(g Guardrails) *resource.Quantity { return g.MaxCPU }),
-	{railMaxChange, func(g Guardrails) any {
-		if g.MaxChangePercent != nil {
-			return *g.MaxChangePercent
-		}
-		return nil
-	}, func(a, b any) int { return cmp.Compare(b.(int32), a.(int32)) }},
+	percentRail(railMaxChange, func(g Guardrails) *int32 { return g.MaxChangePercent }),
+	percentRail(railForecastError, func(g Guardrails) *int32 { return g.MaxForecastErrorPercent }),
+	percentRail(railForecastExtra, func(g Guardrails) *int32 { return g.MaxForecastExtraPodHoursPercent }),
 	quantityRail("maxMemory", -1, func(g Guardrails) *resource.Quantity { return g.MaxMemory }),
 	quantityRail("minCPU", 1, func(g Guardrails) *resource.Quantity { return g.MinCPU }),
 	quantityRail("minMemory", 1, func(g Guardrails) *resource.Quantity { return g.MinMemory }),

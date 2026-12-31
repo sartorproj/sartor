@@ -716,6 +716,63 @@ func TestApproval_TooLow(t *testing.T) {
 	}
 }
 
+// TestApproval_TooLowDuringCooldown has a workload that needs more than its open pull request
+// sets, without having run short. Closing the pull request doesn't wait for the cooldown.
+func TestApproval_TooLowDuringCooldown(t *testing.T) {
+	for _, closes := range []bool{true, false} {
+		t.Run(fmt.Sprintf("closes %t", closes), func(t *testing.T) {
+			a := newApproving(t, askFirst)
+			a.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("168h"))
+			if !closes {
+				a.gitProvider = uncloseable{a.git}
+			}
+			a.server = a.another()
+			a.approved()
+			a.apply()
+			require.Equal(t, 1, a.git.Commits())
+			first := a.request()
+			warning := func() string {
+				return service.PullRequestOf(&autoscalingv1alpha1.Tailoring{Status: *a.status(a.east, "api")}).Warning
+			}
+
+			a.metrics.CPU = 0.105
+			a.analyzeNow()
+			assert.Equal(t, provider.StateOpen, a.git.PullRequests()[0].State, "it is only a little too low")
+			assert.Equal(t, first.ID, a.request().ID)
+			assert.Empty(t, warning())
+
+			a.metrics.CPU = 0.15
+			s := a.analyzeNow()
+			assert.Equal(t, 1, a.git.Commits(), "no values are written")
+			r := a.request()
+			require.NotEqual(t, first.ID, r.ID)
+			require.Equal(t, approval.Pending, r.State)
+			pr := a.git.PullRequests()[0]
+			if closes {
+				assert.Equal(t, provider.StateClosed, pr.State)
+				require.Len(t, a.git.Comments(1), 1)
+				assert.Contains(t, a.git.Comments(1)[0], "the cpu request of container app is 120m and should be 180m")
+				assert.Empty(t, warning())
+			} else {
+				assert.Equal(t, provider.StateOpen, pr.State)
+				assert.Contains(t, pr.Body, "Don't merge")
+				assert.Contains(t, readyCondition(t, s).Message, "could not be closed")
+				assert.Contains(t, warning(), "could not be closed")
+			}
+			a.analyzeNow()
+			assert.Equal(t, r.ID, a.request().ID)
+
+			require.NoError(t, a.decide(bob, a.request(), true))
+			a.apply()
+			assert.Equal(t, approval.Used, a.request().State)
+			assert.Equal(t, 2, a.git.Commits())
+			content, _ := a.git.File(a.status(a.east, "api").BranchName, "east.yaml")
+			assert.Contains(t, content, "cpu: 180m")
+			assert.Empty(t, warning())
+		})
+	}
+}
+
 // TestApproval_RulesInForce has a policy that changes while nobody is analyzing.
 func TestApproval_RulesInForce(t *testing.T) {
 	a := newApproving(t, askFirst)

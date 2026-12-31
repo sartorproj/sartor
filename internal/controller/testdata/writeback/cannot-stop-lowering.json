@@ -359,6 +359,13 @@
           "reason": "WriteBackFailed",
           "status": "False",
           "type": "Ready"
+        },
+        {
+          "lastTransitionTime": "\u003cnow\u003e",
+          "message": "Check pull request #1 before merging it: it may lower values of a container that ran short, and it could not be corrected: bad credentials",
+          "reason": "ValuesTooLow",
+          "status": "True",
+          "type": "PRNeedsCheck"
         }
       ],
       "lastAnalysis": {

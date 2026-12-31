@@ -128,6 +128,7 @@ type Fleet struct {
 	consolidations consolidations
 	// atelierMissing is whether the last scan had no Atelier, which is logged once.
 	atelierMissing atomic.Bool
+	loads          loadCache
 	// late is whether the last checkLate found something.
 	late bool
 	// renewed is what renewRequests knows.
@@ -181,6 +182,8 @@ func (f *Fleet) Run(ctx context.Context) {
 		running.Go(func() { f.repeat(ctx, "apply the approved changes", syncEvery, f.applyApproved) })
 		running.Go(func() { f.repeat(ctx, "find requests for approvals with former policies", syncEvery, f.renewRequests) })
 	}
+	running.Go(func() { f.repeat(ctx, "find the workloads to forecast", forecastSyncEvery, f.syncForecasts) })
+	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.forecasts()) })
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
 		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })

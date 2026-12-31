@@ -53,11 +53,13 @@ type Settings struct {
 type Autoscaling struct {
 	UtilizationTargets *autoscalingv1alpha1.UtilizationTargetMode `json:"utilizationTargets,omitempty"`
 	CPURequestFloor    *autoscalingv1alpha1.CPURequestFloor       `json:"cpuRequestFloor,omitempty"`
+	Forecast           *autoscalingv1alpha1.ForecastMode          `json:"forecast,omitempty"`
 }
 
 func autoscalingOf(p *autoscalingv1alpha1.AutoscalingPolicy) (out Autoscaling) {
 	if p != nil {
 		out.UtilizationTargets, out.CPURequestFloor = set(p.UtilizationTargets), set(p.CPURequestFloor)
+		out.Forecast = set(p.Forecast)
 	}
 	return out
 }
@@ -92,6 +94,9 @@ type Guardrails struct {
 	MaxMemory        *resource.Quantity `json:"maxMemory,omitempty"`
 	MaxChangePercent *int32             `json:"maxChangePercent,omitempty"`
 	Approval         *ApprovalRule      `json:"approval,omitempty"`
+	// These are for the forecast of the cpu load. Without them its defaults apply.
+	MaxForecastErrorPercent         *int32 `json:"maxForecastErrorPercent,omitempty"`
+	MaxForecastExtraPodHoursPercent *int32 `json:"maxForecastExtraPodHoursPercent,omitempty"`
 }
 
 // ApprovalRule says whether somebody has to approve what is written to Git.
@@ -235,6 +240,7 @@ func (s *Settings) check() error {
 			autoscalingv1alpha1.UtilizationTargetsKeep, autoscalingv1alpha1.UtilizationTargetsConvert),
 		oneOf("autoscaling.cpuRequestFloor", s.Autoscaling.CPURequestFloor,
 			autoscalingv1alpha1.CPURequestFloorScalingPoint, autoscalingv1alpha1.CPURequestFloorUsage),
+		oneOf("autoscaling.forecast", s.Autoscaling.Forecast, autoscalingv1alpha1.ForecastOff, autoscalingv1alpha1.ForecastShow),
 		checkNames("excludeContainers", s.ExcludeContainers, 64, 63),
 		oneOf("recommendationPolicy.limits.memory", r.Limits.Memory,
 			autoscalingv1alpha1.MemoryLimitEqualsRequest, autoscalingv1alpha1.MemoryLimitRequestPlusHeadroom),
@@ -302,7 +308,10 @@ func (g *Guardrails) check() error {
 	err := first(
 		checkQuantity("minCPU", g.MinCPU, false), checkQuantity("maxCPU", g.MaxCPU, false),
 		checkQuantity("minMemory", g.MinMemory, false), checkQuantity("maxMemory", g.MaxMemory, false),
-		checkRange("maxChangePercent", g.MaxChangePercent, 1, 99), g.Approval.check(),
+		checkRange("maxChangePercent", g.MaxChangePercent, 1, 99),
+		checkRange(railForecastError, g.MaxForecastErrorPercent, 1, 50),
+		checkRange(railForecastExtra, g.MaxForecastExtraPodHoursPercent, 1, 100),
+		g.Approval.check(),
 	)
 	if err != nil {
 		return err

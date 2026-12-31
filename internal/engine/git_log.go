@@ -195,10 +195,13 @@ func (e *Engine) closeLow(
 	})
 	switch {
 	case err != nil:
-		refused.Message += fmt.Sprintf(". Don't merge %s: its values are too low by now, and it could not be closed: %v", number, err)
+		problem := fmt.Sprintf("Don't merge %s: its values are too low by now, and it could not be closed: %v", number, err)
+		refused.Message += ". " + problem
+		e.setNeedsCheck(t, problem)
 	case closed != nil:
 		RecordPullRequestState(&t.Status, closed, req.Provider)
 		t.Status.PRState = autoscalingv1alpha1.PRStateClosed
+		e.setNeedsCheck(t, "")
 		refused.Message += fmt.Sprintf(". Sartor closed %s, whose values are too low by now", number)
 		if closed.Warning != "" {
 			refused.Message += ", but " + closed.Warning

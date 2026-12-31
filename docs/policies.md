@@ -24,7 +24,7 @@ curl -X PUT -H "Authorization: Bearer $SARTOR_API_KEY" -H "If-None-Match: *" \
 ```
 
 - **`scope`** selects the workloads that match any item of `include` and none of `exclude`. All fields of an item must match: `clusters`, `namespaces`, `kinds` and `names`, where `*` stands for any characters. Without `include` it is about all workloads.
-- **`settings.autoscaling`** says whether the [targets of autoscalers](configuration.md#autoscalingpolicy) become fixed values. By default they stay.
+- **`settings.autoscaling`** says whether the [targets of autoscalers](configuration.md#autoscalingpolicy) become fixed values. By default they stay. `forecast: show` in it [forecasts the load](configuration.md#forecasting-the-load) of workloads that KEDA scales.
 - **`priority`** is a number that no other policy has. The highest one counts first.
 - **`preset`** fills in what `settings` and `guardrails` leave out. `GET /policy-presets` shows the values of `conservative`, `balanced` and `savings`. For `maxChangePercent`, see [which value counts](configuration.md#how-far-one-change-goes): the strictest of the guardrails and the strategy's own one. A guardrail allows only 1 to 99, so `strategyParameters.maxChangePercent: 100` turns the limit off only when no guardrail sets one, and only for workloads without a Tailoring.
 - **`enabled: false`** keeps a policy without using it.
@@ -68,6 +68,8 @@ Then the same rules apply as with a Tailoring.
 
 Guardrails are different: those of **all** policies that select the workload apply, whatever their priority, and the strictest value wins. A Tailoring can't loosen them. If they contradict each other, such as a `minCPU` above the `maxCPU` of another policy, `guardrailConflict` blocks pull requests until someone fixes it.
 
+`maxForecastErrorPercent` and `maxForecastExtraPodHoursPercent` are about the [forecast of the load](configuration.md#forecasting-the-load) and never block pull requests. Without them, 20 and 15 count. A forecast that was `ready` pauses when it is more than 10 percentage points above one of them.
+
 ## Approvals
 
 A policy can require that a person approves each change before Sartor writes it to Git:
@@ -94,7 +96,7 @@ It is a guardrail: no other policy, override or Tailoring can turn it off, and o
 - **Who can decide:** only people who are signed in with a browser. API keys, personal tokens, the recovery key and MCP can't. An `operator` can't either.
 - **Nobody approves their own request.** Those who asked for a change over MCP or last edited the override of the workload can't approve it, and neither can the person who created the API key for that. Changes that Sartor proposes on its own have no requester.
 - **An approval is for exactly what was shown, once.** With other values, another file or branch, or changed policies, Sartor asks again. Differences below `minChangePercent` don't count: then the values that were approved are written. When the approval is used, Sartor checks again that the person can still approve there.
-- **Open pull requests** also need a new approval before their values change. If the values in one turn out to be too low, Sartor closes it with a comment, so that nobody merges it, and opens one again after the approval. If it can't close it, the description of the pull request and the status of the workload say so.
+- **Open pull requests** also need a new approval before their values change. If an analysis finds that values in one are too low by now, by 10% or more or because a container ran short, Sartor closes it with a comment, so that nobody merges it, and asks for an approval of the higher values. That doesn't wait for the cooldown. After the approval, it opens a pull request again. If it can't close it, the description of the pull request, the status of the workload and `pullRequest.warning` say so.
 - **A request ends** after 7 days without a decision, and an approval after `expiresAfter`, also while the cluster is away. If the values still make sense, the next analysis asks again.
 - **After a rejection,** about the same values aren't proposed again until the cooldown is over.
 - **After a restore** of the database from a backup, approvals that weren't used don't count any more.
