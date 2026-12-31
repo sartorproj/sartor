@@ -1,6 +1,6 @@
 # Sign-in
 
-People can sign in to the API v2, and to a UI in front of it, with OpenID Connect (OIDC). An identity provider can also [send people and groups](#people-and-groups-over-scim) over SCIM, and [MCP clients](#mcp-clients) can sign in there. It is all off by default. Without `--sign-in-config` nothing changes: [API keys](database.md#api-keys) work as before.
+People can sign in to the API v2, and to a UI in front of it, with OpenID Connect (OIDC) or with SAML. An identity provider can also [send people and groups](#people-and-groups-over-scim) over SCIM, and [MCP clients](#mcp-clients) can sign in there. It is all off by default. Without `--sign-in-config` nothing changes: [API keys](database.md#api-keys) work as before.
 
 With sign-in on, every request needs a session, a personal token or an API key, also when the server has no API keys. It needs a [PostgreSQL database](database.md) and a host name of its own with HTTPS. Only `localhost` works without HTTPS.
 
@@ -47,7 +47,10 @@ The server uses changes of these files within 30 seconds. If the new settings ar
 | `personalTokens.maxAbsence` | `7d` | Personal tokens stop working when their owner hasn't signed in for this long, from `1d` to `90d` |
 | `providers[].id` | | Part of the redirect URI. Changing it makes everybody somebody new |
 | `providers[].name` | the `id` | What the button to sign in says |
-| `providers[].issuer` | | The address of the identity provider, exactly as it writes it itself |
+| `providers[].type` | `oidc` | How the provider speaks: `oidc` or `saml` |
+| `providers[].issuer` | | The address of the identity provider, exactly as it writes it itself. With SAML: its entity ID |
+| `providers[].saml.metadataFile` | | With SAML: the name of a file in the directory with the secrets, with the metadata of the provider as XML |
+| `providers[].saml.subjectAttribute` | | With SAML: the name of an attribute whose value identifies a person and never changes. Without it, the persistent NameID does |
 | `providers[].scopes` | `[profile, email]` | What to ask for besides `openid` |
 | `providers[].subjectClaim` | `sub` | The claim that identifies a person and never changes |
 | `providers[].groupsClaim` | `groups` | The claim with the groups |
@@ -58,6 +61,29 @@ The server uses changes of these files within 30 seconds. If the new settings ar
 | `mcp.resource` | `publicURL` with `/mcp` | The address of MCP, as clients know it |
 | `mcp.audience` | `mcp.resource` | What the provider writes in `aud` of these tokens |
 | `mcp.authorizationServer` | the `issuer` | The address that clients are told, if it is another one |
+
+## Sign-in with SAML
+
+A provider with `type: saml` is another kind of provider in the same settings. It needs no client secret:
+
+```yaml
+providers:
+  - id: main
+    name: Example SSO
+    type: saml
+    issuer: https://idp.example.com/metadata
+    saml:
+      metadataFile: main-saml-metadata.xml
+```
+
+1. Download the metadata of Sartor for this provider from `https://sartor.example.com/api/v2/saml/main/metadata` and register it at the identity provider: its entity ID is that address, and the address for answers is `https://sartor.example.com/api/v2/saml/main/acs` with the HTTP-POST binding.
+2. Put the metadata of the identity provider as XML in a file in the directory with the secrets, with the name from `saml.metadataFile`. Its entity ID must be the `issuer`. The server checks it while loading and with `server sign-in check`, and refuses it when it is missing or for another provider.
+
+Sartor sends an unsigned request by redirect, and only accepts signed answers that belong to a sign-in it began in that browser. Each answer counts once, on all servers together. Encrypted assertions are not accepted, so turn encryption off at the identity provider and sign the answers there.
+
+A person counts by a persistent NameID, or by the attribute from `saml.subjectAttribute` when that is set. A transient NameID changes with every sign-in and is refused. The groups of a person come from the attribute with the name of `groupsClaim` (default `groups`); their values are the ids that access rules use, as with OIDC. With SCIM, the `externalId` of a person must be the persistent NameID, or the value of `saml.subjectAttribute`.
+
+Signing out ends the session at Sartor only. There is no single logout with SAML here, so the session at the identity provider goes on.
 
 ## Rights
 
@@ -209,4 +235,4 @@ The client secret is `client-secret-for-tests`. For a UI on another port use `pu
 | `bob` | `shop` | No rights until a rule gives the group some |
 | `carol` | none | No rights, with the reason `no_groups` |
 
-`SARTOR_TEST_KEYCLOAK_URL=http://localhost:8180 go test ./cmd/server -run Keycloak` runs the test with it.
+`SARTOR_TEST_KEYCLOAK_URL=http://localhost:8180 go test ./cmd/server -run Keycloak` runs the test with it. The realm also has a SAML client for Sartor at `http://localhost:8080`: its metadata is the file to put in `saml.metadataFile`, from `http://localhost:8180/realms/sartor/protocol/saml/descriptor`.
