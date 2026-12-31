@@ -81,6 +81,8 @@ For clusters with an [agent](agent.md), Sartor notices by itself that the databa
 
 It can't notice this if the agent was reinstalled without its Secret `sartor-agent-identity`, or is older than the server. An agent that registered after the backup needs a new token.
 
+With [sign-in](sign-in.md#after-a-restore), run `server sessions end-all` after a restore.
+
 **Going back.** Remove `SARTOR_DATABASE_URL`. The keys in the database stop working then. If there are no keys in the Secret either, the API is open again.
 
 ## API keys
@@ -163,4 +165,5 @@ EOF
 - **Changing a rule** needs its `ETag` as `If-Match`, so that nobody overwrites the change of somebody else.
 - **Not the last admin:** a change after which nobody would be `admin` for all clusters is refused with `409` and `last_admin`.
 - **The role `approver`** can be given, but an API key can never approve anything.
+- **People and groups** can have rules too when people can [sign in](sign-in.md).
 - `/server-info` tells who the caller is (`caller.subject`) and what it may do where (`caller.grants`).
