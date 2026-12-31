@@ -191,6 +191,8 @@ func attackWithoutCredential(t *testing.T, g *guarded) {
 var publicOperations = map[string]string{
 	"/api/v2/auth/session": "GetSession", "/api/v2/auth/logout": "Logout", "/api/v2/auth/recovery": "Recover",
 	"/api/v2/auth/login/provider": "StartLogin", "/api/v2/auth/callback/provider": "FinishLogin",
+	// The identity provider fetches the metadata and posts its answer here without our credentials.
+	"/api/v2/saml/provider/metadata": "GetSAMLMetadata", "/api/v2/saml/provider/acs": "FinishSAMLLogin",
 }
 
 // TestAttack_Credentials sends valid, invalid and unusable keys in every combination of places.
