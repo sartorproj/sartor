@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/sartorproj/sartor/api/openapi"
@@ -38,6 +39,8 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/server/auth"
@@ -82,7 +85,9 @@ type Options struct {
 	// Audit and Webhooks are nil without a database.
 	Audit    *audit.Log
 	Webhooks *webhook.Store
-	Version  string
+	// Integrations are those that this server has settings for, or nil if none are known.
+	Integrations *checks.Checks
+	Version      string
 }
 
 type handler struct {
@@ -105,6 +110,9 @@ func New(o Options) http.Handler {
 
 func newHandler(o Options) *handler {
 	h := &handler{Options: o, listAge: maxListAge}
+	if h.Integrations == nil {
+		h.Integrations = checks.New(&integration.Set{}, o.Database, logr.Discard())
+	}
 	if o.Database != nil {
 		h.history, h.policies = history.NewReader(o.Database), policies.NewStore(o.Database)
 	}

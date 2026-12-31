@@ -17,14 +17,31 @@ limitations under the License.
 package apiv2
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/visible"
 )
@@ -33,7 +50,7 @@ import (
 func TestNotYet(t *testing.T) {
 	c := newTester(t, Options{}, atelier(prometheus(t)))
 	for _, path := range []string{
-		"/integrations", "/integrations/slack", "/alerts", "/alerts/a", "/alerts/a/evidence", "/alerts/a/logs", "/incidents", "/incidents/a",
+		"/alerts", "/alerts/a", "/alerts/a/evidence", "/alerts/a/logs", "/incidents", "/incidents/a",
 		"/alert-routes", "/alert-routes/a", "/messages", "/cluster-changes?type=rollout&cluster=a&namespace=b", "/promotions", "/promotion-stages",
 		"/alerts?state=firing&state=lost&severity=critical&since=2026-01-02T03:04:05Z&kind=Deployment&name=web",
 	} {
@@ -42,7 +59,6 @@ func TestNotYet(t *testing.T) {
 	c.problem("/alerts?state=on", http.StatusBadRequest, auth.CodeInvalidParameter)
 	c.problem("/cluster-changes?status=x", http.StatusBadRequest, auth.CodeInvalidParameter)
 	for _, r := range [][3]string{
-		{http.MethodPost, "/integrations/slack/test", ""},
 		{http.MethodPost, "/alerts/a/fix", `{"version": "x"}`},
 		{http.MethodPut, "/alert-routes/a", `{"position": 1, "destinations": []}`},
 		{http.MethodDelete, "/alert-routes/a", ""},
@@ -95,4 +111,250 @@ func TestVisibleTo(t *testing.T) {
 	assert.True(t, visibleTo(auth.Caller{Clusters: []string{}}).Nowhere())
 	assert.True(t, visibleTo(auth.Caller{Clusters: []string{"a"}}).Some("a"))
 	assert.False(t, visibleTo(auth.Caller{Clusters: []string{"a"}}).Some("b"))
+}
+
+// tool is an integration for tests. passive ones only receive something.
+type tool struct {
+	err     error
+	passive bool
+}
+
+func (t *tool) Check(context.Context) error { return t.err }
+
+func (t *tool) CanCheck() bool { return !t.passive }
+
+// tools makes the settings of these integrations, which are all set up with a token.
+func tools(db *database.DB, all map[string]*tool) *checks.Checks {
+	providers := append(make([]integration.Provider, 0, 1+len(all)), integration.Provider{
+		Descriptor: integration.Descriptor{ID: "off", Name: "Off", Settings: []integration.Setting{{Variable: "SARTOR_OFF_TOKEN", Required: true}}},
+	})
+	for id, i := range all {
+		providers = append(providers, integration.Provider{
+			Descriptor: integration.Descriptor{
+				ID: id, Name: strings.ToUpper(id), Kinds: []integration.Kind{integration.Messaging}, DocsURL: "https://docs.example.com", Rights: []string{"chat:write"},
+				Settings: []integration.Setting{
+					{Variable: "SARTOR_TOKEN", Secret: true, Required: true, Help: "The token"}, {Variable: "SARTOR_CHANNEL", Default: "C0"},
+				},
+			},
+			New: func(integration.Env, integration.Deps) (integration.Instance, error) {
+				if i == nil {
+					return nil, errors.New("SARTOR_CHANNEL isn't the id of a channel")
+				}
+				return i, nil
+			},
+		})
+	}
+	lookup := func(name string) (string, bool) {
+		value, ok := map[string]string{"SARTOR_TOKEN": "hunter2", "SARTOR_CHANNEL": "C1"}[name]
+		return value, ok
+	}
+	return checks.New(integration.Load(providers, lookup, integration.Deps{}), db, logr.Discard())
+}
+
+// newTesterWithKey returns a tester whose key, which isn't in a database, is in every request.
+func newTesterWithKey(t *testing.T, o Options, objs ...client.Object) *tester {
+	c := newTester(t, o, objs...)
+	protected := auth.Middleware(auth.Keys{Secret: map[string]bool{"key": true}}, c.handler.routes())
+	c.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Authorization", "Bearer key")
+		protected.ServeHTTP(w, r)
+	})
+	return c
+}
+
+func (t *tester) integration(id string, header ...string) (i IntegrationStatus) {
+	t.Helper()
+	t.get("/integrations/"+id, &i, header...)
+	return i
+}
+
+func (t *tester) testIntegration(id string, header ...string) (i IntegrationStatus) {
+	t.Helper()
+	path := "/integrations/" + id + "/test"
+	t.answer(http.MethodPost, path, t.send(http.MethodPost, path, header...), http.StatusOK, &i)
+	return i
+}
+
+func TestIntegrations_NothingSetUp(t *testing.T) {
+	c := newTesterWithKey(t, Options{})
+	var list IntegrationList
+	c.get("/integrations", &list)
+	ids := make([]string, 0, len(list.Items))
+	for _, i := range list.Items {
+		ids = append(ids, i.ID)
+		assert.Equal(t, IntegrationNotConfigured, i.State, i.ID)
+		assert.False(t, i.Testable, i.ID)
+		for _, s := range i.Settings {
+			assert.False(t, s.Set, s.Name)
+		}
+		c.problemOf(c.send(http.MethodPost, "/integrations/"+i.ID+"/test"), i.ID, http.StatusConflict, auth.CodeNotTestable)
+	}
+	assert.Equal(t, []string{"clickhouse", "kargo", "prometheus"}, ids)
+	c.problem("/integrations/other", http.StatusNotFound, auth.CodeNotFound)
+	c.problemOf(c.send(http.MethodPost, "/integrations/other/test"), "/integrations/other/test", http.StatusNotFound, auth.CodeNotFound)
+	rec := c.send(http.MethodPost, "/integrations")
+	c.problemOf(rec, "/integrations", http.StatusMethodNotAllowed, auth.CodeMethodNotAllowed)
+}
+
+func TestIntegrations_Environment(t *testing.T) {
+	db := databasetest.New(t)
+	for name, db := range map[string]*database.DB{"database": db, "no database": nil} {
+		t.Run(name, func(t *testing.T) {
+			works, fails := &tool{}, &tool{err: fmt.Errorf("%w: ask https://me:hunter2@example.com", integration.ErrUnauthorized)}
+			c := newTesterWithKey(t, Options{Integrations: tools(db, map[string]*tool{"works": works, "fails": fails, "wrong": nil, "passive": {passive: true}})})
+			i := c.integration("works")
+			assert.Equal(t, IntegrationStatus{
+				ID: "works", Name: "WORKS", Kinds: []IntegrationKind{IntegrationMessaging}, DocsURL: "https://docs.example.com", ConfiguredBy: byEnvironment,
+				State: IntegrationNotChecked, Testable: true, Rights: &[]string{"chat:write"},
+				Settings: []IntegrationSetting{
+					{Name: "SARTOR_TOKEN", Secret: true, Required: true, Set: true, Help: new("The token")}, {Name: "SARTOR_CHANNEL", Set: true, Default: new("C0")},
+				},
+			}, i)
+			i = c.testIntegration("works")
+			assert.Equal(t, IntegrationConnected, i.State)
+			assert.WithinDuration(t, time.Now(), *i.CheckedAt, time.Minute)
+			assert.Equal(t, i, c.integration("works"))
+
+			i = c.testIntegration("fails")
+			assert.Equal(t, IntegrationFailed, i.State)
+			assert.Contains(t, *i.Message, "refused")
+			assert.Equal(t, i, c.integration("fails"))
+			fails.err = nil
+			i = c.testIntegration("fails")
+			assert.Equal(t, IntegrationConnected, i.State)
+			assert.Nil(t, i.Message)
+
+			i = c.integration("wrong")
+			assert.Equal(t, IntegrationFailed, i.State)
+			assert.Equal(t, "SARTOR_CHANNEL isn't the id of a channel", *i.Message)
+			assert.Equal(t, IntegrationNotConfigured, c.integration("off").State)
+			i = c.integration("passive")
+			assert.Equal(t, IntegrationNotChecked, i.State)
+			for _, id := range []string{"wrong", "off", "passive"} {
+				assert.False(t, c.integration(id).Testable, id)
+				c.problemOf(c.send(http.MethodPost, "/integrations/"+id+"/test"), id, http.StatusConflict, auth.CodeNotTestable)
+			}
+			rec := c.send(http.MethodGet, "/integrations")
+			assert.NotContains(t, rec.Body.String(), "hunter2")
+			if db == nil {
+				return
+			}
+			require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error { return checks.Signal(t.Context(), tx, "passive") }))
+			i = c.integration("passive")
+			assert.Equal(t, IntegrationConnected, i.State)
+			assert.NotNil(t, i.LastSignalAt)
+			assert.Nil(t, i.CheckedAt)
+		})
+	}
+}
+
+func TestIntegrations_WhoMayTest(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db, Integrations: tools(db, map[string]*tool{"a": {err: integration.ErrUnavailable}})}, atelier(prometheus(t)))
+	admin, limited, viewer := newKey(t, db, apikey.Admin), newKey(t, db, apikey.Admin, "east"), newKey(t, db, apikey.Viewer, "east")
+	c.problem("/integrations", http.StatusUnauthorized, auth.CodeKeyRequired)
+	assert.Equal(t, IntegrationNotChecked, c.integration("a", viewer...).State)
+	for name, key := range map[string][]string{"limited": limited, "viewer": viewer} {
+		c.problemOf(c.send(http.MethodPost, "/integrations/a/test", key...), name, http.StatusForbidden, auth.CodeForbidden)
+	}
+	open := newTester(t, Options{Integrations: tools(nil, map[string]*tool{"a": {}})})
+	open.problemOf(open.send(http.MethodPost, "/integrations/a/test"), "no keys at all", http.StatusUnauthorized, auth.CodeKeyRequired)
+	c.problemOf(c.send(http.MethodPost, "/integrations/a/test"), "no key", http.StatusUnauthorized, auth.CodeKeyRequired)
+	assert.Equal(t, IntegrationFailed, c.testIntegration("a", admin...).State)
+	assert.Equal(t, IntegrationConnected, c.testIntegration("prometheus", admin...).State)
+
+	var events AuditEventList
+	c.get("/audit-events?action=integration.test", &events, admin...)
+	require.Len(t, events.Items, 2, "only the tests that were made")
+	assert.Equal(t, "prometheus", events.Items[0].Object.ID)
+	assert.Equal(t, "a", events.Items[1].Object.ID)
+	assert.Equal(t, "failed", string(events.Items[1].Result))
+}
+
+func TestIntegrations_Metrics(t *testing.T) {
+	at := metav1.NewTime(newest)
+	a := atelier(prometheus(t))
+	c := newTesterWithKey(t, Options{}, a)
+	i := c.integration("prometheus")
+	assert.Equal(t, IntegrationNotChecked, i.State)
+	assert.Equal(t, byAtelier, i.ConfiguredBy)
+	assert.True(t, i.Testable)
+	assert.True(t, i.Settings[0].Set)
+	i = c.testIntegration("prometheus")
+	assert.Equal(t, IntegrationConnected, i.State)
+	assert.NotNil(t, i.CheckedAt)
+	assert.Equal(t, IntegrationNotChecked, c.integration("prometheus").State, "what the controller finds is what counts")
+	assert.Equal(t, IntegrationNotConfigured, c.integration("clickhouse").State)
+
+	a = atelier(prometheus(t))
+	a.Status.PrometheusConnected, a.Status.LastPrometheusCheck = true, &at
+	i = newTesterWithKey(t, Options{}, a).integration("prometheus")
+	assert.Equal(t, IntegrationConnected, i.State)
+	assert.True(t, i.CheckedAt.Equal(newest))
+
+	click := atelier(prometheus(t))
+	click.Spec.MetricsSource = &autoscalingv1alpha1.MetricsSourceConfig{
+		Type: autoscalingv1alpha1.MetricsSourceClickHouse, ClickHouse: &autoscalingv1alpha1.ClickHouseConfig{URL: "http://127.0.0.1:1/?token=hunter2"},
+	}
+	c = newTesterWithKey(t, Options{}, click)
+	assert.Equal(t, IntegrationNotConfigured, c.integration("prometheus").State)
+	i = c.testIntegration("clickhouse")
+	assert.Equal(t, IntegrationFailed, i.State)
+	assert.NotContains(t, *i.Message, "hunter2")
+	c.problemOf(c.send(http.MethodPost, "/integrations/prometheus/test"), "", http.StatusConflict, auth.CodeNotTestable)
+
+	// A tool that is more than a metrics source has one entry.
+	c = newTesterWithKey(t, Options{Integrations: tools(nil, map[string]*tool{"clickhouse": {}})}, click)
+	assert.Equal(t, byEnvironment, c.integration("clickhouse").ConfiguredBy)
+	var list IntegrationList
+	c.get("/integrations", &list)
+	assert.Len(t, list.Items, 4)
+}
+
+func TestIntegrations_Kargo(t *testing.T) {
+	db := databasetest.New(t)
+	agents := clusters.NewStore(db)
+	for name, collectors := range map[string]string{
+		"east":  `[{"capability":"collector.kargo/v1","kind":"Promotion","state":"active"},{"capability":"collector.kargo/v1","kind":"Stage","state":"active"}]`,
+		"west":  `[{"capability":"collector.kargo/v1","kind":"Promotion","state":"forbidden","message":"no permission"},{"capability":"collector.kargo/v1","kind":"Stage","state":"active"}]`,
+		"north": `[{"capability":"collector.kargo/v1","kind":"Promotion","state":"notInstalled"}]`,
+		"gone":  `[]`,
+		"old":   `[{"capability":"other","kind":"Deployment","state":"forbidden"}]`,
+	} {
+		require.NoError(t, agents.Create(t.Context(), name, actor.Actor{Kind: actor.System}))
+		capability, seen := agentlink.CapabilityKargo, "now()"
+		switch name {
+		case "old":
+			capability = "snapshot/v1"
+		case "gone":
+			seen = "now() - interval '1 day'"
+		}
+		_, err := db.Exec(t.Context(), `UPDATE agents SET registered_at = `+seen+`, connected_at = `+seen+`, last_seen_at = `+seen+`, capabilities = ARRAY[$2], collectors = $3
+			FROM clusters c WHERE c.id = cluster_id AND c.name = $1`, name, capability, collectors)
+		require.NoError(t, err)
+		if name != "gone" {
+			_, err = db.Exec(t.Context(), `INSERT INTO agent_certificates (fingerprint, cluster_id, public_key, certificate, expires_at)
+				SELECT sha256(name::bytea), id, '', '', now() + interval '1 day' FROM clusters WHERE name = $1`, name)
+			require.NoError(t, err)
+		}
+	}
+	c := newTester(t, Options{Database: db, Agents: agents})
+	i := c.integration("kargo", newKey(t, db, apikey.Admin)...)
+	assert.Equal(t, IntegrationFailed, i.State, "the worst of them")
+	assert.Equal(t, byAgent, i.ConfiguredBy)
+	assert.False(t, i.Testable)
+	states := map[string]IntegrationState{}
+	for _, k := range *i.Clusters {
+		states[k.Cluster] = k.State
+		if k.Cluster == "west" {
+			assert.Equal(t, "no permission", *k.Message)
+		}
+	}
+	assert.Equal(t, map[string]IntegrationState{
+		"east": IntegrationConnected, "west": IntegrationFailed, "north": IntegrationNotConfigured, "gone": IntegrationNotChecked,
+	}, states)
+
+	i = c.integration("kargo", newKey(t, db, apikey.Viewer, "east", "old")...)
+	assert.Equal(t, IntegrationConnected, i.State, "a key only shows its clusters")
+	assert.Len(t, *i.Clusters, 1)
 }

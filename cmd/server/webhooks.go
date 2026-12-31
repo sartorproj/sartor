@@ -29,10 +29,10 @@ type webhookFlags struct{ allowed, denied string }
 
 func (f *webhookFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&f.allowed, "webhook-allowed-networks", "",
-		"Comma-separated networks that webhooks can be sent to although they aren't on the public internet, "+
+		"Comma-separated networks that webhooks and integrations can reach although they aren't on the public internet, "+
 			"such as 10.1.2.0/24. Only these can be reached with http:// too. Metadata services of clouds are never allowed.")
 	fs.StringVar(&f.denied, "webhook-denied-networks", "",
-		"Comma-separated networks that webhooks can't be sent to, also when --webhook-allowed-networks has them.")
+		"Comma-separated networks that webhooks and integrations can't reach, also when --webhook-allowed-networks has them.")
 }
 
 // options returns the networks, and what encrypts the secrets, or nil without a key.

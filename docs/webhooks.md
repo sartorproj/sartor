@@ -122,4 +122,6 @@ Whoever can create webhooks could otherwise reach what only the server can reach
 | `--webhook-allowed-networks` | Networks that can be reached although they are private, such as `10.1.2.0/24` or `10.1.2.7`. Comma-separated. Also with `http://` |
 | `--webhook-denied-networks` | Networks that are always refused, such as public addresses of your own systems |
 
+Both also apply to the integrations that are set up in the server, but not to the source of the metrics.
+
 Metadata services of clouds, link-local addresses and the API server of Kubernetes are always refused. Webhooks don't use the proxy in `HTTPS_PROXY`.

@@ -44,6 +44,7 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
@@ -175,6 +176,7 @@ func main() {
 		auditLog = audit.NewLog(db, clusterName, setupLog)
 		webhookStore = webhook.NewStore(db, webhookSealer, webhookNetworks)
 	}
+	integrations := wireIntegrations(webhookNetworks, db, setupLog)
 	agentServer, err := agentSettings.start(db, ctrl.Log)
 	if err != nil {
 		setupLog.Error(err, "unable to accept agents")
@@ -205,8 +207,11 @@ func main() {
 	} else {
 		close(databaseDone)
 	}
+	go integrations.Run(background)
 	handler := &swapHandler{}
-	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName}
+	options := handlerOptions{
+		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName, integrations: integrations,
+	}
 	if db != nil {
 		options.useDatabase(db, auditLog, webhookStore)
 	}
@@ -314,6 +319,8 @@ type handlerOptions struct {
 	// audit and webhooks are nil without a database too.
 	audit    *audit.Log
 	webhooks *webhook.Store
+	// integrations is nil in tests without any.
+	integrations *checks.Checks
 	// agents are the clusters with an agent, or nil if none can connect. What
 	// they sent is not for everybody, so an API key is always needed then.
 	agents      *clusters.Store
@@ -393,6 +400,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
+		Integrations: opts.integrations,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)

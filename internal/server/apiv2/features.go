@@ -62,6 +62,7 @@ var features = []feature{
 		}
 		return ""
 	}},
+	{"integrations", func(*handler) string { return "" }},
 }
 
 func needsDatabaseFor(reason string) func(*handler) string {
