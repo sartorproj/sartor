@@ -59,6 +59,8 @@ func TestAlertLogs(t *testing.T) {
 		VALUES ('a', 'r', sha256('a'), $1, 'default', 'apps', 'StatefulSet', 'web', 'firing', 'critical', 't', now(), now())`, id)
 	exec(t, db, `INSERT INTO alert_signals (alert_id, fingerprint, state, severity, title, labels, starts_at, last_seen_at)
 		VALUES ('a', 'f', 'firing', 'critical', 't', '{"namespace": "default", "pod": "web-0", "container": "app"}', now(), now())`)
+	c.problem("/alerts/a/logs", http.StatusUnauthorized, auth.CodeKeyRequired) // There are no keys yet.
+	assert.Zero(t, agent.asked)
 	operator := newKey(t, db, access.Operator, "shop")
 	namespaced := keyFor(t, db, apikey.Key{Role: access.Operator, Clusters: []string{"shop"}, Namespaces: []string{"default"}})
 
