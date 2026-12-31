@@ -110,8 +110,8 @@ func Finish(ctx context.Context, tx pgx.Tx, job JobRef) error {
 
 // withdraw is an INSERT of the rows of change_proposals that follow, as p, with the reason $3.
 const withdraw = `INSERT INTO withdrawn_changes (id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name,
-		created_at, record, requested_by, reason)
-	SELECT p.id, p.workload_id, p.tailoring_cluster, p.tailoring_namespace, p.tailoring_name, p.created_at, p.record, p.requested_by, $3`
+		repository, branch, created_at, record, requested_by, reason)
+	SELECT p.id, p.workload_id, p.tailoring_cluster, p.tailoring_namespace, p.tailoring_name, p.repository, p.branch, p.created_at, p.record, p.requested_by, $3`
 
 // Withdraw gives up the proposal of the job, if there is one.
 func Withdraw(ctx context.Context, tx pgx.Tx, job JobRef, reason string) error {
@@ -120,16 +120,41 @@ func Withdraw(ctx context.Context, tx pgx.Tx, job JobRef, reason string) error {
 }
 
 // WithdrawGone is a part of a WITH clause that gives up the proposals of the jobs whose
-// ids are in gone, which is deleted in the same query. The reason is $3.
+// ids are in gone, which is deleted in the same query. $3 has to be ReasonGone.
 const WithdrawGone = "withdrawn AS (" + withdraw + " FROM change_proposals p JOIN gone ON gone.id = p.job_id)"
 
-// MoveProposal gives the proposal of one job to another, which is for the same workload
-// and for this Tailoring or none, unless that has one already.
-func MoveProposal(ctx context.Context, tx pgx.Tx, from, to JobRef, cluster string, tailoring types.NamespacedName) error {
-	_, err := tx.Exec(ctx, `UPDATE change_proposals SET job_id = n.id, tailoring_cluster = $5, tailoring_namespace = $6, tailoring_name = $7
-		FROM jobs n WHERE n.kind = $3 AND n.key = $4 AND job_id = (SELECT id FROM jobs WHERE kind = $1 AND key = $2)
-			AND NOT EXISTS (SELECT FROM change_proposals o WHERE o.job_id = n.id)`,
+// ReasonGone is why a change was given up whose workload isn't analyzed any more.
+const ReasonGone = "Sartor doesn't analyze the workload any more"
+
+// revivable is how long it can take until the job for another Tailoring, or none, goes on
+// with the proposal for the same workload.
+const revivable = time.Hour
+
+// MoveProposal gives the proposal of one job to another, which is for the same workload w
+// and for this Tailoring or none, unless that has one already. The former job can be gone.
+func MoveProposal(ctx context.Context, tx pgx.Tx, from, to JobRef, w Workload, cluster string, tailoring types.NamespacedName) error {
+	const free = " AND NOT EXISTS (SELECT FROM change_proposals o WHERE o.job_id = n.id)"
+	moved, err := tx.Exec(ctx, `UPDATE change_proposals SET job_id = n.id, tailoring_cluster = $5, tailoring_namespace = $6, tailoring_name = $7
+		FROM jobs n WHERE n.kind = $3 AND n.key = $4 AND job_id = (SELECT id FROM jobs WHERE kind = $1 AND key = $2)`+free,
 		from.Kind, from.Key, to.Kind, to.Key, cluster, tailoring.Namespace, tailoring.Name)
+	if err != nil || moved.RowsAffected() > 0 {
+		return err
+	}
+	workload, err := workloadID(ctx, tx, w)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `WITH revived AS (
+			DELETE FROM withdrawn_changes WHERE id = (
+				SELECT id FROM withdrawn_changes WHERE workload_id = $3 AND reason = $4 AND withdrawn_at > now() - $5::interval
+				ORDER BY withdrawn_at DESC LIMIT 1
+			) AND EXISTS (SELECT FROM jobs n WHERE n.kind = $1 AND n.key = $2`+free+`) RETURNING *
+		)
+		INSERT INTO change_proposals (job_id, id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name,
+			repository, branch, created_at, record, requested_by)
+		SELECT n.id, r.id, r.workload_id, $6, $7, $8, r.repository, r.branch, r.created_at, r.record, r.requested_by
+		FROM revived r, jobs n WHERE n.kind = $1 AND n.key = $2`,
+		to.Kind, to.Key, workload, ReasonGone, revivable, cluster, tailoring.Namespace, tailoring.Name)
 	return err
 }
 

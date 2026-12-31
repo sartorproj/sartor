@@ -28,6 +28,8 @@ CREATE TABLE withdrawn_changes (
     tailoring_cluster   text NOT NULL,
     tailoring_namespace text NOT NULL,
     tailoring_name      text NOT NULL,
+    repository          text NOT NULL,
+    branch              text NOT NULL,
     created_at          timestamptz NOT NULL,
     record              jsonb NOT NULL,
     requested_by        jsonb NOT NULL,

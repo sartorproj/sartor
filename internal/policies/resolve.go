@@ -95,6 +95,9 @@ const (
 	BlockNoTailoring        = "noTailoring"
 )
 
+// IgnoredMessage explains BlockIgnored.
+const IgnoredMessage = "The last pull request was closed with the label sartor-ignore"
+
 // AnnotationWriteBack on a workload or its namespace stops all pull requests for
 // it, unless the value is enabled.
 const (
@@ -482,7 +485,7 @@ func (r *Result) resolveWrites(in Input, conflicts []string) {
 			block(BlockPaused, &source, "The Tailoring is paused")
 		}
 		if t.Status.Ignored {
-			block(BlockIgnored, nil, "The last pull request was closed with the label sartor-ignore")
+			block(BlockIgnored, nil, IgnoredMessage)
 		}
 		if w := t.Spec.WriteBack; w.Repository != "" && w.Path != "" {
 			r.WriteBack, r.WriteBackSource = &w, &source

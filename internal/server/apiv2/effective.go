@@ -39,6 +39,9 @@ type foundWorkload struct {
 	// tailoring and fitProfile are nil without one.
 	tailoring  *autoscalingv1alpha1.Tailoring
 	fitProfile *autoscalingv1alpha1.FitProfile
+	// ignored is true after a pull request with the label sartor-ignore for a workload
+	// without a Tailoring. The status of a Tailoring says so itself.
+	ignored bool
 }
 
 // gather returns the workloads with a Tailoring, and those that the agents sent. The
@@ -65,6 +68,10 @@ func (h *handler) gather(ctx context.Context, in []string, namespace, name strin
 			continue
 		}
 		index[w] = len(out)
+		if store.WithoutTailoring(m.tailoring) {
+			out = append(out, foundWorkload{Workload: w, ignored: m.tailoring.Status.Ignored})
+			continue
+		}
 		out = append(out, foundWorkload{
 			Workload: w, tailoring: m.tailoring, fitProfile: profileOf[profileKey{store.ClusterOf(m.tailoring), fitProfileOf(m.tailoring)}],
 		})
@@ -201,11 +208,14 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 	if err != nil {
 		return nil, err
 	}
-	if w.tailoring == nil {
-		others = append(others, policies.Block{Code: policies.BlockNoTailoring,
-			Message: "The server only analyzes workloads with a Tailoring, and opens no pull requests for others"})
-	}
 	resolved := policies.Resolve(in)
+	if w.tailoring == nil && len(resolved.Policies) == 0 {
+		others = append(others, policies.Block{Code: policies.BlockNoTailoring,
+			Message: "The workload has no Tailoring and no policy applies to it, so it isn't analyzed"})
+	}
+	if w.ignored {
+		others = append(others, policies.Block{Code: policies.BlockIgnored, Message: policies.IgnoredMessage})
+	}
 	out := GetEffectiveSettings200JSONResponse{
 		Workload: identityOf(w.Workload), Policies: []AppliedPolicy{},
 		Settings: append([]EffectiveSetting{}, resolved.Settings...), Guardrails: append([]EffectiveSetting{}, resolved.Guardrails...),

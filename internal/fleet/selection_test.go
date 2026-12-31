@@ -1,0 +1,382 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fleet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/store"
+)
+
+const (
+	// unnamed is what the server calls the workload api without a Tailoring.
+	unnamed   = "Deployment.apps:api"
+	forAll    = `{"priority": 1}`
+	inGit     = `{"writeBack": {"repository": "https://github.com/acme/apps", "path": "east.yaml", "type": "raw"}}`
+	newBranch = "sartor/east_payments_deployment_api"
+)
+
+func (f *fixture) deletePolicy(name string) {
+	f.t.Helper()
+	f.exec("DELETE FROM policies WHERE name = '" + name + "'")
+}
+
+func (f *fixture) names() []string {
+	f.t.Helper()
+	return f.texts("SELECT name FROM policy_tailorings ORDER BY name")
+}
+
+func TestSelection(t *testing.T) {
+	f := newFixture(t)
+	stateful := deployment("db")
+	stateful.Labels = map[string]string{"a": "b"}
+	east := f.cluster("east", usage(0.1), deployment("api"), stateful, deployment("own"), tailoring("own"), namespaceObject())
+	west := f.cluster("west", usage(0.1), deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	f.override(inGit)
+	f.sync(server)
+	assert.Empty(t, f.names(), "an override alone starts no analysis")
+	assert.Equal(t, 1, f.count("jobs WHERE kind = 'analyze'"))
+
+	f.policy("east", `{"priority": 2, "scope": {"include": [{"clusters": ["east"]}]}}`)
+	f.sync(server)
+	assert.Equal(t, []string{unnamed, "Deployment.apps:db"}, f.names(), "own has a Tailoring")
+	assert.Equal(t, 3, f.count("jobs WHERE kind = 'analyze'"))
+	created := f.texts("SELECT content->'metadata'->>'creationTimestamp' FROM policy_tailorings")
+	require.NotEmpty(t, created[0])
+	version := "SELECT string_agg(xmin::text, ' ' ORDER BY name) FROM policy_tailorings"
+	before := f.texts(version)
+	f.sync(server)
+	assert.Equal(t, before, f.texts(version), "nothing is written without a change")
+
+	f.policy("all", forAll)
+	f.sync(server)
+	assert.Len(t, f.names(), 3)
+	east.Send(t, deployment("api"), deployment("own"), namespaceObject())
+	f.sync(server)
+	assert.Equal(t, 2, f.count(fmt.Sprintf("policy_tailorings WHERE cluster_id = %d", east.ID)), "one is gone, and one lost its Tailoring")
+	remote := tailoring("remote")
+	remote.Spec.Target.Name, remote.Spec.Target.Cluster = "api", "west"
+	east.Send(t, deployment("api"), remote, namespaceObject())
+	f.sync(server)
+	assert.Equal(t, []string{unnamed}, f.names(), "a Tailoring in another cluster counts too")
+	west.Report(t, "sartor/sartor")
+	east.Report(t, "sartor/sartor")
+	f.sync(server)
+	assert.Empty(t, f.names(), "a controller knows no policies")
+	assert.Zero(t, f.count("jobs WHERE kind = 'analyze'"))
+}
+
+// TestSelection_Settings has everything that a Tailoring and its Fit Profile can't say.
+func TestSelection_Settings(t *testing.T) {
+	for name, tt := range map[string]struct {
+		policies map[string]string
+		override string
+		object   client.Object
+		cpu      string
+		reason   string
+		window   time.Duration
+	}{
+		"defaults":       {policies: map[string]string{"all": forAll}, cpu: "120m", reason: "NoFile", window: 7 * 24 * time.Hour},
+		"recommend only": {policies: map[string]string{"all": `{"priority": 1, "mode": "recommend"}`}, override: inGit, cpu: "120m", reason: "RecommendOnly", window: 7 * 24 * time.Hour},
+		"settings and guardrails": {
+			policies: map[string]string{"all": `{"priority": 1, "settings": {"analysisWindow": "3d"}, "guardrails": {"minCPU": "180m"}}`},
+			cpu:      "180m", reason: "NoFile", window: 72 * time.Hour,
+		},
+		"parameters": {
+			policies: map[string]string{"all": `{"priority": 1, "settings": {"strategy": "percentile", "strategyParameters": {"maxChangePercent": 12.5}}}`},
+			cpu:      "175m", reason: "NoFile", window: 7 * 24 * time.Hour,
+		},
+		"an override": {
+			policies: map[string]string{"all": `{"priority": 1, "settings": {"analysisWindow": "3d"}}`}, override: `{"settings": {"analysisWindow": "4d"}}`,
+			cpu: "120m", reason: "NoFile", window: 96 * time.Hour,
+		},
+		"paused": {
+			policies: map[string]string{"all": forAll}, override: strings.Replace(inGit, "{", `{"paused": true, `, 1),
+			cpu: "120m", reason: "Paused", window: 7 * 24 * time.Hour,
+		},
+		"opted out": {
+			policies: map[string]string{"all": forAll}, override: inGit, object: annotated(deployment("api"), "disabled"),
+			cpu: "120m", reason: "OptedOut", window: 7 * 24 * time.Hour,
+		},
+		"written": {policies: map[string]string{"all": forAll}, override: inGit, cpu: "120m", reason: "Ready", window: 7 * 24 * time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			git := f.git()
+			for name, body := range tt.policies {
+				f.policy(name, body)
+			}
+			if tt.override != "" {
+				f.override(tt.override)
+			}
+			if tt.object == nil {
+				tt.object = deployment("api")
+			}
+			east := f.cluster("east", usage(0.1), tt.object, namespaceObject())
+			server := f.server(f.db)
+			f.sync(server)
+			f.analyze(server)
+			s := f.waitFor(east, unnamed)
+			assert.Equal(t, tt.cpu, cpuRequest(t, s))
+			assert.Equal(t, tt.window, s.LastAnalysis.AnalysisWindow.Duration)
+			assert.Equal(t, tt.reason, readyCondition(t, s).Reason, readyCondition(t, s).Message)
+			assert.Equal(t, tt.reason == "Ready", len(git.PullRequests()) == 1)
+			assert.Equal(t, 1, f.count("recommendation_points"))
+			assert.Empty(t, f.proposals())
+
+			require.NoError(t, server.sendResults(t.Context()))
+			assert.Empty(t, f.agents.Results("east"), "the cluster has nothing to write it to")
+		})
+	}
+}
+
+// TestSelection_PullRequest has a cluster where a controller was before.
+func TestSelection_PullRequest(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	f.policy("all", forAll)
+	f.override(inGit)
+	other := left(nil, "")
+	other.Name, other.Spec.Target.Name, other.Spec.Paused = "other", "other", true
+	east := f.cluster("east", usage(0.1), deployment("api"), other, deployment("other"), namespaceObject())
+	server := f.server(f.db)
+	f.syncAlways(server)
+	f.analyze(server)
+	f.track(server)
+	var s *autoscalingv1alpha1.TailoringStatus
+	f.eventually(func() bool { s = f.status(east, unnamed); return s != nil && s.PRNumber != 0 }, "no pull request")
+	places, err := server.Clusters.Places(t.Context())
+	require.NoError(t, err)
+	assert.True(t, places[0].HadController)
+	assert.Equal(t, newBranch, s.BranchName)
+	pr := git.PullRequests()[0]
+	assert.Contains(t, pr.Title, "payments/api in east")
+	assert.NotContains(t, pr.Body, unnamed)
+	assert.Equal(t, 1, f.count("tailoring_status WHERE name = '"+unnamed+"' AND git_checked_at IS NOT NULL"))
+	assert.Equal(t, 1, f.count("changes WHERE proposed_at IS NOT NULL AND proposed_at <= created_at + interval '1 minute' AND tailoring_name = ''"))
+
+	git.MergePR(1, time.Now(), "abc")
+	f.eventually(func() bool {
+		f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request' AND leased_until IS NULL")
+		return f.status(east, unnamed).PRState == autoscalingv1alpha1.PRStateMerged
+	}, "nobody noticed")
+	assert.Len(t, f.changes(history.Merged), 1)
+	assert.Equal(t, 1, f.count("tailoring_status WHERE name = '"+unnamed+"' AND git_checked_at IS NOT NULL"), "it stays compared")
+}
+
+// TestSelection_Takeover creates and deletes a Tailoring while the pull request is open.
+func TestSelection_Takeover(t *testing.T) {
+	for _, writeBack := range []bool{true, false} {
+		t.Run(fmt.Sprintf("override %t", writeBack), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			git := f.git()
+			f.policy("all", forAll)
+			if writeBack {
+				f.override(strings.Replace(inGit, "https://github.com/", "", 1))
+			}
+			f.atelier.Spec.GitProvider.BaseURL = "https://github.example" // As in the addresses of pull requests.
+			own := written("mine", "east.yaml")
+			own.Spec.WriteBack.Repository = "acme/apps"
+			own.Spec.Target.Name = "api"
+			with := []client.Object{own, deployment("api"), namespaceObject()}
+			first, second := with[1:], with
+			firstName, secondName := unnamed, "mine"
+			if !writeBack {
+				first, second, firstName, secondName = second, first, secondName, firstName
+			}
+			east := f.cluster("east", usage(0.1), first...)
+			for range 2 {
+				server := f.server(f.db)
+				server.started = time.Time{}
+				f.syncAlways(server)
+				f.analyze(server)
+				f.track(server)
+			}
+			var s *autoscalingv1alpha1.TailoringStatus
+			f.eventually(func() bool { s = f.status(east, firstName); return s != nil && s.PRNumber != 0 }, "no pull request")
+			id := f.texts("SELECT id FROM changes")
+			require.Len(t, id, 1)
+
+			moved := func(name string, objects []client.Object) {
+				t.Helper()
+				analyzed := f.count("recommendation_points")
+				east.Send(t, objects...)
+				f.eventually(func() bool {
+					s = f.status(east, name)
+					return s != nil && s.PRNumber == 1 && f.count("tailoring_status") == 1 &&
+						f.count("jobs WHERE kind = 'analyze' AND leased_until IS NULL AND run_at > now() + interval '1 minute'") == 1
+				}, "it isn't taken over")
+				assert.GreaterOrEqual(t, f.count("recommendation_points"), analyzed)
+				assert.Equal(t, 1, f.count("workloads"))
+				assert.Equal(t, newBranch, s.BranchName)
+				assert.Equal(t, id, f.texts("SELECT id FROM changes"))
+				want := name
+				if name == unnamed {
+					want = ""
+				}
+				f.eventually(func() bool { return f.texts("SELECT tailoring_name FROM changes")[0] == want }, "the change still has the former Tailoring")
+				assert.Len(t, git.PullRequests(), 1)
+				assert.Equal(t, 1, git.Commits())
+			}
+			moved(secondName, second)
+			moved(firstName, first)
+			moved(secondName, second)
+
+			// It is still followed.
+			git.SetPRState(1, provider.StateClosed, false, engine.SartorIgnoreLabel)
+			f.eventually(func() bool {
+				f.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request' AND leased_until IS NULL")
+				return f.status(east, secondName).Ignored
+			}, "nobody noticed")
+			east.Send(t, first...)
+			f.eventually(func() bool { s := f.status(east, firstName); return s != nil && s.Ignored }, "it forgot sartor-ignore")
+			assert.Len(t, git.PullRequests(), 1)
+		})
+	}
+}
+
+// TestSelection_ProposalMoves creates a Tailoring while a change waits for Git.
+func TestSelection_ProposalMoves(t *testing.T) {
+	f := newFixture(t)
+	git := faulty{f.git(), &atomic.Pointer[error]{}, &atomic.Int32{}}
+	git.err.Store(new(error(&provider.RateLimitError{ResetAt: time.Now().Add(20 * time.Minute), Err: errors.New("too many requests")})))
+	f.gitProvider = git
+	f.policy("all", forAll)
+	f.override(inGit)
+	east := f.cluster("east", usage(0.1), deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	f.sync(server)
+	stop := f.analyze(server)
+	f.waitFor(east, unnamed)
+	stop()
+	before := f.proposals()
+	require.Len(t, before, 1)
+	assert.Empty(t, before[0].Tailoring.Name)
+
+	moved := func(name, shown string, sync func(), objects ...client.Object) {
+		t.Helper()
+		east.Send(t, objects...)
+		sync()
+		stop := f.analyze(server)
+		f.eventually(func() bool { return f.status(east, name) != nil && len(f.proposals()) == 1 }, "it isn't taken over")
+		stop()
+		after := f.proposals()
+		require.Len(t, after, 1)
+		assert.Equal(t, before[0].ID, after[0].ID)
+		assert.Equal(t, before[0].Record.CreatedAt.UTC(), after[0].Record.CreatedAt.UTC())
+		assert.Equal(t, shown, after[0].Tailoring.Name)
+		f.sync(server)
+		assert.Equal(t, 1, f.count("jobs WHERE kind = 'analyze'"))
+		assert.Empty(t, f.changes(history.Withdrawn))
+	}
+	with := []client.Object{written("api", "east.yaml"), deployment("api"), namespaceObject()}
+	moved("api", "api", func() { require.NoError(t, server.syncJobs(t.Context())) }, with...)
+	moved(unnamed, "", func() { f.sync(server) }, with[1:]...)
+	moved("api", "api", func() { f.sync(server) }, with...)
+}
+
+func TestSelection_Withdrawn(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(*fixture)
+		reason string
+	}{
+		"no policy": {change: func(f *fixture) { f.deletePolicy("all") }, reason: history.ReasonGone},
+		"paused":    {change: func(f *fixture) { f.exec(`UPDATE workload_overrides SET paused = true`) }, reason: "nothing written to Git"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			git := faulty{f.git(), &atomic.Pointer[error]{}, &atomic.Int32{}}
+			git.err.Store(new(errors.New("away")))
+			f.gitProvider = git
+			f.policy("all", forAll)
+			f.override(inGit)
+			east := f.cluster("east", usage(0.1), deployment("api"), namespaceObject())
+			server := f.server(f.db)
+			f.sync(server)
+			stop := f.analyze(server)
+			f.waitFor(east, unnamed)
+			stop()
+			waiting := f.proposals()
+			require.Len(t, waiting, 1)
+
+			tt.change(f)
+			later := f.server(f.db)
+			later.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+			f.sync(later)
+			f.exec("UPDATE jobs SET run_at = now()")
+			f.analyze(later)
+			f.eventually(func() bool { return len(f.changes(history.Withdrawn)) == 1 }, "it isn't given up")
+			assert.Empty(t, f.proposals())
+			got := f.changes(history.Withdrawn)[0]
+			assert.Equal(t, waiting[0].ID, got.ID)
+			assert.Contains(t, got.Withdrawn.Reason, tt.reason)
+			assert.WithinDuration(t, time.Now(), got.Withdrawn.Time, time.Minute)
+			counts, err := history.NewReader(f.db).CountChanges(t.Context(), history.ChangeQuery{})
+			require.NoError(t, err)
+			assert.Equal(t, map[history.Phase]int{history.Withdrawn: 1}, counts)
+		})
+	}
+}
+
+func TestSelection_Restored(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	f.policy("all", forAll)
+	f.override(inGit)
+	east := f.cluster("east", usage(0.1), deployment("api"), namespaceObject())
+	openedOn(t, git, newBranch)
+	git.SetPRState(1, provider.StateClosed, false, engine.SartorIgnoreLabel)
+	east.Restored(t)
+	server := f.server(f.db)
+	f.sync(server)
+	f.track(server)
+	f.eventually(func() bool { s := f.status(east, unnamed); return s != nil && s.PRNumber == 1 }, "it isn't compared without an analysis")
+	f.syncAlways(server)
+	f.eventually(func() bool { return !f.restoredProblem() }, "the problem stays")
+}
+
+func TestSelection_Hidden(t *testing.T) {
+	f := newFixture(t)
+	f.policy("all", forAll)
+	f.cluster("east", usage(0.1), deployment("api"), deployment("own"), tailoring("own"), namespaceObject())
+	server := f.server(f.db)
+	f.sync(server)
+	all, err := server.Tailorings(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, all, 2)
+	shown, err := server.AllStore(func(context.Context, *autoscalingv1alpha1.Tailoring) bool { return true }).Tailorings(t.Context(), store.Filter{})
+	require.NoError(t, err)
+	require.Len(t, shown, 1, "API v1 and MCP don't know them")
+	assert.Equal(t, "own", shown[0].Name)
+}

@@ -334,7 +334,7 @@ func (f *Fleet) move(
 		return false, err
 	}
 	err = history.MoveProposal(ctx, tx, history.JobRef{Kind: analysisKind, Key: keyOf(from.cluster, from.NamespacedName)},
-		history.JobRef{Kind: analysisKind, Key: keyOf(home.ID, client.ObjectKeyFromObject(t))}, home.Name, nameOf(t))
+		history.JobRef{Kind: analysisKind, Key: keyOf(home.ID, client.ObjectKeyFromObject(t))}, history.Workload(w), home.Name, nameOf(t))
 	if err != nil {
 		return false, err
 	}

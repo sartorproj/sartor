@@ -245,7 +245,7 @@ func (f *Fleet) syncKind(ctx context.Context, kind, wanted string) error {
 		ORDER BY w.key
 		ON CONFLICT (kind, key) DO UPDATE SET cluster_id = excluded.cluster_id, version = excluded.version, run_at = now()
 			WHERE jobs.cluster_id IS DISTINCT FROM excluded.cluster_id OR jobs.version <> excluded.version`,
-		kind, clusters.ProblemControllerRunning, "The server doesn't analyze the workload any more")
+		kind, clusters.ProblemControllerRunning, history.ReasonGone)
 	return err
 }
 
