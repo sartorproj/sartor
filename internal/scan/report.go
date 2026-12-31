@@ -73,6 +73,8 @@ type Report struct {
 	Skipped   []Skipped  `json:"skipped"`
 	// GPU is absent when no workload has GPUs.
 	GPU *GPUReport `json:"gpu,omitempty"`
+	// Consolidation is absent when the scan was not asked for it.
+	Consolidation *Consolidation `json:"consolidation,omitempty"`
 }
 
 // Totals sums the analyzed workloads.

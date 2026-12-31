@@ -93,6 +93,7 @@ func TestParseAzure(t *testing.T) {
 		item(func(i *azureItem) { i.RetailPrice, i.SkuName = 0.05, "D4s v6 Spot" }),
 		item(func(i *azureItem) { i.RetailPrice, i.SkuName = 0.04, "D4s v6 Low Priority" }),
 		item(func(i *azureItem) { i.RetailPrice, i.ProductName = 0.4, "Virtual Machines Dsv6 Series Windows" }),
+		item(func(i *azureItem) { i.RetailPrice, i.ProductName = 0.4, "Virtual Machines Dsv6 Srs Win" }),
 		item(func(i *azureItem) { i.RetailPrice, i.Type = 900, "Reservation" }),
 	}, azureNames([]string{sku}), []string{sku}, now)
 	require.NoError(t, err)
