@@ -180,12 +180,13 @@ func main() {
 		setupLog.Error(err, "unable to accept agents")
 		os.Exit(1)
 	}
+	ownStore := store.Kubernetes{Client: k8sClient}
 	analyses := agentSettings.newFleet(agentServer, fleet.Options{
-		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Settings: store.Kubernetes{Client: k8sClient},
+		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Own: ownStore,
 		Cluster: clusterName, TargetKinds: targetKinds, Log: ctrl.Log.WithName("analysis"),
 	})
 	if db != nil {
-		recorder := history.NewRecorder(store.Kubernetes{Client: k8sClient}, clusterName, setupLog)
+		recorder := history.NewRecorder(tailoringsOf(ownStore, analyses), clusterName, setupLog)
 		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
@@ -202,13 +203,14 @@ func main() {
 	apiHandler.SetControllerNamespace(controllerNamespace)
 	apiHandler.SetTargetKinds(targetKinds)
 	apiHandler.SetAudit(auditLog)
+	apiHandler.SetFleet(analyses)
 	handler := &swapHandler{}
 	options := handlerOptions{corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName}
 	if db != nil {
 		options.useDatabase(db, auditLog, webhookStore)
 	}
 	if agentServer != nil {
-		options.agents = agentServer.store
+		options.agents, options.fleet = agentServer.store, analyses
 	}
 	if access.mcpAllowWrites {
 		options.mcpWrites = &service.ApplyOptions{
@@ -265,6 +267,16 @@ func main() {
 	setupLog.Info("server stopped")
 }
 
+// tailoringsOf returns what lists the Tailorings of all clusters. analyses can be nil.
+func tailoringsOf(own store.Store, analyses *fleet.Fleet) history.Lister {
+	if analyses != nil {
+		return analyses.Tailorings
+	}
+	return func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+		return own.Tailorings(ctx, store.Filter{})
+	}
+}
+
 // shutdown ends the open requests, and waits for databaseDone. agents can be nil.
 func shutdown(server *http.Server, agents *agentServer, databaseDone <-chan struct{}) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -302,7 +314,9 @@ type handlerOptions struct {
 	webhooks *webhook.Store
 	// agents are the clusters with an agent, or nil if none can connect. What
 	// they sent is not for everybody, so an API key is always needed then.
-	agents      *clusters.Store
+	agents *clusters.Store
+	// fleet is nil unless the clusters with an agent are analyzed here.
+	fleet       *fleet.Fleet
 	corsOrigins []string
 	enableMCP   bool
 	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
@@ -375,7 +389,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	apiHandler.RegisterRoutes(mux)
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
-		Agents: opts.agents, Audit: opts.audit, Webhooks: opts.webhooks,
+		Agents: opts.agents, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)

@@ -198,13 +198,13 @@ func (r *Reader) Changes(ctx context.Context, q ChangeQuery) (changes []Change, 
 	err = r.db.Query(ctx, func(rows pgx.Rows) error {
 		var change Change
 		var record []byte
-		fields := append(workloadFields(&change.Workload), &change.ID, &change.Tailoring.Namespace, &change.Tailoring.Name, &record)
+		fields := append(workloadFields(&change.Workload), &change.ID, &change.TailoringCluster, &change.Tailoring.Namespace, &change.Tailoring.Name, &record)
 		if err := rows.Scan(fields...); err != nil {
 			return err
 		}
 		changes = append(changes, change)
 		return json.Unmarshal(record, &changes[len(changes)-1].Record)
-	}, "SELECT "+workloadColumns+`, h.id, h.tailoring_namespace, h.tailoring_name, h.record
+	}, "SELECT "+workloadColumns+`, h.id, h.tailoring_cluster, h.tailoring_namespace, h.tailoring_name, h.record
 		FROM changes h JOIN workloads w ON w.id = h.workload_id JOIN clusters c ON c.id = w.cluster_id
 		WHERE `+where.String()+fmt.Sprintf(` ORDER BY h.created_at DESC, h.id LIMIT %d`, q.Limit), where.args...)
 	return changes, err

@@ -45,6 +45,8 @@ type ContainerQuery struct {
 	ContainerName string
 	ResourceType  string
 	Window        time.Duration
+	// Source is asked instead of the backend of the Atelier, unless it is nil.
+	Source metrics.Source
 }
 
 // NewContainerQuery validates a request. The window defaults to defaultWindow.
@@ -118,14 +120,17 @@ type UsageSeriesResponse struct {
 // UsageSeries queries the usage of a container aggregated across the pods of
 // its workload, as returned by GetPrometheusMetrics with aggregation set.
 func (s *Service) UsageSeries(ctx context.Context, q ContainerQuery, opts UsageSeriesOptions) (UsageSeriesResponse, error) {
-	promClient, err := s.MetricsSourceFor(ctx, q.Workload.Cluster)
+	promClient, err := q.Source, error(nil)
+	if promClient == nil {
+		promClient, err = s.MetricsSourceFor(ctx, q.Workload.Cluster)
+	}
 	if err != nil {
 		return UsageSeriesResponse{}, err
 	}
 	series, err := promClient.GetUsageSeries(ctx, q.Namespace, q.Workload, q.ContainerName, q.ResourceType,
 		opts.Aggregation, q.Window, opts.PodCount)
 	if err != nil {
-		return UsageSeriesResponse{}, internalError("Failed to get time series metrics: %v", err)
+		return UsageSeriesResponse{}, internalError("Failed to get time series metrics: %w", err)
 	}
 	resp := UsageSeriesResponse{
 		Aggregation:  series.Aggregation,

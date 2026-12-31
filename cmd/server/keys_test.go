@@ -163,7 +163,7 @@ func TestUseDatabase(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		recorder := history.NewRecorder(store.Kubernetes{Client: c}, "home", logr.Discard())
+		recorder := history.NewRecorder(tailoringsOf(store.Kubernetes{Client: c}, nil), "home", logr.Discard())
 		sender := webhook.NewSender(webhooks, "test", logr.Discard())
 		done <- useDatabase(ctx, db, auditLog, nil, nil, logr.Discard(), recorder.Job(), sender.Job())
 	}()

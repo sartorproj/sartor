@@ -17,6 +17,7 @@ limitations under the License.
 package history
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,20 +49,31 @@ const (
 // Recorder copies what the status of Tailorings says into the database before
 // it is dropped there.
 type Recorder struct {
-	tailorings store.Store
+	tailorings Lister
 	ownCluster string
 	log        logr.Logger
 
 	// recorded has the resource versions that are in the database. Only the
 	// job uses it, which never runs twice at once.
-	recorded               map[types.UID]string
+	recorded               map[recordedKey]string
 	lastFullRun, lastPrune time.Time
 }
 
-// NewRecorder returns a recorder of the Tailorings in s. ownCluster is the
+// Lister returns all Tailorings. One that isn't store.InCluster is in the cluster
+// Sartor runs in.
+type Lister func(context.Context) ([]autoscalingv1alpha1.Tailoring, error)
+
+// recordedKey has the cluster too, because one that was restored from the backup
+// of another has the same UIDs.
+type recordedKey struct {
+	cluster string
+	uid     types.UID
+}
+
+// NewRecorder returns a recorder of the Tailorings in list. ownCluster is the
 // cluster Sartor runs in.
-func NewRecorder(s store.Store, ownCluster string, log logr.Logger) *Recorder {
-	return &Recorder{tailorings: s, ownCluster: ownCluster, log: log}
+func NewRecorder(list Lister, ownCluster string, log logr.Logger) *Recorder {
+	return &Recorder{tailorings: list, ownCluster: ownCluster, log: log}
 }
 
 // Job returns the job that records, and once a day removes what is too old. It
@@ -83,19 +95,19 @@ func (r *Recorder) Job() jobs.Kind {
 }
 
 func (r *Recorder) record(ctx context.Context, lease *jobs.Lease) error {
-	items, err := r.tailorings.Tailorings(ctx, store.Filter{})
+	items, err := r.tailorings(ctx)
 	if err != nil {
 		return err
 	}
 	if time.Since(r.lastFullRun) > recordAllEvery {
 		r.recorded, r.lastFullRun = nil, time.Now()
 	}
-	recorded := make(map[types.UID]string, len(items))
+	recorded := make(map[recordedKey]string, len(items))
 	changed := make([]*autoscalingv1alpha1.Tailoring, 0, len(items))
 	for i := range items {
 		t := &items[i]
-		if version, ok := r.recorded[t.UID]; ok && version == t.ResourceVersion {
-			recorded[t.UID] = version
+		if version, ok := r.recorded[keyOf(t)]; ok && version == t.ResourceVersion {
+			recorded[keyOf(t)] = version
 			continue
 		}
 		changed = append(changed, t)
@@ -106,7 +118,7 @@ func (r *Recorder) record(ctx context.Context, lease *jobs.Lease) error {
 		err := lease.InTx(ctx, func(tx pgx.Tx) error {
 			for _, t := range part {
 				// One Tailoring that can't be saved must not stop the others.
-				err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return recordTailoring(ctx, tx, t, r.ownCluster) })
+				err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return recordTailoring(ctx, tx, t, cmp.Or(store.ClusterOf(t), r.ownCluster)) })
 				switch {
 				case database.Refused(err):
 					r.log.Error(err, "Could not record the history of a Tailoring", "namespace", t.Namespace, "name", t.Name)
@@ -120,14 +132,18 @@ func (r *Recorder) record(ctx context.Context, lease *jobs.Lease) error {
 			return err
 		}
 		for _, t := range part {
-			recorded[t.UID] = t.ResourceVersion
+			recorded[keyOf(t)] = t.ResourceVersion
 		}
 	}
 	return nil
 }
 
-func recordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, ownCluster string) error {
-	workload, points := PointsOf(t, ownCluster)
+func keyOf(t *autoscalingv1alpha1.Tailoring) recordedKey {
+	return recordedKey{store.ClusterOf(t), t.UID}
+}
+
+func recordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string) error {
+	workload, points := PointsOf(t, cluster)
 	if len(points) > 0 {
 		id, err := workloadID(ctx, tx, workload)
 		if err != nil {
@@ -152,7 +168,7 @@ func recordTailoring(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tail
 			return err
 		}
 	}
-	for _, change := range ChangesOf(t, ownCluster) {
+	for _, change := range ChangesOf(t, cluster) {
 		id, err := workloadID(ctx, tx, change.Workload)
 		if err != nil {
 			return err

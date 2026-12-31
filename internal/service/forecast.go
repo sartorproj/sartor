@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/sartorproj/sartor/internal/metrics"
-	"github.com/sartorproj/sartor/internal/metrics/factory"
 	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
@@ -72,23 +71,22 @@ func (s *Service) Forecast(
 		return err
 	}
 
-	atelier, err := s.Atelier(ctx)
+	promClient, err := q.Source, error(nil)
+	if promClient == nil {
+		promClient, err = s.MetricsSourceFor(ctx, q.Workload.Cluster)
+	}
+	if invalid := new(InvalidError); errors.As(err, &invalid) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fail(err)
-	}
-	if err := factory.ValidateCluster(atelier, q.Workload.Cluster); err != nil {
-		return nil, &InvalidError{message: err.Error()}
-	}
-	promClient, err := s.MetricsSource(ctx, atelier)
-	if err != nil {
-		return nil, fail(internalError("Failed to create %s client: %v", factory.DisplayName(atelier), err))
 	}
 
 	arima := strategy.NewARIMAStrategy(strategy.DefaultARIMASampleInterval)
 	step := arima.HistoryStep(q.Window)
 	histories, err := promClient.GetContainerHistory(ctx, q.Namespace, q.Workload, q.Window, step)
 	if err != nil {
-		return nil, fail(internalError("Failed to get usage history: %v", err))
+		return nil, fail(internalError("Failed to get usage history: %w", err))
 	}
 	history, scale := histories[q.ContainerName].CPU, 1.0
 	if q.ResourceType == metrics.ResourceTypeMemory {

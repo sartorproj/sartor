@@ -103,7 +103,7 @@ func TestFleet_Golden(t *testing.T) {
 					defer close(done)
 					fleet.New(fleet.Options{
 						DB: db, Clusters: clusters.NewStore(db), Agents: agents, Kubernetes: kube, Namespace: wbControllerNS,
-						Settings: store.Kubernetes{Client: kube}, Cluster: "server", Log: logr.Discard(),
+						Own: store.Kubernetes{Client: kube}, Cluster: "server", Log: logr.Discard(),
 						Now: func() time.Time { return goldenNow }, Jitter: func(*autoscalingv1alpha1.Tailoring) float64 { return 0 },
 					}).Run(ctx)
 				}()

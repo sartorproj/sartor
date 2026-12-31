@@ -116,7 +116,7 @@ func (f *fixture) server(db *database.DB) *Fleet {
 	kube := fake.NewClientBuilder().WithScheme(fleettest.Scheme(f.t)).WithObjects(f.atelier).Build()
 	return New(Options{
 		DB: db, Clusters: clusters.NewStore(db), Agents: f.agents, Kubernetes: kube, Namespace: "sartor",
-		Settings: store.Kubernetes{Client: kube}, Cluster: "server", Log: logr.Discard(),
+		Own: store.Kubernetes{Client: kube}, Cluster: "server", Log: logr.Discard(),
 		Jitter: func(*autoscalingv1alpha1.Tailoring) float64 { return 0 },
 	})
 }

@@ -17,6 +17,7 @@ limitations under the License.
 package apiv2
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/sartorproj/sartor/internal/agentlink"
@@ -29,6 +30,15 @@ func agentOf(c clusters.Cluster, serverVersion string) *Agent {
 		Transport: optional(c.Transport), ConnectedAt: utcOf(c.ConnectedAt), LastSeenAt: utcOf(c.LastSeenAt),
 		SnapshotAt: utcOf(c.SnapshotAt), TokenExpiresAt: utcOf(c.TokenExpiresAt), CertificateExpiresAt: utcOf(c.CertificateExpiresAt), Objects: c.Objects,
 		Problems: make([]AgentProblem, 0, len(c.Problems)), MissingCollectors: []AgentCollector{},
+	}
+	if c.RegisteredAt != nil {
+		a.Metrics = &AgentMetrics{
+			Source: AgentMetricsSource(clusters.MetricsOf(c.Metrics.Source, c.Capabilities)), Configured: string(c.Metrics.Source),
+			Label: cmp.Or(c.Metrics.Label, c.Name),
+		}
+		if a.Metrics.Source == MetricsFromAgent {
+			a.Metrics.CheckedAt, a.Metrics.Error = utcOf(c.Metrics.CheckedAt), optional(c.Metrics.Error)
+		}
 	}
 	minimum, _ := agentlink.TooOld(serverVersion, c.Version)
 	a.MinimumVersion = optional(minimum)

@@ -34,18 +34,15 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/jobs"
-	"github.com/sartorproj/sartor/internal/store"
 )
 
 const home = "home"
 
-// tailorings is a store with only a list of Tailorings.
 type tailorings struct {
-	store.Store
 	items []autoscalingv1alpha1.Tailoring
 }
 
-func (s *tailorings) Tailorings(context.Context, store.Filter) ([]autoscalingv1alpha1.Tailoring, error) {
+func (s *tailorings) list(context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
 	return s.items, nil
 }
 
@@ -102,7 +99,7 @@ func TestRecorder(t *testing.T) {
 	a.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(1, "open", at(-1, 4))}
 	b.Spec.Target.Cluster = "other"
 	b.Status.RecommendationHistory = []Point{point(-1, 1, 50), {Time: at(0, 0)}}
-	r := NewRecorder(s, home, logr.Discard())
+	r := NewRecorder(s.list, home, logr.Discard())
 	record(t, db, r)
 
 	web, _ := PointsOf(a, home)
@@ -147,7 +144,7 @@ func TestRecorder(t *testing.T) {
 	// of the same day doesn't replace a newer one.
 	a.Status.RecommendationHistory = []Point{point(-1, 1, 1)}
 	a.Status.Changes = nil
-	record(t, db, NewRecorder(s, home, logr.Discard()))
+	record(t, db, NewRecorder(s.list, home, logr.Discard()))
 	points, err = reader.Points(t.Context(), web)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{100, 250, 300}, cpus(points))
@@ -166,7 +163,7 @@ func TestRecorder_OneTailoringCanNotBeSaved(t *testing.T) {
 	bad.Provider = "a\x00b"
 	s.items[0].Status.Changes = []autoscalingv1alpha1.ChangeRecord{bad}
 	logged := 0
-	record(t, db, NewRecorder(s, home, funcr.New(func(_, _ string) { logged++ }, funcr.Options{})))
+	record(t, db, NewRecorder(s.list, home, funcr.New(func(_, _ string) { logged++ }, funcr.Options{})))
 	workloads, err := NewReader(db).Workloads(t.Context(), Filter{})
 	require.NoError(t, err)
 	require.Len(t, workloads, 1)
@@ -182,7 +179,7 @@ func TestRecorder_RemovesWhatIsTooOld(t *testing.T) {
 	s.items[0].Status.RecommendationHistory = []Point{point(-keep-2, 0, 1)}
 	s.items[1].Status.RecommendationHistory = []Point{point(-keep-2, 0, 1), point(-keep+1, 0, 2)}
 	s.items[1].Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(1, "merged", at(-keep-2, 0)), change(2, "merged", at(-keep+1, 0))}
-	record(t, db, NewRecorder(s, home, logr.Discard()))
+	record(t, db, NewRecorder(s.list, home, logr.Discard()))
 
 	workloads, err := reader.Workloads(t.Context(), Filter{})
 	require.NoError(t, err)
@@ -210,7 +207,7 @@ func TestReader_Changes(t *testing.T) {
 		c := change(i, state, at(-i/2, 0))
 		s.items[i%2].Status.Changes = append(s.items[i%2].Status.Changes, c)
 	}
-	record(t, db, NewRecorder(s, home, logr.Discard()))
+	record(t, db, NewRecorder(s.list, home, logr.Discard()))
 
 	all, err := reader.Changes(t.Context(), ChangeQuery{Limit: 100})
 	require.NoError(t, err)
