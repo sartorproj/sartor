@@ -797,6 +797,25 @@ func TestFix_Merged(t *testing.T) {
 	}
 }
 
+// TestFix_LiveFirst has a fix that is live before Sartor has seen that it was merged.
+func TestFix_LiveFirst(t *testing.T) {
+	w := newWorld(t)
+	c, err := w.propose(w.Fixer, "somebody", w.ready().Version)
+	require.NoError(t, err)
+	w.git.MergePR(1, time.Now(), "abc")
+	w.workload = deployment("615Mi", "500m")
+	w.east.Send(w.T, w.objects()...)
+	x := w.again()
+	assert.Equal(t, AlreadyOpen, x.State, x.Message)
+	assert.Equal(t, c.ID, x.Change)
+
+	w.exec("UPDATE jobs SET run_at = now() WHERE kind = 'track-pull-request'")
+	w.track("merged")
+	x = w.again()
+	assert.Equal(t, "FixMerged", x.Reason, x.Message)
+	assert.Equal(t, Waiting, x.Outcome)
+}
+
 func TestFix_AgentAway(t *testing.T) {
 	w := newWorld(t)
 	x := w.ready()

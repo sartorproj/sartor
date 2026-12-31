@@ -139,6 +139,7 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 	if a.over() {
 		return f.forget(ctx, a.id)
 	}
+	open := false
 	if a.current() && a.row.change != "" {
 		c, err := f.change(ctx, a.row.change)
 		if err != nil {
@@ -147,8 +148,9 @@ func (f *Fixer) work(ctx context.Context, lease *jobs.Lease) error {
 		if c != nil && (c.Record.MergedAt != nil && carries(&c.Record, a.row.proposal.After) || c.Phase() == history.Ignored || c.Phase() == history.Proposed && a.row.proposal.Asked != nil) {
 			return nil // What became of it is read from the change.
 		}
+		open = c != nil && c.Phase() == history.Opened && carries(&c.Record, a.row.proposal.After)
 	}
-	next, err := f.workOut(ctx, a)
+	next, err := f.workOut(ctx, a, open)
 	if next > 0 {
 		lease.RunAgainIn(next)
 	}
@@ -161,8 +163,8 @@ func (f *Fixer) forget(ctx context.Context, id string) error {
 }
 
 // workOut works out the fix of an alert and keeps it. It returns when to try again if not
-// everything could be read.
-func (f *Fixer) workOut(ctx context.Context, a *alert) (time.Duration, error) {
+// everything could be read. open is whether its pull request is, as far as Sartor knows.
+func (f *Fixer) workOut(ctx context.Context, a *alert, open bool) (time.Duration, error) {
 	e, found, err := f.Evidence(ctx, visible.Everything(), a.id)
 	if err != nil || !found {
 		return 0, err
@@ -174,6 +176,10 @@ func (f *Fixer) workOut(ctx context.Context, a *alert) (time.Duration, error) {
 	if why := asNoRaise(err); why != nil {
 		// What was worked out before is better than nothing.
 		if unavailable && a.current() && a.row.state != NotPossible && a.row.state != Pending {
+			return soon, nil
+		}
+		// The fix can be live before Sartor has seen that it was merged.
+		if open {
 			return soon, nil
 		}
 		r, err = &row{state: NotPossible, reason: why.Reason, message: why.Message}, nil
