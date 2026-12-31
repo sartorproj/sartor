@@ -339,13 +339,20 @@ func (h *Hub) SendStatus(ctx context.Context, cluster string, result *agentv1.Ta
 	if err != nil {
 		return err
 	}
+	return s.command(ctx, func(id uint64) *agentv1.ConnectResponse {
+		result.Id = id
+		return &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_TailoringStatus{TailoringStatus: result}}
+	})
+}
+
+// command sends what message returns and waits until the agent has done it.
+func (s *session) command(ctx context.Context, message func(id uint64) *agentv1.ConnectResponse) error {
 	id, done, err := s.calls.addCommand()
 	if err != nil {
 		return err
 	}
 	defer s.calls.drop(id)
-	result.Id = id
-	if err := s.send(ctx, &agentv1.ConnectResponse{Message: &agentv1.ConnectResponse_TailoringStatus{TailoringStatus: result}}); err != nil {
+	if err := s.send(ctx, message(id)); err != nil {
 		return err
 	}
 	select {

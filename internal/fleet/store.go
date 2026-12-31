@@ -232,7 +232,8 @@ func (s *Store) saveOnce(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		var revision int64
 		err = tx.QueryRow(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status) VALUES ($1, $2, $3, $4, $5)
 			ON CONFLICT (cluster_id, namespace, name) DO UPDATE SET uid = excluded.uid, status = excluded.status, updated_at = now(),
-				revision = old.revision + 1, send_after = now(), send_failures = 0
+				revision = old.revision + 1, send_after = now(), send_failures = 0,
+				imported = CASE WHEN old.uid = excluded.uid THEN old.imported ELSE '' END
 			WHERE old.uid <> excluded.uid OR old.revision = $6
 			RETURNING revision`, s.cluster, t.Namespace, t.Name, uid, string(status), readRevision).Scan(&revision)
 		if errors.Is(err, pgx.ErrNoRows) {

@@ -173,15 +173,17 @@ func (f *Fleet) interval() time.Duration { return cmp.Or(f.Interval, engine.Defa
 // syncJobs makes sure that there is one job for each Tailoring, except those that
 // a controller in their cluster analyzes. It is for the cluster whose agent it
 // needs: that of the workload, or without an agent there, that of the Tailoring.
-// A job is due when its Tailoring was edited, and then finds out whether that
-// calls for an analysis.
+// A job is due when its Tailoring was edited or a controller has written its status,
+// and then finds out whether that calls for an analysis.
 func (f *Fleet) syncJobs(ctx context.Context) error {
 	_, err := f.DB.Exec(ctx, `WITH places AS (
 			SELECT c.id, c.name FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL
 		), wanted AS (
 			SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
-				encode(o.hash, 'hex') AS version
+				encode(o.hash, 'hex') || COALESCE(' ' || encode(l.hash, 'hex'), '') AS version
 			FROM cluster_objects o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
+				LEFT JOIN cluster_objects l ON l.cluster_id = o.cluster_id AND l.api_group = o.api_group AND l.kind = $3
+					AND l.namespace = o.namespace AND l.name = o.name
 			WHERE o.kind = 'Tailoring' AND o.api_group = 'autoscaling.sartorproj.io'
 				AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)
 		), gone AS (
@@ -194,7 +196,7 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 		ORDER BY w.key
 		ON CONFLICT (kind, key) DO UPDATE SET cluster_id = excluded.cluster_id, version = excluded.version, run_at = now()
 			WHERE jobs.cluster_id IS DISTINCT FROM excluded.cluster_id OR jobs.version <> excluded.version`,
-		analysisKind, clusters.ProblemControllerRunning)
+		analysisKind, clusters.ProblemControllerRunning, agentlink.KindTailoringStatus)
 	if err != nil {
 		return err
 	}
@@ -289,6 +291,10 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 	if home == nil || home.Controller {
 		return nil // It was removed, or a controller has started there.
 	}
+	if home.LeftoverUnread {
+		lease.RunAgainIn(checkEvery)
+		return nil
+	}
 	run := &analysis{fleet: f}
 	own, err := run.open(ctx, home.ID)
 	if err != nil {
@@ -300,6 +306,9 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 		// ctx has some time left when that for the analysis is over, and then the
 		// status says so.
 		return ctx, cmp.Or(run.interrupted.err(), ctx.Err())
+	}
+	if err := results.takeOver(ctx, key); err != nil {
+		return err
 	}
 	t, err := results.Tailoring(ctx, key)
 	if err != nil {
@@ -423,37 +432,98 @@ func (w watched) RoundTrip(r *http.Request) (*http.Response, error) {
 	return answer, w.interrupted.note(r.Context(), err)
 }
 
-// checkMetrics asks the metrics backends that this server reaches through agents.
+// checkMetrics finds out for which clusters the usage of the workloads can be read:
+// those with central metrics, and those whose agents are connected to this server.
 func (f *Fleet) checkMetrics(ctx context.Context) error {
 	places, err := f.Clusters.Places(ctx)
 	if err != nil {
 		return err
 	}
 	here := f.Agents.Connected(agentlink.CapabilityPromQL)
+	slots := make(chan struct{}, workers)
 	var checks sync.WaitGroup
 	errs := make([]error, len(places))
 	for i, p := range places {
-		if p.Source != clusters.MetricsAgent || !slices.Contains(here, p.Name) {
+		check := f.checkCentral
+		if p.Source == clusters.MetricsAgent {
+			check = f.checkAgent
+			if p.CanQuery && !slices.Contains(here, p.Name) {
+				continue
+			}
+		} else if due, err := f.Clusters.ClaimMetricsCheck(ctx, p.ID); err != nil || !due {
+			errs[i] = err
 			continue
 		}
 		checks.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, checkEvery/2)
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			limited, cancel := context.WithTimeout(ctx, checkEvery/2)
 			defer cancel()
-			src, err := prometheus.NewClient(prometheus.Config{URL: agents.MetricsURL, Transport: f.Agents.Transport(p.Name, false)})
-			if err == nil {
-				err = src.CheckConnection(ctx)
+			err := check(limited, p)
+			if ctx.Err() != nil || errors.Is(err, agents.ErrNotConnected) {
+				return
 			}
 			problem := ""
 			if err != nil {
 				problem = asText(err.Error())
 			}
-			if !errors.Is(err, agents.ErrNotConnected) {
-				errs[i] = f.Clusters.SetMetricsCheck(context.WithoutCancel(ctx), p.Name, problem)
-			}
+			errs[i] = f.Clusters.SetMetricsCheck(ctx, p.ID, problem)
 		})
 	}
 	checks.Wait()
 	return errors.Join(errs...)
+}
+
+func (f *Fleet) checkAgent(ctx context.Context, p clusters.Place) error {
+	src, _, err := f.metricsOf(ctx, nil, p, false, f.Agents.Transport(p.Name, false))
+	if err != nil {
+		return err
+	}
+	return src.CheckConnection(ctx)
+}
+
+const checkStep = 5 * time.Minute
+
+// checkCentral also finds out whether the metrics have anything of the cluster. They
+// answer without an error when the label is wrong.
+func (f *Fleet) checkCentral(ctx context.Context, p clusters.Place) error {
+	atelier, err := f.Own.Atelier(ctx)
+	if err != nil {
+		return err
+	}
+	src, label, err := f.metricsOf(ctx, atelier, p, false, nil)
+	if err != nil {
+		return err
+	}
+	if err := src.CheckConnection(ctx); err != nil {
+		return err
+	}
+	reader, ok := src.(metrics.FleetReader)
+	if !ok {
+		return nil
+	}
+	end := f.Now().Truncate(checkStep)
+	q := metrics.FleetQuery{Start: end.Add(-2 * checkStep), End: end, Step: checkStep}
+	if label != "" {
+		q.Clusters = []string{label}
+	}
+	series, err := reader.GetFleetSeries(ctx, q)
+	if err != nil {
+		return err
+	}
+	for _, e := range series.Errors {
+		if e.Series == metrics.FleetUsage {
+			return e
+		}
+	}
+	if slices.ContainsFunc(slices.Concat(series.CPU.Usage, series.Memory.Usage), func(v *float64) bool { return v != nil }) {
+		return nil
+	}
+	if label == "" {
+		return errors.New("the central metrics have no usage of containers")
+	}
+	return fmt.Errorf("the central metrics have no usage of containers with the value %q of the label or attribute %s: "+
+		"check the metrics label of the cluster", label, factory.ClusterLabel(atelier))
 }
 
 // asText leaves out what the database can't store.

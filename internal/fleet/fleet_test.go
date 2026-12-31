@@ -562,7 +562,7 @@ func TestFleet_CheckMetrics(t *testing.T) {
 	assert.Empty(t, got["good"].Error)
 	assert.NotNil(t, got["bad"].CheckedAt)
 	assert.NotEmpty(t, got["bad"].Error)
-	assert.Nil(t, got["central"].CheckedAt)
+	assert.Contains(t, got["central"].Error, "can't be told apart")
 }
 
 // TestFleet_Run starts everything.

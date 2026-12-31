@@ -371,10 +371,19 @@ func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	type sample struct {
 		Metric map[string]string `json:"metric"`
 		Value  [2]any            `json:"value"`
+		Values [][2]any          `json:"values,omitempty"`
+	}
+	kind, end := "vector", r.FormValue("end")
+	if end != "" {
+		kind = "matrix"
 	}
 	samples := []sample{}
 	add := func(labels map[string]string, value float64) {
-		samples = append(samples, sample{labels, [2]any{time.Now().Unix(), strconv.FormatFloat(value, 'f', -1, 64)}})
+		s := sample{Metric: labels, Value: [2]any{time.Now().Unix(), strconv.FormatFloat(value, 'f', -1, 64)}}
+		if at, err := strconv.ParseFloat(end, 64); err == nil {
+			s.Values = [][2]any{{at, s.Value[1]}}
+		}
+		samples = append(samples, s)
 	}
 	usage := 0.0
 	switch {
@@ -392,5 +401,5 @@ func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": samples}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": kind, "result": samples}})
 }

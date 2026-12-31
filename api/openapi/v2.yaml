@@ -1033,7 +1033,7 @@ components:
             checkedAt:
               type: string
               format: date-time
-              description: When the backend was last asked through the agent.
+              description: When Sartor last checked whether the usage can be read.
             error:
               type: string
               description: What went wrong then. Absent when all was well.
@@ -1068,8 +1068,10 @@ components:
           type: string
           description: >-
             `tokenReused`, `otherCluster`, `clusterRegistered`, `duplicateAgents`, `agentTooOld`, `controllerRunning` when
-            a controller in the cluster keeps the server from analyzing it, or `controllerUnknown` when the agent can't
-            tell whether there is one.
+            a controller in the cluster keeps the server from analyzing it, `controllerUnknown` when the agent can't
+            tell whether there is one, `metricsUnavailable` when the usage of the workloads can't be read, for example because
+            the metrics label is wrong, or `databaseRestored` when the database is older than what Sartor did last for the
+            cluster, which keeps it from writing to Git.
         message: {type: string}
         count: {type: integer, format: int64}
         firstAt: {type: string, format: date-time}
