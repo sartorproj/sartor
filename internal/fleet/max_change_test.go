@@ -90,7 +90,7 @@ func TestMaxChange_Steps(t *testing.T) {
 		want  []string
 	}{
 		"down": {"1", 0.1, []string{"500m", "250m", "125m"}},
-		"up":   {"100m", 0.6, []string{"150m", "224m", "336m", "504m", "720m"}},
+		"up":   {"100m", 0.6, []string{"150m", "225m", "337m", "505m", "720m"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -236,11 +236,11 @@ func TestMaxChange_SameEverywhere(t *testing.T) {
 		"fraction stricter than guardrail":     {sources{guardrail: 80, policy: "30.5"}, "695m", "695m", 30.5, policies.FromPolicy},
 		"guardrail stricter than fraction":     {sources{guardrail: 25, policy: "30.5"}, "750m", "750m", int32(25), policies.FromPolicy},
 		"policy without a limit":               {sources{policy: "100"}, "120m", "120m", int32(100), policies.FromPolicy},
-		"override before policy":               {sources{policy: "20", override: "80"}, "199m", "200m", int32(80), policies.FromOverride},
-		"Fit Profile before both":              {sources{profile: "80", policy: "20", override: "30"}, "199m", "200m", int32(80), policies.FromFitProfile},
+		"override before policy":               {sources{policy: "20", override: "80"}, "200m", "200m", int32(80), policies.FromOverride},
+		"Fit Profile before both":              {sources{profile: "80", policy: "20", override: "30"}, "200m", "200m", int32(80), policies.FromFitProfile},
 		"a Tailoring ignores both":             {sources{withTailoring: true, policy: "20", override: "30"}, "500m", "500m", int32(50), policies.FromDefault},
 		"guardrail":                            {sources{guardrail: 25}, "750m", "750m", int32(25), policies.FromPolicy},
-		"guardrail above the default":          {sources{guardrail: 80}, "199m", "200m", int32(80), policies.FromPolicy},
+		"guardrail above the default":          {sources{guardrail: 80}, "200m", "200m", int32(80), policies.FromPolicy},
 		"guardrail before no limit":            {sources{guardrail: 25, override: "100"}, "750m", "750m", int32(25), policies.FromPolicy},
 		"guardrail stricter than Fit Profile":  {sources{guardrail: 25, profile: "80"}, "750m", "750m", int32(25), policies.FromPolicy},
 		"Fit Profile stricter than guardrail":  {sources{guardrail: 80, profile: "20"}, "800m", "800m", int32(20), policies.FromFitProfile},
@@ -248,8 +248,8 @@ func TestMaxChange_SameEverywhere(t *testing.T) {
 		"policy stricter than its guardrail":   {sources{guardrail: 80, policy: "20"}, "800m", "800m", int32(20), policies.FromPolicy},
 		"Atelier":                              {sources{atelier: 20}, "500m", "800m", int32(20), policies.FromAtelier},
 		"Atelier without a limit":              {sources{atelier: 100}, "500m", "500m", int32(100), policies.FromAtelier},
-		"anything before the Atelier":          {sources{atelier: 20, override: "80"}, "199m", "200m", int32(80), policies.FromOverride},
-		"a less strict guardrail than Atelier": {sources{atelier: 20, guardrail: 80}, "199m", "200m", int32(80), policies.FromPolicy},
+		"anything before the Atelier":          {sources{atelier: 20, override: "80"}, "200m", "200m", int32(80), policies.FromOverride},
+		"a less strict guardrail than Atelier": {sources{atelier: 20, guardrail: 80}, "200m", "200m", int32(80), policies.FromPolicy},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -297,9 +297,11 @@ type units struct {
 	quantity func(n int64) *resource.Quantity
 }
 
+const mib = 1 << 20
+
 var (
 	cpuUnits    = units{perValue: 1000, quantity: func(n int64) *resource.Quantity { return resource.NewMilliQuantity(n, resource.DecimalSI) }}
-	memoryUnits = units{perValue: 1, quantity: func(n int64) *resource.Quantity { return resource.NewQuantity(n, resource.BinarySI) }}
+	memoryUnits = units{perValue: 1.0 / mib, quantity: func(n int64) *resource.Quantity { return resource.NewQuantity(n*mib, resource.BinarySI) }}
 )
 
 // floatSlack absorbs float error such as 0.1*1.5 = 0.15000000000000002.
@@ -363,15 +365,29 @@ func (g Guard) value(recommended, current, minRail, maxRail *resource.Quantity, 
 	if recommended == nil {
 		return nil
 	}
-	q := u.ceil(recommended.AsApproximateFloat64())
+	var q *resource.Quantity
+	if recommended.Format == resource.DecimalSI {
+		q = cpuUnits.ceil(recommended.AsApproximateFloat64())
+	} else {
+		m := recommended.DeepCopy()
+		q = &m
+	}
 
 	// Bounds are computed in whole units so that rounding can never exceed the cap.
 	if current != nil && !current.IsZero() && g.MaxChangePercent > 0 && g.MaxChangePercent < 100 {
 		cur := current.AsApproximateFloat64()
-		if upper := u.floor(cur * (1 + g.MaxChangePercent/100)); !g.raiseFreely && q.Cmp(*upper) > 0 {
+		if upper := u.floor(cur * (1 + g.MaxChangePercent/100)); !g.raiseFreely && q.Cmp(*current) > 0 && q.Cmp(*upper) > 0 {
+			if upper.Cmp(*current) < 0 {
+				m := current.DeepCopy()
+				upper = &m
+			}
 			q = upper
 		}
-		if lower := u.ceil(cur * (1 - g.MaxChangePercent/100)); q.Cmp(*lower) < 0 {
+		if lower := u.ceil(cur * (1 - g.MaxChangePercent/100)); q.Cmp(*current) < 0 && q.Cmp(*lower) < 0 {
+			if lower.Cmp(*current) > 0 {
+				m := current.DeepCopy()
+				lower = &m
+			}
 			q = lower
 		}
 	}
