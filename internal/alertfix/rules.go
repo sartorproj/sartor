@@ -90,7 +90,7 @@ func (f *Fixer) judge(ctx context.Context, a *alert, e *troubleshoot.Evidence) (
 	}
 	s := shortOf(a, e, changes)
 	if s == nil {
-		return nil, noShortage(e)
+		return nil, noShortage(a, e)
 	}
 	if s.reason == "CPUThrottled" && tooEarly(a, e) {
 		return nil, no("TooEarly", "The workload is slowed down by its CPU limit, but the metrics can't show yet whether a container was killed for its memory as well. Sartor looks again in a few minutes")
@@ -153,7 +153,7 @@ func tooEarly(a *alert, e *troubleshoot.Evidence) bool {
 	return at != nil && at.Sub(a.started) < counted && slices.ContainsFunc(e.Usage.Containers, func(c troubleshoot.ContainerUsage) bool { return c.OOMKills == nil })
 }
 
-func noShortage(e *troubleshoot.Evidence) error {
+func noShortage(a *alert, e *troubleshoot.Evidence) error {
 	switch c := e.Cause; c.Kind {
 	case "":
 		if e.Usage.Status != troubleshoot.Ready && e.Usage.Status != troubleshoot.Partial {
@@ -161,6 +161,9 @@ func noShortage(e *troubleshoot.Evidence) error {
 		}
 		return no("CauseUnknown", "Nothing shows that the workload ran short of memory or CPU")
 	case troubleshoot.OutOfMemory:
+		if tooEarly(a, e) {
+			return no("TooEarly", "A container was killed for its memory before, but the metrics can't show yet whether that also happened at the start of the alert. Sartor looks again in a few minutes")
+		}
 		return no("CauseUnclear", "A container was killed for its memory, but not close enough to the start of the alert, so something else can be the cause")
 	default:
 		return no("OtherCause", "More memory or CPU isn't known to help: %s", c.Summary)

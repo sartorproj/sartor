@@ -124,6 +124,11 @@ func TestJudge(t *testing.T) {
 			e.Cause.Confidence = troubleshoot.Possible
 			return e
 		}, reason: "CauseUnclear"},
+		"only possible so far": {evidence: func(killed time.Time) *troubleshoot.Evidence {
+			e := outOfMemory(killed)
+			e.Cause.Confidence, e.Usage.CollectedAt = troubleshoot.Possible, new(time.Now())
+			return e
+		}, reason: "TooEarly", says: "at the start of the alert"},
 		"another cause": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			e := outOfMemory(killed)
 			e.Cause = troubleshoot.Cause{Kind: "rollout", Confidence: troubleshoot.Likely, Summary: "It was changed"}

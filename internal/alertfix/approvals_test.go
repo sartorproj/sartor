@@ -284,6 +284,23 @@ func TestFix_ApprovalOfNothing(t *testing.T) {
 	assert.Zero(t, a.number("SELECT count(*) FROM approvals"))
 }
 
+// TestFix_ApprovalNotNeeded has a fix that somebody else puts in Git while it waits.
+func TestFix_ApprovalNotNeeded(t *testing.T) {
+	a := newApproving(t)
+	a.ask(person(ann))
+	a.git.SetFile("main", "web.yaml", strings.ReplaceAll(manifest, "memory: 512Mi", "memory: 2Gi"))
+	a.analyze()
+	assert.Zero(t, a.number("SELECT count(*) FROM approvals WHERE state = 'pending'"), "there is nothing to approve")
+	assert.Equal(t, []string{"Git has these values already, or higher ones"}, a.texts("SELECT details->>'message' FROM audit_events WHERE action = 'approval.ended'"))
+	for range 2 {
+		x := a.again()
+		assert.Equal(t, NotPossible, x.State)
+		assert.Equal(t, "AlreadyInGit", x.Reason)
+		assert.NotContains(t, x.Message, "An earlier request", "it says so itself")
+	}
+	assert.Zero(t, a.git.Commits())
+}
+
 // TestFix_ApprovalInsteadOfNormal has a request of Sartor itself when somebody asks for the fix.
 func TestFix_ApprovalInsteadOfNormal(t *testing.T) {
 	a := newApproving(t)
