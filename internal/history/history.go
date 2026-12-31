@@ -67,11 +67,22 @@ type Change struct {
 	// it waits for, if anything.
 	Proposed   bool
 	WaitingFor *Wait
+	// Withdrawn is set when it was given up before there was a pull request.
+	Withdrawn *Withdrawal
+}
+
+// Withdrawal is when a change was given up, and why.
+type Withdrawal struct {
+	Time   time.Time
+	Reason string
 }
 
 // Phase returns how far c is.
 func (c *Change) Phase() Phase {
-	if c.Proposed {
+	switch {
+	case c.Withdrawn != nil:
+		return Withdrawn
+	case c.Proposed:
 		return Proposed
 	}
 	if c.Ignored && c.Record.State == provider.StateClosed {

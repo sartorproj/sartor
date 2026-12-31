@@ -79,10 +79,10 @@ func NewStore(db *database.DB, cluster int64, objects client.Reader, settings Se
 
 var tailoringResource = schema.GroupResource{Group: autoscalingv1alpha1.GroupVersion.Group, Resource: "tailorings"}
 
-// tailoringsFrom is where a query finds Tailorings, as o, with their results, as s.
-const tailoringsFrom = `FROM cluster_objects o LEFT JOIN tailoring_status s ON s.cluster_id = o.cluster_id AND s.namespace = o.namespace
-	AND s.name = o.name AND s.uid = o.content->'metadata'->>'uid'
-	WHERE o.kind = 'Tailoring' AND o.api_group = 'autoscaling.sartorproj.io'`
+// tailoringsFrom is where a query finds what is analyzed, as o, with the results, as s.
+// That is Tailorings and what store.WithoutTailoring is true for.
+const tailoringsFrom = `FROM tailorings o LEFT JOIN tailoring_status s ON s.cluster_id = o.cluster_id AND s.namespace = o.namespace
+	AND s.name = o.name AND s.uid = o.content->'metadata'->>'uid' WHERE true`
 
 // decode returns the Tailoring of an object and a result, which can be nil.
 func decode(content, hash, status []byte, revision *int64) (*autoscalingv1alpha1.Tailoring, error) {
@@ -220,9 +220,8 @@ func (s *Store) saveOnce(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
 		var uid string
 		var hash []byte
-		err := tx.QueryRow(ctx, `SELECT content->'metadata'->>'uid', hash FROM cluster_objects
-			WHERE cluster_id = $1 AND api_group = $2 AND kind = 'Tailoring' AND namespace = $3 AND name = $4`,
-			s.cluster, tailoringResource.Group, t.Namespace, t.Name).Scan(&uid, &hash)
+		err := tx.QueryRow(ctx, `SELECT content->'metadata'->>'uid', hash FROM tailorings
+			WHERE cluster_id = $1 AND namespace = $2 AND name = $3`, s.cluster, t.Namespace, t.Name).Scan(&uid, &hash)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && uid != string(t.UID) {
 			return notFound(key)
 		}

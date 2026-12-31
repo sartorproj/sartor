@@ -85,6 +85,17 @@ func NormalizeRepository(providerType, baseURL, repo string) (string, error) {
 	return path, nil
 }
 
+// RepositoryOf returns the URL of the repository with the pull request at url, or "" if
+// it doesn't look like one.
+func RepositoryOf(url string) string {
+	for _, path := range []string{"/-/merge_requests/", "/pull/"} {
+		if repository, _, ok := strings.Cut(url, path); ok {
+			return repository
+		}
+	}
+	return ""
+}
+
 // parseBaseURL returns the host repositories are served from and the path
 // prefix of their URLs, without slashes around it.
 func (r repositoryRules) parseBaseURL(baseURL string) (host, prefix string, err error) {

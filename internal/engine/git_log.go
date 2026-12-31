@@ -32,6 +32,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // GitLog is told about every write to Git. Servers that share the work use it to
@@ -86,7 +87,7 @@ const ReasonControllerPullRequest = "ControllerPullRequest"
 func (e *Engine) checkController(
 	ctx context.Context, p provider.Provider, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier, req writeback.Request,
 ) error {
-	if e.ClusterName == "" || req.Branch == controllerBranch(t, atelier) {
+	if e.ClusterName == "" || store.WithoutTailoring(t) || req.Branch == controllerBranch(t, atelier) {
 		return nil
 	}
 	pr, err := p.FindOpenPullRequest(ctx, req.Repository, controllerBranch(t, atelier), req.BaseBranch)

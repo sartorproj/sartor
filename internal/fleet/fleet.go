@@ -149,6 +149,7 @@ func (f *Fleet) Run(ctx context.Context) {
 	var running sync.WaitGroup
 	defer running.Wait()
 	running.Go(func() { f.repeat(ctx, "find the Tailorings of the clusters", syncEvery, f.syncJobs) })
+	running.Go(func() { jobs.NewRunner(f.DB, f.Log).Run(ctx, f.selection()) })
 	running.Go(func() { f.repeat(ctx, "send results to the clusters", sendEvery, f.sendResults) })
 	running.Go(func() { f.repeat(ctx, "check the metrics of the clusters", checkEvery, f.checkMetrics) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
@@ -202,11 +203,10 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 	err = f.syncKind(ctx, analysisKind, `
 		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
 			encode(o.hash, 'hex') || COALESCE(' ' || encode(l.hash, 'hex'), '') AS version
-		FROM cluster_objects o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
-			LEFT JOIN cluster_objects l ON l.cluster_id = o.cluster_id AND l.api_group = o.api_group AND l.kind = '`+agentlink.KindTailoringStatus+`'
-				AND l.namespace = o.namespace AND l.name = o.name
-		WHERE o.kind = 'Tailoring' AND o.api_group = 'autoscaling.sartorproj.io'
-			AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
+		FROM tailorings o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
+			LEFT JOIN cluster_objects l ON l.cluster_id = o.cluster_id AND l.api_group = 'autoscaling.sartorproj.io'
+				AND l.kind = '`+agentlink.KindTailoringStatus+`' AND l.namespace = o.namespace AND l.name = o.name
+		WHERE NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
 	if err != nil {
 		return err
 	}
@@ -225,8 +225,7 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 	// A Tailoring can be missing for a while, for example without a permission of
 	// the agent, and then needs its result again.
 	_, err = f.DB.Exec(ctx, `DELETE FROM tailoring_status s WHERE s.updated_at < now() - $1::interval AND NOT EXISTS (
-		SELECT FROM cluster_objects o WHERE o.cluster_id = s.cluster_id AND o.api_group = 'autoscaling.sartorproj.io' AND o.kind = 'Tailoring'
-			AND o.namespace = s.namespace AND o.name = s.name)`, max(keepResults, 2*f.interval()))
+		SELECT FROM tailorings o WHERE o.cluster_id = s.cluster_id AND o.namespace = s.namespace AND o.name = s.name)`, max(keepResults, 2*f.interval()))
 	return err
 }
 
@@ -238,14 +237,15 @@ func (f *Fleet) syncKind(ctx context.Context, kind, wanted string) error {
 		), wanted AS (`+wanted+`), gone AS (
 			DELETE FROM jobs WHERE id IN (SELECT id FROM jobs j
 				WHERE j.kind = $1 AND NOT EXISTS (SELECT FROM wanted w WHERE w.key = j.key) FOR UPDATE SKIP LOCKED)
-		)
+			RETURNING id
+		), `+history.WithdrawGone+`
 		INSERT INTO jobs (kind, key, cluster_id, version)
 		SELECT $1, w.key, w.cluster_id, w.version FROM wanted w
 		WHERE NOT EXISTS (SELECT FROM jobs j WHERE j.kind = $1 AND j.key = w.key AND j.cluster_id = w.cluster_id AND j.version = w.version)
 		ORDER BY w.key
 		ON CONFLICT (kind, key) DO UPDATE SET cluster_id = excluded.cluster_id, version = excluded.version, run_at = now()
 			WHERE jobs.cluster_id IS DISTINCT FROM excluded.cluster_id OR jobs.version <> excluded.version`,
-		kind, clusters.ProblemControllerRunning)
+		kind, clusters.ProblemControllerRunning, "The server doesn't analyze the workload any more")
 	return err
 }
 
@@ -393,6 +393,15 @@ func (f *Fleet) prepare(
 	t, err := results.Tailoring(ctx, key)
 	if err != nil {
 		return nil, nil, err
+	}
+	if lease != nil {
+		if moved, err := f.adopt(ctx, results, home, t); err != nil {
+			return nil, nil, err
+		} else if moved {
+			if t, err = results.Tailoring(ctx, key); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 
 	run.engine = &engine.Engine{

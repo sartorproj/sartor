@@ -97,6 +97,7 @@ func (f *fixture) syncAlways(server *Fleet) {
 	var running sync.WaitGroup
 	running.Go(func() {
 		for ctx.Err() == nil {
+			_ = server.selectWorkloads(ctx, server.DB.InTx)
 			_ = server.syncJobs(ctx)
 			time.Sleep(20 * time.Millisecond)
 		}

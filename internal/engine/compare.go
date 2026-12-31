@@ -146,7 +146,7 @@ func (r *PullRequestTracker) findPullRequests(
 ) (found []foundPullRequest, err error) {
 	ctx, cancel := context.WithTimeout(ctx, prCheckTimeout)
 	defer cancel()
-	p, repository, err := r.gitAccess(ctx, t)
+	p, repository, err := r.gitAccess(ctx, t, "")
 	if err != nil {
 		return nil, err
 	}

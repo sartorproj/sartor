@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -100,15 +101,18 @@ type gitLog struct {
 	// again decides once more, because a policy can change during an analysis.
 	again func(context.Context) (*engine.Decided, error)
 	pause gitPause
-	// wait says why the proposal isn't written, if there is one.
-	wait *history.Wait
+	// wait says why the proposal isn't written, if there is one. written is true when it
+	// was, and undecided when the next analysis has to decide again.
+	wait               *history.Wait
+	written, undecided bool
+	correction         bool
 }
 
 // Begin implements engine.GitLog.
 func (g *gitLog) Begin(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, correction bool,
 ) (begun engine.Begun, err error) {
-	g.wait = nil
+	g.wait, g.written, g.undecided, g.correction = nil, false, false, correction
 	unavailable, err := g.unavailable(ctx)
 	if err != nil {
 		return engine.Begun{}, err
@@ -126,7 +130,7 @@ func (g *gitLog) Begin(
 		}
 		begun.ChangeID, begun.Unfinished, err = history.Propose(ctx, tx, g.job, history.Change{
 			Workload: history.In(g.home, req.Workload), Record: engine.ProposedChange(req, g.fleet.Now()),
-			Tailoring: client.ObjectKeyFromObject(t), TailoringCluster: g.home,
+			Tailoring: nameOf(t), TailoringCluster: g.home,
 		}, req.Repository, req.Branch)
 		return err
 	})
@@ -147,6 +151,14 @@ func (g *gitLog) Begin(
 		return engine.Begun{}, &provider.RateLimitError{ResetAt: until, Err: errors.New("waiting until the Git provider accepts requests again")}
 	}
 	return begun, g.compare(ctx, t, req, begun)
+}
+
+// nameOf returns the name of t, or none when the workload has no Tailoring.
+func nameOf(t *autoscalingv1alpha1.Tailoring) types.NamespacedName {
+	if store.WithoutTailoring(t) {
+		return types.NamespacedName{}
+	}
+	return client.ObjectKeyFromObject(t)
 }
 
 // unavailable says why the cluster of the Tailoring can't be relied on. When the one
@@ -180,7 +192,9 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 	)
 	switch {
 	case err == nil:
+		g.written = !g.correction
 	case errors.As(err, &found):
+		g.undecided = true
 		return g.fleet.Now()
 	case errors.As(err, &refused):
 		if refused.Reason == engine.ReasonControllerPullRequest {
@@ -208,8 +222,25 @@ func (f *Fleet) recorder(cluster string, g *gitLog) func(context.Context, pgx.Tx
 		if err != nil || !analysis || g == nil {
 			return err
 		}
-		return history.Settle(ctx, tx, g.job, g.wait)
+		return g.settle(ctx, tx, t)
 	}
+}
+
+// settle says what became of the proposal, if there is one, after an analysis.
+func (g *gitLog) settle(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring) error {
+	switch {
+	case g.undecided:
+		return nil
+	case g.wait != nil:
+		return history.Postpone(ctx, tx, g.job, *g.wait)
+	case g.written:
+		return history.Finish(ctx, tx, g.job)
+	}
+	reason := ""
+	if c := meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypeReady); c != nil {
+		reason = c.Message
+	}
+	return history.Withdraw(ctx, tx, g.job, reason)
 }
 
 func (f *Fleet) recordHistory(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string, by *actor.Actor) error {

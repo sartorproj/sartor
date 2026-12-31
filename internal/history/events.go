@@ -55,9 +55,11 @@ func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error 
 		WITH before AS (SELECT record FROM changes WHERE id = $1), saved AS (
 			INSERT INTO changes AS old (id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name, state, created_at, record, requested_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
-			ON CONFLICT (id) DO UPDATE SET requested_by = COALESCE(old.requested_by, excluded.requested_by), workload_id = excluded.workload_id, tailoring_cluster = excluded.tailoring_cluster, state = excluded.state,
+			ON CONFLICT (id) DO UPDATE SET requested_by = COALESCE(old.requested_by, excluded.requested_by), workload_id = excluded.workload_id,
+				tailoring_cluster = excluded.tailoring_cluster, tailoring_namespace = excluded.tailoring_namespace, tailoring_name = excluded.tailoring_name, state = excluded.state,
 				created_at = excluded.created_at, record = excluded.record
-			WHERE (old.workload_id, old.record) IS DISTINCT FROM (excluded.workload_id, excluded.record)
+			WHERE (old.workload_id, old.record, old.tailoring_namespace, old.tailoring_name)
+				IS DISTINCT FROM (excluded.workload_id, excluded.record, excluded.tailoring_namespace, excluded.tailoring_name)
 			RETURNING id, requested_by
 		)
 		SELECT before.record, saved.requested_by FROM saved LEFT JOIN before ON true`,

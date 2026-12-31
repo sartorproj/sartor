@@ -437,8 +437,11 @@ func buildPRBody(tailoring *autoscalingv1alpha1.Tailoring, plan writeback.Plan, 
 		if rec := tailoring.Status.ProfileRecommendation; rec != nil && rec.Applied {
 			// The warning about the throttling has its own place.
 			why, _, _ := strings.Cut(rec.Reason, " "+pattern.ThrottlingNotDetected)
-			opts.Policy = append([]string{fmt.Sprintf("Sized with %s instead of FitProfile %s: %s",
-				appliedProfileText(rec), tailoring.Spec.FitProfileRef.Name, why)}, opts.Policy...)
+			instead := "that of the policies"
+			if name := tailoring.Spec.FitProfileRef.Name; name != "" {
+				instead = "FitProfile " + name
+			}
+			opts.Policy = append([]string{fmt.Sprintf("Sized with %s instead of %s: %s", appliedProfileText(rec), instead, why)}, opts.Policy...)
 		}
 		for _, c := range ex.Containers {
 			var notes []string

@@ -213,6 +213,7 @@ func prune(ctx context.Context, lease *jobs.Lease, before time.Time) error {
 		for _, sql := range []string{
 			"DELETE FROM recommendation_points WHERE day < ($1::timestamptz AT TIME ZONE 'UTC')::date",
 			"DELETE FROM changes WHERE created_at < $1",
+			"DELETE FROM withdrawn_changes WHERE created_at < $1",
 		} {
 			if _, err := tx.Exec(ctx, sql, before); err != nil {
 				return err
@@ -221,7 +222,8 @@ func prune(ctx context.Context, lease *jobs.Lease, before time.Time) error {
 		_, err := tx.Exec(ctx, `DELETE FROM workloads w
 			WHERE NOT EXISTS (SELECT FROM recommendation_points WHERE workload_id = w.id)
 			AND NOT EXISTS (SELECT FROM changes WHERE workload_id = w.id)
-			AND NOT EXISTS (SELECT FROM change_proposals WHERE workload_id = w.id)`)
+			AND NOT EXISTS (SELECT FROM change_proposals WHERE workload_id = w.id)
+			AND NOT EXISTS (SELECT FROM withdrawn_changes WHERE workload_id = w.id)`)
 		return err
 	})
 }

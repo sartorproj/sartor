@@ -145,6 +145,7 @@ func (f *fixture) analyze(server *Fleet) (stop func()) {
 
 func (f *fixture) sync(server *Fleet) {
 	f.t.Helper()
+	require.NoError(f.t, server.selectWorkloads(f.t.Context(), server.DB.InTx))
 	require.NoError(f.t, server.syncJobs(f.t.Context()))
 }
 

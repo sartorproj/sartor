@@ -45,12 +45,20 @@ type Decided struct {
 	PolicySource string
 	// Rails replace those of the Atelier and the FitProfile; nil keeps them.
 	Rails *Rails
+	// Sizing replaces the FitProfile for a workload without a Tailoring; nil otherwise.
+	Sizing *Sizing
 	// Policies are the names of the policies in use.
 	Policies []string
 	// Blocked says why nothing may be written to Git; nil when it may.
 	Blocked *Blocked
 	// SupersededBy says which other Tailoring opens the pull requests, or "".
 	SupersededBy string
+}
+
+// Sizing is a strategy with its parameters.
+type Sizing struct {
+	Strategy   string
+	Parameters map[string]any
 }
 
 // Rails limit all values.
@@ -87,6 +95,14 @@ func (e *Engine) blocked() *Blocked {
 		return nil
 	}
 	return e.decided.Blocked
+}
+
+// sizing returns what is used instead of the FitProfile, or nil.
+func (e *Engine) sizing() *Sizing {
+	if e.decided == nil {
+		return nil
+	}
+	return e.decided.Sizing
 }
 
 // rails returns the limits of every value.
