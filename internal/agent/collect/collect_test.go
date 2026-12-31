@@ -587,3 +587,37 @@ func TestProve(t *testing.T) {
 	w.Stop()
 	assert.EqualValues(t, 1, works.Load())
 }
+
+// The API server ends every watch after some minutes. The next one can take long to begin,
+// and then find out that it can't go on.
+func TestRunner_WatchThatDoesNotBegin(t *testing.T) {
+	k := fakeCluster(t)
+	k.serve("v1", "configmaps")
+	first, begin := watch.NewFake(), make(chan struct{})
+	var watches atomic.Int32
+	k.client.PrependWatchReactor("configmaps", func(k8stesting.Action) (bool, watch.Interface, error) {
+		if watches.Add(1) == 1 {
+			return true, first, nil
+		}
+		<-begin
+		return true, nil, apierrors.NewResourceExpired("too old")
+	})
+	k.runner.Client = lister{k.client, func(metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+		list := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMapList"}}
+		list.SetResourceVersion("7")
+		return list, nil
+	}}
+	k.runner.Quiet = time.Millisecond
+	var told notes
+	k.start(t, Observed(targetkind.Object{Kind: "ConfigMap", Resource: "configmaps", Versions: []string{"v1"}}, "x", "", 2, &told))
+	last := func(s string) func() bool {
+		return func() bool { all := told.all(); return len(all) > 0 && all[len(all)-1] == s }
+	}
+	eventually(t, last("watching true"))
+	time.Sleep(1100 * time.Millisecond) // client-go takes a shorter one for an error
+	first.Add(parse(t, "{apiVersion: v1, kind: ConfigMap, metadata: {namespace: shop, name: a, resourceVersion: \"8\"}}"))
+	first.Stop()
+	eventually(t, func() bool { return watches.Load() == 2 })
+	assert.True(t, last("watching false")(), "it is noted before the next one is there: %v", told.all())
+	close(begin)
+}

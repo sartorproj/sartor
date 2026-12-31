@@ -998,6 +998,9 @@ func TestWarningOf(t *testing.T) {
 	assert.Equal(t, "0/3 nodes are available: 3 Insufficient cpu.", warningOf("FailedScheduling", "0/3 nodes are available: 3 Insufficient cpu.", false))
 	assert.Equal(t, "Error creating"+left, warningOf("FailedCreate", `Error creating: Pod "a" is invalid: spec.containers[0].env[0].value: Invalid value: "hunter2"`, false))
 	assert.Equal(t, "Liveness probe failed"+left, warningOf("Unhealthy", "Liveness probe failed: hunter2", false), "also when somebody else says it")
+	all := warningOf("Unhealthy", "Readiness probe failed: "+strings.Join(causes, ", "), true)
+	assert.LessOrEqual(t, len(all), maxText)
+	assert.True(t, strings.HasPrefix(all, "Readiness probe failed: context deadline exceeded, "), all)
 }
 
 func TestRecorder_WarningsHaveNoCommands(t *testing.T) {
@@ -1116,6 +1119,13 @@ func TestRecorder_BackfillRollbackAfterRestart(t *testing.T) {
 
 	times = at(rollback, second, replicaSet(t, "web-4", "4", "", "web:4", "2026-03-01T12:10:00Z"))
 	assert.Equal(t, time.Date(2026, 3, 1, 12, 10, 0, 0, time.UTC), times["3"], "the next one is older than the last stored change")
+
+	r := newTester(t, false)
+	r.client = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds(),
+		replicaSet(t, "web-1", "3", "1", "web:1", "2026-02-25T00:00:00Z"), replicaSet(t, "web-2", "2", "", "web:2", "2026-02-26T00:00:00Z"))
+	r.Backfill(&known)
+	require.True(t, r.backfill(t.Context(), *r.lookSince))
+	assert.Empty(t, r.take(), "one of long ago isn't new")
 }
 
 func listKinds() map[schema.GroupVersionResource]string {
@@ -1267,4 +1277,140 @@ func TestRecorder_ConfigMapsWithManyKeys(t *testing.T) {
 	r.see(edit(t, other, "data: {a: x, b: x}", "data: {}"))
 	assert.Equal(t, []string{"data"}, paths())
 	assert.Zero(t, r.configFields)
+}
+
+// What is recorded as one change says how many fields it leaves out.
+func TestRecorder_RepeatedChangesCountAllFields(t *testing.T) {
+	const config = `{apiVersion: v1, kind: ConfigMap, metadata: {name: settings, namespace: shop}, data: {%s}}`
+	object := func(from, to int, value string) *unstructured.Unstructured {
+		data := make([]string, 0, 200)
+		for i := range 200 {
+			v := "a"
+			if i >= from && i < to {
+				v = value
+			}
+			data = append(data, fmt.Sprintf("k%03d: %s", i, v))
+		}
+		return parse(t, fmt.Sprintf(config, strings.Join(data, ", ")))
+	}
+	merged := func(objects ...*unstructured.Unstructured) string {
+		r := newTester(t, true)
+		r.listed(object(0, 0, ""))
+		r.see(object(0, 1, "b"))
+		require.Len(t, r.take(), 1)
+		for _, o := range objects {
+			r.see(o)
+		}
+		r.clock = r.clock.Add(repeatWithin)
+		r.flush()
+		changes := r.take()
+		require.Len(t, changes, 1)
+		assert.Len(t, changes[0].GetFields(), maxFields)
+		return changes[0].GetMessage()
+	}
+	// The first of them also changes k000 back.
+	assert.Equal(t, "2 other fields changed too", merged(object(1, 26, "b"), object(26, 52, "b")))
+	assert.Equal(t, "10 other fields changed too", merged(object(1, 60, "b")), "one that is alone is the same")
+	assert.Equal(t, "at least 81 other fields changed too", merged(object(1, 60, "b"), object(60, 131, "b")), "which ones they were isn't kept")
+}
+
+func TestRecorder_StartsWhenOldPodsAreGone(t *testing.T) {
+	const ready = "observedGeneration: 1, replicas: 2, updatedReplicas: 2, availableReplicas: 2"
+	for reason, want := range map[string][]string{
+		"ReplicaSetUpdated":        {"rollout web Completed 1 availableReplicas=>2 replicas=2>2"},
+		"ProgressDeadlineExceeded": {"rollout web Completed 1 availableReplicas=>2 replicas=2>2"},
+		"NewReplicaSetAvailable":   nil,
+		"DeploymentPaused":         nil,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			r := newTester(t, false)
+			r.listed(edit(t, web, ready, "observedGeneration: 1, replicas: 2, updatedReplicas: 2, availableReplicas: 0, conditions: [{type: Progressing, reason: "+reason+"}]"))
+			r.see(parse(t, web))
+			assert.Equal(t, want, r.lines())
+		})
+	}
+}
+
+// Workloads and their ControllerRevisions come in any order.
+func TestRecorder_ControllerRevisionComesFirst(t *testing.T) {
+	const workload = `{apiVersion: apps/v1, kind: %s, metadata: {name: db, namespace: shop, uid: d, generation: %d, resourceVersion: "%d"}, spec: {%s
+		template: {spec: {containers: [{name: db, image: "db:%d"}]}}}, status: {observedGeneration: %d, %s}}`
+	for _, tt := range []struct{ kind, spec, old, done, completed string }{
+		{
+			"StatefulSet", "replicas: 2,", "currentRevision: a, updateRevision: a, readyReplicas: 2, availableReplicas: 2",
+			"currentRevision: b, updateRevision: b, readyReplicas: 2, availableReplicas: 2", "rollout db Completed 2 availableReplicas=>2 replicas=2>2",
+		},
+		{
+			"DaemonSet", "", "desiredNumberScheduled: 3, updatedNumberScheduled: 3, numberAvailable: 3",
+			"desiredNumberScheduled: 3, updatedNumberScheduled: 3, numberAvailable: 3", "rollout db Completed 2 numberAvailable=>3",
+		},
+	} {
+		object := func(generation, version, observed int, status string) *unstructured.Unstructured {
+			return parse(t, fmt.Sprintf(workload, tt.kind, generation, version, tt.spec, generation, observed, status))
+		}
+		revision := func(number, version int) *unstructured.Unstructured {
+			return parse(t, fmt.Sprintf(`{apiVersion: apps/v1, kind: ControllerRevision, metadata: {name: db-%d, namespace: shop, resourceVersion: "%d",
+				ownerReferences: [{apiVersion: apps/v1, kind: %s, name: db, uid: d, controller: true}]}, revision: %d,
+				data: {spec: {template: {spec: {containers: [{name: db, image: "db:%d"}]}}}}}`, number, version, tt.kind, number, number))
+		}
+		ends := func(lines []string) (out []string) {
+			for _, l := range lines {
+				if strings.Contains(l, "Completed") {
+					out = append(out, l)
+				}
+			}
+			return out
+		}
+		t.Run(tt.kind+" of before", func(t *testing.T) {
+			r := newTester(t, false)
+			r.version = 10
+			r.listed(object(1, 0, 1, tt.old))
+			r.of("ControllerRevision").Seen(revision(2, 30))
+			require.Len(t, r.lines(), 1)
+			r.of(tt.kind).Seen(object(1, 20, 1, tt.old))
+			assert.Empty(t, r.lines(), "its status is of the time before the rollout")
+			r.of(tt.kind).Seen(object(2, 40, 2, tt.done))
+			assert.Equal(t, []string{tt.completed}, ends(r.lines()))
+		})
+		t.Run(tt.kind+" that is new", func(t *testing.T) {
+			r := newTester(t, false)
+			r.listed()
+			r.of("ControllerRevision").Seen(revision(2, 30))
+			require.Len(t, r.lines(), 1)
+			r.of(tt.kind).Seen(object(2, 20, 0, tt.old))
+			assert.Equal(t, 1, strings.Count(strings.Join(r.lines(), "\n"), "Created"))
+			r.of(tt.kind).Seen(object(2, 40, 2, tt.done))
+			assert.Equal(t, []string{tt.completed}, ends(r.lines()))
+			assert.Empty(t, r.waiting)
+		})
+		t.Run(tt.kind+" that is listed late", func(t *testing.T) {
+			r := newTester(t, false)
+			r.of("ControllerRevision").Listed(nil)
+			r.of("ControllerRevision").Seen(revision(1, 20))
+			r.of("ControllerRevision").Seen(revision(2, 30))
+			started := r.lines()
+			require.Len(t, started, 2)
+			assert.Contains(t, started[1], "image=db:1>db:2")
+			r.of(tt.kind).Seen(object(2, 40, 2, tt.done))
+			assert.Equal(t, []string{tt.completed}, r.lines())
+		})
+		t.Run(tt.kind+" that is another one", func(t *testing.T) {
+			r := newTester(t, false)
+			r.listed()
+			r.of("ControllerRevision").Seen(revision(2, 30))
+			other := object(2, 40, 2, tt.done)
+			other.SetUID("e")
+			r.of(tt.kind).Seen(other)
+			assert.Empty(t, ends(r.lines()))
+			assert.Empty(t, r.waiting)
+
+			r.of("ControllerRevision").Seen(revision(3, 50))
+			delete(r.workloads, keyOf(other))
+			r.of("ControllerRevision").Seen(revision(4, 60))
+			assert.Len(t, r.waiting, 1)
+			r.clock = r.clock.Add(waitFor)
+			r.flush()
+			assert.Empty(t, r.waiting, "it isn't kept forever")
+		})
+	}
 }

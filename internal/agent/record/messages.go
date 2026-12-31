@@ -38,6 +38,10 @@ func textOf(message string) string {
 		message = strings.ToValidUTF8(message[:8<<10], "")
 	}
 	message, _ = redact.Log(message)
+	return limitText(message)
+}
+
+func limitText(message string) string {
 	if len(message) <= maxText {
 		return message
 	}
@@ -112,7 +116,7 @@ func warningOf(reason, message string, kubelet bool) string {
 	case kubelet && !pull && !slices.Contains(ofKubelet, reason),
 		!kubelet && riskyRE.MatchString(message),
 		slices.Contains([]string{"Unhealthy", "ProbeWarning", "FailedPostStartHook", "FailedPreStopHook"}, reason):
-		return knownParts(message)
+		return limitText(knownParts(message))
 	}
 	return textOf(message)
 }

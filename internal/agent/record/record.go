@@ -22,6 +22,7 @@ package record
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,6 +106,7 @@ type Recorder struct {
 	pendingSent *agentv1.RecordingGap
 
 	workloads   map[agentlink.Key]*workload
+	waiting     map[agentlink.Key]early
 	revisions   map[agentlink.Key]int64
 	autoscalers map[agentlink.Key]*autoscaler
 	configMaps  map[agentlink.Key][]field
@@ -131,7 +133,7 @@ func New(client dynamic.Interface, others []*collect.Collector, configs bool, lo
 	r := &Recorder{
 		client: client, configs: configs, log: log, now: time.Now, tick: 5 * time.Second,
 		hasher: newHasher(), buffer: newBuffer(), repeats: map[string]*repeat{},
-		workloads: map[agentlink.Key]*workload{}, revisions: map[agentlink.Key]int64{}, autoscalers: map[agentlink.Key]*autoscaler{},
+		workloads: map[agentlink.Key]*workload{}, waiting: map[agentlink.Key]early{}, revisions: map[agentlink.Key]int64{}, autoscalers: map[agentlink.Key]*autoscaler{},
 		configMaps: map[agentlink.Key][]field{}, events: map[agentlink.Key]int64{}, nodes: map[string]nodeState{}, missed: map[string]missed{},
 		maxConfigFields: maxConfigFields,
 	}
@@ -328,6 +330,9 @@ type repeat struct {
 	since  time.Time
 	change *agentv1.RecordedChange
 	count  uint32
+	// more is how many fields change doesn't have, and atLeast that there can be others.
+	more    int
+	atLeast bool
 }
 
 // repeatWithin is how long the same is recorded once.
@@ -351,8 +356,11 @@ func (r *Recorder) again(key string, c *agentv1.RecordedChange, count uint32) {
 	if at := c.GetAt().AsTime(); w.change == nil || at.Before(w.since) {
 		w.since = at
 	}
-	if w.change != nil {
-		c.Fields = union(w.change.GetFields(), c.GetFields())
+	c.Fields = union(w.change.GetFields(), c.GetFields())
+	if more := len(c.GetFields()) - maxFields; more > 0 {
+		// Those that were left out before can be the same.
+		w.atLeast = w.atLeast || w.more > 0
+		w.more, c.Fields = max(w.more, more), slices.Clone(c.GetFields()[:maxFields])
 	}
 	w.change, w.count = c, w.count+count
 }
@@ -364,12 +372,13 @@ func union(a, b []*agentv1.FieldChange) []*agentv1.FieldChange {
 		}
 	}
 	slices.SortFunc(b, func(x, y *agentv1.FieldChange) int { return strings.Compare(x.GetPath(), y.GetPath()) })
-	return b[:min(len(b), maxFields)]
+	return b
 }
 
 // flush records what was repeated for long enough.
 func (r *Recorder) flush() {
 	now := r.now()
+	maps.DeleteFunc(r.waiting, func(_ agentlink.Key, w early) bool { return now.Sub(w.at) >= waitFor })
 	for key, w := range r.repeats {
 		if now.Before(w.until) {
 			continue
@@ -379,6 +388,13 @@ func (r *Recorder) flush() {
 			continue
 		}
 		w.change.Count = w.count
+		if w.more > 0 {
+			note := otherFields(w.more)
+			if w.atLeast {
+				note = "at least " + note
+			}
+			w.change.Message = strings.TrimSpace(w.change.GetMessage() + " " + note)
+		}
 		r.put(w.change)
 		*w = repeat{until: now.Add(repeatWithin)}
 	}

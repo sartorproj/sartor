@@ -117,17 +117,14 @@ func (r *Recorder) backfill(ctx context.Context, since time.Time) (ok bool) {
 	var found []*agentv1.RecordedChange
 	for _, list := range owners {
 		acts := activations(list)
-		for i := range acts {
+		for i, a := range acts {
+			c := a.change()
 			// One whose time isn't known was after the one before it. That one may be
 			// stored with the time when the agent saw it, which is later than when it
 			// was made, so this one is at least that of the last stored change.
-			if a := &acts[i]; a.after && !knownAt.IsZero() && a.at.Before(knownAt) &&
-				(i+1 == len(acts) || !acts[i+1].at.Before(knownAt)) {
-				a.at = knownAt
+			if a.after && a.at.Before(knownAt) && (i+1 == len(acts) || !acts[i+1].at.Before(knownAt)) {
+				c.At = timestamppb.New(knownAt)
 			}
-		}
-		for _, a := range acts {
-			c := a.change()
 			if m, ok := missing[c.GetId()]; ok {
 				c.Fields = m.change.GetFields() // They have what was replaced too.
 				if c.GetMessage() != "" && a.at.Before(m.from) {
