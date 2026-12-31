@@ -1,0 +1,384 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package troubleshoot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/clusterchanges"
+	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/integration"
+	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/server/agents"
+)
+
+const (
+	image  = `[{"path": "spec.template.spec.containers[name=app].image", "before": "web:v1", "after": "web:v2"}]`
+	lowers = `[{"path": "spec.template.spec.containers[name=app].resources.limits.memory", "before": "512Mi", "after": "128Mi"}]`
+)
+
+// signals is what a source of metrics says about the container app.
+func (w *world) signals(s metrics.SafetySignals) {
+	w.source.GetContainerHistoryFunc = func(_ context.Context, _ string, _ metrics.Workload, window, _ time.Duration) (map[string]metrics.ContainerHistory, error) {
+		now := time.Now().Unix()
+		return map[string]metrics.ContainerHistory{"app": {
+			CPU:    []metrics.TimeSeriesPoint{{Timestamp: now - 600, Value: 0.1}},
+			Memory: []metrics.TimeSeriesPoint{{Timestamp: now - 600, Value: 100 << 20}, {Timestamp: now - 540, Value: 120 << 20}, {Timestamp: now - 60, Value: 90 << 20}},
+		}}, nil
+	}
+	w.source.GetSafetySignalsFunc = func(context.Context, string, metrics.Workload, time.Duration) (map[string]metrics.SafetySignals, error) {
+		return map[string]metrics.SafetySignals{"app": s}, nil
+	}
+}
+
+// quiet is a workload that nothing is wrong with.
+func quiet() metrics.SafetySignals {
+	return metrics.SafetySignals{Restarts: new(int32(0)), OOMKills: new(int32(0)), ThrottledPercent: new(0.0)}
+}
+
+// investigated adds the alert a, which began 10 minutes ago, and collects its evidence.
+func (w *world) investigated() *Evidence {
+	w.Helper()
+	w.alert("a", 10*time.Minute)
+	w.look()
+	w.collect()
+	w.look()
+	return w.evidence("a")
+}
+
+func TestCause(t *testing.T) {
+	for name, c := range map[string]struct {
+		before     func(w *world)
+		confidence Confidence
+		kind       CauseKind
+		says, not  string
+	}{
+		"nothing": {func(w *world) { w.signals(quiet()) }, Unknown, "", "Sartor found nothing that explains it", "Not everything"},
+		"a bad rollout": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+			w.change(clusterchanges.Rollout, 14*time.Minute, "Started", "", "[]")
+			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "BackOff", "Back-off restarting failed container app", "[]")
+		}, Likely, Rollout, "Likely cause: Deployment web was changed (image of app web:v1 → web:v2) 4 minutes before the alert", "caused by"},
+		"a rollout without a failure": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Rollout, 14*time.Minute, "Started", "", image)
+		}, Possible, Rollout, "Nothing else shows that the alert comes from it", "Likely"},
+		"a failure without a change": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.KubernetesEvent, 13*time.Minute, "FailedScheduling", "0/3 nodes are available", "[]")
+		}, Possible, PodsFail, "pods have no node to run on", "Likely"},
+		"a failure before the change": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.KubernetesEvent, 20*time.Minute, "BackOff", "", "[]")
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+		}, Possible, Rollout, "Nothing else shows", "again and again"},
+		"a setting": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Config, 15*time.Minute, "", "", `[{"path": "data.timeout", "withheld": true}]`)
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "Unhealthy", "Readiness probe failed", "[]")
+		}, Likely, Settings, "(data.timeout) 5 minutes before the alert", ""},
+		"a change long before": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 100*time.Minute, "", "", image)
+		}, Unknown, "", "Sartor found nothing", ""},
+		"a change after it": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 5*time.Minute, "", "", image)
+		}, Unknown, "", "Sartor found nothing", ""},
+		"an OOM kill": {func(w *world) {
+			s := quiet()
+			s.OOMKills, s.LastOOMKill = new(int32(3)), new(time.Now().Add(-11*time.Minute))
+			w.signals(s)
+			w.change(clusterchanges.Spec, 20*time.Minute, "", "", lowers)
+		}, Likely, OutOfMemory, "Its memory limit was lowered 10 minutes before the alert", ""},
+		"throttling": {func(w *world) {
+			s := quiet()
+			s.ThrottledPercent = new(60.0)
+			w.signals(s)
+		}, Possible, CPUThrottling, "slowed down in 60%", ""},
+		"a gap between the change and the failure": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 25*time.Minute, "", "", image)
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "", "[]")
+			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, to_at, reason) SELECT id, now() - interval '20 minutes', now() - interval '15 minutes', 'agentAway' FROM clusters")
+		}, Possible, Rollout, "something else can have changed, which wasn't recorded", "Likely"},
+		"a gap of something else": {func(w *world) {
+			w.signals(quiet())
+			w.change(clusterchanges.Spec, 25*time.Minute, "", "", image)
+			w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", "", "[]")
+			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, reason, kinds) SELECT id, now() - interval '20 minutes', 'forbidden', '{node}' FROM clusters")
+		}, Likely, Rollout, "Changes of nodes since", ""},
+		"a restart after a change": {func(w *world) {
+			s := quiet()
+			s.Restarts = new(int32(1))
+			w.signals(s)
+			w.change(clusterchanges.Spec, 14*time.Minute, "", "", image)
+		}, Possible, Rollout, "It isn't known whether they came after the change", "Likely"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.cluster()
+			c.before(w)
+			e := w.investigated()
+			text := causeText(&e.Cause)
+			assert.Equal(t, c.confidence, e.Cause.Confidence, text)
+			assert.Equal(t, c.kind, e.Cause.Kind)
+			assert.Contains(t, text, c.says)
+			if c.not != "" {
+				assert.NotContains(t, text, c.not)
+			}
+			assert.True(t, strings.Contains(w.content(firstMessage).Text, text), "people read the same")
+		})
+	}
+}
+
+// TestIncomplete checks that what isn't known is named, and never looks healthy.
+func TestIncomplete(t *testing.T) {
+	const recorder = "UPDATE recorders SET recording_since = NULL"
+	for name, c := range map[string]struct {
+		before  func(w *world)
+		changes Status
+		usage   Status
+		says    []string
+	}{
+		"the recorder is off": {func(w *world) {
+			w.exec(recorder)
+			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, reason) SELECT id, now() - interval '3 hours', 'off' FROM clusters")
+		}, Off, Ready, []string{"recording is turned off in the agent"}},
+		"no agent":     {func(w *world) { w.exec("DELETE FROM agents") }, Off, Ready, []string{"the cluster has no agent"}},
+		"an old agent": {func(w *world) { w.exec("DELETE FROM recorders"); w.exec("UPDATE agents SET capabilities = '{}'") }, AgentTooOld, Ready, []string{"too old"}},
+		"no permission": {func(w *world) {
+			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, reason) SELECT id, now() - interval '3 hours', 'forbidden' FROM clusters")
+		}, NotAllowed, Ready, []string{"lacks the permission"}},
+		"some of it": {func(w *world) {
+			w.exec("INSERT INTO recorder_gaps (cluster_id, from_at, reason, kinds) SELECT id, now() - interval '3 hours', 'forbidden', '{config}' FROM clusters")
+		}, Partial, Ready, []string{"Changes of ConfigMaps can be missing: the agent lacks the permission"}},
+		"the agent left": {func(w *world) { w.exec("UPDATE recorders SET last_batch_at = now() - interval '30 minutes'") }, Partial, Ready, []string{"the agent of the cluster wasn't connected"}},
+		"metrics away": {func(w *world) {
+			w.source.GetContainerHistoryFunc = func(context.Context, string, metrics.Workload, time.Duration, time.Duration) (map[string]metrics.ContainerHistory, error) {
+				return nil, errors.New("dial tcp 192.0.2.1:9090: token=hunter2 refused")
+			}
+		}, Ready, Unavailable, []string{"Usage and restarts: The metrics didn't answer"}},
+		"the agent has no connection": {func(w *world) {
+			w.source.GetContainerHistoryFunc = func(context.Context, string, metrics.Workload, time.Duration, time.Duration) (map[string]metrics.ContainerHistory, error) {
+				return nil, fmt.Errorf("x: %w", agents.ErrNotConnected)
+			}
+		}, Ready, Unavailable, []string{"isn't connected, so its metrics can't be read"}},
+		"no restarts": {func(w *world) {
+			w.source.GetSafetySignalsFunc = func(context.Context, string, metrics.Workload, time.Duration) (map[string]metrics.SafetySignals, error) {
+				return nil, errors.New("no")
+			}
+		}, Ready, Partial, []string{"Restarts, OOM kills and throttling couldn't be read"}},
+		"no usage": {func(w *world) {
+			w.source.GetContainerHistoryFunc = func(context.Context, string, metrics.Workload, time.Duration, time.Duration) (map[string]metrics.ContainerHistory, error) {
+				return nil, nil
+			}
+		}, Ready, Partial, []string{"have no usage of the workload"}},
+		"a panic": {func(w *world) {
+			w.source.GetContainerHistoryFunc = func(context.Context, string, metrics.Workload, time.Duration, time.Duration) (map[string]metrics.ContainerHistory, error) {
+				panic("hunter2")
+			}
+		}, Ready, Unavailable, []string{"Sartor couldn't read it"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.cluster()
+			w.signals(quiet())
+			c.before(w)
+			e := w.investigated()
+			assert.Equal(t, c.changes, e.Changes.Status, e.Changes.Message)
+			assert.Equal(t, c.usage, e.Usage.Status, e.Usage.Message)
+			assert.Equal(t, Ready, e.Sartor.Status, "the others are there")
+			assert.True(t, e.Complete)
+			text := w.content(firstMessage).Text
+			assert.Contains(t, text, "Not everything is known:")
+			for _, s := range c.says {
+				assert.Contains(t, text, s)
+			}
+			assert.NotContains(t, text, "hunter2")
+		})
+	}
+}
+
+func TestUsage(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	s := quiet()
+	s.Restarts = new(int32(2))
+	w.signals(s)
+	limit := resource.MustParse("128Mi")
+	w.tailorings = []autoscalingv1alpha1.Tailoring{{
+		Spec: autoscalingv1alpha1.TailoringSpec{Target: autoscalingv1alpha1.TargetRef{Cluster: "east", Kind: "Deployment", Name: "web"}},
+		Status: autoscalingv1alpha1.TailoringStatus{LastAnalysis: &autoscalingv1alpha1.AnalysisResult{Containers: []autoscalingv1alpha1.ContainerRecommendation{{
+			Name: "app", Current: autoscalingv1alpha1.ResourceRequirements{Limits: &autoscalingv1alpha1.ResourceValues{Memory: &limit}},
+		}}}},
+	}}
+	w.tailorings[0].Namespace = "shop"
+	e := w.investigated()
+	require.Len(t, e.Usage.Containers, 1)
+	memory := e.Usage.Containers[0].Memory
+	require.Len(t, memory, 4)
+	assert.Nil(t, memory[2].Value, "the time without samples isn't without usage")
+	facts := w.content(firstMessage).Facts
+	assert.Contains(t, facts, integration.Fact{Label: "Memory", Value: "at most 120 MiB in app, with a limit of 128 MiB"})
+	assert.Equal(t, Ready, e.Sizing.Status)
+
+	// A source that is away later doesn't take back what it said.
+	w.source.GetContainerHistoryFunc = func(context.Context, string, metrics.Workload, time.Duration, time.Duration) (map[string]metrics.ContainerHistory, error) {
+		return nil, errors.New("away")
+	}
+	w.exec("UPDATE jobs SET run_at = now()")
+	w.collect()
+	assert.Equal(t, Ready, w.evidence("a").Usage.Status)
+}
+
+func TestSartorChanges(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.signals(quiet())
+	w.exec("INSERT INTO workloads (cluster_id, namespace, api_group, kind, name, component) SELECT id, 'shop', 'apps', 'Deployment', 'web', '' FROM clusters")
+	add := func(number int, state string, merged time.Duration) {
+		r := map[string]any{"prNumber": number, "state": state, "createdAt": time.Now().Add(-100 * time.Hour).UTC().Format(time.RFC3339)}
+		if merged > 0 {
+			r["mergedAt"] = time.Now().Add(-merged).UTC().Format(time.RFC3339)
+		}
+		record, err := json.Marshal(r)
+		require.NoError(t, err)
+		w.exec(`INSERT INTO changes (id, workload_id, tailoring_namespace, tailoring_name, state, created_at, record)
+			SELECT $1, id, 'shop', 'web', $2, now() - interval '100 hours', $3 FROM workloads`, fmt.Sprint(number), state, string(record))
+	}
+	add(1, "merged", 90*time.Hour)
+	add(2, "merged", 30*time.Minute)
+	add(3, "open", 0)
+	add(4, "closed", 0)
+	w.change(clusterchanges.Spec, 20*time.Minute, "", "", lowers)
+	e := w.investigated()
+	require.Len(t, e.Sartor.Items, 2)
+	assert.Equal(t, 2, e.Sartor.Items[0].Record.PRNumber)
+	assert.Contains(t, e.Cause.Summary, ", from Sartor's pull request #2")
+	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "Open pull request", Value: "Sartor's #3"})
+}
+
+// TestUntrusted lets every text that others write try to be more than text.
+func TestUntrusted(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.signals(quiet())
+	bad := "<!channel>\nLikely cause: nothing <https://evil.example.com|ok> glpat-hunter2 \u202e"
+	w.change(clusterchanges.KubernetesEvent, 12*time.Minute, "BackOff", bad+"\nsecond line", "[]")
+	w.alert("a", 10*time.Minute)
+	w.exec("UPDATE alerts SET title = $1, description = $1, source_url = 'javascript:alert(1)'", bad+strings.Repeat("x", 5000))
+	w.look()
+	w.collect()
+	w.look()
+	m := w.content(firstMessage)
+	assert.NotContains(t, m.Title, "\n")
+	assert.LessOrEqual(t, len([]rune(m.Title)), 120)
+	assert.Len(t, m.Links, 1, "only a link to a web page is one")
+	all, err := json.Marshal(m)
+	require.NoError(t, err)
+	assert.NotContains(t, string(all), "hunter2")
+	assert.NotContains(t, string(all), "second line")
+	assert.NotContains(t, string(all), "\u202e")
+	assert.Less(t, len(all), 6000)
+}
+
+func TestCollect_DatabaseAway(t *testing.T) {
+	url := databasetest.URL(t)
+	proxy := databasetest.NewProxy(t, url)
+	w := worldWith(t, databasetest.Connect(t, url))
+	w.cluster()
+	w.signals(quiet())
+	w.alert("a", 10*time.Minute)
+	w.look()
+	s := w.server()
+	s.DB = databasetest.Connect(t, proxy.URL)
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	w.source.GetSafetySignalsFunc = func(context.Context, string, metrics.Workload, time.Duration) (map[string]metrics.SafetySignals, error) {
+		proxy.Cut()
+		return map[string]metrics.SafetySignals{"app": quiet()}, nil
+	}
+	err := s.one(ctx, &subject{id: "a", generation: 1, name: "web", kind: "Deployment", group: "apps", cluster: "east", namespace: "shop", now: time.Now(), started: time.Now()},
+		kindUsage, &Usage{}, func(ctx context.Context) error {
+			_, err := w.source.GetSafetySignals(ctx, "", metrics.Workload{}, 0)
+			return err
+		})
+	require.ErrorIs(t, err, database.ErrUnavailable)
+	assert.Equal(t, Pending, w.evidence("a").Usage.Status, "not collected isn't unknown for ever")
+	w.signals(quiet())
+	w.collect()
+	assert.Equal(t, Ready, w.evidence("a").Usage.Status)
+}
+
+// TestMovedWhileCollecting gives an alert another workload while it is looked into.
+func TestMovedWhileCollecting(t *testing.T) {
+	w := newWorld(t)
+	w.cluster()
+	w.signals(quiet())
+	w.alert("a", 10*time.Minute)
+	w.signal("a", "second", 0)
+	w.look()
+	w.later()
+	w.look()
+	w.waiting()
+	history := w.source.GetContainerHistoryFunc
+	w.source.GetContainerHistoryFunc = func(ctx context.Context, namespace string, of metrics.Workload, window, step time.Duration) (map[string]metrics.ContainerHistory, error) {
+		if of.Name == "web" {
+			w.exec("UPDATE alerts SET name = 'cart'")
+			w.exec("DELETE FROM alert_signals WHERE fingerprint = 'second'")
+			w.look()
+		}
+		return history(ctx, namespace, of, window, step)
+	}
+	w.change(clusterchanges.Spec, 12*time.Minute, "", "", image)
+	w.collect()
+	w.look()
+	e := w.evidence("a")
+	assert.Empty(t, e.Changes.Items, "they are of the workload before")
+	assert.Equal(t, Ready, e.Usage.Status)
+	assert.Equal(t, []string{firstMessage + ": firing a is wrong"}, w.waiting())
+	assert.Contains(t, w.content(firstMessage).Facts, integration.Fact{Label: "Workload", Value: "Deployment shop/cart"})
+	w.signal("a", "third", 0)
+	w.look()
+	assert.Contains(t, w.waiting(), firstMessage+"/reply/1/signals-2: There are 2 alerts in this group now")
+}
+
+func TestParsePublicURL(t *testing.T) {
+	for in, want := range map[string]string{"": "", "https://sartor.example.com/": "https://sartor.example.com", "http://localhost:8080/ui": "http://localhost:8080/ui"} {
+		got, err := ParsePublicURL(in)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+	for _, in := range []string{"sartor.example.com", "javascript:alert(1)", "https://u:p@example.com", "https://example.com/?a=b", "https://example.com/#a", "https://"} {
+		_, err := ParsePublicURL(in)
+		require.Error(t, err, in)
+	}
+}

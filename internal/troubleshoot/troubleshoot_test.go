@@ -120,10 +120,11 @@ func (w *world) number(sql string, args ...any) (n int) {
 }
 
 // cluster adds one whose agent records changes.
-func (w *world) cluster(name string) {
+func (w *world) cluster() {
+	const name = "east"
 	w.Helper()
 	w.exec("INSERT INTO clusters (name) VALUES ($1) ON CONFLICT DO NOTHING", name)
-	w.exec(`INSERT INTO agents (cluster_id, created_by) SELECT id, '{}' FROM clusters WHERE name = $1`, name)
+	w.exec(`INSERT INTO agents (cluster_id, created_by, registered_at, last_seen_at, capabilities) SELECT id, '{}', now(), now(), ARRAY['recorder.changes/v1'] FROM clusters WHERE name = $1`, name)
 	w.exec("INSERT INTO recorders (cluster_id, recording_since) SELECT id, now() - interval '1 day' FROM clusters WHERE name = $1", name)
 }
 
@@ -225,9 +226,8 @@ func (w *world) evidence(id string) *Evidence {
 	return e
 }
 
-func (w *world) change(kind clusterchanges.Kind, ago time.Duration, reason, message, fields string) string {
+func (w *world) change(kind clusterchanges.Kind, ago time.Duration, reason, message, fields string) {
 	w.Helper()
-	id := uuid.NewString()
 	object := "Deployment"
 	if kind == clusterchanges.KubernetesEvent {
 		object = "Pod"
@@ -235,15 +235,14 @@ func (w *world) change(kind clusterchanges.Kind, ago time.Duration, reason, mess
 	w.exec(`INSERT INTO cluster_changes (cluster_id, change_id, at, kind, object_group, object_kind, object_namespace, object_name,
 			workload_group, workload_kind, workload_name, reason, message, fields)
 		SELECT id, $1, now() - $2::interval, $3, 'apps', $4, 'shop', 'web', 'apps', 'Deployment', 'web', $5, $6, $7::jsonb FROM clusters WHERE name = 'east'`,
-		id, ago, string(kind), object, reason, message, fields)
-	return id
+		uuid.NewString(), ago, string(kind), object, reason, message, fields)
 }
 
 const firstMessage = "alert/a/threads/"
 
 func TestRouter(t *testing.T) {
 	w := newWorld(t)
-	w.cluster("east")
+	w.cluster()
 	w.alert("a", time.Minute)
 	w.look()
 	assert.Empty(t, w.waiting(), "it waits for the evidence")
@@ -286,7 +285,7 @@ func TestRouter(t *testing.T) {
 
 func TestRouter_WithoutEvidence(t *testing.T) {
 	w := newWorld(t)
-	w.cluster("east")
+	w.cluster()
 	w.alert("a", time.Minute)
 	w.look()
 	w.later()
@@ -303,7 +302,7 @@ func TestRouter_WithoutEvidence(t *testing.T) {
 
 func TestRouter_WithoutWorkload(t *testing.T) {
 	w := newWorld(t)
-	w.cluster("east")
+	w.cluster()
 	w.alert("a", time.Minute, "cluster_id = NULL, namespace = '', api_group = '', kind = '', name = '', unmatched = 'No workload found in labels: alertname'")
 	w.look()
 	assert.Equal(t, []string{firstMessage + ": firing a is wrong"}, w.waiting(), "there is nothing to wait for")
@@ -327,18 +326,28 @@ func TestRouter_WithoutWorkload(t *testing.T) {
 
 func TestRouter_OldNews(t *testing.T) {
 	w := newWorld(t)
-	w.cluster("east")
+	w.cluster()
 	w.alert("old", 3*time.Hour, "state = 'resolved', ended_at = now() - interval '1 hour'")
 	w.alert("short", 3*time.Minute, "state = 'resolved', ended_at = now() - interval '1 minute'")
 	w.look()
 	w.later()
 	w.look()
 	assert.Equal(t, []string{"alert/short/threads/: resolved short is wrong"}, w.waiting())
+	w.collect()
+	w.look()
+	w.waiting()
+	assert.Zero(t, w.number("SELECT count(*) FROM alert_notices WHERE alert_id = 'old'"))
+	assert.Equal(t, Ready, w.evidence("old").Changes.Status, "who looks it up can still read what happened")
+
+	w.alert("ancient", 50*time.Hour, "state = 'resolved', ended_at = now() - interval '49 hours'")
+	w.look()
+	assert.Equal(t, NotRecorded, w.evidence("ancient").Changes.Status)
+	assert.True(t, w.evidence("ancient").Complete)
 }
 
 func TestRouter_Lost(t *testing.T) {
 	w := newWorld(t)
-	w.cluster("east")
+	w.cluster()
 	w.alert("a", time.Hour)
 	w.look()
 	w.later()
@@ -352,7 +361,7 @@ func TestRouter_Lost(t *testing.T) {
 
 func TestRouter_Plain(t *testing.T) {
 	w := newWorld(t)
-	w.cluster("east")
+	w.cluster()
 	w.route("r", 1, Content{Destinations: []Destination{{Integration: "plain", Channel: "ops"}}})
 	const key = "alert/a/plain/ops"
 	w.alert("a", time.Minute)
@@ -378,7 +387,7 @@ func (w *world) route(name string, position int32, c Content) {
 
 func TestRouter_Routes(t *testing.T) {
 	w := newWorld(t)
-	w.cluster("east")
+	w.cluster()
 	to := func(channel string) []Destination { return []Destination{{Integration: "threads", Channel: channel}} }
 	w.route("nothing", 1, Content{Match: Match{Namespaces: []string{"test"}}})
 	w.route("payments", 2, Content{Match: Match{Labels: map[string]string{"team": "payments"}, Severities: []string{"critical"}}, Destinations: to("payments"), Continue: true})
@@ -409,7 +418,7 @@ func TestRouter_Routes(t *testing.T) {
 
 func TestRouter_Storm(t *testing.T) {
 	w := newWorld(t)
-	w.cluster("east")
+	w.cluster()
 	for i := range 60 {
 		w.alert(fmt.Sprintf("a%02d", i), time.Minute, "severity = CASE WHEN id < 'a50' THEN 'warning' ELSE 'critical' END")
 	}
@@ -453,7 +462,7 @@ func TestRouter_Storm(t *testing.T) {
 // them stop in between.
 func TestRouter_TwoServers(t *testing.T) {
 	w := newWorld(t)
-	w.cluster("east")
+	w.cluster()
 	for i := range 15 {
 		w.alert(fmt.Sprintf("a%02d", i), time.Minute)
 	}
@@ -481,7 +490,7 @@ func TestRouter_DatabaseAway(t *testing.T) {
 	url := databasetest.URL(t)
 	proxy := databasetest.NewProxy(t, url)
 	w := worldWith(t, databasetest.Connect(t, url))
-	w.cluster("east")
+	w.cluster()
 	w.alert("a", time.Minute)
 	db := databasetest.Connect(t, proxy.URL)
 	s := w.server()

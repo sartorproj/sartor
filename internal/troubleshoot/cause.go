@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -75,6 +76,9 @@ const (
 	// throttled is the share of time from which on throttling is worth a mention.
 	throttled = 25.0
 )
+
+// completed is the reason of a rollout that came to its end.
+const completed = "Completed"
 
 // failures are the reasons of warnings that say that pods don't run as they should.
 var failures = map[string]string{
@@ -134,7 +138,7 @@ func assess(a *subject, e *Evidence) Cause {
 func (r *rules) triggers(c *clusterchanges.Change) bool {
 	switch c.Kind {
 	case clusterchanges.Rollout:
-		return c.Reason != "Completed"
+		return c.Reason != completed
 	case clusterchanges.Spec, clusterchanges.Config, clusterchanges.OOMPatch:
 		return true
 	}
@@ -443,7 +447,7 @@ func fieldOf(path string) (container, field string) {
 func describe(c *clusterchanges.Change) string {
 	name := c.Object.Kind + " " + c.Object.Name
 	switch {
-	case c.Kind == clusterchanges.Rollout && c.Reason == "Completed":
+	case c.Kind == clusterchanges.Rollout && c.Reason == completed:
 		return "The rollout of " + name + " was completed"
 	case c.Kind == clusterchanges.Rollout && c.Reason != "Started":
 		return "The rollout of " + name + " doesn't come to an end"
@@ -510,7 +514,14 @@ func firstLine(s string) string {
 	return short(line, 160)
 }
 
+// short also leaves out what can't be seen, or turns the direction of the text around it.
 func short(s string, limit int) string {
+	s = strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, s)
 	if r := []rune(s); len(r) > limit {
 		return string(r[:limit-1]) + "…"
 	}

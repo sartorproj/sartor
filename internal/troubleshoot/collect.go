@@ -232,7 +232,11 @@ func (t *Troubleshooter) changes(ctx context.Context, a *subject, e *Evidence) e
 	if err != nil {
 		return err
 	}
-	q.Kind, q.Name, q.Group, q.Types = "", "", nil, []clusterchanges.Kind{clusterchanges.Config}
+	q.Kind, q.Name, q.Group = "", "", nil
+	if c.Gaps, err = clusterchanges.Gaps(ctx, t.DB, q, "", a.now); err != nil {
+		return err
+	}
+	q.Types = []clusterchanges.Kind{clusterchanges.Config}
 	shared, err := clusterchanges.List(ctx, t.DB, q)
 	if err != nil {
 		return err
@@ -246,9 +250,6 @@ func (t *Troubleshooter) changes(ctx context.Context, a *subject, e *Evidence) e
 		return cmp.Compare(x.At.Sub(a.started).Abs(), y.At.Sub(a.started).Abs())
 	})
 	c.Items = important(list, maxChanges)
-	if c.Gaps, err = clusterchanges.Gaps(ctx, t.DB, []string{a.cluster}, "", nil, since, until, a.now); err != nil {
-		return err
-	}
 	c.Status, c.Message = covered(c.Gaps, len(c.Items) > 0)
 	if len(list) > len(c.Items) && c.Status == Ready {
 		c.Status, c.Message = Partial, fmt.Sprintf("There are %d more changes, which are further from the start", len(list)-len(c.Items))
@@ -269,10 +270,10 @@ func important(list []clusterchanges.Change, limit int) []clusterchanges.Change 
 
 // usedBy reads the message of a changed ConfigMap, "Used by Deployment a, Deployment b and
 // 2 others".
-func usedBy(message, workload string) bool {
+func usedBy(message, name string) bool {
 	names, ok := strings.CutPrefix(message, "Used by ")
 	names, _, _ = strings.Cut(names, " and ")
-	return ok && slices.Contains(strings.Split(names, ", "), workload)
+	return ok && slices.Contains(strings.Split(names, ", "), name)
 }
 
 // covered says how much of the time was recorded.

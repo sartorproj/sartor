@@ -181,7 +181,7 @@ func rank(c *clusterchanges.Change) int {
 	switch {
 	case c.Kind == clusterchanges.KubernetesEvent && failures[c.Reason] == "":
 		return 2
-	case c.Kind == clusterchanges.KubernetesEvent, c.Reason == "Completed":
+	case c.Kind == clusterchanges.KubernetesEvent, c.Reason == completed:
 		return 1
 	}
 	return 0

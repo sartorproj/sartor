@@ -59,3 +59,8 @@ CREATE TABLE alert_notices (
 );
 CREATE INDEX alert_notices_counted ON alert_notices (route, integration, destination, counted_at);
 CREATE INDEX alert_notices_storm ON alert_notices (storm_id) WHERE storm_id IS NOT NULL;
+
+-- Evidence is also collected for clusters without an agent. The jobs that need one are
+-- removed by those who made them.
+ALTER TABLE jobs DROP CONSTRAINT jobs_cluster_id_fkey,
+    ADD CONSTRAINT jobs_cluster_id_fkey FOREIGN KEY (cluster_id) REFERENCES clusters (id) ON DELETE CASCADE;

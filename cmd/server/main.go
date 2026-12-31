@@ -110,7 +110,8 @@ func main() {
 			"is about a workload in this cluster, as one without a cluster.")
 	var publicURL string
 	flag.StringVar(&publicURL, "public-url", "",
-		"The address of the UI, such as https://sartor.example.com, for links in messages about alerts. Without it they have none.")
+		"The address of the UI, such as https://sartor.example.com, for links in messages about alerts. "+
+			"Without it they have none.")
 	discover.bind(flag.CommandLine)
 	var webhooks webhookFlags
 	webhooks.bind(flag.CommandLine)
@@ -215,8 +216,11 @@ func main() {
 			defer close(databaseDone)
 			kinds := messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()
 			kinds = append(kinds, recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(), clusterchanges.Job())
-			watcher := troubleshoot.New(troubleshoot.Sources{Service: apiHandler.Service(), Fleet: analyses, Cluster: clusterName}.Options(troubleshoot.Options{
-				DB: db, Integrations: integrations.Set, PublicURL: publicURL, TargetKinds: targetKinds, Log: setupLog.WithName("alerts"),
+			watcher := troubleshoot.New(troubleshoot.Sources{
+				Service: apiHandler.Service(), Fleet: analyses, Cluster: clusterName,
+			}.Options(troubleshoot.Options{
+				DB: db, Integrations: integrations.Set, PublicURL: publicURL, TargetKinds: targetKinds,
+				Log: setupLog.WithName("alerts"),
 			}))
 			err := useDatabase(background, db, auditLog, agentServer, analyses, watcher, setupLog, kinds...)
 			if err != nil {

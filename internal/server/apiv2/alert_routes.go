@@ -172,7 +172,7 @@ func routeOf(r troubleshoot.Route) AlertRoute {
 		Match: AlertMatch{Receivers: filled(m.Receivers), Clusters: filled(m.Clusters), Namespaces: filled(m.Namespaces)}, Destinations: []MessageDestination{},
 		Revision: r.Revision, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC(), CreatedBy: r.CreatedBy,
 	}
-	var severities []AlertSeverity
+	severities := make([]AlertSeverity, 0, len(m.Severities))
 	for _, s := range m.Severities {
 		severities = append(severities, AlertSeverity(s))
 	}
