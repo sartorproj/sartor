@@ -63,6 +63,8 @@ type Agents interface {
 	Connected(capability string) []string
 	Transport(cluster string, background bool) http.RoundTripper
 	SendStatus(ctx context.Context, cluster string, result *agentv1.TailoringStatus) error
+	// Secure is for clusters with agentlink.CapabilityMark, before a write to Git.
+	Secure(ctx context.Context, cluster string) error
 }
 
 // Options configure a Fleet.
@@ -190,7 +192,14 @@ func (f *Fleet) interval() time.Duration { return cmp.Or(f.Interval, engine.Defa
 // A job is due when its Tailoring was edited or a controller has written its status,
 // and then finds out whether that calls for an analysis.
 func (f *Fleet) syncJobs(ctx context.Context) error {
-	err := f.syncKind(ctx, analysisKind, `
+	_, err := f.DB.Exec(ctx, `UPDATE agents a SET had_controller = true WHERE NOT had_controller AND (
+		EXISTS (SELECT FROM cluster_objects l WHERE l.cluster_id = a.cluster_id AND l.api_group = 'autoscaling.sartorproj.io' AND l.kind = $1)
+		OR EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND p.code = $2))`,
+		agentlink.KindTailoringStatus, clusters.ProblemControllerRunning)
+	if err != nil {
+		return err
+	}
+	err = f.syncKind(ctx, analysisKind, `
 		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
 			encode(o.hash, 'hex') || COALESCE(' ' || encode(l.hash, 'hex'), '') AS version
 		FROM cluster_objects o LEFT JOIN places p ON p.name = o.content->'spec'->'target'->>'cluster'
@@ -203,10 +212,14 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 	}
 	// A paused Tailoring has nothing to do with Git.
 	err = f.syncKind(ctx, trackingKind, `
-		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, o.cluster_id, s.pull_request AS version `+tailoringsFrom+`
-			AND s.pull_request <> '' AND NOT COALESCE((o.content->'spec'->>'paused')::boolean, false)
+		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, o.cluster_id,
+			COALESCE(s.pull_request, '') || CASE WHEN `+uncompared+` THEN ' compare' ELSE '' END AS version `+tailoringsFrom+`
+			AND (s.pull_request <> '' OR `+uncompared+`) AND NOT COALESCE((o.content->'spec'->>'paused')::boolean, false)
 			AND NOT EXISTS (SELECT FROM agent_problems c WHERE c.cluster_id = o.cluster_id AND c.code = $2)`)
 	if err != nil {
+		return err
+	}
+	if err := f.endRestored(ctx); err != nil {
 		return err
 	}
 	// A Tailoring can be missing for a while, for example without a permission of
@@ -240,15 +253,20 @@ func (f *Fleet) syncKind(ctx context.Context, kind, wanted string) error {
 const keepResults = 30 * 24 * time.Hour
 
 // ready returns the clusters whose Tailorings this server can analyze now: what
-// is in them is known and up to date, and their metrics can be read from here.
+// is in them is known and up to date, their metrics can be read from here, and their
+// agents can be prepared for a write to Git.
 func (f *Fleet) ready(ctx context.Context) ([]int64, error) {
 	places, err := f.Clusters.Places(ctx)
 	if err != nil {
 		return nil, err
 	}
 	here := f.Agents.Connected(agentlink.CapabilityPromQL)
+	marking := f.Agents.Connected(agentlink.CapabilityMark)
 	var ids []int64
 	for _, p := range places {
+		if f.WriteToGit && p.CanMark && !slices.Contains(marking, p.Name) {
+			continue
+		}
 		// An agent that can't answer queries would never be ready, so the analysis
 		// says that.
 		if p.Complete && p.Connected && (p.Source == clusters.MetricsCentral || !p.CanQuery || slices.Contains(here, p.Name)) {
@@ -339,6 +357,7 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 		git = &gitLog{fleet: f, results: results, job: history.JobRef{Kind: analysisKind, Key: lease.Key}, home: home.Name}
 	}
 	results.record = f.recorder(home.Name, git)
+	results.recordLeft = f.leftRecorder(home.Name)
 	if err := results.takeOver(ctx, key); err != nil {
 		return err
 	}
@@ -361,6 +380,11 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 			objects = nil
 		}
 		if git != nil {
+			shared, err := f.shared(ctx, home.ID, t, atelier)
+			if err != nil {
+				return nil, run.interrupted.note(ctx, err)
+			}
+			git.shared, run.engine.LikeController = shared, home.HadController && !shared
 			before := t.DeepCopy()
 			git.pause = f.pauseOf(atelier)
 			git.again = func(ctx context.Context) (*engine.Decided, error) {
@@ -389,6 +413,13 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 
 	if git != nil {
 		git.target = run.place.Name
+		agent := run.place
+		if agent.ID == 0 {
+			agent = *home
+		}
+		if agent.CanMark {
+			git.secure = agent.Name
+		}
 		run.engine.EnableGitWriteBack, run.engine.NewGitProvider, run.engine.Secrets = true, f.NewGitProvider, f.Kubernetes
 		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
 	}

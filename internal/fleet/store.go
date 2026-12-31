@@ -64,6 +64,10 @@ type Store struct {
 	// record keeps the history in the transaction that saves a status; nil for not
 	// doing that. analysis tells whether it is the result of one.
 	record func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, analysis bool) error
+	// recordLeft does the same for what a controller has left.
+	recordLeft func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring) error
+	// nowCompared is true when what is saved was compared with Git.
+	nowCompared bool
 }
 
 var _ store.Store = (*Store)(nil)
@@ -233,13 +237,15 @@ func (s *Store) saveOnce(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 			return conflict("the Tailoring was edited")
 		}
 		var revision int64
-		err = tx.QueryRow(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status, pull_request) VALUES ($1, $2, $3, $4, $5, $7)
+		err = tx.QueryRow(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status, pull_request, git_checked_at)
+			VALUES ($1, $2, $3, $4, $5, $7, CASE WHEN $8 THEN now() END)
 			ON CONFLICT (cluster_id, namespace, name) DO UPDATE SET uid = excluded.uid, status = excluded.status, updated_at = now(),
 				pull_request = excluded.pull_request,
 				revision = old.revision + 1, send_after = now(), send_failures = 0,
-				imported = CASE WHEN old.uid = excluded.uid THEN old.imported ELSE '' END
+				imported = CASE WHEN old.uid = excluded.uid THEN old.imported ELSE '' END,
+				git_checked_at = COALESCE(excluded.git_checked_at, CASE WHEN old.uid = excluded.uid THEN old.git_checked_at END)
 			WHERE old.uid <> excluded.uid OR old.revision = $6
-			RETURNING revision`, s.cluster, t.Namespace, t.Name, uid, string(status), readRevision, tracked(t)).Scan(&revision)
+			RETURNING revision`, s.cluster, t.Namespace, t.Name, uid, string(status), readRevision, tracked(t), s.nowCompared).Scan(&revision)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conflict("another result was saved")
 		}

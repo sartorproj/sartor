@@ -93,6 +93,10 @@ type gitLog struct {
 	job     history.JobRef
 	// home is the cluster of the Tailoring, and target that of the workload.
 	home, target string
+	// secure is the cluster whose agent keeps a mark before a write, or empty.
+	secure string
+	// shared is that of engine.Comparison.
+	shared bool
 	// again decides once more, because a policy can change during an analysis.
 	again func(context.Context) (*engine.Decided, error)
 	pause gitPause
@@ -142,7 +146,7 @@ func (g *gitLog) Begin(
 	if g.fleet.Now().Before(until) {
 		return engine.Begun{}, &provider.RateLimitError{ResetAt: until, Err: errors.New("waiting until the Git provider accepts requests again")}
 	}
-	return begun, nil
+	return begun, g.compare(ctx, t, req, begun)
 }
 
 // unavailable says why the cluster of the Tailoring can't be relied on. When the one
@@ -170,11 +174,14 @@ func (g *gitLog) unavailable(ctx context.Context) (string, error) {
 // End implements engine.GitLog.
 func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 	var (
+		found   foundError
 		refused *engine.NotAllowedError
 		limited *provider.RateLimitError
 	)
 	switch {
 	case err == nil:
+	case errors.As(err, &found):
+		return g.fleet.Now()
 	case errors.As(err, &refused):
 		if refused.Reason == engine.ReasonControllerPullRequest {
 			g.wait = &history.Wait{Code: history.WaitController, Message: refused.Message}
@@ -197,18 +204,29 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 // saves its status. g can be nil.
 func (f *Fleet) recorder(cluster string, g *gitLog) func(context.Context, pgx.Tx, *autoscalingv1alpha1.Tailoring, bool) error {
 	return func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, analysis bool) error {
-		err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
-			return history.RecordTailoring(ctx, tx, t, cluster, new(actor.From(ctx)))
-		})
-		if database.Refused(err) {
-			// The status is worth more than its history.
-			f.Log.Error(err, "Could not record the history of a Tailoring", "cluster", cluster, "namespace", t.Namespace, "name", t.Name)
-			err = nil
-		}
+		err := f.recordHistory(ctx, tx, t, cluster, new(actor.From(ctx)))
 		if err != nil || !analysis || g == nil {
 			return err
 		}
 		return history.Settle(ctx, tx, g.job, g.wait)
+	}
+}
+
+func (f *Fleet) recordHistory(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, cluster string, by *actor.Actor) error {
+	err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error { return history.RecordTailoring(ctx, tx, t, cluster, by) })
+	if database.Refused(err) {
+		// The status is worth more than its history.
+		f.Log.Error(err, "Could not record the history of a Tailoring", "cluster", cluster, "namespace", t.Namespace, "name", t.Name)
+		err = nil
+	}
+	return err
+}
+
+// leftRecorder returns what does the same for what a controller has left. Who asked
+// for its changes isn't known.
+func (f *Fleet) leftRecorder(cluster string) func(context.Context, pgx.Tx, *autoscalingv1alpha1.Tailoring) error {
+	return func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring) error {
+		return f.recordHistory(ctx, tx, t, cluster, nil)
 	}
 }
 
@@ -252,6 +270,25 @@ func (f *Fleet) trackPullRequest(ctx context.Context, lease *jobs.Lease) error {
 	}
 	results := NewStore(f.DB, home.ID, nil, f.Own)
 	results.inTx, results.record = lease.InTx, f.recorder(home.Name, nil)
+	results.recordLeft = f.leftRecorder(home.Name)
+	log := f.Log.WithValues("cluster", home.Name, "namespace", key.Namespace, "name", key.Name)
+	if restored, err := f.restored(ctx, home.ID, key); err != nil || restored && home.LeftoverUnread {
+		lease.RunAgainIn(checkEvery)
+		return err
+	} else if restored {
+		if err := results.takeOver(ctx, key); err != nil {
+			return err
+		}
+		var limited *provider.RateLimitError
+		err := f.compareRestored(ctx, results, home, key, log)
+		if errors.As(err, &limited) {
+			lease.RunAgainIn(cmp.Or(f.PRCheckInterval, engine.PRCheckInterval))
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 	t, err := results.Tailoring(ctx, key)
 	if err != nil {
 		return client.IgnoreNotFound(err)
@@ -261,7 +298,7 @@ func (f *Fleet) trackPullRequest(ctx context.Context, lease *jobs.Lease) error {
 		return err
 	}
 	tracker := f.tracker(results, f.pauseOf(atelier))
-	next, err := tracker.Check(ctx, t, f.Log.WithValues("cluster", home.Name, "namespace", t.Namespace, "name", t.Name))
+	next, err := tracker.Check(ctx, t, log)
 	if err != nil {
 		return err
 	}

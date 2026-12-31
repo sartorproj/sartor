@@ -39,9 +39,9 @@ import (
 func (s *Store) takeOver(ctx context.Context, key types.NamespacedName) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		var uid, mark string
-		var left, saved []byte
+		var content, left, saved []byte
 		var revision *int64
-		err := tx.QueryRow(ctx, `SELECT o.content->'metadata'->>'uid', l.content->>'mark', l.content->'status', s.status, s.revision
+		err := tx.QueryRow(ctx, `SELECT o.content, o.content->'metadata'->>'uid', l.content->>'mark', l.content->'status', s.status, s.revision
 			FROM cluster_objects o
 			JOIN cluster_objects l ON l.cluster_id = o.cluster_id AND l.api_group = o.api_group AND l.kind = $5
 				AND l.namespace = o.namespace AND l.name = o.name
@@ -50,7 +50,7 @@ func (s *Store) takeOver(ctx context.Context, key types.NamespacedName) error {
 				AND s.uid = o.content->'metadata'->>'uid'
 			WHERE o.cluster_id = $1 AND o.api_group = $2 AND o.kind = 'Tailoring' AND o.namespace = $3 AND o.name = $4
 				AND s.imported IS DISTINCT FROM l.content->>'mark'`,
-			s.cluster, tailoringResource.Group, key.Namespace, key.Name, agentlink.KindTailoringStatus).Scan(&uid, &mark, &left, &saved, &revision)
+			s.cluster, tailoringResource.Group, key.Namespace, key.Name, agentlink.KindTailoringStatus).Scan(&content, &uid, &mark, &left, &saved, &revision)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -68,20 +68,29 @@ func (s *Store) takeOver(ctx context.Context, key types.NamespacedName) error {
 			}
 			status = merge(own, status)
 		}
+		t := &autoscalingv1alpha1.Tailoring{}
+		if err := json.Unmarshal(content, t); err != nil {
+			return fmt.Errorf("the Tailoring %s can't be read: %w", key, err)
+		}
+		t.Status = status
 		merged, err := json.Marshal(status)
 		if err != nil {
 			return err
 		}
 		// Only the holder of the lease gets here, but others can save the state of a
 		// pull request. Then the next attempt merges with that.
-		tag, err := tx.Exec(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status, imported) VALUES ($1, $2, $3, $4, $5, $6)
+		tag, err := tx.Exec(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status, imported, pull_request)
+			VALUES ($1, $2, $3, $4, $5, $6, $8)
 			ON CONFLICT (cluster_id, namespace, name) DO UPDATE SET uid = excluded.uid, status = excluded.status, imported = excluded.imported,
-				updated_at = now(), revision = old.revision + 1, send_after = now(), send_failures = 0
-			WHERE old.uid <> excluded.uid OR old.revision = $7`, s.cluster, key.Namespace, key.Name, uid, string(merged), mark, revision)
+				pull_request = excluded.pull_request, git_checked_at = NULL, updated_at = now(), revision = old.revision + 1, send_after = now(), send_failures = 0
+			WHERE old.uid <> excluded.uid OR old.revision = $7`, s.cluster, key.Namespace, key.Name, uid, string(merged), mark, revision, tracked(t))
 		if err == nil && tag.RowsAffected() == 0 {
 			return errors.New("the result was changed while that of the controller was taken over")
 		}
-		return err
+		if err != nil || s.recordLeft == nil {
+			return err
+		}
+		return s.recordLeft(ctx, tx, t)
 	})
 }
 

@@ -25,8 +25,8 @@ import (
 
 // Secure has to be called before something is done for a cluster that can't be
 // repeated, such as opening a pull request. The agent then keeps a mark that an
-// older copy of the database doesn't have. It fails with clusters.ErrRestored when
-// this is such a copy.
+// older copy of the database doesn't have. If this is
+// such a copy, everything for the cluster has to be compared with Git afterwards.
 func (h *Hub) Secure(ctx context.Context, cluster string) error {
 	s, err := h.session(cluster, agentlink.CapabilityMark)
 	if err != nil {

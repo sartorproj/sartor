@@ -284,14 +284,14 @@ func (p faulty) GetFileContent(ctx context.Context, repository, path, ref string
 	return p.Provider.GetFileContent(ctx, repository, path, ref)
 }
 
-// TestGit_ControllerPullRequest has one that a controller opened before the server took over.
+// TestGit_ControllerPullRequest has one that a controller opened, for this workload or
+// that of the same name in another cluster.
 func TestGit_ControllerPullRequest(t *testing.T) {
 	f := newFixture(t)
 	git := f.git()
-	require.NoError(t, git.CreateBranch(t.Context(), "", "sartor/payments/api", "main"))
-	_, err := git.CreatePullRequest(t.Context(), provider.CreatePRRequest{HeadBranch: "sartor/payments/api", BaseBranch: "main"})
-	require.NoError(t, err)
+	openedOn(t, git, controllerBranch)
 	east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+	f.cluster("west", nil, written("api", "west.yaml"))
 	server := f.server(f.db)
 	f.sync(server)
 	stop := f.analyze(server)

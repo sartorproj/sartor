@@ -130,10 +130,9 @@ func TestAgent_RestoredDatabase(t *testing.T) {
 	// The agent stays connected while the database is replaced.
 	_, err := s.db.Exec(t.Context(), "DELETE FROM agent_marks WHERE mark = $1", second)
 	require.NoError(t, err)
-	require.ErrorIs(t, secure(), clusters.ErrRestored)
-	require.ErrorIs(t, secure(), clusters.ErrRestored, "until everything was compared")
+	require.NoError(t, secure())
 	assert.True(t, restored())
-	assert.Equal(t, second, string(c.secret().Data[secretMark]))
+	assert.NotEqual(t, second, string(c.secret().Data[secretMark]))
 
 	_, err = s.db.Exec(t.Context(), "DELETE FROM agent_problems")
 	require.NoError(t, err)

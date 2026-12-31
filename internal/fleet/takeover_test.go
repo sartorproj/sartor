@@ -109,6 +109,8 @@ func TestFleet_TakesOver(t *testing.T) {
 	f.sync(two)
 	f.eventually(func() bool { return f.count("jobs WHERE run_at > now() AND leased_until IS NULL") == 1 }, "the job is done")
 	assert.EqualValues(t, 1, f.revision("api"))
+	assert.Equal(t, 1, f.count("changes WHERE requested_by IS NULL"))
+	assert.Equal(t, 1, f.count("recommendation_points"))
 	assert.NotNil(t, f.status(east, "api").LastAnalysis)
 	stop()
 	stopTwo()

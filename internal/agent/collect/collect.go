@@ -54,7 +54,7 @@ const (
 	CapabilityFlux         = "collector.flux/v1"
 	// CapabilityTailoringStatus is what a controller has left in the status.
 	CapabilityTailoringStatus = "collector.tailoring-status/v1"
-	CapabilityNamespace    = "collector.namespace/v1"
+	CapabilityNamespace       = "collector.namespace/v1"
 )
 
 // Capabilities are all of them.

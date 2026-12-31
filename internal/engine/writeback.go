@@ -168,10 +168,18 @@ func (e *Engine) prepareWriteBack(
 		return writeback.Request{}, writeback.Plan{}, fmt.Errorf("the last analysis is of %s, not of %s",
 			tailoring.Status.ObservedTarget, tailoring.TargetIdentity())
 	}
-	req, err := buildWriteBackRequest(tailoring, atelier, e.ClusterName)
+	cluster, open := e.ClusterName, ""
+	if e.GitLog != nil {
+		open = openBranch(tailoring, atelier)
+	}
+	if e.LikeController && (open == "" || open == controllerBranch(tailoring, atelier)) {
+		cluster = ""
+	}
+	req, err := buildWriteBackRequest(tailoring, atelier, cluster)
 	if err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
 	}
+	req.Branch = cmp.Or(open, req.Branch)
 
 	if req.Definition, err = e.targetDefinition(tailoring.TargetIdentity()); err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
@@ -220,6 +228,21 @@ func (e *Engine) prepareWriteBack(
 	req.Undetected = undetectedThrottling(tailoring, plan)
 	req.Body = buildPRBody(tailoring, plan, req.TargetName(), req.Provider)
 	return req, plan, nil
+}
+
+// openBranch returns the branch of the open pull request of the Tailoring, or "". It
+// isn't the one for new pull requests when a controller has opened it.
+func openBranch(t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) string {
+	s := &t.Status
+	if s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen {
+		return ""
+	}
+	if c := findChange(s.Changes, s.PRNumber, s.PRUrl); c != nil {
+		if c.Provider != "" && c.Provider != string(atelier.Spec.GitProvider.Type) || c.Target != nil && !SameTarget(c.Target, new(t.TargetIdentity())) {
+			return ""
+		}
+	}
+	return s.BranchName
 }
 
 // targetDefinition returns how to change the target's resource, nil for a
