@@ -61,20 +61,37 @@ type Findings struct {
 	// Tasks is true for a Stage whose steps are partly in a PromotionTask. Only its
 	// promotions have all of them.
 	Tasks bool `json:"tasks,omitempty"`
+	// MoreWrites and MoreApplications are true if some are missing, because there are too
+	// many or because only Kargo knows which ones they are.
+	MoreWrites       bool `json:"moreWrites,omitempty"`
+	MoreApplications bool `json:"moreApplications,omitempty"`
+}
+
+// Incomplete tells whether the steps can change more than what is in f.
+func (f *Findings) Incomplete() bool {
+	return f.MoreWrites || f.MoreApplications || slices.ContainsFunc(f.Writes, func(w Write) bool { return w.Path == "" || w.BranchUnknown })
 }
 
 // Write is a file or folder in Git that Kargo changes.
 type Write struct {
 	// Repository has no credentials.
 	Repository string `json:"repository"`
-	// Branch is empty for the default one.
-	Branch string `json:"branch,omitempty"`
+	// Branch is empty for the default one, and when BranchUnknown is true.
+	Branch        string `json:"branch,omitempty"`
+	BranchUnknown bool   `json:"branchUnknown,omitempty"`
 	// Path is a file, a folder or RootPath, or empty when it isn't known.
 	Path string `json:"path,omitempty"`
 	// Overwrites is true if a change of resources there is lost: Kargo replaces the
 	// files, or sets resources itself. Otherwise it changes other values of the newest
 	// version, such as an image.
 	Overwrites bool `json:"overwrites,omitempty"`
+	// Key is the setting of resources that is overwritten, such as
+	// "app.resources.limits.cpu", or empty for all that is in the file.
+	Key string `json:"key,omitempty"`
+	// Merged is true if files stay in a folder at Path that the step doesn't bring.
+	Merged bool `json:"merged,omitempty"`
+	// Maybe is true if a condition decides whether the step runs.
+	Maybe bool `json:"maybe,omitempty"`
 	// Unknown is true if Sartor can't tell what changes there, or whether anything does.
 	Unknown bool `json:"unknown,omitempty"`
 }
@@ -86,8 +103,14 @@ type Application struct {
 	Name      string `json:"name"`
 }
 
-// expression is one of those that can be evaluated without Kargo.
-var expression = regexp.MustCompile(`\$\{\{\s*(vars|ctx)\.(\w+)\s*\}\}`)
+var (
+	// expression is one of those that can be evaluated without Kargo.
+	expression = regexp.MustCompile(`\$\{\{\s*(vars|ctx)(?:\.(\w+)|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*\}\}`)
+	// always is a condition that is met unless the promotion fails before.
+	always = regexp.MustCompile(`^\s*\$\{\{\s*(always|success)\(\)\s*\}\}\s*$`)
+	// ofPromotion is in what is different for each promotion.
+	ofPromotion = regexp.MustCompile(`\bctx(\.promotion\b|\[\s*['"]promotion['"])`)
+)
 
 const expressionStart = "${{"
 
@@ -100,7 +123,7 @@ func resolve(v any, vars map[string]string) (string, bool) {
 	}
 	s = expression.ReplaceAllStringFunc(s, func(e string) string {
 		m := expression.FindStringSubmatch(e)
-		if v, ok := vars[m[1]+"."+m[2]]; ok {
+		if v, ok := vars[m[1]+"."+m[2]+m[3]+m[4]]; ok {
 			return v
 		}
 		return e
@@ -147,6 +170,8 @@ func (s Steps) Read() Findings {
 		}
 		uses, _ := item["uses"].(string)
 		config, _ := item["config"].(map[string]any)
+		condition, _ := item["if"].(string)
+		r.maybe = item["if"] != nil && condition != "" && !always.MatchString(condition)
 		r.vars = maps.Clone(vars)
 		define(r.vars, item["vars"])
 		r.step(uses, config)
@@ -159,7 +184,9 @@ func (s Steps) Read() Findings {
 	// A step that Sartor doesn't know can also push. Sorted, for the same hash each time.
 	for _, folder := range slices.Sorted(maps.Keys(r.trees)) {
 		if t := r.trees[folder]; t.custom && len(t.writes) > 0 {
-			r.found.add(push{tree: tree{repository: t.repository, branch: t.branch, writes: []Write{{Unknown: true}}}})
+			p := push{tree: *t}
+			p.writes = []Write{{Unknown: true}}
+			r.found.add(p)
 		}
 	}
 	r.found.Compact()
@@ -168,11 +195,15 @@ func (s Steps) Read() Findings {
 
 // tree is a branch that was checked out into a folder.
 type tree struct {
+	// repository is empty if it isn't known.
 	repository, branch string
+	branchUnknown      bool
 	// writes are those that aren't pushed yet. They have only a path so far.
 	writes []Write
 	// custom is true if a step that Sartor doesn't know ran after the checkout.
 	custom bool
+	// maybe is true if a condition decides whether this happens.
+	maybe bool
 }
 
 // push is one to a branch, which a pull request can take to another one.
@@ -187,6 +218,8 @@ type reader struct {
 	vars   map[string]string
 	trees  map[string]*tree
 	pushed []push
+	// maybe is true for a step that only runs under a condition.
+	maybe bool
 }
 
 func (r *reader) step(uses string, config map[string]any) {
@@ -195,14 +228,16 @@ func (r *reader) step(uses string, config map[string]any) {
 		r.clone(config)
 	case "kustomize-set-image", "helm-update-chart":
 		r.write(config["path"], Write{})
-	case "yaml-update", "json-update", "toml-update":
-		r.write(config["path"], r.updates(config["updates"]))
+	case "yaml-update", "json-update", "toml-update", "hcl-update":
+		for _, w := range r.updates(config["updates"]) {
+			r.write(config["path"], w)
+		}
 	case "yaml-merge":
 		// What the other files have wins, and only Kargo knows that.
-		itself := contains(config["inFiles"], config["outFile"])
+		itself := r.contains(config["inFiles"], config["outFile"])
 		r.write(config["outFile"], Write{Overwrites: !itself, Unknown: itself})
 	case "copy", "helm-template", "kustomize-build", "http-download", "oci-download", "untar":
-		r.write(config["outPath"], Write{Overwrites: true})
+		r.write(config["outPath"], Write{Overwrites: true, Merged: true})
 	case "file-write", "git-clear":
 		r.write(config["path"], Write{Overwrites: true})
 	case "delete":
@@ -213,14 +248,23 @@ func (r *reader) step(uses string, config map[string]any) {
 		r.pullRequest(config)
 	case "argocd-update", "argocd-wait":
 		r.applications(config)
-	case "compose-output", "fail", "git-commit", "git-merge-pr", "git-tag", "git-wait-for-pr", "http", "json-parse",
-		"oci-push", "set-freight-alias", "set-metadata", "tar", "toml-parse", "yaml-parse":
+	case "compose-output", "fail", "get-user-input", "gh-create-issue", "gh-issue-add-comment", "gh-issue-delete-comment",
+		"gh-issue-update-comment", "gh-search-issues", "gh-update-issue", "gh-wait-for-issue-state", "gha-dispatch-workflow",
+		"gha-wait-for-workflow", "git-commit", "git-merge-pr", "git-tag", "git-wait-for-pr", "http", "jfrog-evidence", "jira",
+		"json-parse", "oci-push", "record-audit-event", "send-message", "set-freight-alias", "set-metadata", "snow-create",
+		"snow-delete", "snow-query-records", "snow-update", "snow-wait-for-condition", "tar", "toml-parse", "wait-for-approval",
+		"yaml-parse":
 		// They change nothing in a file of a repository.
 	default:
-		for _, t := range r.trees {
-			t.custom = true
-			t.writes = append(t.writes, Write{Unknown: true})
-		}
+		r.unknown()
+	}
+}
+
+// unknown notes that anything can have changed in what is checked out.
+func (r *reader) unknown() {
+	for _, t := range r.trees {
+		t.custom = true
+		t.writes = append(t.writes, Write{Unknown: true})
 	}
 }
 
@@ -235,17 +279,19 @@ func (r *reader) clone(config map[string]any) {
 		c, _ := c.(map[string]any)
 		folder, ok := resolve(c["path"], r.vars)
 		if !ok {
+			r.found.MoreWrites = true
 			continue
 		}
-		branch, known := "", true
+		// What is at a tag or commit isn't on a branch.
+		branch, known := "", !filled(c["tag"]) && !filled(c["commit"])
 		if c["branch"] != nil {
 			branch, known = resolve(c["branch"], r.vars)
 		}
-		// Another one in the same folder takes the place of the first.
-		delete(r.trees, clean(folder))
-		if repository != "" && known {
-			r.trees[clean(folder)] = &tree{repository: repository, branch: branch}
+		if !known {
+			branch = ""
 		}
+		// Another one in the same folder takes the place of the first.
+		r.trees[clean(folder)] = &tree{repository: repository, branch: branch, branchUnknown: !known, maybe: r.maybe}
 	}
 }
 
@@ -267,15 +313,15 @@ func (r *reader) treeOf(p string) (*tree, string) {
 
 // write adds what a step does with the file or folder.
 func (r *reader) write(to any, w Write) {
+	w.Maybe = r.maybe
 	p, ok := resolve(to, r.vars)
-	if !ok {
+	if !ok && p != "" {
 		// The tree can still be known, from what comes before the first expression.
-		before, _, found := strings.Cut(p, expressionStart)
-		if !found {
-			return
-		}
+		before, _, _ := strings.Cut(p, expressionStart)
 		if t, _ := r.treeOf(path.Dir(before + "x")); t != nil {
-			t.writes = append(t.writes, Write{})
+			t.writes = append(t.writes, Write{Maybe: r.maybe})
+		} else {
+			r.found.MoreWrites = r.found.MoreWrites || len(r.trees) > 0
 		}
 		return
 	}
@@ -304,42 +350,68 @@ func (r *reader) remove(config map[string]any) {
 }
 
 func (r *reader) push(config map[string]any) {
+	if filled(config["tag"]) {
+		return
+	}
 	folder, ok := resolve(config["path"], r.vars)
 	if !ok {
+		r.unknown()
 		return
 	}
 	t, _ := r.treeOf(folder)
-	if t == nil || filled(config["tag"]) {
+	if t == nil {
 		return
 	}
 	p := push{tree: *t}
-	t.writes = nil
+	p.maybe = p.maybe || r.maybe
+	if !r.maybe {
+		t.writes = nil // Otherwise a later push can have them too.
+	}
 	if generate, _ := config["generateTargetBranch"].(bool); generate {
 		p.private = true
 	} else if filled(config["targetBranch"]) {
+		p.target(resolve(config["targetBranch"], r.vars))
 		// A name that depends on the promotion is like a generated one.
-		p.branch, ok = resolve(config["targetBranch"], r.vars)
-		p.private = !ok
+		p.private = p.branchUnknown && ofPromotion.MatchString(config["targetBranch"].(string))
 	}
 	r.pushed = append(r.pushed, p)
+}
+
+// target sets the branch that gets the changes.
+func (p *push) target(branch string, known bool) {
+	if !known {
+		branch = ""
+	}
+	p.branch, p.branchUnknown = branch, !known
 }
 
 // pullRequest finds the push that a pull request is for.
 func (r *reader) pullRequest(config map[string]any) {
 	address, ok := resolve(config["repoURL"], r.vars)
-	target, known := resolve(config["targetBranch"], r.vars)
-	if !ok || !known {
-		return
-	}
-	repository := redact.RepoURL(address)
+	repository := sameForm(redact.RepoURL(address))
 	source, named := resolve(config["sourceBranch"], r.vars)
 	for i := len(r.pushed) - 1; i >= 0; i-- {
+		p := r.pushed[i]
 		// A source without a name is the output of a push, most likely the last.
-		if p := &r.pushed[i]; p.repository == repository && (p.private || !named || p.branch == source) {
-			p.branch, p.private = target, false
-			return
+		if ok && p.repository != "" && sameForm(p.repository) != repository || !p.private && !p.branchUnknown && named && p.branch != source {
+			continue
 		}
+		p.target(resolve(config["targetBranch"], r.vars))
+		p.private = false
+		if r.maybe {
+			p.maybe = true
+			r.pushed = append(r.pushed, p)
+		} else {
+			r.pushed[i] = p
+		}
+		return
 	}
+}
+
+// sameForm returns the same text for addresses of one repository that differ only in
+// letter case and in how they end.
+func sameForm(repository string) string {
+	return strings.TrimSuffix(strings.TrimRight(strings.ToLower(repository), "/"), ".git")
 }
 
 func (r *reader) applications(config map[string]any) {
@@ -347,12 +419,11 @@ func (r *reader) applications(config map[string]any) {
 	for _, a := range apps {
 		a, _ := a.(map[string]any)
 		name, ok := resolve(a["name"], r.vars)
-		if !ok || name == "" {
-			continue // A selector of labels, or a name from an earlier step.
-		}
-		namespace, _ := resolve(a["namespace"], r.vars)
-		if strings.Contains(namespace, expressionStart) {
-			namespace = ""
+		namespace, known := resolve(a["namespace"], r.vars)
+		// It can also be a selector of labels, or a name from an earlier step.
+		if !ok || name == "" || !known && a["namespace"] != nil || r.maybe {
+			r.found.MoreApplications = true
+			continue
 		}
 		r.found.Applications = append(r.found.Applications, Application{Namespace: namespace, Name: name})
 	}
@@ -360,11 +431,14 @@ func (r *reader) applications(config map[string]any) {
 
 // add adds what was pushed.
 func (f *Findings) add(p push) {
+	if p.repository == "" {
+		f.MoreWrites = f.MoreWrites || len(p.writes) > 0
+		return
+	}
 	for _, w := range p.writes {
-		w.Repository, w.Branch = p.repository, p.branch
+		w.Repository, w.Branch, w.BranchUnknown, w.Maybe = p.repository, p.branch, p.branchUnknown, w.Maybe || p.maybe
 		f.Writes = append(f.Writes, w)
 	}
-	f.Writes = compact(f.Writes)
 }
 
 // Applied adds the Applications in the annotation of a Stage.
@@ -380,19 +454,43 @@ func (f *Findings) Applied(annotation string) {
 			f.Applications = append(f.Applications, a)
 		}
 	}
-	f.Applications = compact(f.Applications)
+	f.Compact()
 }
 
-// Compact removes what is there twice.
+// Compact removes what is there twice, and what is too much.
 func (f *Findings) Compact() {
-	f.Writes, f.Applications = compact(f.Writes), compact(f.Applications)
+	f.Applications = unique(f.Applications)
+	if len(f.Applications) > maxFindings {
+		f.Applications, f.MoreApplications = f.Applications[:maxFindings], true
+	}
+	f.Writes = unique(f.Writes)
+	if len(f.Writes) <= maxFindings {
+		return
+	}
+	f.MoreWrites = true
+	// The branches that lose some get a place at the end, which says so.
+	branch := func(w Write) Write {
+		return Write{Repository: w.Repository, Branch: w.Branch, BranchUnknown: w.BranchUnknown, Unknown: true}
+	}
+	branches := map[Write]bool{}
+	for _, w := range f.Writes {
+		branches[branch(w)] = true
+	}
+	keep := maxFindings - min(len(branches), maxFindings)
+	var lost []Write
+	for _, w := range f.Writes[keep:] {
+		lost = append(lost, branch(w))
+	}
+	lost = unique(lost)
+	f.Writes = append(f.Writes[:keep:keep], lost[:min(len(lost), maxFindings)]...)
 }
 
-// compact removes what is there twice, and what is too much.
-func compact[T comparable](list []T) []T {
+func unique[T comparable](list []T) []T {
 	var out []T
+	seen := make(map[T]bool, len(list))
 	for _, v := range list {
-		if len(out) < maxFindings && !slices.Contains(out, v) {
+		if !seen[v] {
+			seen[v] = true
 			out = append(out, v)
 		}
 	}
@@ -404,23 +502,33 @@ func filled(v any) bool {
 	return ok && s != ""
 }
 
-func contains(list, v any) bool {
+// contains tells whether the file can be one of the list.
+func (r *reader) contains(list, file any) bool {
 	items, _ := list.([]any)
-	s, ok := v.(string)
-	return ok && slices.ContainsFunc(items, func(item any) bool { return item == s })
+	s, _ := resolve(file, r.vars)
+	return slices.ContainsFunc(items, func(item any) bool {
+		p, ok := resolve(item, r.vars)
+		return !ok || clean(p) == clean(s)
+	})
 }
 
-// updates tells whether one has a key such as "app.resources.limits.cpu".
-func (r *reader) updates(list any) Write {
+// updates returns what changes in a file when these settings do.
+func (r *reader) updates(list any) []Write {
 	items, ok := list.([]any)
-	w := Write{Unknown: !ok}
+	if !ok {
+		return []Write{{Unknown: true}}
+	}
+	out := []Write{{}}
 	for _, u := range items {
 		u, _ := u.(map[string]any)
-		key, ok := resolve(u["key"], r.vars)
-		if slices.Contains(strings.Split(key, "."), "resources") {
-			return Write{Overwrites: true}
+		if key, ok := resolve(u["key"], r.vars); !ok {
+			out = append(out, Write{Unknown: true})
+		} else if slices.Contains(strings.Split(key, "."), "resources") {
+			out = append(out, Write{Overwrites: true, Key: key})
 		}
-		w.Unknown = w.Unknown || !ok
 	}
-	return w
+	if len(out) > 1 {
+		out = out[1:]
+	}
+	return out
 }

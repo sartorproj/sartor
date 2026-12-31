@@ -39,6 +39,8 @@ type reduced struct {
 	volatile []string
 	state    any
 	memory   []*agentv1.ContainerMemory
+	// bare leaves out labels and owners, for what nothing looks up by them.
+	bare bool
 }
 
 const (

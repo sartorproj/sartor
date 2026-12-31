@@ -16,6 +16,7 @@ limitations under the License.
 package collect
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -51,6 +52,8 @@ func TestStage(t *testing.T) {
 metadata:
   name: prod
   namespace: shop
+  labels: {owner: hidden}
+  ownerReferences: [{kind: Hidden, name: hidden}]
   annotations:
     kargo.akuity.io/argocd-context: '[{"name": "web", "namespace": "argocd"}]'
     other: hidden
@@ -84,7 +87,7 @@ status:
 	assert.NotContains(t, got, "hidden")
 	assert.JSONEq(t, `{"apiVersion": "kargo.akuity.io/v1alpha1", "kind": "Stage", "metadata": {"name": "prod", "namespace": "shop"},
 		"findings": {"applications": [{"name": "web", "namespace": "argocd"}],
-			"writes": [{"repository": "https://example.com/a.git", "path": "out", "overwrites": true}]},
+			"writes": [{"repository": "https://example.com/a.git", "path": "out", "overwrites": true, "merged": true}]},
 		"status": {"health": {"status": "Healthy"}, "lastPromotion": {"name": "prod.2"}, "currentPromotion": {"name": "prod.3"}, "freight": [
 			{"name": "f1", "images": [{"repoURL": "example.com/web", "tag": "v2", "digest": "sha256:1"}],
 				"commits": [{"repoURL": "https://example.com/a.git", "id": "abc", "branch": "main"}]},
@@ -127,4 +130,16 @@ status: ` + status
 	got = content(t, kargoItem(t, promotion(`{phase: Failed, message: "step \"deploy\" failed: token=hidden refused"}`)))
 	assert.NotContains(t, got, "hidden")
 	assert.Contains(t, got, `step \"deploy\" failed: token=REDACTED`)
+
+	for message, want := range map[string]string{
+		"Promotion terminated by kubernetes:hidden name":                                            "Promotion terminated by somebody",
+		`current operation was initiated by "hidden \"x\" name": waiting for operation to complete`: "current operation was initiated by somebody: waiting for operation to complete",
+		"process terminated by signal 9":                                                            "process terminated by signal 9",
+	} {
+		text, err := json.Marshal(message)
+		require.NoError(t, err)
+		got = content(t, kargoItem(t, promotion(`{phase: Aborted, message: `+string(text)+`}`)))
+		assert.NotContains(t, got, "hidden")
+		assert.Contains(t, got, want)
+	}
 }

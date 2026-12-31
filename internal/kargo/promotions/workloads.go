@@ -47,10 +47,18 @@ type Deployed struct {
 	Applications []kargo.Application
 	// WriteBack is where Sartor changes it, or nil if it doesn't.
 	WriteBack *autoscalingv1alpha1.WriteBackConfig
+	// ArgoCD is true if it is a part of Argo CD itself.
+	ArgoCD bool
 }
 
-// Workloads returns the workloads in the clusters with an agent that Argo CD deploys,
-// and those of the Tailorings. kinds can be nil.
+// partOf is a label. The manifests and the Helm chart of Argo CD set it to argoCD.
+const (
+	partOf = "app.kubernetes.io/part-of"
+	argoCD = "argocd"
+)
+
+// Workloads returns the workloads in the clusters with an agent that Argo CD deploys or
+// consists of, and those of the Tailorings. kinds can be nil.
 func Workloads(
 	ctx context.Context, db *database.DB, kinds *targetkind.Registry, tailorings []autoscalingv1alpha1.Tailoring,
 ) ([]Deployed, error) {
@@ -72,15 +80,17 @@ func Workloads(
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return fmt.Errorf("%s %s/%s in %s: %w", w.Kind, w.Namespace, w.Name, w.Cluster, err)
 		}
-		if apps := applications(owner.Detect(schema.GroupKind{Group: w.Group, Kind: w.Kind}, &m)); apps != nil {
-			seen[w] = true
-			out = append(out, Deployed{Workload: w, Applications: apps})
+		apps := applications(owner.Detect(schema.GroupKind{Group: w.Group, Kind: w.Kind}, &m))
+		if own := m.Labels[partOf] == argoCD; own || apps != nil {
+			seen[w] = apps != nil
+			out = append(out, Deployed{Workload: w, Applications: apps, ArgoCD: own})
 		}
 		return nil
 	}, `SELECT c.name, o.api_group, o.kind, o.namespace, o.name, o.content->'metadata' FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id
 		WHERE (o.api_group, o.kind) IN (SELECT * FROM unnest($1::text[], $2::text[]))
-			AND (o.content->'metadata'->'annotations' ? $3 OR o.content->'metadata'->'labels' ? $4)`,
-		groups, names, owner.ArgoCDTrackingID, owner.ArgoCDInstance)
+			AND (o.content->'metadata'->'annotations' ? $3 OR o.content->'metadata'->'labels' ? $4
+				OR o.content->'metadata'->'labels'->>$5 = $6)`,
+		groups, names, owner.ArgoCDTrackingID, owner.ArgoCDInstance, partOf, argoCD)
 	if err != nil {
 		return nil, fmt.Errorf("reading the workloads of Argo CD: %w", err)
 	}
@@ -125,102 +135,190 @@ func compare(a, b history.Workload) int {
 	)
 }
 
-// Match finds the workloads of the stages: those in the Applications of Argo CD that a
-// stage updates, or else those whose files in Git it changes. atelier can be nil.
-func Match(stages []Stage, workloads []Deployed, atelier *autoscalingv1alpha1.Atelier) {
-	byApplication := map[kargo.Application][]history.Workload{}
-	var written []Deployed
-	for _, w := range workloads {
-		for _, a := range w.Applications {
-			byApplication[a] = append(byApplication[a], w.Workload)
-		}
-		if w.WriteBack != nil && atelier != nil {
-			written = append(written, w)
-		}
-	}
-	for i := range stages {
-		s := &stages[i]
-		found := map[history.Workload]bool{}
-		for _, a := range s.Findings.Applications {
-			// Workloads only tell the namespace of an Application that isn't in that of
-			// Argo CD, and nothing tells which one that is.
-			list := byApplication[a]
-			if len(list) == 0 {
-				list = byApplication[kargo.Application{Name: a.Name}]
-			}
-			for _, w := range inOneCluster(list, s.Cluster) {
-				found[w] = true
-			}
-		}
-		if len(found) == 0 {
-			for _, w := range written {
-				if slices.ContainsFunc(s.Findings.Writes, func(k kargo.Write) bool { return overlaps(k, w.WriteBack, atelier) }) {
-					found[w.Workload] = true
-				}
-			}
-		}
-		s.Workloads = slices.SortedFunc(maps.Keys(found), compare)
-	}
+// Matcher finds the workloads that Kargo changes.
+type Matcher struct {
+	applications map[kargo.Application][]history.Workload
+	// argoCD are the namespaces of Argo CD itself.
+	argoCD map[string]bool
+	// written are the workloads whose files Sartor changes, by repository.
+	written map[string][]Deployed
+	atelier *autoscalingv1alpha1.Atelier
+	// repositories are the names of those that Kargo writes to, by address.
+	repositories map[string]string
 }
 
-// inOneCluster returns the workloads of a single Application. It deploys to one
-// cluster, so others with its name belong to another Argo CD. The one of Kargo is most
-// likely the one that also deploys to the cluster of Kargo. Without that, there is no
-// telling which it is.
-func inOneCluster(list []history.Workload, kargoIn string) []history.Workload {
-	var here []history.Workload
-	several := false
-	for _, w := range list {
-		if w.Cluster == kargoIn {
-			here = append(here, w)
-		}
-		several = several || w.Cluster != list[0].Cluster
+// NewMatcher returns one for these workloads. atelier can be nil.
+func NewMatcher(workloads []Deployed, atelier *autoscalingv1alpha1.Atelier) *Matcher {
+	m := &Matcher{
+		applications: map[kargo.Application][]history.Workload{}, argoCD: map[string]bool{}, written: map[string][]Deployed{},
+		atelier: atelier, repositories: map[string]string{},
 	}
-	if several {
-		return here
+	for _, w := range workloads {
+		if w.ArgoCD {
+			m.argoCD[w.Namespace] = true
+		}
+		for _, a := range w.Applications {
+			m.applications[a] = append(m.applications[a], w.Workload)
+		}
+		if w.WriteBack != nil && atelier != nil {
+			if name := repositoryOf(atelier, w.WriteBack.Repository); name != "" {
+				m.written[name] = append(m.written[name], w)
+			}
+		}
+	}
+	if len(m.argoCD) == 0 {
+		m.argoCD[argoCD] = true // Its default, for one in a cluster without an agent.
+	}
+	return m
+}
+
+// application returns the workloads of an Application, or none if Sartor can't tell.
+func (m *Matcher) application(a kargo.Application) []history.Workload {
+	list := m.applications[a]
+	if m.argoCD[a.Namespace] {
+		// Workloads leave out the namespace of an Application that is in that of Argo CD.
+		list = slices.Concat(list, m.applications[kargo.Application{Name: a.Name}])
+	}
+	// It deploys to one cluster, so others with its name belong to another Argo CD, and
+	// nothing tells which one the controller of Kargo uses.
+	if slices.ContainsFunc(list, func(w history.Workload) bool { return w.Cluster != list[0].Cluster }) {
+		return nil
 	}
 	return list
 }
 
-// overlaps tells whether Kargo writes to a file that Sartor writes to.
-func overlaps(k kargo.Write, w *autoscalingv1alpha1.WriteBackConfig, atelier *autoscalingv1alpha1.Atelier) bool {
-	return k.Path != "" && covers(k.Path, w) && sameBranch(k, w, atelier)
+// files returns the workloads for which Sartor changes a file that is in what Kargo
+// writes to. Only sure ones count, for which it is known that Kargo changes something.
+func (m *Matcher) files(k kargo.Write, sure bool) []history.Workload {
+	if k.Path == "" || sure && (k.Maybe || k.BranchUnknown) {
+		return nil
+	}
+	name, ok := m.repositories[k.Repository]
+	if !ok && m.atelier != nil {
+		name = repositoryOf(m.atelier, k.Repository)
+		m.repositories[k.Repository] = name
+	}
+	var out []history.Workload
+	for _, w := range m.written[name] {
+		if covers(k.Path, w.WriteBack) && (!sure || !k.Merged || isFile(k.Path, w.WriteBack)) && sameBranch(k, w.WriteBack, m.atelier) {
+			out = append(out, w.Workload)
+		}
+	}
+	return out
 }
 
-// sameBranch tells whether Kargo writes to the branch that Sartor writes to.
-func sameBranch(k kargo.Write, w *autoscalingv1alpha1.WriteBackConfig, atelier *autoscalingv1alpha1.Atelier) bool {
-	gp := atelier.Spec.GitProvider
-	normal := func(repository string) (string, bool) {
-		n, err := provider.NormalizeRepository(string(gp.Type), gp.BaseURL, repository)
-		return n, err == nil
+// workloads finds those in the Applications of Argo CD that the steps update, or else
+// those whose files in Git they change.
+func (m *Matcher) workloads(f *kargo.Findings) []history.Workload {
+	found := map[history.Workload]bool{}
+	add := func(list []history.Workload) {
+		for _, w := range list {
+			found[w] = true
+		}
 	}
-	theirs, ok := normal(k.Repository)
-	ours, valid := normal(w.Repository)
-	if !ok || !valid || !strings.EqualFold(theirs, ours) {
+	for _, a := range f.Applications {
+		add(m.application(a))
+	}
+	if len(found) == 0 {
+		for _, k := range f.Writes {
+			add(m.files(k, true))
+		}
+	}
+	return slices.SortedFunc(maps.Keys(found), compare)
+}
+
+// whole tells whether everything that the steps are about is in the scope. That needs
+// whole clusters, because an Application or a folder can have more in it than workloads.
+func (m *Matcher) whole(in string, f *kargo.Findings, scope visible.Scope) bool {
+	if scope.All() {
+		return true
+	}
+	if !scope.Includes(in, "") || f.Incomplete() || len(f.Applications)+len(f.Writes) == 0 {
 		return false
+	}
+	seen := func(list []history.Workload) bool {
+		return len(list) > 0 && !slices.ContainsFunc(list, func(w history.Workload) bool { return !scope.Includes(w.Cluster, "") })
+	}
+	return !slices.ContainsFunc(f.Applications, func(a kargo.Application) bool { return !seen(m.application(a)) }) &&
+		!slices.ContainsFunc(f.Writes, func(k kargo.Write) bool { return !seen(m.files(k, false)) })
+}
+
+// Show finds what c changes, and leaves out workloads that aren't in the scope. It
+// returns whether somebody may see c and asks for it. matches is about the workloads, and
+// nil for all. The project, which is a namespace, has to be in the scope too. If no
+// workloads are known, c is only for who sees everything, and asks for nothing else.
+func (m *Matcher) Show(k Key, c *Changes, scope visible.Scope, matches func(history.Workload) bool) bool {
+	c.Workloads, c.Whole = m.workloads(&c.Findings), m.whole(k.Cluster, &c.Findings, scope)
+	c.Missing = !c.Whole || c.Findings.Incomplete() ||
+		slices.ContainsFunc(c.Findings.Applications, func(a kargo.Application) bool { return len(m.application(a)) == 0 })
+	c.Workloads = slices.DeleteFunc(c.Workloads, func(w history.Workload) bool { return !scope.Includes(w.Cluster, w.Namespace) })
+	if matches == nil {
+		return scope.All() || scope.Includes(k.Cluster, k.Project) && len(c.Workloads) > 0
+	}
+	return scope.Includes(k.Cluster, k.Project) && slices.ContainsFunc(c.Workloads, matches)
+}
+
+// Select returns the stages that somebody may see and asks for, as in Show.
+func (m *Matcher) Select(stages []Stage, scope visible.Scope, matches func(history.Workload) bool) []Stage {
+	var out []Stage
+	for _, s := range stages {
+		if !m.Show(s.Key, &s.Changes, scope, matches) {
+			continue
+		}
+		// They can be about other workloads than the stage is today.
+		for _, p := range []**Promotion{&s.Last, &s.Current} {
+			if *p != nil && !m.Show(s.Key, &(*p).Changes, scope, nil) {
+				*p = nil
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// repositoryOf returns the name of a repository at the Git provider, or "" for one that
+// is somewhere else.
+func repositoryOf(atelier *autoscalingv1alpha1.Atelier, address string) string {
+	gp := atelier.Spec.GitProvider
+	name, err := provider.NormalizeRepository(string(gp.Type), gp.BaseURL, address)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(name)
+}
+
+// sameBranch tells whether Kargo can write to the branch that Sartor writes to.
+func sameBranch(k kargo.Write, w *autoscalingv1alpha1.WriteBackConfig, atelier *autoscalingv1alpha1.Atelier) bool {
+	if k.BranchUnknown {
+		return true
 	}
 	base := ""
 	if ps := atelier.Spec.PRSettings; ps != nil {
 		base = ps.BaseBranch
 	}
-	branch := w.Branch
-	if branch == "" {
-		branch = base
-	}
+	branch := cmp.Or(w.Branch, base)
 	return k.Branch == branch || (k.Branch == "" || branch == "") && isDefault(k.Branch, base) && isDefault(branch, base)
 }
 
 // covers tells whether p, a file or folder, has a file that Sartor writes to.
 func covers(p string, w *autoscalingv1alpha1.WriteBackConfig) bool {
-	files := []string{w.Path}
-	if w.Autoscaler != nil && w.Autoscaler.Path != "" {
-		files = append(files, w.Autoscaler.Path)
-	}
-	return slices.ContainsFunc(files, func(f string) bool {
-		f = strings.TrimPrefix(path.Clean("/"+f), "/")
-		return p == kargo.RootPath || f == p || strings.HasPrefix(f, p+"/")
-	})
+	return p == kargo.RootPath || slices.ContainsFunc(filesOf(w), func(f string) bool { return f == p || strings.HasPrefix(f, p+"/") })
 }
+
+// isFile tells whether p is a file that Sartor writes to, and not a folder.
+func isFile(p string, w *autoscalingv1alpha1.WriteBackConfig) bool {
+	return slices.Contains(filesOf(w), p)
+}
+
+func filesOf(w *autoscalingv1alpha1.WriteBackConfig) []string {
+	files := []string{clean(w.Path)}
+	if w.Autoscaler != nil && w.Autoscaler.Path != "" {
+		files = append(files, clean(w.Autoscaler.Path))
+	}
+	return files
+}
+
+func clean(file string) string { return strings.TrimPrefix(path.Clean("/"+file), "/") }
 
 // isDefault tells whether a branch can be the default one, which has no name in the
 // settings of Kargo.
@@ -228,40 +326,79 @@ func isDefault(branch, base string) bool {
 	return branch == "" || branch == base || branch == "main" || branch == "master"
 }
 
-// Select returns the stages that somebody may see and asks for. matches is about the
-// workloads, and nil for all. Workloads out of the scope are left out. The project of a
-// stage, which is a namespace, has to be in the scope too. A stage whose
-// workloads aren't known is only for who sees everything, and asks for nothing else.
-func Select(stages []Stage, scope visible.Scope, matches func(history.Workload) bool) []Stage {
-	if scope.All() && matches == nil {
-		return stages
+// effect is what Kargo does to what Sartor changes.
+type effect int
+
+const (
+	harmless effect = iota
+	unknown
+	undone
+)
+
+// effectOf tells what a write of Kargo does to the resources that Sartor writes to. It
+// says undone only if nothing else is possible.
+func effectOf(k kargo.Write, w *autoscalingv1alpha1.WriteBackConfig, atelier *autoscalingv1alpha1.Atelier) effect {
+	name := repositoryOf(atelier, k.Repository)
+	if name == "" || name != repositoryOf(atelier, w.Repository) || !sameBranch(k, w, atelier) || k.Path != "" && !covers(k.Path, w) {
+		return harmless
 	}
-	var out []Stage
-	for _, s := range stages {
-		if !scope.Includes(s.Cluster, s.Project) {
-			continue
+	if k.Path == "" || k.Unknown {
+		return unknown
+	}
+	if !k.Overwrites {
+		return harmless
+	}
+	out := undone
+	if k.Key != "" {
+		out = effectOfKey(k, w)
+	}
+	if out == undone && (k.Maybe || k.BranchUnknown || k.Merged && !isFile(k.Path, w)) {
+		return unknown
+	}
+	return out
+}
+
+// effectOfKey is effectOf for a single setting. In a manifest, only the file tells which
+// container it belongs to.
+func effectOfKey(k kargo.Write, w *autoscalingv1alpha1.WriteBackConfig) effect {
+	if k.Path != clean(w.Path) {
+		return harmless // It is in the file of the autoscaler.
+	}
+	key := k.Key
+	switch w.Type {
+	case autoscalingv1alpha1.WriteBackTypeHelm:
+	case autoscalingv1alpha1.WriteBackTypeFluxHelmRelease:
+		values, ok := strings.CutPrefix(key, "spec.values.")
+		if !ok {
+			return unknown
 		}
-		var seen []history.Workload
-		found := false
-		for _, w := range s.Workloads {
-			if scope.Includes(w.Cluster, w.Namespace) {
-				seen = append(seen, w)
-				found = found || matches == nil || matches(w)
-			}
+		key = values
+	default:
+		return unknown
+	}
+	paths := []string{w.HelmValuePath}
+	if len(w.Containers) > 0 {
+		paths = nil
+		for _, c := range w.Containers {
+			paths = append(paths, c.ValuePath)
 		}
-		if found {
-			s.Workloads = seen
-			out = append(out, s)
+	}
+	out := harmless
+	for _, p := range paths {
+		if p != "" && (key == p || strings.HasPrefix(key, p+".") || strings.HasPrefix(p, key+".")) {
+			return undone
+		}
+		// Kargo uses numbers for the items of a list, and Sartor their names.
+		if p == "" || strings.Contains(p, "[") {
+			out = unknown
 		}
 	}
 	return out
 }
 
-// maxNamed limits the stages in a warning.
-const maxNamed = 3
-
-// Warn adds to the status of t which stages undo what Sartor changes for it, and which
-// can do so as far as Sartor can tell. Without any, it changes nothing.
+// Warn adds to the status of t that Kargo undoes what Sartor changes for it, or that it
+// can do so as far as Sartor can tell. It names no stages, because not everybody who reads
+// the status or the pull request may see them. Without any, it changes nothing.
 func Warn(ctx context.Context, db *database.DB, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier) error {
 	w, status := &t.Spec.WriteBack, t.Status.GitOps
 	if w.Path == "" || atelier == nil || status == nil {
@@ -271,45 +408,22 @@ func Warn(ctx context.Context, db *database.DB, t *autoscalingv1alpha1.Tailoring
 	if err != nil {
 		return err
 	}
-	var certain, unknown []string
+	worst := harmless
 	for _, s := range stages {
-		name := s.Project + "/" + s.Stage
-		if slices.ContainsFunc(s.Findings.Writes, func(k kargo.Write) bool { return k.Overwrites && overlaps(k, w, atelier) }) {
-			certain = append(certain, name)
-		} else if slices.ContainsFunc(s.Findings.Writes, func(k kargo.Write) bool {
-			return (k.Path == "" || k.Unknown && covers(k.Path, w)) && sameBranch(k, w, atelier)
-		}) {
-			unknown = append(unknown, name)
+		for _, k := range s.Findings.Writes {
+			worst = max(worst, effectOf(k, w, atelier))
 		}
 	}
-	if len(certain) > 0 {
-		stage, verb := "stage", "replaces"
-		if len(certain) > 1 {
-			stage, verb = "stages", "replace"
-		}
+	switch worst {
+	case undone:
 		status.Warnings = append(status.Warnings, autoscalingv1alpha1.GitOpsWarning{
 			Reason: autoscalingv1alpha1.GitOpsOtherWriter,
-			Message: fmt.Sprintf("The Kargo %s %s also %s this file or its resources. The next promotion can undo the change. "+
-				"Make it where Kargo takes them from instead.", stage, list(certain), verb),
+			Message: "A stage of Kargo also replaces this file or its resources. The next promotion can undo the change. " +
+				"Make it where Kargo takes them from instead.",
 		})
-	}
-	if len(unknown) > 0 {
-		stage := "stage"
-		if len(unknown) > 1 {
-			stage = "stages"
-		}
-		status.Note = strings.TrimSpace(fmt.Sprintf("%s It is unknown whether the Kargo %s %s can change the file of spec.writeBack too, "+
-			"because Sartor can't tell what all of the steps do.", status.Note, stage, list(unknown)))
+	case unknown:
+		status.Note = strings.TrimSpace(status.Note + " It is unknown whether a stage of Kargo changes the resources in the file of spec.writeBack too, " +
+			"because Sartor can't tell what all of its steps do.")
 	}
 	return nil
-}
-
-// list returns the first names, and how many more there are.
-func list(names []string) string {
-	slices.Sort(names)
-	names = slices.Compact(names)
-	if more := len(names) - maxNamed; more > 0 {
-		return fmt.Sprintf("%s and %d more", strings.Join(names[:maxNamed], ", "), more)
-	}
-	return strings.Join(names, ", ")
 }

@@ -207,7 +207,12 @@ func (c *Collector) item(obj *unstructured.Unstructured) (*Item, error) {
 	i := c.empty(obj)
 	key := i.Key
 	r := c.reduce(obj)
-	content, err := encode(withMetadata(obj, r.content))
+	kept := withMetadata(obj, r.content)
+	if r.bare {
+		unstructured.RemoveNestedField(kept, "metadata", "labels")
+		unstructured.RemoveNestedField(kept, "metadata", "ownerReferences")
+	}
+	content, err := encode(kept)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}

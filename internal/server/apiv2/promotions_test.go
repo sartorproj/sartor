@@ -71,7 +71,7 @@ status: {%s}`, name, more)
 	promotion := func(name, stage, day, status string) client.Object {
 		return kargoObject(t, `kind: Promotion
 metadata: {name: %s, namespace: shop, creationTimestamp: "2026-01-%sT00:00:00Z"}
-spec: {stage: %s, freight: f1, steps: [{uses: git-wait-for-pr}]}
+spec: {stage: %s, freight: f1, steps: [{uses: git-wait-for-pr}, {uses: argocd-update, config: {apps: [{name: %[3]s}]}}]}
 status: {%s}`, name, day, stage, status)
 	}
 	fleettest.NewCluster(t, db, "hub",
@@ -200,6 +200,119 @@ func promoted(t *testing.T, project, stage string, applications ...string) []cli
 		kargoObject(t, "kind: Stage\nmetadata: {name: %s, namespace: %s}\nspec: {promotionTemplate: {spec: {%s}}}\nstatus: {lastPromotion: {name: %[1]s.1}}", stage, project, steps),
 		kargoObject(t, "kind: Promotion\nmetadata: {name: %s.1, namespace: %s, creationTimestamp: \"2026-01-01T00:00:00Z\"}\nspec: {stage: %[1]s, %[3]s}\nstatus: {phase: Failed, message: about %[1]s}", stage, project, steps),
 	}
+}
+
+// updating returns a stage in the project shop and its promotions, all of which update
+// Applications of Argo CD.
+func updating(t *testing.T, stage string, promotions map[string]string) []client.Object {
+	t.Helper()
+	steps := func(apps string) string { return "steps: [{uses: argocd-update, config: {apps: [" + apps + "]}}]" }
+	out := make([]client.Object, 0, 1+len(promotions))
+	out = append(out, kargoObject(t, "kind: Stage\nmetadata: {name: prod, namespace: shop}\nspec: {promotionTemplate: {spec: {%s}}}\nstatus: {lastPromotion: {name: prod.1}}", steps(stage)))
+	for name, apps := range promotions {
+		out = append(out, kargoObject(t, "kind: Promotion\nmetadata: {name: %s, namespace: shop, creationTimestamp: \"2026-01-01T00:00:00Z\"}\nspec: {stage: prod, %s}\nstatus: {phase: Failed, message: about zzhidden/payroll}", name, steps(apps)))
+	}
+	return out
+}
+
+// The paths and the message can name what a key can't see, so it needs all of that.
+func TestPromotions_HiddenText(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db, Agents: clusters.NewStore(db)})
+	git := func(name string) string {
+		return `{uses: git-clone, config: {repoURL: "https://example.com/a/b", checkout: [{path: src}]}}, {uses: kustomize-set-image, config: {path: src/zzhidden}},
+			{uses: git-push, config: {path: src}}, {uses: argocd-update, config: {apps: [{name: ` + name + `}]}}`
+	}
+	fleettest.NewCluster(t, db, "hub", append(updating(t, "{name: web}, {name: zzhidden-payroll}", map[string]string{
+		"prod.1": "{name: web}, {name: zzhidden-payroll}", "prod.2": "{name: web}, {name: zzhidden-unknown}", "prod.3": "{name: web}", "prod.4": "{name: web}, {name: far}",
+	}), argoCD("shop", "web"), argoCD("zzhidden", "zzhidden-payroll"),
+		kargoObject(t, "kind: Stage\nmetadata: {name: git, namespace: shop}\nspec: {promotionTemplate: {spec: {steps: [%s]}}}", git("web")))...)
+	fleettest.NewCluster(t, db, "far", argoCD("shop", "far"))
+
+	for name, test := range map[string]struct {
+		key      apikey.Key
+		messages []string
+		paths    bool
+	}{
+		"everything":    {apikey.Key{Role: access.Viewer}, []string{"prod.1", "prod.2", "prod.3", "prod.4"}, true},
+		"two clusters":  {apikey.Key{Role: access.Viewer, Clusters: []string{"hub", "far"}}, []string{"prod.1", "prod.3", "prod.4"}, false},
+		"whole cluster": {apikey.Key{Role: access.Viewer, Clusters: []string{"hub"}}, []string{"prod.1", "prod.3"}, false},
+		"namespace":     {apikey.Key{Role: access.Viewer, Namespaces: []string{"shop"}}, nil, false},
+	} {
+		key := keyFor(t, db, test.key)
+		var list PromotionList
+		c.get("/promotions", &list, key...)
+		assert.Len(t, list.Items, 4, name)
+		var messages []string
+		for _, p := range list.Items {
+			if strings.Contains(*p.Message, "payroll") {
+				messages = append(messages, *p.Name)
+			} else {
+				assert.Contains(t, *p.Message, "Only those who see everything", name)
+			}
+		}
+		assert.ElementsMatch(t, test.messages, messages, name)
+		var stages PromotionStageList
+		c.get("/promotion-stages", &stages, key...)
+		require.Len(t, stages.Items, 2, name)
+		assert.Equal(t, test.paths, stages.Items[0].WritesTo != nil, name)
+		if test.key.Namespaces != nil {
+			assert.NotContains(t, c.send(http.MethodGet, "/promotion-stages", key...).Body.String(), hidden)
+			assert.NotContains(t, c.send(http.MethodGet, "/promotions", key...).Body.String(), hidden)
+		}
+	}
+}
+
+// Another workload is worse than none.
+func TestPromotions_OnlyCertainWorkloads(t *testing.T) {
+	workloads := func(stage string, promotions map[string]string, hub, east []client.Object) (map[string][]string, *tester, func(...string) []string) {
+		t.Helper()
+		db := databasetest.New(t)
+		c := newTester(t, Options{Database: db, Agents: clusters.NewStore(db)})
+		fleettest.NewCluster(t, db, "hub", append(updating(t, stage, promotions), hub...)...)
+		fleettest.NewCluster(t, db, "east", east...)
+		names := func(list []WorkloadIdentity) []string {
+			out := make([]string, 0, len(list))
+			for _, w := range list {
+				out = append(out, w.Cluster+"/"+w.Name)
+			}
+			return out
+		}
+		out := map[string][]string{}
+		var stages PromotionStageList
+		c.get("/promotion-stages", &stages, newKey(t, db, access.Admin)...)
+		out["stage"] = names(stages.Items[0].Workloads)
+		var list PromotionList
+		c.get("/promotions", &list, newKey(t, db, access.Admin)...)
+		for _, p := range list.Items {
+			out[*p.Name] = names(p.Workloads)
+		}
+		return out, c, func(clusters ...string) []string { return newKey(t, db, access.Viewer, clusters...) }
+	}
+	tracked := func(name, application string) client.Object {
+		d := argoCD("shop", name)
+		d.SetAnnotations(map[string]string{"argocd.argoproj.io/tracking-id": application + ":apps/Deployment:shop/" + name})
+		return d
+	}
+
+	got, _, _ := workloads("{name: web, namespace: team-a}", nil, []client.Object{tracked("others-web", "web")}, nil)
+	assert.Empty(t, got["stage"], "an Application of another namespace")
+	got, _, _ = workloads("{name: web, namespace: argocd}", nil, []client.Object{tracked("web", "web")}, nil)
+	assert.Equal(t, []string{"hub/web"}, got["stage"], "the namespace of Argo CD")
+	got, _, _ = workloads("{name: web}", nil, []client.Object{tracked("hub-web", "web")}, []client.Object{tracked("east-web", "web")})
+	assert.Empty(t, got["stage"], "one of two Argo CDs")
+
+	got, c, key := workloads("{name: web}", map[string]string{"prod.1": "{name: gone}", "prod.2": "{name: far}", "prod.3": "{name: web}"},
+		[]client.Object{tracked("web", "web")}, []client.Object{tracked("far", "far")})
+	assert.Equal(t, map[string][]string{"stage": {"hub/web"}, "prod.1": {}, "prod.2": {"east/far"}, "prod.3": {"hub/web"}}, got, "each promotion has its own")
+	hub := key("hub")
+	var list PromotionList
+	c.get("/promotions?cluster=hub", &list, hub...)
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, "prod.3", *list.Items[0].Name)
+	var stages PromotionStageList
+	c.get("/promotion-stages", &stages, hub...)
+	assert.Nil(t, stages.Items[0].LastPromotion, "it changed something else")
 }
 
 func TestPromotions_NeedADatabase(t *testing.T) {
