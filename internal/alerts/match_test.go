@@ -17,7 +17,9 @@ package alerts
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -201,4 +203,49 @@ func TestMatch_DefaultCluster(t *testing.T) {
 	assert.Equal(t, "home", f.list()[0].Cluster)
 	unmatched(map[string]string{"alertname": "d", "cluster": "west"})
 	assert.Equal(t, "west", f.list()[0].Cluster, "the alert knows better")
+}
+
+// A cluster can be added, or its agent connected, after the first alerts.
+func TestMatch_KnownLater(t *testing.T) {
+	f := newFixture(t)
+	about := func(deployment string) map[string]string {
+		return labels("cluster", "east", "namespace", "shop", "deployment", deployment)
+	}
+	fire := func() {
+		t.Helper()
+		f.alertmanager(amBody("g", amAlert{"f1", about("web"), time.Hour, firing}, amAlert{"f2", about("api"), time.Hour, firing}, amAlert{"f3", about("gone"), time.Hour, firing}))
+	}
+	state := func() map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		for _, a := range f.list() {
+			out[a.Cluster+"/"+a.Name] = fmt.Sprint(a.State, " ", a.Generation)
+		}
+		return out
+	}
+	fire()
+	assert.Equal(t, map[string]string{"/": "firing 1"}, state())
+	f.agent("east", false)
+	fire()
+	assert.Equal(t, map[string]string{"/": "resolved 1", "east/": "firing 1"}, state(), "keys for the cluster see it from now on")
+	f.exec("UPDATE agents SET snapshot_at = now()")
+	f.object(groupApps, "v1", kindDeployment, "shop", "web", nil, nil)
+	f.object(groupApps, "v1", kindDeployment, "shop", "api", nil, nil)
+	want := map[string]string{"/": "resolved 1", "east/": "firing 1", "east/web": "firing 1", "east/api": "firing 1"}
+	for range 3 {
+		fire()
+		assert.Equal(t, want, state())
+	}
+
+	f.exec("DELETE FROM cluster_objects")
+	fire()
+	assert.Equal(t, want, state(), "it isn't forgotten again")
+
+	ended := amAlert{"f1", about("web"), time.Hour, time.Minute}
+	f.alertmanager(amBody("g", ended))
+	want["east/web"] = "resolved 1"
+	assert.Equal(t, want, state())
+	f.alertmanager(amBody("g", ended, amAlert{"f3", about("gone"), time.Hour, 0}))
+	want["east/"] = "resolved 1"
+	assert.Equal(t, want, state())
 }

@@ -165,6 +165,16 @@ type previous struct {
 	state         string
 	stateAt, ends *time.Time
 	lastSeen      time.Time
+	// What isn't known about the alert.
+	noCluster, noWorkload bool
+}
+
+// misplaced tells whether the alert is about nothing known, but the signal now is: the
+// cluster was added since, or its agent sent the workloads. It is never the other way
+// around, so that nothing goes back and forth when an agent is away.
+func (p previous) misplaced(s placed) bool {
+	return p.alert != nil && p.alert.ended == nil && s.State == integration.Firing &&
+		(p.noWorkload && s.workload.Name != "" || p.noCluster && s.cluster != nil)
 }
 
 // apply changes alerts by what the signals say. There is at most one of each fingerprint.
@@ -214,10 +224,11 @@ func (u *update) load(ctx context.Context, signals []placed) (map[string]previou
 		fingerprints, keys = append(fingerprints, s.Fingerprint), append(keys, []byte(groupKey(u.receiver, s)))
 	}
 	before := map[string]previous{}
-	rows, err := u.tx.Query(ctx, `SELECT DISTINCT ON (s.fingerprint) s.fingerprint, s.state, s.state_at, s.ends_at, s.last_seen_at, a.id, a.group_key, a.ended_at
+	rows, err := u.tx.Query(ctx, `SELECT DISTINCT ON (s.fingerprint) s.fingerprint, s.state, s.state_at, s.ends_at, s.last_seen_at, a.id, a.group_key, a.ended_at,
+			a.cluster_id IS NULL, a.name = ''
 		FROM alert_signals s JOIN alerts a ON a.id = s.alert_id
 		WHERE a.receiver = $1 AND s.fingerprint = ANY($2)
-		ORDER BY s.fingerprint, a.ended_at IS NULL DESC, a.ended_at DESC, a.id`, u.receiver, fingerprints)
+		ORDER BY s.fingerprint, s.state = 'firing' DESC, a.ended_at IS NULL DESC, a.ended_at DESC, a.id`, u.receiver, fingerprints)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +236,7 @@ func (u *update) load(ctx context.Context, signals []placed) (map[string]previou
 	var key []byte
 	var ended *time.Time
 	var p previous
-	_, err = pgx.ForEachRow(rows, []any{&fingerprint, &p.state, &p.stateAt, &p.ends, &p.lastSeen, &id, &key, &ended}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&fingerprint, &p.state, &p.stateAt, &p.ends, &p.lastSeen, &id, &key, &ended, &p.noCluster, &p.noWorkload}, func() error {
 		p.alert = u.known(id, string(key), ended)
 		keys = append(keys, []byte(p.alert.key))
 		before[fingerprint] = p
@@ -289,7 +300,11 @@ func (u *update) outdated(s integration.Signal, p previous) bool {
 func (u *update) alertOf(ctx context.Context, s placed, p previous, changes *pgx.Batch) (*alert, error) {
 	key := groupKey(u.receiver, s)
 	// A signal stays in its alert, also when its group or its workload is another one now.
-	if p.alert != nil {
+	if p.misplaced(s) {
+		changes.Queue("UPDATE alert_signals SET state = 'resolved', ends_at = $3, state_at = NULL WHERE alert_id = $1 AND fingerprint = $2",
+			p.alert.id, s.Fingerprint, u.now)
+		u.touched[p.alert.id] = true
+	} else if p.alert != nil {
 		if p.alert.ended == nil || s.State != integration.Firing {
 			return p.alert, nil
 		}
