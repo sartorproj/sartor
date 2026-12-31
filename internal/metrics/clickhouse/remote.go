@@ -65,6 +65,10 @@ var queryVersions = map[string]int32{}
 
 func queryVersion(name string) int32 { return max(queryVersions[name], 1) }
 
+// optionalQueries can be missing in an older agent, because only what is off by default
+// needs them, and says so.
+var optionalQueries = []string{queryCPULoad}
+
 // queryList is the name of a query for the versions of all queries.
 const queryList = "queries"
 
@@ -98,7 +102,7 @@ func (c *Client) checkVersions(ctx context.Context) error {
 	var missing []string
 	ours := remoteVersions()
 	for _, name := range slices.Sorted(maps.Keys(ours)) {
-		if theirs[name] != ours[name] {
+		if theirs[name] != ours[name] && (theirs[name] != 0 || !slices.Contains(optionalQueries, name)) {
 			missing = append(missing, name)
 		}
 	}

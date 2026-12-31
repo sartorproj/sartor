@@ -47,7 +47,7 @@ import (
 
 const (
 	// tokenExpiryNotice is how long before its expiry a token is reported.
-	tokenExpiryNotice = 14 * 24 * time.Hour
+	tokenExpiryNotice = engine.TokenExpiryNotice
 
 	// ConnectivityCheckInterval is the interval between connectivity checks.
 	ConnectivityCheckInterval = 5 * time.Minute
@@ -255,7 +255,7 @@ func (r *AtelierReconciler) updateGitProviderStatus(atelier *autoscalingv1alpha1
 	case secretref.IsNamespaceError(err):
 		status, reason, message = metav1.ConditionFalse, engine.ReasonSecretNamespaceNotAllowed, err.Error()
 	case err != nil:
-		status, reason = metav1.ConditionFalse, "ConnectionFailed"
+		status, reason = metav1.ConditionFalse, engine.ReasonConnectionFailed
 		message = shorten(redact.Text(fmt.Sprintf("Failed to connect to Git provider: %v", err)))
 	case expiry != nil && expiry.Before(now.Add(tokenExpiryNotice)):
 		reason, message = engine.ReasonTokenExpiresSoon, fmt.Sprintf(

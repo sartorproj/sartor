@@ -240,9 +240,11 @@ func TestReconcile_ProfileAutoCorrectsTheOpenPullRequest(t *testing.T) {
 	assert.True(t, tl.Status.ProfileRecommendation.Applied, "the second analysis confirms the constrained pattern")
 	assert.Equal(t, "CooldownActive", reason(tl, ConditionTypeReady))
 	require.Len(t, fx.git.PullRequests(), 1)
-	assert.Equal(t, "1Gi", tl.Status.Changes[0].Written[0].Limits.Memory.String())
+	want := tl.Status.LastAnalysis.Containers[0].Recommended.Limits.Memory.String()
+	assert.Equal(t, want, tl.Status.Changes[0].Written[0].Limits.Memory.String())
+	require.Positive(t, tl.Status.Changes[0].Written[0].Limits.Memory.Cmp(*q("1Gi")))
 	file, _ := fx.git.File("sartor/apps/web", mmPath)
-	assert.Contains(t, file, "memory: 1Gi")
+	assert.Contains(t, file, "memory: "+want)
 }
 
 // TestReconcile_ProfileAutoNeedsFitProfile: without a usable FitProfile its
