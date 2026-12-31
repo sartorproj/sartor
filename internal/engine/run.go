@@ -284,6 +284,13 @@ func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c
 			log: "Pods disagree on requests/limits, skipping write-back until the next analysis", details: []any{"containers", c.view.Disagreeing},
 		}
 	}
+	if killsUnread(t.Status.LastAnalysis.Explanation) {
+		return decision{
+			status: metav1.ConditionFalse, reason: ReasonSignalsUnavailable,
+			message: "The OOM kills could not be read, so it is unknown how much memory is needed; nothing new is written to Git until they can be read again",
+			log:     "The OOM kills could not be read, skipping write-back until the next analysis",
+		}
+	}
 	if goesBack(t, openChange(&t.Status)) {
 		return decision{git: gitWritten}
 	}

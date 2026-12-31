@@ -94,7 +94,9 @@ func (c *container) oomHistory() {
 		}
 	}
 	strategy.EnsureLimitsCoverRequests(c.rec)
-	c.followLimit()
+	if s.OOMKilled != "" {
+		c.followLimit()
+	}
 	c.oomLimit = copyQ(c.rec.Limits.Memory)
 
 	raised := c.earlierFloor(strategy.MemoryRequest, "oomFloor") ||
@@ -106,6 +108,17 @@ func (c *container) oomHistory() {
 	c.guard(autoscalingv1alpha1.GuardOOMHistory, ResourceMemory, raised,
 		"The container %s: the memory request and limit are never lowered below the current values and %s %s and %s.",
 		killed, verb, quantityText(c.rec.Requests.Memory), quantityText(c.rec.Limits.Memory))
+}
+
+// onlyKept reports whether the memory request is the current one only because the OOM kills
+// could not be read. That is no reason to raise the limit to fit it, or it to fit the limit.
+func (c *container) onlyKept() bool {
+	s := c.ci.Safety
+	if s == nil || s.OOMKilled != "" || !s.MaybeOOMKilled || !c.earlierFloor(strategy.MemoryRequest, "oomFloor") {
+		return false
+	}
+	now := memoryOf(s.Current.Requests)
+	return now != nil && c.rec.Requests.Memory.Cmp(*now) <= 0
 }
 
 func (c *container) oomFloor(v strategy.Value, current *resource.Quantity) {

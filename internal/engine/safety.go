@@ -79,8 +79,7 @@ func noShrink(ex *autoscalingv1alpha1.RecommendationExplanation) map[string]writ
 			n := out[c.Name]
 			switch g.Guard {
 			case autoscalingv1alpha1.GuardOOMHistory:
-				maybe := strings.Contains(g.Message, strategy.OOMText(true))
-				n.Memory = "the container " + strategy.OOMText(maybe)
+				n.Memory = "the container " + strategy.OOMText(maybeKilled(&g))
 			case autoscalingv1alpha1.GuardCPUThrottling:
 				n.CPU = "the container was throttled"
 			default:
@@ -90,6 +89,32 @@ func noShrink(ex *autoscalingv1alpha1.RecommendationExplanation) map[string]writ
 		}
 	}
 	return out
+}
+
+// maybeKilled reports whether g protects a container only because its OOM kills could not be read.
+func maybeKilled(g *autoscalingv1alpha1.AppliedGuard) bool {
+	return g.Guard == autoscalingv1alpha1.GuardOOMHistory && strings.Contains(g.Message, strategy.OOMText(true))
+}
+
+// killsUnread reports whether the OOM kills of a container could not be read, and none is
+// known of another. The memory in the analysis is then only kept, and the next one can lower it.
+func killsUnread(ex *autoscalingv1alpha1.RecommendationExplanation) bool {
+	if ex == nil {
+		return false
+	}
+	unread := false
+	for _, c := range ex.Containers {
+		for i := range c.Guards {
+			if c.Guards[i].Guard != autoscalingv1alpha1.GuardOOMHistory {
+				continue
+			}
+			if !maybeKilled(&c.Guards[i]) {
+				return false
+			}
+			unread = true
+		}
+	}
+	return unread
 }
 
 // skippedText describes the containers write-back left alone; empty when none.

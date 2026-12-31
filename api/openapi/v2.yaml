@@ -3395,6 +3395,9 @@ components:
           type: integer
           format: int32
           description: Of all containers together, or at least that many. Absent when unknown.
+        oomKillsAtLeast:
+          type: boolean
+          description: True when there can be more than `oomKills`, because it is only a minimum for at least one container.
         maxCpuThrottledPercent:
           type: integer
           format: int32

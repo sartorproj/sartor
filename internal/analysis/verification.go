@@ -60,6 +60,20 @@ func ReadSignals(ctx context.Context, src metricsapi.Source, in Input) ([]autosc
 type SignalPeriod struct {
 	Signals []autoscalingv1alpha1.ContainerSignals
 	Length  time.Duration
+	// Runs is true for pods that run to completion.
+	Runs bool
+}
+
+// mostKills returns how many OOM kills s can stand for, given its restarts. A kill that
+// ends a pod of a run is no restart, so both count there.
+func (p SignalPeriod) mostKills(s *autoscalingv1alpha1.ContainerSignals) float64 {
+	switch {
+	case s.Restarts == nil:
+		return math.Inf(1)
+	case p.Runs:
+		return float64(*s.Restarts) + float64(*s.OOMKills)
+	}
+	return float64(max(*s.Restarts, *s.OOMKills))
 }
 
 func (p SignalPeriod) container(name string) autoscalingv1alpha1.ContainerSignals {
@@ -102,9 +116,7 @@ func CompareSignals(containers []string, before, after SignalPeriod) SignalCompa
 			if before.Length > 0 {
 				share := float64(after.Length) / float64(before.Length)
 				expected = math.Ceil(float64(*b.OOMKills) * share)
-				if b.Restarts != nil {
-					possible = math.Ceil(float64(max(*b.Restarts, *b.OOMKills)) * share)
-				}
+				possible = math.Ceil(before.mostKills(&b) * share)
 			}
 			out.OOMKillsAtLeast = out.OOMKillsAtLeast || a.OOMKillsAtLeast
 			switch more := float64(*a.OOMKills) > expected; {
@@ -113,7 +125,7 @@ func CompareSignals(containers []string, before, after SignalPeriod) SignalCompa
 					name, pattern.Times(*a.OOMKills, a.OOMKillsAtLeast), spanText(after.Length), pattern.Times(*b.OOMKills, b.OOMKillsAtLeast), spanText(before.Length)))
 			case more:
 				out.Unknown = append(out.Unknown, fmt.Sprintf("exact number of OOM kills of container %s before the change", name))
-			case a.OOMKillsAtLeast && (a.Restarts == nil || float64(max(*a.Restarts, *a.OOMKills)) > expected):
+			case a.OOMKillsAtLeast && after.mostKills(&a) > expected:
 				out.Unknown = append(out.Unknown, fmt.Sprintf("exact number of OOM kills of container %s after the change", name))
 			}
 		}

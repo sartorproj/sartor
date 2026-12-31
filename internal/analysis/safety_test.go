@@ -341,3 +341,70 @@ func TestAnalyze_UnknownKillsAfterAnError(t *testing.T) {
 		})
 	}
 }
+
+// A failed query is no evidence that a container needs more: its memory stays, and its cpu is
+// what the same usage gives without OOM kills.
+func TestAnalyze_FailedReadRaisesNothing(t *testing.T) {
+	percent := int32(25)
+	policies := map[string]*autoscalingv1alpha1.LimitPolicy{
+		"limit-equals-request":  {Memory: autoscalingv1alpha1.MemoryLimitEqualsRequest, CPU: autoscalingv1alpha1.CPUNoLimit},
+		"request-plus-headroom": {Memory: autoscalingv1alpha1.MemoryLimitRequestPlusHeadroom, MemoryHeadroomPercent: &percent, CPU: autoscalingv1alpha1.CPULimitRatio},
+	}
+	autoscalers := map[string][]autoscalingv1alpha1.DetectedAutoscaler{
+		"no autoscaler": nil,
+		"HPA": {{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "web", MinReplicas: ptr.To[int32](2), MaxReplicas: ptr.To[int32](10),
+			UtilizationResources: []string{"cpu", "memory"},
+			UtilizationTargets:   []autoscalingv1alpha1.UtilizationTarget{{Resource: "cpu", AverageUtilization: 70}, {Resource: "memory", AverageUtilization: 80}}}},
+		"VPA": {{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: "web", UpdateMode: "Auto"}},
+	}
+	usage := metricsapi.UsageSignals{
+		CPU:    metricsapi.UsageStats{P50: ptr.To(0.05), Max: ptr.To(0.6), TotalMedian: ptr.To(0.15)},
+		Memory: metricsapi.UsageStats{P50: ptr.To(50.0 * (1 << 20)), Max: ptr.To(400.0 * (1 << 20)), TotalMedian: ptr.To(150.0 * (1 << 20))},
+	}
+	for policyName, limits := range policies {
+		for scaler, detected := range autoscalers {
+			for layout, limit := range map[string]string{"equal": "512Mi", "limit above": "1Gi", "limit far above": "2Gi", "no limit": ""} {
+				t.Run(policyName+", "+scaler+", "+layout, func(t *testing.T) {
+					analyze := func(sig metricsapi.SafetySignals, err error) *Result {
+						src, in := testSource(), testInput()
+						in.ExcludeContainers = []string{"sidecar"}
+						in.Policy = policy.Resolve(nil, &autoscalingv1alpha1.RecommendationPolicy{Limits: limits})
+						in.View.Autoscalers = detected
+						now := autoscalingv1alpha1.ResourceRequirements{
+							Requests: &autoscalingv1alpha1.ResourceValues{CPU: q("250m"), Memory: q("512Mi")},
+							Limits:   &autoscalingv1alpha1.ResourceValues{CPU: q("300m")},
+						}
+						if limit != "" {
+							now.Limits.Memory = q(limit)
+						}
+						in.View.Current["app"] = now
+						src.GetContainerMetricsFunc = func(context.Context, string, metricsapi.Workload, time.Duration) ([]metricsapi.ContainerMetrics, error) {
+							return []metricsapi.ContainerMetrics{{ContainerName: "app", P95CPU: q("100m"), P99CPU: q("100m"), P95Memory: q("100Mi"), P99Memory: q("100Mi")}}, nil
+						}
+						src.GetScalingSignalsFunc = func(context.Context, string, metricsapi.Workload, time.Duration) (*metricsapi.ScalingSignals, error) {
+							return &metricsapi.ScalingSignals{
+								Containers: map[string]metricsapi.UsageSignals{"app": usage},
+								Replicas:   metricsapi.ReplicaHistory{Min: ptr.To(2.0), Median: ptr.To(3.0), Max: ptr.To(4.0)},
+							}, nil
+						}
+						src.GetSafetySignalsFunc = func(context.Context, string, metricsapi.Workload, time.Duration) (map[string]metricsapi.SafetySignals, error) {
+							return map[string]metricsapi.SafetySignals{"app": sig}, err
+						}
+						res, aerr := Analyze(context.Background(), src, in)
+						require.NoError(t, aerr)
+						return res
+					}
+					quiet := analyze(metricsapi.SafetySignals{ThrottledPercent: ptr.To(0.0), CPULimit: ptr.To(0.3), OOMKills: ptr.To[int32](0)}, nil)
+					failed := analyze(metricsapi.SafetySignals{}, errors.New("timeout"))
+					want, got := quiet.Recommendations[0], failed.Recommendations[0]
+					assert.Equal(t, want.Requests.CPU, got.Requests.CPU)
+					assert.Equal(t, want.Limits.CPU, got.Limits.CPU)
+					assert.Equal(t, "512Mi", got.Requests.Memory.String(), "without OOM kills %s", want.Requests.Memory)
+					if limit != "" {
+						assert.Equal(t, limit, got.Limits.Memory.String(), "without OOM kills %s", want.Limits.Memory)
+					}
+				})
+			}
+		}
+	}
+}

@@ -566,7 +566,7 @@ func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alph
 		// It would have replaced the open pull request, which could not be closed.
 		return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: "The values in the open pull request aren't too low any more"})
 	}
-	soon := []string{"CooldownActive", engine.ReasonPodsDisagree}
+	soon := []string{"CooldownActive", engine.ReasonPodsDisagree, engine.ReasonSignalsUnavailable}
 	if p.RequestedBy != nil && !approval.ByItself(*p.RequestedBy) {
 		soon = append(soon, "BelowThreshold", engine.ReasonWriteBackSkipped)
 	}

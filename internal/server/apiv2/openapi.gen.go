@@ -3969,6 +3969,9 @@ type Signals struct {
 
 	// OomKills Of all containers together, or at least that many. Absent when unknown.
 	OomKills *int32 `json:"oomKills,omitempty"`
+
+	// OomKillsAtLeast True when there can be more than `oomKills`, because it is only a minimum for at least one container.
+	OomKillsAtLeast *bool `json:"oomKillsAtLeast,omitempty"`
 }
 
 // SizingEvidence defines model for SizingEvidence.
