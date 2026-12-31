@@ -66,7 +66,11 @@ func TestMCP_Alerts(t *testing.T) {
 		'{"containers": [{"container": "app", "oomKills": 2, "memory": [{"at": "2026-01-01T00:00:00Z", "value": 1048576},
 			{"at": "2026-01-01T00:01:00Z", "value": 3145728}, {"at": "2026-01-01T00:02:00Z"}]}]}'),
 		('1', 'changes', 1, 'ready', '', '{"items": [],
-			"gaps": [{"Cluster": "east", "Reason": "bufferFull", "Dropped": 7}]}')`)
+			"gaps": [{"Cluster": "east", "Reason": "bufferFull", "Dropped": 7}]}'),
+		('1', 'sartorChanges', 1, 'ready', '', '{"items": [{"Record": {"prNumber": 7, "prUrl": "https://git.example.com/7",
+			"state": "merged", "mergedAt": "2026-01-01T00:00:00Z", "rolledOutAt": "2026-01-01T00:05:00Z"}}]}'),
+		('1', 'promotions', 1, 'ready', '', '{"items": [{"Cluster": "west", "Project": "shop", "Stage": "prod",
+			"Phase": "Succeeded", "Workloads": [{"Cluster": "east", "Namespace": "shop", "Name": "web"}]}]}')`)
 
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
@@ -119,7 +123,12 @@ func TestMCP_Alerts(t *testing.T) {
 	assert.Equal(t, 1, alert.SignalCount)
 	assert.Equal(t, "payments", alert.Signals[0].Labels["team"])
 	assert.False(t, alert.Evidence.Complete)
-	assert.Equal(t, "pending", alert.Evidence.Promotions.Status)
+	assert.Equal(t, "ready", alert.Evidence.Promotions.Status)
+	require.Len(t, alert.Evidence.Promotions.Items, 1)
+	assert.Equal(t, "prod", alert.Evidence.Promotions.Items[0].Stage)
+	require.Len(t, alert.Evidence.SartorChanges.Items, 1)
+	assert.Equal(t, 7, alert.Evidence.SartorChanges.Items[0].Number)
+	assert.NotNil(t, alert.Evidence.SartorChanges.Items[0].MergedAt)
 	require.Len(t, alert.Evidence.Usage.Containers, 1)
 	usage := alert.Evidence.Usage.Containers[0]
 	assert.InDelta(t, 3.0, *usage.MaxMemoryMiB, 0)
@@ -128,6 +137,7 @@ func TestMCP_Alerts(t *testing.T) {
 	assert.EqualValues(t, 7, alert.Evidence.Changes.Gaps[0].Dropped)
 	get(shop, "1")
 	assert.Zero(t, alert.Evidence.Changes.Gaps[0].Dropped)
+	assert.Empty(t, alert.Evidence.Promotions.Items, "Kargo runs in another cluster")
 	for _, id := range []string{"2", "3", "nothing"} {
 		shop.refused("get_alert", map[string]any{"id": id}, "there is no such alert, or this API key can't see it")
 	}
@@ -173,4 +183,14 @@ func TestMCP_AlertsWithoutDatabase(t *testing.T) {
 		require.True(t, result.IsError, tool)
 		assert.Contains(t, result.Content[0].(*mcp.TextContent).Text, "need a PostgreSQL database")
 	}
+}
+
+func TestNamesOf(t *testing.T) {
+	address, err := namesOf("local", "https://sartor.example.com/")
+	require.NoError(t, err)
+	assert.Equal(t, "https://sartor.example.com", address)
+	_, err = namesOf("", "")
+	require.ErrorContains(t, err, "--cluster-name")
+	_, err = namesOf("local", "sartor")
+	require.ErrorContains(t, err, "--public-url")
 }

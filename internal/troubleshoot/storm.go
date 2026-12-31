@@ -350,10 +350,14 @@ func (t *Troubleshooter) lastWords(s *storm) (out []integration.Message) {
 	list := slices.Clone(s.alerts)
 	rank := func(a heldAlert) (n int) {
 		if a.severity != severityCritical {
-			n = 2
+			n = 3
 		}
-		if a.state != stateFiring {
+		switch a.state {
+		case stateFiring:
+		case stateLost:
 			n++
+		default:
+			n += 2
 		}
 		return n
 	}
@@ -431,14 +435,16 @@ func (s *storm) others(named []heldAlert) string {
 			lost--
 		}
 	}
-	text := fmt.Sprintf("%d more: %d over", rest, rest-firing-lost)
-	if firing > 0 {
-		text += fmt.Sprintf(", %d still firing", firing)
+	var parts []string
+	for _, p := range []struct {
+		n    int
+		what string
+	}{{rest - firing - lost, "over"}, {firing, "still firing"}, {lost, "not reported any more"}} {
+		if p.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", p.n, p.what))
+		}
 	}
-	if lost > 0 {
-		text += fmt.Sprintf(", %d not reported any more", lost)
-	}
-	return text
+	return fmt.Sprintf("%d more: %s", rest, strings.Join(parts, ", "))
 }
 
 // state is that of all alerts together, when the storm is over.
