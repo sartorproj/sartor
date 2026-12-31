@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"math/big"
@@ -34,7 +35,9 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -936,4 +939,209 @@ func TestAttack_SAML_NoEvent(t *testing.T) {
 	assert.Equal(t, 1, s.usersWith(t, "alice-persistent-id"))
 	role, _ := s.callerOf2(t, client)
 	assert.Equal(t, "admin", role)
+}
+
+// changed replaces one part of the settings and starts a server with them.
+func (s *samlServer) changed(t *testing.T, old, with string) *samlServer {
+	t.Helper()
+	text, err := os.ReadFile(s.settings.File)
+	require.NoError(t, err)
+	require.Contains(t, string(text), old)
+	s.settings.WriteFile(t, strings.Replace(string(text), old, with, 1))
+	return s.restarted(t)
+}
+
+// answered signs in with an answer in which change has changed the assertion before it was signed.
+func (s *samlServer) answered(t *testing.T, change func(assertion *etree.Element)) (*http.Client, *http.Response) {
+	t.Helper()
+	client := samlClient(t)
+	form, acs := s.begin(t, client, "main", s.f)
+	raw, err := base64.StdEncoding.DecodeString(form.Get("SAMLResponse"))
+	require.NoError(t, err)
+	form.Set("SAMLResponse", base64.StdEncoding.EncodeToString([]byte(resign(t, string(raw), s.f.key, s.f.cert, change))))
+	return client, s.post(t, client, acs, form)
+}
+
+// samlAttribute adds an attribute, or replaces the one with this name.
+func samlAttribute(assertion *etree.Element, name string, values ...string) {
+	all := findTag(assertion, "AttributeStatement")
+	for _, old := range all.ChildElements() {
+		if old.SelectAttrValue("Name", "") == name {
+			all.RemoveChild(old)
+		}
+	}
+	at := all.CreateElement(all.Space + ":Attribute")
+	at.CreateAttr("Name", name)
+	for _, v := range values {
+		at.CreateElement(all.Space + ":AttributeValue").SetText(v)
+	}
+}
+
+// TestAttack_SAML_SubjectAttribute has people who are known by an attribute, not by the NameID.
+func TestAttack_SAML_SubjectAttribute(t *testing.T) {
+	s := newSAMLServer(t)
+	s = s.changed(t, "metadataFile: main-saml-metadata.xml", "metadataFile: main-saml-metadata.xml, subjectAttribute: employee")
+	with := func(values ...string) func(*etree.Element) {
+		return func(a *etree.Element) { samlAttribute(a, "employee", values...) }
+	}
+	client, resp := s.answered(t, with("e-1"))
+	samlSignedIn(t, resp)
+	role, _ := s.callerOf2(t, client)
+	assert.Equal(t, "admin", role)
+
+	// Another NameID is still the same person, also one that changes each time.
+	s.f.setNameID("alice-transient-id", string(saml.TransientNameIDFormat))
+	_, resp = s.answered(t, with("e-1"))
+	samlSignedIn(t, resp)
+	assert.Equal(t, 1, s.usersWith(t, "e-1"))
+	assert.Zero(t, s.usersWith(t, "alice-transient-id"))
+
+	for name, change := range map[string]func(*etree.Element){
+		"none":         func(*etree.Element) {},
+		"two values":   with("e-1", "e-2"),
+		"empty":        with(""),
+		"no value":     with(),
+		"line break":   with("e-1\ne-2"),
+		"very long":    with(strings.Repeat("e", 300)),
+		"another name": func(a *etree.Element) { samlAttribute(a, "Employee", "e-1") },
+		"twice as well": func(a *etree.Element) {
+			samlAttribute(a, "employee", "e-1")
+			samlAttribute(a, "x", "e-2")
+			renameAttribute(a, "x", "employee")
+		},
+	} {
+		client, resp := s.answered(t, change)
+		assert.Equal(t, refusedWith("failed"), resp.Header.Get("Location"), name)
+		_ = resp.Body.Close()
+		role, _ := s.callerOf2(t, client)
+		assert.Empty(t, role, name)
+	}
+	var people int
+	require.NoError(t, s.g.db.Query(t.Context(), scanInto(&people), "SELECT count(*) FROM users"))
+	assert.Equal(t, 1, people)
+}
+
+func renameAttribute(assertion *etree.Element, from, to string) {
+	for _, at := range findTag(assertion, "AttributeStatement").ChildElements() {
+		if at.SelectAttrValue("Name", "") == from {
+			at.CreateAttr("Name", to)
+		}
+	}
+}
+
+// TestSAML_Attributes has answers with other names and groups than usual.
+func TestSAML_Attributes(t *testing.T) {
+	s := newSAMLServer(t)
+	many := make([]string, 1001)
+	for i := range many {
+		many[i] = fmt.Sprintf("CN=group-%d,OU=Groups,OU=Engineering,DC=corp,DC=example,DC=com", i)
+	}
+	bare := func(a *etree.Element) {
+		all := findTag(a, "AttributeStatement")
+		for _, at := range all.ChildElements() {
+			all.RemoveChild(at)
+		}
+	}
+	for name, tt := range map[string]struct {
+		change           func(*etree.Element)
+		role, who, cause string
+	}{
+		"nothing": {func(a *etree.Element) { bare(a); samlAttribute(a, "other", "x") }, "none", "alice-persistent-id", "no_groups"},
+		"only an email": {func(a *etree.Element) { bare(a); samlAttribute(a, "email", "alice@example.com") }, "none",
+			"alice@example.com", "no_groups"},
+		// Such an answer is longer than any other request may be.
+		"hundreds of groups": {func(a *etree.Element) {
+			samlAttribute(a, "groups", append(slices.Clone(many[:900]), signintest.AdminGroup)...)
+		}, "admin", "Alice Example", ""},
+		"groups twice": {func(a *etree.Element) {
+			samlAttribute(a, "groups", signintest.AdminGroup, signintest.AdminGroup, "", strings.Repeat("g", 2000))
+		}, "admin", "Alice Example", ""},
+	} {
+		client, resp := s.answered(t, tt.change)
+		require.Equal(t, signintest.PublicURL+"/workloads", resp.Header.Get("Location"), name)
+		_ = resp.Body.Close()
+		resp, err := client.Get(s.srv.URL + "/api/v2/auth/session")
+		require.NoError(t, err)
+		var session apiv2.Session
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&session))
+		_ = resp.Body.Close()
+		assert.Equal(t, tt.role, session.Caller.Role, name)
+		assert.Equal(t, tt.who, session.Caller.Subject.Name, name)
+		assert.Equal(t, tt.cause, ptr.Deref(session.Caller.NoAccess, apiv2.NoAccess{}).Code, name)
+	}
+
+	_, resp := s.answered(t, func(a *etree.Element) { samlAttribute(a, "groups", many...) })
+	assert.Equal(t, refusedWith("failed"), resp.Header.Get("Location"), "more than the library takes")
+	_ = resp.Body.Close()
+	var reason string
+	require.NoError(t, s.g.db.Query(t.Context(), scanInto(&reason),
+		"SELECT reason FROM audit_events WHERE action = 'session.refused'"))
+	assert.Contains(t, reason, "cannot validate signature")
+}
+
+// TestAttack_SAML_SCIM has a provider that also sends people. A right answer isn't enough for anybody else.
+func TestAttack_SAML_SCIM(t *testing.T) {
+	s := newSAMLServer(t)
+	s.settings.Write(t, "main-scim-token", signintest.SCIMToken("main")+"\n")
+	s = s.changed(t, "{id: main,", "{scim: {enabled: true, tokenFiles: [main-scim-token]}, id: main,")
+	unchanged := func(*etree.Element) {}
+	_, resp := s.answered(t, unchanged)
+	assert.Equal(t, refusedWith("not_provisioned"), resp.Header.Get("Location"))
+	_ = resp.Body.Close()
+
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		return do(s.g, method, "/scim/v2/main"+path, bearer(signintest.SCIMToken("main")), body)
+	}
+	id := idIn(t, send(http.MethodPost, "/Users", userBody("alice-persistent-id")))
+	client, resp := s.answered(t, unchanged)
+	samlSignedIn(t, resp)
+	role, _ := s.callerOf2(t, client)
+	assert.Equal(t, "none", role, "groups in the answer don't count")
+	idIn(t, send(http.MethodPost, "/Groups", groupBody("Admins", signintest.AdminGroup, id)))
+	role, _ = s.callerOf2(t, client)
+	assert.Equal(t, "admin", role)
+
+	require.Equal(t, http.StatusNoContent, send(http.MethodDelete, "/Users/"+id, "").Code)
+	role, _ = s.callerOf2(t, client)
+	assert.Empty(t, role)
+	_, resp = s.answered(t, unchanged)
+	assert.Equal(t, refusedWith("not_provisioned"), resp.Header.Get("Location"))
+	_ = resp.Body.Close()
+}
+
+// TestAttack_SAML_DatabaseRefuses can't save that an answer was used, or the session. Then nobody is signed in.
+func TestAttack_SAML_DatabaseRefuses(t *testing.T) {
+	s := newSAMLServer(t)
+	for table, code := range map[string]int{"saml_replay": http.StatusFound, "sessions": http.StatusServiceUnavailable} {
+		client := samlClient(t)
+		form, acs := s.begin(t, client, "main", s.f)
+		_, err := s.g.db.Exec(t.Context(), "ALTER TABLE "+table+" RENAME TO away")
+		require.NoError(t, err)
+		resp := s.post(t, client, acs, form)
+		_ = resp.Body.Close()
+		assert.Equal(t, code, resp.StatusCode, table)
+		assert.NotEqual(t, signintest.PublicURL+"/workloads", resp.Header.Get("Location"), table)
+		for _, c := range resp.Cookies() {
+			assert.NotEqual(t, sessionCookie, c.Name, table)
+		}
+		_, err = s.g.db.Exec(t.Context(), "ALTER TABLE away RENAME TO "+table)
+		require.NoError(t, err)
+	}
+	assert.Zero(t, s.usersWith(t, "alice-persistent-id"))
+}
+
+// TestAttack_SAML_Requests sends what isn't an answer to a sign-in that this browser has begun.
+func TestAttack_SAML_Requests(t *testing.T) {
+	s := newSAMLServer(t)
+	client := samlClient(t)
+	form, acs := s.begin(t, client, "main", s.f)
+	for name, state := range map[string]string{"no RelayState": "", "long RelayState": strings.Repeat("a", 81)} {
+		samlRefused(t, s.post(t, client, acs, url.Values{"SAMLResponse": form["SAMLResponse"], "RelayState": {state}}))
+		role, _ := s.callerOf2(t, client)
+		assert.Empty(t, role, name)
+	}
+	resp := s.post(t, client, strings.Replace(acs, "/main/", "/nobody/", 1), form)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	samlSignedIn(t, s.post(t, client, acs, form))
 }

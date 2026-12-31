@@ -32,8 +32,8 @@ import (
 )
 
 const (
-	// maxSAMLResponse is the largest answer of a SAML identity provider.
-	maxSAMLResponse = 1 << 20
+	// MaxSAMLResponse is the largest answer of a SAML identity provider.
+	MaxSAMLResponse = 1 << 20
 	// samlSkew is how much the clocks of the server and an identity provider can differ.
 	samlSkew = time.Minute
 )
@@ -114,10 +114,10 @@ func (s *Service) FinishSAML(r *http.Request, id string) (Redirect, error) {
 	if p.expired(s.now()) {
 		return s.refuse(ctx, c, p, "", ProblemMetadataExpired, errors.New(p.expiredText())), nil
 	}
-	if r.ContentLength > maxSAMLResponse || r.Body == nil {
+	if r.ContentLength > MaxSAMLResponse || r.Body == nil {
 		return s.refuse(ctx, c, p, "", refusedFailed, errors.New("the answer is missing or too long")), nil
 	}
-	r.Body = io.NopCloser(io.LimitReader(r.Body, maxSAMLResponse))
+	r.Body = io.NopCloser(io.LimitReader(r.Body, MaxSAMLResponse))
 	if err := r.ParseForm(); err != nil {
 		return s.refuse(ctx, c, p, "", refusedFailed, errors.New("the answer can't be read")), nil
 	}
@@ -143,6 +143,10 @@ func (s *Service) FinishSAML(r *http.Request, id string) (Redirect, error) {
 	// and records the assertion so that it can't be used twice.
 	assertion, err := cfg.ParseResponse(ctx, r, samlsp.WithRequestID(begun.RequestID),
 		samlsp.WithExpectedIssuer(p.Issuer))
+	if invalid := (*saml.InvalidResponseError)(nil); errors.As(err, &invalid) {
+		// The text of the error itself is always the same.
+		err = invalid.PrivateErr
+	}
 	if err != nil {
 		return s.refuse(ctx, c, p, done, refusedFailed, err), nil
 	}
