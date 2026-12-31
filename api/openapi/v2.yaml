@@ -146,7 +146,11 @@ paths:
     get:
       operationId: listWorkloads
       tags: [workloads]
-      summary: The workloads that have a Tailoring
+      summary: The workloads that Sartor analyzes
+      description: |
+        Those with a Tailoring, and in clusters whose agent has replaced the
+        controller also those that a policy applies to. Without a Tailoring,
+        `tailoring`, `fitProfile` and `fitProfileNamespace` are absent.
       parameters:
         - $ref: "#/components/parameters/ClusterFilter"
         - $ref: "#/components/parameters/NamespaceFilter"
@@ -155,6 +159,10 @@ paths:
           in: query
           description: Part of the name of the workload or of its Tailoring, in upper or lower case.
           schema: {type: string, maxLength: 253}
+        - name: managed
+          in: query
+          description: Whether the workload has a Tailoring, or only policies.
+          schema: {type: boolean}
         - name: direction
           in: query
           description: Where the requests go. Can be repeated.
@@ -1302,7 +1310,7 @@ components:
           description: Whether Sartor runs in it.
         workloads:
           type: integer
-          description: How many workloads in it have a Tailoring.
+          description: How many workloads in it are analyzed, with a Tailoring or because of a policy.
         openPullRequests:
           type: integer
           description: How many of these workloads have an open pull request.
@@ -1547,7 +1555,7 @@ components:
         name: {type: string}
     State:
       type: object
-      description: A condition of the Tailoring.
+      description: A condition of the Tailoring, or of the analysis without one.
       required: [status]
       properties:
         status:
@@ -1571,21 +1579,29 @@ components:
       allOf:
         - $ref: "#/components/schemas/WorkloadIdentity"
         - type: object
-          required: [tailoring, fitProfile, fitProfileNamespace, paused, consecutiveFailures, containers, savings, autoscalers, autoscalerConflicts]
+          required: [paused, consecutiveFailures, containers, savings, autoscalers, autoscalerConflicts]
           properties:
             tailoring:
-              $ref: "#/components/schemas/TailoringRef"
+              allOf: [{$ref: "#/components/schemas/TailoringRef"}]
+              description: Absent when the workload is only analyzed because of a policy.
             otherTailorings:
               type: array
               description: Other Tailorings of the same workload. What is shown here is of the one in the cluster of the workload, and among several of the oldest one.
               items: {$ref: "#/components/schemas/TailoringRef"}
             fitProfile:
               type: string
-              description: The name of the FitProfile it is analyzed with.
+              description: The name of the FitProfile it is analyzed with. Absent without a Tailoring.
+            strategy:
+              type: string
+              description: |
+                The strategy that the policies and the override choose. Absent with a
+                Tailoring, whose FitProfile has it.
             fitProfileNamespace:
               type: string
-              description: The namespace of the FitProfile, which can be another one than that of the Tailoring.
-            paused: {type: boolean}
+              description: The namespace of the FitProfile, which can be another one than that of the Tailoring. Absent without one.
+            paused:
+              type: boolean
+              description: Whether the Tailoring is paused, or without one the override.
             targetFound:
               type: boolean
               description: Whether the last analysis found the workload. Absent before that.
@@ -1860,10 +1876,12 @@ components:
 
     Recommendation:
       type: object
-      required: [workload, tailoring, containers, estimatedSaving, reason, applicable]
+      required: [workload, containers, estimatedSaving, reason, applicable]
       properties:
         workload: {$ref: "#/components/schemas/WorkloadIdentity"}
-        tailoring: {$ref: "#/components/schemas/TailoringRef"}
+        tailoring:
+          allOf: [{$ref: "#/components/schemas/TailoringRef"}]
+          description: Absent when the workload has none.
         analyzedAt: {type: string, format: date-time}
         analysisWindow: {type: string, description: "How much usage was analyzed, as a Go duration."}
         strategy: {type: string}
@@ -2565,7 +2583,7 @@ components:
       description: |
         The file in Git that has the resources of the workload, as `spec.writeBack`
         of a Tailoring. An override can only have it for a workload without a
-        Tailoring. The repository is without credentials.
+        Tailoring, and is ignored when one is added later. The repository is without credentials.
       required: [repository, path, type]
       x-go-type: autoscalingv1alpha1.WriteBackConfig
       x-go-type-import: *types
@@ -2688,7 +2706,8 @@ components:
                       `paused` by its Tailoring or override, `recommendOnly` by a
                       policy, `guardrailConflict` when no value fits all guardrails,
                       `noFile` when Sartor doesn't know the file in Git,
-                      `noTailoring` because only workloads with one are analyzed,
+                      `noTailoring` when no policy applies either, so that the
+                      workload isn't analyzed,
                       `writesDisabled` for this server, `ignored` by the label
                       of the last pull request, `clusterUnavailable`,
                       or `controllerRunning` while a controller in a cluster does the
@@ -2756,10 +2775,10 @@ components:
           properties:
             cluster: {type: string}
             namespace: {type: string}
-            tailorings: {type: integer}
+            tailorings: {type: integer, description: Also counts workloads that are analyzed without one.}
     SavingsCounts:
       type: object
-      description: How many Tailorings count, and why others don't.
+      description: How many of the analyzed workloads count, also those without a Tailoring, and why others don't.
       required: [total, included, skippedNoAnalysis, skippedTargetNotFound, skippedNoReplicas, skippedNoCurrentRequest]
       x-go-type: service.SavingsCounts
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
@@ -2787,13 +2806,13 @@ components:
         pricing: {$ref: "#/components/schemas/Pricing"}
     ContainerGain:
       type: object
-      required: [cluster, namespace, tailoring, workloadKind, workloadName, workloadNamespace, container, replicas]
+      required: [cluster, namespace, workloadKind, workloadName, workloadNamespace, container, replicas]
       x-go-type: service.ContainerGain
       x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
       properties:
         cluster: {type: string}
-        namespace: {type: string, description: The namespace of the Tailoring.}
-        tailoring: {type: string}
+        namespace: {type: string, description: "The namespace of the Tailoring, or without one that of the workload."}
+        tailoring: {type: string, description: Absent when the workload has none.}
         workloadKind: {type: string}
         workloadGroup: {type: string, description: "The API group of the kind, absent when it is `apps`."}
         workloadComponent: {type: string}
@@ -2854,11 +2873,14 @@ components:
           description: The merged changes, newest first.
           items:
             type: object
-            required: [cluster, namespace, tailoring, prNumber, phase]
+            required: [cluster, namespace, prNumber, phase]
             properties:
               cluster: {type: string}
-              namespace: {type: string, description: The namespace of the Tailoring.}
-              tailoring: {type: string}
+              namespace: {type: string, description: "The namespace of the Tailoring, or without one that of the workload."}
+              tailoring: {type: string, description: Absent when the workload has none.}
+              workload:
+                allOf: [{$ref: "#/components/schemas/WorkloadIdentity"}]
+                description: Only without a Tailoring.
               provider: {type: string}
               prNumber: {type: integer}
               prUrl: {type: string}
@@ -2902,7 +2924,7 @@ components:
           description: The merged changes, oldest first.
           items:
             type: object
-            required: [time, type, number, cluster, namespace, tailoring, verification]
+            required: [time, type, number, cluster, namespace, verification]
             properties:
               time: {type: string, format: date-time}
               type: {type: string}
@@ -2910,8 +2932,11 @@ components:
               number: {type: integer}
               url: {type: string}
               cluster: {type: string}
-              namespace: {type: string, description: The namespace of the Tailoring.}
-              tailoring: {type: string}
+              namespace: {type: string, description: "The namespace of the Tailoring, or without one that of the workload."}
+              tailoring: {type: string, description: Absent when the workload has none.}
+              workload:
+                allOf: [{$ref: "#/components/schemas/WorkloadIdentity"}]
+                description: Only without a Tailoring.
               cpuCores: {type: number, description: By how much the requests changed. Negative when they went down.}
               memoryGiB: {type: number}
               verification: {type: string}

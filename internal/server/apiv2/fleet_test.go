@@ -101,7 +101,7 @@ func TestFleetWorkloads(t *testing.T) {
 	} {
 		w := list.Items[i]
 		assert.Equal(t, want.cluster, w.Cluster)
-		assert.Equal(t, service.TailoringRef{Cluster: want.cluster, Namespace: "apps", Name: "web"}, w.Tailoring)
+		assert.Equal(t, &service.TailoringRef{Cluster: want.cluster, Namespace: "apps", Name: "web"}, w.Tailoring)
 		assert.ElementsMatch(t, want.others, value(w.OtherTailorings, nil))
 		var r Recommendation
 		c.get("/clusters/"+want.cluster+"/namespaces/apps/workloads/Deployment/web/recommendation", &r)

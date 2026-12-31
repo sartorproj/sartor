@@ -32,6 +32,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // Workload identifies a workload. Its cluster is always set.
@@ -91,7 +92,10 @@ func PointsOf(t *autoscalingv1alpha1.Tailoring, cluster string) (Workload, []Poi
 // ChangesOf returns the pull requests in the status of t, which is in cluster.
 func ChangesOf(t *autoscalingv1alpha1.Tailoring, cluster string) []Change {
 	changes := make([]Change, 0, len(t.Status.Changes))
-	tailoring := types.NamespacedName{Namespace: t.Namespace, Name: t.Name}
+	var tailoring types.NamespacedName
+	if !store.WithoutTailoring(t) {
+		tailoring = types.NamespacedName{Namespace: t.Namespace, Name: t.Name}
+	}
 	for _, record := range t.Status.Changes {
 		target := observedTarget(t)
 		if record.Target != nil {

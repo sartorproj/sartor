@@ -75,7 +75,7 @@ func TestSpecification(t *testing.T) {
 	var w WorkloadDetail
 	c.get(webPath, &w)
 	assert.Equal(t, "apps", w.Group)
-	assert.Equal(t, "balanced", w.FitProfile)
+	assert.Equal(t, "balanced", *w.FitProfile)
 	assert.Equal(t, &State{Status: "False", Reason: ptr.To("Tested"), Message: ptr.To("It was tested.")}, w.Ready)
 	assert.True(t, *w.TargetFound)
 	assert.Equal(t, []string{"HPA"}, w.Autoscalers)

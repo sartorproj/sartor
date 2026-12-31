@@ -211,7 +211,7 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 		Settings: append([]EffectiveSetting{}, resolved.Settings...), Guardrails: append([]EffectiveSetting{}, resolved.Guardrails...),
 	}
 	if w.tailoring != nil {
-		out.Tailoring = new(refOf(w.tailoring))
+		out.Tailoring = refOf(w.tailoring)
 	}
 	for _, p := range resolved.Policies {
 		out.Policies = append(out.Policies, AppliedPolicy{Name: p.Name, Priority: p.Priority, Mode: optional(p.Mode)})

@@ -96,9 +96,12 @@ func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error 
 // change, and c.
 func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []audit.Event) {
 	r := c.Record
-	details := map[string]any{"number": r.PRNumber, "tailoring": map[string]string{
-		"cluster": c.TailoringCluster, "namespace": c.Tailoring.Namespace, "name": c.Tailoring.Name,
-	}}
+	details := map[string]any{"number": r.PRNumber}
+	if c.Tailoring.Name != "" {
+		details["tailoring"] = map[string]string{
+			"cluster": c.TailoringCluster, "namespace": c.Tailoring.Namespace, "name": c.Tailoring.Name,
+		}
+	}
 	for name, value := range map[string]string{"provider": r.Provider, "url": r.PRUrl, "mergeCommit": r.MergeCommitSHA} {
 		if value != "" {
 			details[name] = value

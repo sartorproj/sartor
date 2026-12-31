@@ -791,7 +791,7 @@ type Cluster struct {
 	// Own Whether Sartor runs in it.
 	Own bool `json:"own"`
 
-	// Workloads How many workloads in it have a Tailoring.
+	// Workloads How many workloads in it are analyzed, with a Tailoring or because of a policy.
 	Workloads int `json:"workloads"`
 }
 
@@ -1119,7 +1119,7 @@ type EffectiveWrites struct {
 
 	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
 	// of a Tailoring. An override can only have it for a workload without a
-	// Tailoring. The repository is without credentials.
+	// Tailoring, and is ignored when one is added later. The repository is without credentials.
 	WriteBack *WriteBack `json:"writeBack,omitempty"`
 
 	// WriteBackSource Where a value comes from.
@@ -1291,7 +1291,7 @@ type Override struct {
 
 	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
 	// of a Tailoring. An override can only have it for a workload without a
-	// Tailoring. The repository is without credentials.
+	// Tailoring, and is ignored when one is added later. The repository is without credentials.
 	WriteBack *WriteBack `json:"writeBack,omitempty"`
 }
 
@@ -1473,9 +1473,11 @@ type Recommendation struct {
 	Reason string `json:"reason"`
 
 	// Runs The runs that were analyzed, for workloads whose pods end by themselves.
-	Runs      *Runs        `json:"runs,omitempty"`
-	Strategy  *string      `json:"strategy,omitempty"`
-	Tailoring TailoringRef `json:"tailoring"`
+	Runs     *Runs   `json:"runs,omitempty"`
+	Strategy *string `json:"strategy,omitempty"`
+
+	// Tailoring Absent when the workload has none.
+	Tailoring *TailoringRef `json:"tailoring,omitempty"`
 
 	// Usage The usage of each container over `analysisWindow`, or its highest usage in `runs`.
 	Usage    *[]ContainerUsage `json:"usage,omitempty"`
@@ -1507,7 +1509,7 @@ type SafetyRails = autoscalingv1alpha1.SafetyRailsConfig
 // Savings defines model for Savings.
 type Savings = service.SavingsReport
 
-// SavingsCounts How many Tailorings count, and why others don't.
+// SavingsCounts How many of the analyzed workloads count, also those without a Tailoring, and why others don't.
 type SavingsCounts = service.SavingsCounts
 
 // SavingsGroup defines model for SavingsGroup.
@@ -1618,7 +1620,7 @@ type SkippedWorkloadList struct {
 	Total int `json:"total"`
 }
 
-// State A condition of the Tailoring.
+// State A condition of the Tailoring, or of the analysis without one.
 type State struct {
 	Message *string `json:"message,omitempty"`
 	Reason  *string `json:"reason,omitempty"`
@@ -1755,11 +1757,11 @@ type Workload struct {
 	// Containers How many containers were analyzed.
 	Containers int `json:"containers"`
 
-	// FitProfile The name of the FitProfile it is analyzed with.
-	FitProfile string `json:"fitProfile"`
+	// FitProfile The name of the FitProfile it is analyzed with. Absent without a Tailoring.
+	FitProfile *string `json:"fitProfile,omitempty"`
 
-	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring.
-	FitProfileNamespace string `json:"fitProfileNamespace"`
+	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring. Absent without one.
+	FitProfileNamespace *string `json:"fitProfileNamespace,omitempty"`
 
 	// GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 	GitOps *GitOps `json:"gitOps,omitempty"`
@@ -1774,7 +1776,9 @@ type Workload struct {
 
 	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the one in the cluster of the workload, and among several of the oldest one.
 	OtherTailorings *[]TailoringRef `json:"otherTailorings,omitempty"`
-	Paused          bool            `json:"paused"`
+
+	// Paused Whether the Tailoring is paused, or without one the override.
+	Paused bool `json:"paused"`
 
 	// PodSecondsPerDay How long the pods of a workload that runs to completion run in a day, together.
 	PodSecondsPerDay *int64 `json:"podSecondsPerDay,omitempty"`
@@ -1798,8 +1802,14 @@ type Workload struct {
 	Savings WorkloadSavings `json:"savings"`
 
 	// Signals Signs of too little cpu or memory in the analyzed time.
-	Signals   *Signals     `json:"signals,omitempty"`
-	Tailoring TailoringRef `json:"tailoring"`
+	Signals *Signals `json:"signals,omitempty"`
+
+	// Strategy The strategy that the policies and the override choose. Absent with a
+	// Tailoring, whose FitProfile has it.
+	Strategy *string `json:"strategy,omitempty"`
+
+	// Tailoring Absent when the workload is only analyzed because of a policy.
+	Tailoring *TailoringRef `json:"tailoring,omitempty"`
 
 	// TargetFound Whether the last analysis found the workload. Absent before that.
 	TargetFound *bool `json:"targetFound,omitempty"`
@@ -1841,8 +1851,8 @@ type WorkloadDetail struct {
 	// Containers How many containers were analyzed.
 	Containers int `json:"containers"`
 
-	// FitProfile The name of the FitProfile it is analyzed with.
-	FitProfile string `json:"fitProfile"`
+	// FitProfile The name of the FitProfile it is analyzed with. Absent without a Tailoring.
+	FitProfile *string `json:"fitProfile,omitempty"`
 
 	// FitProfileMinConfidence The confidence that `auto` needs.
 	FitProfileMinConfidence *int32 `json:"fitProfileMinConfidence,omitempty"`
@@ -1851,8 +1861,8 @@ type WorkloadDetail struct {
 	// the workload is sized with it once its confidence is high enough.
 	FitProfileMode *string `json:"fitProfileMode,omitempty"`
 
-	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring.
-	FitProfileNamespace string `json:"fitProfileNamespace"`
+	// FitProfileNamespace The namespace of the FitProfile, which can be another one than that of the Tailoring. Absent without one.
+	FitProfileNamespace *string `json:"fitProfileNamespace,omitempty"`
 
 	// GitOps The tools that deploy the workload, and why a change in Git may not reach it. Absent when that wasn't checked.
 	GitOps *GitOps `json:"gitOps,omitempty"`
@@ -1867,7 +1877,9 @@ type WorkloadDetail struct {
 
 	// OtherTailorings Other Tailorings of the same workload. What is shown here is of the one in the cluster of the workload, and among several of the oldest one.
 	OtherTailorings *[]TailoringRef `json:"otherTailorings,omitempty"`
-	Paused          bool            `json:"paused"`
+
+	// Paused Whether the Tailoring is paused, or without one the override.
+	Paused bool `json:"paused"`
 
 	// PodSecondsPerDay How long the pods of a workload that runs to completion run in a day, together.
 	PodSecondsPerDay *int64 `json:"podSecondsPerDay,omitempty"`
@@ -1900,15 +1912,21 @@ type WorkloadDetail struct {
 	Scaling *autoscalingv1alpha1.ScalingSummary `json:"scaling,omitempty"`
 
 	// Signals Signs of too little cpu or memory in the analyzed time.
-	Signals   *Signals     `json:"signals,omitempty"`
-	Tailoring TailoringRef `json:"tailoring"`
+	Signals *Signals `json:"signals,omitempty"`
+
+	// Strategy The strategy that the policies and the override choose. Absent with a
+	// Tailoring, whose FitProfile has it.
+	Strategy *string `json:"strategy,omitempty"`
+
+	// Tailoring Absent when the workload is only analyzed because of a policy.
+	Tailoring *TailoringRef `json:"tailoring,omitempty"`
 
 	// TargetFound Whether the last analysis found the workload. Absent before that.
 	TargetFound *bool `json:"targetFound,omitempty"`
 
 	// WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
 	// of a Tailoring. An override can only have it for a workload without a
-	// Tailoring. The repository is without credentials.
+	// Tailoring, and is ignored when one is added later. The repository is without credentials.
 	WriteBack *WriteBack `json:"writeBack,omitempty"`
 }
 
@@ -1973,7 +1991,7 @@ type WorkloadSelector = policies.Selector
 
 // WriteBack The file in Git that has the resources of the workload, as `spec.writeBack`
 // of a Tailoring. An override can only have it for a workload without a
-// Tailoring. The repository is without credentials.
+// Tailoring, and is ignored when one is added later. The repository is without credentials.
 type WriteBack = autoscalingv1alpha1.WriteBackConfig
 
 // ClusterFilter defines model for ClusterFilter.
@@ -2352,6 +2370,9 @@ type ListWorkloadsParams struct {
 	// Search Part of the name of the workload or of its Tailoring, in upper or lower case.
 	Search *string `form:"search,omitempty" json:"search,omitempty"`
 
+	// Managed Whether the workload has a Tailoring, or only policies.
+	Managed *bool `form:"managed,omitempty" json:"managed,omitempty"`
+
 	// Direction Where the requests go. Can be repeated.
 	Direction *[]Direction `form:"direction,omitempty" json:"direction,omitempty"`
 
@@ -2542,7 +2563,7 @@ type ServerInterface interface {
 	// TestWebhook Send a test event
 	// (POST /webhooks/{webhook}/test)
 	TestWebhook(w http.ResponseWriter, r *http.Request, webhook WebhookPath)
-	// ListWorkloads The workloads that have a Tailoring
+	// ListWorkloads The workloads that Sartor analyzes
 	// (GET /workloads)
 	ListWorkloads(w http.ResponseWriter, r *http.Request, params ListWorkloadsParams)
 }
@@ -5031,6 +5052,19 @@ func (siw *ServerInterfaceWrapper) ListWorkloads(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// ------------- Optional query parameter "managed" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "managed", r.URL.Query(), &params.Managed, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "managed"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "managed", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "direction" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "direction", r.URL.Query(), &params.Direction, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
@@ -7508,7 +7542,7 @@ type StrictServerInterface interface {
 	// TestWebhook Send a test event
 	// (POST /webhooks/{webhook}/test)
 	TestWebhook(ctx context.Context, request TestWebhookRequestObject) (TestWebhookResponseObject, error)
-	// ListWorkloads The workloads that have a Tailoring
+	// ListWorkloads The workloads that Sartor analyzes
 	// (GET /workloads)
 	ListWorkloads(ctx context.Context, request ListWorkloadsRequestObject) (ListWorkloadsResponseObject, error)
 }

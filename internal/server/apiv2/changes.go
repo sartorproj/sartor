@@ -253,15 +253,17 @@ func (h *handler) changeOf(c history.Change) Change {
 	r := c.Record
 	change := Change{
 		ID: c.ID, Workload: identityOf(c.Workload),
-		Tailoring: &service.TailoringRef{
-			Cluster: cmp.Or(c.TailoringCluster, h.Cluster), Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name,
-		},
 		Phase:    ChangePhase(c.Phase()),
 		Provider: optional(r.Provider), RequestedBy: c.RequestedBy,
 		CreatedAt: r.CreatedAt.UTC(), MergedAt: timeOf(r.MergedAt), MergeCommit: optional(r.MergeCommitSHA), RolledOutAt: timeOf(r.RolledOutAt),
 		Replicas: r.Replicas, PodSecondsPerDay: r.PodSecondsPerDay,
 		Before: append([]NamedResources{}, r.Before...), Written: append([]NamedResources{}, r.Written...),
 		Baseline: filled(r.Baseline), Verification: r.Verification,
+	}
+	if c.Tailoring.Name != "" {
+		change.Tailoring = &service.TailoringRef{
+			Cluster: cmp.Or(c.TailoringCluster, h.Cluster), Namespace: c.Tailoring.Namespace, Name: c.Tailoring.Name,
+		}
 	}
 	if !c.Proposed {
 		change.Number, change.URL, change.State = &r.PRNumber, optional(r.PRUrl), new(ChangeState(r.State))

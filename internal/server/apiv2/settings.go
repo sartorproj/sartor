@@ -120,7 +120,7 @@ func (h *handler) fitProfileUse(ctx context.Context) (map[profileKey]int, error)
 	caller := auth.CallerOf(ctx)
 	used := map[profileKey]int{}
 	for _, w := range h.workloadsOf(items) {
-		if caller.May(auth.Read, auth.Object{Cluster: w.Cluster}) {
+		if !store.WithoutTailoring(w.tailoring) && caller.May(auth.Read, auth.Object{Cluster: w.Cluster}) {
 			used[profileKey{store.ClusterOf(w.tailoring), fitProfileOf(w.tailoring)}]++
 		}
 	}
