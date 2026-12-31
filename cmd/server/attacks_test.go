@@ -136,6 +136,10 @@ func attackWithoutCredential(t *testing.T, g *guarded) {
 	// These are for who hasn't signed in yet. TestSignIn_Public has them.
 	routes := slices.DeleteFunc(allRoutes(t), func(r route) bool { return publicOperations[r.path] != "" })
 	require.Greater(t, len(routes), 80)
+	receiver := map[string]bool{}
+	for _, form := range []string{"%s", "%s?api_key=", "http://healthz%s"} {
+		receiver[fmt.Sprintf(form, "/api/v2/alert-receivers/receiver")] = true
+	}
 	for _, r := range routes {
 		_, rest, _ := strings.Cut(r.path[1:], "/")
 		for _, path := range []string{
@@ -151,6 +155,11 @@ func attackWithoutCredential(t *testing.T, g *guarded) {
 					{"X-Sartor-Max-Role": "admin"},
 				} {
 					rec := do(g, method, path, headers, "{}")
+					// The receivers check the services that send alerts, and there is none here.
+					if method == http.MethodPost && receiver[path] {
+						assert.GreaterOrEqual(t, rec.Code, 400, path)
+						continue
+					}
 					assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s %s: %s", method, path, rec.Body)
 				}
 			}

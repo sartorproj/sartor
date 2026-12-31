@@ -88,6 +88,9 @@ type cleanedError struct {
 
 func (e *cleanedError) Error() string { return e.text }
 
+// HTTPStatus is for provider.Status.
+func (e *cleanedError) HTTPStatus() int { return provider.Status(e.original) }
+
 func (e *cleanedError) Is(target error) bool { return errors.Is(e.original, target) }
 
 func (e *cleanedError) As(target any) bool {

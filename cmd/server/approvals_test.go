@@ -333,6 +333,7 @@ func TestAttack_ApprovalsWithoutSignIn(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, put("none", 7, true, false).Code)
 	rec = do(off, http.MethodPost, "/api/v2/changes/"+id+"/approve", key, fmt.Sprintf(`{"digest": %q}`, digest))
 	assert.Equal(t, auth.CodeSessionRequired, codeOf(rec))
-	assert.Contains(t, do(off, http.MethodGet, "/api/v2/server-info", key, "").Body.String(), `"approvals"`)
-	assert.NotContains(t, a.alice.Send(http.MethodGet, "/api/v2/server-info", "").Body.String(), `"approvals"`)
+	const missing = `{"feature":"approvals"`
+	assert.Contains(t, do(off, http.MethodGet, "/api/v2/server-info", key, "").Body.String(), missing)
+	assert.NotContains(t, a.alice.Send(http.MethodGet, "/api/v2/server-info", "").Body.String(), missing)
 }

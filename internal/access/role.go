@@ -29,9 +29,9 @@ type Role string
 const (
 	// Viewer reads.
 	Viewer Role = "viewer"
-	// Operator also changes how workloads are sized, and writes to Git.
+	// Operator also changes how workloads are sized, writes to Git, and reads logs.
 	Operator Role = "operator"
-	// Approver reads, and decides about what waits for an approval.
+	// Approver reads, also logs, and decides about what waits for an approval.
 	Approver Role = "approver"
 	// Admin also changes the settings of Sartor.
 	Admin Role = "admin"

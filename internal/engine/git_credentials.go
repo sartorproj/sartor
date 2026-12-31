@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -28,6 +29,9 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider/factory"
 	"github.com/sartorproj/sartor/internal/secretref"
 )
+
+// TokenExpiryNotice is how long before its expiry a token is reported.
+const TokenExpiryNotice = 14 * 24 * time.Hour
 
 // GitProviderFactory creates the Git provider selected by the config's type.
 type GitProviderFactory func(cfg provider.Config) (provider.Provider, error)

@@ -33,5 +33,7 @@ func TestMessagesToAgents(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"welcome", "refused", "ack", "heartbeat_reply", "resync_request", "settings", "certificate_issued", "query", "cancel_query",
 		"tailoring_status", "reconnect", "set_mark",
+		// Only a time, since which the agent looks for rollouts.
+		"recorder_settings",
 	}, names)
 }

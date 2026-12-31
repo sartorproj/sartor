@@ -516,6 +516,9 @@ func TestAttack_CrossSite(t *testing.T) {
 		if !strings.HasPrefix(r.path, "/api/v2") || r.method == http.MethodGet {
 			continue
 		}
+		if strings.HasPrefix(r.path, "/api/v2/alert-receivers/") {
+			continue // services send alerts here without a browser; they are checked by the receiver, not by a session
+		}
 		tried++
 		for _, headers := range foreign {
 			for _, kind := range []string{"application/json", "text/plain", "application/x-www-form-urlencoded"} {
