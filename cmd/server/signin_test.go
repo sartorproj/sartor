@@ -17,11 +17,14 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
@@ -48,7 +52,7 @@ import (
 
 const (
 	sessionCookie = "__Host-sartor-session"
-	loginCookie   = "__Host-sartor-login"
+	loginCookies  = "__Host-sartor-login-"
 	loggedIn      = signintest.PublicURL + "/"
 )
 
@@ -109,6 +113,16 @@ func scanInto(out any) func(pgx.Rows) error {
 	return func(rows pgx.Rows) error { return rows.Scan(out) }
 }
 
+// begun returns the cookies of the sign-ins that a browser hasn't finished.
+func begun(b *signintest.Browser) (list []*http.Cookie) {
+	for name, c := range b.Cookies {
+		if strings.HasPrefix(name, loginCookies) {
+			list = append(list, c)
+		}
+	}
+	return list
+}
+
 func now() int64 { return time.Now().Unix() }
 
 func encodePart(t *testing.T, v any) string {
@@ -147,6 +161,7 @@ func TestSignIn(t *testing.T) {
 	location := alice.Start(t, s.main, "/workloads?cluster=a%20b&x=1")
 	callback := s.main.SignIn(t, location, admins)
 	assert.Equal(t, signintest.PublicURL+"/workloads?cluster=a%20b&x=1", alice.Finish(t, callback))
+	issued := s.main.Issued()
 	require.Len(t, alice.Cookies, 1, "the one of the sign-in is gone")
 	c := alice.Cookies[sessionCookie]
 	assert.True(t, c.Secure && c.HttpOnly && c.Path == "/" && c.Domain == "")
@@ -185,7 +200,8 @@ func TestSignIn(t *testing.T) {
 	var out apiv2.LogoutResult
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
 	back := url.QueryEscape(signintest.PublicURL + "/sign-in")
-	assert.Equal(t, s.main.URL+"/logout?client_id=sartor&post_logout_redirect_uri="+back, *out.RedirectTo)
+	assert.Equal(t, s.main.URL+"/logout?client_id=sartor&id_token_hint="+issued+"&post_logout_redirect_uri="+back,
+		*out.RedirectTo)
 	assert.Empty(t, alice.Cookies)
 
 	created := s.events(audit.Query{Action: string(audit.SessionCreate)})
@@ -337,6 +353,33 @@ func TestAttack_ProxyWithKey(t *testing.T) {
 	alice := s.as(admins)
 	assert.Equal(t, http.StatusBadRequest, alice.Send(http.MethodGet, "/api/v2/clusters", "", "X-API-Key",
 		testAPIKey).Code)
+}
+
+// TestAttack_KeyOfUI is the same with the key that "server keys setup" makes for the UI, until it is
+// revoked. That ends no session.
+func TestAttack_KeyOfUI(t *testing.T) {
+	f := newUIKeyFixture(t, interceptor.Funcs{})
+	f.setup("Wrote the new key")
+	s := &signedIn{main: signintest.NewProvider(t, "main"), other: signintest.NewProvider(t, "other")}
+	s.settings = signintest.NewSettings(t, s.main, s.other)
+	s.guarded = newGuardedOn(t, f.db, &s.settings, nil)
+	alice := s.as(admins)
+	key := f.value()
+	const path = "/api/v2/clusters"
+
+	rec := alice.Send(http.MethodGet, path, "", "X-API-Key", key)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, auth.CodeSeveralCredentials, codeOf(rec))
+	browser := map[string]string{"X-API-Key": key, "Sec-Fetch-Site": "same-origin"}
+	assert.Equal(t, http.StatusForbidden, do(s, http.MethodGet, path, browser, "").Code)
+	assert.Equal(t, http.StatusOK, do(s, http.MethodGet, path, bearer(key), "").Code, "a script can use it")
+
+	f.setup("is valid until")
+	var said bytes.Buffer
+	require.Zero(t, runKeys(t.Context(), []string{"setup", "--revoke"}, f.url, kubeOf(f.c), io.Discard, &said),
+		said.String())
+	assert.Equal(t, http.StatusUnauthorized, do(s, http.MethodGet, path, bearer(key), "").Code)
+	assert.Equal(t, http.StatusOK, alice.Send(http.MethodGet, path, "").Code)
 }
 
 // TestAttack_WrongPlace uses credentials where they aren't for.
@@ -585,7 +628,7 @@ func TestAttack_Callback(t *testing.T) {
 		b := signintest.NewBrowser(s)
 		assert.Equal(t, refusedWith("expired"), b.Finish(t, change(s.main.SignIn(t, b.Start(t, s.main, "/"), admins), fn)),
 			name)
-		assert.Empty(t, b.Cookies, name)
+		assert.Len(t, begun(b), 1, "%s ends nothing", name)
 	}
 	for name, fn := range map[string]func(url.Values){
 		"no code":        func(q url.Values) { q.Del("code") },
@@ -607,29 +650,159 @@ func TestAttack_Callback(t *testing.T) {
 	assert.Equal(t, refusedWith("expired"), victim.Finish(t, callback))
 	victim.Start(t, s.main, "/")
 	assert.Equal(t, refusedWith("expired"), victim.Finish(t, callback))
-	assert.Empty(t, victim.Cookies)
+	assert.Len(t, victim.Cookies, 1, "only what the victim has begun")
+	// Nor with the attacker's cookie for another sign-in, or with its value under the right name.
+	own := begun(victim)[0]
+	name := begun(attacker)[0].Name
+	victim.Cookies[name] = &http.Cookie{Name: name, Value: own.Value}
+	assert.Equal(t, refusedWith("expired"), victim.Finish(t, callback))
+	assert.NotContains(t, victim.Cookies, sessionCookie)
 
 	// A code works once, also with the cookie that began it.
-	pending := attacker.Cookies[loginCookie]
+	pending := begun(attacker)[0]
 	require.Equal(t, loggedIn, attacker.Finish(t, callback))
 	copied := signintest.NewBrowser(s)
-	copied.Cookies[loginCookie] = pending
+	copied.Cookies[pending.Name] = pending
 	assert.Equal(t, refusedWith("failed"), copied.Finish(t, callback))
 
 	// The answer of one provider at the callback of another.
 	b := signintest.NewBrowser(s)
 	mixed := strings.Replace(s.main.SignIn(t, b.Start(t, s.main, "/"), admins), "/callback/main", "/callback/other", 1)
 	assert.Equal(t, strings.Replace(refusedWith("expired"), "main", "other", 1), b.Finish(t, mixed))
-	assert.Empty(t, b.Cookies)
+	assert.NotContains(t, b.Cookies, sessionCookie)
 	assert.Zero(t, s.other.Requests("/token"), "it never learns the code")
 
 	// Cookies that aren't from here.
 	for _, value := range []string{"", "x", "e30", pending.Value[:20], pending.Value + "A"} {
 		b := signintest.NewBrowser(s)
-		b.Cookies[loginCookie] = &http.Cookie{Name: loginCookie, Value: value}
+		b.Cookies[pending.Name] = &http.Cookie{Name: pending.Name, Value: value}
 		assert.Equal(t, refusedWith("expired"), b.Finish(t, callback))
 	}
 	assert.NotContains(t, pending.Value, "/")
+}
+
+// TestSignIn_Tabs signs in from several tabs of a browser at once.
+func TestSignIn_Tabs(t *testing.T) {
+	s := newSignedIn(t)
+	b := signintest.NewBrowser(s)
+	first := s.main.SignIn(t, b.Start(t, s.main, "/first"), admins)
+	second := s.other.SignIn(t, b.Start(t, s.other, "/second"), admins)
+	third := s.main.SignIn(t, b.Start(t, s.main, "/third"), admins)
+	require.Len(t, begun(b), 3)
+	stranger := s.main.SignIn(t, signintest.NewBrowser(s).Start(t, s.main, "/"), admins)
+	assert.Equal(t, refusedWith("expired"), b.Finish(t, stranger))
+	s.main.Set(func(p *signintest.Provider) { p.Down = true })
+	assert.Equal(t, refusedWith("failed"), b.Finish(t, third))
+	s.main.Set(func(p *signintest.Provider) { p.Down = false })
+	require.Len(t, begun(b), 2, "one that fails doesn't end the others")
+	assert.Equal(t, signintest.PublicURL+"/second", b.Finish(t, second))
+	assert.Equal(t, signintest.PublicURL+"/first", b.Finish(t, first))
+	assert.Len(t, b.Cookies, 1)
+	assert.Equal(t, "admin", s.session(b).Caller.Role)
+
+	// There is a limit for their number and their size, and the newest stay.
+	size := func() (n int) {
+		for _, c := range b.Cookies {
+			n += len(c.Name) + len(c.Value)
+		}
+		return n
+	}
+	junk := loginCookies + "junk"
+	b.Cookies[junk] = &http.Cookie{Name: junk, Value: "x"}
+	locations := make([]string, 0, 17)
+	for range 12 {
+		locations = append(locations, b.Start(t, s.main, "/"))
+		assert.LessOrEqual(t, len(begun(b)), 5)
+	}
+	assert.NotContains(t, b.Cookies, junk)
+	assert.Len(t, begun(b), 5)
+	assert.Equal(t, refusedWith("expired"), b.Finish(t, s.main.SignIn(t, locations[6], admins)))
+	assert.Equal(t, loggedIn, b.Finish(t, s.main.SignIn(t, locations[7], admins)))
+	assert.Equal(t, loggedIn, b.Finish(t, s.main.SignIn(t, locations[11], admins)))
+	long := "/?" + strings.Repeat("&", 1998)
+	for range 5 {
+		location := b.Start(t, s.main, long)
+		assert.Less(t, size(), 6000, "proxies take these cookies")
+		for _, c := range begun(b) {
+			assert.Less(t, len(c.Name)+len(c.Value), 4000, "browsers take this cookie")
+		}
+		locations = append(locations, location)
+	}
+	assert.Equal(t, signintest.PublicURL+long, b.Finish(t, s.main.SignIn(t, locations[len(locations)-1], admins)))
+}
+
+// TestSignIn_Logout signs out when the identity provider can't be told who it is.
+func TestSignIn_Logout(t *testing.T) {
+	s := newSignedIn(t)
+	logout := func(server http.Handler, b *signintest.Browser) string {
+		t.Helper()
+		value := b.Cookies[sessionCookie].Value
+		b.Handler = server
+		rec := b.Send(http.MethodPost, "/api/v2/auth/logout", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Empty(t, b.Cookies)
+		cookie := map[string]string{"Cookie": sessionCookie + "=" + value}
+		assert.Equal(t, http.StatusUnauthorized, do(s, http.MethodGet, "/api/v2/server-info", cookie, "").Code)
+		var out apiv2.LogoutResult
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		if out.RedirectTo == nil {
+			return ""
+		}
+		u, err := url.Parse(*out.RedirectTo)
+		require.NoError(t, err)
+		assert.Equal(t, signintest.PublicURL+"/sign-in", u.Query().Get("post_logout_redirect_uri"))
+		assert.LessOrEqual(t, len(*out.RedirectTo), 4000)
+		if hint := u.Query().Get("id_token_hint"); hint != "" {
+			return hint
+		}
+		return "no hint"
+	}
+	alice := s.as(admins)
+	token := s.main.Issued()
+	bob := s.as(map[string]any{"sub": "bob"})
+	assert.Equal(t, token, logout(s, alice), "each session has its own")
+	bobs := s.main.Issued()
+
+	// A server that has just started has asked no identity provider yet.
+	restarted := newGuardedOn(t, s.db, &s.settings, nil)
+	assert.Equal(t, bobs, logout(restarted, bob))
+
+	short := s.as(map[string]any{"sub": "bob", "exp": now() - 30})
+	assert.Equal(t, s.main.Issued(), logout(s, short), "one that has expired still says who it is")
+	for _, length := range []int{2000, 3000, 20000} {
+		long := s.as(map[string]any{"sub": "bob", "picture": strings.Repeat("p", length)})
+		want := "no hint"
+		if length == 2000 {
+			want = s.main.Issued()
+		}
+		assert.Equal(t, want, logout(s, long), length)
+	}
+
+	missing, other := s.as(admins), s.as(map[string]any{"sub": "bob"})
+	_, err := s.db.Exec(t.Context(), "UPDATE sessions SET id_token = NULL WHERE user_id = $1",
+		*s.session(missing).Caller.Subject.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "no hint", logout(s, missing))
+	_, err = s.db.Exec(t.Context(), "UPDATE sessions SET id_token = (SELECT id_token FROM sessions WHERE user_id = $1)",
+		*s.session(other).Caller.Subject.ID)
+	require.NoError(t, err)
+
+	mallory := s.as(map[string]any{"sub": "mallory"})
+	_, err = s.db.Exec(t.Context(),
+		"UPDATE sessions SET id_token = (SELECT id_token FROM sessions WHERE user_id = $1) WHERE user_id = $2",
+		*s.session(other).Caller.Subject.ID, *s.session(mallory).Caller.Subject.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "no hint", logout(s, mallory), "the token of another session can't be read")
+
+	s.settings.Write(t, "cookie-key", strings.Repeat("n", 32))
+	assert.Equal(t, "no hint", logout(newGuardedOn(t, s.db, &s.settings, nil), other), "the key has changed")
+
+	last := s.as(admins)
+	s.main.Set(func(p *signintest.Provider) { p.Down = true })
+	assert.Empty(t, logout(newGuardedOn(t, s.db, &s.settings, nil), last), "nobody knows where to go")
+	var left int
+	require.NoError(t, s.db.Query(t.Context(), scanInto(&left), "SELECT count(*) FROM sessions"))
+	assert.Zero(t, left, "the tokens have gone with their sessions")
 }
 
 // TestAttack_IDToken has a provider, or somebody between it and Sartor, that sends another token.
@@ -858,8 +1031,15 @@ func TestSignIn_NoSecrets(t *testing.T) {
 	pat := s.token(alice, "read").Token
 	do(s, http.MethodGet, "/api/v2/server-info", bearer(pat), "")
 	signintest.NewBrowser(s).Finish(t, "/api/v2/auth/callback/main?code=the-code&state=x")
-	s.main.Set(func(p *signintest.Provider) { p.Sign = func(map[string]any) string { return "x" } })
-	signintest.NewBrowser(s).SignIn(t, s.main, admins)
+	issued := s.main.Issued()
+	foreign := signintest.SignWith(signintest.NewKey(t), "first",
+		map[string]any{"iss": s.main.URL, "aud": "sartor", "sub": "x"})
+	for _, token := range []string{"x", foreign, issued} {
+		s.main.Set(func(p *signintest.Provider) { p.Sign = func(map[string]any) string { return token } })
+		assert.Equal(t, refusedWith("failed"), signintest.NewBrowser(s).SignIn(t, s.main, admins))
+	}
+	s.main.Set(func(p *signintest.Provider) { p.Sign = nil })
+	s.as(map[string]any{"sub": "bob"}).Send(http.MethodPost, "/api/v2/auth/logout", "")
 	texts := alice.Send(http.MethodGet, "/api/v2/audit-events", "").Body.String() + alice.Send(http.MethodGet,
 		"/api/v2/users", "").Body.String() +
 		alice.Send(http.MethodGet, "/api/v2/auth/tokens", "").Body.String()
@@ -874,6 +1054,8 @@ func TestSignIn_NoSecrets(t *testing.T) {
 	for name, secret := range map[string]string{
 		"token": pat, "session": alice.Cookies[sessionCookie].Value, "access token": "idp-access-token",
 		"refresh token": "idp-refresh-token",
+		"ID token":      issued, "ID token as bytes": hex.EncodeToString([]byte(issued)),
+		"another ID token": s.main.Issued(), "foreign ID token": foreign,
 		"client secret": "client-secret-for-tests", "cookie key": signintest.CookieKey, "code": "the-code",
 	} {
 		assert.NotContains(t, texts, secret[len(secret)/3:], name)

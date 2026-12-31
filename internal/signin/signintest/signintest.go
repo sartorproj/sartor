@@ -69,6 +69,7 @@ type Provider struct {
 	NoIssuer bool
 
 	codes    map[string]grant
+	issued   string
 	requests map[string]int
 }
 
@@ -107,6 +108,13 @@ func (p *Provider) Requests(path string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.requests[path]
+}
+
+// Issued returns the last ID token.
+func (p *Provider) Issued() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.issued
 }
 
 func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +167,8 @@ func (p *Provider) token(w http.ResponseWriter, r *http.Request) any {
 	if sign == nil {
 		sign = func(claims map[string]any) string { return SignWith(p.Key, p.Kid, claims) }
 	}
-	return map[string]any{"access_token": "idp-access-token", "refresh_token": "idp-refresh-token", "token_type": "Bearer", "id_token": sign(g.claims)}
+	p.issued = sign(g.claims)
+	return map[string]any{"access_token": "idp-access-token", "refresh_token": "idp-refresh-token", "token_type": "Bearer", "id_token": p.issued}
 }
 
 // SignWith returns a JWT.

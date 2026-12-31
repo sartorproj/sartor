@@ -24,6 +24,8 @@ CREATE TABLE sessions (
     secret_hash       bytea NOT NULL,
     user_id           text COLLATE "C" REFERENCES users (id) ON DELETE CASCADE,
     recovery_key_hash bytea,
+    -- What the identity provider issued, encrypted. It is only for signing out there.
+    id_token          bytea,
     created_at        timestamptz NOT NULL DEFAULT now(),
     expires_at        timestamptz NOT NULL,
     CHECK ((user_id IS NULL) = (recovery_key_hash IS NOT NULL))
