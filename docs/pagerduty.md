@@ -62,7 +62,7 @@ Without a key everything else works, but an incident whose end never arrived sta
 - **Gone.** When PagerDuty doesn't show an incident to the API key any more, nobody knows its state. It is `unknown` then, `restricted` is `true`, and Sartor removes its title and link.
 - **Kept** are incidents for 90 days after their end, or after the last news if the state is `unknown`.
 
-Incidents have no cluster, so only API keys that can see everything see them.
+Incidents have no cluster, so `/incidents` needs a key of Sartor for all clusters and namespaces. Any role will do.
 
 ## What the receiver accepts
 

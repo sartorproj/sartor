@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -53,6 +54,11 @@ const (
 	// maxAge is how far the time of a delivery can be from now. incident.io signs every
 	// attempt anew.
 	maxAge = 5 * time.Minute
+
+	// The intake keeps 64 labels, and doesn't look for the cluster again in an alert that
+	// has as many. It cuts names that are longer.
+	maxAttributes = 63
+	maxName       = 128
 
 	// roleView is what incident.io calls the permission rightView.
 	roleView    = "viewer"
@@ -107,7 +113,7 @@ func newInstance(env integration.Env, deps integration.Deps) (integration.Instan
 		}
 		i.api = hosted.NewAPI(deps.HTTP, address, http.Header{"Authorization": {"Bearer " + key}, "Accept": {"application/json"}})
 	}
-	if i.clusterLabel == "" || strings.ContainsFunc(env.Get(varClusterLabel), control) {
+	if i.clusterLabel == "" || len(i.clusterLabel) > maxName || strings.ContainsFunc(env.Get(varClusterLabel), control) {
 		return nil, fmt.Errorf("%s can't be the name of an attribute", varClusterLabel)
 	}
 	if len(i.cluster) > 253 || strings.ContainsFunc(i.cluster, func(r rune) bool { return r == ' ' || control(r) }) {
@@ -345,6 +351,7 @@ func (i *instance) alertSignal(a alert, sent time.Time) integration.Signal {
 			labels[name] = strings.Join(texts, ", ")
 		}
 	}
+	i.limit(labels)
 	s := integration.Signal{
 		Type: integration.AlertSignal, Fingerprint: a.ID, State: integration.Firing, Labels: labels,
 		Severity: hosted.SeverityOf(hosted.First(labels["severity"], labels["priority"])),
@@ -356,6 +363,20 @@ func (i *instance) alertSignal(a alert, sent time.Time) integration.Signal {
 		s.State, s.EndsAt = integration.Resolved, a.ResolvedAt.Time
 	}
 	return s
+}
+
+// limit leaves out labels before the intake does, which could take the one with the
+// cluster. The alert would then look like one of the default cluster.
+func (i *instance) limit(labels map[string]string) {
+	names := slices.Sorted(maps.Keys(labels))
+	for _, name := range slices.Backward(names) {
+		if len(labels) <= maxAttributes {
+			return
+		}
+		if name != i.clusterLabel {
+			delete(labels, name)
+		}
+	}
 }
 
 func incidentSignal(c incident, sent time.Time) integration.Signal {

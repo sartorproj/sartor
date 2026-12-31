@@ -127,8 +127,11 @@ func (q *asker) next() (question, bool) {
 }
 
 // Run asks the services for the state of what they delivered, until ctx ends. Every
-// server does that for what it received.
+// server does that for what it received. a is nil without a database.
 func (a *Alerts) Run(ctx context.Context) {
+	if a == nil {
+		return
+	}
 	for !a.DB.Ready() {
 		if !wait(ctx, time.Second) {
 			return
