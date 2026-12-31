@@ -268,7 +268,7 @@ func (w *kedaWorld) setup() {
 			}}},
 			"fallback": map[string]any{"failureThreshold": int64(3), "replicas": int64(2)},
 			"triggers": []any{map[string]any{
-				"type": "metrics-api", "name": "sartor-forecast",
+				"type": "metrics-api", "name": "sartor-forecast", "metricType": "AverageValue",
 				"metadata": map[string]any{"url": url, "valueLocation": "pods", "targetValue": "1"},
 			}},
 		},

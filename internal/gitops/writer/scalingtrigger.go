@@ -156,6 +156,8 @@ func setTrigger(content []byte, place AutoscalerPlace, name string, change Trigg
 		url.Style = yaml.DoubleQuotedStyle
 		t.list.Content = append(t.list.Content, newMapping(
 			"type", newText(triggerMetricsAPI), nameKey, newText(name),
+			// The default, but KEDA 2.17 refuses a fallback without it.
+			"metricType", newText("AverageValue"),
 			"metadata", newMapping(urlKey, url, "valueLocation", newText("pods"), "targetValue", newText("1")),
 		))
 		want.Found, want.URL = true, change.URL

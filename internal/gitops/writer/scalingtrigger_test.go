@@ -65,7 +65,7 @@ spec:
 
 func forecastLines(indent string) string {
 	return indent + strings.Join([]string{
-		"- type: metrics-api", "  name: sartor-forecast", "  metadata:", `    url: "` + forecastURL + `"`,
+		"- type: metrics-api", "  name: sartor-forecast", "  metricType: AverageValue", "  metadata:", `    url: "` + forecastURL + `"`,
 		"    valueLocation: pods", `    targetValue: "1"`,
 	}, "\n"+indent) + "\n"
 }
