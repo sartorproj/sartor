@@ -136,6 +136,8 @@ The provider, its token and `prSettings` come from the [Atelier](configuration.m
 - **The state** of each one is in the API v2 under `/changes`: `proposed`, `opened`, `merged`, `rolledOut`, and then `verified`, `regressed` or `inconclusive`. A `proposed` one waits, and `waitingFor` says for what. The server judges a change by the pods in the cluster, not by the merge.
 - **While the agent is away**, nothing new is written for its cluster. Merged and closed pull requests are still noticed.
 - **While the database is away**, nothing is written at all.
+- **If a server is killed while it writes**, the next analysis asks Git what became of it, also when nothing may be written any more. A pull request that was opened keeps the id of the `proposed` change. Until Git answers, the change stays `proposed`.
+- **A `proposed` change that is no longer wanted** becomes `withdrawn`, with the reason. If the workload needs a change again later, that is a new one with its own id.
 - **Limits of the Git provider** count for all clusters and replicas together. When it refuses because of too many requests, nothing is asked until the time it names, but for an hour at most. If it then still refuses, the server waits again. Afterwards the workloads go on within five minutes, not all at once.
 - **If a Tailoring is deleted** while its pull request is open, the pull request stays as it is. Sartor only goes on with it when a [policy](policies.md#workloads-without-a-tailoring) selects the workload.
 

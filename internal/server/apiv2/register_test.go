@@ -78,6 +78,8 @@ func TestCreateCluster(t *testing.T) {
 	refused("/clusters", `{"name": "x", "tokenMinutes": 0}`, admin, http.StatusBadRequest, auth.CodeInvalidParameter)
 	refused("/clusters", `{"name": "x", "tokenMinutes": 10081}`, admin, http.StatusBadRequest, auth.CodeInvalidParameter)
 	refused("/clusters", `{"name": "x", "metricsSource": "none"}`, admin, http.StatusBadRequest, auth.CodeInvalidParameter)
+	body := c.sendBody(http.MethodPost, "/clusters", `{"name": "x", "metricsSource": "none"}`, admin...).Body.String()
+	assert.Contains(t, body, "metricsSource must be auto, agent or central")
 	refused("/clusters", `{"name": "x"}`, limited, http.StatusForbidden, auth.CodeForbidden)
 	refused("/clusters", `{"name": "x"}`, newKey(t, db, apikey.Operator), http.StatusForbidden, auth.CodeForbidden)
 	refused("/clusters/other/bootstrap-tokens", `{}`, admin, http.StatusNotFound, auth.CodeNotFound)

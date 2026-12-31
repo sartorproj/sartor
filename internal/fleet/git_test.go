@@ -32,7 +32,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -601,11 +603,9 @@ func TestGit_ByPeople(t *testing.T) {
 	assert.Equal(t, commits, git.Commits())
 }
 
-func TestGit_Verified(t *testing.T) {
-	f := newFixture(t)
-	git := f.git()
-	f.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("1440h"))
-	metrics := usage(0.1)
+// healthy is usage without any problems of the pods.
+func healthy(cpu float64) *fleettest.Prometheus {
+	metrics := usage(cpu)
 	metrics.Before = func(w http.ResponseWriter, query string) bool {
 		if !strings.Contains(query, `"oom_kills"`) {
 			return false
@@ -617,6 +617,14 @@ func TestGit_Verified(t *testing.T) {
 			{"metric": {"container": "app", "sartor_signal": "requests"}, "value": [0, "1"]}]}}`)
 		return true
 	}
+	return metrics
+}
+
+func TestGit_Verified(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	f.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("1440h"))
+	metrics := healthy(0.1)
 	east := f.cluster("east", metrics, written("api", "east.yaml"), deployment("api"), namespaceObject())
 	var later atomic.Int64
 	server := f.server(f.db)
@@ -658,4 +666,276 @@ func TestGit_Verified(t *testing.T) {
 	phase(autoscalingv1alpha1.VerificationVerified)
 	assert.Equal(t, []string{"change.merged", "change.opened", "change.verified"}, f.texts("SELECT DISTINCT action FROM audit_events WHERE action LIKE 'change.%' ORDER BY 1"))
 	assert.Len(t, git.PullRequests(), 1)
+}
+
+// unavailable is an answer that says to try later.
+type unavailable struct{}
+
+func (unavailable) Error() string   { return "Git isn't available" }
+func (unavailable) HTTPStatus() int { return 503 }
+
+// TestGit_CrashWithoutWrite has a server that dies while it writes, and an analysis
+// after that which doesn't write. What became of the pull request is known anyway.
+func TestGit_CrashWithoutWrite(t *testing.T) {
+	recommend := func(f *fixture, _ *fleettest.Cluster) { f.policy("p", `{"priority": 1, "mode": "recommend"}`) }
+	for name, tt := range map[string]struct {
+		stop      func(*fixture, *fleettest.Cluster)
+		meanwhile func(*fakegit.Provider)
+		away      error
+		state     autoscalingv1alpha1.PRState
+	}{
+		"opted out, merged": {stop: func(_ *fixture, east *fleettest.Cluster) {
+			east.Send(t, written("api", "east.yaml"), annotated(deployment("api"), "disabled"), namespaceObject())
+		}, meanwhile: func(git *fakegit.Provider) { git.MergePR(1, time.Now(), "abc") }, state: autoscalingv1alpha1.PRStateMerged},
+		"paused, open": {stop: func(_ *fixture, east *fleettest.Cluster) {
+			tl := written("api", "east.yaml")
+			tl.Spec.Paused = true
+			east.Send(t, tl, deployment("api"), namespaceObject())
+		}, state: autoscalingv1alpha1.PRStateOpen},
+		"recommend only, closed": {stop: recommend, meanwhile: func(git *fakegit.Provider) {
+			git.SetPRState(1, provider.StateClosed, false)
+		}, state: autoscalingv1alpha1.PRStateClosed},
+		"Git away at first": {stop: recommend, away: unavailable{}, state: autoscalingv1alpha1.PRStateOpen},
+		"rate limit at first": {stop: recommend, away: &provider.RateLimitError{
+			ResetAt: time.Now().Add(20 * time.Minute), Err: errors.New("too many requests"),
+		}, state: autoscalingv1alpha1.PRStateOpen},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.exec("UPDATE audit_log SET started_at = now() - interval '1 hour'")
+			git := f.git()
+			dying := crashing{git, make(chan struct{})}
+			f.gitProvider = dying
+			east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+			first := f.server(f.db)
+			f.sync(first)
+			stop := f.analyze(first)
+			<-dying.died
+			f.exec("UPDATE jobs SET attempt = attempt + 1")
+			stop()
+			proposal := f.proposals()[0]
+			f.exec("UPDATE jobs SET leased_until = NULL, run_at = now()")
+
+			tt.stop(f, east)
+			if tt.meanwhile != nil {
+				tt.meanwhile(git)
+			}
+			slow := faulty{git, &atomic.Pointer[error]{}, &atomic.Int32{}}
+			f.gitProvider = slow
+			if tt.away != nil {
+				slow.err.Store(&tt.away)
+			}
+			second := f.server(f.db)
+			f.sync(second)
+			stop = f.analyze(second)
+			if tt.away != nil {
+				f.waitFor(east, "api")
+				stop()
+				require.Len(t, f.proposals(), 1, "nobody knows yet what became of it")
+				assert.Equal(t, proposal.ID, f.proposals()[0].ID)
+				assert.NotNil(t, f.proposals()[0].WaitingFor)
+				soon := f.texts("SELECT 'soon' FROM jobs WHERE kind = 'analyze' AND run_at < now() + interval '1 hour'")
+				assert.Len(t, soon, 1, "it is asked again before the next analysis")
+				slow.err.Store(nil)
+				f.exec("UPDATE jobs SET run_at = now()")
+				f.exec("DELETE FROM git_provider_state")
+				f.analyze(second)
+			}
+			assert.Equal(t, tt.state, f.waitForPR(east).PRState)
+			assert.Len(t, git.PullRequests(), 1)
+			assert.Empty(t, f.proposals())
+			assert.Zero(t, f.count("withdrawn_changes"))
+			assert.Equal(t, []string{proposal.ID}, f.texts("SELECT id FROM changes"), "it is the same change")
+			saved := f.status(east, "api").Changes[0]
+			assert.Equal(t, proposal.Record.Written, saved.Written)
+			assert.Equal(t, proposal.Record.Before, saved.Before)
+			assert.Equal(t, "Deployment", saved.Target.Kind)
+			assert.Equal(t, tt.state == autoscalingv1alpha1.PRStateMerged, saved.MergedAt != nil)
+			assert.Len(t, f.texts("SELECT id FROM audit_events WHERE action = 'change.opened'"), 1)
+		})
+	}
+}
+
+// TestGit_WaitingAgain has a change that waits, is given up, and is wanted again.
+func TestGit_WaitingAgain(t *testing.T) {
+	f := newFixture(t)
+	git := faulty{f.git(), &atomic.Pointer[error]{}, &atomic.Int32{}}
+	git.err.Store(new(error(unavailable{})))
+	f.gitProvider = git
+	east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+	analyze := func(hours int, done func() bool) {
+		server := f.server(f.db)
+		server.Now = func() time.Time { return time.Now().Add(time.Duration(hours) * time.Hour) }
+		f.sync(server)
+		f.exec("UPDATE jobs SET run_at = now()")
+		stop := f.analyze(server)
+		f.eventually(done, "it isn't analyzed")
+		stop()
+	}
+	analyze(0, func() bool { return len(f.proposals()) == 1 && f.proposals()[0].WaitingFor != nil })
+	first := f.proposals()[0].ID
+	analyze(24, func() bool {
+		return f.status(east, "api").LastAnalysis != nil && f.count("jobs WHERE run_at > now()") == 1
+	})
+	assert.Equal(t, first, f.proposals()[0].ID, "it still waits")
+
+	git.err.Store(nil)
+	f.policy("p", `{"priority": 1, "mode": "recommend"}`)
+	analyze(48, func() bool { return len(f.proposals()) == 0 })
+	require.Len(t, f.changes(history.Withdrawn), 1)
+	assert.Equal(t, first, f.changes(history.Withdrawn)[0].ID, "it can still be found")
+	f.deletePolicy("p")
+	analyze(72, func() bool { return f.count("changes") == 1 })
+	assert.NotEqual(t, []string{first}, f.texts("SELECT id FROM changes"), "it is another change")
+	assert.Len(t, f.changes(history.Withdrawn), 1)
+}
+
+// unfinished returns a proposal whose write a server didn't survive, for the workload api
+// in the cluster east.
+func (f *fixture) unfinished(git *fakegit.Provider) history.Change {
+	f.t.Helper()
+	dying := crashing{git, make(chan struct{})}
+	f.gitProvider = dying
+	first := f.server(f.db)
+	f.sync(first)
+	stop := f.analyze(first)
+	<-dying.died
+	f.exec("UPDATE jobs SET attempt = attempt + 1")
+	stop()
+	f.exec("UPDATE jobs SET leased_until = NULL, run_at = now()")
+	f.gitProvider = git
+	require.Len(f.t, f.proposals(), 1)
+	return f.proposals()[0]
+}
+
+// TestGit_CrashVerified follows a pull request that nobody knew until its change is live.
+func TestGit_CrashVerified(t *testing.T) {
+	for name, tt := range map[string]struct {
+		objects []client.Object
+		result  string
+	}{
+		"Tailoring": {[]client.Object{written("api", "east.yaml")}, "api"},
+		"policy":    {nil, unnamed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			git := f.git()
+			if tt.objects == nil {
+				f.policy("all", forAll)
+				f.override(inGit)
+			}
+			east := f.cluster("east", healthy(0.1), append(tt.objects, deployment("api"), namespaceObject())...)
+			proposal := f.unfinished(git)
+			git.MergePR(1, time.Now(), "abc")
+
+			live := annotated(deployment("api"), "disabled")
+			for _, w := range proposal.Record.Written {
+				for name, value := range map[corev1.ResourceName]*resource.Quantity{
+					corev1.ResourceCPU: w.Requests.CPU, corev1.ResourceMemory: w.Requests.Memory,
+				} {
+					if value != nil {
+						live.Spec.Template.Spec.Containers[0].Resources.Requests[name] = *value
+					}
+				}
+			}
+			east.Send(t, append(tt.objects, live, namespaceObject())...)
+			for _, hours := range []int{0, 24, 48, 72, 96} {
+				server := f.server(f.db)
+				server.Now = func() time.Time { return time.Now().Add(time.Duration(hours) * time.Hour) }
+				f.sync(server)
+				f.exec("UPDATE jobs SET run_at = now()")
+				stop := f.analyze(server)
+				f.eventually(func() bool {
+					return f.count("jobs WHERE kind = 'analyze' AND run_at > now() AND leased_until IS NULL") == 1
+				}, "no analysis")
+				stop()
+			}
+			s := f.status(east, tt.result)
+			require.Len(t, s.Changes, 1)
+			assert.Equal(t, proposal.ID, s.Changes[0].ID)
+			assert.Equal(t, history.Verified, history.PhaseOf(&s.Changes[0]), "%+v", s.Changes[0].Verification)
+			assert.Len(t, git.PullRequests(), 1)
+		})
+	}
+}
+
+// TestGit_CrashElsewhere has a Tailoring that names another repository after the crash.
+func TestGit_CrashElsewhere(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+	proposal := f.unfinished(git)
+	git.SetPRState(1, provider.StateClosed, false, engine.SartorIgnoreLabel)
+	moved := written("api", "east.yaml")
+	moved.Spec.WriteBack.Repository = "sartorproj/other"
+	east.Send(t, moved, deployment("api"), namespaceObject())
+
+	away := faulty{git, &atomic.Pointer[error]{}, &atomic.Int32{}}
+	away.err.Store(new(error(unavailable{})))
+	f.gitProvider = away
+	server := f.server(f.db)
+	f.sync(server)
+	stop := f.analyze(server)
+	f.waitFor(east, "api")
+	stop()
+	assert.Equal(t, history.WaitUnavailable, f.proposals()[0].WaitingFor.Code)
+	assert.Equal(t, []string{proposal.Record.Target.Name}, f.texts("SELECT record->'target'->>'name' FROM change_proposals WHERE repository NOT LIKE '%other'"),
+		"it isn't replaced before Git was asked")
+
+	away.err.Store(nil)
+	f.exec("UPDATE jobs SET run_at = now()")
+	f.analyze(server)
+	s := f.waitForPR(east)
+	assert.True(t, s.Ignored, "what somebody decided counts")
+	assert.Equal(t, proposal.ID, s.Changes[0].ID)
+}
+
+// TestGit_CrashNothing has a pull request on the branch that isn't from the write.
+func TestGit_CrashNothing(t *testing.T) {
+	for name, change := range map[string]func(*fixture, *fakegit.Provider){
+		"older": func(f *fixture, _ *fakegit.Provider) {
+			f.exec("UPDATE change_proposals SET created_at = now() + interval '1 hour'")
+		},
+		"another branch": func(f *fixture, _ *fakegit.Provider) { f.exec("UPDATE change_proposals SET branch = 'other'") },
+		"another workload": func(f *fixture, _ *fakegit.Provider) {
+			f.exec(`UPDATE change_proposals SET record = jsonb_set(record::jsonb, '{target,name}', '"web"')`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			git := f.git()
+			east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+			proposal := f.unfinished(git)
+			change(f, git)
+			f.policy("p", `{"priority": 1, "mode": "recommend"}`)
+			server := f.server(f.db)
+			f.sync(server)
+			f.analyze(server)
+			f.waitFor(east, "api")
+			f.eventually(func() bool { return len(f.changes(history.Withdrawn)) == 1 }, "it isn't given up")
+			assert.Equal(t, proposal.ID, f.changes(history.Withdrawn)[0].ID)
+			assert.Zero(t, f.status(east, "api").PRNumber)
+		})
+	}
+}
+
+// TestGit_CrashAfterFound has a server that also dies after it has saved what it found.
+func TestGit_CrashAfterFound(t *testing.T) {
+	f := newFixture(t)
+	git := f.git()
+	east := f.cluster("east", usage(0.1), written("api", "east.yaml"), deployment("api"), namespaceObject())
+	f.unfinished(git)
+	f.exec("CREATE TABLE kept AS SELECT * FROM change_proposals")
+	server := f.server(f.db)
+	stop := f.analyze(server)
+	f.waitForPR(east)
+	f.eventually(func() bool { return f.status(east, "api").LastAnalysis != nil }, "no analysis")
+	stop()
+	require.Empty(t, f.proposals())
+	f.exec("INSERT INTO change_proposals SELECT * FROM kept")
+	f.exec("UPDATE jobs SET run_at = now(), leased_until = NULL")
+	f.analyze(f.server(f.db))
+	f.eventually(func() bool { return len(f.proposals()) == 0 }, "it stays")
+	assert.Len(t, f.status(east, "api").Changes, 1)
+	assert.Empty(t, f.changes(history.Withdrawn))
 }

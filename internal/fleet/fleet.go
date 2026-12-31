@@ -200,6 +200,12 @@ func (f *Fleet) syncJobs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Somebody can have asked for a write between two analyses. When that server was killed,
+	// what it wrote shouldn't have to wait for the next one.
+	_, err = f.DB.Exec(ctx, "UPDATE jobs SET run_at = now() WHERE kind = $1 AND leased_until <= now() AND run_at > now()", analysisKind)
+	if err != nil {
+		return err
+	}
 	err = f.syncKind(ctx, analysisKind, `
 		SELECT o.cluster_id || '/' || o.namespace || '/' || o.name AS key, COALESCE(p.id, o.cluster_id) AS cluster_id,
 			encode(o.hash, 'hex') || COALESCE(' ' || encode(l.hash, 'hex'), '') AS version
@@ -361,6 +367,9 @@ func (f *Fleet) runJob(ctx context.Context, lease *jobs.Lease) error {
 	case err != nil:
 		return err
 	}
+	if run.git != nil && !run.git.askAgain.IsZero() {
+		next = min(next, max(run.git.askAgain.Sub(f.Now()), time.Second))
+	}
 	lease.RunAgainIn(next)
 	return nil
 }
@@ -455,6 +464,11 @@ func (f *Fleet) prepare(
 		}
 		run.engine.EnableGitWriteBack, run.engine.NewGitProvider, run.engine.Secrets = true, f.NewGitProvider, f.Kubernetes
 		run.engine.ClusterName, run.engine.GitLog = git.target, watchedLog{git, &run.interrupted}
+		if lease != nil {
+			if err := git.findUnfinished(ctx, t); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	return run, t, nil
 }

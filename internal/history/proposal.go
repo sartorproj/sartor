@@ -30,7 +30,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"k8s.io/apimachinery/pkg/types"
 
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/database"
 )
 
 // Wait says what a proposed change waits for.
@@ -86,6 +88,27 @@ func Propose(ctx context.Context, tx pgx.Tx, job JobRef, c Change, repository, b
 		err = fmt.Errorf("the Tailoring %s isn't analyzed here any more", c.Tailoring)
 	}
 	return id, unfinished, err
+}
+
+// Proposal is a change without a pull request, as far as anybody knows.
+type Proposal struct {
+	ID, Repository, Branch string
+	CreatedAt              time.Time
+	Record                 autoscalingv1alpha1.ChangeRecord
+	RequestedBy            *actor.Actor
+}
+
+// ProposalOf returns the proposal of the job, or nil.
+func ProposalOf(ctx context.Context, db *database.DB, job JobRef) (p *Proposal, err error) {
+	err = db.Query(ctx, func(rows pgx.Rows) error {
+		var record, by []byte
+		p = &Proposal{}
+		if err := rows.Scan(&p.ID, &p.Repository, &p.Branch, &p.CreatedAt, &record, &by); err != nil {
+			return err
+		}
+		return errors.Join(json.Unmarshal(record, &p.Record), json.Unmarshal(by, &p.RequestedBy))
+	}, "SELECT id, repository, branch, created_at, record, requested_by FROM change_proposals"+ofJob, job.Kind, job.Key)
+	return p, err
 }
 
 const ofJob = " WHERE job_id = (SELECT id FROM jobs WHERE kind = $1 AND key = $2)"

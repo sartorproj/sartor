@@ -141,6 +141,12 @@ type gitLog struct {
 	correction         bool
 	// tailoring is that of the last Begin.
 	tailoring *autoscalingv1alpha1.Tailoring
+	// found is true while the pull request of the proposal is saved.
+	found bool
+	// unknown is why Git didn't say what became of the proposal, or nil. Until it does, the
+	// proposal isn't given up, and Git is asked again at askAgain.
+	unknown  error
+	askAgain time.Time
 	// resume is when a proposal that waits for a rate limit is tried again.
 	resume time.Time
 }
@@ -151,6 +157,9 @@ func (g *gitLog) Begin(
 ) (begun engine.Begun, err error) {
 	g.wait, g.tailoring, g.resume = nil, t, time.Time{}
 	g.written, g.undecided, g.correction = false, false, correction
+	if g.unknown != nil && !correction && g.waitFor(g.unknown).Code != history.WaitRefused {
+		return engine.Begun{}, g.unknown // The new proposal can be for another branch.
+	}
 	unavailable, err := g.unavailable(ctx)
 	if err != nil {
 		return engine.Begun{}, err
@@ -167,7 +176,7 @@ func (g *gitLog) Begin(
 			return nil
 		}
 		begun.ChangeID, begun.Unfinished, err = history.Propose(ctx, tx, g.job, history.Change{
-			Workload: history.In(g.home, req.Workload), Record: engine.ProposedChange(req, g.fleet.Now()),
+			Workload: history.In(g.home, req.Workload), Record: engine.ProposedChange(t, req, g.fleet.Now()),
 			Tailoring: nameOf(t), TailoringCluster: g.home,
 		}, req.Repository, req.Branch)
 		return err
@@ -242,12 +251,69 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 		if refused.Reason == engine.ReasonControllerPullRequest {
 			g.wait = &history.Wait{Code: history.WaitController, Message: refused.Message}
 		}
-	case provider.Unavailable(err):
-		g.wait = &history.Wait{Code: history.WaitUnavailable, Message: err.Error()}
 	default:
-		g.wait = &history.Wait{Code: history.WaitRefused, Message: err.Error()}
+		g.wait = g.waitFor(err)
 	}
 	return again
+}
+
+// waitFor returns what a proposal waits for after err, an answer of Git or none.
+func (g *gitLog) waitFor(err error) *history.Wait {
+	var paused *engine.PausedError
+	switch {
+	case errors.As(err, &paused):
+		return &history.Wait{Code: history.WaitRateLimit, Message: err.Error(), Until: new(paused.Until.UTC())}
+	case provider.Unavailable(err):
+		return &history.Wait{Code: history.WaitUnavailable, Message: err.Error()}
+	}
+	return &history.Wait{Code: history.WaitRefused, Message: err.Error()}
+}
+
+// findUnfinished finds out whether there is a pull request for the proposal of an earlier
+// analysis. The server can have been killed, or the answer of Git lost, after it was opened.
+// That goes first, because this analysis may write nothing, or something else.
+func (g *gitLog) findUnfinished(ctx context.Context, t *autoscalingv1alpha1.Tailoring) error {
+	p, err := history.ProposalOf(ctx, g.fleet.DB, g.job)
+	if err != nil || p == nil {
+		return err
+	}
+	atelier, err := engine.GetAtelier(ctx, g.results)
+	if err != nil {
+		return client.IgnoreNotFound(err) // The analysis says what is missing.
+	}
+	pause := g.fleet.pauseOf(atelier)
+	tracker := g.fleet.tracker(g.results, pause)
+	p.Record.ID = p.ID
+	write := engine.UnfinishedWrite{Cluster: g.target, Repository: p.Repository, Branch: p.Branch, Since: p.CreatedAt, Record: p.Record}
+	if p.Record.Target != nil {
+		write.Cluster = cmp.Or(p.Record.Target.Cluster, g.home)
+	}
+	found, err := tracker.FindUnfinished(ctx, t, write)
+	if until, ok := g.fleet.pausedUntil(ctx, g.results, pause, err); ok {
+		g.unknown, g.askAgain = &engine.PausedError{Until: until}, g.fleet.resumeAt(t, until)
+		return nil
+	}
+	if errors.Is(err, database.ErrUnavailable) || ctx.Err() != nil {
+		return cmp.Or(ctx.Err(), err)
+	}
+	if err != nil {
+		g.unknown, g.askAgain = err, g.fleet.Now().Add(tracker.SlowInterval())
+		return nil
+	}
+	if !found {
+		return nil
+	}
+	if p.RequestedBy != nil {
+		ctx = actor.Into(ctx, *p.RequestedBy)
+	}
+	g.found = true
+	err = g.results.saveOnce(ctx, t, false)
+	g.found = false
+	if err != nil {
+		return err
+	}
+	g.fleet.Log.Info("Found the pull request of a write whose end wasn't seen", "cluster", g.home, "namespace", t.Namespace, "name", t.Name, "pr", t.Status.PRUrl)
+	return nil
 }
 
 // recorder returns what keeps the history of a Tailoring in the transaction that
@@ -256,8 +322,14 @@ func (f *Fleet) recorder(cluster string, g *gitLog) func(context.Context, pgx.Tx
 	return func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, analysis bool) error {
 		by := new(actor.From(ctx))
 		err := f.recordHistory(ctx, tx, t, cluster, func(tx pgx.Tx) error { return history.RecordTailoring(ctx, tx, t, cluster, by) })
-		if err != nil || !analysis || g == nil {
+		if err != nil || g == nil {
 			return err
+		}
+		if g.found {
+			return history.Finish(ctx, tx, g.job)
+		}
+		if !analysis {
+			return nil
 		}
 		return g.settle(ctx, tx, t)
 	}
@@ -272,6 +344,8 @@ func (g *gitLog) settle(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 		return history.Postpone(ctx, tx, g.job, *g.wait)
 	case g.written:
 		return history.Finish(ctx, tx, g.job)
+	case g.unknown != nil:
+		return history.Postpone(ctx, tx, g.job, *g.waitFor(g.unknown))
 	}
 	reason := ""
 	if c := meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypeReady); c != nil {

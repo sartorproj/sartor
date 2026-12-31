@@ -331,6 +331,7 @@ func TestSelection_Withdrawn(t *testing.T) {
 			require.Len(t, waiting, 1)
 
 			tt.change(f)
+			git.err.Store(nil) // Until Git says that there is no pull request, it isn't given up.
 			later := f.server(f.db)
 			later.Now = func() time.Time { return time.Now().Add(24 * time.Hour) }
 			f.sync(later)

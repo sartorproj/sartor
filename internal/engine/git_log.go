@@ -128,7 +128,7 @@ func lostPullRequest(
 		return nil, err
 	}
 	if err != nil || pr == nil || pr.State == provider.StateOpen ||
-		pr.CreatedAt == nil || pr.CreatedAt.Before(since.Add(-clockSkew)) || findChange(t.Status.Changes, pr.Number, pr.URL) != nil ||
+		!openedSince(pr, since) || findChange(t.Status.Changes, pr.Number, pr.URL) != nil ||
 		!writer.SameTarget(writer.DescribedTarget(pr.Body), req.TargetName()) {
 		return nil, nil
 	}
@@ -175,8 +175,9 @@ func (e *Engine) recordNotAllowed(t *autoscalingv1alpha1.Tailoring, err error) b
 	return true
 }
 
-// ProposedChange returns the record of a change that has no pull request yet.
-func ProposedChange(req writeback.Request, now time.Time) autoscalingv1alpha1.ChangeRecord {
+// ProposedChange returns the record of a change of t that has no pull request yet. It has the
+// signals from before the change as well: when the server is killed, nothing else keeps them.
+func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now time.Time) autoscalingv1alpha1.ChangeRecord {
 	r := autoscalingv1alpha1.ChangeRecord{
 		Target: req.Workload.DeepCopy(), Provider: req.Provider, CreatedAt: metav1.NewTime(now),
 		Before: []autoscalingv1alpha1.ContainerResourcesRecord{}, Written: []autoscalingv1alpha1.ContainerResourcesRecord{},
@@ -189,6 +190,10 @@ func ProposedChange(req writeback.Request, now time.Time) autoscalingv1alpha1.Ch
 				Requests: mergeWritten(nil, u.Requests), Limits: mergeWritten(nil, u.Limits),
 			},
 		})
+	}
+	if SameTarget(r.Target, t.Status.ObservedTarget) {
+		setPodCount(&r, t.Status.LastAnalysis)
+		setBaseline(&r, t.Status.LastAnalysis)
 	}
 	return r
 }

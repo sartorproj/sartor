@@ -89,7 +89,7 @@ func (h *handler) CreateCluster(ctx context.Context, r CreateClusterRequestObjec
 		return nil, err
 	}
 	if source := r.Body.MetricsSource; source != nil && !source.Valid() {
-		return nil, invalid("metricsSource must be central or agent")
+		return nil, invalid("metricsSource must be auto, agent or central")
 	}
 	lifetime, err := lifetimeOf(r.Body.TokenMinutes)
 	if err != nil {
