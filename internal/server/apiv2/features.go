@@ -85,6 +85,7 @@ var features = []feature{
 		return ""
 	}},
 	{FeatureIntegrations, func(*handler) string { return "" }},
+	{FeaturePromotions, needsDatabaseFor("What Kargo promotes comes from agents, which need a PostgreSQL database")},
 	{FeatureClusterChanges, needsDatabaseFor("Recording what changes in the clusters needs a PostgreSQL database")},
 	{FeatureAlertLogs, func(h *handler) string {
 		switch {

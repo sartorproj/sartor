@@ -3319,8 +3319,15 @@ type Promotion struct {
 	// Freight What a stage of Kargo gets.
 	Freight *Freight `json:"freight,omitempty"`
 	ID      string   `json:"id"`
-	Message *string  `json:"message,omitempty"`
-	Name    *string  `json:"name,omitempty"`
+
+	// Incomplete True if `workloads` can lack something: Sartor doesn't know what a step
+	// does, there is too much, or the caller can't see it all.
+	Incomplete *bool `json:"incomplete,omitempty"`
+
+	// Message From Kargo. It is free text that can name anything, so those who don't
+	// see everything get a text that says so instead.
+	Message *string `json:"message,omitempty"`
+	Name    *string `json:"name,omitempty"`
 
 	// Phase `Pending`, `Running`, `Succeeded`, `Failed`, `Errored` or `Aborted`, as Kargo says it. There can be new ones.
 	Phase     string     `json:"phase"`
@@ -3328,7 +3335,9 @@ type Promotion struct {
 	Stage     string     `json:"stage"`
 	StartedAt *time.Time `json:"startedAt,omitempty"`
 
-	// Workloads Those that the caller can see. Empty when Sartor can't tell which ones it changes.
+	// Workloads Those that this promotion changes and the caller can see, which can be others
+	// than those of the stage today. Empty when Sartor can't tell which ones it
+	// changes, for example because labels select the Applications of Argo CD.
 	Workloads []WorkloadIdentity `json:"workloads"`
 }
 
@@ -3370,7 +3379,11 @@ type PromotionStage struct {
 	Freight *Freight `json:"freight,omitempty"`
 
 	// Health As Kargo says it, such as `Healthy`.
-	Health        *string    `json:"health,omitempty"`
+	Health *string `json:"health,omitempty"`
+
+	// Incomplete True if `writesTo` or `workloads` can lack something: Sartor doesn't
+	// know what a step does, there is too much, or the caller can't see it all.
+	Incomplete    *bool      `json:"incomplete,omitempty"`
 	LastPromotion *Promotion `json:"lastPromotion,omitempty"`
 	Name          string     `json:"name"`
 	Project       string     `json:"project"`
@@ -3380,6 +3393,7 @@ type PromotionStage struct {
 
 	// WritesTo The files or folders in Git that the stage writes to, as far as Sartor
 	// can tell. A change of Sartor in there can be overwritten by the next promotion.
+	// Absent for those who don't see everything that the stage changes.
 	WritesTo *[]PromotionTarget `json:"writesTo,omitempty"`
 }
 

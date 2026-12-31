@@ -8,7 +8,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 
 | | |
 |---|---|
-| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, and with [`--record-changes`](#recorded-changes) what changes. With [`--allow-pod-logs`](#logs-for-alerts) also logs of pods that an alert is about |
+| **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods, with [`--measure-pod-starts`](#start-times-of-pods) pods, with [`--collect-kargo`](#kargo) stages and promotions, and with [`--record-changes`](#recorded-changes) what changes. With [`--allow-pod-logs`](#logs-for-alerts) also logs of pods that an alert is about |
 | **Never sends** | The values of environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
 | **Writes** | The status of Tailorings. The server can't make it change a workload |
 
@@ -48,6 +48,56 @@ With `--measure-pod-starts`, the agent measures how long new pods take from thei
 The agent measures Deployments and StatefulSets that a ScaledObject scales. Only pods that are added to running ones count, not those of a rollout. It sends the times of the last 50 starts of each workload, and nothing else about the pods. The server uses those of the last 30 days.
 
 To turn it on, uncomment `pod_starts_role.yaml` in `config/agent/kustomization.yaml`, and add `--measure-pod-starts` to the arguments of the agent. The role lets it read all pods.
+
+### Kargo
+
+With `--collect-kargo`, the agent in the cluster of [Kargo](https://docs.kargo.io) also sends its stages and promotions, so that the server can show what was promoted next to its own changes, in `/promotion-stages` and `/promotions` of the [API v2](api-v2.md). It is off by default. Sartor never starts, approves or changes a promotion.
+
+| What | What is sent |
+|------|--------------|
+| Stages | Health, the freight in them, and the names of the last and the current promotion |
+| Promotions | Stage, phase, message, times and freight, and whether one waits for its pull request to be merged |
+| Their steps | Only which files in Git they change, whether they replace them, the names of the settings with `resources`, `limits` or `requests` that they set, and which Applications of Argo CD they update. Everything else in a step stays in the cluster, such as variables and headers |
+
+Credentials are removed from addresses, and what looks like a secret from messages. Who started or stopped a promotion or wrote a commit isn't sent either, and neither are labels. Of a shard, only that there is one is sent. Freight that nobody promoted isn't read.
+
+To turn it on, apply its permissions, and then add `--collect-kargo` to the arguments of the agent:
+
+```bash
+kubectl apply -f config/agent/kargo_role.yaml
+```
+
+It can only read `stages` and `promotions`. When it is turned off, the server deletes what it had.
+
+**Which workloads a stage or promotion changes** comes from the Applications of Argo CD that its steps update, in all clusters with an agent, if Argo CD tracks resources by annotation. Without any, it comes from the files: a workload belongs to the stage if `spec.writeBack` of its Tailoring is in a path that the stage writes to. Sartor doesn't guess, so a workload is left out in these cases:
+
+- **Several Argo CDs:** the agents see Argo CD in more than one cluster, or in several namespaces of one cluster and the workload doesn't say which one it is from. Applications with the same name that deploy to different clusters count too. An Argo CD in a cluster without an agent isn't seen
+- **Shards:** the stage has a `spec.shard`. Its controller can use another Argo CD, and nothing in Kargo tells which
+- **Another namespace:** an Application isn't in the namespace of Argo CD, and no agent has sent workloads of it. The namespace of Argo CD is the one with its workloads, or `argocd` if no agent sees any
+- **Steps that may change nothing:** a step has a condition, or adds files to a folder without clearing it first
+- **Labels:** they select the Applications. For a stage, those of its last promotion count
+- **The default branch:** only one of Kargo and Sartor names a branch. Set `branch` in the steps of Kargo and `prSettings.baseBranch` of the Atelier or `spec.writeBack.branch`, so that Sartor can compare them
+
+`incomplete` of a stage or promotion says that something can be missing. Beside these cases, that is so with:
+
+- More than 100 files or Applications
+- A repository, branch or path that only Kargo knows
+- A step that Sartor doesn't know, an `http` step that isn't a `GET`, or one that starts a workflow
+- A push without a pull request in the steps, to a branch that only this promotion has
+- A stage with a PromotionTask. Sartor doesn't read tasks, and only knows their steps from the last promotion
+- Something that the caller can't see
+
+A filter for workloads only finds what is certain.
+
+**Who sees a stage or promotion:** callers whose role reaches its project, which is a namespace in the cluster of Kargo, and at least one of its workloads. Other workloads are left out of it. One without known workloads is only shown to those who see everything. The freight is always shown whole, because it belongs to the project.
+
+**Who sees the files of a stage:** those who see everything, and those who see the whole cluster of Kargo and the whole clusters of all that the stage changes, if Sartor knows all of it. A role for some namespaces is never enough. **The message of a promotion** is free text of Kargo and its tools, which can name anything. Only those who see everything get it, and others get a text that says so.
+
+**When Kargo and Sartor write to the same file,** most promotions do no harm: they change the image or the version of a chart in the newest commit. Sartor warns only if it is sure that a step replaces the file or sets the same `resources` in it. The warning is in `status.gitOps` of the Tailoring and in the pull request. It doesn't name the stage, because not everybody who reads it may see that. `/promotion-stages` has the names.
+
+If Sartor can't tell, `status.gitOps.note` says that it is unknown. Examples are a step of your own, a step with a condition, `copy` or `helm-template` into a folder that isn't cleared before, a branch that only one side names, and a value below `resources` in a manifest or in a list, where only the file tells which container it is for. A setting is only compared if its name has `resources`, `limits` or `requests` in it.
+
+It works with Kargo 1.x and doesn't need its events.
 
 ### Recorded changes
 
@@ -350,6 +400,7 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
 | `--measure-pod-starts` | `false` | Measure [how long new pods take to be ready](#start-times-of-pods). Needs `config/agent/pod_starts_role.yaml` |
+| `--collect-kargo` | `false` | Send the stages and promotions of [Kargo](#kargo). Needs `config/agent/kargo_role.yaml` |
 | `--record-changes` | `false` | Record [what changes](#recorded-changes). Needs `config/agent/recorder_role.yaml` |
 | `--record-config` | `false` | Also record which keys of ConfigMaps change. Needs `--record-changes` and `config/agent/config_role.yaml` |
 | `--allow-pod-logs` | `false` | Let the server read [logs for alerts](#logs-for-alerts). Needs a permission for some namespaces or for all |

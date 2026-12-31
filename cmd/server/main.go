@@ -238,7 +238,8 @@ func main() {
 			atStart := func(ctx context.Context) error { return auditing.start(ctx, db, auditLog, settings()) }
 			go watchSignIn(background, people, db, settings)
 			kinds := append(auditing.jobs(os.Stdout),
-				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(), signin.Prune(), clusterchanges.Job(), alertlogs.Cleanup())
+				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob(),
+				signin.Prune(), clusterchanges.Job(), alertlogs.Cleanup())
 			kinds = append(kinds, messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()...)
 			err := useDatabase(background, db, auditLog, agentServer, analyses, alertLogs, setupLog, atStart, kinds...)
 			if err != nil {
@@ -468,7 +469,8 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
-		Integrations: opts.integrations, Alerts: opts.alerts, AlertLogs: opts.alertLogs, SecretKeys: len(opts.apiKeys) > 0, SignIn: opts.signIn,
+		Integrations: opts.integrations, Alerts: opts.alerts, AlertLogs: opts.alertLogs,
+		SecretKeys: len(opts.apiKeys) > 0, SignIn: opts.signIn,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)

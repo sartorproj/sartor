@@ -21,6 +21,7 @@ import (
 	"context"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
@@ -56,6 +57,12 @@ func (e *Engine) setGitOpsStatus(
 	}
 	gk := schema.GroupKind{Group: cmp.Or(target.ID.Group, "apps"), Kind: target.ID.Kind}
 	t.Status.GitOps = owner.Check(ctx, gk, view.Object, options)
+	if e.OtherWriters != nil {
+		if err := e.OtherWriters(ctx, t, atelier); err != nil {
+			// It is only a hint, so the analysis goes on without it.
+			log.FromContext(ctx).Error(err, "Failed to find out what else writes to the files of spec.writeBack")
+		}
+	}
 	for _, o := range t.Status.GitOps.Owners {
 		if o.Tool == autoscalingv1alpha1.GitOpsToolArgoCD {
 			t.Status.ArgoCDApp = o.Name
