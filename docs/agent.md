@@ -143,6 +143,8 @@ The provider, its token and `prSettings` come from the [Atelier](configuration.m
 2. Stop the controller, install the agent, and start the server with `--enable-analysis`. Look at the recommendations.
 3. Before you add `--enable-git-writeback`, look for the reason `Superseded`, and for pull requests that were closed with `sartor-ignore`. The server doesn't know what was ignored while the controller ran: set `spec.paused` or an override for these workloads.
 
+In a cluster with an agent, `/changes` only has the pull requests of the server after this change. Those that the controller opened before are not in it, even while one is still open: `waitingFor` of the new change then names it.
+
 ## Flags of the agent
 
 | Flag | Default | Description |

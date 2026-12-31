@@ -89,6 +89,8 @@ type fixture struct {
 	atelier *autoscalingv1alpha1.Atelier
 	// gitProvider is what servers write to, if any.
 	gitProvider provider.Provider
+	// own is in the cluster of the servers.
+	own []client.Object
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -117,7 +119,7 @@ func (f *fixture) cluster(name string, prometheus *fleettest.Prometheus, objects
 func (f *fixture) server(db *database.DB) *Fleet {
 	f.t.Helper()
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "sartor", Name: "git"}, Data: map[string][]byte{"token": []byte("t")}}
-	kube := fake.NewClientBuilder().WithScheme(fleettest.Scheme(f.t)).WithObjects(f.atelier, secret).Build()
+	kube := fake.NewClientBuilder().WithScheme(fleettest.Scheme(f.t)).WithObjects(append(f.own, f.atelier, secret)...).Build()
 	git := f.gitProvider
 	return New(Options{
 		WriteToGit: git != nil, NewGitProvider: func(provider.Config) (provider.Provider, error) { return git, nil },

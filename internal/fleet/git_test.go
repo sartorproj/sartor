@@ -42,6 +42,7 @@ import (
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 const manifest = `apiVersion: apps/v1
@@ -116,7 +117,12 @@ func (f *fixture) texts(sql string) (list []string) {
 
 func (f *fixture) proposals() []history.Change {
 	f.t.Helper()
-	list, err := history.NewReader(f.db).Changes(f.t.Context(), history.ChangeQuery{Phases: []history.Phase{history.Proposed}, Limit: 10})
+	return f.changes(history.Proposed)
+}
+
+func (f *fixture) changes(phase history.Phase) []history.Change {
+	f.t.Helper()
+	list, err := history.NewReader(f.db).Changes(f.t.Context(), history.ChangeQuery{Phases: []history.Phase{phase}, Limit: 10})
 	require.NoError(f.t, err)
 	return list
 }
@@ -312,6 +318,40 @@ func TestGit_ControllerPullRequest(t *testing.T) {
 	assert.Equal(t, 2, f.waitForPR(east).PRNumber)
 	assert.Equal(t, []string{proposal.ID}, f.texts("SELECT id FROM changes"), "it is the same change")
 	assert.Equal(t, []string{proposal.ID}, f.texts("SELECT object->>'id' FROM audit_events WHERE action = 'change.opened'"))
+}
+
+// A controller has left a pull request in the cluster of the server, which has no
+// agent there. The agent that comes later doesn't make it disappear.
+func TestFleet_ChangesWithoutAgent(t *testing.T) {
+	f := newFixture(t)
+	f.git()
+	api := written("api", "server.yaml")
+	api.UID = "api"
+	api.Status = autoscalingv1alpha1.TailoringStatus{
+		PRNumber: 1, PRUrl: "https://github.com/acme/apps/pull/1", PRState: autoscalingv1alpha1.PRStateOpen,
+		Changes: []autoscalingv1alpha1.ChangeRecord{{
+			Provider: "github", PRNumber: 1, PRUrl: "https://github.com/acme/apps/pull/1", State: provider.StateOpen, CreatedAt: metav1.Now(),
+		}},
+	}
+	f.own = append(f.own, api)
+	f.cluster("east", nil, deployment("api"), namespaceObject())
+	server := f.server(f.db)
+	list, err := server.Unrecorded(t.Context())
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.NoError(t, f.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		return history.RecordTailoring(t.Context(), tx, &list[0], store.ClusterOf(&list[0]), nil)
+	}))
+	want := []string{history.ChangesOf(api, "server")[0].ID}
+	assert.Equal(t, want, f.texts("SELECT id FROM changes"))
+
+	f.cluster("server", nil, written("api", "server.yaml"), deployment("api"), namespaceObject())
+	list, err = server.Unrecorded(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, list)
+	opened := f.changes(history.Opened)
+	require.Len(t, opened, 1)
+	assert.Equal(t, want[0], opened[0].ID)
 }
 
 func TestGit_RateLimit(t *testing.T) {
