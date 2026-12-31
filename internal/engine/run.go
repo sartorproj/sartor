@@ -35,7 +35,6 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender"
-	"github.com/sartorproj/sartor/internal/recommender/strategy"
 	"github.com/sartorproj/sartor/internal/workload"
 )
 
@@ -238,8 +237,7 @@ type gitAction int
 const (
 	// gitUntouched does nothing.
 	gitUntouched gitAction = iota
-	// gitCorrected only stops the open pull request from lowering values of
-	// containers that ran short.
+	// gitCorrected only raises values of the open pull request that are too low by now.
 	gitCorrected
 	// gitWritten writes the recommendation.
 	gitWritten
@@ -296,7 +294,7 @@ func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c
 		}
 	}
 	if !a.NeedsHigherLimit && !recommender.ShouldCreateCut(a.Recommendations, c.view.Current, MinChangePercent(c.atelier)) &&
-		!e.continues(ctx, t, c, a, logger) && !openBelowRecommendation(t, a.Recommendations, MinChangePercent(c.atelier)) {
+		!e.continues(ctx, t, c, a, logger) {
 		return decision{
 			git: gitCorrected, reason: "BelowThreshold", message: "Resource changes below threshold",
 			log: "Changes do not exceed threshold, skipping PR creation",
@@ -343,50 +341,6 @@ func recordOf(records []autoscalingv1alpha1.ContainerResourcesRecord, name strin
 }
 
 func below(a, b *resource.Quantity) bool { return a != nil && b != nil && a.Cmp(*b) < 0 }
-
-const maxOpenRaisePercent = 10
-
-// openBelowRecommendation reports whether the open pull request proposes a
-// request or limit that is below the current recommendation by more than the
-// anti-flapping threshold (at most 10%, or minChangePercent if smaller).
-func openBelowRecommendation(
-	t *autoscalingv1alpha1.Tailoring,
-	recommendations []strategy.Recommendation,
-	minChangePercent int32,
-) bool {
-	open := openChange(&t.Status)
-	if open == nil {
-		return false
-	}
-	threshold := float64(min(minChangePercent, maxOpenRaisePercent))
-	for i := range recommendations {
-		rec := &recommendations[i]
-		written := recordOf(open.Written, rec.ContainerName)
-		if written == nil {
-			continue
-		}
-		if written.Requests != nil && (belowBy(written.Requests.CPU, rec.Requests.CPU, threshold) ||
-			belowBy(written.Requests.Memory, rec.Requests.Memory, threshold)) {
-			return true
-		}
-		if written.Limits != nil && (belowBy(written.Limits.CPU, rec.Limits.CPU, threshold) ||
-			belowBy(written.Limits.Memory, rec.Limits.Memory, threshold)) {
-			return true
-		}
-	}
-	return false
-}
-
-func belowBy(written, recommended *resource.Quantity, percent float64) bool {
-	if written == nil || recommended == nil || written.Cmp(*recommended) >= 0 {
-		return false
-	}
-	w := written.AsApproximateFloat64()
-	if w == 0 {
-		return recommended.Sign() > 0
-	}
-	return 100*(recommended.AsApproximateFloat64()-w)/w+1e-9 >= percent
-}
 
 // carryOut does what was decided and says so in the status.
 func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, d decision, logger logr.Logger) {

@@ -97,8 +97,8 @@ func skippedMessage(plan writeback.Plan) string {
 }
 
 // withholdWriteBack reports why the recommendation is not written now. The one
-// thing that does not wait is a value the open pull request lowers for a
-// container that ran short since: merging it would make things worse.
+// thing that does not wait is a value in the open pull request that is too low by
+// now: merging it would make things worse.
 func (e *Engine) withholdWriteBack(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
@@ -110,17 +110,22 @@ func (e *Engine) withholdWriteBack(
 	result, err := e.correctOpenPullRequest(ctx, tailoring, atelier, live, logger)
 	if err != nil {
 		logger.Error(err, "Failed to correct the open pull request")
+		problem := "it may lower values of a container that ran short"
+		if ex := tailoring.Status.LastAnalysis.Explanation; ex == nil || len(noShrink(ex)) == 0 {
+			problem = "some of its values may be too low by now"
+		}
 		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonWriteBackFailed,
-			fmt.Sprintf("Check %s before merging it: it may lower values of a container that ran short, and it could not be corrected: %v",
-				PullRequestWording(&tailoring.Status).Numbered(tailoring.Status.PRNumber), err))
+			fmt.Sprintf("Check %s before merging it: %s, and it could not be corrected: %v",
+				PullRequestWording(&tailoring.Status).Numbered(tailoring.Status.PRNumber), problem, err))
 		return
 	}
 	e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, reason, message+ShortfallText(result, string(atelier.Spec.GitProvider.Type)))
 }
 
 // correctOpenPullRequest sets the values the open pull request lowers for
-// containers that ran short back to the live ones. It does not start the
-// cooldown again, which would delay the raise these containers need.
+// containers that ran short back to the live ones, and raises those that are clearly
+// below what would be written now. It does not start the cooldown again, which would
+// delay the next change.
 func (e *Engine) correctOpenPullRequest(
 	ctx context.Context,
 	tailoring *autoscalingv1alpha1.Tailoring,
@@ -130,16 +135,27 @@ func (e *Engine) correctOpenPullRequest(
 ) (*writeback.Result, error) {
 	s := &tailoring.Status
 	if !e.EnableGitWriteBack || s.Ignored || s.PRNumber == 0 || s.PRState != autoscalingv1alpha1.PRStateOpen ||
-		s.LastAnalysis == nil || s.LastAnalysis.Explanation == nil || len(noShrink(s.LastAnalysis.Explanation)) == 0 {
+		s.LastAnalysis == nil {
 		return nil, nil
 	}
-	req, _, err := e.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
-	if err != nil || !writeback.OpenLowers(req) {
+	short := s.LastAnalysis.Explanation != nil && len(noShrink(s.LastAnalysis.Explanation)) > 0
+	if !short && !openBelowRecommended(s) {
+		return nil, nil
+	}
+	req, plan, err := e.PrepareWriteBack(ctx, tailoring, atelier, live, logger)
+	if err != nil {
 		return nil, err
 	}
+	req.Needed, req.MinChangePercent = needed(tailoring, plan), MinChangePercent(atelier)
+	if !writeback.OpenLowers(req) {
+		return nil, nil
+	}
 	req.Autoscaler = nil
-	req.CommitMessage = fmt.Sprintf("chore(sartor): stop lowering %s %s/%s, which ran short of resources",
-		req.Target.Kind, req.Target.Namespace, req.Target.Name)
+	message := "chore(sartor): raise %s %s/%s, which needs more now"
+	if short {
+		message = "chore(sartor): stop lowering %s %s/%s, which ran short of resources"
+	}
+	req.CommitMessage = fmt.Sprintf(message, req.Target.Kind, req.Target.Namespace, req.Target.Name)
 	if component := req.Workload.Component; component != "" {
 		req.CommitMessage += " (" + component + ")"
 	}
@@ -159,16 +175,67 @@ func (e *Engine) correctOpenPullRequest(
 		return nil, nil
 	}
 	if result != nil && result.CommitSHA != "" {
-		logger.Info("Corrected the open pull request", "pr", result.PR.URL, "corrected", result.Shortfall.Corrected)
+		logger.Info("Corrected the open pull request", "pr", result.PR.URL,
+			"corrected", slices.Concat(result.Shortfall.Corrected, result.Shortfall.Raised))
+	}
+	if result != nil && result.PR != nil && (result.CommitSHA != "" || len(result.Shortfall.Found) > 0) {
 		req.Updates = nil
 		recordWrittenChange(s, req, result, e.Clock())
 	}
 	return result, err
 }
 
+// openBelowRecommended reports whether the open pull request has a value below the
+// recommendation. Without one, nothing else is read or calculated.
+func openBelowRecommended(s *autoscalingv1alpha1.TailoringStatus) bool {
+	open := openChange(s)
+	if open == nil {
+		return false
+	}
+	low := func(written, recommended *autoscalingv1alpha1.ResourceValues) bool {
+		return written != nil && recommended != nil && (below(written.CPU, recommended.CPU) || below(written.Memory, recommended.Memory))
+	}
+	return slices.ContainsFunc(s.LastAnalysis.Containers, func(c autoscalingv1alpha1.ContainerRecommendation) bool {
+		// Containers can share their values in Git, so any of them counts.
+		return slices.ContainsFunc(open.Written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool {
+			return low(w.Requests, c.Recommended.Requests) || low(w.Limits, c.Recommended.Limits)
+		})
+	})
+}
+
+// needed returns by container what plan writes. While a scaling target waits, its
+// resource is only the live value, which says nothing about what the workload needs,
+// unless it is raised.
+func needed(t *autoscalingv1alpha1.Tailoring, plan writeback.Plan) map[string]writer.ResourceUpdate {
+	out := make(map[string]writer.ResourceUpdate, len(plan.Updates))
+	for _, u := range plan.Updates {
+		need := writer.ResourceUpdate{Requests: &writer.ResourceValues{}, Limits: &writer.ResourceValues{}}
+		if u.Requests != nil {
+			*need.Requests = *u.Requests
+		}
+		if u.Limits != nil {
+			*need.Limits = *u.Limits
+		}
+		for _, target := range conversionOf(t) {
+			if target.State != autoscalingv1alpha1.TargetWaiting || target.Container != "" && target.Container != u.ContainerName {
+				continue
+			}
+			request, limit := writerValue(need.Requests, target.Resource), writerValue(need.Limits, target.Resource)
+			if request == nil || limit == nil {
+				continue
+			}
+			live := writerValue(plan.Current[u.ContainerName], target.Resource)
+			if live == nil || !below(*live, *request) {
+				*request, *limit = nil, nil
+			}
+		}
+		out[u.ContainerName] = need
+	}
+	return out
+}
+
 // ShortfallText continues a message with what was done about an open pull
-// request that lowers values of containers that ran short; empty when it
-// doesn't.
+// request with values that are too low; empty when it has none.
 func ShortfallText(result *writeback.Result, providerType string) string {
 	if result == nil || result.PR == nil || result.Shortfall == nil {
 		return ""
@@ -177,6 +244,17 @@ func ShortfallText(result *writeback.Result, providerType string) string {
 	if result.CommitSHA != "" && len(result.Shortfall.Corrected) > 0 {
 		text += fmt.Sprintf(". %s was corrected: it no longer lowers %s",
 			provider.Sentence(wording.Numbered(result.PR.Number)), strings.Join(result.Shortfall.Corrected, "; "))
+	}
+	if result.CommitSHA != "" && len(result.Shortfall.Raised) > 0 {
+		text += fmt.Sprintf(". %s was updated, because the workload needs more now: it raises %s",
+			provider.Sentence(wording.Numbered(result.PR.Number)), strings.Join(result.Shortfall.Raised, "; "))
+		if result.Shortfall.CanClose {
+			text += ". What it still changes is less than minChangePercent, so it can be closed"
+		}
+	}
+	if len(result.Shortfall.Edited) > 0 {
+		text += fmt.Sprintf(". Check %s before merging it: it sets %s. Somebody else changed this, so Sartor left it as it is",
+			wording.Numbered(result.PR.Number), strings.Join(result.Shortfall.Edited, "; "))
 	}
 	if len(result.Shortfall.Kept) > 0 {
 		text += fmt.Sprintf(". Check %s before merging it: it lowers %s although the container ran short, "+
