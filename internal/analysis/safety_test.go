@@ -43,7 +43,7 @@ func TestApplySafetyFloors_OOM(t *testing.T) {
 		"app":     {Requests: &autoscalingv1alpha1.ResourceValues{Memory: q("512Mi")}, Limits: &autoscalingv1alpha1.ResourceValues{Memory: q("1Gi")}},
 		"sidecar": {Requests: &autoscalingv1alpha1.ResourceValues{Memory: q("64Mi")}},
 	}
-	applySafetyFloors(recs, current, []string{"app"}, nil)
+	applySafetyFloors(recs, current, &safetyState{oomKilled: []string{"app"}})
 	assert.Equal(t, "512Mi", recs[0].Requests.Memory.String(), "raised to the current request")
 	assert.Equal(t, "2Gi", recs[0].Limits.Memory.String(), "a higher recommendation is kept")
 	assert.Equal(t, "10Mi", recs[1].Requests.Memory.String(), "containers without OOM kills are unaffected")
@@ -61,7 +61,7 @@ func TestApplySafetyFloors_OOM_LimitsCoverRequests(t *testing.T) {
 		"no-limit": {Requests: &autoscalingv1alpha1.ResourceValues{Memory: q("512Mi")}},
 		"kept":     {Requests: &autoscalingv1alpha1.ResourceValues{Memory: q("512Mi")}},
 	}
-	applySafetyFloors(recs, current, []string{"app", "no-limit", "kept"}, nil)
+	applySafetyFloors(recs, current, &safetyState{oomKilled: []string{"app", "no-limit", "kept"}})
 
 	assert.Equal(t, "512Mi", recs[0].Requests.Memory.String(), "raised to the current request")
 	assert.Equal(t, "512Mi", recs[0].Limits.Memory.String(), "a limit below the floored request is raised to it")
@@ -94,7 +94,7 @@ func TestApplySafetyFloors_OOM_RecordsSteps(t *testing.T) {
 		"unmeasured": {Requests: &autoscalingv1alpha1.ResourceValues{Memory: q("64Mi")}},
 		"kept":       {Requests: &autoscalingv1alpha1.ResourceValues{Memory: q("512Mi")}},
 	}
-	applySafetyFloors(recs, current, []string{"app", "unmeasured", "kept"}, nil)
+	applySafetyFloors(recs, current, &safetyState{oomKilled: []string{"app", "unmeasured", "kept"}})
 
 	keys := func(steps []autoscalingv1alpha1.CalculationStep) []string {
 		out := make([]string, 0, len(steps))
@@ -118,7 +118,7 @@ func TestApplySafetyFloors_Throttled(t *testing.T) {
 	}
 	values := &autoscalingv1alpha1.ResourceValues{CPU: q("500m"), Memory: q("512Mi")}
 	current := map[string]autoscalingv1alpha1.ResourceRequirements{"app": {Requests: values}, "unmeasured": {Requests: values}, "steady": {Requests: values}}
-	applySafetyFloors(recs, current, nil, []string{"app", "unmeasured", "gone"})
+	applySafetyFloors(recs, current, &safetyState{throttled: []string{"app", "unmeasured", "gone"}})
 	assert.Equal(t, "500m", recs[0].Requests.CPU.String())
 	assert.Equal(t, "500m", recs[0].Limits.CPU.String(), "the limit covers the request")
 	assert.Equal(t, "100Mi", recs[0].Requests.Memory.String(), "throttling says nothing about memory")
@@ -293,5 +293,51 @@ func TestWindowText(t *testing.T) {
 		24 * time.Hour: "24 hours", 168 * time.Hour: "7 days", time.Hour: "hour", 36 * time.Hour: "36 hours", 90 * time.Minute: "1h30m0s",
 	} {
 		assert.Equal(t, want, windowText(d))
+	}
+}
+
+// What the queries found before one failed must keep the memory up.
+func TestAnalyze_KillsFoundBeforeAnError(t *testing.T) {
+	kills := metricsapi.SafetySignals{ThrottledPercent: ptr.To(3.0), CPULimit: ptr.To(1.0), OOMKills: ptr.To[int32](2), OOMKillMemory: ptr.To(4.0 * (1 << 30))}
+	res := analyzeSignals(t, kills, errors.New("timeout"), func(in *Input) {
+		in.View.Current["app"].Requests.Memory, in.View.Current["app"].Limits.Memory = q("4Gi"), q("4Gi")
+	})
+	assert.GreaterOrEqual(t, res.Recommendations[0].Requests.Memory.Cmp(*q("4Gi")), 0, res.Recommendations[0].Requests.Memory)
+}
+
+// Without a number, a failed query must not lower the memory, and must not raise it.
+func TestAnalyze_UnknownKillsAfterAnError(t *testing.T) {
+	over := func(in *Input) {
+		in.View.Current["app"].Requests.Memory, in.View.Current["app"].Limits.Memory = q("4Gi"), q("4Gi")
+	}
+	known := metricsapi.SafetySignals{ThrottledPercent: ptr.To(3.0), CPULimit: ptr.To(1.0), Restarts: ptr.To[int32](4)}
+	for name, tt := range map[string]struct {
+		sig  metricsapi.SafetySignals
+		err  error
+		kept bool
+	}{
+		"a kill is possible":       {known, errors.New("timeout"), true},
+		"nothing could be read":    {metricsapi.SafetySignals{}, errors.New("timeout"), true},
+		"signals aren't supported": {metricsapi.SafetySignals{}, metricsapi.ErrNotSupported, false},
+		"the source doesn't know":  {known, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := analyzeSignals(t, tt.sig, tt.err, over)
+			rec := res.Recommendations[0]
+			if !tt.kept {
+				assert.Negative(t, rec.Requests.Memory.Cmp(*q("4Gi")))
+				return
+			}
+			assert.Equal(t, "4Gi", rec.Requests.Memory.String())
+			assert.Equal(t, "4Gi", rec.Limits.Memory.String())
+			assert.NotEqual(t, ReasonOOMKilled, res.Provisioning.Reason)
+			var guard string
+			for _, g := range res.Policy["app"].Guards {
+				if g.Guard == autoscalingv1alpha1.GuardOOMHistory {
+					guard = g.Message
+				}
+			}
+			assert.Contains(t, guard, strategy.OOMText(true), "write-back reads this guard")
+		})
 	}
 }

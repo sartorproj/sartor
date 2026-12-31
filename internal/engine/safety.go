@@ -36,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/recommender/scaling"
+	"github.com/sartorproj/sartor/internal/recommender/strategy"
 )
 
 const (
@@ -78,7 +79,8 @@ func noShrink(ex *autoscalingv1alpha1.RecommendationExplanation) map[string]writ
 			n := out[c.Name]
 			switch g.Guard {
 			case autoscalingv1alpha1.GuardOOMHistory:
-				n.Memory = "the container was OOM-killed"
+				maybe := strings.Contains(g.Message, strategy.OOMText(true))
+				n.Memory = "the container " + strategy.OOMText(maybe)
 			case autoscalingv1alpha1.GuardCPUThrottling:
 				n.CPU = "the container was throttled"
 			default:

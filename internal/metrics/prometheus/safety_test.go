@@ -452,3 +452,64 @@ func TestClient_GetSafetySignals_Days(t *testing.T) {
 		LastOOMKill: ptr.To(time.Unix(1767322800, 0).UTC()), OOMKillMemory: ptr.To(102.0),
 	}, got["app"])
 }
+
+// The fifth detail query fails, which is the first of the second day.
+func TestClient_GetSafetySignals_KeepsKillsOnError(t *testing.T) {
+	details := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		q := r.Form.Get("query")
+		switch {
+		case strings.Contains(q, sigOOMPossible):
+			writeVector(w, signal("app", sigOOMPossible, "9"), signal("app", sigTerminations, "9"), signal("app", sigRestarts, "9"))
+			return
+		case !strings.Contains(q, sigOOMKills) && !strings.Contains(q, sigOOMUnclear) && !strings.Contains(q, sigOOMLast) && !strings.Contains(q, sigOOMMemory):
+			writeVector(w)
+			return
+		}
+		if details++; details == 5 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"error","errorType":"timeout","error":"query timed out in expression evaluation"}`))
+			return
+		}
+		if strings.Contains(q, sigOOMKills) {
+			writeVector(w, signal("app", sigOOMKills, "1"))
+			return
+		}
+		writeVector(w)
+	}))
+	defer server.Close()
+	c, err := NewClient(Config{URL: server.URL})
+	require.NoError(t, err)
+	got, err := c.GetSafetySignals(t.Context(), "apps", Workload{Kind: "StatefulSet", Name: "db"}, 7*24*h)
+	require.Error(t, err, "the check after a merge must not take these numbers for complete")
+	require.NotNil(t, got["app"].OOMKills)
+	assert.Positive(t, *got["app"].OOMKills)
+	assert.True(t, got["app"].OOMKillsAtLeast)
+}
+
+// The state query can also mean a kill from before the window, so without any that was
+// found the number is unknown. What is known to have none keeps that.
+func TestClient_GetSafetySignals_PossibleKillOnError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		q := r.Form.Get("query")
+		switch {
+		case strings.Contains(q, sigOOMPossible):
+			writeVector(w, signal("app", sigOOMPossible, "1"), signal("app", sigTerminations, "9"), signal("app", sigRestarts, "3"),
+				signal("proxy", sigRestarts, "0"))
+		case strings.Contains(q, sigOOMKills):
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			writeVector(w)
+		}
+	}))
+	defer server.Close()
+	c, err := NewClient(Config{URL: server.URL})
+	require.NoError(t, err)
+	got, err := c.GetSafetySignals(t.Context(), "apps", Workload{Kind: "StatefulSet", Name: "db"}, 7*24*h)
+	require.Error(t, err)
+	assert.Nil(t, got["app"].OOMKills)
+	assert.Equal(t, ptr.To[int32](3), got["app"].Restarts)
+	assert.Equal(t, ptr.To[int32](0), got["proxy"].OOMKills)
+}
