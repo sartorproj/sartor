@@ -273,3 +273,125 @@ func TestAttack_UnreadPullRequestGone(t *testing.T) {
 		})
 	}
 }
+
+// The policy or override changes before an approved change is written. The last analysis has
+// other values, which nobody has approved.
+func TestAttack_UnreadPolicyDeleted(t *testing.T) {
+	for name, change := range map[string]struct {
+		setup        func(*approving)
+		change       func(*approving)
+		needsApprove bool
+	}{
+		"policy deleted": {
+			change: func(a *approving) { a.exec("DELETE FROM policies") },
+		},
+		"policy turned off": {
+			change: func(a *approving) { a.replaced(`{"priority": 5, "guardrails": {"approval": {"required": false}}}`) },
+		},
+		"policy disabled": {
+			change: func(a *approving) {
+				a.replaced(`{"priority": 5, "enabled": false, "guardrails": {"approval": {"required": true}}}`)
+			},
+		},
+		"policy changed": {
+			change:       func(a *approving) { a.replaced(`{"priority": 6, "guardrails": {"approval": {"required": true}}}`) },
+			needsApprove: true,
+		},
+		"override added": {
+			change:       func(a *approving) { a.override(`{"settings": {"minChangePercent": 1}}`) },
+			needsApprove: true,
+		},
+		"override removed": {
+			setup:        func(a *approving) { a.override(`{"settings": {"minChangePercent": 1}}`) },
+			change:       func(a *approving) { a.exec("DELETE FROM workload_overrides") },
+			needsApprove: true,
+		},
+	} {
+		for _, tried := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, tried before %t", name, tried), func(t *testing.T) {
+				t.Parallel()
+				a := newApproving(t, askFirst)
+				u := &unreliable{Provider: a.git}
+				a.gitProvider = u
+				a.server = a.another()
+				if change.setup != nil {
+					change.setup(a)
+				}
+				a.kills(false, "")
+				a.approved()
+				if tried {
+					u.fail.Store(true)
+					a.apply()
+					u.fail.Store(false)
+					require.Equal(t, approval.Used, a.request().State)
+				} else {
+					a.exec("UPDATE approvals SET try_at = now() + interval '1 hour'")
+				}
+				a.kills(false, unread)
+				a.metrics.CPU = 0.3
+				a.unreadNow(1)
+				change.change(a)
+				a.apply()
+				assert.Zero(t, a.git.Commits())
+				a.unreadNow(1)
+				a.apply()
+				assert.Zero(t, a.git.Commits())
+
+				a.kills(false, "")
+				a.analyzeNow()
+				if change.needsApprove {
+					assert.Zero(t, a.git.Commits())
+					assert.Equal(t, approval.Pending, a.request().State)
+				} else {
+					assert.Equal(t, 1, a.git.Commits(), "nobody has to approve it any more")
+					assert.Contains(t, a.branchFile(), "cpu: 300m")
+				}
+			})
+		}
+	}
+}
+
+// Without any approval policy from the start, nothing is written while OOM kills can't be read.
+func TestAttack_UnreadWithoutPolicy(t *testing.T) {
+	a := newApproving(t, "")
+	a.kills(false, unread)
+	a.unreadNow(3)
+	assert.Zero(t, a.git.Commits())
+	assert.Empty(t, a.git.PullRequests())
+	item := (&asking{fixture: a.fixture, server: a.server, git: a.git, east: a.east}).apply(true)
+	assert.Equal(t, service.ResultSkipped, item.Result)
+	assert.Equal(t, service.SkipKillsUnread, item.Reason)
+	assert.Zero(t, a.git.Commits())
+
+	a.kills(false, "")
+	a.analyzeNow()
+	assert.Equal(t, 1, a.git.Commits())
+}
+
+// An approved replacement whose file in Git changed while OOM kills can't be read doesn't close
+// the open pull request.
+func TestAttack_UnreadFileChangedNoClose(t *testing.T) {
+	a := newApproving(t, askFirst)
+	a.gitProvider = uncloseable{a.git}
+	a.server = a.another()
+	a.kills(false, "")
+	a.approved()
+	a.apply()
+	a.metrics.CPU = 0.25
+	a.analyzeNow()
+	r := a.request()
+	require.Equal(t, approval.Pending, r.State)
+	require.NoError(t, a.decide(bob, r, true))
+	a.exec("UPDATE approvals SET try_at = now() + interval '1 hour'")
+
+	// Now Git allows closing, kills can't be read, and the file in Git changed.
+	a.gitProvider = a.git
+	a.server = a.another()
+	a.kills(false, unread)
+	a.unreadNow(1)
+	content, _ := a.git.File(a.status(a.east, "api").BranchName, "east.yaml")
+	a.git.SetFile(a.status(a.east, "api").BranchName, "east.yaml", strings.Replace(content, "cpu: 120m", "cpu: 125m", 1))
+	a.apply()
+	assert.Equal(t, 1, a.git.Commits())
+	assert.Equal(t, provider.StateOpen, a.git.PullRequests()[0].State, "open pull request stays open while kills can't be read")
+}

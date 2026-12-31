@@ -167,6 +167,10 @@ func (g *gitLog) gate(
 			return gate{}, err
 		}
 	}
+	if p.terms == nil && p.approved {
+		// These would be the values of the last analysis, and it can be incomplete.
+		return gate{}, policiesChanged()
+	}
 	if p.terms == nil {
 		if err := p.end(ctx, "No policy requires an approval for this workload any more"); err != nil {
 			return gate{}, err
@@ -422,7 +426,8 @@ func (g *gitLog) waiting(closeLow int32) *engine.NotAllowedError {
 func (g *gitLog) stopped(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, begun engine.Begun, stop *engine.NotAllowedError, unavailable string,
 ) error {
-	if stop.CloseLow == 0 {
+	if stop.CloseLow == 0 || engine.KillsUnread(t) {
+		stop.CloseLow = 0
 		return stop
 	}
 	until, err := g.pause.Until(ctx)
