@@ -113,6 +113,47 @@ func routeTester(t *testing.T, db *database.DB) *tester {
 	return newTester(t, Options{Database: db, Integrations: checks.New(set, db, logr.Discard())})
 }
 
+// TestAlertRoutes_WhoChangedIt lets two people work on a route.
+func TestAlertRoutes_WhoChangedIt(t *testing.T) {
+	db := databasetest.New(t)
+	c := routeTester(t, db)
+	const path = "/alert-routes/payments"
+	const body = `{"position": 10, "destinations": [{"integration": "slack", "channel": "C0123456789"}]}`
+	ada, ben := keyFor(t, db, apikey.Key{Name: "Ada", Role: access.Admin}), keyFor(t, db, apikey.Key{Name: "Ben", Role: access.Admin})
+	put := func(key []string, body string, status int, header ...string) (string, AlertRoute) {
+		t.Helper()
+		var r AlertRoute
+		rec := c.sendBody(http.MethodPut, path, body, append(key[:2:2], header...)...)
+		c.answer(http.MethodPut, path, rec, status, &r)
+		return rec.Header().Get("ETag"), r
+	}
+	is := func(r AlertRoute, created, updated string) {
+		t.Helper()
+		assert.Equal(t, created, r.CreatedBy.Name)
+		require.NotNil(t, r.UpdatedBy)
+		assert.Equal(t, updated, r.UpdatedBy.Name)
+	}
+	revision, r := put(ada, body, http.StatusCreated)
+	is(r, "Ada", "Ada")
+	_, r = put(ben, body, http.StatusOK)
+	is(r, "Ada", "Ada")
+	_, r = put(ben, strings.Replace(body, "10", "20", 1), http.StatusOK, "If-Match", revision)
+	is(r, "Ada", "Ben")
+	r = AlertRoute{}
+	c.get(path, &r, ada...)
+	is(r, "Ada", "Ben")
+	var list AlertRouteList
+	c.get("/alert-routes", &list, ada...)
+	require.Len(t, list.Items, 1)
+	is(list.Items[0], "Ada", "Ben")
+
+	_, err := db.Exec(t.Context(), "UPDATE alert_routes SET updated_by = NULL")
+	require.NoError(t, err)
+	r = AlertRoute{}
+	c.get(path, &r, ada...)
+	assert.Nil(t, r.UpdatedBy)
+}
+
 func TestAlertRoutes(t *testing.T) {
 	db := databasetest.New(t)
 	_, err := db.Exec(t.Context(), "INSERT INTO clusters (name) VALUES ('east')")
