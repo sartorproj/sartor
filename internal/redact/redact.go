@@ -194,7 +194,7 @@ func removeSecrets(message string, secrets []string) string {
 
 // escapeRE matches a character that is escaped for a URL, JSON or HTML, also
 // more than once.
-var escapeRE = regexp.MustCompile(`(?i)%(?:25)*([0-9a-f]{2})|\\+u00([0-9a-f]{2})|\\+(/)|&#x0*([0-9a-f]{1,2});|&#0*([0-9]{1,3});|&(quot|apos|amp|lt|gt);`)
+var escapeRE = regexp.MustCompile(`(?i)%(?:25)*([0-9a-f]{2})|\\+(?:u00|x)([0-9a-f]{2})|\\+(/)|&#x0*([0-9a-f]{1,2});|&#0*([0-9]{1,3});|&(quot|apos|amp|lt|gt);`)
 
 var htmlNames = map[string]byte{"quot": '"', "apos": '\'', "amp": '&', "lt": '<', "gt": '>'}
 

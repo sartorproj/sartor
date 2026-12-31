@@ -48,19 +48,22 @@ var (
 	botRE           = regexp.MustCompile(`/bot(\d{6,}:[\w-]{20,})`)
 	dsnRE           = regexp.MustCompile(`([^\s:@/"'=]+:[^\s@"']*(?:@[^\s@"'(]*)*)@(?:tcp6?|udp|unix)\(`)
 	// Addresses without a scheme, and those of Oracle.
+	queryRE  = regexp.MustCompile(`(?i)[?&](?:code|sig)=([^\s&"'<>\\]+)`)
 	hostRE   = regexp.MustCompile(`([^\s:@/"'=,]+:[^\s@"']+)@[\w.-]+:\d{2,5}\b`)
 	oracleRE = regexp.MustCompile(`(?i)jdbc:oracle:\w+:([^\s/@"']+/[^\s@]+)@|([^\s/@"'=:]+/[^\s/@]+)@//`)
 
 	secretNameRE = regexp.MustCompile(secretName +
-		`(\\*["'])?(?:(\s*(?:=>|->|:=|={1,3}|:|：)\s*)|([\s,;]+(?:\\*["'])?value(?:\\*["'])?\s*[:=]\s*)|(,\s*)|(>)|(\s+(?:is|was)\s+)|\s+)` +
-		// The type and the kind of block in YAML.
-		`(?:!{1,2}\w+\s+|[|>][-+]?\s*)?(\\*["'])?`)
+		`(\\*["'])?(?:(\s*(?:=>|->|:=|={1,3}|:|：)\s*)|([\s,;]+(?:\\*["'])?value(?:\\*["'])?\s*[:=]\s*)|(,\s*)|((?:\s[^<>]*)?>)` +
+		`|(\s+(?:is|was)\s+)|\s+)` +
+		// The type and the kind of block in YAML, and the kind of string in Python.
+		`(?:!{1,2}\w+\s+|[|>][-+]?\s*)?(?:[bBrRuU]{0,2}(\\*["']))?`)
 	passwordNameRE = regexp.MustCompile(`(?i)(?:pass(?:word|wd|phrase|code)?|pwd|otp|mnemonic)[^A-Za-z]*$`)
 	phraseNameRE   = regexp.MustCompile(`(?i)(?:passphrase|mnemonic)$`)
 	headerNameRE   = regexp.MustCompile(`(?i)(?:authorization|cookie|x-auth)$`)
 	cookieNameRE   = regexp.MustCompile(`(?i)cookie$`)
 	otherNameRE    = regexp.MustCompile(`(?i)(?:by|com|sur|tres|over|under)pass$`)
-	countNameRE    = regexp.MustCompile(`(?i)s$|^(?:max|min|total|num|used|input|output|prompt|completion)[_.-]?`)
+	countNameRE    = regexp.MustCompile(`(?i)(?:token|key|secret|cookie)s$|^(?:max|min|total|num|used|input|output|prompt|completion)[_.-]?`)
+	statusRE       = regexp.MustCompile(`^\d{1,3}$`)
 	countRE        = regexp.MustCompile(`^\d{1,7}$`)
 	nextNameRE     = regexp.MustCompile(`[&,;][\w.-]+[=:]`)
 	pairRE         = regexp.MustCompile(`^[\w.-]+[=:]`)
@@ -143,7 +146,16 @@ func Log(line string) (clean string, removed int) {
 	if plain, offsets := unescape(l.text); plain != l.text {
 		l.escaped, l.text, l.offsets = l.text, plain, offsets
 		l.keys()
+		if l.has("://") {
+			l.replace(webhookRE, 0, nil)
+		}
 		l.addresses()
+		if l.has("://") {
+			// What addresses left of one without a query is fine.
+			l.replace(messageURLRE, 0, func(s string) bool {
+				return (strings.Contains(s, "?") || !strings.Contains(s, placeholder)) && URL(s) != s
+			})
+		}
 		l.values()
 		return l.escaped, l.removed
 	}
@@ -174,6 +186,9 @@ func (l *logLine) values() {
 		l.replace(oracleRE, 2, nil)
 	}
 	l.named()
+	if l.has("?", "&") {
+		l.replace(queryRE, 1, func(s string) bool { return !statusRE.MatchString(s) && !strings.HasPrefix(s, placeholder) })
+	}
 	if l.has("@") {
 		l.replace(hostRE, 1, func(s string) bool { return !strings.HasSuffix(s, placeholder) })
 	}
@@ -513,11 +528,12 @@ func (m nameMatch) hasValue(text string) bool {
 	case m.has(comma):
 		return flag || m.has(quotedName)
 	case m.has(tag):
-		return m[2] > 0 && (text[m[2]-1] == '<' || text[m[2]-1] == ':')
+		return m.has(quotedName) || m[2] > 0 && (text[m[2]-1] == '<' || text[m[2]-1] == ':')
 	case m.has(assigned), m.has(pair), m.has(is):
 		return true
 	}
-	return flag // Only that can have its value after a space.
+	// Only flags have their value after a space, and passwords in SQL.
+	return flag || strings.HasPrefix(m.of(text, quoted), "'") && passwordNameRE.MatchString(name)
 }
 
 // value returns what m is the name of, if it is a secret.
