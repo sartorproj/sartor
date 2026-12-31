@@ -530,7 +530,7 @@ paths:
       tags: [changes]
       summary: Approve a change that waits for it
       description: |
-        Lets Sartor write exactly these values to exactly this file, once. Only somebody who
+        Lets Sartor apply exactly these values once, in exactly the way that was shown. Only somebody who
         signed in with a browser and has the role `approver` or `admin` for the workload can
         do it. API keys, personal tokens, the recovery key and MCP never can, and get `403` and
         `session_required`. Whoever asked for the change gets `403` and `own_request`, unless
@@ -539,7 +539,7 @@ paths:
         `409` means that nothing was decided:
 
         - `change_differs`: The digest is another one by now, because the values, the file, the
-          branch or the policies changed. Read the change again and show it.
+          branch, how they are applied or the policies changed. Read the change again and show it.
         - `already_decided`: Somebody else was faster.
         - `approval_ended`: The change doesn't wait for a decision, for example because the
           request expired.
@@ -555,7 +555,7 @@ paths:
             schema: {$ref: "#/components/schemas/ChangeApprovalInput"}
       responses:
         "200":
-          description: The change, which Sartor writes to Git soon
+          description: The change, which Sartor applies soon
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Change"}
@@ -3260,17 +3260,18 @@ components:
       description: |
         The approval that a policy requires, or the last one there was. Absent when none was
         ever required. New values make a new request, with another digest.
-      required: [state, digest, repository, branch, path, requesters, allowSelf, policies, requestedAt]
+      required: [state, digest, applyWith, requesters, allowSelf, policies, requestedAt]
       properties:
         state: {$ref: "#/components/schemas/ApprovalState"}
         digest:
           type: string
           description: |
-            Stands for the workload, all values, the file, the branch, how they are
-            written, and the policies that require the approval. Send back the one of what was shown.
-        repository: {type: string, description: Where the values are written.}
-        branch: {type: string, description: "The branch that the pull request is for. Empty for the default branch of the repository."}
-        path: {type: string, description: The file with the resources.}
+            Stands for the workload, all values, `applyWith`, the repository, the branch, the file,
+            and the policies that require the approval. Send back the one of what was shown.
+        applyWith: {$ref: "#/components/schemas/ApplyWith"}
+        repository: {type: string, description: Where the values are written. Always set for `pullRequest`.}
+        branch: {type: string, description: "The branch that the pull request is for. Absent for the default branch of the repository."}
+        path: {type: string, description: The file with the resources. Always set for `pullRequest`.}
         pullRequest:
           type: object
           description: The open pull request that gets the new values. Absent for a new one.
@@ -3302,12 +3303,22 @@ components:
         endedAt: {type: string, format: date-time, description: "When it was used, expired or ended."}
         message: {type: string, description: Why it is `ended`.}
         mayDecide: {$ref: "#/components/schemas/MayDecide"}
+    ApplyWith:
+      type: string
+      description: |
+        How the values get to the workload. An approval only counts for the way that was shown.
+
+        - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
+
+        There can be others. Show the name of one you don't know, and don't call it a pull request.
+      enum: [pullRequest]
+      x-enum-varnames: [ApplyWithPullRequest]
     ApprovalState:
       type: string
       description: |
         - `pending`: Somebody has to decide.
-        - `approved`: Sartor writes it to Git as soon as it can.
-        - `used`: Sartor began to write it.
+        - `approved`: Sartor applies it as soon as it can.
+        - `used`: Sartor began to apply it.
         - `rejected`: Somebody decided against it.
         - `expired`: Nobody decided in time, or the approval wasn't used in time.
         - `ended`: Something else was in the way, and `message` says what: for example new
@@ -3564,7 +3575,7 @@ components:
       additionalProperties: false
       required: [required]
       description: |
-        Whether somebody has to approve a change before Sartor writes it to Git. It is
+        Whether somebody has to approve a change before Sartor applies it. It is
         required if any matching policy says so, and then the strictest of these policies count
         for the rest. It has no effect on workloads that a controller in their cluster analyzes.
         A server where nobody can sign in refuses `required` with `409` and

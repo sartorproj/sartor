@@ -98,6 +98,21 @@ func (e APIKeyState) Valid() bool {
 	}
 }
 
+// Defines values for ApplyWith.
+const (
+	ApplyWithPullRequest ApplyWith = "pullRequest"
+)
+
+// Valid indicates whether the value is a known member of the ApplyWith enum.
+func (e ApplyWith) Valid() bool {
+	switch e {
+	case ApplyWithPullRequest:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ApprovalState.
 const (
 	ApprovalApproved ApprovalState = "approved"
@@ -845,6 +860,13 @@ type APIKeyList struct {
 	NextPageToken *string `json:"nextPageToken,omitempty"`
 }
 
+// ApplyWith How the values get to the workload. An approval only counts for the way that was shown.
+//
+// - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
+//
+// There can be others. Show the name of one you don't know, and don't call it a pull request.
+type ApplyWith string
+
 // ApprovalDecision defines model for ApprovalDecision.
 type ApprovalDecision struct {
 	At time.Time `json:"at"`
@@ -863,7 +885,7 @@ type ApprovalPolicy struct {
 	UpdatedBy AuditActor `json:"updatedBy"`
 }
 
-// ApprovalRule Whether somebody has to approve a change before Sartor writes it to Git. It is
+// ApprovalRule Whether somebody has to approve a change before Sartor applies it. It is
 // required if any matching policy says so, and then the strictest of these policies count
 // for the rest. It has no effect on workloads that a controller in their cluster analyzes.
 // A server where nobody can sign in refuses `required` with `409` and
@@ -871,8 +893,8 @@ type ApprovalPolicy struct {
 type ApprovalRule = policies.ApprovalRule
 
 // ApprovalState - `pending`: Somebody has to decide.
-//   - `approved`: Sartor writes it to Git as soon as it can.
-//   - `used`: Sartor began to write it.
+//   - `approved`: Sartor applies it as soon as it can.
+//   - `used`: Sartor began to apply it.
 //   - `rejected`: Somebody decided against it.
 //   - `expired`: Nobody decided in time, or the approval wasn't used in time.
 //   - `ended`: Something else was in the way, and `message` says what: for example new
@@ -1195,12 +1217,19 @@ type ChangeApproval struct {
 	// AllowSelf Whether those in `requesters` can approve.
 	AllowSelf bool `json:"allowSelf"`
 
-	// Branch The branch that the pull request is for. Empty for the default branch of the repository.
-	Branch   string            `json:"branch"`
+	// ApplyWith How the values get to the workload. An approval only counts for the way that was shown.
+	//
+	// - `pullRequest`: Sartor writes them to Git and opens or updates a pull request.
+	//
+	// There can be others. Show the name of one you don't know, and don't call it a pull request.
+	ApplyWith ApplyWith `json:"applyWith"`
+
+	// Branch The branch that the pull request is for. Absent for the default branch of the repository.
+	Branch   *string           `json:"branch,omitempty"`
 	Decision *ApprovalDecision `json:"decision,omitempty"`
 
-	// Digest Stands for the workload, all values, the file, the branch, how they are
-	// written, and the policies that require the approval. Send back the one of what was shown.
+	// Digest Stands for the workload, all values, `applyWith`, the repository, the branch, the file,
+	// and the policies that require the approval. Send back the one of what was shown.
 	Digest string `json:"digest"`
 
 	// EndedAt When it was used, expired or ended.
@@ -1217,8 +1246,8 @@ type ChangeApproval struct {
 	// Message Why it is `ended`.
 	Message *string `json:"message,omitempty"`
 
-	// Path The file with the resources.
-	Path string `json:"path"`
+	// Path The file with the resources. Always set for `pullRequest`.
+	Path *string `json:"path,omitempty"`
 
 	// Policies The policies that require it, the highest priority first.
 	Policies []ApprovalPolicy `json:"policies"`
@@ -1226,8 +1255,8 @@ type ChangeApproval struct {
 	// PullRequest The open pull request that gets the new values. Absent for a new one.
 	PullRequest *ApprovalPullRequest `json:"pullRequest,omitempty"`
 
-	// Repository Where the values are written.
-	Repository  string    `json:"repository"`
+	// Repository Where the values are written. Always set for `pullRequest`.
+	Repository  *string   `json:"repository,omitempty"`
 	RequestedAt time.Time `json:"requestedAt"`
 
 	// Requesters Who asked for the change or last edited the override of the workload, and who created the
@@ -1236,8 +1265,8 @@ type ChangeApproval struct {
 	Requesters []AuditActor `json:"requesters"`
 
 	// State - `pending`: Somebody has to decide.
-	// - `approved`: Sartor writes it to Git as soon as it can.
-	// - `used`: Sartor began to write it.
+	// - `approved`: Sartor applies it as soon as it can.
+	// - `used`: Sartor began to apply it.
 	// - `rejected`: Somebody decided against it.
 	// - `expired`: Nobody decided in time, or the approval wasn't used in time.
 	// - `ended`: Something else was in the way, and `message` says what: for example new
