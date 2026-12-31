@@ -108,6 +108,8 @@ Results are kept in the database. The agent writes the recommended values to `st
 server clusters metrics shop --source central --label shop-production
 ```
 
+If the usage can't be read, or the central metrics have none for the label, the cluster has the problem `metricsUnavailable`. Central metrics are checked every 10 minutes, and every minute while something is wrong.
+
 The agent can only query a Prometheus-compatible API. For ClickHouse, the server must reach it itself.
 
 **The cluster of the server** can have an agent too. It is then analyzed like the others, and the API v1 and MCP show the results from the database. That starts once no controller runs there any more.
@@ -122,7 +124,7 @@ An analysis needs a connected agent and all of its objects. While the agent is a
 | `--server-ca-hash`, `--server-ca-hash-file` | `/var/run/secrets/sartor-agent/ca-hash` (file) | The hash of the server's authority. Only used to register |
 | `--token-file` | `/var/run/secrets/sartor-agent/token` | The token. It can appear later: the agent looks every 5 seconds |
 | `--server-ca-file` | those of the system | Authorities for the certificate of a `wss://` address |
-| `--identity-secret` | `sartor-agent-identity` | Where the agent keeps its certificate and key |
+| `--identity-secret` | `sartor-agent-identity` | Where the agent keeps its certificate and key, and what tells it that the database was [restored from a backup](database.md) |
 | `--prometheus-url` | | A Prometheus-compatible API that the server queries through the agent |
 | `--prometheus-credentials-dir` | | A directory with `username` and `password`, or `token`. They never leave the cluster |
 | `--prometheus-insecure-skip-verify` | `false` | Don't verify the certificate of `--prometheus-url` |
@@ -151,7 +153,17 @@ With `--prometheus-url`, the server can read everything that this address and it
 
 **Several replicas** of the server work without further settings, and share the analyses. Each agent is connected to one of them. If the metrics of a cluster come from its agent, usage charts and forecasts work only on that replica; the others answer `503` with `agent_unavailable`.
 
-**A controller in the same cluster.** The controller and the server would analyze the same Tailorings. So the agent looks for the controller's Lease in all namespaces, and while there is one, the server doesn't analyze the cluster and shows the problem `controllerRunning`. The analysis starts within about 3 minutes after the controller is gone. The agent can't see a controller that runs without `--leader-elect`: stop it yourself. If the agent may not read the Lease, the problem is `controllerUnknown`, and the server does analyze the cluster.
+**A controller in the same cluster.** The controller and the server would analyze the same Tailorings. So the agent looks for the controller's Lease in all namespaces, and while there is one, the server doesn't analyze the cluster and shows the problem `controllerRunning`. The analysis starts within about 3 minutes after the controller is gone, see [below](#move-from-the-controller-to-the-server). The agent can't see a controller that runs without `--leader-elect`: stop it yourself. If the agent may not read the Lease, the problem is `controllerUnknown`, and the server does analyze the cluster.
+
+### Move from the controller to the server
+
+1. Install the agent. While the controller runs, nothing changes, and `server clusters list` shows `controllerRunning`.
+2. Stop the controller. Within about 3 minutes the server takes over what the controller has left in the status of each Tailoring: the last recommendation, the daily history, the pull requests, whether the last one was ignored with `sartor-ignore`, cooldowns and failed analyses. The next analysis is when that of the controller would have been.
+3. The agent then removes `status.lastAnalysis` of the controller and sets the condition `HistoryImported`. The recommendation is in `status.summary` from then on. Everything else in the status stays as the controller left it and isn't updated any more.
+
+This can be interrupted and repeated at any time, also with several servers. The agent needs at least the version of the server for it. With an older agent the server starts without the history.
+
+**Going back:** uninstall the agent and start the controller. It goes on with the history and pull requests in the status, and analyzes everything within about 10 minutes, or a tenth of `--analysis-interval` if that is shorter. It removes `status.summary` then. What the server found out in between stays in its database. If you move to the server again, it adds what the controller did in the meantime.
 
 **The database is away.** Connections stay open, and agents send again what wasn't stored. Agents that aren't connected have to wait.
 
