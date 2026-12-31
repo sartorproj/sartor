@@ -52,6 +52,7 @@ const (
 	CodeTooManyExports      = "too_many_exports"
 	CodeSignInRequired      = "sign_in_required"
 	CodeSignInNeeded        = "sign_in_not_configured"
+	CodeSCIMNeeded          = "scim_not_configured"
 	CodeSessionRequired     = "session_required"
 	CodeSeveralCredentials  = "several_credentials"
 	CodeCrossOrigin         = "cross_origin"

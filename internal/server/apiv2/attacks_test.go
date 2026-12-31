@@ -121,10 +121,12 @@ func TestAttack_NoEvent(t *testing.T) {
 		after := contents(t, db)
 		assert.Equal(t, preview, before["audit_events"] == after["audit_events"], "%s has an event", name)
 	}
+	// TestAttack_SignIn_NoEvent in cmd/server has these and those for signing in.
+	elsewhere := map[string]bool{"endUserSessions": true, "confirmScimSync": true}
 	for template, item := range c.spec.Paths.Map() {
 		for method, op := range item.Operations() {
-			// TestAttack_SignIn_NoEvent in cmd/server has those for signing in.
-			assert.True(t, method == http.MethodGet || op.Tags[0] == "sign-in" || op.OperationID == "endUserSessions" || tried[op.OperationID], "%s %s isn't tested", method, template)
+			assert.True(t, method == http.MethodGet || op.Tags[0] == "sign-in" || elsewhere[op.OperationID] || tried[op.OperationID],
+				"%s %s isn't tested", method, template)
 		}
 	}
 	assert.Len(t, previews, 2)
@@ -145,7 +147,7 @@ func TestAttack_PageTokens(t *testing.T) {
 	tokens := 0
 	for template, item := range c.spec.Paths.Map() {
 		op := item.Get
-		if op == nil || strings.Contains(template, "{") || template == "/users" || op.Parameters.GetByInAndName("query", "pageToken") == nil {
+		if op == nil || strings.Contains(template, "{") || template == "/users" || template == "/groups" || op.Parameters.GetByInAndName("query", "pageToken") == nil {
 			continue
 		}
 		sorts := []string{""}

@@ -200,8 +200,8 @@ func (h *handler) ListUsers(ctx context.Context, r ListUsersRequestObject) (List
 	}
 	for _, u := range users {
 		out.Items = append(out.Items, User{
-			ID: u.ID, Provider: u.Provider, Name: u.Name, UserName: optional(u.UserName), Email: optional(u.Email), Groups: u.Groups,
-			Sessions: u.Sessions, PersonalTokens: u.Tokens, CreatedAt: u.CreatedAt.UTC(), LastSignInAt: u.LastSignInAt.UTC(),
+			ID: u.ID, Provider: u.Provider, Name: u.Name, UserName: optional(u.UserName), Email: optional(u.Email), Groups: u.Groups, Active: true,
+			Sessions: u.Sessions, PersonalTokens: u.Tokens, CreatedAt: u.CreatedAt.UTC(), LastSignInAt: utc(u.LastSignInAt),
 		})
 	}
 	return out, nil
