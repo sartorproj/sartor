@@ -18,12 +18,15 @@ package policies
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -104,34 +107,37 @@ func TestScope_LimitedCallers(t *testing.T) {
 func TestContent_Refused(t *testing.T) {
 	for body, detail := range map[string]string{
 		`null`: "object", `[]`: "object", `{`: "", `{}`: "priority must be from 1",
-		`{"priority": 1000001}`:                                                                       "priority",
-		`{"priority": 1, "guardrail": {}}`:                                                            "guardrail",
-		`{"priority": 1, "guardrails": {"maxCpus": "1"}}`:                                             "maxCpus",
-		`{"priority": 1, "scope": null}`:                                                              "scope is null",
-		`{"priority": 1, "scope": {"include": []}}`:                                                   "Leave it out",
-		`{"priority": 1, "scope": {"include": [{}]}}`:                                                 "selects everything",
-		`{"priority": 1, "scope": {"include": [{"names": []}]}}`:                                      "Leave it out",
-		`{"priority": 1, "scope": {"include": [{"names": [""]}]}}`:                                    "characters",
-		`{"priority": 1, "scope": {"include": [{"names": ["a\u0000"]}]}}`:                             "can't be saved",
-		`{"priority": 1, "scope": {"include": [{"kinds": ["apps/Deployment"]}]}}`:                     "Kind.group",
-		`{"priority": 1, "scope": {"otherClusters": true}}`:                                           "otherClusters",
-		`{"priority": 1, "mode": "apply"}`:                                                            "mode",
-		`{"priority": 1, "preset": "none"}`:                                                           "no preset",
-		`{"priority": 1, "description": "` + strings.Repeat("a", 1001) + `"}`:                         "1000 characters",
-		`{"priority": 1, "settings": {"strategy": "none"}}`:                                           "no strategy",
-		`{"priority": 1, "settings": {"strategyParameters": {"a": 1}}}`:                               "needs a strategy",
-		`{"priority": 1, "settings": {"analysisWindow": "1w"}}`:                                       "such as",
-		`{"priority": 1, "settings": {"analysisWindow": "91d"}}`:                                      "from 1h0m0s to 90d",
-		`{"priority": 1, "settings": {"cooldownPeriod": "-1h"}}`:                                      "cooldownPeriod",
-		`{"priority": 1, "settings": {"minChangePercent": 0}}`:                                        "minChangePercent",
-		`{"priority": 1, "settings": {"fitProfileMode": "off"}}`:                                      "fitProfileMode",
-		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"cpu": "a"}}}}`:             "limits.cpu",
-		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"cpuLimitRatio": "0.5"}}}}`: "from 1 to 100",
-		`{"priority": 1, "guardrails": {"minCPU": "0"}}`:                                              "more than 0",
-		`{"priority": 1, "guardrails": {"minCPU": "2", "maxCPU": "1500m"}}`:                           "minCPU is more",
-		`{"priority": 1, "guardrails": {"maxMemory": "1Mi"}, "preset": "balanced"}`:                   "minMemory is more",
-		`{"priority": 1, "guardrails": {"maxChangePercent": 0}}`:                                      "maxChangePercent",
-		`{"priority": 1, "guardrails": {"maxChangePercent": 100}}`:                                    "maxChangePercent",
+		`{"priority": 1000001}`:                                                                                   "priority",
+		`{"priority": 1, "guardrail": {}}`:                                                                        "guardrail",
+		`{"priority": 1, "guardrails": {"maxCpus": "1"}}`:                                                         "maxCpus",
+		`{"priority": 1, "scope": null}`:                                                                          "scope is null",
+		`{"priority": 1, "scope": {"include": []}}`:                                                               "Leave it out",
+		`{"priority": 1, "scope": {"include": [{}]}}`:                                                             "selects everything",
+		`{"priority": 1, "scope": {"include": [{"names": []}]}}`:                                                  "Leave it out",
+		`{"priority": 1, "scope": {"include": [{"names": [""]}]}}`:                                                "characters",
+		`{"priority": 1, "scope": {"include": [{"names": ["a\u0000"]}]}}`:                                         "can't be saved",
+		`{"priority": 1, "scope": {"include": [{"kinds": ["apps/Deployment"]}]}}`:                                 "Kind.group",
+		`{"priority": 1, "scope": {"otherClusters": true}}`:                                                       "otherClusters",
+		`{"priority": 1, "mode": "apply"}`:                                                                        "mode",
+		`{"priority": 1, "preset": "none"}`:                                                                       "no preset",
+		`{"priority": 1, "description": "` + strings.Repeat("a", 1001) + `"}`:                                     "1000 characters",
+		`{"priority": 1, "settings": {"strategy": "none"}}`:                                                       "no strategy",
+		`{"priority": 1, "settings": {"strategyParameters": {"a": 1}}}`:                                           "needs a strategy",
+		`{"priority": 1, "settings": {"analysisWindow": "1w"}}`:                                                   "such as",
+		`{"priority": 1, "settings": {"analysisWindow": "91d"}}`:                                                  "from 1h0m0s to 90d",
+		`{"priority": 1, "settings": {"cooldownPeriod": "-1h"}}`:                                                  "cooldownPeriod",
+		`{"priority": 1, "settings": {"minChangePercent": 0}}`:                                                    "minChangePercent",
+		`{"priority": 1, "settings": {"fitProfileMode": "off"}}`:                                                  "fitProfileMode",
+		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"cpu": "a"}}}}`:                         "limits.cpu",
+		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"cpuLimitRatio": "0.5"}}}}`:             "from 1 to 100",
+		`{"priority": 1, "settings": {"recommendationPolicy": {"limits": {"memory": "a"}}}}`:                      "limits.memory",
+		`{"priority": 1, "settings": {"strategy": "percentile", "strategyParameters": {"maxChangePercent": -1}}}`: "strategyParameters",
+		`{"priority": 1, "settings": {"strategyParameters": {"a\u0000": 1}}}`:                                     "can't be saved",
+		`{"priority": 1, "guardrails": {"minCPU": "0"}}`:                                                          "more than 0",
+		`{"priority": 1, "guardrails": {"minCPU": "2", "maxCPU": "1500m"}}`:                                       "minCPU is more",
+		`{"priority": 1, "guardrails": {"maxMemory": "1Mi"}, "preset": "balanced"}`:                               "minMemory is more",
+		`{"priority": 1, "guardrails": {"maxChangePercent": 0}}`:                                                  "maxChangePercent",
+		`{"priority": 1, "guardrails": {"maxChangePercent": 100}}`:                                                "maxChangePercent",
 	} {
 		var c Content
 		err := json.Unmarshal([]byte(body), &c)
@@ -149,13 +155,19 @@ func TestContent_Refused(t *testing.T) {
 
 func TestOverride_Refused(t *testing.T) {
 	for body, detail := range map[string]string{
-		`{"writeBack": {"repository": "a"}}`:                                                             "needs repository",
-		`{"writeBack": {"repository": "a", "path": "b", "type": "flux"}}`:                                "writeBack.type",
-		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "flux": {}}}`:                     "writeBack.flux",
-		`{"writeBack": {"repository": "a", "path": "b", "type": "flux-helmrelease"}}`:                    "needs helmValuePath",
-		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "containers": []}}`:               "only for the types",
-		`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "containers": [{"name": "a"}]}}`: "valuePath",
-		`{"settings": {"excludeContainers": ["` + strings.Repeat("a", 64) + `"]}}`:                       "63 characters",
+		`{"writeBack": {"repository": "a"}}`:                                                                                                                "needs repository",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "flux"}}`:                                                                                   "writeBack.type",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "flux": {}}}`:                                                                        "writeBack.flux",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "flux-helmrelease"}}`:                                                                       "needs helmValuePath",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "containers": []}}`:                                                                  "only for the types",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "containers": [{"name": "a"}]}}`:                                                    "valuePath",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "kustomize", "flux": {"valuesConfigMap": {"name": "a"}}}}`:                                  "writeBack.flux",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "flux-kustomization", "flux": {"valuesConfigMap": {"name": "a"}}}}`:                         "valuesConfigMap is only",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "flux-helmrelease", "flux": {"valuesConfigMap": {"key": "a"}}}}`:                            "needs a name",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "helmValuePath": "c", "containers": [{"name": "a", "valuePath": "b"}]}}`:            "not both",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "containers": [{"name": "a", "valuePath": "b"}, {"name": "a", "valuePath": "c"}]}}`: "no name twice",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "helm", "containers": [{"name": "", "valuePath": "b"}]}}`:                                   "writeBack.containers",
+		`{"settings": {"excludeContainers": ["` + strings.Repeat("a", 64) + `"]}}`:                                                                          "63 characters",
 	} {
 		var c OverrideContent
 		err := json.Unmarshal([]byte(body), &c)
@@ -356,4 +368,134 @@ func TestDifferences(t *testing.T) {
 	assert.Nil(t, got[1].Before)
 	assert.Equal(t, false, got[2].After.Value)
 	assert.Equal(t, "c", got[2].After.Source.Name)
+}
+
+// everything sets each setting, with values that differ from the defaults.
+const everything = `{
+	"analysisWindow": "3d", "cooldownPeriod": "2d", "excludeContainers": ["sidecar", "proxy"], "fitProfileMinConfidence": 61,
+	"fitProfileMode": "auto", "minChangePercent": 17, "strategy": "percentile", "strategyParameters": {"maxChangePercent": 30},
+	"recommendationPolicy": {
+		"memoryRequestPercentile": 91,
+		"limits": {"cpu": "limit-ratio", "cpuLimitRatio": "1.5", "memory": "request-plus-headroom", "memoryHeadroomPercent": 33},
+		"runtimeMemoryCap": {"enabled": false, "minOverhead": "77Mi", "overheadPercent": 12}
+	}
+}`
+
+func TestResult_Decided(t *testing.T) {
+	var all Settings
+	require.NoError(t, json.Unmarshal([]byte(everything), &all))
+	require.NoError(t, all.check())
+	fromPolicy := []Policy{policy(t, "all", `{"priority": 1, "settings": `+everything+`}`)}
+	asJSON := func(s Settings) string {
+		data, err := json.Marshal(s)
+		require.NoError(t, err)
+		return string(data)
+	}
+	want := asJSON(all)
+	assert.JSONEq(t, everything, want, "the test has a setting that Settings doesn't know")
+
+	result := Resolve(Input{Workload: web, Policies: fromPolicy})
+	for _, s := range result.Settings {
+		assert.Equal(t, FromPolicy, s.Source.Type, "%s isn't in the test", s.Name)
+	}
+	assert.JSONEq(t, want, asJSON(result.Decided()), "each value arrives in its own field")
+	result = Resolve(Input{Workload: web, Override: &Override{OverrideContent: OverrideContent{Settings: all}}})
+	assert.JSONEq(t, want, asJSON(result.Decided()))
+
+	// The engine reads these from the Tailoring, the Fit Profile and the Atelier.
+	result = Resolve(Input{Workload: web, Tailoring: tailoring(), Atelier: &autoscalingv1alpha1.Atelier{
+		Spec: autoscalingv1alpha1.AtelierSpec{DefaultAnalysisWindow: new(autoscalingv1alpha1.Duration("48h"))},
+	}})
+	assert.JSONEq(t, `{}`, asJSON(result.Decided()))
+
+	// Each value comes from the first one that has it.
+	own := tailoring()
+	own.Spec.AnalysisWindow = new(autoscalingv1alpha1.Duration("240h"))
+	result = Resolve(Input{
+		Workload: web, Tailoring: own, Policies: fromPolicy,
+		Override: &Override{OverrideContent: OverrideContent{Settings: Settings{CooldownPeriod: new("5d"), RecommendationPolicy: RecommendationPolicy{
+			Limits: Limits{MemoryHeadroomPercent: new(int32(44))},
+		}}}},
+	})
+	decided := result.Decided()
+	assert.Nil(t, decided.AnalysisWindow, "the Tailoring wins")
+	assert.Equal(t, "5d", *decided.CooldownPeriod, "the override wins over the policy")
+	assert.Equal(t, int32(44), *decided.RecommendationPolicy.Limits.MemoryHeadroomPercent)
+	assert.Equal(t, int32(17), *decided.MinChangePercent, "the policy fills in the rest")
+	assert.Equal(t, "1.5", *decided.RecommendationPolicy.Limits.CPULimitRatio)
+	assert.Nil(t, decided.Strategy, "a policy never decides about the strategy of a Tailoring")
+	assert.Nil(t, decided.StrategyParameters)
+}
+
+func TestResult_Limits(t *testing.T) {
+	limits := func(bodies ...string) *Guardrails {
+		in := Input{Workload: web, Tailoring: tailoring(), Atelier: &autoscalingv1alpha1.Atelier{Spec: autoscalingv1alpha1.AtelierSpec{
+			SafetyRails: &autoscalingv1alpha1.SafetyRailsConfig{MaxMemory: quantity("8Gi")},
+		}}}
+		for i, body := range bodies {
+			in.Policies = append(in.Policies, policy(t, string(rune('a'+i)), body))
+		}
+		result := Resolve(in)
+		return result.Limits()
+	}
+	assert.Nil(t, limits(), "the engine knows the Atelier")
+	assert.Nil(t, limits(`{"priority": 1}`))
+	g := limits(`{"priority": 1, "guardrails": {"minCPU": "100m", "minMemory": "64Mi", "maxCPU": "4", "maxChangePercent": 20}}`,
+		`{"priority": 2, "guardrails": {"minCPU": "50m", "maxCPU": "2", "maxChangePercent": 30}}`)
+	assert.Equal(t, &Guardrails{
+		MinCPU: quantity("100m"), MinMemory: quantity("64Mi"), MaxCPU: quantity("2"), MaxMemory: quantity("8Gi"), MaxChangePercent: new(int32(20)),
+	}, g, "the strictest of all, also that of the Atelier")
+	g = limits(`{"priority": 1, "guardrails": {"minCPU": "3", "minMemory": "16Gi"}}`, `{"priority": 2, "guardrails": {"maxCPU": "2"}}`)
+	assert.Equal(t, "3", g.MaxCPU.String(), "a minimum counts more")
+	assert.Equal(t, "16Gi", g.MaxMemory.String())
+}
+
+// TestResolve_Atelier has every setting that an Atelier can decide.
+func TestResolve_Atelier(t *testing.T) {
+	ratio := resource.MustParse("2.5")
+	atelier := &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: autoscalingv1alpha1.AtelierSpec{
+		RecommendationPolicy: &autoscalingv1alpha1.RecommendationPolicy{
+			MemoryRequestPercentile: new(int32(50)),
+			Limits: &autoscalingv1alpha1.LimitPolicy{
+				CPU: autoscalingv1alpha1.CPULimitRatio, CPULimitRatio: &ratio, Memory: autoscalingv1alpha1.MemoryLimitEqualsRequest,
+			},
+			RuntimeMemoryCap: &autoscalingv1alpha1.RuntimeMemoryCapPolicy{OverheadPercent: new(int32(9))},
+		},
+	}}
+	in := Input{Workload: web, Tailoring: tailoring(), Atelier: atelier, Policies: []Policy{policy(t, "a", `{"priority": 1, "settings": {
+		"recommendationPolicy": {"memoryRequestPercentile": 80}}}`)}}
+	result := Resolve(in)
+	want := map[string]string{
+		"recommendationPolicy.memoryRequestPercentile":          "80 of policy a",
+		"recommendationPolicy.limits.cpu":                       "limit-ratio of Atelier default",
+		"recommendationPolicy.limits.cpuLimitRatio":             "2.5 of Atelier default",
+		"recommendationPolicy.limits.memory":                    "limit-equals-request of Atelier default",
+		"recommendationPolicy.runtimeMemoryCap.overheadPercent": "9 of Atelier default",
+	}
+	got := map[string]string{}
+	for _, s := range result.Settings {
+		if _, ok := want[s.Name]; ok {
+			got[s.Name] = fmt.Sprintf("%v of %s", s.Value.Value, s.Source)
+		}
+	}
+	assert.Equal(t, want, got)
+
+	// The engine falls back to the default strategy too.
+	for _, profile := range []*autoscalingv1alpha1.FitProfile{
+		{Spec: autoscalingv1alpha1.FitProfileSpec{Strategy: "none"}},
+		{Spec: autoscalingv1alpha1.FitProfileSpec{Strategy: "percentile", Parameters: &runtime.RawExtension{Raw: []byte("[]")}}},
+	} {
+		in.FitProfile = profile
+		result = Resolve(in)
+		i := slices.IndexFunc(result.Settings, func(s Setting) bool { return s.Name == "strategy" })
+		assert.Equal(t, "percentile", result.Settings[i].Value.Value)
+	}
+	for want, source := range map[string]Source{
+		"Tailoring apps/web":   {Type: FromTailoring, Namespace: "apps", Name: "web"},
+		"Fit Profile apps/low": {Type: FromFitProfile, Namespace: "apps", Name: "low"},
+		"override":             {Type: FromOverride},
+		"default":              {Type: FromDefault},
+	} {
+		assert.Equal(t, want, source.String())
+	}
 }

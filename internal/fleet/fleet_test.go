@@ -572,6 +572,23 @@ func TestFleet_CheckMetrics(t *testing.T) {
 	assert.NotNil(t, got["bad"].CheckedAt)
 	assert.NotEmpty(t, got["bad"].Error)
 	assert.Contains(t, got["central"].Error, "can't be told apart")
+
+	failing := &fleettest.Prometheus{Before: func(w http.ResponseWriter, query string) bool {
+		if query == "vector(1)" {
+			return false
+		}
+		http.Error(w, "too many samples", http.StatusUnprocessableEntity)
+		return true
+	}}
+	f.atelier.Spec.Prometheus = autoscalingv1alpha1.PrometheusConfig{URL: failing.Start(t), ClusterLabel: "cluster"}
+	server = f.server(f.db)
+	places, err := server.Clusters.Places(t.Context())
+	require.NoError(t, err)
+	for _, p := range places {
+		if p.Name == "central" {
+			require.ErrorContains(t, server.checkCentral(t.Context(), p), "cpu usage: ")
+		}
+	}
 }
 
 // TestFleet_Run starts everything.

@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
@@ -39,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -256,14 +258,6 @@ func TestPolicies_WithoutDatabase(t *testing.T) {
 	c.problem(eastPath+"web/effective-settings", http.StatusNotFound, auth.CodeNotFound)
 }
 
-func TestPolicies_DatabaseAway(t *testing.T) {
-	c := newTester(t, Options{Database: databasetest.New(t)}, full(), prometheus(t))
-	c.handler.Database.Close()
-	for _, path := range []string{"/policies", "/overrides", webPath + "/effective-settings"} {
-		assert.Equal(t, http.StatusServiceUnavailable, c.send(http.MethodGet, path).Code, path)
-	}
-}
-
 // The phase is worked out in Go and in SQL.
 func TestChanges_PhasesInTheDatabase(t *testing.T) {
 	db := databasetest.New(t)
@@ -304,4 +298,101 @@ func TestChanges_PhasesInTheDatabase(t *testing.T) {
 	var one ChangeDetail
 	saved.get("/changes/"+history.ChangesOf(all, home)[3].ID, &one)
 	assert.Equal(t, PhaseVerified, one.Phase)
+}
+
+const policyPath, overridePath = "/policies/a", eastPath + "web/override"
+
+// policyRequests are all requests that need the policies or the changes.
+var policyRequests = []struct{ method, path, body string }{
+	{http.MethodGet, "/policies", ""},
+	{http.MethodGet, policyPath, ""},
+	{http.MethodPut, policyPath, `{"priority": 2}`},
+	{http.MethodDelete, policyPath, ""},
+	{http.MethodPost, "/policies:preview", `{"name": "a", "policy": {"priority": 1}}`},
+	{http.MethodGet, "/overrides", ""},
+	{http.MethodGet, overridePath, ""},
+	{http.MethodPut, overridePath, `{"paused": true}`},
+	{http.MethodDelete, overridePath, ""},
+	{http.MethodPost, overridePath + ":preview", `{"override": {"paused": true}}`},
+	{http.MethodGet, eastPath + "web/effective-settings", ""},
+	{http.MethodGet, "/changes", ""},
+	{http.MethodGet, "/changes/chg_0123456789abcdef", ""},
+}
+
+// TestPolicies_DatabaseAway checks that nothing is answered or saved with an old or an
+// empty set of policies while the database is away.
+func TestPolicies_DatabaseAway(t *testing.T) {
+	url := databasetest.URL(t)
+	proxy := databasetest.NewProxy(t, url)
+	db := databasetest.Connect(t, proxy.URL)
+	fleettest.NewCluster(t, db, "east", bareDeployment("web", nil))
+	c := newPolicyTester(t, db, tailoring("", "apps", "web"), prometheus(t))
+	admin := newKey(t, db, apikey.Admin)
+	for path, content := range map[string]string{policyPath: `{"priority": 1, "settings": {"analysisWindow": "14d"}}`, overridePath: `{"settings": {"analysisWindow": "3d"}}`} {
+		require.Equal(t, http.StatusCreated, c.sendBody(http.MethodPut, path, content, admin...).Code)
+	}
+	withKeys := c.Handler
+	kube := fakeClient(tailoring("", "apps", "web"), prometheus(t))
+	// The middleware needs the database for the keys, so for what everybody can read only
+	// the handler is asked.
+	open := New(Options{
+		Service: service.New(service.Options{Store: store.Kubernetes{Client: kube}}), Cluster: home, Database: db, Agents: clusters.NewStore(db),
+		Fleet: fleet.New(fleet.Options{
+			DB: db, Clusters: clusters.NewStore(db), Agents: fleettest.NewAgents(), Kubernetes: kube, Own: store.Kubernetes{Client: kube},
+			Cluster: home, Log: logr.Discard(),
+		}),
+	})
+	proxy.Cut()
+	for _, r := range policyRequests {
+		t.Run(r.method+" "+r.path, func(t *testing.T) {
+			c.Handler = withKeys
+			if r.method == http.MethodGet {
+				c.Handler = open
+			}
+			rec := c.sendBody(r.method, r.path, r.body, admin...)
+			c.problemOf(rec, r.path, http.StatusServiceUnavailable, auth.CodeDatabaseUnavailable)
+		})
+	}
+	proxy.Restore()
+	c.Handler = withKeys
+	require.Eventually(t, func() bool { return c.send(http.MethodGet, policyPath, admin...).Code == http.StatusOK }, 10*time.Second, 10*time.Millisecond)
+	var p Policy
+	c.get(policyPath, &p, admin...)
+	assert.Equal(t, int32(1), p.Priority)
+	var o Override
+	c.get(overridePath, &o, admin...)
+	assert.False(t, o.Paused)
+}
+
+// TestPolicies_PartlyUnreadable has one table that can't be read. Every answer that
+// needs it is an error, not one with a part of the truth.
+func TestPolicies_PartlyUnreadable(t *testing.T) {
+	db := databasetest.New(t)
+	fleettest.NewCluster(t, db, "east", bareDeployment("web", nil))
+	c := newPolicyTester(t, db, tailoring("", "apps", "web"), prometheus(t))
+	admin := newKey(t, db, apikey.Admin)
+	for path, content := range map[string]string{policyPath: `{"priority": 1}`, overridePath: `{"settings": {"analysisWindow": "3d"}}`} {
+		require.Equal(t, http.StatusCreated, c.sendBody(http.MethodPut, path, content, admin...).Code)
+	}
+	for table, working := range map[string][]string{
+		"policies": {"GET /overrides", "GET " + overridePath, "PUT " + overridePath, "DELETE " + overridePath, "GET /changes", "GET /changes/chg_0123456789abcdef"},
+		"workload_overrides": {"GET /policies", "GET " + policyPath, "PUT " + policyPath, "DELETE " + policyPath,
+			"GET /changes", "GET /changes/chg_0123456789abcdef"},
+		"cluster_objects": {"GET " + policyPath, "PUT " + policyPath, "DELETE " + policyPath, "GET " + overridePath, "PUT " + overridePath,
+			"DELETE " + overridePath, "GET /overrides", "GET /changes", "GET /changes/chg_0123456789abcdef"},
+	} {
+		_, err := db.Exec(t.Context(), "ALTER TABLE "+table+" RENAME TO away")
+		require.NoError(t, err)
+		for _, r := range policyRequests {
+			if name := r.method + " " + r.path; !slices.Contains(working, name) {
+				rec := c.sendBody(r.method, r.path, r.body, admin...)
+				assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s without %s: %s", name, table, rec.Body)
+			}
+		}
+		_, err = db.Exec(t.Context(), "ALTER TABLE away RENAME TO "+table)
+		require.NoError(t, err)
+	}
+	var p Policy
+	c.get(policyPath, &p, admin...)
+	assert.Equal(t, int64(1), p.Revision)
 }

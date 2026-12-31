@@ -18,6 +18,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -35,6 +36,7 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
@@ -43,41 +45,65 @@ import (
 	"github.com/sartorproj/sartor/internal/store"
 )
 
-// TestMCP_Fleet asks a server about several clusters, with keys for all and for some.
-func TestMCP_Fleet(t *testing.T) {
-	db := databasetest.New(t)
-	at := time.Now().UTC().Truncate(time.Hour)
-	own := analyzedWith(256, at)
+// newMCPFleet starts a server in the cluster home that knows the Tailorings of others, and
+// scans them. It returns how to connect with a new key for some clusters, or for all.
+func newMCPFleet(t *testing.T, own *autoscalingv1alpha1.Tailoring, others map[string]*autoscalingv1alpha1.Tailoring) (
+	as func(role apikey.Role, only ...string) (answers, string), db *database.DB, handler http.Handler,
+) {
+	t.Helper()
+	db = databasetest.New(t)
 	atelier := &autoscalingv1alpha1.Atelier{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(own, atelier).WithStatusSubresource(own).Build()
+	scans := service.DiscoveryOptions{Interval: time.Hour}
 	analyses := fleet.New(fleet.Options{
 		DB: db, Clusters: clusters.NewStore(db), Agents: fleettest.NewAgents(), Kubernetes: kube,
-		Own: store.Kubernetes{Client: kube}, Cluster: "home", Log: logr.Discard(),
+		Own: store.Kubernetes{Client: kube}, Cluster: "home", Log: logr.Discard(), Discovery: &scans,
 	})
-	for _, name := range []string{"east", "west"} {
-		tl := analyzedWith(512, at)
-		fleettest.NewCluster(t, db, name, tl).Results(t, tl)
+	for _, name := range slices.Sorted(maps.Keys(others)) {
+		fleettest.NewCluster(t, db, name, others[name]).Results(t, others[name])
 	}
 	h := api.NewHandler(kube)
 	h.SetFleet(analyses)
+	h.StartDiscovery(t.Context(), scans)
 	keys := apikey.NewStore(db)
-	srv := httptest.NewServer(newHandler(h, handlerOptions{
+	handler = newHandler(h, handlerOptions{
 		database: db, databaseKeys: keys, fleet: analyses, agents: clusters.NewStore(db),
 		clusterName: "home", enableMCP: true, mcpWrites: &service.ApplyOptions{},
-	}))
-	defer srv.Close()
-	newKey := func(role apikey.Role, only ...string) string {
+	})
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return func(role apikey.Role, only ...string) (answers, string) {
+		t.Helper()
 		token, _, err := keys.Create(t.Context(), apikey.Key{
 			Name: "test", Role: role, Clusters: only, CreatedBy: actor.Actor{Kind: actor.System},
 		}, time.Hour)
 		require.NoError(t, err)
-		return token
-	}
-	as := func(key string) answers {
-		session, err := connect(t, srv.URL+mcpPath, bearer(key))
+		session, err := connect(t, srv.URL+mcpPath, bearer(token))
 		require.NoError(t, err)
-		return answers{T: t, mcp: session}
+		return answers{T: t, mcp: session}, token
+	}, db, handler
+}
+
+// refused checks that a tool answers with an error that says why.
+func (a answers) refused(tool string, arguments map[string]any, why string) {
+	a.Helper()
+	result := a.call(tool, arguments)
+	require.True(a, result.IsError, tool)
+	assert.Contains(a, result.Content[0].(*mcp.TextContent).Text, why)
+}
+
+func usageIn(cluster string) map[string]any {
+	return map[string]any{
+		"namespace": "apps", "workload": "web", "container": "app", "resource": "cpu", "cluster": cluster,
 	}
+}
+
+// TestMCP_Fleet asks a server about several clusters, with keys for all and for some.
+func TestMCP_Fleet(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Hour)
+	as, _, handler := newMCPFleet(t, analyzedWith(256, at), map[string]*autoscalingv1alpha1.Tailoring{
+		"east": analyzedWith(512, at), "west": analyzedWith(512, at),
+	})
 	seen := func(a answers) (names []string) {
 		var list api.MCPTailoringList
 		require.NoError(t, json.Unmarshal([]byte(a.tool("list_tailorings", nil)), &list))
@@ -92,12 +118,6 @@ func TestMCP_Fleet(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(a.tool("get_savings_summary", nil)), &savings))
 		return names
 	}
-	refused := func(a answers, tool string, arguments map[string]any, why string) {
-		t.Helper()
-		result := a.call(tool, arguments)
-		require.True(t, result.IsError, tool)
-		assert.Contains(t, result.Content[0].(*mcp.TextContent).Text, why)
-	}
 	canApply := func(a answers) bool { return slices.Contains(listToolNames(t, a.mcp), applyTool) }
 	web := func(cluster string) map[string]any {
 		arguments := map[string]any{"namespace": "apps", "name": "web"}
@@ -106,42 +126,101 @@ func TestMCP_Fleet(t *testing.T) {
 		}
 		return arguments
 	}
-	usage := func(cluster string) map[string]any {
-		return map[string]any{
-			"namespace": "apps", "workload": "web", "container": "app", "resource": "cpu", "cluster": cluster,
-		}
-	}
-
-	everywhere := as(newKey(apikey.Operator))
+	everywhere, _ := as(apikey.Operator)
 	assert.Equal(t, []string{"home", "east", "west"}, seen(everywhere))
 	assert.True(t, canApply(everywhere))
-	refused(everywhere, "get_tailoring", web(""), "set cluster to one of home, east, west")
-	refused(everywhere, "get_tailoring", web("north"), "no Tailoring apps/web found")
+	everywhere.refused("get_tailoring", web(""), "set cluster to one of home, east, west")
+	everywhere.refused("get_tailoring", web("north"), "no Tailoring apps/web found")
 	assert.Contains(t, everywhere.tool("get_tailoring", web("west")), `"cluster":"west"`)
 
-	eastKey := newKey(apikey.Operator, "east")
-	east := as(eastKey)
+	east, eastKey := as(apikey.Operator, "east")
 	assert.Equal(t, []string{"east"}, seen(east))
 	assert.True(t, canApply(east))
 	assert.Contains(t, east.tool("get_tailoring", web("")), `"cluster":"east"`)
-	refused(east, "get_tailoring", web("west"), "no Tailoring apps/web found")
+	east.refused("get_tailoring", web("west"), "no Tailoring apps/web found")
 	for _, other := range []string{"", "home", "west", "north"} {
-		refused(east, "get_workload_metrics", usage(other), "can't be used for the cluster")
+		east.refused("get_workload_metrics", usageIn(other), "can't be used for the cluster")
 	}
-	refused(east, "get_workload_metrics", usage("east"), "the agent of the cluster is not connected")
-	refused(east, "get_gpu_report", nil, "needs an API key for all clusters")
+	east.refused("get_workload_metrics", usageIn("east"), "the agent of the cluster is not connected")
+	east.refused("get_gpu_report", nil, "needs an API key for all clusters")
 	var plan service.ApplyResult
-	home := as(newKey(apikey.Operator, "home"))
+	home, _ := as(apikey.Operator, "home")
 	require.NoError(t, json.Unmarshal([]byte(home.tool(applyTool, map[string]any{"workload": "web"})), &plan))
 	assert.Equal(t, 1, plan.Matched, "those of other clusters don't match")
 
-	viewer := as(newKey(apikey.Viewer, "east"))
+	viewer, _ := as(apikey.Viewer, "east")
 	assert.Equal(t, []string{"east"}, seen(viewer))
 	assert.False(t, canApply(viewer))
 
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/tailorings", nil)
 	request.Header.Set("Authorization", "Bearer "+eastKey)
 	w := httptest.NewRecorder()
-	srv.Config.Handler.ServeHTTP(w, request)
+	handler.ServeHTTP(w, request)
 	assert.Equal(t, http.StatusForbidden, w.Code, "the API v1 knows no limited keys")
+}
+
+// TestMCP_FleetScope has a Tailoring in one cluster for a workload in another. Only the
+// cluster of the workload counts for a limited key.
+func TestMCP_FleetScope(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Hour)
+	remote := analyzedWith(512, at)
+	remote.Spec.Target.Cluster, remote.Status.ObservedTarget.Cluster = "west", "west"
+	as, _, _ := newMCPFleet(t, analyzedWith(256, at), map[string]*autoscalingv1alpha1.Tailoring{
+		"east": remote, "north": analyzedWith(512, at),
+	})
+	matched := func(a answers) int {
+		t.Helper()
+		var plan service.ApplyResult
+		require.NoError(t, json.Unmarshal([]byte(a.tool(applyTool, map[string]any{"workload": "web"})), &plan))
+		return plan.Matched
+	}
+	get := map[string]any{"namespace": "apps", "name": "web"}
+
+	west, _ := as(apikey.Operator, "west")
+	assert.Contains(t, west.tool("get_tailoring", get), `"cluster":"east"`)
+	assert.Equal(t, 1, matched(west))
+	east, _ := as(apikey.Operator, "east")
+	east.refused("get_tailoring", get, "no Tailoring apps/web found")
+	assert.Zero(t, matched(east), "it can't change a workload of another cluster through its own Tailoring")
+	both, _ := as(apikey.Operator, "north", "west")
+	assert.Equal(t, 2, matched(both))
+	all, _ := as(apikey.Operator)
+	assert.Equal(t, 3, matched(all))
+	viewer, _ := as(apikey.Viewer, "west")
+	result, err := viewer.mcp.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: applyTool, Arguments: map[string]any{"workload": "web"},
+	})
+	assert.True(t, err != nil || result.IsError, "a viewer can't, also when it knows the name of the tool")
+
+	// What needs the metrics of the cluster of the server.
+	home, _ := as(apikey.Viewer, "home")
+	home.refused("get_workload_metrics", usageIn("west"), "can't be used for the cluster \"west\"")
+	home.refused("get_workload_metrics", usageIn(""), "")
+	all.refused("get_workload_metrics", usageIn("nowhere"), "")
+}
+
+func TestMCP_FleetGPUReport(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Hour)
+	as, db, _ := newMCPFleet(t, analyzedWith(256, at), map[string]*autoscalingv1alpha1.Tailoring{
+		"east": analyzedWith(512, at), "north": analyzedWith(512, at), "west": analyzedWith(512, at),
+	})
+	for _, sql := range []string{
+		`INSERT INTO discovery_reports (cluster_id, report, generated_at)
+			SELECT id, '{"metricsSource": "that of east"}', now() FROM clusters WHERE name = 'east'`,
+		`INSERT INTO discovery_reports (cluster_id, error, failed_at)
+			SELECT id, 'no usage', now() FROM clusters WHERE name = 'west'`,
+	} {
+		_, err := db.Exec(t.Context(), sql)
+		require.NoError(t, err)
+	}
+	in := func(cluster string) map[string]any { return map[string]any{"cluster": cluster} }
+	all, _ := as(apikey.Viewer)
+	assert.Contains(t, all.tool("get_gpu_report", in("east")), "that of east")
+	all.refused("get_gpu_report", in("west"), "no usage")
+	all.refused("get_gpu_report", in("north"), "no finished scan")
+	assert.NotContains(t, all.call("get_gpu_report", in("home")).Content[0].(*mcp.TextContent).Text, "that of east")
+	for _, cluster := range []string{"", "east", "home"} {
+		east, _ := as(apikey.Admin, "east")
+		east.refused("get_gpu_report", in(cluster), "needs an API key for all clusters")
+	}
 }
