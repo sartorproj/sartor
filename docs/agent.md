@@ -142,7 +142,7 @@ The provider, its token and `prSettings` come from the [Atelier](configuration.m
 - **A `proposed` change that is no longer wanted** becomes `withdrawn`, with the reason. If the workload needs a change again later, that is a new one with its own id.
 - **Limits of the Git provider** count for all clusters and replicas together. When it refuses because of too many requests, nothing is asked until the time it names, but for an hour at most. If it then still refuses, the server waits again. Afterwards the workloads go on within five minutes, not all at once.
 - **If a Tailoring is deleted** while its pull request is open, the pull request stays as it is. Sartor only goes on with it when a [policy](policies.md#workloads-without-a-tailoring) selects the workload, or when there is another Tailoring for it.
-- **If you rename a Tailoring**, or replace it with another one for the same workload, the new one takes over the history, the cooldown and the open pull request. If you create it before you delete the old one, that happens at its next analysis, so up to one `--analysis-interval` later.
+- **If you rename a Tailoring**, or replace it with another one for the same workload, the new one takes over the history, the cooldown and the open pull request. It doesn't matter which of the two you do first, and it happens within seconds.
 
 ### Changing from a controller to the server
 

@@ -125,6 +125,134 @@ func TestRename(t *testing.T) {
 	}
 }
 
+// TestHandOver deletes one of several Tailorings, long before the others are analyzed again.
+func TestHandOver(t *testing.T) {
+	before, after, third := forAPI("before", 1), forAPI("after", 2), forAPI("third", 3)
+	for name, tt := range map[string]struct {
+		left []client.Object
+		to   string
+		// meanwhile happens before the server learns of the deletion.
+		meanwhile func(f *fixture)
+	}{
+		"one left": {[]client.Object{after}, "after", func(*fixture) {}},
+		"two left": {[]client.Object{third, after}, "after", func(*fixture) {}},
+		"while the agent is away": {[]client.Object{after}, "after", func(f *fixture) {
+			f.exec("UPDATE agents SET closed_at = now()")
+		}},
+		"behind a backlog": {[]client.Object{after}, "after", func(f *fixture) {
+			f.exec("INSERT INTO jobs (kind, key, cluster_id, attempt, run_at) SELECT 'analyze', '1/x/' || n, 1, 1, now() - interval '1 day' FROM generate_series(1, 500) n")
+		}},
+		"after a controller": {[]client.Object{after}, "after", func(f *fixture) { f.exec("UPDATE agents SET had_controller = true") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			git := f.git()
+			f.atelier.Spec.GitProvider.BaseURL = "https://github.example"
+			copies := func(list ...client.Object) (out []client.Object) {
+				for _, o := range append([]client.Object{deployment("api"), namespaceObject()}, list...) {
+					out = append(out, o.DeepCopyObject().(client.Object))
+				}
+				return out
+			}
+			east := f.cluster("east", usage(0.1), copies(before, after, third)...)
+			server := f.server(f.db)
+			f.sync(server)
+			stop := f.analyze(server)
+			f.eventually(func() bool {
+				return f.count("jobs WHERE kind = 'analyze' AND attempt > 0 AND leased_until IS NULL") == 3
+			}, "no analysis")
+			stop()
+			require.Equal(t, 1, f.status(east, "before").PRNumber)
+			id := f.texts("SELECT id FROM changes")
+			require.NoError(t, server.handOver(t.Context()))
+			require.Zero(t, f.status(east, tt.to).PRNumber, "the older one is still there")
+
+			tt.meanwhile(f)
+			east.Send(t, copies(tt.left...)...) // Like a full snapshot, it only says what is there.
+			require.NoError(t, server.handOver(t.Context()))
+			assert.Nil(t, f.status(east, "before"))
+			s := f.status(east, tt.to)
+			assert.Equal(t, 1, s.PRNumber)
+			assert.Equal(t, id, f.texts("SELECT id FROM changes"))
+			assert.Equal(t, []string{tt.to}, f.texts("SELECT tailoring_name FROM changes"))
+			assert.Equal(t, []string{tt.to}, f.texts("SELECT split_part(key, '/', 3) FROM jobs WHERE kind = 'analyze' AND run_at = '-infinity'"))
+			revision := f.revision(tt.to)
+			require.NoError(t, server.handOver(t.Context()))
+			assert.Equal(t, revision, f.revision(tt.to), "once is enough")
+
+			// It is followed at once, and the next analysis opens nothing.
+			f.exec("DELETE FROM jobs WHERE key LIKE '1/x/%'")
+			require.NoError(t, server.syncJobs(t.Context()))
+			git.SetPRState(1, "", true)
+			f.track(server)
+			f.eventually(func() bool { return f.status(east, tt.to).PRState == autoscalingv1alpha1.PRStateMerged }, "it isn't followed")
+			f.exec("UPDATE agents SET closed_at = NULL")
+			f.analyze(server)
+			f.eventually(func() bool { return !superseded(&autoscalingv1alpha1.Tailoring{Status: *f.status(east, tt.to)}) }, "no analysis")
+			assert.Equal(t, id, f.texts("SELECT id FROM changes"))
+			assert.Len(t, git.PullRequests(), 1)
+		})
+	}
+}
+
+// TestHandOver_Not has results that nobody may take over now.
+func TestHandOver_Not(t *testing.T) {
+	f := newFixture(t)
+	f.git()
+	f.atelier.Spec.GitProvider.BaseURL = "https://github.example"
+	remote := forAPI("remote", 2)
+	remote.Spec.Target.Cluster = "east"
+	east := f.cluster("east", usage(0.1), forAPI("before", 1), deployment("api"), namespaceObject())
+	west := f.cluster("west", usage(0.1), remote)
+	server := f.server(f.db)
+	f.sync(server)
+	stop := f.analyze(server)
+	f.eventually(func() bool {
+		return f.count("jobs WHERE kind = 'analyze' AND attempt > 0 AND leased_until IS NULL") == 2
+	}, "no analysis")
+	stop()
+	stays := func(why string) {
+		t.Helper()
+		require.NoError(t, server.handOver(t.Context()))
+		require.NotNil(t, f.status(east, "before"), why)
+		assert.Equal(t, 1, f.status(east, "before").PRNumber)
+	}
+	east.Send(t, deployment("api"), namespaceObject())
+	stays("the Tailorings of the cluster can be missing for a while")
+	assert.Zero(t, f.status(west, "remote").PRNumber)
+
+	web := forAPI("web", 1)
+	web.Spec.Target.APIVersion, web.Spec.Target.Kind = "apps/v1", "StatefulSet"
+	east.Send(t, web, deployment("api"), namespaceObject())
+	require.NoError(t, server.syncJobs(t.Context()))
+	stays("another kind")
+
+	after := forAPI("after", 1)
+	east.Send(t, after, deployment("api"), namespaceObject())
+	stays("it has no job yet")
+	require.NoError(t, server.syncJobs(t.Context()))
+	f.exec("UPDATE jobs SET leased_until = now() + interval '1 minute'")
+	stays("a server analyzes it")
+	f.exec("UPDATE jobs SET leased_until = NULL")
+	east.Report(t, "sartor/controller")
+	stays("a controller is in charge")
+	east.Report(t, "")
+	east.Send(t, after, deployment("api"), namespaceObject())
+
+	after.Status.PRNumber, after.Status.LastAnalysis = 7, &autoscalingv1alpha1.AnalysisResult{}
+	east.Results(t, after)
+	stays("it has a pull request of its own")
+	f.exec("DELETE FROM tailoring_status WHERE name = 'after'")
+
+	// One that can't be read doesn't keep the others waiting, and isn't lost.
+	f.exec(`INSERT INTO tailoring_status (cluster_id, namespace, name, uid, status) SELECT cluster_id, namespace, 'broken', 'broken',
+		(status::jsonb || '{"prNumber": "x"}')::json FROM tailoring_status WHERE name = 'before'`)
+	require.ErrorContains(t, server.handOver(t.Context()), "can't take over from payments/broken")
+	assert.Equal(t, 1, f.status(east, "after").PRNumber)
+	assert.Equal(t, 1, f.count("tailoring_status WHERE name = 'broken'"))
+}
+
 // failing makes this statement for a table fail until it returns.
 func (f *fixture) failing(statement, table string, during func()) {
 	f.t.Helper()
@@ -187,7 +315,12 @@ func TestTakeover_Fails(t *testing.T) {
 		f.failing(on[0], on[1], func() {
 			_, err := server.adopt(t.Context(), s, &places[0], after.DeepCopy())
 			require.Error(t, err, on)
+			require.Error(t, server.handOver(t.Context()), on)
 		})
+		assert.Equal(t, before, state(), on)
+	}
+	for _, on := range [][2]string{{"SELECT", "agents"}, {"SELECT", "cluster_objects"}, {"SELECT", "jobs"}, {"UPDATE", "jobs"}} {
+		f.failing(on[0], on[1], func() { require.Error(t, server.handOver(t.Context()), on) })
 		assert.Equal(t, before, state(), on)
 	}
 	f.failing("SELECT", "jobs", func() {
