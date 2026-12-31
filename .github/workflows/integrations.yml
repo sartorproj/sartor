@@ -33,7 +33,7 @@ jobs:
         include:
         - {test: metrics, install: integration-metrics integration-sartor, name: "Prometheus, Alertmanager and ClickHouse"}
         - {test: messages, install: integration-sartor, name: Messages to Slack and Teams}
-        - {test: kargo, install: integration-kargo, name: Kargo with Argo CD}
+        - {test: kargo, install: integration-kargo integration-sartor, name: Kargo with Argo CD}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

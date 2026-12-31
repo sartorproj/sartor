@@ -10,7 +10,7 @@ patches:
   patch: |
     - op: replace
       path: /spec/template/spec/containers/0/args
-      value: ["--server=grpcs://sartor-server.integration-env:8443"]
+      value: ["--server=grpcs://sartor-server.integration-env:8443", --collect-kargo]
     - op: add
       path: /spec/template/spec/containers/0/imagePullPolicy
       value: Never

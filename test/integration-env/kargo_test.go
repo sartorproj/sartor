@@ -32,6 +32,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/sartorproj/sartor/api/v1alpha1"
 )
 
 const (
@@ -151,6 +154,122 @@ func TestKargo(t *testing.T) {
 	assert.Empty(t, bad.GetAnnotations()["kargo.akuity.io/argocd-context"])
 	history, _, _ = unstructured.NestedSlice(bad.Object, "status", "freightHistory")
 	assert.Empty(t, history, "freight of a failed promotion isn't in the stage")
+
+	finished("replaced", "Succeeded")
+	t.Run("Sartor", func(t *testing.T) { testPromotions(t, c) })
+}
+
+type promotion struct {
+	Name     string `json:"name"`
+	Cluster  string `json:"cluster"`
+	Project  string `json:"project"`
+	Stage    string `json:"stage"`
+	Phase    string `json:"phase"`
+	Message  string `json:"message"`
+	Finished string `json:"finishedAt"`
+	Freight  struct {
+		Images []struct {
+			Tag string `json:"tag"`
+		} `json:"images"`
+	} `json:"freight"`
+	Workloads []workloadIdentity `json:"workloads"`
+}
+
+type promotionStage struct {
+	Project string     `json:"project"`
+	Name    string     `json:"name"`
+	Health  string     `json:"health"`
+	Last    *promotion `json:"lastPromotion"`
+	Writes  []struct {
+		Repository, Branch, Path string
+	} `json:"writesTo"`
+	Workloads []workloadIdentity `json:"workloads"`
+}
+
+// testPromotions checks what Sartor says about the promotions of TestKargo.
+func testPromotions(t *testing.T, c client.Client) {
+	s := newSartor(t, c)
+	stages := map[string]promotionStage{}
+	eventually(t, "Sartor knows the promotions", 2*time.Minute, func(ctx context.Context) error {
+		var list struct {
+			Items []promotionStage `json:"items"`
+		}
+		if err := s.request(ctx, http.MethodGet, "/api/v2/promotion-stages?pageSize=100", &list); err != nil {
+			return err
+		}
+		clear(stages)
+		for _, stage := range list.Items {
+			if stage.Project == kargoProject {
+				stages[stage.Name] = stage
+			}
+		}
+		for name, phase := range map[string]string{"test": "Succeeded", "replaced": "Succeeded", "broken": "Failed"} {
+			stage := stages[name]
+			if stage.Last == nil || stage.Last.Phase != phase || phase == "Succeeded" && len(stage.Workloads) == 0 {
+				return fmt.Errorf("the stage %s is %+v", name, stage)
+			}
+		}
+		return nil
+	})
+	for name, namespace := range map[string]string{"test": "example-kargo", "replaced": "example-kargo-replaced"} {
+		stage := stages[name]
+		workloads := []workloadIdentity{{Cluster: testCluster, Namespace: namespace, Group: "apps", Kind: "Deployment", Name: "example-api"}}
+		assert.Equal(t, workloads, stage.Workloads, name)
+		assert.Equal(t, workloads, stage.Last.Workloads, name)
+		assert.NotEmpty(t, stage.Last.Finished)
+		if assert.Len(t, stage.Last.Freight.Images, 1) {
+			assert.Equal(t, "1.1.0", stage.Last.Freight.Images[0].Tag)
+		}
+		if assert.Len(t, stage.Writes, 1, name) {
+			assert.Equal(t, "stage/"+name, stage.Writes[0].Branch)
+			assert.Equal(t, "example-api/deployment.yaml", stage.Writes[0].Path)
+		}
+	}
+	assert.Contains(t, stages["broken"].Last.Message, "this stage always fails")
+	assert.Empty(t, stages["broken"].Workloads)
+
+	var list struct {
+		Items []promotion `json:"items"`
+	}
+	require.NoError(t, s.request(t.Context(), http.MethodGet, "/api/v2/promotions?pageSize=100", &list))
+	for name, stage := range stages {
+		i := slices.IndexFunc(list.Items, func(p promotion) bool { return p.Name == stage.Last.Name })
+		if assert.GreaterOrEqual(t, i, 0, "the promotion of %s is in the list", name) {
+			assert.Equal(t, *stage.Last, list.Items[i])
+		}
+	}
+
+	// Only now, so that the first analysis already knows the stages.
+	applyFile(t, c, "kargo/sartor.yaml")
+	gitOps := func(namespace string) *v1alpha1.GitOpsStatus {
+		var workload struct {
+			GitOps *v1alpha1.GitOpsStatus `json:"gitOps"`
+		}
+		eventually(t, "Sartor checked the workload in "+namespace, 3*time.Minute, func(ctx context.Context) error {
+			path := "/api/v2/clusters/" + testCluster + "/namespaces/" + namespace + "/workloads/Deployment/example-api"
+			if err := s.request(ctx, http.MethodGet, path, &workload); err != nil {
+				return err
+			}
+			if workload.GitOps == nil {
+				return errors.New("nothing is known about its GitOps tools")
+			}
+			return nil
+		})
+		return workload.GitOps
+	}
+	replaced := gitOps("example-kargo-replaced")
+	if assert.Len(t, replaced.Warnings, 1) {
+		assert.Equal(t, v1alpha1.GitOpsOtherWriter, replaced.Warnings[0].Reason)
+		assert.Contains(t, replaced.Warnings[0].Message, kargoProject+"/replaced")
+	}
+	image := gitOps("example-kargo")
+	assert.Empty(t, image.Warnings, "a new image does no harm")
+	for _, status := range []*v1alpha1.GitOpsStatus{replaced, image} {
+		assert.Empty(t, status.Note, "Sartor knows all of the steps")
+		if assert.Len(t, status.Owners, 1) {
+			assert.Equal(t, v1alpha1.GitOpsToolArgoCD, status.Owners[0].Tool)
+		}
+	}
 }
 
 // gitServer serves a repository with an example application to the cluster and
@@ -166,7 +285,7 @@ func gitServer(t *testing.T) string {
 	require.NoError(t, os.WriteFile(filepath.Join(work, "example-api", "deployment.yaml"), []byte(exampleDeployment), 0o600))
 	git(t, work, "add", ".")
 	git(t, work, "commit", "--quiet", "--message=Add example-api")
-	git(t, work, "push", "--quiet", repo, "main", "main:stage/test")
+	git(t, work, "push", "--quiet", repo, "main", "main:stage/test", "main:stage/replaced")
 
 	path, err := exec.LookPath("git")
 	require.NoError(t, err)

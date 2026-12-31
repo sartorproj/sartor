@@ -143,6 +143,7 @@ case "$part" in
     kubectl -n integration-env rollout status deployment/sartor-server --timeout=5m
     kubectl -n integration-env exec deployment/sartor-server -c server -- /server clusters setup test-cluster \
       --ca-dir /etc/sartor/agent-ca --token-secret sartor-agent/sartor-agent-token
+    kubectl apply --server-side --force-conflicts -f ../../config/agent/kargo_role.yaml >/dev/null
     kubectl apply --server-side --force-conflicts -k sartor/agent >/dev/null
     ready sartor-agent ;;
   *)

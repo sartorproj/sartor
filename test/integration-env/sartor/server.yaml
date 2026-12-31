@@ -97,6 +97,9 @@ spec:
         imagePullPolicy: Never
         args:
         - --agent-ca-dir=/etc/sartor/agent-ca
+        # Only for the warnings about Kargo. It writes nothing to Git.
+        - --enable-analysis
+        - --analysis-interval=1m
         - --api-key-secret-namespace=integration-env
         # The fakes aren't on the public internet, which Sartor would refuse.
         - --webhook-allowed-networks=${CHAT_NETWORK}

@@ -122,7 +122,7 @@ A weekly workflow runs them with the newest releases. When it fails, an operator
 |------|-------|---------------|
 | `metrics` | Prometheus, Alertmanager, ClickHouse, and Sartor's server and agent | Sartor's Prometheus and ClickHouse clients. A rollout with too little memory: the alerts arrive in Sartor with their workload, also one without a cluster label. They stay the same ones when Alertmanager repeats them and when Sartor is replaced, and are resolved although Sartor is away at that time. The kill, memory and rollout time are in both backends |
 | `messages` | Sartor's server and agent, with fakes of Slack and Microsoft Teams | What Sartor sends, answers and changes, what it does when a service refuses, limits or is away, and that a replaced or killed server goes on |
-| `kargo` | Kargo, Argo CD, cert-manager | The fields that tell which version runs in which stage, after a promotion through Git and after a failed one |
+| `kargo` | Kargo, Argo CD, cert-manager, and Sartor's server and agent | The fields of Kargo that Sartor reads. Sartor shows a promotion through Git and a failed one, with their workloads. It warns when a stage replaces a file that Sartor changes, and doesn't when a stage only changes the image |
 
 With Docker on Linux:
 
@@ -130,7 +130,7 @@ With Docker on Linux:
 make integration-cluster
 make integration-metrics integration-sartor test-integration-metrics
 make integration-sartor test-integration-messages
-make integration-kargo test-integration-kargo
+make integration-kargo integration-sartor test-integration-kargo
 make integration-cluster-down
 ```
 
