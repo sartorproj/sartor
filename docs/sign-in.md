@@ -77,6 +77,7 @@ Send it as `Authorization: Bearer sartor_pat_…`. It works with the API v2 and 
 
 - A request can have only one credential. A session together with an API key is refused with `400` and `several_credentials`.
 - **A proxy in front of the UI must not add an API key.** Otherwise everybody would be the same caller, so the server refuses such requests of browsers. Remove `X-API-Key` and `X-Sartor-Max-Role` from the proxy.
+- **The [key of the UI](database.md#the-key-of-the-ui)** isn't needed any more. Remove it from the proxy when you turn sign-in on, and stop repeating `server keys setup`. Then delete its Secret and revoke it with `server keys setup --revoke`. Sessions and other keys stay. To turn sign-in off again, run `server keys setup --secret` before.
 - The proxy must keep the `Cookie`, `Set-Cookie`, `Origin` and `Sec-Fetch-Site` headers. For the address in audit events, set [`--trusted-proxies`](webhooks.md#audit-events).
 - Sessions work only with the API v2, not with MCP or the API v1.
 

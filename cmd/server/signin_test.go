@@ -17,12 +17,14 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/sartorproj/sartor/api/openapi"
 	"github.com/sartorproj/sartor/internal/access"
@@ -350,6 +353,33 @@ func TestAttack_ProxyWithKey(t *testing.T) {
 	alice := s.as(admins)
 	assert.Equal(t, http.StatusBadRequest, alice.Send(http.MethodGet, "/api/v2/clusters", "", "X-API-Key",
 		testAPIKey).Code)
+}
+
+// TestAttack_KeyOfUI is the same with the key that "server keys setup" makes for the UI, until it is
+// revoked. That ends no session.
+func TestAttack_KeyOfUI(t *testing.T) {
+	f := newUIKeyFixture(t, interceptor.Funcs{})
+	f.setup("Wrote the new key")
+	s := &signedIn{main: signintest.NewProvider(t, "main"), other: signintest.NewProvider(t, "other")}
+	s.settings = signintest.NewSettings(t, s.main, s.other)
+	s.guarded = newGuardedOn(t, f.db, &s.settings, nil)
+	alice := s.as(admins)
+	key := f.value()
+	const path = "/api/v2/clusters"
+
+	rec := alice.Send(http.MethodGet, path, "", "X-API-Key", key)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, auth.CodeSeveralCredentials, codeOf(rec))
+	browser := map[string]string{"X-API-Key": key, "Sec-Fetch-Site": "same-origin"}
+	assert.Equal(t, http.StatusForbidden, do(s, http.MethodGet, path, browser, "").Code)
+	assert.Equal(t, http.StatusOK, do(s, http.MethodGet, path, bearer(key), "").Code, "a script can use it")
+
+	f.setup("is valid until")
+	var said bytes.Buffer
+	require.Zero(t, runKeys(t.Context(), []string{"setup", "--revoke"}, f.url, kubeOf(f.c), io.Discard, &said),
+		said.String())
+	assert.Equal(t, http.StatusUnauthorized, do(s, http.MethodGet, path, bearer(key), "").Code)
+	assert.Equal(t, http.StatusOK, alice.Send(http.MethodGet, path, "").Code)
 }
 
 // TestAttack_WrongPlace uses credentials where they aren't for.
