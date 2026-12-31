@@ -26,6 +26,7 @@ import (
 
 	"github.com/sartorproj/sartor/internal/alertlogs"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/troubleshoot"
 )
 
@@ -42,6 +43,11 @@ func (l alertLogs) VisitGetAlertLogsResponse(w http.ResponseWriter) error {
 func (h *handler) GetAlertLogs(ctx context.Context, r GetAlertLogsRequestObject) (GetAlertLogsResponseObject, error) {
 	if h.AlertLogs == nil {
 		return nil, needsDatabase("The logs of alerts")
+	}
+	// Without any API keys, everybody has the role admin.
+	if !auth.CallerOf(ctx).Authenticated {
+		return nil, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
+			Detail: `Logs always need an API key with the role operator, and this server has no API keys yet. "server keys create" makes one`}
 	}
 	alert, err := h.AlertLogs.Find(ctx, permitted(ctx), r.Alert)
 	if errors.Is(err, alertlogs.ErrNotFound) {

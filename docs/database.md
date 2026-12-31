@@ -160,5 +160,5 @@ EOF
 - **`/api-keys`** has the ids of the keys, never the keys. Those in the Secret have no id and aren't in it.
 - **Changing a rule** needs its `ETag` as `If-Match`, so that nobody overwrites the change of somebody else.
 - **Not the last admin:** a change after which nobody would be `admin` for all clusters is refused with `409` and `last_admin`.
-- **The role `approver`** can be given, but an API key can never approve anything.
+- **The role `approver`** can be given, and can also read [logs for alerts](agent.md#logs-for-alerts), but an API key can never approve anything.
 - `/server-info` tells who the caller is (`caller.subject`) and what it may do where (`caller.grants`).
