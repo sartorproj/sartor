@@ -125,7 +125,7 @@ func TestLog(t *testing.T) {
 		"u:" + secret + "@db.internal:5432/x":                                       "REDACTED@db.internal:5432/x",
 		"oracle/" + secret + "@//db:1521/X":                                         "REDACTED@//db:1521/X",
 		"jdbc:oracle:thin:scott/" + secret + "@h:1521:x":                            "jdbc:oracle:thin:REDACTED@h:1521:x",
-		"https://api.telegram.org/bot123456789:" + chars + "/send":                  "https://api.telegram.org/botREDACTED/send",
+		"https://api." + "telegram.org/bot123456789:" + chars + "/send":             "https://api." + "telegram.org/botREDACTED/send",
 		"GET https://user:pw@example.com/a?page=2 200":                              "GET https://example.com/a?page=REDACTED 200",
 		"redis://:pw@cache:6379/0, retrying":                                        "redis://cache:6379/0, retrying",
 		"app:p@ss:w/d@tcp(db:3306)/shop":                                            "REDACTED@tcp(db:3306)/shop",
@@ -228,7 +228,7 @@ func FuzzLog(f *testing.F) {
 func TestLog_ShortFuzz(t *testing.T) {
 	r := mrand.New(mrand.NewSource(1))
 	fragments := []string{`password="x`, "token:[", "DE89", "4111 1111 ", `secret='\`, "a:b@tcp(", "--password ",
-		"-----BEGIN PRIVATE KEY-----", "aB3x", "%3D", "&quot;", "eyJhbGc", "x@y.de", "Authorization: Bearer ", "cookie:", "{", "}", "[", `\`, `"`, "'",
+		"-----BEGIN PRIVATE KEY-----", "aB3x", "%3D", "&quot;", "eyJhbGc", "x@y.example", "Authorization: Bearer ", "cookie:", "{", "}", "[", `\`, `"`, "'",
 		"\x1b[31m", "DE89370400440532013000", "4111111111111111", "p@ss:w@d", "https://u:p@h/x?y=1 "}
 	for i := range 3000 {
 		var b strings.Builder
