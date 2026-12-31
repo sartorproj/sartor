@@ -88,6 +88,14 @@ func TestApply_ScalingTargets(t *testing.T) {
 	helm.AutoscalerFile = &autoscalingv1alpha1.AutoscalerWriteBack{HelmValuePath: "metrics"}
 	other := helm
 	other.AutoscalerFile = &autoscalingv1alpha1.AutoscalerWriteBack{Path: hpaFile}
+	release := baseRequest(autoscalingv1alpha1.WriteBackTypeFluxHelmRelease, workloadFile, "api.resources")
+	release.Flux = &autoscalingv1alpha1.FluxWriteBack{Name: "api"}
+	release.AutoscalerFile = helm.AutoscalerFile
+	kustomization := baseRequest(autoscalingv1alpha1.WriteBackTypeFluxKustomization, workloadFile, "")
+	kustomization.Flux = &autoscalingv1alpha1.FluxWriteBack{Name: "apps"}
+	indented := func(text, by string) string {
+		return by + strings.ReplaceAll(strings.TrimSuffix(text, "\n"), "\n", "\n"+by) + "\n"
+	}
 	target := cpuTarget(70, "70m")
 	for name, tt := range map[string]struct {
 		req     Request
@@ -102,7 +110,16 @@ func TestApply_ScalingTargets(t *testing.T) {
 			converting(baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, workloadFile, ""), target),
 			map[string]string{workloadFile: deployment + "---\n" + hpaForAPI}, workloadFile, []string{"applied before the target"}, "Helm values",
 		},
-		"helm values":                {converting(helm, target), map[string]string{workloadFile: chartWithMetrics}, workloadFile, []string{"no other workload uses `metrics`"}, "is in `"},
+		"helm values": {converting(helm, target), map[string]string{workloadFile: chartWithMetrics}, workloadFile, []string{"no other workload uses `metrics`"}, "is in `"},
+		"release of Flux": {
+			converting(release, target), map[string]string{workloadFile: "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: api}\nspec:\n  values:\n" + indented(chartWithMetrics, "    ")},
+			workloadFile, []string{"no other workload uses `metrics`"}, "is in `",
+		},
+		"patches of Flux": {
+			converting(kustomization, target), map[string]string{workloadFile: "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata: {name: apps}\nspec:\n  patches:\n" +
+				"    - patch: |\n" + indented(deployment, "        ") + "    - patch: |\n" + indented(hpaForAPI, "        ")},
+			workloadFile, nil, "Helm values",
+		},
 		"helm values and a manifest": {converting(other, target), map[string]string{workloadFile: helmValues, hpaFile: hpaForAPI}, hpaFile, nil, "Helm values"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -216,6 +233,8 @@ func TestCorrectOpen_KeepsScalingTargets(t *testing.T) {
 
 func TestReadTargets_Refuses(t *testing.T) {
 	helm := baseRequest(autoscalingv1alpha1.WriteBackTypeHelm, workloadFile, "api.resources")
+	release := baseRequest(autoscalingv1alpha1.WriteBackTypeFluxHelmRelease, workloadFile, "api.resources")
+	release.Flux = &autoscalingv1alpha1.FluxWriteBack{Name: "api"}
 	missing := baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, workloadFile, "")
 	missing.AutoscalerFile = &autoscalingv1alpha1.AutoscalerWriteBack{Path: hpaFile}
 	for name, tt := range map[string]struct {
@@ -226,6 +245,10 @@ func TestReadTargets_Refuses(t *testing.T) {
 		"no file":               {missing, deployment, writer.ReasonAutoscalerNotInGit, "There is no file apps/hpa.yaml on the branch main."},
 		"not in the file":       {baseRequest(autoscalingv1alpha1.WriteBackTypeRaw, workloadFile, ""), deployment, writer.ReasonAutoscalerNotInGit, "no HorizontalPodAutoscaler api"},
 		"chart without a place": {helm, helmValues, writer.ReasonAutoscalerNotInGit, "set writeBack.autoscaler.path"},
+		"release with percentage": {
+			release, "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: api}\nspec: {values: {autoscaling: {targetCPU: 70}}}\n",
+			writer.ReasonPercentageOnly, "in autoscaling.targetCPU",
+		},
 		"chart with percentage": {helm, helmValues + "autoscaling: {targetCPUUtilizationPercentage: 70}\n", writer.ReasonPercentageOnly, "in autoscaling.targetCPUUtilizationPercentage"},
 	} {
 		t.Run(name, func(t *testing.T) {
