@@ -33,6 +33,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/recommender"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
@@ -78,6 +79,8 @@ type Options struct {
 	TargetKinds *targetkind.Registry
 	// GPU adds the GPUs of every cluster in the metrics; nil leaves them out.
 	GPU *GPUOptions
+	// Nodes adds what keeps nodes from being removed; nil leaves it out.
+	Nodes *collect.Reader
 	// Now returns the current time; time.Now when nil.
 	Now func() time.Time
 }
@@ -114,6 +117,8 @@ func Run(ctx context.Context, reader client.Reader, src metricsapi.Source, price
 	var gpus *gpuData
 	var gpuErr error
 	wg.Go(func() { gpus, gpuErr = collectGPUs(ctx, reader, src, opts) })
+	var nodes *Consolidation
+	wg.Go(func() { nodes = checkNodes(ctx, opts) })
 	for range min(opts.Concurrency, len(targets)) {
 		wg.Go(func() {
 			for i := range next {
@@ -134,6 +139,7 @@ func Run(ctx context.Context, reader client.Reader, src metricsapi.Source, price
 	case gpus != nil:
 		report.GPU = buildGPUReport(gpus, opts)
 	}
+	report.Consolidation = nodes
 	return report, nil
 }
 

@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sartorproj/sartor/internal/consolidation"
-	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
@@ -58,13 +58,13 @@ func (f *fleetTester) checkNodes(at time.Time, names ...string) {
 func TestConsolidation(t *testing.T) {
 	c := newFleetTester(t, full())
 	east, west := c.cluster("east", nil), c.cluster("west", nil)
-	at := fleettest.NodesAt
-	east.SendNodes(t, fleettest.KarpenterNodes(t, 5, 0, 1, 2), at)
+	at := collecttest.NodesAt
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 5, 0, 1, 2), at)
 	c.checkNodes(at, "east")
 	east.BlockedSince(t, at.Add(-25*time.Hour))
 	at = at.Add(10 * time.Minute)
-	east.SendNodes(t, fleettest.KarpenterNodes(t, 5, 0, 1, 2), at)
-	west.SendNodes(t, fleettest.KarpenterNodes(t, 3, 0), at)
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 5, 0, 1, 2), at)
+	west.SendNodes(t, collecttest.KarpenterNodes(t, 3, 0), at)
 	c.checkNodes(at, "east", "west")
 	c.cluster("quiet", nil)
 
@@ -163,7 +163,7 @@ func TestConsolidation(t *testing.T) {
 
 	// What is gone is listed for a while.
 	at = at.Add(10 * time.Minute)
-	east.SendNodes(t, fleettest.KarpenterNodes(t, 5, 0, 1), at)
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 5, 0, 1), at)
 	c.checkNodes(at, "east")
 	var gone ConsolidationBlockerList
 	c.get("/consolidation/blockers?resolved=true", &gone)
@@ -198,9 +198,9 @@ func TestConsolidation_WithoutFleet(t *testing.T) {
 // TestConsolidation_LimitedKeys must not tell a key anything about other clusters.
 func TestConsolidation_LimitedKeys(t *testing.T) {
 	c := newFleetTester(t)
-	at := fleettest.NodesAt
+	at := collecttest.NodesAt
 	for i, name := range []string{"east", "west"} {
-		c.cluster(name, nil).SendNodes(t, fleettest.KarpenterNodes(t, 3+i, 0), at)
+		c.cluster(name, nil).SendNodes(t, collecttest.KarpenterNodes(t, 3+i, 0), at)
 	}
 	c.checkNodes(at, "east", "west")
 	limited := newTesterFor(t, Options{Agents: c.handler.Agents, Fleet: c.fleet, Database: c.db}, c.k8s)

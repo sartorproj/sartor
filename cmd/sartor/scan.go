@@ -42,6 +42,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gpu"
 	"github.com/sartorproj/sartor/internal/httptransport"
 	"github.com/sartorproj/sartor/internal/metrics/prometheus"
+	"github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/pricing"
 	"github.com/sartorproj/sartor/internal/scan"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -60,6 +61,7 @@ type scanOptions struct {
 	concurrency     int
 	timeout         time.Duration
 	noGPU           bool
+	noConsolidation bool
 	clusterLabel    string
 	cluster         string
 	targetKinds     *targetkind.Registry
@@ -91,6 +93,8 @@ func parseScanFlags(args []string, stdout, stderr io.Writer) (*scanOptions, erro
 	fs.StringVar(&o.pricingRegion, "pricing-region", "",
 		"The provider's `region`. Needs --pricing-provider; defaults to its main region.")
 	fs.BoolVar(&o.noGPU, "no-gpu", false, "Leave out the GPUs.")
+	fs.BoolVar(&o.noConsolidation, "no-consolidation", false,
+		"Leave out what keeps Karpenter or the Cluster Autoscaler from removing nodes, for which all nodes and pods are read.")
 	fs.StringVar(&o.clusterLabel, "cluster-label", "",
 		"The metrics `label` that holds the cluster, when the metrics are those of several clusters. Needs --cluster. "+
 			"GPUs are then reported for all of them.")
@@ -235,11 +239,18 @@ func scanCluster(ctx context.Context, o *scanOptions, stderr io.Writer) (*scan.R
 			Prices: &gpu.Prices{Provider: price.Provider, Region: price.Region},
 		}
 	}
+	var nodes *collect.Reader
+	if !o.noConsolidation {
+		if nodes, err = collect.NewReader(cfg); err != nil {
+			return nil, fmt.Errorf("connect to the Kubernetes API: %w", err)
+		}
+	}
 	report, err := scan.Run(ctx, reader, src, price, scan.Options{
 		Cluster:        cluster,
 		MetricsSource:  name,
 		MetricsCluster: o.cluster,
 		GPU:            gpus,
+		Nodes:          nodes,
 		Namespaces:     o.namespaces,
 		Window:         o.window,
 		Concurrency:    o.concurrency,

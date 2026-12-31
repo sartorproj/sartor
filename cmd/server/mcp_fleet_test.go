@@ -40,6 +40,7 @@ import (
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/service"
 	"github.com/sartorproj/sartor/internal/store"
@@ -232,7 +233,7 @@ func TestMCP_ConsolidationBlockers(t *testing.T) {
 	for i, name := range []string{"east", "north", "west"} {
 		cluster := fleettest.NewCluster(t, db, name)
 		if name != "north" {
-			cluster.SendNodes(t, fleettest.KarpenterNodes(t, 4+i, 0, 1, 2), fleettest.NodesAt)
+			cluster.SendNodes(t, collecttest.KarpenterNodes(t, 4+i, 0, 1, 2), collecttest.NodesAt)
 		}
 	}
 	server := fleet.New(fleet.Options{

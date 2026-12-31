@@ -32,8 +32,8 @@ import (
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/consolidation"
-	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 	"github.com/sartorproj/sartor/internal/pricing"
 )
 
@@ -89,8 +89,8 @@ func TestConsolidations(t *testing.T) {
 	east := f.cluster("east", nil)
 	west := f.cluster("west", nil)
 	server := f.checker()
-	east.SendNodes(t, fleettest.KarpenterNodes(t, 3, 0), fleettest.NodesAt)
-	west.SendNodes(t, fleettest.KarpenterNodes(t, 3), fleettest.NodesAt)
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 3, 0), collecttest.NodesAt)
+	west.SendNodes(t, collecttest.KarpenterNodes(t, 3), collecttest.NodesAt)
 	pending := f.consolidation(server, "east")
 	assert.Equal(t, ConsolidationPending, pending.State)
 	assert.Nil(t, pending.Result)
@@ -100,7 +100,7 @@ func TestConsolidations(t *testing.T) {
 	assert.Equal(t, ConsolidationReady, first.State)
 	assert.Empty(t, first.Message)
 	assert.Equal(t, "east", first.Report.Blockers[0].Cluster)
-	assert.True(t, first.Report.CollectedAt.Equal(fleettest.NodesAt))
+	assert.True(t, first.Report.CollectedAt.Equal(collecttest.NodesAt))
 	assert.Equal(t, 1, first.Report.Totals.Blocked)
 	assert.Zero(t, first.Report.Totals.Removable.Nodes, "it was never seen before")
 	assert.Same(t, first.Report, f.consolidation(server, "east").Report, "it is only decoded once")
@@ -113,15 +113,15 @@ func TestConsolidations(t *testing.T) {
 
 	// The blocker has been there for a day.
 	f.exec("UPDATE consolidation_blockers SET first_seen = first_seen - interval '1 day'")
-	east.SendNodes(t, fleettest.KarpenterNodes(t, 3, 0), fleettest.NodesAt.Add(10*time.Minute))
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 3, 0), collecttest.NodesAt.Add(10*time.Minute))
 	f.check(server)
 	saving := f.consolidation(server, "east").Report.Totals.Removable
 	assert.Equal(t, 1, saving.Nodes)
 	assert.InDelta(t, 4*0.04*730, saving.PerMonth, 1e-6)
 
 	// The blocker is gone.
-	later := fleettest.NodesAt.Add(20 * time.Minute)
-	east.SendNodes(t, fleettest.KarpenterNodes(t, 3), later)
+	later := collecttest.NodesAt.Add(20 * time.Minute)
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 3), later)
 	f.check(server)
 	assert.Empty(t, f.consolidation(server, "east").Report.Blockers)
 	gone := f.resolved(server)
@@ -134,7 +134,7 @@ func TestConsolidations(t *testing.T) {
 	assert.Empty(t, f.resolved(server, "west"))
 
 	// It comes back, and starts over.
-	east.SendNodes(t, fleettest.KarpenterNodes(t, 3, 0), later.Add(10*time.Minute))
+	east.SendNodes(t, collecttest.KarpenterNodes(t, 3, 0), later.Add(10*time.Minute))
 	f.check(server)
 	again := f.consolidation(server, "east").Report.Blockers[0]
 	assert.Equal(t, first.Report.Blockers[0].ID, again.ID)
@@ -160,8 +160,8 @@ func TestConsolidations_Since(t *testing.T) {
 	server := f.checker()
 	send := func(at time.Time, forbidden ...string) consolidation.Blocker {
 		t.Helper()
-		nodes := fleettest.KarpenterNodes(t, 3)
-		pool := fleettest.KarpenterPool("WhenEmpty")
+		nodes := collecttest.KarpenterNodes(t, 3)
+		pool := collecttest.KarpenterPool("WhenEmpty")
 		nodes.NodePools(pool)
 		nodes.Forbid(forbidden...)
 		east.SendNodes(t, nodes, at)
@@ -170,7 +170,7 @@ func TestConsolidations_Since(t *testing.T) {
 		require.Len(t, report.Blockers, 1)
 		return report.Blockers[0]
 	}
-	at := fleettest.NodesAt
+	at := collecttest.NodesAt
 	b := send(at)
 	assert.Equal(t, consolidation.CodeOnlyEmptyNodes, b.Code)
 	assert.Equal(t, consolidation.ReasonRecent, b.Reason)
@@ -197,9 +197,9 @@ func TestConsolidations_KindMissing(t *testing.T) {
 	f := newFixture(t)
 	east := f.cluster("east", nil)
 	server := f.checker()
-	at := fleettest.NodesAt
-	nodes := fleettest.KarpenterNodes(t, 3)
-	nodes.NodePools(fleettest.KarpenterPool("WhenEmpty"))
+	at := collecttest.NodesAt
+	nodes := collecttest.KarpenterNodes(t, 3)
+	nodes.NodePools(collecttest.KarpenterPool("WhenEmpty"))
 	east.SendNodes(t, nodes, at)
 	f.check(server)
 	require.Len(t, f.consolidation(server, "east").Report.Blockers, 1)
@@ -214,8 +214,8 @@ func TestConsolidations_KindMissing(t *testing.T) {
 	assert.Empty(t, f.resolved(server))
 	assert.Equal(t, 1, f.count("consolidation_blockers"), "it still counts from when it was first seen")
 
-	nodes = fleettest.KarpenterNodes(t, 3)
-	nodes.NodePools(fleettest.KarpenterPool("WhenEmpty"))
+	nodes = collecttest.KarpenterNodes(t, 3)
+	nodes.NodePools(collecttest.KarpenterPool("WhenEmpty"))
 	east.SendNodes(t, nodes, at.Add(2*time.Hour))
 	f.check(server)
 	b := f.consolidation(server, "east").Report.Blockers
@@ -227,8 +227,8 @@ func TestConsolidations_Unreadable(t *testing.T) {
 	f := newFixture(t)
 	east := f.cluster("east", nil)
 	server := f.checker()
-	nodes := fleettest.KarpenterNodes(t, 3, 0)
-	east.SendNodes(t, nodes, fleettest.NodesAt)
+	nodes := collecttest.KarpenterNodes(t, 3, 0)
+	east.SendNodes(t, nodes, collecttest.NodesAt)
 	f.check(server)
 	f.exec("UPDATE node_snapshots SET facts = 'x', received_at = now() + interval '1 second'")
 	f.check(server)
@@ -238,7 +238,7 @@ func TestConsolidations_Unreadable(t *testing.T) {
 	assert.Len(t, c.Report.Blockers, 1, "the last report stays")
 	assert.Equal(t, 1, f.count("jobs WHERE kind = 'consolidation' AND run_at BETWEEN now() AND now() + interval '11 minutes'"))
 
-	east.SendNodes(t, nodes, fleettest.NodesAt.Add(time.Minute))
+	east.SendNodes(t, nodes, collecttest.NodesAt.Add(time.Minute))
 	f.check(server)
 	assert.Equal(t, ConsolidationReady, f.consolidation(server, "east").State)
 }

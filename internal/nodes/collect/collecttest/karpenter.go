@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package fleettest
+package collecttest
 
 import (
 	"fmt"
@@ -28,8 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
-
-	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 )
 
 // NodesAt is a time at which the nodes of KarpenterNodes are three days old. It is
@@ -39,7 +37,7 @@ var NodesAt = time.Now().UTC().Truncate(time.Hour)
 // KarpenterNodes is a cluster where Karpenter manages the nodes node-0, node-1 and so
 // on, but not the last one, so that the pods of all others have a place to go. Each has
 // a pod of its own Deployment app-0, app-1 and so on. Those in held have do-not-disrupt.
-func KarpenterNodes(t testing.TB, count int, held ...int) *collecttest.API {
+func KarpenterNodes(t testing.TB, count int, held ...int) *API {
 	t.Helper()
 	created := metav1.NewTime(NodesAt.Add(-72 * time.Hour))
 	nodes, pods := make([]corev1.Node, count), make([]corev1.Pod, count)
@@ -75,13 +73,13 @@ func KarpenterNodes(t testing.TB, count int, held ...int) *collecttest.API {
 	for _, i := range held {
 		pods[i].Annotations["karpenter.sh/do-not-disrupt"] = "true"
 	}
-	api := collecttest.New(t)
+	api := New(t)
 	api.Nodes(nodes...)
 	api.Pods(pods...)
 	api.NodePools(KarpenterPool("WhenEmptyOrUnderutilized"))
 	karpenter := appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "karpenter"}}
 	karpenter.Spec.Template.Spec.Containers = []corev1.Container{{Name: "controller", Image: "public.ecr.aws/karpenter/controller:1.14.0"}}
-	api.Serve("deployments", collecttest.Of(func(l []appsv1.Deployment) runtime.Object { return &appsv1.DeploymentList{Items: l} }, karpenter))
+	api.Serve("deployments", Of(func(l []appsv1.Deployment) runtime.Object { return &appsv1.DeploymentList{Items: l} }, karpenter))
 	return api
 }
 

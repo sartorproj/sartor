@@ -109,28 +109,58 @@ func (r *Report) table() string {
 	if notes.Len() > 0 {
 		b.WriteString("\nNotes\n" + notes.String())
 	}
-	r.gpuTable(&b)
+	for _, p := range r.parts() {
+		p.table(&b)
+	}
 	return b.String()
 }
 
-// gpuTable writes the GPU part for FormatTable.
-func (r *Report) gpuTable(b *strings.Builder) {
-	if r.GPU == nil {
-		return
+// part is a part of the report after the workloads.
+type part struct {
+	title, notesTitle string
+	summary           [][2]string
+	remarks           []string
+	tables            []partTable
+	notes             []partNote
+}
+
+type partTable struct {
+	title  string
+	header []string
+	rows   [][]string
+	// noun names a row.
+	noun string
+}
+
+// partNote is a note about something in the tables.
+type partNote struct{ id, text string }
+
+func (r *Report) parts() []*part {
+	var out []*part
+	if r.GPU != nil {
+		out = append(out, r.GPU.part(r.clusterName()))
 	}
-	b.WriteString("\nGPUs\n")
-	if summary := r.GPU.summary(); len(summary) > 0 {
+	if r.Consolidation != nil {
+		out = append(out, r.Consolidation.part())
+	}
+	return out
+}
+
+// table writes the part for FormatTable.
+func (p *part) table(b *strings.Builder) {
+	fmt.Fprintf(b, "\n%s\n", p.title)
+	if len(p.summary) > 0 {
 		b.WriteString("\n")
 		tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
-		for _, line := range summary {
+		for _, line := range p.summary {
 			_, _ = fmt.Fprintf(tw, "%s\t%s\n", line[0], plain(line[1]))
 		}
 		_ = tw.Flush()
 	}
-	for _, s := range r.GPU.remarks(r.clusterName()) {
+	for _, s := range p.remarks {
 		fmt.Fprintf(b, "\n%s\n", plain(s))
 	}
-	for _, t := range r.GPU.tables() {
+	for _, t := range p.tables {
 		fmt.Fprintf(b, "\n%s\n\n", t.title)
 		tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
 		_, _ = fmt.Fprintln(tw, strings.ToUpper(strings.Join(t.header, "\t")))
@@ -146,12 +176,11 @@ func (r *Report) gpuTable(b *strings.Builder) {
 			fmt.Fprintf(b, "\n%s not shown; use --output markdown or json for all.\n", count(hidden, t.noun))
 		}
 	}
-	notes := r.GPU.notes()
-	if len(notes) > 0 {
-		b.WriteString("\nNotes about GPUs\n")
+	if len(p.notes) > 0 {
+		fmt.Fprintf(b, "\n%s\n", p.notesTitle)
 	}
-	for i, n := range notes {
-		if i == 0 || notes[i-1].id != n.id {
+	for i, n := range p.notes {
+		if i == 0 || p.notes[i-1].id != n.id {
 			fmt.Fprintf(b, "\n%s:\n", plain(n.id))
 		}
 		fmt.Fprintf(b, "  - %s\n", plain(n.text))
@@ -198,26 +227,25 @@ func (r *Report) markdown() string {
 			fmt.Fprintf(&b, "| %s | %s |\n", escape(workloadID(s.Namespace, s.Kind, s.Name, s.Component)), escape(reason))
 		}
 	}
-	r.gpuMarkdown(&b)
+	for _, p := range r.parts() {
+		p.markdown(&b)
+	}
 	return b.String()
 }
 
-// gpuMarkdown writes the GPU part for FormatMarkdown.
-func (r *Report) gpuMarkdown(b *strings.Builder) {
-	if r.GPU == nil {
-		return
-	}
-	b.WriteString("\n## GPUs\n")
-	if summary := r.GPU.summary(); len(summary) > 0 {
+// markdown writes the part for FormatMarkdown.
+func (p *part) markdown(b *strings.Builder) {
+	fmt.Fprintf(b, "\n## %s\n", p.title)
+	if len(p.summary) > 0 {
 		b.WriteString("\n| | |\n|---|---|\n")
-		for _, line := range summary {
+		for _, line := range p.summary {
 			fmt.Fprintf(b, "| %s | %s |\n", line[0], escape(line[1]))
 		}
 	}
-	for _, s := range r.GPU.remarks(r.clusterName()) {
+	for _, s := range p.remarks {
 		fmt.Fprintf(b, "\n%s\n", escape(s))
 	}
-	for _, t := range r.GPU.tables() {
+	for _, t := range p.tables {
 		fmt.Fprintf(b, "\n### %s\n\n| %s |\n|%s\n", t.title, strings.Join(t.header, " | "), strings.Repeat("---|", len(t.header)))
 		for _, cells := range t.rows {
 			for i := range cells {
@@ -226,9 +254,9 @@ func (r *Report) gpuMarkdown(b *strings.Builder) {
 			fmt.Fprintf(b, "| %s |\n", strings.Join(cells, " | "))
 		}
 	}
-	for i, n := range r.GPU.notes() {
+	for i, n := range p.notes {
 		if i == 0 {
-			b.WriteString("\n### Notes about GPUs\n\n")
+			fmt.Fprintf(b, "\n### %s\n\n", p.notesTitle)
 		}
 		fmt.Fprintf(b, "- %s: %s\n", escape(n.id), escape(n.text))
 	}
