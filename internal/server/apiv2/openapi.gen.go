@@ -1920,7 +1920,8 @@ type Integration struct {
 // LogoutResult defines model for LogoutResult.
 type LogoutResult struct {
 	// RedirectTo Where to go to end the session at the identity provider too. Absent when it
-	// doesn't offer that.
+	// doesn't offer that or doesn't answer. It can contain an ID token with personal data, so only
+	// open it, and never log it.
 	RedirectTo *string `json:"redirectTo,omitempty"`
 }
 

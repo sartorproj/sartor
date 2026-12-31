@@ -1273,7 +1273,7 @@ With `--auto-discover`, the server scans the Deployments, StatefulSets and Daemo
 |-------------|---------|-------------|
 | `--auto-discover` | `false` | Turns the scans on. With `--enable-analysis`, clusters with an agent are scanned too, for the [API v2](api-v2.md) only |
 | `--target-kinds-config` | | File that turns off or adds [target kinds](target-kinds.md#configuration); give the controller the same |
-| `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. |
+| `--auto-discover-interval` | `6h` | Time from the end of a scan to the next one, at least `5m`. After a failed scan the next one starts after 5 minutes. While there is no Atelier, Sartor looks for one every 15 seconds and then scans. |
 | `--auto-discover-namespaces` | All | Comma-separated namespaces to scan |
 | `--auto-discover-cluster` | | The value of `prometheus.clusterLabel` or `metricsSource.clickhouse.clusterAttribute` for this cluster. Required when the Atelier sets it. |
 | `--auto-discover-read-nodes` | `false` | Reads the [machine types](gpu.md#machine-types) of this cluster's GPU nodes from the Kubernetes API when the metrics don't have them |
