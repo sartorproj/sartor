@@ -14,7 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-
 package fleet
 
 import (
@@ -289,7 +288,8 @@ func TestInCluster_SeenBrakes(t *testing.T) {
 	step(func(r *autoscalingv1alpha1.AppliedResources) { r.UndoneAt = nil })
 	assert.Empty(t, events())
 	step(pause)
-	want := []string{"changes.pause agent"}
+	want := make([]string, 0, 8)
+	want = append(want, "changes.pause agent")
 	assert.Equal(t, want, events())
 	assert.Equal(t, []string{"east " + appNamespace + " The agent had to undo several changes"},
 		a.texts("SELECT (object->>'cluster') || ' ' || (object->>'namespace') || ' ' || (details->>'reason') FROM audit_events WHERE action = 'changes.pause'"))

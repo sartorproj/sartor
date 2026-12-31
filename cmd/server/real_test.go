@@ -461,10 +461,12 @@ func TestReal_StartToEnd(t *testing.T) {
 		}},
 	}}
 	// The limit isn't in the workload, but the agent sets it too, so it has to be in the approval.
-	require.NoError(t, r.kube.Create(t.Context(), &corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "rules"},
+	require.NoError(t, r.kube.Create(t.Context(), &corev1.LimitRange{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "rules"},
 		Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
 			Type: corev1.LimitTypeContainer, Default: corev1.ResourceList{corev1.ResourceMemory: memory},
-		}}}}))
+		}}},
+	}))
 	require.NoError(t, r.kube.Create(t.Context(), web))
 	const before = "100m 64Mi/64Mi"
 	r.reaches(3, before)

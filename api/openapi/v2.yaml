@@ -5028,7 +5028,8 @@ components:
             - `change.undo`: Somebody asked to undo a change, or Sartor did because the workload got worse.
               `change.undone` follows when it is done.
             - `changes.pause`, `changes.stop` and `changes.resume`: For all changes of the agent in a cluster, or in
-              the namespace of `object`.
+              the namespace of `object`. `details.inCluster` is true when the agent paused by itself, or when
+              somebody did it in the cluster.
 
             There can be others.
         object: {$ref: "#/components/schemas/AuditObject"}

@@ -145,10 +145,11 @@ It needs all of these, and `writeBack.blockedBy` in `…/effective-settings` say
 
 `operator`, `approver` and `admin` can undo, pause and stop. If the agent is away, it is told when it is back. To stop without the server, [use `kubectl`](agent.md#changes-of-running-pods).
 
-- **Sartor undoes a change by itself** when the workload gets worse after it, for example because of more throttling or restarts. Running pods then only get CPU and memory back, and never lose any.
+- **Sartor undoes a change by itself** when the workload gets worse after it, for example because of more throttling or restarts. Running pods then only get CPU and memory back, and never lose any. That goes on for as long as new pods get the values, also after later changes.
 - **When the workload gets other values,** for example from Git, those win, and the change is `superseded`.
 - **A pull request that is open** when the policy changes is finished first. The agent gets no change for that workload before it is merged or closed.
 - **Only policies can turn it on.** An override can have `"applyWith": "pullRequest"`, to leave out one workload. The guardrail `"pullRequestOnly": true` keeps it off for everything in its scope, whatever other policies say.
+- **An agent doesn't add a limit** to a container that has none. Where a change needs one, for example because of a `LimitRange`, nobody is asked, and the workload shows why.
 - **When the policy ends or changes,** pods keep the values of earlier changes. Undo them if you don't want that.
 
 ## Who may write to Git
@@ -171,6 +172,7 @@ These always stop pull requests and changes without Git, whatever the policies s
   ```
 
   Any value but `enabled` counts as `disabled`. `enabled` turns nothing on that something else has turned off. The server learns of annotations from the agent. It opens no pull request until the agent has sent the namespace of the workload.
+  It also holds up a [change without Git](#changes-without-git) that an agent has begun. New pods keep the values they get by then, and undoing still works. To give them the values of the workload again, undo the change, or stop all changes.
 
 In a cluster without an agent, the server can't see annotations. That only matters for a Tailoring that names such a cluster in `spec.target.cluster`: pause it, or use an override or a policy.
 

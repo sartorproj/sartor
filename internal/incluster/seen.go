@@ -49,11 +49,10 @@ func RecordSeen(ctx context.Context, db *database.DB) error {
 			LEFT JOIN seen_brakes s ON s.cluster_id = o.cluster_id AND s.namespace = o.namespace
 		WHERE o.kind = 'AppliedResources' AND o.api_group = $1 AND o.name = $2 AND s.hash IS DISTINCT FROM o.hash LIMIT $3`,
 		autoscalingv1alpha1.GroupVersion.Group, autoscalingv1alpha1.AppliedResourcesName, seenAtOnce)
-	errs := []error{err}
 	for _, n := range changed {
-		errs = append(errs, db.InTx(ctx, func(tx pgx.Tx) error { return recordSeen(ctx, tx, n) }))
+		err = errors.Join(err, db.InTx(ctx, func(tx pgx.Tx) error { return recordSeen(ctx, tx, n) }))
 	}
-	return errors.Join(errs...)
+	return err
 }
 
 func recordSeen(ctx context.Context, tx pgx.Tx, n namespaceOf) error {
