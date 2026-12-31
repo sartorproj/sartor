@@ -95,15 +95,24 @@ The server keeps changes for 30 days, and at most 200,000 for each cluster. Then
 
 With `--allow-pod-logs`, the server can read the last lines that the containers of a workload wrote around the start of an alert, also those from before the last restart. It is off by default. The [API v2](api-v2.md) has them under `/alerts/{alert}/logs`.
 
-**Logs can have secrets and personal data in them.** The agent removes what it recognizes before anything leaves the cluster: values with a name such as `password` or `api_key`, authorization headers, cookies, passwords in addresses, private keys, JWTs, keys of cloud providers and other services, email addresses, IBANs and card numbers. It replaces them with `REDACTED`, or leaves out the line if it can't be sure, such as one that is binary, has no end or is longer than 32 KiB. **Nothing finds everything.** It doesn't find names of people, addresses, phone numbers, customer numbers, a password without a name in front of it, or a secret in a format of your own. If your programs log those, leave this off for their namespaces.
+**Logs can have secrets and personal data in them, and removing those is only best effort.** So decide first who may read logs, and in which namespaces: leave out those whose programs log secrets, or data of your customers. The agent then removes what it recognizes before anything leaves the cluster, and replaces it with `REDACTED`: values with a name such as `password`, `api_key` or `session_id`, authorization headers, cookies, passwords in addresses, private keys, JWTs, keys of cloud providers and other services, email addresses, IBANs and card numbers. When in doubt it removes more, so a harmless value can be missing too.
 
-To turn it on, apply the permission, and then add `--allow-pod-logs` to the arguments of the agent:
+It leaves out a line, and says so in its place, when the line
 
-```bash
-kubectl apply -f config/agent/logs_role.yaml
-```
+- is binary, has no end, is longer than 32 KiB, or has control characters that make it unclear
+- is in a private key. When the end of the key is missing, that is every line after its beginning
+- follows one that ends with the name of a secret, such as `password: |`
+- may be the rest of a line that the container runtime cut, because it follows a line of more than 8 KiB and begins with something else
 
-With this the agent may read the logs of all pods, but only asks for those of an alert. To allow only some namespaces, set `--pod-log-namespaces=shop,bank` too, and apply this for each of them instead of `logs_role.yaml`:
+It doesn't find, among others:
+
+- names of people, postal addresses, phone numbers, customer numbers and IP addresses
+- a password without a name in front of it, such as one in a sentence, in the path of an address, or after `mysql -p`
+- a secret in a format of your own, or one that is encoded, for example in base64
+- a secret on another line than its name, when a program puts each line into JSON or other lines come in between
+- the rest of a line of more than 8 KiB, when several other lines come before it or the log file was rotated there
+
+**Choose the namespaces, apply the permission for them, and then add the flags to the arguments of the agent.** Some namespaces are the better choice. With a list, `--allow-pod-logs --pod-log-namespaces=shop,bank`, apply this for each of them:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -131,19 +140,33 @@ subjects:
   namespace: sartor-agent
 ```
 
+For all namespaces, also those of the cluster itself, use `--allow-pod-logs` alone and apply `config/agent/logs_role.yaml` instead:
+
+```bash
+kubectl apply -f config/agent/logs_role.yaml
+```
+
+**To go back** from all namespaces to a list, apply the Roles above, set `--pod-log-namespaces`, and delete the permission for all. Without the last step the server gets no more than the list allows, but the token of the agent can still read every log:
+
+```bash
+kubectl delete -f config/agent/logs_role.yaml
+```
+
+To turn it off, remove both flags and delete what you applied: `logs_role.yaml`, or the Role and the RoleBinding `sartor-agent-logs` in each namespace. The logs that the server already has stay readable until they are 7 days old. Nobody can delete them earlier over the API, so if you find a secret in one, replace the secret.
+
 **What is read.** The server asks once, when an alert about a known workload fires, for the 20 minutes before and up to 10 minutes after its start. Nobody can choose a pod over the API. It reads at most 3 pods, 200 lines and 64 KiB for an alert. The pods are those in the labels of the alert if their names fit the workload. Without them it takes those that the agent sent with `--record-changes` or `--collect-nodes`.
 
 **What the agent enforces.** It can't know which alerts there are, so a server that somebody else controls could ask for any pod in the allowed namespaces. These limits are in the agent, whatever the server asks for: only the namespaces of the list, a time of at most 30 minutes that began in the last 24 hours, 200 lines and 64 KiB for each container, 2 KiB for each line, 20 seconds, 2 at a time, and 30 in a minute after the first 120. Each one is in the log of the agent, without what was read.
 
 **Who can read them.** Only API keys with the role `operator` or `admin` for the cluster, and each time is an [audit event](webhooks.md#audit-events). If the users of a UI share a key with such a role, all of them can. Logs are never in messages, in the audit events or in the log of the server.
 
-**How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing.
+**How long.** The server encrypts them with [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) and deletes them after 7 days. Without the key it stores nothing and reads them when somebody asks, which only works while the alert is firing. Then it keeps them in memory for 30 seconds, so that those who reload don't read them in the cluster again.
 
 When something is missing, `status` and `message` in the answer say why:
 
 | Status | Meaning |
 |--------|---------|
-| `ready` | It is complete. `message` names containers that wrote nothing in this time or haven't started |
+| `ready` | It is complete. `message` names containers that wrote nothing in this time, or haven't started, also not again after a restart |
 | `partial` | `message` says what is missing |
 | `pending` | The server hasn't asked yet |
 | `off` | The agent has no `--allow-pod-logs`, or the namespace isn't in its list |
@@ -318,7 +341,7 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--measure-pod-starts` | `false` | Measure [how long new pods take to be ready](#start-times-of-pods). Needs `config/agent/pod_starts_role.yaml` |
 | `--record-changes` | `false` | Record [what changes](#recorded-changes). Needs `config/agent/recorder_role.yaml` |
 | `--record-config` | `false` | Also record which keys of ConfigMaps change. Needs `--record-changes` and `config/agent/config_role.yaml` |
-| `--allow-pod-logs` | `false` | Let the server read [logs for alerts](#logs-for-alerts). Needs `config/agent/logs_role.yaml` |
+| `--allow-pod-logs` | `false` | Let the server read [logs for alerts](#logs-for-alerts). Needs a permission for some namespaces or for all |
 | `--pod-log-namespaces` | all | The only namespaces whose logs can be read, separated by commas |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
