@@ -45,9 +45,17 @@ const keysUsage = `Manage the API keys in the database of ` + database.URLVariab
                      [--cluster NAME]... [--namespace NAME]...
   server keys list
   server keys revoke ID [--allow-no-admin]
+  server keys setup --secret NAMESPACE/NAME [--name ui] [--expires-in 90d] [--renew-before 30d] [--timeout 5m]
+  server keys setup --revoke [--name ui] [--timeout 5m]
 
 In the names of clusters and namespaces, * stands for any characters. A key is for the given
 namespaces in each of the given clusters.
+
+"setup" is for the UI. It waits for the database and writes a key with the role viewer to a
+Secret, as "` + uiKeyField + `". Repeat it regularly: it replaces the key when it expires within
+--renew-before, and revokes the one before when the new one is used and the old one no longer is.
+The UI has to read the Secret again for that. The key is never printed. When the UI needs no key
+any more, stop repeating it, and --revoke revokes all keys that it made.
 `
 
 // keysActor is who uses the command, which can't tell who runs it.
@@ -61,8 +69,8 @@ var errUsage = errors.New("usage")
 
 // runKeys runs the command and returns the exit code of the process. The key
 // that was created is the only thing it writes to out besides the list.
-func runKeys(ctx context.Context, args []string, url string, out, errOut io.Writer) int {
-	return exitCode(keys(ctx, args, url, out, errOut), errOut)
+func runKeys(ctx context.Context, args []string, url string, kube kubeClient, out, errOut io.Writer) int {
+	return exitCode(keys(ctx, args, url, kube, out, errOut), errOut)
 }
 
 func exitCode(err error, errOut io.Writer) int {
@@ -78,9 +86,10 @@ func exitCode(err error, errOut io.Writer) int {
 	return 0
 }
 
-func keys(ctx context.Context, args []string, url string, out, errOut io.Writer) error {
+func keys(ctx context.Context, args []string, url string, kube kubeClient, out, errOut io.Writer) error {
 	fs := newCommand(keysCommand, keysUsage, errOut)
 	command, args := subcommand(args)
+	var ui uiKeyFlags
 	key := apikey.Key{Role: access.Viewer, CreatedBy: keysActor}
 	lifetime := 90 * 24 * time.Hour
 	positional, anyway := 0, false
@@ -103,6 +112,14 @@ func keys(ctx context.Context, args []string, url string, out, errOut io.Writer)
 			lifetime, err = parseLifetime(value)
 			return err
 		})
+	case commandSetup:
+		key.CreatedBy = uiKeyActor
+		fs.StringVar(&key.Name, "name", "ui", "")
+		fs.Func("expires-in", "", func(value string) (err error) {
+			lifetime, err = parseLifetime(value)
+			return err
+		})
+		ui.bind(fs)
 	case commandRevoke:
 		positional = 1
 		fs.BoolVar(&anyway, "allow-no-admin", false, "")
@@ -115,6 +132,9 @@ func keys(ctx context.Context, args []string, url string, out, errOut io.Writer)
 		return err
 	}
 
+	if command == commandSetup {
+		return ui.run(ctx, url, key, lifetime, kube, errOut)
+	}
 	return withDatabase(ctx, url, func(ctx context.Context, db *database.DB) error {
 		store := apikey.NewStore(db)
 		switch command {

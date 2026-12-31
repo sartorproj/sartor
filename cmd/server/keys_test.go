@@ -49,7 +49,7 @@ import (
 func keysOf(t *testing.T, databaseURL string, args ...string) (code int, out, errOut string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code = runKeys(t.Context(), args, databaseURL, &stdout, &stderr)
+	code = runKeys(t.Context(), args, databaseURL, noKube, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -178,7 +178,7 @@ func TestKeys_Mistakes(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Contains(t, errOut, "unknown API key")
 
-	code = runKeys(t.Context(), []string{"create", "--name", "x"}, valid, brokenWriter{}, &bytes.Buffer{})
+	code = runKeys(t.Context(), []string{"create", "--name", "x"}, valid, noKube, brokenWriter{}, &bytes.Buffer{})
 	assert.Equal(t, 1, code)
 	keys, err := apikey.NewStore(databasetest.Connect(t, valid)).List(t.Context())
 	require.NoError(t, err)
