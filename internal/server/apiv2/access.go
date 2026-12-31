@@ -23,9 +23,16 @@ import (
 
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/server/auth"
+	"github.com/sartorproj/sartor/internal/signin"
 )
 
-type permittedKey struct{}
+type (
+	permittedKey struct{}
+	requestKey   struct{}
+)
+
+// requestOf returns the request of ctx, for operations with access.SignIn, some of which need its cookies.
+func requestOf(ctx context.Context) *http.Request { return ctx.Value(requestKey{}).(*http.Request) }
 
 // permitted returns where the caller may use the operation of ctx.
 func permitted(ctx context.Context) access.Scope {
@@ -61,8 +68,11 @@ func (h *handler) allowed(next StrictHandlerFunc, operation string) StrictHandle
 		}
 		switch needed.Action {
 		case access.SignIn:
-			return next(ctx, w, r, request)
+			return next(context.WithValue(ctx, requestKey{}, r), w, r, request)
 		case access.Own:
+			if personWithSession(ctx) != nil {
+				return next(ctx, w, r, request)
+			}
 			return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeSessionRequired,
 				Detail: "Only somebody who is signed in with a browser can do this"}
 		}
@@ -79,10 +89,18 @@ func (h *handler) allowed(next StrictHandlerFunc, operation string) StrictHandle
 		case can.Nowhere():
 			return nil, forbidden("This needs the role " + role)
 		case needed.Reach == access.Everywhere:
-			return nil, forbidden("This needs an API key for all clusters")
+			return nil, forbidden("This needs rights for all clusters")
 		}
-		return nil, forbidden("This needs an API key for whole clusters")
+		return nil, forbidden("This needs rights for whole clusters")
 	}
+}
+
+// personWithSession returns who is signed in with a browser, or nil for everybody else.
+func personWithSession(ctx context.Context) *signin.User {
+	if i := auth.CallerOf(ctx).Identity; i != nil && i.Credential == signin.CredentialSession {
+		return i.User
+	}
+	return nil
 }
 
 func forbidden(detail string) *auth.Problem {
@@ -99,6 +117,9 @@ func (h *handler) unavailable(operation string, needed access.Permission) error 
 			return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeAgentsRequired,
 				Detail: "Agents can't connect to this server: it was started without --agent-ca-dir"}
 		}
+	case (operation == "ListUsers" || operation == "EndUserSessions") && h.SignIn == nil:
+		return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeSignInNeeded,
+			Detail: "People can't sign in to this server: it was started without --sign-in-config"}
 	case h.Database == nil:
 		return needsDatabase("Policies, access rules, audit events and webhooks")
 	}

@@ -1504,7 +1504,9 @@ components:
       description: |
         The session of a browser. On `localhost` without HTTPS its name is `sartor-session`.
         Requests that aren't a GET are refused with `403` and `cross_origin` when a page of
-        another address sends them.
+        another address sends them. That also counts for signing out and for the recovery
+        key without a session. A request with a session and another credential is refused with
+        `400` and `several_credentials`.
 
   headers:
     ETag:
@@ -1705,7 +1707,7 @@ components:
             `request_too_large`, `revision_mismatch`, `webhook_disabled`,
             `too_many_webhooks`, `revision_required`, `priority_taken`, `too_many_policies`,
             `agents_required`, `cluster_exists`, `last_admin`, `too_many_access_rules`, `too_many_exports`,
-            `sign_in_required`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
+            `sign_in_required`, `sign_in_not_configured`, `session_required`, `several_credentials`, `cross_origin`, `personal_token_invalid`,
             `too_many_personal_tokens`, `recovery_key_invalid` or `too_many_attempts`. There can be others.
         detail: {type: string}
         choices:
@@ -4478,7 +4480,15 @@ components:
 
             - `api_key.create` and `api_key.revoke`
             - `access_rule.create`, `access_rule.update` and `access_rule.delete`
-            - `access.refused`: Somebody with an API key tried to change something without the
+            - `session.create`, `session.end` and `session.refused`: Somebody signed in or out, or
+              tried to. `reason` says why it was refused. Only the first one from an
+              address in a minute is recorded, and `details.attempts` counts the others.
+            - `session.recover`: Somebody signed in with the recovery key.
+            - `session.end_all`: All sessions and personal tokens were ended, with
+              `server sessions end-all` or after the database was restored.
+            - `personal_token.create` and `personal_token.revoke`
+            - `user.end_sessions`: The sessions and personal tokens of a person were ended.
+            - `access.refused`: Somebody tried to change something without the
               right to. `object.name` is the operation. The same one is
               recorded once a minute, and `details.attempts` counts the others.
             - `audit_log.export`, and `audit_log.prune` for old events that were deleted.

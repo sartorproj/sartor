@@ -119,4 +119,5 @@ EOF
 - **Changing a rule** needs its `ETag` as `If-Match`, so that nobody overwrites the change of somebody else.
 - **Not the last admin:** a change after which nobody would be `admin` for all clusters is refused with `409` and `last_admin`.
 - **The role `approver`** can be given, but an API key can never approve anything.
+- **People and groups** can have rules too when people can [sign in](sign-in.md).
 - `/server-info` tells who the caller is (`caller.subject`) and what it may do where (`caller.grants`).

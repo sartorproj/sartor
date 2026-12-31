@@ -275,7 +275,10 @@ func TestMiddleware_Actor(t *testing.T) {
 	keys := apikey.NewStore(databasetest.New(t))
 	token, id := newKey(t, keys, access.Admin)
 	var got actor.Actor
-	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = actor.From(r.Context()) })
+	var caller Caller
+	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got, caller = actor.From(r.Context()), CallerOf(r.Context())
+	})
 	h := Middleware(Keys{Secret: map[string]bool{"secret": true}, Database: keys}, next)
 	send := func(h http.Handler, path, key string) actor.Actor {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
@@ -287,10 +290,14 @@ func TestMiddleware_Actor(t *testing.T) {
 	require.NoError(t, err)
 	want := actor.Actor{Kind: actor.APIKey, ID: id, Name: found.Name, CredentialID: id, Origin: actor.OriginAPI}
 	assert.Equal(t, want, send(h, v1Path, token))
+	assert.Equal(t, CredentialAPIKey, caller.Credential())
+	assert.Equal(t, found.CreatedBy, caller.CreatedBy)
+	assert.NotEmpty(t, caller.CreatedBy)
 	want.Origin = actor.OriginMCP
 	assert.Equal(t, want, send(h, "/mcp", token))
 	assert.Equal(t, actor.Actor{Kind: actor.APIKey, Name: "API key of the Secret", Origin: actor.OriginAPI}, send(h, v1Path, "secret"))
 	assert.Equal(t, actor.Actor{Kind: actor.System, Name: "anonymous", Origin: actor.OriginAPI}, send(Middleware(Keys{}, next), v1Path, ""))
+	assert.Empty(t, caller.Credential())
 }
 
 // Clients of the API v1 get exactly what they always got.

@@ -46,6 +46,9 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 |--------|---------------|
 | `api_key.create`, `api_key.revoke` | `server keys` created or revoked an API key |
 | `access_rule.create`, `access_rule.update`, `access_rule.delete` | [Access rules](database.md#access-rules) were changed |
+| `session.create`, `session.end`, `session.refused` | Somebody [signed in](sign-in.md) or out, or was refused. Refused attempts are counted for each address |
+| `session.recover`, `session.end_all` | Somebody used the recovery key, or all sessions and personal tokens were ended |
+| `personal_token.create`, `personal_token.revoke`, `user.end_sessions` | A personal token was made or revoked, or an admin ended the sessions of a person |
 | `access.refused` | Somebody with an API key tried to change something without the right to. `object.name` is the operation. The same again is recorded once a minute, and `details.attempts` counts what was left out |
 | `audit_log.export`, `audit_log.prune` | Events were downloaded, or deleted because of their age |
 | `settings.update` | The server was started with other options than the last time |
@@ -74,7 +77,7 @@ The last line of `jsonl` is `{"complete": true, "events": 123}`, and the last ro
 | Flag of the server | Default | Description |
 |------|---------|-------------|
 | `--audit-retention` | `400d` | How long events are kept, in days or hours, at least `1d`. `0` keeps them forever |
-| `--audit-log-stdout` | `false` | Also print each event as one line of JSON to the standard output, for example to collect it where Sartor can't delete it. An event is printed at least once and within seconds, also those from before a restart. Set it for all replicas |
+| `--audit-log-stdout` | `false` | Also print each event as one line of JSON to the standard output, for example to collect it where Sartor can't delete it. An event is printed at least once and within seconds, also those from before a restart. Set it for all replicas Consider it together with [sign-in](sign-in.md) |
 | `--trusted-proxies` | `0` | How many proxies in front of the server add to `X-Forwarded-For` |
 
 ## Webhooks
