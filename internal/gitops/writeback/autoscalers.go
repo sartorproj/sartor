@@ -138,6 +138,12 @@ func autoscalingSection(req Request, r *rendered) string {
 	var lines []string
 	inFile := map[string]bool{}
 	keptBy := map[string]bool{}
+	converts := func(kind, name string) bool {
+		c := req.converted()
+		return c != nil && slices.ContainsFunc(c.Targets, func(t autoscalingv1alpha1.ConversionTarget) bool {
+			return string(t.Kind) == kind && t.Name == name
+		})
+	}
 	for _, n := range r.autoscalers {
 		inFile[n.Kind+"/"+n.Name] = true
 		state := "left unchanged"
@@ -147,13 +153,16 @@ func autoscalingSection(req Request, r *rendered) string {
 		if n.Kind == writer.KindScaledObject && n.KeepsScalingPoint {
 			keptBy[n.Name] = true
 		}
+		if !n.Adjusted && converts(n.Kind, n.Name) {
+			continue // There is a section about it.
+		}
 		lines = append(lines, fmt.Sprintf("- %s `%s` (in `%s`): %s: %s.", n.Kind, n.Name, req.Path, state, strings.Join(n.Details, "; ")))
 	}
 
 	for _, a := range req.Autoscalers {
 		switch a.Kind {
 		case autoscalingv1alpha1.AutoscalerKindVPA, autoscalingv1alpha1.AutoscalerKindScaledObject:
-			if !inFile[string(a.Kind)+"/"+a.Name] {
+			if !inFile[string(a.Kind)+"/"+a.Name] && !converts(string(a.Kind), a.Name) {
 				lines = append(lines, fmt.Sprintf("- %s `%s`: detected but not adjusted: only a %s document in `%s` (raw write-back) is edited.",
 					a.Kind, a.Name, a.Kind, req.Path))
 			}
@@ -165,7 +174,7 @@ func autoscalingSection(req Request, r *rendered) string {
 	}
 
 	changed := ChangedRequests(req.Updates, req.Current)
-	shifted := ShiftedHPAs(req.Autoscalers, WithoutResources(changed, req.AlignedResources), keptBy)
+	shifted := ShiftedHPAs(req.Autoscalers, WithoutResources(changed, slices.Concat(req.AlignedResources, req.convertedResources())), keptBy)
 	for _, a := range req.Autoscalers {
 		if res, ok := shifted[a.Name]; ok && a.Kind == autoscalingv1alpha1.AutoscalerKindHPA {
 			lines = append(lines, fmt.Sprintf("- **HorizontalPodAutoscaler `%s`: scaling point shifts.** It targets %s utilization, which is relative to requests; with the new requests the same percentage means a different absolute usage. Review its targets.",

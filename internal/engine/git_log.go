@@ -45,6 +45,8 @@ type GitLog interface {
 	// End is called with the error of Begin or of the write. It returns when to try again, or the zero time
 	// for the next analysis.
 	End(ctx context.Context, err error) time.Time
+	// Read calls read, which only asks Git for something, unless a rate limit has to be waited for.
+	Read(ctx context.Context, read func() error) error
 }
 
 // Begun is what a GitLog knows about a write.
@@ -190,6 +192,9 @@ func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now
 				Requests: mergeWritten(nil, u.Requests), Limits: mergeWritten(nil, u.Limits),
 			},
 		})
+	}
+	if req.Autoscaler != nil {
+		r.Autoscaling = req.Autoscaler.Converted.DeepCopy()
 	}
 	if SameTarget(r.Target, t.Status.ObservedTarget) {
 		setPodCount(&r, t.Status.LastAnalysis)

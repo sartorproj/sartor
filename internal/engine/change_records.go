@@ -52,6 +52,9 @@ func recordWrittenChange(s *autoscalingv1alpha1.TailoringStatus, req writeback.R
 		}
 	}
 	record.State = provider.StateOpen
+	if req.Autoscaler != nil {
+		record.Autoscaling = req.Autoscaler.Converted.DeepCopy()
+	}
 
 	updates := req.Updates
 	if result.Shortfall != nil {

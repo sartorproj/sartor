@@ -174,6 +174,7 @@ func (e *Engine) analyze(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		profile.sizeRuns(c.target.ID.Kind)
 	}
 	input, windowFallback := e.analysisInput(c.atelier, t, c.target, c.view, profile)
+	input.Conversion = e.conversionOptions(t, c, logger)
 	result, err := analysis.Analyze(ctx, c.metrics, input)
 	var calcErr *analysis.CalculationError
 	switch {
@@ -280,6 +281,9 @@ func (e *Engine) decide(t *autoscalingv1alpha1.Tailoring, c *collected, a *analy
 				strings.Join(c.view.Disagreeing, ", ")),
 			log: "Pods disagree on requests/limits, skipping write-back until the next analysis", details: []any{"containers", c.view.Disagreeing},
 		}
+	}
+	if goesBack(t, openChange(&t.Status)) {
+		return decision{git: gitWritten}
 	}
 	if !e.checkCooldownPeriod(t, c.atelier) {
 		return decision{

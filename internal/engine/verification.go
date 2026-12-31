@@ -17,6 +17,7 @@ limitations under the License.
 package engine
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -94,6 +95,7 @@ func (e *Engine) verifyChanges(
 	if newest != nil {
 		e.setSavingsVerified(t, newest)
 	}
+	e.setAutoscalerNotUpdated(t, newest, &in.View)
 }
 
 // awaitRollout starts the observation once the written values are live. newer
@@ -107,7 +109,11 @@ func (e *Engine) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, newer []autos
 		inconclusive("It was opened before Sartor recorded the values it changes.")
 		return
 	}
-	waiting := notLive(c.Written, view)
+	targets := targetsNotLive(c, view)
+	if a := c.Autoscaling; a != nil && a.LiveAt == nil && targets == "" {
+		a.LiveAt = &metav1.Time{Time: now}
+	}
+	waiting := cmp.Or(notLive(c.Written, view), targets)
 	if waiting == "" {
 		c.RolledOutAt = &metav1.Time{Time: now}
 		if len(c.Baseline) == 0 {
@@ -174,7 +180,7 @@ func (e *Engine) observe(
 	compared := analysis.CompareSignals(names, before, analysis.SignalPeriod{Signals: v.After, Length: in.Window})
 	drift := ""
 	if len(in.View.Disagreeing) == 0 {
-		drift = notLive(c.Written, &in.View)
+		drift = cmp.Or(notLive(c.Written, &in.View), targetsNotLive(c, &in.View))
 	}
 	switch {
 	case len(compared.MoreOOMKills) > 0:
