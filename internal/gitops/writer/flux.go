@@ -124,7 +124,14 @@ func UpdateHelmRelease(content []byte, release FluxRelease, updates []ResourceUp
 	if err != nil {
 		return nil, err
 	}
-	if err := v.checkOverrides(f, release, updates, paths); err != nil {
+	var leaves []targetkind.Place
+	for i, u := range updates {
+		_ = u.each(func(section, key string, _ *resource.Quantity) error {
+			leaves = append(leaves, slices.Concat(paths[i], fieldPlace(section, key)))
+			return nil
+		})
+	}
+	if err := v.checkOverrides(f, release, paths, leaves); err != nil {
 		return nil, err
 	}
 
@@ -375,8 +382,9 @@ func isKustomizeFile(doc *yaml.Node) bool {
 
 // checkOverrides refuses an update that has no effect. Helm merges the plain
 // valuesFrom entries in their order, then spec.values, then the valuesFrom
-// entries with a targetPath, and the last one wins.
-func (v *fluxValues) checkOverrides(f *yamlFile, release FluxRelease, updates []ResourceUpdate, paths []targetkind.Place) error {
+// entries with a targetPath, and the last one wins. leaves are the values that
+// change, and paths the sections with them.
+func (v *fluxValues) checkOverrides(f *yamlFile, release FluxRelease, paths, leaves []targetkind.Place) error {
 	if v.text == nil {
 		if err := checkTargetPaths(v.root, paths); err != nil {
 			return err
@@ -390,7 +398,7 @@ func (v *fluxValues) checkOverrides(f *yamlFile, release FluxRelease, updates []
 			!documentMatches(doc, ManifestTarget{Kind: kindHelmRelease, Name: release.Name}) || !namespaceMatches(doc, release.Namespace) {
 			continue
 		}
-		used, err := v.checkRelease(f, doc, release, updates, paths)
+		used, err := v.checkRelease(f, doc, release, paths, leaves)
 		if err != nil {
 			return err
 		}
@@ -404,8 +412,8 @@ func (v *fluxValues) checkOverrides(f *yamlFile, release FluxRelease, updates []
 }
 
 // checkRelease reports whether a HelmRelease reads the ConfigMap, and refuses
-// the updates when it doesn't use the values.
-func (v *fluxValues) checkRelease(f *yamlFile, doc *yaml.Node, release FluxRelease, updates []ResourceUpdate, paths []targetkind.Place) (bool, error) {
+// the change when it doesn't use the values.
+func (v *fluxValues) checkRelease(f *yamlFile, doc *yaml.Node, release FluxRelease, paths, leaves []targetkind.Place) (bool, error) {
 	name := kindHelmRelease + " " + scalarValue(findKey(findKey(doc, "metadata"), nameKey))
 	key := cmp.Or(release.ConfigMapKey, defaultValuesKey)
 	used := false
@@ -427,7 +435,7 @@ func (v *fluxValues) checkRelease(f *yamlFile, doc *yaml.Node, release FluxRelea
 			v.notes = append(v.notes, fmt.Sprintf("%s reads %s `%s` after this ConfigMap. Check that it doesn't set the same values, because those would win.", name, e.kind, e.name))
 			continue
 		}
-		if err := overriddenBy(later.root, nil, updates, paths, fmt.Sprintf("ConfigMap %s, which %s reads later", e.name, name)); err != nil {
+		if err := overriddenBy(later.root, nil, leaves, fmt.Sprintf("ConfigMap %s, which %s reads later", e.name, name)); err != nil {
 			return true, err
 		}
 	}
@@ -438,20 +446,14 @@ func (v *fluxValues) checkRelease(f *yamlFile, doc *yaml.Node, release FluxRelea
 		return true, err
 	}
 	v.notePostRenderers(doc)
-	return true, overriddenBy(doc, fieldPlace("spec", "values"), updates, paths, "spec.values of "+name)
+	return true, overriddenBy(doc, fieldPlace("spec", "values"), leaves, "spec.values of "+name)
 }
 
-// overriddenBy refuses updates of values that other values set too.
-func overriddenBy(root *yaml.Node, base targetkind.Place, updates []ResourceUpdate, paths []targetkind.Place, by string) error {
-	for i, u := range updates {
-		at := nodeAt(root, slices.Concat(base, paths[i]))
-		if err := u.each(func(section, key string, _ *resource.Quantity) error {
-			if findKey(findKey(at, section), key) != nil {
-				return fmt.Errorf("a change would have no effect: %s also sets %s.%s.%s and wins", by, paths[i], section, key)
-			}
-			return nil
-		}); err != nil {
-			return err
+// overriddenBy refuses changes of values that other values set too.
+func overriddenBy(root *yaml.Node, base targetkind.Place, leaves []targetkind.Place, by string) error {
+	for _, leaf := range leaves {
+		if nodeAt(root, slices.Concat(base, leaf)) != nil {
+			return fmt.Errorf("a change would have no effect: %s also sets %s and wins", by, leaf)
 		}
 	}
 	return nil

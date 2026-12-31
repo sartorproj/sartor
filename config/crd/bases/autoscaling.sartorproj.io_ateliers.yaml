@@ -343,6 +343,17 @@ spec:
                     items:
                       type: string
                     type: array
+                  maxChangePercent:
+                    description: |-
+                      MaxChangePercent is how far one PR moves a value from the live one, in
+                      percent, where neither the FitProfile nor a policy sets maxChangePercent.
+                      100 is no limit, up or down. It doesn't change what is recommended, and it
+                      never holds back what an OOM-killed or throttled container needs more of.
+                      Unset means 50.
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
                   minChangePercent:
                     default: 20
                     description: MinChangePercent is the minimum percentage change

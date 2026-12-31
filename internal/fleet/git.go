@@ -230,6 +230,20 @@ func (g *gitLog) unavailable(ctx context.Context) (string, error) {
 	return "", nil
 }
 
+// Read implements engine.GitLog.
+func (g *gitLog) Read(ctx context.Context, read func() error) error {
+	until, err := g.pause.Until(ctx)
+	if err != nil {
+		return err
+	}
+	if g.fleet.Now().Before(until) {
+		return &engine.PausedError{Until: until}
+	}
+	err = read()
+	g.fleet.pausedUntil(ctx, g.results, g.pause, err)
+	return err
+}
+
 // End implements engine.GitLog.
 func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 	var (

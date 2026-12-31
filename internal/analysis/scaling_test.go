@@ -101,6 +101,7 @@ func TestApplyScaling(t *testing.T) {
 	t.Run("other write-back types only recommend the bounds", func(t *testing.T) {
 		f := &fakeSignals{signals: spiky}
 		s, _ := applyScaling(ctx, f, input(autoscalingv1alpha1.WriteBackTypeHelm, vpaView), metrics, scalingRecs(), &safetyState{}, logr.Discard())
+		limitVPA(s, autoscalingv1alpha1.WriteBackTypeHelm)
 		require.Len(t, s.VPA, 1)
 		assert.False(t, s.VPA[0].WriteBack)
 		assert.Contains(t, s.VPA[0].Reason, "Only raw write-back edits VPA objects")

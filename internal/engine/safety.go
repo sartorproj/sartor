@@ -137,6 +137,7 @@ func (e *Engine) correctOpenPullRequest(
 	if err != nil || !writeback.OpenLowers(req) {
 		return nil, err
 	}
+	req.Autoscaler = nil
 	req.CommitMessage = fmt.Sprintf("chore(sartor): stop lowering %s %s/%s, which ran short of resources",
 		req.Target.Kind, req.Target.Namespace, req.Target.Name)
 	if component := req.Workload.Component; component != "" {

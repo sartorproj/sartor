@@ -25,10 +25,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/policies"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -87,6 +89,35 @@ func (f *Fleet) Tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring
 		}
 	}
 	return out, nil
+}
+
+// others returns all Tailorings except the one with this name in a cluster. Those of
+// workloads without one have the file that is set for the workload.
+func (f *Fleet) others(ctx context.Context, home string, key types.NamespacedName) ([]autoscalingv1alpha1.Tailoring, error) {
+	all, err := f.Tailorings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all = slices.DeleteFunc(all, func(t autoscalingv1alpha1.Tailoring) bool {
+		return store.ClusterOf(&t) == home && client.ObjectKeyFromObject(&t) == key
+	})
+	overrides, err := f.policies.Overrides(ctx, policies.OverrideQuery{})
+	if err != nil {
+		return nil, err
+	}
+	files := map[policies.Workload]*policies.WriteBack{}
+	for _, o := range overrides {
+		files[o.Workload] = o.WriteBack
+	}
+	for i := range all {
+		if t := &all[i]; store.WithoutTailoring(t) {
+			t.Spec.WriteBack = policies.WriteBack{}
+			if file := files[workloadOf(t, store.ClusterOf(t))]; file != nil {
+				t.Spec.WriteBack = *file
+			}
+		}
+	}
+	return all, nil
 }
 
 // known brings the list up to date. The caller must not change what it returns.

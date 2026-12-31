@@ -200,19 +200,32 @@ func checkWriteBack(w *WriteBack) error {
 	case w.Type == release && w.Containers == nil && w.HelmValuePath == "":
 		return invalidf("writeBack: flux-helmrelease needs helmValuePath or containers")
 	}
-	names := make([]string, 0, len(w.Containers))
-	for _, c := range w.Containers {
+	if a := w.Autoscaler; a != nil {
+		switch {
+		case *a == (autoscalingv1alpha1.AutoscalerWriteBack{}):
+			return invalidf("writeBack.autoscaler needs path or helmValuePath")
+		case a.HelmValuePath != "" && w.Type != helm && w.Type != release:
+			return invalidf("writeBack.autoscaler.helmValuePath is only for the types helm and flux-helmrelease")
+		}
+	}
+	if err := checkContainerPaths(w.Containers); err != nil {
+		return err
+	}
+	return oneOf("writeBack.type", &w.Type, autoscalingv1alpha1.WriteBackTypeRaw, autoscalingv1alpha1.WriteBackTypeKustomize, helm, release, flux)
+}
+
+func checkContainerPaths(containers []autoscalingv1alpha1.ContainerValuePath) error {
+	if containers == nil {
+		return nil
+	}
+	names := make([]string, 0, len(containers))
+	for _, c := range containers {
 		if c.ValuePath == "" || slices.Contains(names, c.Name) {
 			return invalidf("writeBack.containers needs a valuePath for each, and no name twice")
 		}
 		names = append(names, c.Name)
 	}
-	if w.Containers != nil {
-		if err := checkNames("writeBack.containers", names, 64, 63); err != nil {
-			return err
-		}
-	}
-	return oneOf("writeBack.type", &w.Type, autoscalingv1alpha1.WriteBackTypeRaw, autoscalingv1alpha1.WriteBackTypeKustomize, helm, release, flux)
+	return checkNames("writeBack.containers", names, 64, 63)
 }
 
 // changed returns the names of the fields that differ, in the JSON of both.

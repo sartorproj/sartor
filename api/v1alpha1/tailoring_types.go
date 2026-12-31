@@ -101,6 +101,7 @@ type TargetRef struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.flux) || !has(self.flux.valuesConfigMap) || self.type == 'flux-helmrelease'",message="flux.valuesConfigMap is only for the type flux-helmrelease"
 // +kubebuilder:validation:XValidation:rule="!has(self.containers) || self.type in ['helm', 'flux-helmrelease']",message="containers is only for the types helm and flux-helmrelease"
 // +kubebuilder:validation:XValidation:rule="!has(self.containers) || !has(self.helmValuePath)",message="set either helmValuePath or containers, not both"
+// +kubebuilder:validation:XValidation:rule="!has(self.autoscaler) || !has(self.autoscaler.helmValuePath) || self.type in ['helm', 'flux-helmrelease']",message="autoscaler.helmValuePath is only for the types helm and flux-helmrelease"
 // +kubebuilder:validation:XValidation:rule="self.type != 'flux-helmrelease' || has(self.containers) || has(self.helmValuePath)",message="flux-helmrelease needs helmValuePath or containers"
 type WriteBackConfig struct {
 	// Repository is the Git repository URL (e.g., "github.com/org/repo").
@@ -149,6 +150,29 @@ type WriteBackConfig struct {
 	// because their usage is not measured per run yet.
 	// +optional
 	IncludeInitContainers bool `json:"includeInitContainers,omitempty"`
+
+	// Autoscaler says where the HorizontalPodAutoscaler or ScaledObject of the
+	// workload is, for autoscaling.utilizationTargets convert. Without it, it is
+	// looked for in the file at Path. For Helm values it is always needed.
+	// +optional
+	Autoscaler *AutoscalerWriteBack `json:"autoscaler,omitempty"`
+}
+
+// AutoscalerWriteBack says where Git has the scaling targets of a workload.
+// +kubebuilder:validation:MinProperties=1
+type AutoscalerWriteBack struct {
+	// Path is the file in the repository. Defaults to the path of the workload.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Path string `json:"path,omitempty"`
+
+	// HelmValuePath is the path within the Helm values to the list of metrics of
+	// the HorizontalPodAutoscaler, or of triggers of the ScaledObject, such as
+	// "autoscaling.metrics". It is written like writeBack.helmValuePath. Without
+	// it, the file at Path has the manifest of the autoscaler.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	HelmValuePath string `json:"helmValuePath,omitempty"`
 }
 
 // ContainerValuePath says where Helm values have the resources of a container.

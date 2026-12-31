@@ -65,7 +65,7 @@ func (r *Result) Decided() (s Settings) {
 			p.RuntimeMemoryCap.OverheadPercent = as[int32](v)
 		case "strategy":
 			s.Strategy = as[string](v)
-		case "strategyParameters":
+		case settingStrategyParameters:
 			s.StrategyParameters = *as[map[string]any](v)
 		}
 	}
@@ -81,9 +81,11 @@ func as[T any](s Setting) *T {
 // Profile and the Atelier. When a minimum is above a maximum, the minimum counts.
 func (r *Result) Limits() *Guardrails {
 	var g Guardrails
-	policy := false
+	// The engine knows the other limits for changes, which can have a fraction.
+	g.MaxChangePercent = r.changeGuardrail
+	policy := g.MaxChangePercent != nil
 	for _, v := range r.Guardrails {
-		policy = policy || v.Source.Type == FromPolicy
+		policy = policy || v.Name != railMaxChange && v.Source.Type == FromPolicy
 		switch v.Name {
 		case "minCPU":
 			g.MinCPU = as[resource.Quantity](v)
@@ -93,11 +95,6 @@ func (r *Result) Limits() *Guardrails {
 			g.MaxCPU = as[resource.Quantity](v)
 		case "maxMemory":
 			g.MaxMemory = as[resource.Quantity](v)
-		case railMaxChange:
-			// The engine knows that of the Fit Profile, which can have a fraction.
-			if v.Source.Type == FromPolicy {
-				g.MaxChangePercent = as[int32](v)
-			}
 		}
 	}
 	if !policy {

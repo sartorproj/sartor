@@ -84,7 +84,7 @@ func CorrectOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	req.Updates = nil
+	req.Updates, req.Autoscaler = nil, nil
 	return retryMoved(func() (*Result, error) { return correctOpen(ctx, p, req, body) })
 }
 
@@ -93,11 +93,11 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	if err != nil || open == nil {
 		return &Result{Outcome: OutcomeUnchanged}, err
 	}
-	content, err := readOpen(ctx, p, req, open)
+	files, err := readOpen(ctx, p, req, open)
 	if err != nil {
 		return nil, err
 	}
-	short, err := inspect(content, req, open)
+	short, err := inspect(files[req.Path], req, open)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	}
 
 	req.VPABounds = boundsOf(req.VPABounds, short.Corrections)
-	r, err := render(content, req, short.Corrections)
+	r, err := render(files, req, short.Corrections)
 	if err != nil {
 		return nil, err
 	}
@@ -124,8 +124,8 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 
 	plan, noop := pullRequestPlan(req.Change, short.Corrections)
 	req.Updates, req.Current = plan.Updates, plan.Current
-	text := body(plan) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
-	if noop {
+	text := body(plan) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
+	if noop && req.converted() == nil {
 		text += "This " + req.wording().Name + " no longer changes any request or limit and can be closed.\n"
 	}
 	updated, err := updatePullRequest(ctx, p, req, open, req.Title, text)
@@ -146,14 +146,14 @@ func retryMoved(f func() (*Result, error)) (*Result, error) {
 	}
 }
 
-// readOpen reads the file at the commit the pull request is at, so that the
+// readOpen reads the files at the commit the pull request is at, so that the
 // commit made from it fails when somebody pushes in between.
-func readOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) ([]byte, error) {
+func readOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (map[string][]byte, error) {
 	ref := open.HeadSHA
 	if ref == "" {
 		ref = req.Branch
 	}
-	return p.GetFileContent(ctx, req.Repository, req.Path, ref)
+	return readFiles(ctx, p, req, ref, req.Branch)
 }
 
 // inspect compares the file of the open pull request with the live values of

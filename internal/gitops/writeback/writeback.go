@@ -56,8 +56,13 @@ type Request struct {
 	// HelmValuePath.
 	ContainerPaths map[string]string
 	// Flux selects the resource of Flux in the file; nil for its only one.
-	Flux   *autoscalingv1alpha1.FluxWriteBack
-	Target Target
+	Flux *autoscalingv1alpha1.FluxWriteBack
+	// AutoscalerFile says where Git has the scaling targets; nil for a manifest
+	// in the same file.
+	AutoscalerFile *autoscalingv1alpha1.AutoscalerWriteBack
+	// Autoscaler changes scaling targets too; nil leaves them alone.
+	Autoscaler *AutoscalerEdit
+	Target     Target
 	// Cluster is that of the target when several clusters can be in the
 	// repository, or empty.
 	Cluster string
@@ -287,14 +292,11 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	if err != nil {
 		return nil, err
 	}
-	content, err := p.GetFileContent(ctx, req.Repository, req.Path, base)
-	if errors.Is(err, provider.ErrNotFound) {
-		return nil, fmt.Errorf("%s@%s: %w", req.Path, req.BaseBranch, provider.ErrNotFound)
-	}
+	files, err := readFiles(ctx, p, req, base, req.BaseBranch)
 	if err != nil {
 		return nil, err
 	}
-	r, err := render(content, req, req.Updates)
+	r, err := render(files, req, req.Updates)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +320,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 	pr, err := p.CreatePullRequest(ctx, provider.CreatePRRequest{
 		Repository: req.Repository,
 		Title:      req.Title,
-		Body:       req.Body + autoscalingSection(req, r) + notesSection(r),
+		Body:       req.Body + conversionSection(req) + autoscalingSection(req, r) + notesSection(r),
 		HeadBranch: req.Branch,
 		BaseBranch: req.BaseBranch,
 		Labels:     req.Labels,
@@ -383,15 +385,15 @@ func updatePullRequest(
 }
 
 func updateOpen(ctx context.Context, p provider.Provider, req Request, open *provider.PullRequest) (*Result, error) {
-	content, err := readOpen(ctx, p, req, open)
+	files, err := readOpen(ctx, p, req, open)
 	if err != nil {
 		return nil, err
 	}
-	short, err := inspect(content, req, open)
+	short, err := inspect(files[req.Path], req, open)
 	if err != nil {
 		return nil, err
 	}
-	r, err := render(content, req, slices.Concat(req.Updates, short.Corrections))
+	r, err := render(files, req, slices.Concat(req.Updates, short.Corrections))
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +412,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	updated, err := updatePullRequest(ctx, p, req, open, req.Title, req.Body+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short, req.wording()))
+	updated, err := updatePullRequest(ctx, p, req, open, req.Title, req.Body+conversionSection(req)+autoscalingSection(req, r)+notesSection(r)+shortfallSection(short, req.wording()))
 	if err != nil {
 		return nil, err
 	}
@@ -428,8 +430,8 @@ func updateWarning(ctx context.Context, p provider.Provider, req Request, open *
 	return updatePullRequest(ctx, p, req, open, open.Title, body)
 }
 
-// render writes updates into content and returns the file changes, omitting files whose content is unchanged.
-func render(content []byte, req Request, updates []writer.ResourceUpdate) (*rendered, error) {
+// renderResources writes updates into content and returns the file changes, omitting files whose content is unchanged.
+func renderResources(content []byte, req Request, updates []writer.ResourceUpdate) (*rendered, error) {
 	target := req.manifestTarget()
 	r := &rendered{}
 	var updated []byte

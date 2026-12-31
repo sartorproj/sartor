@@ -104,13 +104,12 @@ type policyOutcome struct {
 	input policy.Input
 }
 
-// applyRecommendationPolicy applies the limit policy and the guards to recs.
-func applyRecommendationPolicy(
+// newPolicyOutcome collects what the limit policy and the guards are applied with.
+func newPolicyOutcome(
 	ctx context.Context,
 	nodes nodeMemoryReader,
 	in *Input,
 	metrics []metricsapi.ContainerMetrics,
-	recs []strategy.Recommendation,
 	summary *autoscalingv1alpha1.ScalingSummary,
 	safety *safetyState,
 	notes map[string][]string,
@@ -172,7 +171,6 @@ func applyRecommendationPolicy(
 		applied:    cfg.Applied(view.Containers != nil),
 		limitRange: lrc,
 		input:      policyIn,
-		results:    policy.Apply(recs, policyIn),
 	}
 }
 

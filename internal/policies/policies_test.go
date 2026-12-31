@@ -157,6 +157,8 @@ func TestOverride_Refused(t *testing.T) {
 	for body, detail := range map[string]string{
 		`{"writeBack": {"repository": "a"}}`:                                                                                                                "needs repository",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "flux"}}`:                                                                                   "writeBack.type",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "autoscaler": {}}}`:                                                                  "needs path or helmValuePath",
+		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "autoscaler": {"helmValuePath": "c"}}}`:                                              "only for the types helm",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "flux": {}}}`:                                                                        "writeBack.flux",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "flux-helmrelease"}}`:                                                                       "needs helmValuePath",
 		`{"writeBack": {"repository": "a", "path": "b", "type": "raw", "containers": []}}`:                                                                  "only for the types",
@@ -225,7 +227,10 @@ func tailoring() *autoscalingv1alpha1.Tailoring {
 
 func TestResolve_Defaults(t *testing.T) {
 	r := Resolve(Input{Workload: web})
-	assert.Empty(t, r.Guardrails)
+	require.Len(t, r.Guardrails, 1)
+	assert.Equal(t, "maxChangePercent", r.Guardrails[0].Name)
+	assert.Equal(t, int32(50), r.Guardrails[0].Value.Value)
+	assert.Equal(t, FromDefault, r.Guardrails[0].Source.Type)
 	require.Len(t, r.Settings, 14)
 	for i, s := range r.Settings {
 		assert.Equal(t, FromDefault, s.Source.Type, s.Name)
@@ -501,4 +506,44 @@ func TestResolve_Atelier(t *testing.T) {
 	} {
 		assert.Equal(t, want, source.String())
 	}
+}
+
+func TestResolve_MaxChangePercentDefaultAndUnlimited(t *testing.T) {
+	// FitProfile without maxChangePercent gets the 50% default.
+	in := Input{
+		Workload:   web,
+		FitProfile: &autoscalingv1alpha1.FitProfile{ObjectMeta: metav1.ObjectMeta{Name: "plain"}, Spec: autoscalingv1alpha1.FitProfileSpec{Strategy: "percentile"}},
+	}
+	r := Resolve(in)
+	mc := find(t, r.Guardrails, "maxChangePercent")
+	assert.Equal(t, int32(50), mc.Value.Value)
+	assert.Equal(t, FromDefault, mc.Source.Type)
+
+	// A policy's explicit value (even higher than 50) wins over the default.
+	in.Policies = []Policy{policy(t, "fast", `{"priority": 1, "guardrails": {"maxChangePercent": 80}}`)}
+	r = Resolve(in)
+	mc = find(t, r.Guardrails, "maxChangePercent")
+	assert.Equal(t, int32(80), mc.Value.Value)
+	assert.Equal(t, FromPolicy, mc.Source.Type)
+
+	// FitProfile maxChangePercent >= 100 explicitly disables the limit when no policy sets one.
+	in.Policies = nil
+	in.FitProfile.Spec.Parameters = &runtime.RawExtension{Raw: []byte(`{"maxChangePercent": 100}`)}
+	r = Resolve(in)
+	assert.Equal(t, int32(100), find(t, r.Guardrails, "maxChangePercent").Value.Value)
+
+	// A policy guardrail still wins over an unlimited FitProfile.
+	in.Policies = []Policy{policy(t, "cap", `{"priority": 1, "guardrails": {"maxChangePercent": 30}}`)}
+	r = Resolve(in)
+	mc = find(t, r.Guardrails, "maxChangePercent")
+	assert.Equal(t, int32(30), mc.Value.Value)
+	require.Len(t, mc.Overrode, 1)
+	assert.Equal(t, int32(100), mc.Overrode[0].Value)
+	assert.Equal(t, FromPolicy, mc.Source.Type)
+
+	// A policy's strategyParameters.maxChangePercent >= 100 also disables the default.
+	in.FitProfile = nil
+	in.Policies = []Policy{policy(t, "unbounded", `{"priority": 1, "settings": {"strategy": "percentile", "strategyParameters": {"maxChangePercent": 100}}}`)}
+	r = Resolve(in)
+	assert.Equal(t, int32(100), find(t, r.Guardrails, "maxChangePercent").Value.Value)
 }

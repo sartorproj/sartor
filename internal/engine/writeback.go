@@ -101,10 +101,16 @@ func (e *Engine) WriteBack(
 	}
 	if len(plan.Skipped) > 0 {
 		logger.Info("Not writing containers whose values must not be lowered", "skipped", plan.Skipped)
-		if len(plan.Updates) == 0 {
+		if len(plan.Updates) == 0 && !goesBack(tailoring, openChange(&tailoring.Status)) {
 			e.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped, skippedMessage(plan), logger)
 			return nil
 		}
+	}
+
+	if len(plan.Updates) == 0 && req.Autoscaler == nil {
+		e.withholdWriteBack(ctx, tailoring, atelier, live, ReasonWriteBackSkipped,
+			"Recommendations calculated, but nothing is written until the scaling targets are the same in Git and in the cluster", logger)
+		return nil
 	}
 
 	result, err := e.ApplyToGit(ctx, tailoring, atelier, req)
@@ -114,6 +120,11 @@ func (e *Engine) WriteBack(
 	if errors.Is(err, writeback.ErrOtherTarget) {
 		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionFalse, ReasonOtherTargetPullRequest,
 			"Recommendations calculated, but nothing written to Git: "+err.Error())
+		return nil
+	}
+	if errors.Is(err, writeback.ErrTargetEdited) {
+		e.withholdWriteBack(ctx, tailoring, atelier, live, ReasonScalingTargetEdited,
+			"Recommendations calculated, but nothing written to Git: "+err.Error(), logger)
 		return nil
 	}
 	if err != nil {
@@ -215,7 +226,10 @@ func (e *Engine) prepareWriteBack(
 		// Another provider can have an open one with the same number.
 		req.Change = nil
 	}
+	leaveWaiting(tailoring, &plan)
 	req.Updates = plan.Updates
+	req.Autoscaler = autoscalerEdit(tailoring, req.AutoscalerPath(), plan)
+	backInItsFile(tailoring, &req)
 	if err := req.CheckContainers(); err != nil {
 		return writeback.Request{}, writeback.Plan{}, err
 	}
@@ -365,20 +379,21 @@ func buildWriteBackRequest(
 		})
 	}
 	req := writeback.Request{
-		Provider:      string(gp.Type),
-		Repository:    repo,
-		BaseBranch:    base,
-		Branch:        branch,
-		Cluster:       cluster,
-		Path:          wb.Path,
-		Type:          wb.Type,
-		HelmValuePath: wb.HelmValuePath,
-		Flux:          wb.Flux,
-		Target:        writeback.Target{Kind: target.Kind, Name: target.Name, Namespace: ns},
-		Workload:      tailoring.TargetIdentity(),
-		Title:         title,
-		CommitMessage: title,
-		Labels:        labels,
+		Provider:       string(gp.Type),
+		Repository:     repo,
+		BaseBranch:     base,
+		Branch:         branch,
+		Cluster:        cluster,
+		Path:           wb.Path,
+		Type:           wb.Type,
+		HelmValuePath:  wb.HelmValuePath,
+		Flux:           wb.Flux,
+		AutoscalerFile: wb.Autoscaler,
+		Target:         writeback.Target{Kind: target.Kind, Name: target.Name, Namespace: ns},
+		Workload:       tailoring.TargetIdentity(),
+		Title:          title,
+		CommitMessage:  title,
+		Labels:         labels,
 	}
 	for _, c := range wb.Containers {
 		if req.ContainerPaths == nil {
@@ -401,7 +416,6 @@ func (e *Engine) WriteBackGuard(
 	if d, err := e.targetDefinition(tailoring.TargetIdentity()); err == nil && d != nil {
 		rails.RequireCPU()
 	}
-	params := profile.params
 
 	guard := writeback.Guard{
 		MinCPU:    rails.MinCPU,
@@ -409,9 +423,8 @@ func (e *Engine) WriteBackGuard(
 		MinMemory: rails.MinMemory,
 		MaxMemory: rails.MaxMemory,
 	}
-	if v, ok := params["maxChangePercent"].(float64); ok && v >= 0 {
-		guard.MaxChangePercent = v
-	}
+	limit := analysis.LimitChange(profile.params, nil, atelier)
+	guard.MaxChangePercent, guard.DefaultLimit = limit.Percent, !limit.Chosen()
 	if ex := tailoring.Status.LastAnalysis.Explanation; ex != nil {
 		guard.LimitRange = ex.LimitRange
 		guard.NoShrink = noShrink(ex)

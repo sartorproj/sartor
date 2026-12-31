@@ -27,11 +27,14 @@ import (
 	"github.com/stretchr/testify/require"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
+	"github.com/sartorproj/sartor/internal/gitops/writer"
 )
 
 // signalSamples answers the scaling signal queries of the fake backend.
@@ -165,17 +168,19 @@ func TestMetricsMode_VPASpikyWritesBounds(t *testing.T) {
 	assert.Contains(t, body, "maxAllowed.cpu 300m -> 1200m")
 }
 
-// TestScalingSettingsChangeNoValue: spec.autoscaling only changes what
-// status.scaling.conversion shows, not the recommendation and not what reaches
-// Git, also for a target with a fixed value.
-func TestScalingSettingsChangeNoValue(t *testing.T) {
+const scalerFile = "hpa.yaml"
+
+// TestScalingSettings has spec.autoscaling with a target of 80% of 250m, or with
+// one of 200m. By default it only changes what status.scaling.conversion shows.
+func TestScalingSettings(t *testing.T) {
 	percent := autoscalingv2.MetricTarget{Type: autoscalingv2.UtilizationMetricType, AverageUtilization: ptrTo(int32(80))}
 	for name, target := range map[string]autoscalingv2.MetricTarget{
 		"percentage":  percent,
 		"fixed value": {Type: autoscalingv2.AverageValueMetricType, AverageValue: q("200m")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			run := func(policy *autoscalingv1alpha1.AutoscalingPolicy) (status autoscalingv1alpha1.TailoringStatus, file, body string) {
+			shared := false
+			run := func(policy *autoscalingv1alpha1.AutoscalingPolicy, place *autoscalingv1alpha1.AutoscalerWriteBack) (status autoscalingv1alpha1.TailoringStatus, file, body string, git *fakegit.Provider) {
 				backend := goldenBackend(func(b *metricsBackend, _ *workloadSnapshot) {
 					b.signals = signalSamples(
 						map[string]float64{"p50": 0.15, "max": 0.2, "total_median": 0.45},
@@ -202,9 +207,18 @@ func TestScalingSettingsChangeNoValue(t *testing.T) {
 				}
 				tl := wbTailoring("150m")
 				tl.Status = autoscalingv1alpha1.TailoringStatus{}
-				tl.Spec.Autoscaling = policy
-				f := newWBFixture(t, true, wbAtelier(server.URL, wbControllerNS), tl, scaler,
+				tl.Spec.Autoscaling, tl.Spec.WriteBack.Autoscaler = policy, place
+				other := wbTailoring("150m")
+				other.Name, other.Spec.Target.Name, other.Spec.WriteBack = "other", "other", *tl.Spec.WriteBack.DeepCopy()
+				other.Spec.WriteBack.Path = "other.yaml"
+				if shared {
+					other.Status.Autoscalers = []autoscalingv1alpha1.DetectedAutoscaler{{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "api"}}
+				}
+				atelier := wbAtelier(server.URL, wbControllerNS)
+				atelier.Spec.PRSettings.MinChangePercent = ptrTo(int32(10))
+				f := newWBFixture(t, true, atelier, tl, other, scaler,
 					policyDeployment(corev1.PodSpec{Containers: []corev1.Container{container("app", res("250m", "512Mi"), res("1", "1Gi"))}}))
+				f.git.SetFile("main", scalerFile, scalerManifest)
 				f.reconciler.now = func() time.Time { return goldenNow }
 				f.reconciler.jitter = func(*autoscalingv1alpha1.Tailoring) float64 { return 0 }
 				key := client.ObjectKeyFromObject(tl)
@@ -214,35 +228,86 @@ func TestScalingSettingsChangeNoValue(t *testing.T) {
 				require.NoError(t, f.client.Get(context.Background(), key, got))
 				require.Equal(t, 1, got.Status.PRNumber, "%+v", got.Status.Conditions)
 				file, _ = f.git.File(got.Status.BranchName, wbValuesPath)
-				return got.Status, file, f.git.Body(got.Status.PRNumber)
+				return got.Status, file, f.git.Body(got.Status.PRNumber), f.git
 			}
 
-			status, file, body := run(nil)
-			require.NotNil(t, status.Scaling.Conversion)
+			const (
+				keep, convert       = autoscalingv1alpha1.UtilizationTargetsKeep, autoscalingv1alpha1.UtilizationTargetsConvert
+				scalingPoint, usage = autoscalingv1alpha1.CPURequestFloorScalingPoint, autoscalingv1alpha1.CPURequestFloorUsage
+			)
+			fixed := target != percent
+			inFile := &autoscalingv1alpha1.AutoscalerWriteBack{Path: scalerFile}
+			status, file, body, _ := run(nil, nil)
 			shown := status.Scaling.Conversion
+			require.NotNil(t, shown)
 			assert.Empty(t, shown.Message)
-			if target == percent {
+			if !fixed {
 				assert.Equal(t, autoscalingv1alpha1.TargetConvertible, shown.Targets[0].State, shown.Targets[0].Message)
 				assert.Equal(t, "200m", shown.Containers[0].Recommended.Requests.CPU.String())
 			}
-			assert.NotEqual(t, "200m", status.LastAnalysis.Containers[0].Recommended.Requests.CPU.String())
+			recommended := status.LastAnalysis.Containers[0].Recommended.Requests.CPU
+			assert.Negative(t, recommended.Cmp(resource.MustParse("200m")))
 
-			for _, p := range []autoscalingv1alpha1.AutoscalingPolicy{
-				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsKeep},
-				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsConvert},
-				{CPURequestFloor: autoscalingv1alpha1.CPURequestFloorScalingPoint},
-				{UtilizationTargets: autoscalingv1alpha1.UtilizationTargetsConvert, CPURequestFloor: autoscalingv1alpha1.CPURequestFloorUsage},
-			} {
-				s, f, b := run(&p)
-				assert.Equal(t, file, f, "%+v", p)
-				assert.Equal(t, body, b, "%+v", p)
-				assert.Equal(t, status.LastAnalysis.Containers, s.LastAnalysis.Containers, "%+v", p)
-				if p.UtilizationTargets != autoscalingv1alpha1.UtilizationTargetsKeep {
-					assert.Contains(t, s.Scaling.Conversion.Message, "This version only shows", "%+v", p)
+			same := func(p autoscalingv1alpha1.AutoscalingPolicy, place *autoscalingv1alpha1.AutoscalerWriteBack) *autoscalingv1alpha1.TargetConversion {
+				t.Helper()
+				s, f, b, git := run(&p, place)
+				assert.Equal(t, file, f)
+				assert.Equal(t, body, b)
+				assert.Equal(t, status.LastAnalysis.Containers, s.LastAnalysis.Containers)
+				hpa, _ := git.File(s.BranchName, scalerFile)
+				assert.Equal(t, scalerManifest, hpa)
+				return s.Scaling.Conversion
+			}
+			same(autoscalingv1alpha1.AutoscalingPolicy{UtilizationTargets: keep}, inFile)
+			same(autoscalingv1alpha1.AutoscalingPolicy{UtilizationTargets: convert, CPURequestFloor: usage}, nil)
+			if !fixed {
+				same(autoscalingv1alpha1.AutoscalingPolicy{CPURequestFloor: scalingPoint}, inFile)
+				got := same(autoscalingv1alpha1.AutoscalingPolicy{UtilizationTargets: convert}, nil).Targets[0]
+				assert.Equal(t, autoscalingv1alpha1.TargetNotConvertible, got.State)
+				assert.Equal(t, writer.ReasonAutoscalerNotInGit, got.Reason)
+				assert.NotEmpty(t, got.Message)
+
+				shared = true
+				got = same(autoscalingv1alpha1.AutoscalingPolicy{UtilizationTargets: convert}, inFile).Targets[0]
+				assert.Equal(t, writer.ReasonSharedFile, got.Reason)
+				assert.Contains(t, got.Message, "/other")
+				shared = false
+			}
+
+			for _, p := range []autoscalingv1alpha1.AutoscalingPolicy{{UtilizationTargets: convert}, {CPURequestFloor: scalingPoint}} {
+				if !fixed && p.UtilizationTargets != convert {
+					continue
 				}
-				s.Scaling.Conversion = shown
-				assert.Equal(t, status.Scaling, s.Scaling, "%+v", p)
+				s, f, b, git := run(&p, inFile)
+				assert.Equal(t, "200m", s.LastAnalysis.Containers[0].Recommended.Requests.CPU.String(), "%+v", p)
+				assert.Contains(t, f, "cpu: 200m")
+				hpa, _ := git.File(s.BranchName, scalerFile)
+				if fixed {
+					assert.Equal(t, autoscalingv1alpha1.TargetFixed, s.Scaling.Conversion.Targets[0].State)
+					assert.Equal(t, scalerManifest, hpa)
+					assert.Nil(t, s.Changes[0].Autoscaling)
+					continue
+				}
+				assert.Equal(t, autoscalingv1alpha1.TargetConverted, s.Scaling.Conversion.Targets[0].State)
+				assert.Contains(t, hpa, "averageValue: 200m")
+				assert.Contains(t, b, scalerFile)
+				assert.Equal(t, 1, git.Commits())
+				require.NotNil(t, s.Changes[0].Autoscaling)
+				assert.Equal(t, scalerFile, s.Changes[0].Autoscaling.Path)
 			}
 		})
 	}
 }
+
+const scalerManifest = `apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: api}
+spec:
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 80
+`

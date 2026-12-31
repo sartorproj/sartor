@@ -551,9 +551,9 @@ func TestMCP_ApplyRecommendations_DryRunWritesNothing(t *testing.T) {
 			assert.Equal(t, service.ResultPlanned, w.Result)
 			assert.Empty(t, w.PullRequest)
 			assert.Equal(t, []service.ResourceChange{
-				{Container: "app", Field: "requests", Resource: "cpu", From: "500m", To: "200m"},
+				{Container: "app", Field: "requests", Resource: "cpu", From: "500m", To: "250m"},
 				{Container: "app", Field: "requests", Resource: "memory", From: "512Mi", To: "256Mi"},
-				{Container: "app", Field: "limits", Resource: "cpu", From: "1", To: "400m"},
+				{Container: "app", Field: "limits", Resource: "cpu", From: "1", To: "500m"},
 				{Container: "app", Field: "limits", Resource: "memory", From: "1Gi", To: "512Mi"},
 			}, w.Changes)
 		}
@@ -583,7 +583,7 @@ func TestMCP_ApplyRecommendations_AcrossClusters(t *testing.T) {
 
 		content, ok := env.git.File(w.PullRequest.Branch, recPath(recClusters[i], "web"))
 		require.True(t, ok)
-		assert.Contains(t, content, "cpu: 200m")
+		assert.Contains(t, content, "cpu: 250m")
 		assert.Contains(t, content, "memory: 256Mi")
 		base, _ := env.git.File("main", recPath(recClusters[i], "web"))
 		assert.Equal(t, recManifest("web"), base, "the base branch is never written")
@@ -779,7 +779,7 @@ func TestMCP_ApplyRecommendations_HelmNeedsOneContainer(t *testing.T) {
 				}
 				require.Equal(t, service.ResultApplied, got.Workloads[0].Result, got.Workloads[0].Message)
 				content, _ := env.git.File(got.Workloads[0].PullRequest.Branch, tl.Spec.WriteBack.Path)
-				assert.Contains(t, content, "cpu: 200m")
+				assert.Contains(t, content, "cpu: 250m")
 			})
 		}
 	}

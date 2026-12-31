@@ -304,21 +304,25 @@ func autoscalingOf(t *autoscalingv1alpha1.Tailoring, prices service.SavingsPrici
 		UtilizationTargets: c.UtilizationTargets, CPURequestFloor: c.CPURequestFloor, Message: optional(c.Message),
 		Targets: make([]AutoscalingTarget, 0, len(c.Targets)), Containers: filled(c.Containers),
 	}
-	for _, t := range c.Targets {
-		target := AutoscalingTarget{
-			Autoscaler: AutoscalerRef{Kind: string(t.Kind), Name: t.Name},
-			Resource:   AutoscalingTargetResource(t.Resource), Container: optional(t.Container),
-			Before: t.Before, After: t.After, State: AutoscalingTargetState(t.State), Reason: optional(t.Reason), Message: optional(t.Message),
-		}
-		if t.RequestBase != nil {
-			target.RequestBase = new(t.RequestBase.String())
-		}
-		out.Targets = append(out.Targets, target)
+	for i := range c.Targets {
+		out.Targets = append(out.Targets, targetOf(&c.Targets[i]))
 	}
 	if s := service.ConversionSavingsOf(t, prices); s != nil {
 		out.Savings = &AutoscalingSavings{Replicas: s.Replicas, CPUCores: s.CPUCores, MemoryGiB: s.MemoryGiB, Cost: s.Cost}
 	}
 	return out
+}
+
+func targetOf(t *autoscalingv1alpha1.ConversionTarget) AutoscalingTarget {
+	target := AutoscalingTarget{
+		Autoscaler: AutoscalerRef{Kind: string(t.Kind), Name: t.Name},
+		Resource:   AutoscalingTargetResource(t.Resource), Container: optional(t.Container),
+		Before: t.Before, After: t.After, State: AutoscalingTargetState(t.State), Reason: optional(t.Reason), Message: optional(t.Message),
+	}
+	if t.RequestBase != nil {
+		target.RequestBase = new(t.RequestBase.String())
+	}
+	return target
 }
 
 func stateOf(status, reason, message string) *State {

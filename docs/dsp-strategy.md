@@ -83,7 +83,7 @@ A Go caller also finds it in the recommendation metadata (`cpu_fallback`, `memor
 | `maxNumOfSpectrumItems` | int | 20 | `fft` only: maximum number of frequencies to keep, 0 to 100 |
 | `requestsBufferPercent` | float64 | by intent (20) | Buffer on requests when falling back to percentiles |
 | `limitsBufferPercent` | float64 | by intent (30) | Buffer on limits when falling back to percentiles |
-| `maxChangePercent` | float64 | by intent (50) | Maximum change per recommendation, predicted or not; 100 or more disables the limit |
+| `maxChangePercent` | float64 | by intent (50) | Maximum change per recommendation, predicted or not, up and down; [100 or more is no limit](configuration.md#how-far-one-change-goes) |
 | `enablePeakDetection` | bool | false | Counts the peaks of the history in the metadata (`cpu_peaks`); does not change the recommendation |
 | `enableNormalization` | bool | false | Accepted but has no effect: normalized usage has no unit, so it cannot be recommended |
 

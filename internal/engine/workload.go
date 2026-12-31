@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -179,7 +180,7 @@ func (e *Engine) setScalingPointCondition(
 		}
 	}
 	aligned := alignedResources(t)
-	changed := writeback.WithoutResources(writeback.ChangedRequests(updates, cur), aligned)
+	changed := writeback.WithoutResources(writeback.ChangedRequests(updates, cur), slices.Concat(aligned, convertedResources(t)))
 	shifted := writeback.ShiftedHPAs(t.Status.Autoscalers, changed, keptBy)
 	sized := "The " + strings.Join(aligned, "/") + " requests are sized so the HPA Utilization target matches the typical per-pod usage at the typical replica count"
 	moves := writeback.AlignedShift(aligned, updates, cur)

@@ -198,7 +198,7 @@ func hasSignificantChange(current, recommended *resource.Quantity, minChangePerc
 	}
 
 	changePercent := ((recommendedValue - currentValue) / currentValue) * 100
-	return abs(changePercent) >= float64(minChangePercent)
+	return abs(changePercent)+1e-9 >= float64(minChangePercent)
 }
 
 func abs(x float64) float64 {

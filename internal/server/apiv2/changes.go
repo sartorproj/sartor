@@ -234,7 +234,7 @@ func (h *handler) GetChange(ctx context.Context, r GetChangeRequestObject) (GetC
 		ID: c.ID, Workload: c.Workload, Tailoring: c.Tailoring, Phase: c.Phase, Message: c.Message, WaitingFor: c.WaitingFor, RequestedBy: c.RequestedBy,
 		Provider: c.Provider, Number: c.Number, URL: c.URL, State: c.State, CreatedAt: c.CreatedAt, MergedAt: c.MergedAt,
 		MergeCommit: c.MergeCommit, RolledOutAt: c.RolledOutAt, Replicas: c.Replicas, PodSecondsPerDay: c.PodSecondsPerDay,
-		Before: c.Before, Written: c.Written, Verification: c.Verification, Events: eventsOf(changes[0], proposed, turns),
+		Before: c.Before, Written: c.Written, Autoscaling: c.Autoscaling, Verification: c.Verification, Events: eventsOf(changes[0], proposed, turns),
 	}, nil
 }
 
@@ -297,6 +297,12 @@ func (h *handler) changeOf(c history.Change) Change {
 	}
 	if !c.Proposed && c.Withdrawn == nil {
 		change.Number, change.URL, change.State = &r.PRNumber, optional(r.PRUrl), new(ChangeState(r.State))
+	}
+	if a := r.Autoscaling; a != nil {
+		change.Autoscaling = &ChangeAutoscaling{Path: a.Path, Targets: make([]AutoscalingTarget, 0, len(a.Targets)), LiveAt: timeOf(a.LiveAt)}
+		for i := range a.Targets {
+			change.Autoscaling.Targets = append(change.Autoscaling.Targets, targetOf(&a.Targets[i]))
+		}
 	}
 	if w := c.Withdrawn; w != nil {
 		change.Message = optional(w.Reason)
