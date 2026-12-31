@@ -156,17 +156,15 @@ func fetchAWSNodes(ctx context.Context) ([]regionPrices, error) { return fetchAW
 // azureNodeSizes selects the machine sizes, not dedicated hosts. Without what
 // azureOnDemandLinux drops, there are several times fewer pages.
 const azureNodeSizes = "startswith(armSkuName, 'Standard_') and contains(skuName, 'Spot') eq false and " +
-	"contains(skuName, 'Low Priority') eq false and contains(productName, 'Windows') eq false"
+	"contains(skuName, 'Low Priority') eq false and contains(productName, 'Windows') eq false and " +
+	"contains(productName, 'CloudServices') eq false"
 
 func fetchAzureNodes(ctx context.Context) ([]regionPrices, error) {
 	items, err := fetchAzureItems(ctx, azureNodeSizes)
 	if err != nil {
 		return nil, err
 	}
-	current, err := currentAzure(items, func(i azureItem) bool {
-		return i.RetailPrice > 0 && strings.HasPrefix(i.ArmSkuName, "Standard_") &&
-			!strings.Contains(i.ProductName, "Cloud Services") && !strings.Contains(i.ProductName, "Dedicated Host")
-	}, time.Now())
+	current, err := currentAzure(items, azureNode, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +177,14 @@ func fetchAzureNodes(ctx context.Context) ([]regionPrices, error) {
 		out = append(out, regionPrices{region: region, source: azureURL(azureNodeSizes, region), machines: machines})
 	}
 	return out, nil
+}
+
+// azureNode leaves out what isn't a virtual machine of its own. "Easv5 Series
+// CloudServices" has the machine types of the series, at the price of Windows.
+func azureNode(i azureItem) bool {
+	product := strings.ReplaceAll(i.ProductName, " ", "")
+	return i.RetailPrice > 0 && strings.HasPrefix(i.ArmSkuName, "Standard_") &&
+		!strings.Contains(product, "CloudServices") && !strings.Contains(product, "DedicatedHost")
 }
 
 func fetchGCPNodes(ctx context.Context) ([]regionPrices, error) {

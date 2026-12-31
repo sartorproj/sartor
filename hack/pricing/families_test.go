@@ -76,3 +76,22 @@ func TestParseGCPNodeTable(t *testing.T) {
 		machines: []machine{{Type: "n4-standard-4", PerHour: 0.2}, {Type: "n1-standard-96", PerHour: 4.5}},
 	}}, got)
 }
+
+func TestAzureNode(t *testing.T) {
+	const usual, size = "Virtual Machines Easv5 Series", "Standard_E4as_v5"
+	for _, tt := range []struct {
+		product, size string
+		price         float64
+		want          bool
+	}{
+		{usual, size, 1, true},
+		{usual, size, 0, false},
+		{usual, "Easv5_Type1", 1, false},
+		{"Easv5 Series CloudServices", size, 1, false},
+		{"Dv3 Series Cloud Services", size, 1, false},
+		{"Dasv5 Series Dedicated Host", size, 1, false},
+	} {
+		item := azureItem{ProductName: tt.product, ArmSkuName: tt.size, RetailPrice: tt.price}
+		assert.Equal(t, tt.want, azureNode(item), tt)
+	}
+}

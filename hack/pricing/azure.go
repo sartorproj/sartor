@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -125,6 +126,7 @@ type azureKey struct{ region, sku string }
 // items keep selects.
 func currentAzure(items []azureItem, keep func(azureItem) bool, now time.Time) (map[azureKey]azureItem, error) {
 	current := map[azureKey]azureItem{}
+	var several []error
 	for _, item := range items {
 		if !keep(item) || !azureOnDemandLinux(item) || item.EffectiveStartDate.After(now) {
 			continue
@@ -133,12 +135,12 @@ func currentAzure(items []azureItem, keep func(azureItem) bool, now time.Time) (
 		old, ok := current[k]
 		switch {
 		case ok && old.EffectiveStartDate.Equal(item.EffectiveStartDate) && old.RetailPrice != item.RetailPrice:
-			return nil, fmt.Errorf("several pay-as-you-go prices for %s in %s", k.sku, k.region)
+			several = append(several, fmt.Errorf("several pay-as-you-go prices for %s in %s", k.sku, k.region))
 		case !ok || item.EffectiveStartDate.After(old.EffectiveStartDate):
 			current[k] = item
 		}
 	}
-	return current, nil
+	return current, errors.Join(several...)
 }
 
 // parseAzure keeps the pay-as-you-go Linux price of each machine type and
@@ -178,6 +180,7 @@ func azureOnDemandLinux(item azureItem) bool {
 		item.UnitOfMeasure == "1 Hour" &&
 		item.ArmRegionName != "" &&
 		!strings.Contains(item.ProductName, "Windows") &&
+		!strings.HasSuffix(item.ProductName, " Win") &&
 		!strings.Contains(item.SkuName, "Spot") &&
 		!strings.Contains(item.SkuName, "Low Priority")
 }

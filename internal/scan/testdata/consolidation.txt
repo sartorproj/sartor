@@ -1,6 +1,6 @@
 Nodes that can't be removed
 
-Savings      $300 per month once 2 nodes can be removed
+Savings      $294 per month once 2 nodes can be removed
 Nodes        4, of which 2 are held
 Autoscalers  Karpenter 1.14.0 (3 nodes)
 Prices       list prices as of 2026-12-31
@@ -10,8 +10,8 @@ The amounts are list prices of whole nodes. They can be about the same resources
 What keeps them
 
 OBJECT                 BLOCKER         AUTOSCALER  NODES  SAVED PER MONTH  WITH ALL FIXED  WHY NOT MORE
-shop/Deployment/app-0  do-not-disrupt  Karpenter   1      $150             $150            -
-shop/Deployment/app-1  do-not-disrupt  Karpenter   1      $150             $150            -
+shop/Deployment/app-0  do-not-disrupt  Karpenter   1      $147             $147            -
+shop/Deployment/app-1  do-not-disrupt  Karpenter   1      $147             $147            -
 
 Notes about nodes
 
