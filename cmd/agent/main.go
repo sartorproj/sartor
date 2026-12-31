@@ -70,16 +70,16 @@ func init() {
 
 // flags are the settings of the agent.
 type flags struct {
-	servers, caHash, caHashFile          string
-	tokenFile, serverCAFile              string
-	identitySecret, targetKinds          string
-	prometheusURL, prometheusCredentials string
-	clickhouseConfig, clickhouseCreds    string
-	prometheusInsecure, oomPatching      bool
-	collectNodes, collectKargo           bool
-	recordChanges, recordConfig          bool
-	podLogs                              bool
-	podLogNamespaces                     string
+	servers, caHash, caHashFile                  string
+	tokenFile, serverCAFile                      string
+	identitySecret, targetKinds                  string
+	prometheusURL, prometheusCredentials         string
+	clickhouseConfig, clickhouseCreds            string
+	prometheusInsecure, oomPatching              bool
+	collectNodes, measurePodStarts, collectKargo bool
+	recordChanges, recordConfig                  bool
+	podLogs                                      bool
+	podLogNamespaces                             string
 	// logNamespaces are those of podLogNamespaces, once options has checked it.
 	logNamespaces          []string
 	metricsAddr, probeAddr string
@@ -123,15 +123,18 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.collectNodes, "collect-nodes", false,
 		"If set, send the nodes, the pods with what decides where they can run, disruption budgets, volumes and "+
 			"the settings of the node autoscaler every 10 minutes. Requires the permissions in nodes_role.yaml.")
+	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
+		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
+			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
+	fs.BoolVar(&f.collectKargo, "collect-kargo", false,
+		"If set, send the stages and promotions of Kargo in this cluster, without the configuration of their steps. "+
+			"Requires the permissions in kargo_role.yaml.")
 	fs.BoolVar(&f.recordChanges, "record-changes", false,
 		"If set, record rollouts, changed settings of workloads and autoscalers, warnings of Kubernetes and what happens to "+
 			"nodes, and send it. Requires the permissions in recorder_role.yaml.")
 	fs.BoolVar(&f.recordConfig, "record-config", false,
 		"If set, also record which keys of ConfigMaps change, never their values. Requires --record-changes and "+
 			"the permissions in config_role.yaml.")
-	fs.BoolVar(&f.collectKargo, "collect-kargo", false,
-		"If set, send the stages and promotions of Kargo in this cluster, without the configuration of their steps. "+
-			"Requires the permissions in kargo_role.yaml.")
 	fs.BoolVar(&f.podLogs, "allow-pod-logs", false,
 		"If set, the server can read the last lines of the pods that an alert is about. What looks like a credential or "+
 			"like personal data is removed first, but nothing finds all of it. Requires the permissions in logs_role.yaml.")
@@ -189,6 +192,9 @@ func (f *flags) options() (agent.Options, error) {
 		return o, fmt.Errorf("--%s: %w", targetkind.ConfigFlag, err)
 	}
 	o.Collectors = collect.All(kinds)
+	if f.measurePodStarts {
+		o.Collectors = append(o.Collectors, collect.StartsOf(o.Collectors))
+	}
 	if f.collectKargo {
 		o.Collectors = append(o.Collectors, collect.Kargo()...)
 	}

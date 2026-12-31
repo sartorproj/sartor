@@ -110,4 +110,24 @@ const (
 	// ReasonTokenExpiresSoon is the reason of a working Git connection whose
 	// token has to be replaced soon.
 	ReasonTokenExpiresSoon = "TokenExpiresSoon"
+
+	// ReasonConnectionFailed is the reason of a connection that doesn't work for a reason
+	// without a name.
+	ReasonConnectionFailed = "ConnectionFailed"
+
+	// The next ones are only used by a server that checks Git itself.
+
+	// ReasonTokenExpired and ReasonTokenRefused are the reasons of credentials that don't
+	// work anymore. Not every provider says which of the two it is.
+	ReasonTokenExpired = "TokenExpired"
+	ReasonTokenRefused = "TokenRefused"
+	// ReasonTokenNotAllowed is the reason of credentials that can't open pull requests anywhere.
+	ReasonTokenNotAllowed = "TokenNotAllowed"
+	// ReasonRepositoryNotAllowed is the reason of a working connection that can't be used
+	// for some repositories.
+	ReasonRepositoryNotAllowed = "RepositoryNotAllowed"
+	// ReasonUnreachable is the reason of a provider that doesn't answer or has a problem.
+	ReasonUnreachable = "Unreachable"
+	// ReasonWriteBackDisabled is that of a server that opens no pull requests.
+	ReasonWriteBackDisabled = "WriteBackDisabled"
 )

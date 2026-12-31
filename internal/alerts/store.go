@@ -37,6 +37,11 @@ import (
 // and not a second attempt.
 const repeatAfter = time.Minute
 
+// lateFor is how long after an end a delivery from before it can still be on its way.
+// It is shorter than the time that Alertmanager waits before it sends a new group,
+// because the same alert can really fire again after that.
+const lateFor = 15 * time.Second
+
 // placed is a signal and what it is about.
 type placed struct {
 	integration.Signal
@@ -106,6 +111,10 @@ type update struct {
 	// so recently that they can fire again.
 	open, recent map[string]*alert
 	touched      map[string]bool
+	// moved are those that fire and are from a cluster now that they weren't from before.
+	moved map[string]bool
+	// about is what those are about that relocate changes.
+	about map[string]about
 	// opened is how many fire, or -1 before they were counted.
 	opened int
 }
@@ -119,7 +128,7 @@ type alert struct {
 func (a *Alerts) begin(ctx context.Context, tx pgx.Tx, receiver string) (*update, error) {
 	u := &update{
 		Alerts: a, tx: tx, receiver: receiver, opened: -1,
-		alerts: map[string]*alert{}, open: map[string]*alert{}, recent: map[string]*alert{}, touched: map[string]bool{},
+		alerts: map[string]*alert{}, open: map[string]*alert{}, recent: map[string]*alert{}, touched: map[string]bool{}, moved: map[string]bool{}, about: map[string]about{},
 	}
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('alerts of ' || $1, 0))", receiver); err != nil {
 		return nil, err
@@ -160,15 +169,15 @@ type previous struct {
 	state         string
 	stateAt, ends *time.Time
 	lastSeen      time.Time
-	// What isn't known about the alert.
-	noCluster, noWorkload bool
+	about         about
 }
 
-// moved tells whether a signal that was over fires for another workload than its alert is
-// about. The alert can have got its workload from others in the meantime.
+// moved tells whether a signal that was over fires, and isn't about the same as its alert.
+// The alert can have got its cluster and workload from others in the meantime, and then
+// what isn't known about this one matters just as well: it can be from elsewhere.
 func (p previous) moved(s placed) bool {
 	return p.alert != nil && p.state != string(integration.Firing) && s.State == integration.Firing &&
-		s.workload.Name != "" && p.alert.key[halfKey:] != placeKey(s.place)
+		p.alert.key[halfKey:] != placeKey(s.place)
 }
 
 // apply changes alerts by what the signals say. There is at most one of each fingerprint.
@@ -184,7 +193,8 @@ func (u *update) apply(ctx context.Context, signals []placed) error {
 	for _, s := range signals {
 		p := before[s.Fingerprint]
 		if p.alert != nil && (p.alert.ended == nil || u.canReopen(p.alert)) && s.State == integration.Firing &&
-			s.better(p.noCluster, p.noWorkload) && !u.outdated(s.Signal, p) {
+			s.better(p.about, p.state == string(integration.Firing)) && !u.outdated(s.Signal, p) {
+			u.about[p.alert.id] = p.about
 			better[p.alert.id] = append(better[p.alert.id], s)
 		}
 	}
@@ -236,7 +246,7 @@ func (u *update) load(ctx context.Context, signals []placed) (map[string]previou
 	}
 	before := map[string]previous{}
 	rows, err := u.tx.Query(ctx, `SELECT DISTINCT ON (s.fingerprint) s.fingerprint, s.state, s.state_at, s.ends_at, s.last_seen_at, a.id, a.group_key, a.ended_at,
-			a.cluster_id IS NULL, a.name = ''
+			coalesce(a.cluster_id, 0), a.namespace, a.api_group, a.kind, a.name
 		FROM alert_signals s JOIN alerts a ON a.id = s.alert_id
 		WHERE a.receiver = $1 AND s.fingerprint = ANY($2)
 		ORDER BY s.fingerprint, s.state = 'firing' DESC, s.last_seen_at DESC, a.ended_at IS NULL DESC, a.ended_at DESC, a.id`, u.receiver, fingerprints)
@@ -247,7 +257,7 @@ func (u *update) load(ctx context.Context, signals []placed) (map[string]previou
 	var key []byte
 	var ended *time.Time
 	var p previous
-	_, err = pgx.ForEachRow(rows, []any{&fingerprint, &p.state, &p.stateAt, &p.ends, &p.lastSeen, &id, &key, &ended, &p.noCluster, &p.noWorkload}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&fingerprint, &p.state, &p.stateAt, &p.ends, &p.lastSeen, &id, &key, &ended, &p.about.cluster, &p.about.workload.Namespace, &p.about.workload.Group, &p.about.workload.Kind, &p.about.workload.Name}, func() error {
 		p.alert = u.known(id, string(key), ended)
 		keys = append(keys, []byte(p.alert.key))
 		before[fingerprint] = p
@@ -312,7 +322,7 @@ func (u *update) outdated(s integration.Signal, p previous) bool {
 	// It only says since when it fires, and that is before the end that is known. Either it
 	// was on its way for long, or some part of the service doesn't know of the end. Only
 	// that part repeats it.
-	return !s.StartsAt.After(*p.ends) && u.now.Sub(p.lastSeen) < repeatAfter
+	return !s.StartsAt.After(*p.ends) && u.now.Sub(p.lastSeen) < lateFor
 }
 
 // alertOf returns the alert that a signal belongs to, or nil if there are too many.
@@ -334,25 +344,21 @@ func (u *update) alertOf(ctx context.Context, s placed, p previous, changes *pgx
 // alertFor returns the alert with a key for a signal, or nil if there are too many.
 func (u *update) alertFor(ctx context.Context, key string, s placed, changes *pgx.Batch) (*alert, error) {
 	existing := cmp.Or(u.open[key], u.recent[key])
-	if existing != nil {
-		if s.State == integration.Firing && existing.ended != nil {
-			existing.ended, u.open[key] = nil, existing
-			if u.opened >= 0 {
-				u.opened++
-			}
-		}
+	if existing != nil && (existing.ended == nil || s.State != integration.Firing) {
 		return existing, nil
 	}
-	if u.opened < 0 {
-		if err := u.tx.QueryRow(ctx, "SELECT count(*) FROM alerts WHERE receiver = $1 AND ended_at IS NULL", u.receiver).Scan(&u.opened); err != nil {
-			return nil, err
-		}
+	if err := u.countOpen(ctx); err != nil {
+		return nil, err
 	}
 	if s.State == integration.Firing {
 		if u.opened >= maxOpen {
 			return nil, nil
 		}
 		u.opened++
+	}
+	if existing != nil {
+		existing.ended, u.open[key] = nil, existing
+		return existing, nil
 	}
 	a := &alert{id: "alt_" + strings.ToLower(rand.Text()), key: key}
 	opened := u.now
@@ -374,6 +380,14 @@ func (u *update) alertFor(ctx context.Context, key string, s placed, changes *pg
 		a.id, u.receiver, []byte(key), s.cluster, s.workload.Namespace, s.workload.Group, s.workload.Kind, s.workload.Name, s.unmatched,
 		s.Severity, s.Title, opened, u.now)
 	return a, nil
+}
+
+// countOpen makes sure that opened is known.
+func (u *update) countOpen(ctx context.Context) error {
+	if u.opened >= 0 {
+		return nil
+	}
+	return u.tx.QueryRow(ctx, "SELECT count(*) FROM alerts WHERE receiver = $1 AND ended_at IS NULL", u.receiver).Scan(&u.opened)
 }
 
 func (u *update) save(changes *pgx.Batch, a *alert, s integration.Signal) error {
@@ -457,18 +471,14 @@ func (u *update) finish(ctx context.Context) error {
 	var o audit.Object
 	var fired, ended bool
 	_, err = pgx.ForEachRow(rows, []any{&id, &state, &title, &severity, &generation, &o.Cluster, &o.Namespace, &o.Group, &o.Kind, &o.Name, &fired, &ended}, func() error {
-		if !fired && !ended {
-			return nil
-		}
 		o.Type, o.ID = audit.TypeAlert, id
-		e := audit.Event{
-			Actor: actor.Actor{Kind: actor.System, Name: "sartor", Origin: actor.OriginAPI}, Action: audit.AlertFired, Object: o, Result: audit.Succeeded,
-			Details: map[string]any{"receiver": u.receiver, "title": title, "severity": severity, "state": state, "generation": generation},
+		if fired || u.moved[id] {
+			events = append(events, u.event(audit.AlertFired, o, title, severity, string(integration.Firing), generation))
 		}
 		if ended {
-			e.Action = audit.AlertResolved
+			events = append(events, u.event(audit.AlertResolved, o, title, severity, state, generation))
 		}
-		events = append(events, e)
+		delete(u.moved, id)
 		return nil
 	})
 	if err != nil {
@@ -480,6 +490,28 @@ func (u *update) finish(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (u *update) event(action audit.Action, o audit.Object, title, severity, state string, generation int) audit.Event {
+	return audit.Event{
+		Actor: actor.Actor{Kind: actor.System, Name: "sartor", Origin: actor.OriginAPI}, Action: action, Object: o, Result: audit.Succeeded,
+		Details: map[string]any{"receiver": u.receiver, "title": title, "severity": severity, "state": state, "generation": generation},
+	}
+}
+
+// left records that a cluster has nothing to do with an alert any more. For it, that is the
+// end.
+func (u *update) left(ctx context.Context, id string) error {
+	o := audit.Object{Type: audit.TypeAlert, ID: id}
+	var title, severity string
+	var generation int
+	err := u.tx.QueryRow(ctx, `SELECT c.name, a.namespace, a.api_group, a.kind, a.name, a.title, a.severity, a.generation
+		FROM alerts a JOIN clusters c ON c.id = a.cluster_id WHERE a.id = $1`, id).
+		Scan(&o.Cluster, &o.Namespace, &o.Group, &o.Kind, &o.Name, &title, &severity, &generation)
+	if err != nil {
+		return err
+	}
+	return audit.Record(ctx, u.tx, u.event(audit.AlertResolved, o, title, severity, "lost", generation))
 }
 
 // groupKey is the same for signals that belong together.

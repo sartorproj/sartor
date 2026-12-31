@@ -17,8 +17,10 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -33,6 +35,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/service"
 )
 
 // guarded adds a guard for container api to the last analysis.
@@ -203,7 +206,7 @@ func TestReconcile_CorrectsTheOpenPullRequestDuringTheCooldown(t *testing.T) {
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionTrue, ready.Status)
 	assert.Equal(t, "CooldownActive", ready.Reason)
-	assert.Contains(t, ready.Message, "Pull request #1 was corrected: it no longer lowers the memory limit of container app from 1Gi to 512Mi")
+	assert.Contains(t, ready.Message, "Pull request #1 was updated, because the workload needs more now: it raises the memory limit of container app from 512Mi to 1Gi")
 	assert.Contains(t, ready.Message, "because the container was OOM-killed")
 	assert.True(t, before.Status.LastPRUpdateTime.Equal(tl.Status.LastPRUpdateTime), "the cooldown is not started again")
 
@@ -214,7 +217,7 @@ func TestReconcile_CorrectsTheOpenPullRequestDuringTheCooldown(t *testing.T) {
 	assert.Equal(t, "1Gi", now.Limits.Memory.String())
 	assert.Equal(t, was.Requests.CPU.String(), now.Requests.CPU.String(), "the container was not throttled")
 	assert.Equal(t, before.Status.Changes[0].Before, tl.Status.Changes[0].Before)
-	assert.Contains(t, fx.git.Body(1), "no longer lowers")
+	assert.Contains(t, fx.git.Body(1), "**Raised, because the workload needs more now")
 	assert.Contains(t, fx.git.Body(1), "| Memory | 1Gi | 1Gi | 0.0% |")
 
 	calls := len(fx.git.Calls)
@@ -253,7 +256,7 @@ func TestReconcile_ReportsAnOpenPullRequestItCannotCorrect(t *testing.T) {
 		assert.Equal(t, commits, fx.git.Commits())
 		after, _ := fx.git.File("sartor/apps/web", mmPath)
 		assert.Equal(t, edited, after)
-		assert.Contains(t, condition(tl, ConditionTypeReady).Message, "Check pull request #1 before merging it: it lowers the memory")
+		assert.Contains(t, condition(tl, ConditionTypeReady).Message, "Check pull request #1 before merging it: it sets the memory limit of container app to 300Mi, but 1Gi is recommended, because the container was OOM-killed")
 	})
 
 	t.Run("Git fails", func(t *testing.T) {
@@ -290,6 +293,167 @@ func TestReconcile_LeavesTheOpenPullRequestAlone(t *testing.T) {
 			require.NoError(t, fx.client.Update(fx.ctx, tl))
 			tl.Status = *status
 			require.NoError(t, fx.client.Status().Update(fx.ctx, tl))
+			calls := len(fx.git.Calls)
+			fx.reconcile(t, "web")
+			assert.Len(t, fx.git.Calls, calls)
+		})
+	}
+}
+
+// openTooLow opens a pull request that halves the memory request of now, in Mi, and
+// lets the workload use more then. The next analysis is during the cooldown.
+func openTooLow(t *testing.T, now int, usage float64) *mmFixture {
+	t.Helper()
+	fx := newMetricsModeFixture(t, mmTailoring("web"))
+	manifest := strings.Replace(mmManifest, "memory: 512Mi\n            limits:\n              memory: 1Gi", fmt.Sprintf("memory: %dMi", now), 1)
+	require.NotContains(t, manifest, "limits:")
+	fx.git.SetFile("main", mmPath, manifest)
+	fx.backend.set(func(b *metricsBackend) {
+		b.cpuUsage, b.memUsage = 0.2, 60*mi
+		b.snapshots[mmTailoringNS] = workloadSnapshot{pods: 3, cpu: 0.25, memory: float64(now) * mi}
+	})
+	_, tl := fx.reconcile(t, "web")
+	require.Len(t, fx.git.PullRequests(), 1, "%+v", tl.Status.Conditions)
+	require.Contains(t, fx.openFile(), fmt.Sprintf("memory: %dMi", now/2))
+	fx.backend.set(func(b *metricsBackend) { b.memUsage = usage * mi })
+	fx.now = fx.now.Add(7 * time.Hour)
+	return fx
+}
+
+func (fx *mmFixture) openFile() string {
+	content, _ := fx.git.File(mmBranch, mmPath)
+	return content
+}
+
+func TestReconcile_RaisesTheOpenPullRequest(t *testing.T) {
+	for name, tt := range map[string]struct {
+		// now is the live request in Mi, 256 by default.
+		now          int
+		usage        float64
+		cooldownOver bool
+		want         string
+		// worthIt is whether the pull request still changes something by 20% or more.
+		worthIt bool
+	}{
+		"during the cooldown":                {usage: 180, want: "234Mi"},
+		"below the threshold":                {usage: 180, cooldownOver: true, want: "234Mi"},
+		"as much as now":                     {now: 260, usage: 200, cooldownOver: true, want: "260Mi"},
+		"as much as now, in the cooldown":    {now: 260, usage: 200, want: "260Mi"},
+		"a little more than now":             {usage: 210, cooldownOver: true, want: "273Mi"},
+		"far more than now, in the cooldown": {usage: 280, want: "364Mi", worthIt: true},
+		"as far as one change goes":          {usage: 600, want: "384Mi", worthIt: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := cmp.Or(tt.now, 256)
+			fx, was := openTooLow(t, now, tt.usage), fmt.Sprintf("%dMi", now/2)
+			before := fx.openFile()
+			if tt.cooldownOver {
+				fx.editStatus(t, func(s *autoscalingv1alpha1.TailoringStatus) { s.LastPRUpdateTime = nil })
+			}
+			var started *metav1.Time
+			fx.editStatus(t, func(s *autoscalingv1alpha1.TailoringStatus) { started = s.LastPRUpdateTime })
+
+			_, tl := fx.reconcile(t, "web")
+			assert.Equal(t, strings.Replace(before, "memory: "+was, "memory: "+tt.want, 1), fx.openFile(), "nothing else changes")
+			assert.Equal(t, tt.want, tl.Status.Changes[0].Written[0].Requests.Memory.String())
+			assert.True(t, started.Equal(tl.Status.LastPRUpdateTime), "the cooldown is not started again")
+			ready := condition(tl, ConditionTypeReady)
+			assert.Equal(t, map[bool]string{true: "BelowThreshold", false: "CooldownActive"}[tt.cooldownOver], ready.Reason)
+			assert.Contains(t, ready.Message, "it raises the memory request of container app from "+was+" to "+tt.want)
+			assert.Contains(t, fx.git.Body(1), "the memory request of container app from "+was+" to "+tt.want)
+			assert.Contains(t, fx.git.Body(1), fmt.Sprintf("| Memory | %dMi | %s |", now, tt.want))
+			assert.Equal(t, !tt.worthIt, strings.Contains(fx.git.Body(1), "still changes is less than 20%, so it can be closed"))
+			assert.Equal(t, !tt.worthIt, strings.Contains(ready.Message, "so it can be closed"))
+
+			commits, calls := fx.git.Commits(), len(fx.git.Calls)
+			for range 2 {
+				fx.now = fx.now.Add(7 * time.Hour)
+				fx.reconcile(t, "web")
+			}
+			assert.Equal(t, commits, fx.git.Commits())
+			assert.Len(t, fx.git.Calls, calls, "Git isn't even asked")
+			require.Len(t, fx.git.PullRequests(), 1)
+			assert.Equal(t, "open", fx.git.PullRequests()[0].State)
+		})
+	}
+}
+
+// TestReconcile_RaisesOnlyWhatIsClearlyTooLow: each commit is a notification, and the
+// usage moves by some percent all the time.
+func TestReconcile_RaisesOnlyWhatIsClearlyTooLow(t *testing.T) {
+	fx := openTooLow(t, 256, 180)
+	fx.reconcile(t, "web")
+	commits := fx.git.Commits()
+	for _, usage := range []float64{185, 175, 192, 180, 197} {
+		fx.backend.set(func(b *metricsBackend) { b.memUsage = usage * mi })
+		fx.now = fx.now.Add(7 * time.Hour)
+		fx.reconcile(t, "web")
+	}
+	assert.Equal(t, commits, fx.git.Commits())
+	assert.Contains(t, fx.openFile(), "memory: 234Mi")
+	fx.backend.set(func(b *metricsBackend) { b.memUsage = 200 * mi })
+	fx.now = fx.now.Add(7 * time.Hour)
+	fx.reconcile(t, "web")
+	assert.Equal(t, commits+1, fx.git.Commits())
+	assert.Contains(t, fx.openFile(), "memory: 260Mi", "more than 10% above 234Mi")
+}
+
+func TestReconcile_KeepsWhatAPersonSet(t *testing.T) {
+	fx := openTooLow(t, 256, 180)
+	edited := strings.Replace(fx.openFile(), "memory: 128Mi", "memory: 150Mi", 1)
+	fx.git.SetFile(mmBranch, mmPath, edited)
+	commits := fx.git.Commits()
+	for range 2 {
+		_, tl := fx.reconcile(t, "web")
+		assert.Equal(t, commits, fx.git.Commits())
+		assert.Equal(t, edited, fx.openFile())
+		assert.Contains(t, condition(tl, ConditionTypeReady).Message, "Check pull request #1 before merging it: it sets the memory request of container app to 150Mi, "+
+			"but 234Mi is recommended. Somebody else changed this, so Sartor left it as it is")
+		assert.Contains(t, service.PullRequestOf(tl).Warning, "it sets the memory request of container app to 150Mi, but 234Mi is recommended")
+		fx.now = fx.now.Add(7 * time.Hour)
+	}
+
+	fx.git.SetFile(mmBranch, mmPath, strings.Replace(edited, "memory: 150Mi", "memory: 240Mi", 1))
+	_, tl := fx.reconcile(t, "web")
+	assert.Empty(t, service.PullRequestOf(tl).Warning)
+}
+
+// TestReconcile_RaisedButNotSaved loses the status after the commit, as when the
+// process is killed.
+func TestReconcile_RaisedButNotSaved(t *testing.T) {
+	fx := openTooLow(t, 256, 180)
+	var before autoscalingv1alpha1.TailoringStatus
+	fx.editStatus(t, func(s *autoscalingv1alpha1.TailoringStatus) { before = *s.DeepCopy() })
+	fx.reconcile(t, "web")
+	require.Contains(t, fx.openFile(), "memory: 234Mi")
+	commits := fx.git.Commits()
+	fx.editStatus(t, func(s *autoscalingv1alpha1.TailoringStatus) { *s = before })
+	_, tl := fx.reconcile(t, "web")
+	assert.Equal(t, commits, fx.git.Commits())
+	assert.Equal(t, "234Mi", tl.Status.Changes[0].Written[0].Requests.Memory.String())
+	assert.NotContains(t, condition(tl, ConditionTypeReady).Message, "Somebody else")
+
+	fx.now = fx.now.Add(7 * time.Hour)
+	fx.backend.set(func(b *metricsBackend) { b.memUsage = 250 * mi })
+	fx.reconcile(t, "web")
+	assert.Contains(t, fx.openFile(), "memory: 325Mi", "it still counts as written by Sartor")
+}
+
+func TestReconcile_DoesNotRaiseTheOpenPullRequest(t *testing.T) {
+	for name, change := range map[string]func(*mmFixture){
+		"paused": func(fx *mmFixture) { fx.edit(t, func(tl *autoscalingv1alpha1.Tailoring) { tl.Spec.Paused = true }) },
+		"ignored": func(fx *mmFixture) {
+			fx.editStatus(t, func(s *autoscalingv1alpha1.TailoringStatus) { s.Ignored = true })
+		},
+		"write-back off": func(fx *mmFixture) { fx.reconciler.EnableGitWriteBack = false },
+		"excluded": func(fx *mmFixture) {
+			fx.edit(t, func(tl *autoscalingv1alpha1.Tailoring) { tl.Spec.ExcludeContainers = []string{"app"} })
+		},
+		"high enough": func(fx *mmFixture) { fx.backend.set(func(b *metricsBackend) { b.memUsage = 98 * mi }) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := openTooLow(t, 256, 180)
+			change(fx)
 			calls := len(fx.git.Calls)
 			fx.reconcile(t, "web")
 			assert.Len(t, fx.git.Calls, calls)

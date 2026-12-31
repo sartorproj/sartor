@@ -146,6 +146,10 @@ func (s subject) String() string {
 	return shorten(strings.Join(parts, ", "), maxTitle)
 }
 
+// maxCandidates is how many objects a signal can be about before their owners are known.
+// With more, looking at only some of them could find one workload where there are several.
+const maxCandidates = 100
+
 // matcher finds out what the signals of one delivery are about.
 type matcher struct {
 	*Alerts
@@ -253,6 +257,10 @@ func (m *matcher) workload(ctx context.Context, c *known, s subject, p *place) e
 	if err != nil {
 		return err
 	}
+	if len(candidates) > maxCandidates {
+		p.unmatched = fmt.Sprintf("More than %d workloads match the labels: %s", maxCandidates, s)
+		return nil
+	}
 	var targets []targetkind.Ref
 	for _, candidate := range candidates {
 		target, err := m.sized(ctx, c, candidate)
@@ -346,7 +354,8 @@ func (m *matcher) kinds() []schema.GroupKind {
 	return kinds
 }
 
-// withContainer returns the workloads of a namespace that have a container.
+// withContainer returns the workloads of a namespace that have a container, and not more
+// than are needed to tell that there are too many.
 func (m *matcher) withContainer(ctx context.Context, c *known, s subject) (list []targetkind.Ref, err error) {
 	if c.objects == nil {
 		return nil, nil
@@ -362,7 +371,7 @@ func (m *matcher) withContainer(ctx context.Context, c *known, s subject) (list 
 		WHERE cluster_id = $1 AND api_group = $2 AND kind IN ($3, $4, $5) AND namespace = $6 AND content @>
 			jsonb_build_object('spec', jsonb_build_object('template', jsonb_build_object('spec', jsonb_build_object('containers',
 				jsonb_build_array(jsonb_build_object('name', $7::text))))))
-		LIMIT 100`, c.id, groupApps, kindDeployment, kindStatefulSet, kindDaemonSet, s.namespace, s.value)
+		LIMIT $8`, c.id, groupApps, kindDeployment, kindStatefulSet, kindDaemonSet, s.namespace, s.value, maxCandidates+1)
 	return list, err
 }
 

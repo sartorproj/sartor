@@ -419,10 +419,17 @@ func (s *Store) Open(ctx context.Context, start SessionStart) (Session, error) {
 		return Session{}, err
 	}
 	var out Session
+	ended := false
 	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
-		out, err = open(ctx, tx, start)
+		if out, err = open(ctx, tx, start); err != nil {
+			return err
+		}
+		ended, err = checkMark(ctx, tx, out, start.Mark)
 		return err
 	})
+	if err == nil && ended {
+		s.logRestored(out)
+	}
 	return out, err
 }
 
@@ -489,9 +496,6 @@ func open(ctx context.Context, tx pgx.Tx, start SessionStart) (Session, error) {
 		}
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM agent_problems WHERE cluster_id = $1 AND code = $2", session.cluster, ProblemAgentTooOld); err != nil {
-		return Session{}, err
-	}
-	if err := checkMark(ctx, tx, session.cluster, start.Mark); err != nil {
 		return Session{}, err
 	}
 	err = tx.QueryRow(ctx, `UPDATE agents SET session = nextval('agent_sessions'), server = $2, instance = $3, transport = $4, version = $5,

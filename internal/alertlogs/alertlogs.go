@@ -96,6 +96,7 @@ type Store struct {
 
 	clusters *clusters.Store
 	now      func() time.Time
+	lives    lives
 }
 
 // New returns a store.
@@ -263,17 +264,6 @@ func (s *Store) missing(a Alert) Logs {
 		return Logs{Status: Unavailable, Message: "The agent of the cluster is not connected"}
 	}
 	return Logs{Status: Pending}
-}
-
-func (s *Store) live(ctx context.Context, a Alert) (Logs, error) {
-	ctx, cancel := context.WithTimeout(ctx, liveTime)
-	defer cancel()
-	r, err := s.read(ctx, a, nil, false)
-	if err != nil {
-		return Logs{}, err
-	}
-	o := r.outcome()
-	return Logs{Status: o.Status, Message: o.Message, Items: r.items}, nil
 }
 
 // outcome is what is known about all logs of an alert together. It is stored like a

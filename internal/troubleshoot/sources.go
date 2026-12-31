@@ -81,16 +81,20 @@ func (s Sources) metrics(ctx context.Context, cluster string, t *autoscalingv1al
 			return nil, "", err
 		}
 		if view.OwnHere || t == nil || store.WithoutTailoring(t) || store.ClusterOf(t) != s.Cluster {
-			return s.Fleet.Metrics(ctx, atelier, view, cluster)
+			return s.Fleet.BackgroundMetrics(ctx, atelier, view, cluster)
 		}
 	}
 	// A controller analyzes it, and the metrics know the cluster by the name in the
-	// Tailoring. Without one they are only about the cluster of the server.
+	// Tailoring as it was written: t always has one. Without a Tailoring they are only
+	// about the cluster of the server.
 	label := ""
-	switch {
-	case t != nil:
-		label = t.Spec.Target.Cluster
-	case cluster != s.Cluster:
+	if t != nil {
+		written, err := s.Service.Tailoring(ctx, t.Namespace, t.Name)
+		if err != nil {
+			return nil, "", err
+		}
+		label = written.Spec.Target.Cluster
+	} else if cluster != s.Cluster {
 		label = cluster
 	}
 	src, err := s.Service.MetricsSourceFor(ctx, label)

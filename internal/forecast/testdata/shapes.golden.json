@@ -1,0 +1,90 @@
+{
+  "bursts": {
+    "State": "notGoodEnough",
+    "Codes": [
+      "NoRepeatingPattern",
+      "NotAccurate",
+      "NoGain",
+      "TooManyExtraPods"
+    ],
+    "Method": "sarima",
+    "Error": 54.1,
+    "Extra": 31.7,
+    "Before": 360,
+    "After": 360
+  },
+  "flat": {
+    "State": "notGoodEnough",
+    "Codes": [
+      "NoRepeatingPattern",
+      "NoGain"
+    ],
+    "Method": "sarima",
+    "Error": 3.4,
+    "Extra": 7.3,
+    "Before": 0,
+    "After": 0
+  },
+  "growth": {
+    "State": "notGoodEnough",
+    "Codes": [
+      "NoGain"
+    ],
+    "Method": "sarima",
+    "Error": 5.2,
+    "Extra": 4.9,
+    "Before": 0,
+    "After": 0
+  },
+  "holiday": {
+    "State": "ready",
+    "Method": "sameTime",
+    "Error": 12.7,
+    "Extra": 10,
+    "Before": 175,
+    "After": 0
+  },
+  "level up": {
+    "State": "ready",
+    "Method": "sameTime",
+    "Error": 5.3,
+    "Extra": 1.8,
+    "Before": 285,
+    "After": 15
+  },
+  "nightly job": {
+    "State": "ready",
+    "Method": "sarima",
+    "Error": 4.7,
+    "Extra": 4.3,
+    "Before": 105,
+    "After": 0
+  },
+  "quiet weekend": {
+    "State": "ready",
+    "Method": "sameTime",
+    "Error": 5.1,
+    "Extra": 3,
+    "Before": 215,
+    "After": 0
+  },
+  "sharp start": {
+    "State": "ready",
+    "Method": "sarima",
+    "Error": 4.6,
+    "Extra": 5.2,
+    "Before": 105,
+    "After": 0
+  },
+  "smooth day": {
+    "State": "notGoodEnough",
+    "Codes": [
+      "NoGain"
+    ],
+    "Method": "sarima",
+    "Error": 5.2,
+    "Extra": 5.6,
+    "Before": 0,
+    "After": 0
+  }
+}

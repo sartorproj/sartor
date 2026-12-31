@@ -308,5 +308,7 @@ func limitFields(fields []*agentv1.FieldChange) ([]*agentv1.FieldChange, string)
 	if len(fields) <= maxFields {
 		return fields, ""
 	}
-	return fields[:maxFields], fmt.Sprintf("%d other fields changed too", len(fields)-maxFields)
+	return fields[:maxFields], otherFields(len(fields) - maxFields)
 }
+
+func otherFields(n int) string { return fmt.Sprintf("%d other fields changed too", n) }

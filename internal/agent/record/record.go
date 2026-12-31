@@ -22,6 +22,7 @@ package record
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,6 +70,15 @@ const (
 const (
 	// alive is how often the server hears that nothing changed.
 	alive = time.Minute
+
+	// page is how many objects are listed at once, and largePage how many ConfigMaps, which
+	// can have 1 MiB each.
+	page      = 250
+	largePage = 10
+
+	// eventsKept is after how long a break events can be missing in a new list. Kubernetes
+	// keeps them for an hour, unless that was changed.
+	eventsKept = 30 * time.Minute
 )
 
 // Recorder records changes. Its collectors have to run, and Run too.
@@ -92,17 +102,29 @@ type Recorder struct {
 	gaps  []*gap
 	// sentAt is when the last batch was sent on this connection.
 	sentAt time.Time
+	// pendingSent is what that batch said about changes that were still to come, or nil.
+	pendingSent *agentv1.RecordingGap
 
 	workloads   map[agentlink.Key]*workload
+	waiting     map[agentlink.Key]early
 	revisions   map[agentlink.Key]int64
 	autoscalers map[agentlink.Key]*autoscaler
 	configMaps  map[agentlink.Key][]field
-	events      map[agentlink.Key]int64
-	nodes       map[string]nodeState
+	// configFields is how many fields are in configMaps, and maxConfigFields how many can be.
+	configFields, maxConfigFields int
+	events                        map[agentlink.Key]int64
+	nodes                         map[string]nodeState
 
+	// relisting is since when the watch was broken of which everything is listed again now,
+	// or the zero time.
+	relisting time.Time
+	// missed are the rollouts that were found that way. Backfill knows when they were.
+	missed map[string]missed
 	// lookSince is since when to look for rollouts, or nil when there is no need.
 	lookSince  *time.Time
 	backfilled bool
+	// knownAt is when the last change that the server has happened, or the zero time.
+	knownAt time.Time
 }
 
 // New returns a recorder that also watches the collectors of workloads and autoscalers
@@ -111,8 +133,9 @@ func New(client dynamic.Interface, others []*collect.Collector, configs bool, lo
 	r := &Recorder{
 		client: client, configs: configs, log: log, now: time.Now, tick: 5 * time.Second,
 		hasher: newHasher(), buffer: newBuffer(), repeats: map[string]*repeat{},
-		workloads: map[agentlink.Key]*workload{}, revisions: map[agentlink.Key]int64{}, autoscalers: map[agentlink.Key]*autoscaler{},
-		configMaps: map[agentlink.Key][]field{}, events: map[agentlink.Key]int64{}, nodes: map[string]nodeState{},
+		workloads: map[agentlink.Key]*workload{}, waiting: map[agentlink.Key]early{}, revisions: map[agentlink.Key]int64{}, autoscalers: map[agentlink.Key]*autoscaler{},
+		configMaps: map[agentlink.Key][]field{}, events: map[agentlink.Key]int64{}, nodes: map[string]nodeState{}, missed: map[string]missed{},
+		maxConfigFields: maxConfigFields,
 	}
 	for _, c := range others {
 		switch {
@@ -125,26 +148,27 @@ func New(client dynamic.Interface, others []*collect.Collector, configs bool, lo
 			r.watch(c, workloads{r, c}, spec)
 		}
 	}
-	r.add(targetkind.Object{Group: groupApps, Kind: "ControllerRevision", Resource: "controllerrevisions"}, "", revisions{r}, rollout)
-	r.add(targetkind.Object{Kind: "Event", Resource: "events"}, "type=Warning", events{r}, kubernetes)
-	r.add(targetkind.Object{Kind: kindNode, Resource: "nodes"}, "", nodes{r}, node)
+	r.add(targetkind.Object{Group: groupApps, Kind: "ControllerRevision", Resource: "controllerrevisions"}, "", page, revisions{r}, rollout)
+	r.add(targetkind.Object{Kind: "Event", Resource: "events"}, "type=Warning", page, events{r}, kubernetes).keeps = eventsKept
+	r.add(targetkind.Object{Kind: kindNode, Resource: "nodes"}, "", page, nodes{r}, node)
 	if configs {
-		r.add(targetkind.Object{Kind: kindConfigMap, Resource: "configmaps"}, "", configMaps{r}, config)
+		r.add(targetkind.Object{Kind: kindConfigMap, Resource: "configmaps"}, "", largePage, configMaps{r}, config)
 	}
 	return r
 }
 
-func (r *Recorder) watch(c *collect.Collector, h handler, kinds ...agentv1.ChangeKind) {
+func (r *Recorder) watch(c *collect.Collector, h handler, kinds ...agentv1.ChangeKind) *watched {
 	w := &watched{r: r, collector: c, handler: h, kinds: kinds}
 	r.watches = append(r.watches, w)
 	c.Observe(w)
+	return w
 }
 
-func (r *Recorder) add(o targetkind.Object, selector string, h handler, kinds ...agentv1.ChangeKind) {
+func (r *Recorder) add(o targetkind.Object, selector string, pageSize int64, h handler, kinds ...agentv1.ChangeKind) *watched {
 	o.Versions = []string{"v1"}
-	c := collect.Observed(o, agentlink.CapabilityChanges, selector, nil)
-	r.watch(c, h, kinds...)
+	c := collect.Observed(o, agentlink.CapabilityChanges, selector, pageSize, nil)
 	r.own = append(r.own, c)
+	return r.watch(c, h, kinds...)
 }
 
 // Collectors returns those that only the recorder needs.
@@ -235,6 +259,9 @@ type watched struct {
 	broken time.Time
 	// gap is the one that the server is told about, or nil.
 	gap *gap
+	// keeps is after how long a break something can be missing in a new list, or 0 if it
+	// always can.
+	keeps time.Duration
 }
 
 var _ collect.Observer = (*watched)(nil)
@@ -242,7 +269,11 @@ var _ collect.Observer = (*watched)(nil)
 func (w *watched) Seen(o *unstructured.Unstructured) {
 	w.r.mu.Lock()
 	defer w.r.mu.Unlock()
+	if w.listed {
+		w.r.relisting = w.broken
+	}
 	w.handler.seen(o, w.listed)
+	w.r.relisting = time.Time{}
 }
 
 func (w *watched) Deleted(k agentlink.Key) {
@@ -271,7 +302,11 @@ func (w *watched) Listed(there map[agentlink.Key]bool) {
 		}
 		w.r.look(from)
 	}
-	w.back(w.listed || w.gap != nil)
+	lost := w.listed || w.gap != nil
+	if away := w.r.now().Sub(w.broken); w.listed && away >= 0 && away < w.keeps {
+		lost = false
+	}
+	w.back(lost)
 	w.listed, w.active = true, w.r.now()
 }
 
@@ -290,9 +325,14 @@ func (w *watched) Watching(ok bool) {
 // repeat is something that happens again and again. The first one is recorded at once,
 // and those within some time after it as one more.
 type repeat struct {
-	until  time.Time
+	until time.Time
+	// since is when the first of change was.
+	since  time.Time
 	change *agentv1.RecordedChange
 	count  uint32
+	// more is how many fields change doesn't have, and atLeast that there can be others.
+	more    int
+	atLeast bool
 }
 
 // repeatWithin is how long the same is recorded once.
@@ -313,8 +353,14 @@ func (r *Recorder) again(key string, c *agentv1.RecordedChange, count uint32) {
 		r.put(c)
 		return
 	}
-	if w.change != nil {
-		c.Fields = union(w.change.GetFields(), c.GetFields())
+	if at := c.GetAt().AsTime(); w.change == nil || at.Before(w.since) {
+		w.since = at
+	}
+	c.Fields = union(w.change.GetFields(), c.GetFields())
+	if more := len(c.GetFields()) - maxFields; more > 0 {
+		// Those that were left out before can be the same.
+		w.atLeast = w.atLeast || w.more > 0
+		w.more, c.Fields = max(w.more, more), slices.Clone(c.GetFields()[:maxFields])
 	}
 	w.change, w.count = c, w.count+count
 }
@@ -326,12 +372,13 @@ func union(a, b []*agentv1.FieldChange) []*agentv1.FieldChange {
 		}
 	}
 	slices.SortFunc(b, func(x, y *agentv1.FieldChange) int { return strings.Compare(x.GetPath(), y.GetPath()) })
-	return b[:min(len(b), maxFields)]
+	return b
 }
 
 // flush records what was repeated for long enough.
 func (r *Recorder) flush() {
 	now := r.now()
+	maps.DeleteFunc(r.waiting, func(_ agentlink.Key, w early) bool { return now.Sub(w.at) >= waitFor })
 	for key, w := range r.repeats {
 		if now.Before(w.until) {
 			continue
@@ -341,6 +388,13 @@ func (r *Recorder) flush() {
 			continue
 		}
 		w.change.Count = w.count
+		if w.more > 0 {
+			note := otherFields(w.more)
+			if w.atLeast {
+				note = "at least " + note
+			}
+			w.change.Message = strings.TrimSpace(w.change.GetMessage() + " " + note)
+		}
 		r.put(w.change)
 		*w = repeat{until: now.Add(repeatWithin)}
 	}
@@ -386,7 +440,7 @@ func (r *Recorder) Connected() {
 	for _, g := range r.gaps {
 		g.sent = 0
 	}
-	r.sentAt = time.Time{}
+	r.sentAt, r.pendingSent = time.Time{}, nil
 }
 
 // Confirmed forgets what was sent in messages up to this number.
@@ -407,10 +461,16 @@ func (r *Recorder) Next(size int, number uint64) (batch *agentv1.ChangeBatch, mo
 	batch = &agentv1.ChangeBatch{RecordingSince: timestamppb.New(r.since)}
 	more = r.buffer.take(batch, size, number)
 	gaps, news := r.takeGaps()
+	pending := r.pending()
+	if pending != nil {
+		gaps = append(gaps, pending)
+	}
+	news = news || pending != nil && (r.pendingSent == nil || pending.GetFrom().AsTime().Before(r.pendingSent.GetFrom().AsTime()) ||
+		slices.ContainsFunc(pending.GetKinds(), func(k agentv1.ChangeKind) bool { return !slices.Contains(r.pendingSent.GetKinds(), k) }))
 	if len(batch.GetChanges()) == 0 && batch.GetDropped() == 0 && !news && r.now().Sub(r.sentAt) < alive {
 		return nil, false
 	}
-	batch.Gaps = gaps
+	batch.Gaps, r.pendingSent = gaps, pending
 	r.sentGaps(number)
 	r.sentAt = r.now()
 	return batch, more

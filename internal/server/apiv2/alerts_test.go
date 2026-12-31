@@ -106,7 +106,26 @@ func TestAlertReceivers(t *testing.T) {
 	c.problemOf(c.sendBody(http.MethodPost, "/alert-receivers/other", "{}"), "other", http.StatusNotFound, auth.CodeNotFound)
 	c.deliver(delivery("large", "east", "firing") + strings.Repeat(" ", maxBody))
 
-	key := newKey(t, db, access.Viewer)
+	key, admin := newKey(t, db, access.Viewer), newKey(t, db, access.Admin)
+	rawKey := strings.TrimPrefix(admin[1], "Bearer ")
+	for name, h := range map[string][]string{
+		"API key":         admin,
+		"X-API-Key":       {"X-API-Key", rawKey},
+		"session cookie":  {"Cookie", "__Host-sartor_session=" + rawKey, "Origin", "https://evil.example.com", "Sec-Fetch-Site", "cross-site"},
+		"token in cookie": {"Cookie", "a=" + senderToken},
+	} {
+		for _, query := range []string{"", "?api_key=" + rawKey} {
+			b := &watchedBody{r: strings.NewReader(delivery("forged", "east", "firing"))}
+			req := httptest.NewRequest(http.MethodPost, auth.PathV2+receiverPath+query, b)
+			for i := 0; i < len(h); i += 2 {
+				req.Header.Set(h[i], h[i+1])
+			}
+			rec := httptest.NewRecorder()
+			c.ServeHTTP(rec, req)
+			c.problemOf(rec, name, http.StatusUnauthorized, auth.CodeForbidden)
+			assert.Zero(t, b.reads, "%s: nothing is read", name)
+		}
+	}
 	var list AlertList
 	c.get("/alerts", &list, key...)
 	assert.Equal(t, 2, list.Total)
@@ -154,6 +173,13 @@ func TestAlertReceivers_SendAgain(t *testing.T) {
 	proxy.Cut()
 	again(c, delivery("a", "east", "firing"), auth.CodeDatabaseUnavailable)
 }
+
+type watchedBody struct {
+	r     *strings.Reader
+	reads int
+}
+
+func (w *watchedBody) Read(p []byte) (int, error) { w.reads++; return w.r.Read(p) }
 
 type brokenBody struct{}
 

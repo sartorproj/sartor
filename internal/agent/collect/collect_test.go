@@ -20,8 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,7 +38,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	discoveryfake "k8s.io/client-go/discovery/fake"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
@@ -357,6 +362,7 @@ type cluster struct {
 func fakeCluster(t *testing.T, objects ...runtime.Object) *cluster {
 	t.Helper()
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Version: "v1", Resource: "configmaps"}:                                         "ConfigMapList",
 		{Group: "keda.sh", Version: "v1alpha1", Resource: "scaledobjects"}:              "ScaledObjectList",
 		{Group: "helm.toolkit.fluxcd.io", Version: "v2beta2", Resource: "helmreleases"}: "HelmReleaseList",
 	}, objects...)
@@ -464,4 +470,154 @@ func TestStop_KeepsObjectsOnlyWhenUnknown(t *testing.T) {
 	assert.Equal(t, 1, c.Status().Count)
 	r.stop(c, forbidden, "v1", "x")
 	assert.Zero(t, c.Status().Count)
+}
+
+// notes is what an observer was told.
+type notes struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (n *notes) add(s string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.list = append(n.list, s)
+}
+
+func (n *notes) all() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.list)
+}
+
+func (n *notes) Seen(o *unstructured.Unstructured) { n.add("seen " + o.GetName()) }
+func (n *notes) Deleted(k agentlink.Key)           { n.add("deleted " + k.Name) }
+func (n *notes) Listed(there map[agentlink.Key]bool) {
+	n.add(fmt.Sprint("listed ", len(there)))
+}
+func (n *notes) Watching(ok bool) { n.add(fmt.Sprint("watching ", ok)) }
+
+// lister answers lists itself, because the fake client knows no pages.
+type lister struct {
+	*dynamicfake.FakeDynamicClient
+	list func(metav1.ListOptions) (*unstructured.UnstructuredList, error)
+}
+
+type listed struct {
+	dynamic.NamespaceableResourceInterface
+	list func(metav1.ListOptions) (*unstructured.UnstructuredList, error)
+}
+
+func (l lister) Resource(r schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	return listed{l.FakeDynamicClient.Resource(r), l.list}
+}
+
+func (l listed) List(_ context.Context, o metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+	return l.list(o)
+}
+
+// What is only observed is read in pages, also from an API server that ignores their size
+// when it can answer from its cache.
+func TestRunner_Pages(t *testing.T) {
+	k := fakeCluster(t)
+	k.serve("v1", "configmaps")
+	var asked notes
+	var expired atomic.Bool
+	k.runner.Client = lister{k.client, func(o metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+		asked.add(fmt.Sprintf("%d %q %q", o.Limit, o.ResourceVersion, o.Continue))
+		list := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMapList"}}
+		list.SetResourceVersion("7")
+		names := []string{"a", "b"}
+		switch {
+		case o.Continue == "":
+			list.SetContinue("more")
+		case !expired.Swap(true):
+			return nil, apierrors.NewResourceExpired("too old")
+		default:
+			names = []string{"c"}
+		}
+		for _, name := range names {
+			list.Items = append(list.Items, *parse(t, "{apiVersion: v1, kind: ConfigMap, metadata: {namespace: shop, name: "+name+"}, data: {a: b}}"))
+		}
+		return list, nil
+	}}
+	var told notes
+	c := Observed(targetkind.Object{Kind: "ConfigMap", Resource: "configmaps", Versions: []string{"v1"}}, "x", "", 2, &told)
+	k.runner.Quiet = time.Millisecond
+	k.start(t, c)
+	eventually(t, func() bool { return slices.Contains(told.all(), "watching true") })
+	page := []string{`2 "" ""`, `2 "" "more"`}
+	assert.Equal(t, slices.Concat(page, page), asked.all()[:4], "again from the start when the list is too old")
+	seen := slices.DeleteFunc(told.all(), func(s string) bool { return strings.HasPrefix(s, "watching") })
+	assert.Equal(t, []string{"seen a", "seen b", "seen a", "seen b", "seen c", "listed 3"}, seen)
+	assert.Zero(t, c.Status().Count, "nothing is kept")
+}
+
+// An API server accepts a watch before it finds out that its version is too old.
+func TestProve(t *testing.T) {
+	start := func(quiet time.Duration) (from *watch.FakeWatcher, w watch.Interface, works *atomic.Int32) {
+		from, works = watch.NewFakeWithChanSize(10, false), &atomic.Int32{}
+		return from, prove(from, quiet, func() { works.Add(1) }), works
+	}
+	from, w, works := start(time.Hour)
+	from.Error(&metav1.Status{Reason: metav1.StatusReasonExpired})
+	from.Add(&corev1.Pod{})
+	assert.Equal(t, watch.Error, (<-w.ResultChan()).Type)
+	assert.Zero(t, works.Load())
+	w.Stop()
+	_, open := <-w.ResultChan()
+	assert.False(t, open)
+
+	from, w, works = start(time.Hour)
+	from.Add(&corev1.Pod{})
+	from.Add(&corev1.Pod{})
+	<-w.ResultChan()
+	assert.EqualValues(t, 1, works.Load(), "before the event is passed on")
+	<-w.ResultChan()
+	from.Stop()
+	_, open = <-w.ResultChan()
+	assert.False(t, open)
+	w.Stop()
+	assert.EqualValues(t, 1, works.Load())
+
+	from, w, works = start(time.Millisecond)
+	eventually(t, func() bool { return works.Load() == 1 })
+	from.Add(&corev1.Pod{}) // nobody reads it
+	time.Sleep(5 * time.Millisecond)
+	w.Stop()
+	assert.EqualValues(t, 1, works.Load())
+}
+
+// The API server ends every watch after some minutes. The next one can take long to begin,
+// and then find out that it can't go on.
+func TestRunner_WatchThatDoesNotBegin(t *testing.T) {
+	k := fakeCluster(t)
+	k.serve("v1", "configmaps")
+	first, begin := watch.NewFake(), make(chan struct{})
+	var watches atomic.Int32
+	k.client.PrependWatchReactor("configmaps", func(k8stesting.Action) (bool, watch.Interface, error) {
+		if watches.Add(1) == 1 {
+			return true, first, nil
+		}
+		<-begin
+		return true, nil, apierrors.NewResourceExpired("too old")
+	})
+	k.runner.Client = lister{k.client, func(metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+		list := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMapList"}}
+		list.SetResourceVersion("7")
+		return list, nil
+	}}
+	k.runner.Quiet = time.Millisecond
+	var told notes
+	k.start(t, Observed(targetkind.Object{Kind: "ConfigMap", Resource: "configmaps", Versions: []string{"v1"}}, "x", "", 2, &told))
+	last := func(s string) func() bool {
+		return func() bool { all := told.all(); return len(all) > 0 && all[len(all)-1] == s }
+	}
+	eventually(t, last("watching true"))
+	time.Sleep(1100 * time.Millisecond) // client-go takes a shorter one for an error
+	first.Add(parse(t, "{apiVersion: v1, kind: ConfigMap, metadata: {namespace: shop, name: a, resourceVersion: \"8\"}}"))
+	first.Stop()
+	eventually(t, func() bool { return watches.Load() == 2 })
+	assert.True(t, last("watching false")(), "it is noted before the next one is there: %v", told.all())
+	close(begin)
 }

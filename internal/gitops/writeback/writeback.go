@@ -98,6 +98,12 @@ type Request struct {
 	// open pull request lowers for them are set back to Live, when Change says
 	// that Sartor wrote them.
 	NoShrink map[string]NoShrink
+	// Needed has by container what should be written now. CorrectOpen raises values of an
+	// open pull request that are clearly below it. Apply doesn't use it.
+	Needed map[string]writer.ResourceUpdate
+	// MinChangePercent is from which change on a pull request is worth it. Only
+	// CorrectOpen uses it, to say when an open one no longer is.
+	MinChangePercent int32
 	// Change is the record of the pull request the Tailoring has open; nil
 	// when there is none.
 	Change *autoscalingv1alpha1.ChangeRecord

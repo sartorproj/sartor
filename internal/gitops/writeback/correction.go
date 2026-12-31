@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -36,11 +37,28 @@ import (
 // branch at the same time.
 const maxCommitAttempts = 3
 
-// Shortfall is what an open pull request takes from containers that ran short
-// of cpu or memory after it was opened.
+// clearlyBelowPercent is from which difference a value in an open pull request is too
+// low: when the workload needs that much more. Usage moves by a few percent all the
+// time, and each correction is a commit, so smaller differences wait for the next update.
+const clearlyBelowPercent = 10
+
+// Shortfall is what an open pull request has too little of, because containers ran
+// short of cpu or memory or use more since it was opened.
 type Shortfall struct {
-	// Corrections set the values back to the live ones.
+	// Corrections set the values to the live ones, or to Request.Needed.
 	Corrections []writer.ResourceUpdate
+	// Raised describes the values that are raised to Request.Needed, for example "the
+	// memory request of container app from 128Mi to 234Mi".
+	Raised []string
+	// Found are needed values that the pull request already has, but its record doesn't:
+	// the status wasn't saved after the commit.
+	Found []writer.ResourceUpdate
+	// CanClose is set when values were raised, and what the pull request still changes
+	// is less than Request.MinChangePercent.
+	CanClose bool
+	// Edited describes the values below Request.Needed that stay, because somebody
+	// else changed them.
+	Edited []string
 	// Corrected describes them, for example "the cpu request of container app
 	// from 250m to 100m".
 	Corrected []string
@@ -50,9 +68,14 @@ type Shortfall struct {
 }
 
 // OpenLowers reports whether the recorded values of an open pull request are
-// below the live ones of a protected container. Without a record it can't be
-// told, so it reports true.
+// below the live ones of a protected container, or clearly below req.Needed. Without
+// a record it can't be told, so it reports true for a protected container.
 func OpenLowers(req Request) bool {
+	for name := range req.Needed {
+		if req.Change != nil && (len(req.tooLow(name, nil, policy.ResourceCPU)) > 0 || len(req.tooLow(name, nil, policy.ResourceMemory)) > 0) {
+			return true
+		}
+	}
 	if req.Change == nil {
 		return len(req.NoShrink) > 0
 	}
@@ -73,8 +96,8 @@ func OpenLowers(req Request) bool {
 }
 
 // CorrectOpen sets the values an open pull request lowers for a protected
-// container back to the live ones, and changes nothing else: req.Updates is
-// not written. It only touches values Sartor wrote. body renders the
+// container back to the live ones, raises those that are clearly below req.Needed, and
+// changes nothing else: req.Updates is not written. It only touches values Sartor wrote. body renders the
 // description from everything the pull request changes. Without an open pull
 // request, or when it lowers nothing, the result has no PR.
 //
@@ -103,7 +126,7 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	}
 	result := &Result{Outcome: OutcomeUnchanged, Shortfall: short}
 	if len(short.Corrections) == 0 {
-		if len(short.Kept) > 0 {
+		if len(short.Kept)+len(short.Edited)+len(short.Found) > 0 {
 			result.PR = open
 		}
 		return result, nil
@@ -122,11 +145,14 @@ func correctOpen(ctx context.Context, p provider.Provider, req Request, body fun
 	}
 	result.Outcome, result.PR, result.CommitSHA, result.Autoscalers = OutcomeUpdated, open, sha, r.autoscalers
 
-	plan, noop := pullRequestPlan(req.Change, short.Corrections)
+	plan, noop, small := pullRequestPlan(req.Change, short.Corrections, req.MinChangePercent)
+	short.CanClose = small && len(short.Raised) > 0 && req.converted() == nil
 	req.Updates, req.Current = plan.Updates, plan.Current
 	text := body(plan) + conversionSection(req) + autoscalingSection(req, r) + notesSection(r) + shortfallSection(short, req.wording())
 	if noop && req.converted() == nil && !req.hasFix() {
 		text += "This " + req.wording().Name + " no longer changes any request or limit and can be closed.\n"
+	} else if short.CanClose {
+		text += fmt.Sprintf("What this %s still changes is less than %d%%, so it can be closed.\n", req.wording().Name, req.MinChangePercent)
 	}
 	updated, err := updatePullRequest(ctx, p, req, open, req.Title, text)
 	if err != nil {
@@ -161,7 +187,7 @@ func readOpen(ctx context.Context, p provider.Provider, req Request, open *provi
 func inspect(content []byte, req Request, open *provider.PullRequest) (*Shortfall, error) {
 	out := &Shortfall{}
 	shared := req.SharedValues()
-	if len(req.NoShrink) == 0 || (shared && len(req.Updates) > 0) {
+	if len(req.NoShrink)+len(req.Needed) == 0 || (shared && len(req.Updates) > 0) {
 		return out, nil
 	}
 	inFile, err := req.inFile(content)
@@ -169,7 +195,9 @@ func inspect(content []byte, req Request, open *provider.PullRequest) (*Shortfal
 		return nil, fmt.Errorf("%s: %w", req.Path, err)
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(req.NoShrink)) {
+	names := slices.AppendSeq(slices.Collect(maps.Keys(req.NoShrink)), maps.Keys(req.Needed))
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
 		if slices.ContainsFunc(req.Updates, func(u writer.ResourceUpdate) bool { return u.ContainerName == name }) {
 			continue
 		}
@@ -178,9 +206,40 @@ func inspect(content []byte, req Request, open *provider.PullRequest) (*Shortfal
 			return nil, fmt.Errorf("%s: %w", req.Path, err)
 		}
 		update := writer.ResourceUpdate{ContainerName: name, Requests: &writer.ResourceValues{}, Limits: &writer.ResourceValues{}}
-		corrected := false
+		found := writer.ResourceUpdate{ContainerName: name, Requests: &writer.ResourceValues{}, Limits: &writer.ResourceValues{}}
+		corrected, unrecorded := false, false
 		for res, why := range map[string]string{policy.ResourceCPU: req.NoShrink[name].CPU, policy.ResourceMemory: req.NoShrink[name].Memory} {
+			for _, v := range req.tooLow(name, nil, res) {
+				values := file.Requests
+				if v.limit {
+					values = file.Limits
+				}
+				if q := resourceOf(values, res); q != nil && q.Cmp(*v.now) == 0 {
+					v.set(&found)
+					unrecorded = true
+				}
+			}
 			low := lowered(file, req.Live[name], res, why)
+			need := req.tooLow(name, &file, res)
+			if len(need) > 0 && !sameValues(need, low) {
+				ours := !slices.ContainsFunc(need, func(v lowValue) bool { return !req.wrote(open, name, v) })
+				because := ""
+				if why != "" {
+					because = ", because " + why
+				}
+				for _, v := range need {
+					if !ours {
+						out.Edited = append(out.Edited, fmt.Sprintf("%s to %s, but %s is recommended%s", v.what(name), v.git, v.now, because))
+						continue
+					}
+					out.Raised = append(out.Raised, fmt.Sprintf("%s from %s to %s%s", v.what(name), v.git, v.now, because))
+					v.set(&update)
+					corrected = true
+				}
+				low = slices.DeleteFunc(low, func(v lowValue) bool {
+					return slices.ContainsFunc(need, func(n lowValue) bool { return n.limit == v.limit })
+				})
+			}
 			ours := !slices.ContainsFunc(low, func(v lowValue) bool { return !req.wrote(open, name, v) })
 			for _, v := range low {
 				if !ours {
@@ -195,28 +254,81 @@ func inspect(content []byte, req Request, open *provider.PullRequest) (*Shortfal
 		if corrected {
 			out.Corrections = append(out.Corrections, update)
 		}
+		if unrecorded {
+			out.Found = append(out.Found, found)
+		}
 	}
 	slices.Sort(out.Corrected)
 	slices.Sort(out.Kept)
+	slices.Sort(out.Raised)
+	slices.Sort(out.Edited)
 	if shared {
 		out.Corrections = highest(out.Corrections)
 	}
 	return out, nil
 }
 
-// lowValue is a value in Git below the live one.
+// tooLow returns the values of res that are below req.Needed when one of them clearly
+// is. All of them are raised then, so that the request still fits the limit. file has
+// the values of the open pull request, or nil for the recorded ones. Only values that
+// Sartor wrote there count.
+func (r Request) tooLow(container string, file *writer.ResourceUpdate, res string) (low []lowValue) {
+	needed, ok := r.Needed[container]
+	if !ok || r.Change == nil {
+		return nil
+	}
+	i := slices.IndexFunc(r.Change.Written, func(w autoscalingv1alpha1.ContainerResourcesRecord) bool {
+		return w.Name == container || r.SharedValues()
+	})
+	if i < 0 {
+		return nil
+	}
+	written := writer.ResourceUpdate{Requests: values(r.Change.Written[i].Requests), Limits: values(r.Change.Written[i].Limits)}
+	if file == nil {
+		file = &written
+	}
+	clearly := false
+	for _, v := range []struct {
+		limit                bool
+		written, git, needed *resource.Quantity
+	}{
+		{false, resourceOf(written.Requests, res), resourceOf(file.Requests, res), resourceOf(needed.Requests, res)},
+		{true, resourceOf(written.Limits, res), resourceOf(file.Limits, res), resourceOf(needed.Limits, res)},
+	} {
+		if v.written == nil || v.git == nil || v.needed == nil || v.git.Cmp(*v.needed) >= 0 {
+			continue
+		}
+		low = append(low, lowValue{res: res, limit: v.limit, git: v.git, now: v.needed})
+		clearly = clearly || v.needed.AsApproximateFloat64()+1e-9 >= v.git.AsApproximateFloat64()*(1+clearlyBelowPercent/100.0)
+	}
+	if !clearly {
+		return nil
+	}
+	return low
+}
+
+// lowValue is a value in Git below the live or the needed one.
 type lowValue struct {
 	res      string
 	limit    bool
 	git, now *resource.Quantity
 }
 
-func (v lowValue) text(container string) string {
+// sameValues reports whether a and b lead to the same correction.
+func sameValues(a, b []lowValue) bool {
+	return slices.EqualFunc(a, b, func(a, b lowValue) bool { return a.limit == b.limit && a.now.Cmp(*b.now) == 0 })
+}
+
+func (v lowValue) what(container string) string {
 	what := "request"
 	if v.limit {
 		what = "limit"
 	}
-	return fmt.Sprintf("the %s %s of container %s from %s to %s", v.res, what, container, v.now.String(), v.git.String())
+	return fmt.Sprintf("the %s %s of container %s", v.res, what, container)
+}
+
+func (v lowValue) text(container string) string {
+	return fmt.Sprintf("%s from %s to %s", v.what(container), v.now, v.git)
 }
 
 func (v lowValue) set(u *writer.ResourceUpdate) {
@@ -294,9 +406,12 @@ func larger(a, b *resource.Quantity) *resource.Quantity {
 }
 
 // pullRequestPlan returns what a pull request changes once corrections are
-// applied to its record, and whether that is nothing.
-func pullRequestPlan(change *autoscalingv1alpha1.ChangeRecord, corrections []writer.ResourceUpdate) (Plan, bool) {
-	plan, noop := Plan{Current: map[string]*writer.ResourceValues{}, CurrentLimits: map[string]*writer.ResourceValues{}}, true
+// applied to its record, and whether that is nothing, or small: less than minChange
+// percent of each value.
+func pullRequestPlan(
+	change *autoscalingv1alpha1.ChangeRecord, corrections []writer.ResourceUpdate, minChange int32,
+) (plan Plan, noop, small bool) {
+	plan, noop, small = Plan{Current: map[string]*writer.ResourceValues{}, CurrentLimits: map[string]*writer.ResourceValues{}}, true, true
 	for i := range change.Written {
 		w := &change.Written[i]
 		u := writer.ResourceUpdate{ContainerName: w.Name, Requests: values(w.Requests), Limits: values(w.Limits)}
@@ -313,16 +428,25 @@ func pullRequestPlan(change *autoscalingv1alpha1.ChangeRecord, corrections []wri
 				plan.Current[w.Name], plan.CurrentLimits[w.Name] = values(before.Requests), values(before.Limits)
 			}
 		}
-		noop = noop && within(u.Requests, values(before.Requests)) && within(u.Limits, values(before.Limits))
+		noop = noop && within(u.Requests, values(before.Requests), 0) && within(u.Limits, values(before.Limits), 0)
+		small = small && within(u.Requests, values(before.Requests), minChange) && within(u.Limits, values(before.Limits), minChange)
 	}
-	return plan, noop
+	return plan, noop, small
 }
 
-// within reports whether every value set in update equals the one before.
-func within(update, before *writer.ResourceValues) bool {
+// within reports whether every value set in update equals the one before, or is less
+// than percent away from it.
+func within(update, before *writer.ResourceValues, percent int32) bool {
 	for _, res := range []string{policy.ResourceCPU, policy.ResourceMemory} {
 		u, b := resourceOf(update, res), resourceOf(before, res)
-		if u != nil && (b == nil || u.Cmp(*b) != 0) {
+		if u == nil || b != nil && u.Cmp(*b) == 0 {
+			continue
+		}
+		if b == nil || b.IsZero() {
+			return false
+		}
+		old := b.AsApproximateFloat64()
+		if 100*math.Abs(u.AsApproximateFloat64()-old)/old+1e-9 >= float64(percent) {
 			return false
 		}
 	}
@@ -370,6 +494,8 @@ func shortfallSection(short *Shortfall, wording provider.Wording) string {
 		}
 	}
 	list("Set back to the running values. This "+wording.Name+" no longer lowers:", short.Corrected)
+	list("Raised, because the workload needs more now than when this "+wording.Name+" was last updated:", short.Raised)
+	list("Check before merging. Somebody else changed these values, so Sartor left them. This "+wording.Name+" sets:", short.Edited)
 	list("Check before merging. This "+wording.Name+" still lowers these values of containers that ran short, and Sartor cannot tell that it wrote them:", short.Kept)
 	return b.String()
 }

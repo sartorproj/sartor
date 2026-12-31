@@ -138,7 +138,7 @@ func (r Request) describeWhole(corrections []writer.ResourceUpdate) Request {
 		change.Written = append(change.Written, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName})
 		change.Before = append(change.Before, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: r.Live[u.ContainerName]})
 	}
-	plan, _ := pullRequestPlan(change, updates)
+	plan, _, _ := pullRequestPlan(change, updates, 0)
 	r.Body = r.Raise.Describe(plan)
 	return r
 }

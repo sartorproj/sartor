@@ -12,8 +12,8 @@ The `Atelier` resource is cluster-scoped and defines global configuration.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `prometheus` | PrometheusConfig | Unless `metricsSource.type` is `clickhouse` | Prometheus connection settings |
-| `metricsSource` | MetricsSourceConfig | No | Metrics backend; without it, usage is read from `prometheus`. See [ClickHouse](#clickhouse) |
+| `prometheus` | PrometheusConfig | Unless `metricsSource.type` is `clickhouse` or `datadog` | Prometheus connection settings |
+| `metricsSource` | MetricsSourceConfig | No | Metrics backend; without it, usage is read from `prometheus`. See [ClickHouse](#clickhouse) and [Datadog](#datadog) |
 | `gitProvider` | GitProviderConfig | Yes | Git provider configuration |
 | `safetyRails` | SafetyRailsConfig | No | Resource limits and constraints |
 | `prSettings` | PRSettingsConfig | No | Pull request behavior settings |
@@ -253,6 +253,22 @@ The fleet queries also get a table `workloads` with the columns `cluster`, `name
 
 `{{.Database}}`, `{{.GaugeTable}}`, `{{.SumTable}}`, `{{.SamplesTable}}` and `{{.TimeSeriesTable}}` are replaced with the configured names, and `{{template "podUsage" .}}` includes another query. The built-in queries are in [`internal/metrics/clickhouse/queries`](../internal/metrics/clickhouse/queries). An unknown query name or template field is reported in the `MetricsSourceConnected` condition. Leave out a `FORMAT` clause.
 
+### Datadog
+
+Usage can be read from Datadog instead of Prometheus:
+
+```yaml
+metricsSource:
+  type: datadog
+  datadog:
+    site: datadoghq.eu
+    secretRef:                       # Optional: api-key and app-key; without it, from the environment of Sartor
+      name: datadog
+    clusterTag: kube_cluster_name    # Recommended; required when the organization has the metrics of several clusters
+```
+
+All metrics need the tag `kube_cluster_name`, also if there is only one cluster, so set `DD_CLUSTER_NAME` in the Agents and the Cluster Agent if it is missing. Set `clusterTag` also for a single cluster: without it, Sartor stops reading while any metrics lack the name, such as the first ones of a new node, or when a second cluster appears. Workloads with short bursts of CPU get higher CPU requests than with Prometheus. Kinds other than Deployments, StatefulSets, DaemonSets and Argo Rollouts, `--workload-source=metrics`, Discovery and GPU metrics don't work with it. [Datadog](datadog.md) has the fields, the rights of the keys, and what is unknown.
+
 ### GPU metrics
 
 Sartor can read which workloads hold NVIDIA GPUs, how busy those are and which nodes they are on. `sartor scan` and Discovery [report it](gpu.md). It works the same with Prometheus, VictoriaMetrics and ClickHouse. Nothing has to be turned on. Without GPUs in the metrics, looking for them is one query.
@@ -348,6 +364,22 @@ gitProvider:
 `type` selects the provider. The Secret is read from the controller's namespace only. For `github` it holds either a `token`, or the GitHub App keys `appId`, `installationId` and `privateKey`. For `gitlab` see below.
 
 When the connection fails, the reason is in the Atelier's `GitProviderConnected` condition, and in `gitProviderReason` and `gitProviderMessage` of [`GET /api/v1/atelier`](api-reference.md#atelier-summary). Neither contains credentials.
+
+#### Without a controller
+
+When the server analyzes (`--enable-analysis`) and opens pull requests, it checks the connection itself: every 10 minutes, every minute after a failure, and soon after the Secret changes. GitHub doesn't count these requests, and GitLab gets one each time. Pull requests also tell whether it works. `gitProvider` in `/settings` of the [API v2](api-v2.md) and `gitProviderReason` in the API v1 have one of these reasons:
+
+| Reason | Connected | Meaning |
+|--------|-----------|---------|
+| `TokenExpired` | No | The token has expired. Replace it in the Secret |
+| `TokenRefused` | No | The token or key is invalid, expired or revoked. The provider doesn't say which |
+| `TokenNotAllowed` | No | The token works, but lacks a right that all pull requests need, such as the scope `api` on GitLab |
+| `Unreachable` | No | There is no answer, or the provider has a problem |
+| `ConnectionFailed`, `SecretNamespaceNotAllowed` | No | Another problem, for example with the Secret. The message says which |
+| `RepositoryNotAllowed` | Yes | A pull request failed because the token can't read or write to some repositories, or they don't exist. Only callers who can see everything are told, with the names. It goes away once a pull request works there, after the token changes, or 7 days after the last try |
+| `RateLimited` | As before | The provider wants fewer requests. Pull requests go on by themselves at the time in the message |
+| `TokenExpiresSoon` | Yes | The token expires within 14 days |
+| `WriteBackDisabled` | Unknown | This server opens no pull requests, so nothing is checked |
 
 #### GitLab
 
@@ -540,15 +572,15 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 | OOM kills | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason` and `kube_pod_created` (kube-state-metrics), or `container_oom_events_total` (cAdvisor) where it counts more; the memory at the OOM kill from `kube_pod_container_resource_limits` and `kube_pod_container_resource_requests` |
 | No cpu limit (metrics-only mode) | `kube_pod_container_resource_requests` without a cpu limit series |
 
-With ClickHouse the metrics depend on the [preset](#clickhouse).
+With ClickHouse the metrics depend on the [preset](#clickhouse). With Datadog they are [those of its Agent](datadog.md#what-sartor-can-tell).
 
 <a id="throttling-not-detected"></a>**Throttling not detected.** When a container has a cpu limit and the metrics source has no usable throttling counters for it, Sartor still recommends, and may lower its cpu, but it warns that throttling was not detected due to lack of signal. If the limit throttles the container, its measured cpu usage is too low, and so is the recommendation. The warning is in:
 
-- the description of every pull request Sartor opens or updates that changes such a container, with the names of the containers. In an open pull request it appears or disappears with the signal the next time Sartor writes the recommendation, even when the values stay the same; during the cooldown, or while the change is below `minChangePercent`, the pull request is not touched,
+- the description of every pull request Sartor opens or updates that changes such a container, with the names of the containers. In an open pull request it appears or disappears with the signal the next time Sartor writes the recommendation, even when the values stay the same; during the cooldown, or while the change is below `minChangePercent`, the pull request is only touched when it has [values that are too low](#open-pull-requests),
 - `status.lastAnalysis.explanation.containers[].warnings`,
 - `status.profileRecommendation.reason`.
 
-It is the same for Prometheus and ClickHouse and with either `fitProfileMode`. There is no warning for a container without a cpu limit, which can't be throttled. To get rid of it, provide the metrics above; for the ClickHouse presets `otel` and `signoz`, see [CPU throttling](#clickhouse-throttling).
+It is the same for Prometheus, ClickHouse and Datadog and with either `fitProfileMode`. There is no warning for a container without a cpu limit, which can't be throttled. To get rid of it, provide the metrics above; for the ClickHouse presets `otel` and `signoz`, see [CPU throttling](#clickhouse-throttling).
 
 An OOM kill in a pod that is deleted before the metrics backend scrapes the restart is not seen. See the [API reference](api-reference.md#oom-kills-and-throttling) for the status fields.
 
@@ -578,7 +610,7 @@ The score is about the containers of the workload's spec; injected sidecars don'
 
 From 80 points on the confidence is high, from 50 medium, and below that low. **While it is low, the controller lowers no request or limit**, and doesn't write VPA bounds for a resource it keeps; raises are still written when they reach `minChangePercent`. The `LowConfidence` condition says why, the `Ready` condition (reason `WriteBackSkipped` when nothing was written) and the pull request name the values that stay. A pull request that was opened before keeps its values, but doesn't get lower ones. `apply_recommendations` of the [MCP server](../README.md#connecting-an-mcp-client) is an explicit request and writes the decreases anyway. That also helps when usage dropped for good, for example after an optimization: the 30 days before keep the confidence low until they are mostly past.
 
-Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. With ClickHouse one query reads both resources and calculates the percentiles, and which signals are known depends on the [preset](#clickhouse). See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
+Each analysis runs three more queries. Two of them read the cpu and memory usage of the 30 days as range queries. The backend reads the raw samples of the whole period for them, so with a 7-day window they take about as long as the four usage queries of the window together, up to 1.5 times (measured on Prometheus and VictoriaMetrics with synthetic data, for workloads of 2 to 200 pods). The response has at most 4,320 points for each container, however many pods there are. They are skipped for an analysis window above 20 days. The rollout and the pod lifetimes come from `kube_replicaset_created`, `kube_replicaset_owner` and `kube_pod_created` (kube-state-metrics); without them `RecentRollout` and `ShortLivedPods` don't apply. With ClickHouse one query reads both resources and calculates the percentiles, and which signals are known depends on the [preset](#clickhouse). With Datadog the number of requests is [different](datadog.md#requests), and `RecentRollout` goes by the oldest pod. See the [API reference](api-reference.md#recommendation-confidence) for the status fields.
 
 **Runtime memory caps.** Only the containers of the pod template are read; init containers are ignored. Each container's caps only affect its own recommendation.
 
@@ -594,7 +626,20 @@ When a runtime's cap is set in several places, the one the runtime uses wins: fo
 
 **Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. Every written value is limited to [`maxChangePercent`](#how-far-one-change-goes) of the live one, 50% by default. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
 
-**Open pull requests.** When a container runs short after Sartor opened a pull request that lowers its protected values, merging it would make things worse. The next analysis therefore adds a commit that sets those values back to the live ones, also during the cooldown and below `minChangePercent`; it doesn't start the cooldown again. The `Ready` condition and the pull request description name the corrected values, and the description says when the pull request no longer changes anything and can be closed. Commits other people pushed to the branch are kept: Sartor commits on top of them, and corrects only values that are still the ones it wrote. A lowered value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported in the `Ready` condition: check the pull request before merging it. The correction needs an analysis, so a pull request merged before the next one is not corrected.
+<a id="open-pull-requests"></a>**Open pull requests.** A workload can need more after Sartor opened a pull request that lowers its values, and merging it would then make things worse. The next analysis therefore adds a commit that raises those values:
+
+- **When:** the value that Sartor would write now is at least 10% above the one in the pull request. Smaller differences are left alone, because the usage always moves a little, and each correction is a commit. If either the request or the limit is that much too low, both are raised, so they still fit together. For a container that ran out of memory or was throttled, any value below the live one counts.
+- **To what:** the value that Sartor would write now, so `maxChangePercent`, the guardrails and the LimitRange apply. That can be less than, equal to or more than the live value. A container that ran short gets at least its live values.
+- **No waiting:** it also happens during the cooldown and below `minChangePercent`, and doesn't start the cooldown again. It doesn't happen for workloads that are paused, ignored or not written to Git.
+
+The `Ready` condition and the pull request description name the raised values. Sartor doesn't close the pull request. When nothing is left to change, or only less than `minChangePercent`, both say that it can be closed. Requests, limits and scaling targets of other containers and workloads stay as they are.
+
+Commits other people pushed to the branch are kept: Sartor commits on top of them, and only raises values that are still the ones it wrote. A low value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported. The correction needs an analysis, so a pull request merged before the next one is not corrected.
+
+**What to check yourself:** some low values stay in the pull request, and Sartor names them with the reason in the `Ready` condition. They are also in the condition `PRNeedsCheck`, which is only there while there is something to check, and in `pullRequest.warning` of [API v2](api-v2.md). These are:
+
+- Values that somebody else changed.
+- A cpu request that the pull request lowers while its [scaling target can't be compared with Git](api-reference.md#fixed-scaling-targets), for example because the target is different there. Sartor can't tell then how much cpu the workload needs, so it doesn't raise the request. It does so once the target is the same again.
 
 **Upgrading.** The defaults change recommendations of existing Tailorings: memory limits now equal memory requests (requests rise to the former limit), and no cpu limit is recommended. To keep limits above requests, set `limits.memory: request-plus-headroom`; to keep recommending cpu limits, set `limits.cpu: limit-ratio`. Workloads whose [confidence](#confidence) is low are not made smaller anymore until it rises.
 
@@ -628,7 +673,7 @@ target:
   name: my-app
   component: ""        # Part of the workload, for kinds that run several
   namespace: my-namespace  # Optional: defaults to the Tailoring's namespace; used in queries and write-back
-  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel or metricsSource.clickhouse.clusterAttribute
+  cluster: my-cluster      # Required when the Atelier sets prometheus.clusterLabel, metricsSource.clickhouse.clusterAttribute or metricsSource.datadog.clusterTag
 ```
 
 Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the resources of operators, such as a `Rollout` or a `RabbitmqCluster`. See [Target kinds](target-kinds.md) for the kinds, for `component`, and for adding your own.
@@ -642,8 +687,9 @@ Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the res
 |-------|---------|-------------|
 | `utilizationTargets` | `keep` | `keep`: the percentage stays, and requests are sized for it. `convert`: the percentage is replaced with the amount it stands for, so that a lower request doesn't make the workload scale earlier. **This can raise the recommendation**, see [below](#converting-can-recommend-more) |
 | `cpuRequestFloor` | `scalingPoint` | For workloads with a fixed cpu target. `scalingPoint`: the cpu request doesn't go below the usage at which pods are added, but it is never raised for it. `usage`: the cpu request is sized from the usage only |
+| `forecast` | `off` | `show`: forecast the cpu load of a workload that KEDA scales, and show whether that could start pods early enough. **Nothing scales on it.** See [below](#forecasting-the-load) |
 
-A [policy](policies.md) can set both for many workloads.
+A [policy](policies.md) can set them for many workloads.
 
 By default nothing is converted, and [`status.scaling.conversion`](api-reference.md#fixed-scaling-targets) and the API v2 only show what would be.
 
@@ -730,6 +776,54 @@ A target that stays fixed keeps working with `keep`. Limits still leave room abo
 **Workloads that were sized with `keep` before:** an open pull request gets the new values, so it can go from `258m` up to `350m` in the example. A merged one isn't undone. When `500m` was lowered to `258m`, pods are added at `181m` since then, and that is what `convert` fixes. To get the earlier scaling back, raise the request first, or set the fixed value by hand. A single container can get a higher request when a target is for the whole pod, but the pod doesn't.
 
 Compare `containers` and `savings` in `autoscaling` of the workload with its recommendation and savings before you turn it on. `cpuRequestFloor: usage` allows a lower request with the same scaling, but pods can then use more cpu than they are guaranteed before others are added.
+
+#### Forecasting the load
+
+An autoscaler adds pods when the load is already there, and new pods take minutes to be ready. If the load rises at the same time every day or week, a forecast could start them earlier. With `forecast: show`, Sartor makes such a forecast and tests it, so you can see whether it would help. It never changes how a workload scales.
+
+It works for workloads in clusters with an [agent](agent.md), on a server with `--enable-analysis`. Turn it on in the Tailoring, or for many workloads with a [policy](policies.md):
+
+```json
+{"priority": 50, "scope": {"include": [{"clusters": ["prod-*"]}]}, "settings": {"autoscaling": {"forecast": "show"}}}
+```
+
+- **Every hour** Sartor forecasts the cpu usage of all pods together for the next 24 hours, and how many pods that needs.
+- **Once a day** it goes through the last week, and compares what would have happened with and without the forecast: in how many minutes there were too few pods, and how many pod hours it took.
+
+The [API v2](api-v2.md) shows the result in `autoscaling.forecast` of a workload, with these states:
+
+| `state` | Meaning |
+|---------|---------|
+| `checking` | It was just turned on |
+| `waiting` | Something is missing for now, such as two weeks of cpu usage. `reasons` says what |
+| `ready` | The forecast would have helped, and kept the limits |
+| `notGoodEnough` | It wouldn't have helped, or didn't keep the limits |
+| `paused` | It was `ready` before, and is now far above a limit, or doesn't help any more |
+| `notCovered` | The workload can't have a forecast, see below |
+
+**`ready`** needs all of these, tested on the last week:
+
+- Without the forecast there were too few pods for at least 30 minutes, and with it for at least a quarter less.
+- The forecast was off by at most 20% on average, and needed at most 15% more pod hours. The guardrails `maxForecastErrorPercent` and `maxForecastExtraPodHoursPercent` of a policy change these limits.
+- The load repeats every day or every week.
+
+A forecast that is `ready` stays so for small changes. It becomes `paused` when it is **more than 10 percentage points above a limit**, so by default above 30% error or above 25% more pod hours. It is `ready` again when it passes everything.
+
+**Not covered** are:
+
+- Workloads without a ScaledObject, also those with a HorizontalPodAutoscaler of their own, and those with several autoscalers
+- ScaledObjects without a cpu trigger, with a formula in `scalingModifiers`, or that are paused
+- ScaledObjects that can scale to zero. `minReplicaCount` has to be set to at least 1, because KEDA's default is 0, and `idleReplicaCount` must not be set
+- Containers that are throttled or run out of memory, because their usage doesn't show what they need
+- Pods that take more than about an hour to be ready
+
+**How early pods have to start** is measured by the agent with [`--measure-pod-starts`](agent.md#start-times-of-pods). Until then, or with fewer than 5 starts in 30 days, Sartor assumes 15 minutes.
+
+**Metrics:** a workload needs two weeks of cpu usage, and three are better, so keep at least 21 days in Prometheus. Prometheus keeps 15 days by default. The first forecast reads up to three weeks in three queries. After that, each hour needs one query for the last hour, and each daily test another one for the third week. The server keeps two weeks of usage in memory, 16 KiB for each workload, so after a restart it reads them again. A test takes about half a second of cpu time. The server tests one workload of a cluster at a time, so 2,000 workloads take about 15 minutes a day.
+
+**While there isn't enough usage yet,** Sartor looks every hour whether it is there now, for example because you corrected the cluster label or connected another Prometheus. That takes one query for one hour of usage. How many days there are is counted once a day.
+
+**When the usage can't be read,** the last forecast stays for up to a day. A change of the clocks can make the forecast worse for up to two weeks, when the times of the load move with it.
 
 ### WriteBackConfig
 
@@ -991,9 +1085,9 @@ A warning never stops the write-back. The pull request is opened, and its text h
 | `NotReady` | The HelmRelease or Kustomization failed |
 | `Overridden` | `spec.valuesFrom` of the HelmRelease has a `targetPath` that wins over the file of `spec.writeBack` |
 | `LivePatches` | With `--enable-oom-patching`, Sartor raises the memory limit in the cluster, which the owner can undo. Only in the status |
-| `OtherWriter` | A stage of [Kargo](agent.md#kargo) replaces the file of `spec.writeBack`, or sets a value below `resources` in it, so the next promotion can undo the change. Needs an agent with `--collect-kargo`, and only a server with agents knows it |
+| `OtherWriter` | A stage of [Kargo](agent.md#kargo) replaces the file of `spec.writeBack`, or sets the same `resources` in it, so the next promotion can undo the change. Needs an agent with `--collect-kargo`, and only a server with agents knows it |
 
-`note` says what could not be read with `flux.enabled`, for example because Flux runs in another cluster, and which stages of Kargo have steps that Sartor can't judge. `gitOps` is unset in metrics-only mode, where Sartor doesn't see the object.
+`note` says what could not be read with `flux.enabled`, for example because Flux runs in another cluster, and that a stage of Kargo has steps that Sartor can't judge. `gitOps` is unset in metrics-only mode, where Sartor doesn't see the object.
 
 #### Pull request fields
 

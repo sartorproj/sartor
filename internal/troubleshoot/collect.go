@@ -22,11 +22,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/singleflight"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
@@ -50,7 +53,7 @@ const (
 	evidenceKind = "collect-evidence"
 
 	workers     = 20
-	perCluster  = 5
+	perCluster  = 2
 	collectTime = 60 * time.Second
 
 	// before is how far back changes count, and after how much later: warnings and the
@@ -66,6 +69,9 @@ const (
 	// deployed is how far back changes of Sartor count. Their effect can come late.
 	deployed = 24 * time.Hour
 
+	// readChanges is how many changes are read, and readAtMost how much of what is rarer.
+	readChanges      = 1000
+	readAtMost       = 100
 	maxChanges       = 50
 	maxSartorChanges = 5
 	maxPromotions    = 10
@@ -176,6 +182,12 @@ func (t *Troubleshooter) next(now, first, started time.Time) (time.Duration, boo
 	return 0, false
 }
 
+// nulRE finds an escaped NUL, but not a backslash before u0000, which is escaped itself.
+var nulRE = regexp.MustCompile(`(\\\\)|\\u0000`)
+
+// withoutNUL leaves out of JSON what PostgreSQL can't store.
+func withoutNUL(data []byte) string { return string(nulRE.ReplaceAll(data, []byte("$1"))) }
+
 // one collects and saves one kind. It only fails when the database does.
 func (t *Troubleshooter) one(ctx context.Context, a *subject, kind string, to kept, way func(context.Context) error) error {
 	err := func() (err error) {
@@ -196,7 +208,7 @@ func (t *Troubleshooter) one(ctx context.Context, a *subject, kind string, to ke
 		t.Log.Error(err, "Could not collect evidence", "alert", a.id, "kind", kind)
 		p.Status, p.Message = Unavailable, "Sartor couldn't read it"
 	}
-	p.Message = redact.Text(p.Message)
+	p.Message = strings.ToValidUTF8(strings.ReplaceAll(redact.Text(p.Message), "\x00", ""), "")
 	data, err := json.Marshal(to)
 	if err != nil {
 		return err
@@ -215,7 +227,7 @@ func (t *Troubleshooter) one(ctx context.Context, a *subject, kind string, to ke
 		_, err = tx.Exec(ctx, `INSERT INTO alert_evidence AS e (alert_id, kind, generation, status, message, data) VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (alert_id, kind) DO UPDATE SET generation = $3, status = $4, message = $5, data = $6, collected_at = now()
 			WHERE e.generation <> $3 OR $4 <> $7 OR e.status NOT IN ($8, $9)`,
-			a.id, kind, a.generation, string(p.Status), p.Message, strings.ReplaceAll(string(data), `\u0000`, ""), string(Unavailable), string(Ready), string(Partial))
+			a.id, kind, a.generation, string(p.Status), p.Message, withoutNUL(data), string(Unavailable), string(Ready), string(Partial))
 		return err
 	})
 }
@@ -229,11 +241,16 @@ func (t *Troubleshooter) changes(ctx context.Context, a *subject, e *Evidence) e
 	}
 	q := clusterchanges.Query{
 		Scope: visible.Exactly([]string{a.cluster}), Clusters: []string{a.cluster}, Namespace: a.namespace, Kind: a.kind, Name: a.name, Group: &a.group,
-		Since: since, Before: until, Limit: 1000,
+		Since: since, Before: until, Limit: readChanges + 1,
 	}
 	list, err := clusterchanges.List(ctx, t.DB, q)
 	if err != nil {
 		return err
+	}
+	var left []string
+	if len(list) > readChanges {
+		list = list[:readChanges]
+		left = append(left, fmt.Sprintf("There are more than %d changes, and only the last ones were looked at", readChanges))
 	}
 	q.Kind, q.Name, q.Group = "", "", nil
 	if c.Gaps, err = clusterchanges.Gaps(ctx, t.DB, q, "", a.now); err != nil {
@@ -244,27 +261,54 @@ func (t *Troubleshooter) changes(ctx context.Context, a *subject, e *Evidence) e
 	if err != nil {
 		return err
 	}
+	if len(shared) > readChanges {
+		shared = shared[:readChanges]
+		left = append(left, fmt.Sprintf("More than %d ConfigMaps in the namespace changed, and only the last ones were looked at", readChanges))
+	}
+	unsure := 0
 	for i := range shared {
-		if shared[i].Workload.Kind == "" && usedBy(shared[i].Message, a.kind+" "+a.name) {
-			list = append(list, shared[i])
+		if shared[i].Workload.Kind != "" {
+			continue
 		}
+		switch used, others := usedBy(shared[i].Message, a.kind+" "+a.name); {
+		case used:
+			list = append(list, shared[i])
+		case others:
+			unsure++
+		}
+	}
+	if unsure > 0 {
+		left = append(left, plural(unsure, "change")+" of ConfigMaps that many workloads use, so it isn't known whether this one does")
 	}
 	slices.SortStableFunc(list, func(x, y clusterchanges.Change) int {
 		return cmp.Compare(x.At.Sub(a.started).Abs(), y.At.Sub(a.started).Abs())
 	})
 	c.Items = important(list, maxChanges)
 	c.Status, c.Message = covered(c.Gaps, len(c.Items) > 0)
-	if len(list) > len(c.Items) && c.Status == Ready {
-		c.Status, c.Message = Partial, "Left out: "+plural(len(list)-len(c.Items), "change")+" further from the start"
+	if more := len(list) - len(c.Items); more > 0 {
+		left = append(left, "Left out: "+plural(more, "change")+" that matter less or are further from the start")
+	}
+	if c.Message != "" {
+		left = append([]string{c.Message}, left...)
+	}
+	if c.Message = strings.Join(left, ". "); c.Status == Ready && c.Message != "" {
+		c.Status = Partial
 	}
 	return nil
 }
 
-// important returns at most limit changes. Many warnings don't push out what changed.
+// important returns at most limit changes. Many warnings don't push out what changed, or
+// when pods began to fail.
 func important(list []clusterchanges.Change, limit int) []clusterchanges.Change {
 	extra := len(list) - limit
+	first := -1
+	for i, c := range list {
+		if c.Kind == clusterchanges.KubernetesEvent && failures[c.Reason] != "" && (first < 0 || c.At.Before(list[first].At)) {
+			first = i
+		}
+	}
 	for i := len(list) - 1; i >= 0 && extra > 0; i-- {
-		if list[i].Kind == clusterchanges.KubernetesEvent {
+		if list[i].Kind == clusterchanges.KubernetesEvent && i != first {
 			list, extra = slices.Delete(slices.Clone(list), i, i+1), extra-1
 		}
 	}
@@ -272,11 +316,11 @@ func important(list []clusterchanges.Change, limit int) []clusterchanges.Change 
 }
 
 // usedBy reads the message of a changed ConfigMap, "Used by Deployment a, Deployment b and
-// 2 others".
-func usedBy(message, name string) bool {
+// 2 others", and tells whether there are such others.
+func usedBy(message, name string) (used, others bool) {
 	names, ok := strings.CutPrefix(message, "Used by ")
-	names, _, _ = strings.Cut(names, " and ")
-	return ok && slices.Contains(strings.Split(names, ", "), name)
+	names, _, others = strings.Cut(names, " and ")
+	return ok && slices.Contains(strings.Split(names, ", "), name), ok && others
 }
 
 // covered says how much of the time was recorded.
@@ -351,9 +395,51 @@ func gapText(g clusterchanges.Gap) string {
 	return what + when + " can be missing: " + cmp.Or(reason, "the agent didn't record them")
 }
 
+// listed are the Tailorings of all clusters. Many alerts come at once, and each needs them
+// several times.
+type listed struct {
+	group singleflight.Group
+	mu    sync.Mutex
+	at    time.Time
+	items []autoscalingv1alpha1.Tailoring
+}
+
+// tailorings returns those of all clusters as they were some seconds ago at most. Nobody
+// may change them.
+func (t *Troubleshooter) tailorings(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+	l := &t.listed
+	l.mu.Lock()
+	at, items := l.at, l.items
+	l.mu.Unlock()
+	if time.Since(at) < t.timing.keep {
+		return items, nil
+	}
+	done := l.group.DoChan("", func() (any, error) {
+		// Others wait for it too, so it doesn't end with the first who asked.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.timing.query)
+		defer cancel()
+		items, err := t.Tailorings(ctx)
+		if err == nil {
+			l.mu.Lock()
+			l.at, l.items = time.Now(), items
+			l.mu.Unlock()
+		}
+		return items, err
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-done:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.([]autoscalingv1alpha1.Tailoring), nil
+	}
+}
+
 // tailoringsOf returns those of a workload, which has one for each component.
 func (t *Troubleshooter) tailoringsOf(ctx context.Context, a *subject) ([]*autoscalingv1alpha1.Tailoring, error) {
-	all, err := t.Tailorings(ctx)
+	all, err := t.tailorings(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +539,14 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 			missing = append(missing, "Restarts and OOM kills since the alert aren't counted yet")
 		}
 	}
+	kills, err := t.killedBefore(ctx, a)
+	if err != nil {
+		return err
+	}
 	for _, c := range containers {
+		if at := kills[c.Container]; at != nil && c.LastOOMKill != nil && !at.Equal(*c.LastOOMKill) {
+			c.KilledBefore = at
+		}
 		u.Containers = append(u.Containers, *c)
 	}
 	slices.SortFunc(u.Containers, func(x, y ContainerUsage) int { return strings.Compare(x.Container, y.Container) })
@@ -461,6 +554,23 @@ func (t *Troubleshooter) usage(ctx context.Context, a *subject, e *Evidence) err
 		u.Status, u.Message = Partial, strings.Join(missing, ". ")
 	}
 	return nil
+}
+
+// killedBefore returns the OOM kills around the start that were known when the usage was
+// collected before.
+func (t *Troubleshooter) killedBefore(ctx context.Context, a *subject) (map[string]*time.Time, error) {
+	var last Usage
+	err := t.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&last) },
+		"SELECT data FROM alert_evidence WHERE alert_id = $1 AND kind = $2 AND generation = $3 AND data IS NOT NULL", a.id, kindUsage, a.generation)
+	out := map[string]*time.Time{}
+	for _, c := range last.Containers {
+		for _, at := range []*time.Time{c.KilledBefore, c.LastOOMKill} {
+			if at != nil && out[c.Container] == nil && a.causes(*at) {
+				out[c.Container] = at
+			}
+		}
+	}
+	return out, err
 }
 
 // notZero forgets that there was none.
@@ -547,10 +657,13 @@ func (t *Troubleshooter) sartorChanges(ctx context.Context, a *subject, e *Evide
 	s.Status = Ready
 	all, err := history.NewReader(t.DB).Changes(ctx, history.ChangeQuery{
 		Filter: history.Filter{Scope: access.Exactly([]string{a.cluster}), Namespace: a.namespace, Kind: a.kind, Name: a.name, Group: &a.group},
-		Before: &a.now, Limit: 100,
+		Before: &a.now, Limit: readAtMost,
 	})
 	if err != nil {
 		return err
+	}
+	if n := len(all); n == readAtMost && all[n-1].Record.CreatedAt.After(a.started.Add(-deployed)) {
+		s.Status, s.Message = Partial, fmt.Sprintf("Only the last %d pull requests were looked at", n)
 	}
 	all = slices.DeleteFunc(all, func(c history.Change) bool {
 		if c.Withdrawn != nil {
@@ -564,6 +677,9 @@ func (t *Troubleshooter) sartorChanges(ctx context.Context, a *subject, e *Evide
 		return cmp.Or(liveAt(&y).Compare(liveAt(&x)), y.Record.CreatedAt.Compare(x.Record.CreatedAt.Time))
 	})
 	s.Items = all[:min(len(all), maxSartorChanges)]
+	if more := len(all) - len(s.Items); more > 0 && s.Status == Ready {
+		s.Status, s.Message = Partial, "Left out: "+plural(more, "more pull request")
+	}
 	return nil
 }
 
@@ -594,7 +710,7 @@ func (t *Troubleshooter) promotions(ctx context.Context, a *subject, e *Evidence
 		}
 		return nil
 	}
-	tailorings, err := t.Tailorings(ctx)
+	tailorings, err := t.tailorings(ctx)
 	if err != nil {
 		return err
 	}
@@ -606,24 +722,24 @@ func (t *Troubleshooter) promotions(ctx context.Context, a *subject, e *Evidence
 	if err != nil {
 		return err
 	}
-	promotions.Match(stages, deployed, atelier)
-	of := map[promotions.Key][]history.Workload{}
-	keys := []promotions.Key{}
-	for _, s := range stages {
-		if slices.ContainsFunc(s.Workloads, func(w history.Workload) bool { w.Component = ""; return w == a.workload() }) {
-			of[s.Key], keys = s.Workloads, append(keys, s.Key)
-		}
-	}
-	if len(keys) == 0 {
-		p.Status, p.Message = Partial, "Sartor doesn't know of a stage of Kargo that changes this workload"
-		return nil
-	}
+	matcher, all := promotions.NewMatcher(deployed, atelier), visible.Everything()
+	this := func(w history.Workload) bool { w.Component = ""; return w == a.workload() }
 	since, until := a.started.Add(-24*time.Hour), a.started.Add(after)
-	list, err := promotions.List(ctx, t.DB, promotions.Query{Stages: keys, Since: &since, Before: &until, Limit: 100})
+	list, err := promotions.List(ctx, t.DB, promotions.Query{
+		Keep:  func(p *promotions.Promotion) bool { return matcher.Show(p.Key, &p.Changes, all, this) },
+		Since: &since, Before: &until, Limit: readAtMost,
+	})
 	if err != nil {
 		return err
 	}
+	if len(list) == 0 && len(matcher.Select(stages, all, this)) == 0 {
+		p.Status, p.Message = Partial, "Sartor doesn't know of a stage of Kargo that changes this workload"
+		return nil
+	}
 	p.Status = Ready
+	if n := len(list); n == readAtMost && list[n-1].CreatedAt.After(a.started.Add(-before)) {
+		p.Status, p.Message = Partial, fmt.Sprintf("Only the last %d promotions were looked at", n)
+	}
 	for i := range list {
 		x := &list[i]
 		last := x.CreatedAt
@@ -639,7 +755,7 @@ func (t *Troubleshooter) promotions(ctx context.Context, a *subject, e *Evidence
 			p.Status, p.Message = Partial, "There are more promotions, which are older"
 			break
 		}
-		p.Items = append(p.Items, Promotion{Promotion: *x, Workloads: of[x.Key]})
+		p.Items = append(p.Items, *x)
 	}
 	return nil
 }

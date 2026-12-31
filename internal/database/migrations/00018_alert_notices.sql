@@ -32,14 +32,18 @@ CREATE TABLE alert_storms (
     fallback    jsonb,
     started_at  timestamptz NOT NULL DEFAULT now(),
     ended_at    timestamptz,
-    -- When to say again how many there are.
-    refresh_at  timestamptz NOT NULL,
-    -- When there was a new message about it, and how many there were. People don't hear of a
+    -- When to say again how many there are. That goes on after the end, until none of them
+    -- fires, but only for some hours. Then it is null.
+    refresh_at  timestamptz,
+    -- When there was last a new message about it, and how many there were. People don't hear of a
     -- message that only changes.
     told_at     timestamptz,
+    -- How many of its alerts fired then.
+    told_firing integer NOT NULL DEFAULT 0,
     posts       integer NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX alert_storms_open ON alert_storms (route, integration, destination, critical) WHERE ended_at IS NULL;
+CREATE INDEX alert_storms_refresh_at ON alert_storms (refresh_at) WHERE refresh_at IS NOT NULL;
 
 -- Who was told about an alert, and what.
 CREATE TABLE alert_notices (
@@ -54,6 +58,9 @@ CREATE TABLE alert_notices (
     storm_id    bigint REFERENCES alert_storms (id) ON DELETE SET NULL,
     -- Whether there was a new message about the storm since this alert is in it.
     in_summary  boolean NOT NULL DEFAULT false,
+    -- Whether no route names this destination any more. It hears how the alert goes on, but
+    -- gets no more details.
+    moved       boolean NOT NULL DEFAULT false,
     -- When it last counted for the limit, and for which one.
     counted_at  timestamptz NOT NULL DEFAULT now(),
     critical    boolean NOT NULL,
@@ -66,6 +73,8 @@ CREATE TABLE alert_notices (
 );
 CREATE INDEX alert_notices_counted ON alert_notices (route, integration, destination, critical, counted_at);
 CREATE INDEX alert_notices_storm ON alert_notices (storm_id) WHERE storm_id IS NOT NULL;
+-- To find those that ended without anybody hearing of it.
+CREATE INDEX alert_notices_firing ON alert_notices (alert_id) WHERE state = 'firing';
 
 -- Evidence is also collected for clusters without an agent. The jobs that need one are
 -- removed by those who made them.

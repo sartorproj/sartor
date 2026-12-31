@@ -104,7 +104,7 @@
     "readOnlyHint": true,
     "title": "Get Tailoring"
    },
-   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
+   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource, and scalingForecast, whether the cpu load of a workload that KEDA scales can be forecast (only when that is turned on). status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -544,7 +544,7 @@
     "readOnlyHint": true,
     "title": "Get Tailoring"
    },
-   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
+   "description": "Get one Tailoring by namespace and name: its spec, its full status (conditions, detected autoscalers, scaling summary, last analysis with the current and recommended values per container, pull request state) and the step-by-step explanation of how each recommended value was calculated, plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource, and scalingForecast, whether the cpu load of a workload that KEDA scales can be forecast (only when that is turned on). status.lastAnalysis.explanation is returned in explanation instead of in status, and status.recommendationHistory is left out.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

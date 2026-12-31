@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,6 +141,8 @@ type payload struct {
 	Version  string  `json:"version"`
 	GroupKey string  `json:"groupKey"`
 	Alerts   []alert `json:"alerts"`
+	// Truncated is a number, but nothing may get lost if it isn't.
+	Truncated json.RawMessage `json:"truncatedAlerts"`
 }
 
 type alert struct {
@@ -184,6 +187,9 @@ func (i *instance) Parse(_ http.Header, body []byte) (integration.Delivery, erro
 	}
 	hash := sha256.Sum256(body)
 	d := integration.Delivery{ID: hex.EncodeToString(hash[:])}
+	if n, err := strconv.ParseUint(string(p.Truncated), 10, 31); err == nil {
+		d.LeftOut = int(n)
+	}
 	for _, a := range p.Alerts {
 		if s, ok := i.signal(a, p.GroupKey); ok {
 			d.Signals = append(d.Signals, s)

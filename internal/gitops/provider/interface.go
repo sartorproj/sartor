@@ -30,6 +30,11 @@ var (
 	// ErrBranchMoved is returned (wrapped) when a commit was not added because
 	// the branch is no longer at CommitRequest.ParentSHA.
 	ErrBranchMoved = errors.New("the branch has new commits")
+	// ErrTokenRefused is wrapped when the provider says that the credentials don't work
+	// anymore without answering with the status 401.
+	ErrTokenRefused = errors.New("the credentials are refused")
+	// ErrTokenNotAllowed is wrapped when the credentials work, but can't open pull requests.
+	ErrTokenNotAllowed = errors.New("the credentials lack a right")
 )
 
 // Pull request states. Providers map their own values to exactly these.
@@ -95,6 +100,27 @@ type Connection struct {
 	// TokenExpiresAt is when the token stops working; nil when the provider
 	// does not say or the token does not expire.
 	TokenExpiresAt *time.Time
+	// RateLimitedUntil is when the next request can be sent if none is left, or nil.
+	RateLimitedUntil *time.Time
+}
+
+// Prober is a provider that can check its credentials without using up its rate limit.
+type Prober interface {
+	Probe(ctx context.Context) (Connection, error)
+}
+
+// Probe checks the credentials of p with as little as p can.
+func Probe(ctx context.Context, p Provider) (Connection, error) {
+	if prober, ok := p.(Prober); ok {
+		return prober.Probe(ctx)
+	}
+	return p.CheckConnection(ctx)
+}
+
+// RepositoryReader is a provider that can tell whether the credentials can read a
+// repository at all. Otherwise the error wraps ErrNotFound.
+type RepositoryReader interface {
+	ReadRepository(ctx context.Context, repository string) error
 }
 
 // FileChange represents a change to an existing file to commit.

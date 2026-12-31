@@ -54,6 +54,11 @@ type Message struct {
 	// without threads don't get replies.
 	ReplyTo string
 	Content integration.Message
+
+	// since is when it was first wanted, or zero for now.
+	since time.Time
+	// shown is the state in what people see at the moment, once it was sent.
+	shown integration.State
 }
 
 const (
@@ -73,6 +78,8 @@ type stored struct {
 	integration.Message
 	ReplyTo  string       `json:",omitempty"`
 	Fallback *Destination `json:",omitempty"`
+	// Shown is only there once the message was sent.
+	Shown integration.State `json:",omitempty"`
 }
 
 // Store has the messages in the database.
@@ -100,7 +107,8 @@ func (s *Store) limits(id string) (limits integration.MessageLimits, known bool)
 //
 // Where a message can be changed after it was sent, that happens. Elsewhere there is
 // another one, but only if the state is another one, such as resolved after firing.
-// Putting the same again does nothing, also after it failed.
+// Putting the same again does nothing, also after it failed. With another destination it
+// is another message, unless nobody has seen the one before.
 func (s *Store) Put(ctx context.Context, tx pgx.Tx, m Message) error {
 	for _, key := range []string{m.Key, m.ReplyTo} {
 		if len(key) > maxKey || strings.Contains(key, again) || strings.HasSuffix(key, instead) {
@@ -115,7 +123,7 @@ func (s *Store) Put(ctx context.Context, tx pgx.Tx, m Message) error {
 	}
 	// Who got the message there also has to learn how it went on.
 	var there bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM messages WHERE key = $1)", m.Key+instead).Scan(&there); err != nil || !there {
+	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM messages WHERE key = $1)", firstKey(m.Key)+instead).Scan(&there); err != nil || !there {
 		return err
 	}
 	return s.put(ctx, tx, m.second())
@@ -123,12 +131,16 @@ func (s *Store) Put(ctx context.Context, tx pgx.Tx, m Message) error {
 
 // second returns the message for the second destination.
 func (m Message) second() Message {
-	m.Key, m.To, m.Fallback = m.Key+instead, *m.Fallback, nil
+	m.Key, m.To, m.Fallback = firstKey(m.Key)+instead, *m.Fallback, nil
 	if m.ReplyTo != "" {
 		m.ReplyTo += instead
 	}
 	return m
 }
+
+// withoutNUL removes a character that PostgreSQL doesn't have from JSON. Escaped
+// backslashes are read first, because the text after them isn't an escape.
+var withoutNUL = strings.NewReplacer(`\\`, `\\`, `\u0000`, "")
 
 func (m Message) content() (string, error) {
 	m.Content.Key = m.Key
@@ -136,8 +148,7 @@ func (m Message) content() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// PostgreSQL has no such character.
-	return strings.ReplaceAll(string(content), `\u0000`, ""), nil
+	return withoutNUL.Replace(string(content)), nil
 }
 
 func (s *Store) put(ctx context.Context, tx pgx.Tx, m Message) error {
@@ -157,33 +168,54 @@ func (s *Store) put(ctx context.Context, tx pgx.Tx, m Message) error {
 		return err
 	}
 	var last struct {
-		id                     int64
-		state                  string
-		sent, same, sameStatus bool
+		id                            int64
+		state                         string
+		sent, same, sameStatus, moved bool
 	}
 	// The content of others has another key in it, so that isn't compared.
-	err = tx.QueryRow(ctx, `SELECT id, state, sent_at IS NOT NULL, content - 'Key' = $2::jsonb - 'Key', content->>'State' = $2::jsonb->>'State'
-		FROM messages WHERE key = $1 OR starts_with(key, $1 || '#') ORDER BY id DESC LIMIT 1 FOR UPDATE`, m.Key, content).
-		Scan(&last.id, &last.state, &last.sent, &last.same, &last.sameStatus)
+	err = tx.QueryRow(ctx, `SELECT id, state, sent_at IS NOT NULL, content - '{Key,Shown,Since}'::text[] = $2::jsonb - 'Key',
+			content->>'State' = $2::jsonb->>'State', integration <> $3 OR destination <> $4
+		FROM messages WHERE `+family("key", "$1::text")+` ORDER BY id DESC LIMIT 1 FOR UPDATE`, m.Key, content, m.To.Integration, m.To.Channel).
+		Scan(&last.id, &last.state, &last.sent, &last.same, &last.sameStatus, &last.moved)
 	switch {
 	case err != nil:
 		return err
-	case last.same:
+	case last.same && !last.moved:
 		return nil
-	case last.sent && !limits.CanUpdate:
-		if last.sameStatus {
+	case last.sent && (last.moved || !limits.CanUpdate):
+		if last.sameStatus && !last.moved {
 			return nil
 		}
 		_, err = insert(ctx, tx, fmt.Sprintf("%s%s%d", m.Key, again, last.id), m, content)
 		return err
-	case last.state == Pending:
+	case last.state == Pending && !last.moved:
 		// The attempts go on as planned.
-		_, err = tx.Exec(ctx, "UPDATE messages SET content = $2 WHERE id = $1", last.id, content)
+		_, err = tx.Exec(ctx, "UPDATE messages SET alert_id = NULLIF($3, ''), content = "+replaced+" WHERE id = $1", last.id, content, m.Alert)
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE messages SET content = $2, state = 'pending', attempts = 0, next_attempt_at = now(), finished_at = NULL,
-		error_code = '', error = '' WHERE id = $1`, last.id, content)
+	_, err = tx.Exec(ctx, `UPDATE messages SET alert_id = NULLIF($3, ''), content = `+replaced+`, integration = $4, destination = $5,
+		state = 'pending', attempts = 0, next_attempt_at = now(), finished_at = NULL, error_code = '', error = '',
+		created_at = CASE WHEN sent_at IS NULL THEN now() ELSE created_at END WHERE id = $1`,
+		last.id, content, m.Alert, m.To.Integration, m.To.Channel)
 	return err
+}
+
+const (
+	// replaced is the new content $2 with what is known about the old one: what people see,
+	// as Shown, and since when a sent message waits to tell them of another state, as Since.
+	replaced = `$2::jsonb || CASE WHEN content ? 'Shown' THEN jsonb_build_object('Shown', content->'Shown') ELSE '{}' END
+		|| CASE WHEN sent_at IS NULL OR content->>'Shown' = $2::jsonb->>'State' THEN '{}'
+			WHEN state = 'pending' AND content ? 'Since' THEN jsonb_build_object('Since', content->'Since')
+			ELSE jsonb_build_object('Since', now()) END`
+	// wantedAt is since when people should know what a message says. For a sent one that is
+	// only known when it waits to tell them of another state.
+	wantedAt = "coalesce(CASE WHEN sent_at IS NULL THEN created_at ELSE (content->>'Since')::timestamptz END, now())"
+)
+
+// family is the condition for the column key to be first, or that of a message that
+// follows it. "$" is the character after "#", and the index can be used like this.
+func family(key, first string) string {
+	return "(" + key + " = " + first + " OR " + key + " > " + first + " || '#' AND " + key + " < " + first + " || '$')"
 }
 
 // lock makes others who change a message with the same key wait. It has to come before any
@@ -200,8 +232,13 @@ func firstKey(key string) string {
 }
 
 func insert(ctx context.Context, tx pgx.Tx, key string, m Message, content string) (bool, error) {
-	tag, err := tx.Exec(ctx, `INSERT INTO messages (key, alert_id, integration, destination, content)
-		VALUES ($1, NULLIF($2, ''), $3, $4, $5) ON CONFLICT (key) DO NOTHING`, key, m.Alert, m.To.Integration, m.To.Channel, content)
+	var since *time.Time
+	if !m.since.IsZero() {
+		since = &m.since
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO messages (key, alert_id, integration, destination, content, created_at)
+		VALUES ($1, NULLIF($2, ''), $3, $4, $5, coalesce($6, now())) ON CONFLICT (key) DO NOTHING`,
+		key, m.Alert, m.To.Integration, m.To.Channel, content, since)
 	return err == nil && tag.RowsAffected() > 0, err
 }
 

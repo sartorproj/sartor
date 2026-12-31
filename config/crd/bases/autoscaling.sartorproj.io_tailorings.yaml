@@ -88,6 +88,16 @@ spec:
                     - scalingPoint
                     - usage
                     type: string
+                  forecast:
+                    description: |-
+                      Forecast is off (the default), or show to forecast the cpu load of a
+                      workload that KEDA scales, and to test on past load whether pods would
+                      have been ready earlier. Nothing scales on it. Only the server makes
+                      forecasts, for clusters with an agent.
+                    enum:
+                    - "off"
+                    - show
+                    type: string
                   utilizationTargets:
                     description: |-
                       UtilizationTargets is keep (the default) to keep the Utilization targets

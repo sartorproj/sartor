@@ -174,6 +174,24 @@ func (d *DB) repair(err error) {
 // Ready tells whether Prepare is done.
 func (d *DB) Ready() bool { return d.ready.Load() }
 
+type checkKey struct{}
+
+// WithCheck returns a ctx with which InTx only commits when check has no error. A nil check
+// removes the one that ctx has. check is the last in each transaction. A transaction that changes
+// what check locks, or what is locked after it by whoever ends sessions, such as webhooks for the
+// audit event, calls CheckIn before that. Otherwise the two can wait for each other.
+func WithCheck(ctx context.Context, check func(context.Context, pgx.Tx) error) context.Context {
+	return context.WithValue(ctx, checkKey{}, check)
+}
+
+// CheckIn does the check of ctx, if there is one.
+func CheckIn(ctx context.Context, tx pgx.Tx) error {
+	if check, _ := ctx.Value(checkKey{}).(func(context.Context, pgx.Tx) error); check != nil {
+		return check(ctx, tx)
+	}
+	return nil
+}
+
 // InTx runs fn in a transaction, which is committed when fn returns no error.
 // Its errors are ErrUnavailable when the database is the problem.
 func (d *DB) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -182,7 +200,49 @@ func (d *DB) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	return d.classify(pgx.BeginFunc(ctx, d.pool, fn))
+	return d.classify(pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return CheckIn(ctx, tx)
+	}))
+}
+
+// Reader runs statements that only read.
+type Reader interface {
+	Query(ctx context.Context, scan func(pgx.Rows) error, sql string, args ...any) error
+}
+
+// InSnapshot runs fn with a Reader whose statements all see the same state of the database,
+// also when something is written between them.
+func (d *DB) InSnapshot(ctx context.Context, fn func(Reader) error) error {
+	if !d.Ready() {
+		return ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	return d.classify(pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		func(tx pgx.Tx) error { return fn(snapshot{tx}) }))
+}
+
+type snapshot struct{ tx pgx.Tx }
+
+func (s snapshot) Query(ctx context.Context, scan func(pgx.Rows) error, sql string, args ...any) error {
+	rows, err := s.tx.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	return scanAll(rows, scan)
+}
+
+func scanAll(rows pgx.Rows, scan func(pgx.Rows) error) error {
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // Ping asks the database whether it is there.
@@ -207,13 +267,7 @@ func (d *DB) Stream(ctx context.Context, scan func(pgx.Rows) error, sql string, 
 	if err != nil {
 		return d.classify(err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return d.classify(err)
-		}
-	}
-	return d.classify(rows.Err())
+	return d.classify(scanAll(rows, scan))
 }
 
 // Exec runs one statement and returns how many rows it changed.
