@@ -19,6 +19,7 @@ package forecast
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -38,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
@@ -53,7 +55,7 @@ var (
 // world is a cluster with pods of the agent, at a time that the test sets.
 type world struct {
 	t         *testing.T
-	client    client.Client
+	client    client.WithWatch
 	now       atomic.Int64
 	objects   *collect.Collector
 	workloads *collect.Collector
@@ -268,6 +270,30 @@ func TestStore_Restart(t *testing.T) {
 	lead()
 	w.take(second, Seen{}, true)
 	w.eventually(third, 0, load.AnswerNotReceived)
+}
+
+// The API server is away when a pod starts. It must not answer 0 pods because of that.
+func TestStore_ReadFails(t *testing.T) {
+	w := newWorld(t)
+	w.take(w.leader(), Seen{}, true, w.forecast())
+	other, _ := w.pod()
+	w.eventually(other, 4, load.AnswerForecast)
+
+	var asked atomic.Int64
+	w.client = interceptor.NewClient(w.client, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+			if asked.Add(1) <= 2*pieces {
+				return errors.New("connection refused")
+			}
+			return c.Get(ctx, key, o, opts...)
+		},
+	})
+	late, _ := w.pod()
+	assert.Equal(t, load.AnswerForecast, late.Answer(api).Reason, "from its first answer on")
+
+	asked.Store(-1 << 40)
+	never, _ := w.pod()
+	assert.Equal(t, load.AnswerNotReceived, never.Answer(api).Reason, "it doesn't wait forever")
 }
 
 func TestStore_BrokenConfigMap(t *testing.T) {

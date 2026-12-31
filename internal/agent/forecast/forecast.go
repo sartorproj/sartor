@@ -276,7 +276,7 @@ func (s *Store) read(name types.NamespacedName) {
 
 // Start keeps the forecasts up to date until ctx is done.
 func (s *Store) Start(ctx context.Context) error {
-	s.load(ctx)
+	s.loadAll(ctx)
 	close(s.loaded)
 	elected := s.Elected
 	reloaded := s.Now()
@@ -286,7 +286,7 @@ func (s *Store) Start(ctx context.Context) error {
 			return nil
 		case <-elected:
 			// Another pod may have written until now.
-			s.load(ctx)
+			s.loadAll(ctx)
 			close(s.ready)
 			elected = nil
 			s.lead(ctx)

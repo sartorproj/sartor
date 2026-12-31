@@ -21,6 +21,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -45,7 +46,11 @@ const (
 	maxUnpacked = 64 << 20
 
 	requestTimeout = 10 * time.Second
+	loadTries      = 6
 )
+
+// errContent means that a ConfigMap was read, but not what is in it.
+var errContent = errors.New("the content can't be read")
 
 // ConfigMaps returns their names.
 func ConfigMaps() []string {
@@ -83,12 +88,27 @@ func (s *Store) touch(name types.NamespacedName, soon bool) {
 	p.changed, p.soon = true, p.soon || soon
 }
 
-// load reads what is stored. What can't be read stays as it is.
-func (s *Store) load(ctx context.Context) {
+// loadAll is load that tries a few times while the API server doesn't answer. Without
+// the stored forecasts, the answer for each would be 0 pods.
+func (s *Store) loadAll(ctx context.Context) {
+	for try := 1; !s.load(ctx) && try < loadTries; try++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(s.timing.tick):
+		}
+	}
+}
+
+// load reads what is stored, and returns false when the API server didn't answer. What
+// can't be read stays as it is.
+func (s *Store) load(ctx context.Context) bool {
+	answered := true
 	for i := range pieces {
 		list, err := s.loadPiece(ctx, i)
 		if err != nil {
 			s.Log.Error(err, "Could not read stored forecasts")
+			answered = answered && errors.Is(err, errContent)
 			continue
 		}
 		s.mu.Lock()
@@ -103,6 +123,7 @@ func (s *Store) load(ctx context.Context) {
 		stored.Set(float64(len(s.forecasts)))
 		s.mu.Unlock()
 	}
+	return answered
 }
 
 func (s *Store) loadPiece(ctx context.Context, i int) (map[types.NamespacedName]*entry, error) {
@@ -119,7 +140,7 @@ func (s *Store) loadPiece(ctx context.Context, i int) (map[types.NamespacedName]
 	}
 	out, err := unpack(m.BinaryData[pieceField])
 	if err != nil {
-		return nil, fmt.Errorf("the ConfigMap %s: %w", name, err)
+		return nil, fmt.Errorf("the ConfigMap %s: %w: %w", name, errContent, err)
 	}
 	return out, nil
 }
