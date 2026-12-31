@@ -23,7 +23,8 @@ import (
 )
 
 // TestMessagesToAgents names everything that a server can send to an agent. None of it changes a
-// workload: values get into a cluster only over Git.
+// workload. The last three are about the cpu and memory of pods, and an agent refuses them unless
+// somebody has turned that on in its cluster with --apply-namespaces.
 func TestMessagesToAgents(t *testing.T) {
 	fields := (&ConnectResponse{}).ProtoReflect().Descriptor().Fields()
 	names := make([]string, 0, fields.Len())
@@ -33,5 +34,6 @@ func TestMessagesToAgents(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"welcome", "refused", "ack", "heartbeat_reply", "resync_request", "settings", "certificate_issued", "query", "cancel_query",
 		"tailoring_status", "reconnect", "set_mark",
+		"apply_change", "undo_change", "set_brake",
 	}, names)
 }

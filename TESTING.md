@@ -108,6 +108,17 @@ SARTOR_TEST_DATABASE_URL='postgres://postgres@localhost:5432/postgres?sslmode=di
 
 Without `SARTOR_TEST_DATABASE_URL` they are skipped, and `SARTOR_REQUIRE_POSTGRES=1` makes them fail instead. CI runs them with version 15 and 18.
 
+### Changes of Running Pods
+
+Most tests in `internal/agent/apply` need envtest, which has no kubelet. `TestReal` and `TestReal_FullNode` use a real cluster with one node, from Kubernetes 1.36: they change running pods, let one run out of memory, and fill the node. They delete the namespaces `shop` and `sartor-agent`, so only use a cluster that can be thrown away:
+
+```bash
+kind create cluster --kubeconfig /tmp/kubeconfig
+SARTOR_TEST_KUBECONFIG=/tmp/kubeconfig go test -v -run TestReal ./internal/agent/apply
+```
+
+Without `SARTOR_TEST_KUBECONFIG` they are skipped. CI runs them with the oldest and the newest version that kind has.
+
 ### Target Kind Presets
 
 The tests in `internal/targetkind` compare the presets with the operators' own CRDs. `make upstream-crds` downloads the releases pinned in `hack/crds/sources.json` to `bin/crds`; without them these tests are skipped, and `SARTOR_REQUIRE_UPSTREAM_CRDS=1` makes them fail instead. `TestCluster` also needs envtest: it creates the resources in `testdata/samples.yaml` on an API server with those CRDs.

@@ -10,7 +10,7 @@ The server shows connected clusters in the [API v2](api-v2.md), with their state
 |---|---|
 | **Reads** | Workloads, the resources of [supported operators](target-kinds.md), HorizontalPodAutoscalers, VerticalPodAutoscalers, KEDA's ScaledObjects, quotas, LimitRanges, namespaces, Tailorings and FitProfiles. With [`--collect-nodes`](#nodes-and-pods) also nodes and pods |
 | **Never sends** | Environment variables, commands, arguments, Secrets and ConfigMaps. From variables and arguments it only sends the memory limit of a runtime, such as `-Xmx`. It can't read Secrets, except the one with its own certificate |
-| **Writes** | The status of Tailorings. The server can't make it change a workload |
+| **Writes** | The status of Tailorings. The server can't make it change a workload. With [`--apply-namespaces`](#changes-of-running-pods) also the CPU and memory of pods |
 
 With `--enable-oom-patching`, the agent also raises memory limits after OOM kills, as the controller does with the same flag. It decides that itself, and needs `config/agent/oom_role.yaml` for it.
 
@@ -40,6 +40,61 @@ Apply this file by itself: it has a Role in `kube-system`, which the kustomizati
 **Without some of the permissions,** the agent sends the rest, and the server lists the missing ones in `missingCollectors` of the cluster in the [API v2](api-v2.md). It can't send anything without `pods` and `nodes`. It looks for new permissions every 5 to 10 minutes, without a restart. If the Cluster Autoscaler has another namespace or `--status-config-map-name`, the Role must name that ConfigMap instead.
 
 When it is turned off, the server deletes the snapshot. A cluster with 10,000 pods and 500 nodes needs about 160 KiB in the database, and one with 150,000 pods and 5,000 nodes about 2.3 MiB.
+
+### Changes of running pods
+
+> [!IMPORTANT]
+> This is the part of the agent only. No server asks for such changes yet, so for now the flag has no effect beyond the object `AppliedResources`.
+
+With `--apply-namespaces`, the server can ask the agent to change the CPU and memory of pods without a change in Git. It is off by default, needs Kubernetes 1.36 or newer, and only works in the namespaces that you name. The Deployment, StatefulSet or DaemonSet itself is never edited.
+
+- **Running pods** are changed in place, without a restart: first one, and if that does well for 10 minutes, the others in small groups. **Less memory** only comes with the next new pod, because a running one could be killed.
+- **New pods** get the values from an admission policy inside Kubernetes. It also works while the agent is away. If something is wrong with it, pods start with the values of their workload.
+- **If pods get worse** within 72 hours after the change took something away, for example because they run out of memory, restart or aren't ready, the agent undoes it by itself. If the change lowered memory, running out of it counts later too. Running pods then only get CPU and memory back, and never lose any. After 3 such changes in 24 hours it pauses all of them.
+- **If the workload gets other values**, for example from Git, those win, and the change ends.
+
+To turn it on, set your namespaces in both files and apply them. Then add the same namespaces to the arguments of the agent, such as `--apply-namespaces=shop,checkout`:
+
+```bash
+kubectl apply -f config/agent/apply_policy.yaml
+kubectl apply -f config/agent/apply_role.yaml
+```
+
+The agent may not change the policy, so it can't give itself more namespaces. It refuses changes while the policy or a permission is missing or different. It never changes pods in its own namespace or in `kube-*`.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--apply-namespaces` | | The namespaces, separated by commas |
+| `--apply-max-decrease-percent` | `50` | How much less one change can give a container, from `0` to `90` |
+| `--apply-floor` | `cpu=10m,memory=32Mi` | The least a change can give a container |
+| `--apply-ceiling` | | The most a change can give a container, such as `cpu=8,memory=32Gi` |
+
+The agent checks these limits itself, whatever the server says. It can't check whether somebody has approved a change: it has to trust the server for that. So only name namespaces in which you would accept wrong values within these limits.
+
+**See what was changed.** Each namespace has one `AppliedResources` with the name `applied`. It has the phase of every change, and under `notices` why pods don't have the values yet:
+
+```bash
+kubectl get appliedresources applied -n shop -o yaml
+```
+
+**Stop at once,** also when the agent or the server is away. New pods get the values of their workload again, and the agent changes nothing any more. Running pods stay as they are:
+
+```bash
+kubectl patch appliedresources applied -n shop --type merge -p '{"stopped":true,"stoppedBy":null}'
+```
+
+Only `kubectl` can end a stop that was made this way: the same command with `"stopped":false`. To turn everything off, first stop it, and then delete the policy, its binding and the permissions, and remove the flag.
+
+**Room on the nodes.** To see if a node has room for more, the agent has to list the nodes and the pods of all namespaces. That permission is in `config/agent/nodes_role.yaml`. Without it, the notice `NodesNotReadable` says what doesn't happen:
+
+- Up to Kubernetes 1.37, the agent tries. If there is no room, it takes the new values back from the pod.
+- From 1.38 on, Kubernetes can evict other pods to make room, so running pods don't get higher requests. New pods still do.
+
+When a node has no room, the notice is `NoRoom`. The agent tries again every 30 minutes.
+
+**Values that need a restart**, for example because the container has `resizePolicy: RestartContainer`, come with the next new pod. **It changes nothing** for pods on Windows or with resources for the whole pod, for workloads with a VerticalPodAutoscaler that changes them, and where [an annotation](policies.md#who-may-write-to-git) stops writes. A quota or LimitRange that the values don't fit stops the change before it begins.
+
+With `--enable-oom-patching`, the agent doesn't raise the memory limit in a workload whose pods get other values this way.
 
 ## Prepare the server
 
@@ -200,6 +255,7 @@ Follow the [steps for the move](#move-from-the-controller-to-the-server), first 
 | `--target-kinds-config` | | [Your own target kinds](target-kinds.md). Add them to the permissions of the agent too |
 | `--enable-oom-patching` | `false` | See [above](#what-the-agent-can-do) |
 | `--collect-nodes` | `false` | Send [nodes and pods](#nodes-and-pods). Needs `config/agent/nodes_role.yaml` |
+| `--apply-namespaces` and other `--apply-` flags | | See [Changes of running pods](#changes-of-running-pods) |
 | `--metrics-bind-address` | `0` (off) | The address for the agent's own metrics |
 
 With `--prometheus-url`, the server can read everything that this address and its credentials allow, but it can't choose another address. An answer can have 16 MiB and take 60 seconds, and at most 4 queries run at once. The limits are the same for ClickHouse.
@@ -300,4 +356,7 @@ The log of the agent says why (`kubectl logs -n sartor-agent deploy/sartor-agent
 | `sartor_agent_node_collections_total` | How often nodes and pods were read, by `result`: `complete`, `partial`, `forbidden` or `failed` |
 | `sartor_agent_node_snapshot_bytes` | The size of the last snapshot of them, compressed |
 | `sartor_agent_node_collection_duration_seconds` | How long it took |
+| `sartor_agent_apply_policy_installed` | 1 while the admission policy for new pods is there and unchanged |
+| `sartor_agent_apply_pod_changes_total` | [Changes of running pods](#changes-of-running-pods), by `result`: `changed`, `given_back`, `taken_back` or `refused` |
+| `sartor_agent_apply_undone_total` | Changes that the agent has undone by itself, by `reason` |
 | `sartor_agent_certificate_expiry_timestamp_seconds` | When the certificate expires |

@@ -172,6 +172,41 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: ${{ github.repository }}
 
+  # The agent changes running pods. Only a real kubelet shows what becomes of that.
+  real-cluster:
+    name: Real cluster (${{ matrix.kubernetes }})
+    needs: [manifests, lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest version in which the agent can change pods, and the newest that kind has.
+          - kubernetes: v1.36.4
+            digest: sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+          - kubernetes: v1.37.0
+            digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Create a cluster
+        env:
+          IMAGE: kindest/node:${{ matrix.kubernetes }}@${{ matrix.digest }}
+        run: |
+          go install sigs.k8s.io/kind@v0.33.0
+          kind create cluster --image "$IMAGE" --kubeconfig "$RUNNER_TEMP/kubeconfig" --wait 3m
+
+      - name: Change running pods
+        run: SARTOR_TEST_KUBECONFIG="$RUNNER_TEMP/kubeconfig" go test -v -count=1 -timeout 20m -run TestReal ./internal/agent/apply
+
   # Stage 3: Build (depends on test passing)
   build:
     name: Build
