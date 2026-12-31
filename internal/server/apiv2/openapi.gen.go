@@ -2260,7 +2260,7 @@ type IntegrationState string
 
 // IntegrationStatus defines model for IntegrationStatus.
 type IntegrationStatus struct {
-	// CheckedAt When it was checked last.
+	// CheckedAt When it was checked last, or when Sartor last sent something to it if that is newer. When it has several checks, the oldest of them.
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
 
 	// Clusters The clusters that the caller can see. Only for what agents read.
@@ -2656,7 +2656,7 @@ type PromotionStage struct {
 	Workloads []WorkloadIdentity `json:"workloads"`
 
 	// WritesTo The files or folders in Git that the stage writes to, as far as Sartor
-	// can tell. A change of Sartor in there is overwritten by the next promotion.
+	// can tell. A change of Sartor in there can be overwritten by the next promotion.
 	WritesTo *[]PromotionTarget `json:"writesTo,omitempty"`
 }
 
@@ -2739,12 +2739,17 @@ type RecorderGap struct {
 	From *time.Time `json:"from,omitempty"`
 
 	// Reason `off` when recording is turned off, `noAgent`, `agentTooOld`, `agentAway`
-	// when the agent didn't run, `bufferFull` when it had to drop some, or
-	// `expired` for what is older than what is kept. There can be new ones.
+	// when the agent didn't run, `bufferFull` when it had to drop some,
+	// `watchFailed` when the agent ran but got no changes from Kubernetes,
+	// `forbidden` when it lacks the permission, or `expired` for what is older
+	// than what is kept. There can be new ones.
 	Reason string `json:"reason"`
 
 	// To Absent when it goes on.
 	To *time.Time `json:"to,omitempty"`
+
+	// Types The types of changes that can be missing. Absent for all.
+	Types *[]ClusterChangeType `json:"types,omitempty"`
 }
 
 // Resource defines model for Resource.

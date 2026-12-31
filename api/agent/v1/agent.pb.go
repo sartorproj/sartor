@@ -3061,8 +3061,11 @@ type ChangeBatch struct {
 	// some while the server is away.
 	Dropped uint64 `protobuf:"varint,3,opt,name=dropped,proto3" json:"dropped,omitempty"`
 	// dropped_from and dropped_to are when the first and the last of those happened.
-	DroppedFrom   *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=dropped_from,json=droppedFrom,proto3" json:"dropped_from,omitempty"`
-	DroppedTo     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=dropped_to,json=droppedTo,proto3" json:"dropped_to,omitempty"`
+	DroppedFrom *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=dropped_from,json=droppedFrom,proto3" json:"dropped_from,omitempty"`
+	DroppedTo   *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=dropped_to,json=droppedTo,proto3" json:"dropped_to,omitempty"`
+	// gaps are all that go on now, in every batch, and those that ended since the last
+	// batch that was acknowledged.
+	Gaps          []*RecordingGap `protobuf:"bytes,6,rep,name=gaps,proto3" json:"gaps,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3132,6 +3135,86 @@ func (x *ChangeBatch) GetDroppedTo() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *ChangeBatch) GetGaps() []*RecordingGap {
+	if x != nil {
+		return x.Gaps
+	}
+	return nil
+}
+
+// RecordingGap is a time in which the agent ran but couldn't see changes. The server
+// knows it again by from, kinds and reason, which stay the same.
+type RecordingGap struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	From  *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=from,proto3" json:"from,omitempty"`
+	// to is missing while it goes on.
+	To *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=to,proto3" json:"to,omitempty"`
+	// kinds are those that are missing, or empty for all.
+	Kinds []ChangeKind `protobuf:"varint,3,rep,packed,name=kinds,proto3,enum=sartor.agent.v1.ChangeKind" json:"kinds,omitempty"`
+	// reason is watchFailed, or forbidden without the permission. There can be new ones.
+	Reason        string `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordingGap) Reset() {
+	*x = RecordingGap{}
+	mi := &file_v1_agent_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordingGap) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordingGap) ProtoMessage() {}
+
+func (x *RecordingGap) ProtoReflect() protoreflect.Message {
+	mi := &file_v1_agent_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordingGap.ProtoReflect.Descriptor instead.
+func (*RecordingGap) Descriptor() ([]byte, []int) {
+	return file_v1_agent_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *RecordingGap) GetFrom() *timestamppb.Timestamp {
+	if x != nil {
+		return x.From
+	}
+	return nil
+}
+
+func (x *RecordingGap) GetTo() *timestamppb.Timestamp {
+	if x != nil {
+		return x.To
+	}
+	return nil
+}
+
+func (x *RecordingGap) GetKinds() []ChangeKind {
+	if x != nil {
+		return x.Kinds
+	}
+	return nil
+}
+
+func (x *RecordingGap) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 // RecorderSettings answers the Hello of an agent that records changes.
 type RecorderSettings struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3144,7 +3227,7 @@ type RecorderSettings struct {
 
 func (x *RecorderSettings) Reset() {
 	*x = RecorderSettings{}
-	mi := &file_v1_agent_proto_msgTypes[37]
+	mi := &file_v1_agent_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3156,7 +3239,7 @@ func (x *RecorderSettings) String() string {
 func (*RecorderSettings) ProtoMessage() {}
 
 func (x *RecorderSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[37]
+	mi := &file_v1_agent_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3169,7 +3252,7 @@ func (x *RecorderSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecorderSettings.ProtoReflect.Descriptor instead.
 func (*RecorderSettings) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{37}
+	return file_v1_agent_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *RecorderSettings) GetKnownUntil() *timestamppb.Timestamp {
@@ -3211,7 +3294,7 @@ type RecordedChange struct {
 
 func (x *RecordedChange) Reset() {
 	*x = RecordedChange{}
-	mi := &file_v1_agent_proto_msgTypes[38]
+	mi := &file_v1_agent_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3223,7 +3306,7 @@ func (x *RecordedChange) String() string {
 func (*RecordedChange) ProtoMessage() {}
 
 func (x *RecordedChange) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[38]
+	mi := &file_v1_agent_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3236,7 +3319,7 @@ func (x *RecordedChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordedChange.ProtoReflect.Descriptor instead.
 func (*RecordedChange) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{38}
+	return file_v1_agent_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *RecordedChange) GetId() string {
@@ -3339,7 +3422,7 @@ type FieldChange struct {
 
 func (x *FieldChange) Reset() {
 	*x = FieldChange{}
-	mi := &file_v1_agent_proto_msgTypes[39]
+	mi := &file_v1_agent_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3351,7 +3434,7 @@ func (x *FieldChange) String() string {
 func (*FieldChange) ProtoMessage() {}
 
 func (x *FieldChange) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[39]
+	mi := &file_v1_agent_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3364,7 +3447,7 @@ func (x *FieldChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FieldChange.ProtoReflect.Descriptor instead.
 func (*FieldChange) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{39}
+	return file_v1_agent_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *FieldChange) GetPath() string {
@@ -3414,7 +3497,7 @@ type PodLogsQuery struct {
 
 func (x *PodLogsQuery) Reset() {
 	*x = PodLogsQuery{}
-	mi := &file_v1_agent_proto_msgTypes[40]
+	mi := &file_v1_agent_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3426,7 +3509,7 @@ func (x *PodLogsQuery) String() string {
 func (*PodLogsQuery) ProtoMessage() {}
 
 func (x *PodLogsQuery) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[40]
+	mi := &file_v1_agent_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3439,7 +3522,7 @@ func (x *PodLogsQuery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PodLogsQuery.ProtoReflect.Descriptor instead.
 func (*PodLogsQuery) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{40}
+	return file_v1_agent_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *PodLogsQuery) GetNamespace() string {
@@ -3512,7 +3595,7 @@ type PodLogs struct {
 
 func (x *PodLogs) Reset() {
 	*x = PodLogs{}
-	mi := &file_v1_agent_proto_msgTypes[41]
+	mi := &file_v1_agent_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3524,7 +3607,7 @@ func (x *PodLogs) String() string {
 func (*PodLogs) ProtoMessage() {}
 
 func (x *PodLogs) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[41]
+	mi := &file_v1_agent_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3537,7 +3620,7 @@ func (x *PodLogs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PodLogs.ProtoReflect.Descriptor instead.
 func (*PodLogs) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{41}
+	return file_v1_agent_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *PodLogs) GetLines() []*PodLogLine {
@@ -3571,7 +3654,7 @@ type PodLogLine struct {
 
 func (x *PodLogLine) Reset() {
 	*x = PodLogLine{}
-	mi := &file_v1_agent_proto_msgTypes[42]
+	mi := &file_v1_agent_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3583,7 +3666,7 @@ func (x *PodLogLine) String() string {
 func (*PodLogLine) ProtoMessage() {}
 
 func (x *PodLogLine) ProtoReflect() protoreflect.Message {
-	mi := &file_v1_agent_proto_msgTypes[42]
+	mi := &file_v1_agent_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3596,7 +3679,7 @@ func (x *PodLogLine) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PodLogLine.ProtoReflect.Descriptor instead.
 func (*PodLogLine) Descriptor() ([]byte, []int) {
-	return file_v1_agent_proto_rawDescGZIP(), []int{42}
+	return file_v1_agent_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *PodLogLine) GetTime() *timestamppb.Timestamp {
@@ -3808,14 +3891,20 @@ const file_v1_agent_proto_rawDesc = "" +
 	"\fmemory_limit\x18\x05 \x01(\tR\vmemoryLimit\"5\n" +
 	"\rCommandResult\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\xa1\x02\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xd4\x02\n" +
 	"\vChangeBatch\x12C\n" +
 	"\x0frecording_since\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x0erecordingSince\x129\n" +
 	"\achanges\x18\x02 \x03(\v2\x1f.sartor.agent.v1.RecordedChangeR\achanges\x12\x18\n" +
 	"\adropped\x18\x03 \x01(\x04R\adropped\x12=\n" +
 	"\fdropped_from\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\vdroppedFrom\x129\n" +
 	"\n" +
-	"dropped_to\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tdroppedTo\"O\n" +
+	"dropped_to\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tdroppedTo\x121\n" +
+	"\x04gaps\x18\x06 \x03(\v2\x1d.sartor.agent.v1.RecordingGapR\x04gaps\"\xb5\x01\n" +
+	"\fRecordingGap\x12.\n" +
+	"\x04from\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04from\x12*\n" +
+	"\x02to\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x02to\x121\n" +
+	"\x05kinds\x18\x03 \x03(\x0e2\x1b.sartor.agent.v1.ChangeKindR\x05kinds\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"O\n" +
 	"\x10RecorderSettings\x12;\n" +
 	"\vknown_until\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"knownUntil\"\xbd\x03\n" +
@@ -3920,7 +4009,7 @@ func file_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
+var file_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_v1_agent_proto_goTypes = []any{
 	(RefusalReason)(0),            // 0: sartor.agent.v1.RefusalReason
 	(CollectorState)(0),           // 1: sartor.agent.v1.CollectorState
@@ -3964,16 +4053,17 @@ var file_v1_agent_proto_goTypes = []any{
 	(*ContainerSummary)(nil),      // 39: sartor.agent.v1.ContainerSummary
 	(*CommandResult)(nil),         // 40: sartor.agent.v1.CommandResult
 	(*ChangeBatch)(nil),           // 41: sartor.agent.v1.ChangeBatch
-	(*RecorderSettings)(nil),      // 42: sartor.agent.v1.RecorderSettings
-	(*RecordedChange)(nil),        // 43: sartor.agent.v1.RecordedChange
-	(*FieldChange)(nil),           // 44: sartor.agent.v1.FieldChange
-	(*PodLogsQuery)(nil),          // 45: sartor.agent.v1.PodLogsQuery
-	(*PodLogs)(nil),               // 46: sartor.agent.v1.PodLogs
-	(*PodLogLine)(nil),            // 47: sartor.agent.v1.PodLogLine
-	nil,                           // 48: sartor.agent.v1.ClickHouseQuery.ParametersEntry
-	(*NodeSnapshot)(nil),          // 49: sartor.agent.v1.NodeSnapshot
-	(*durationpb.Duration)(nil),   // 50: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 51: google.protobuf.Timestamp
+	(*RecordingGap)(nil),          // 42: sartor.agent.v1.RecordingGap
+	(*RecorderSettings)(nil),      // 43: sartor.agent.v1.RecorderSettings
+	(*RecordedChange)(nil),        // 44: sartor.agent.v1.RecordedChange
+	(*FieldChange)(nil),           // 45: sartor.agent.v1.FieldChange
+	(*PodLogsQuery)(nil),          // 46: sartor.agent.v1.PodLogsQuery
+	(*PodLogs)(nil),               // 47: sartor.agent.v1.PodLogs
+	(*PodLogLine)(nil),            // 48: sartor.agent.v1.PodLogLine
+	nil,                           // 49: sartor.agent.v1.ClickHouseQuery.ParametersEntry
+	(*NodeSnapshot)(nil),          // 50: sartor.agent.v1.NodeSnapshot
+	(*durationpb.Duration)(nil),   // 51: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 52: google.protobuf.Timestamp
 }
 var file_v1_agent_proto_depIdxs = []int32{
 	7,  // 0: sartor.agent.v1.RegisterRequest.agent:type_name -> sartor.agent.v1.Agent
@@ -3986,7 +4076,7 @@ var file_v1_agent_proto_depIdxs = []int32{
 	30, // 7: sartor.agent.v1.ConnectRequest.certificate_request:type_name -> sartor.agent.v1.CertificateRequest
 	37, // 8: sartor.agent.v1.ConnectRequest.query_result:type_name -> sartor.agent.v1.QueryResult
 	40, // 9: sartor.agent.v1.ConnectRequest.command_result:type_name -> sartor.agent.v1.CommandResult
-	49, // 10: sartor.agent.v1.ConnectRequest.node_snapshot:type_name -> sartor.agent.v1.NodeSnapshot
+	50, // 10: sartor.agent.v1.ConnectRequest.node_snapshot:type_name -> sartor.agent.v1.NodeSnapshot
 	41, // 11: sartor.agent.v1.ConnectRequest.change_batch:type_name -> sartor.agent.v1.ChangeBatch
 	11, // 12: sartor.agent.v1.ConnectResponse.welcome:type_name -> sartor.agent.v1.Welcome
 	12, // 13: sartor.agent.v1.ConnectResponse.refused:type_name -> sartor.agent.v1.Refused
@@ -4000,11 +4090,11 @@ var file_v1_agent_proto_depIdxs = []int32{
 	38, // 21: sartor.agent.v1.ConnectResponse.tailoring_status:type_name -> sartor.agent.v1.TailoringStatus
 	18, // 22: sartor.agent.v1.ConnectResponse.reconnect:type_name -> sartor.agent.v1.Reconnect
 	29, // 23: sartor.agent.v1.ConnectResponse.set_mark:type_name -> sartor.agent.v1.SetMark
-	42, // 24: sartor.agent.v1.ConnectResponse.recorder_settings:type_name -> sartor.agent.v1.RecorderSettings
+	43, // 24: sartor.agent.v1.ConnectResponse.recorder_settings:type_name -> sartor.agent.v1.RecorderSettings
 	7,  // 25: sartor.agent.v1.Hello.agent:type_name -> sartor.agent.v1.Agent
-	50, // 26: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
+	51, // 26: sartor.agent.v1.Welcome.heartbeat_interval:type_name -> google.protobuf.Duration
 	0,  // 27: sartor.agent.v1.Refused.reason:type_name -> sartor.agent.v1.RefusalReason
-	50, // 28: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
+	51, // 28: sartor.agent.v1.Reconnect.spread:type_name -> google.protobuf.Duration
 	21, // 29: sartor.agent.v1.Report.collectors:type_name -> sartor.agent.v1.Collector
 	20, // 30: sartor.agent.v1.Report.controller:type_name -> sartor.agent.v1.Controller
 	1,  // 31: sartor.agent.v1.Collector.state:type_name -> sartor.agent.v1.CollectorState
@@ -4016,37 +4106,41 @@ var file_v1_agent_proto_depIdxs = []int32{
 	22, // 37: sartor.agent.v1.Objects.removed:type_name -> sartor.agent.v1.ObjectKey
 	33, // 38: sartor.agent.v1.Query.promql:type_name -> sartor.agent.v1.PromQLQuery
 	34, // 39: sartor.agent.v1.Query.clickhouse:type_name -> sartor.agent.v1.ClickHouseQuery
-	45, // 40: sartor.agent.v1.Query.pod_logs:type_name -> sartor.agent.v1.PodLogsQuery
-	50, // 41: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
+	46, // 40: sartor.agent.v1.Query.pod_logs:type_name -> sartor.agent.v1.PodLogsQuery
+	51, // 41: sartor.agent.v1.Query.timeout:type_name -> google.protobuf.Duration
 	2,  // 42: sartor.agent.v1.PromQLQuery.kind:type_name -> sartor.agent.v1.QueryKind
-	48, // 43: sartor.agent.v1.ClickHouseQuery.parameters:type_name -> sartor.agent.v1.ClickHouseQuery.ParametersEntry
+	49, // 43: sartor.agent.v1.ClickHouseQuery.parameters:type_name -> sartor.agent.v1.ClickHouseQuery.ParametersEntry
 	35, // 44: sartor.agent.v1.ClickHouseQuery.tables:type_name -> sartor.agent.v1.ClickHouseTable
 	3,  // 45: sartor.agent.v1.QueryResult.error:type_name -> sartor.agent.v1.QueryError
-	51, // 46: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
+	52, // 46: sartor.agent.v1.TailoringStatus.analyzed_at:type_name -> google.protobuf.Timestamp
 	39, // 47: sartor.agent.v1.TailoringStatus.containers:type_name -> sartor.agent.v1.ContainerSummary
-	51, // 48: sartor.agent.v1.ChangeBatch.recording_since:type_name -> google.protobuf.Timestamp
-	43, // 49: sartor.agent.v1.ChangeBatch.changes:type_name -> sartor.agent.v1.RecordedChange
-	51, // 50: sartor.agent.v1.ChangeBatch.dropped_from:type_name -> google.protobuf.Timestamp
-	51, // 51: sartor.agent.v1.ChangeBatch.dropped_to:type_name -> google.protobuf.Timestamp
-	51, // 52: sartor.agent.v1.RecorderSettings.known_until:type_name -> google.protobuf.Timestamp
-	51, // 53: sartor.agent.v1.RecordedChange.at:type_name -> google.protobuf.Timestamp
-	4,  // 54: sartor.agent.v1.RecordedChange.kind:type_name -> sartor.agent.v1.ChangeKind
-	22, // 55: sartor.agent.v1.RecordedChange.object:type_name -> sartor.agent.v1.ObjectKey
-	22, // 56: sartor.agent.v1.RecordedChange.workload:type_name -> sartor.agent.v1.ObjectKey
-	44, // 57: sartor.agent.v1.RecordedChange.fields:type_name -> sartor.agent.v1.FieldChange
-	51, // 58: sartor.agent.v1.PodLogsQuery.since:type_name -> google.protobuf.Timestamp
-	51, // 59: sartor.agent.v1.PodLogsQuery.until:type_name -> google.protobuf.Timestamp
-	47, // 60: sartor.agent.v1.PodLogs.lines:type_name -> sartor.agent.v1.PodLogLine
-	51, // 61: sartor.agent.v1.PodLogLine.time:type_name -> google.protobuf.Timestamp
-	5,  // 62: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
-	8,  // 63: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
-	6,  // 64: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
-	9,  // 65: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
-	64, // [64:66] is the sub-list for method output_type
-	62, // [62:64] is the sub-list for method input_type
-	62, // [62:62] is the sub-list for extension type_name
-	62, // [62:62] is the sub-list for extension extendee
-	0,  // [0:62] is the sub-list for field type_name
+	52, // 48: sartor.agent.v1.ChangeBatch.recording_since:type_name -> google.protobuf.Timestamp
+	44, // 49: sartor.agent.v1.ChangeBatch.changes:type_name -> sartor.agent.v1.RecordedChange
+	52, // 50: sartor.agent.v1.ChangeBatch.dropped_from:type_name -> google.protobuf.Timestamp
+	52, // 51: sartor.agent.v1.ChangeBatch.dropped_to:type_name -> google.protobuf.Timestamp
+	42, // 52: sartor.agent.v1.ChangeBatch.gaps:type_name -> sartor.agent.v1.RecordingGap
+	52, // 53: sartor.agent.v1.RecordingGap.from:type_name -> google.protobuf.Timestamp
+	52, // 54: sartor.agent.v1.RecordingGap.to:type_name -> google.protobuf.Timestamp
+	4,  // 55: sartor.agent.v1.RecordingGap.kinds:type_name -> sartor.agent.v1.ChangeKind
+	52, // 56: sartor.agent.v1.RecorderSettings.known_until:type_name -> google.protobuf.Timestamp
+	52, // 57: sartor.agent.v1.RecordedChange.at:type_name -> google.protobuf.Timestamp
+	4,  // 58: sartor.agent.v1.RecordedChange.kind:type_name -> sartor.agent.v1.ChangeKind
+	22, // 59: sartor.agent.v1.RecordedChange.object:type_name -> sartor.agent.v1.ObjectKey
+	22, // 60: sartor.agent.v1.RecordedChange.workload:type_name -> sartor.agent.v1.ObjectKey
+	45, // 61: sartor.agent.v1.RecordedChange.fields:type_name -> sartor.agent.v1.FieldChange
+	52, // 62: sartor.agent.v1.PodLogsQuery.since:type_name -> google.protobuf.Timestamp
+	52, // 63: sartor.agent.v1.PodLogsQuery.until:type_name -> google.protobuf.Timestamp
+	48, // 64: sartor.agent.v1.PodLogs.lines:type_name -> sartor.agent.v1.PodLogLine
+	52, // 65: sartor.agent.v1.PodLogLine.time:type_name -> google.protobuf.Timestamp
+	5,  // 66: sartor.agent.v1.AgentService.Register:input_type -> sartor.agent.v1.RegisterRequest
+	8,  // 67: sartor.agent.v1.AgentService.Connect:input_type -> sartor.agent.v1.ConnectRequest
+	6,  // 68: sartor.agent.v1.AgentService.Register:output_type -> sartor.agent.v1.RegisterResponse
+	9,  // 69: sartor.agent.v1.AgentService.Connect:output_type -> sartor.agent.v1.ConnectResponse
+	68, // [68:70] is the sub-list for method output_type
+	66, // [66:68] is the sub-list for method input_type
+	66, // [66:66] is the sub-list for extension type_name
+	66, // [66:66] is the sub-list for extension extendee
+	0,  // [0:66] is the sub-list for field type_name
 }
 
 func init() { file_v1_agent_proto_init() }
@@ -4088,14 +4182,14 @@ func file_v1_agent_proto_init() {
 		(*Query_Clickhouse)(nil),
 		(*Query_PodLogs)(nil),
 	}
-	file_v1_agent_proto_msgTypes[39].OneofWrappers = []any{}
+	file_v1_agent_proto_msgTypes[40].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_v1_agent_proto_rawDesc), len(file_v1_agent_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   44,
+			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

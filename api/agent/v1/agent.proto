@@ -437,6 +437,21 @@ message ChangeBatch {
   // dropped_from and dropped_to are when the first and the last of those happened.
   google.protobuf.Timestamp dropped_from = 4;
   google.protobuf.Timestamp dropped_to = 5;
+  // gaps are all that go on now, in every batch, and those that ended since the last
+  // batch that was acknowledged.
+  repeated RecordingGap gaps = 6;
+}
+
+// RecordingGap is a time in which the agent ran but couldn't see changes. The server
+// knows it again by from, kinds and reason, which stay the same.
+message RecordingGap {
+  google.protobuf.Timestamp from = 1;
+  // to is missing while it goes on.
+  google.protobuf.Timestamp to = 2;
+  // kinds are those that are missing, or empty for all.
+  repeated ChangeKind kinds = 3;
+  // reason is watchFailed, or forbidden without the permission. There can be new ones.
+  string reason = 4;
 }
 
 // RecorderSettings answers the Hello of an agent that records changes.

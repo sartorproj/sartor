@@ -4410,7 +4410,10 @@ components:
         state: {$ref: "#/components/schemas/IntegrationState"}
         message: {type: string, description: "Why it failed, or what is missing."}
         testable: {type: boolean, description: "Whether `/test` can check it."}
-        checkedAt: {type: string, format: date-time, description: When it was checked last.}
+        checkedAt:
+          type: string
+          format: date-time
+          description: When it was checked last, or when Sartor last sent something to it if that is newer. When it has several checks, the oldest of them.
         lastSignalAt:
           type: string
           format: date-time
@@ -4934,8 +4937,14 @@ components:
           type: string
           description: |
             `off` when recording is turned off, `noAgent`, `agentTooOld`, `agentAway`
-            when the agent didn't run, `bufferFull` when it had to drop some, or
-            `expired` for what is older than what is kept. There can be new ones.
+            when the agent didn't run, `bufferFull` when it had to drop some,
+            `watchFailed` when the agent ran but got no changes from Kubernetes,
+            `forbidden` when it lacks the permission, or `expired` for what is older
+            than what is kept. There can be new ones.
+        types:
+          type: array
+          description: The types of changes that can be missing. Absent for all.
+          items: {$ref: "#/components/schemas/ClusterChangeType"}
         dropped: {type: integer, format: int64, description: How many changes are known to be missing.}
     ClusterChangeList:
       type: object
@@ -5034,7 +5043,7 @@ components:
           type: array
           description: |
             The files or folders in Git that the stage writes to, as far as Sartor
-            can tell. A change of Sartor in there is overwritten by the next promotion.
+            can tell. A change of Sartor in there can be overwritten by the next promotion.
           items:
             type: object
             required: [repository]
