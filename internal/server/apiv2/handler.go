@@ -158,9 +158,28 @@ func (h *handler) routes() http.Handler {
 		defer cancel()
 		r = r.WithContext(ctx)
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		mux.ServeHTTP(w, r)
+		mux.ServeHTTP(&answer{ResponseWriter: w}, r)
 	})
 }
+
+// answer knows whether an answer has begun, so that no other one follows.
+type answer struct {
+	http.ResponseWriter
+	begun bool
+}
+
+func (a *answer) WriteHeader(status int) {
+	a.begun = a.begun || status >= http.StatusOK
+	a.ResponseWriter.WriteHeader(status)
+}
+
+func (a *answer) Write(b []byte) (int, error) {
+	a.begun = true
+	return a.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController find the connection.
+func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 func noRoute(mux *http.ServeMux, w http.ResponseWriter, r *http.Request) {
 	var allowed []string
@@ -194,6 +213,11 @@ func badRequest(w http.ResponseWriter, _ *http.Request, err error) {
 
 // failed answers with the error of an operation.
 func failed(w http.ResponseWriter, r *http.Request, err error) {
+	if a, ok := w.(*answer); ok && a.begun {
+		// Mostly the client has hung up.
+		log.FromContext(r.Context()).WithName("api").Info("Could not finish an answer", "path", r.URL.Path, "requestId", audit.RequestOf(r.Context()).ID, "reason", err.Error())
+		return
+	}
 	problem := asProblem(err)
 	if problem == nil {
 		problem = problemOf(r.Context(), err)

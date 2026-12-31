@@ -1168,3 +1168,257 @@ func TestAttack_ApproveWithoutKnowing(t *testing.T) {
 	a.apply()
 	assert.Equal(t, 1, a.git.Commits())
 }
+
+const withBounds = manifest + `---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: api
+spec:
+  targetRef: {kind: Deployment, name: api}
+  resourcePolicy:
+    containerPolicies:
+      - containerName: app
+        minAllowed: {cpu: 150m, memory: 768Mi}
+`
+
+// changing returns what a request says about Git, as field: from -> to.
+func changing(r *approval.Request) (out []string) {
+	for _, e := range r.Content.FileChanges {
+		field := e.Field[strings.LastIndex(e.Field, "].")+2:]
+		out = append(out, fmt.Sprintf("%s: %s -> %s", field, *e.From, *e.To))
+	}
+	return out
+}
+
+// TestApproval_ShowsEverything has a file in which more changes than the values of the workload.
+func TestApproval_ShowsEverything(t *testing.T) {
+	a := newApproving(t, askFirst)
+	a.git.SetFile("main", "east.yaml", withBounds)
+	r := a.pending()
+	content, err := json.Marshal(r.Content.FileChanges)
+	require.NoError(t, err)
+	assert.Contains(t, changing(r), "resources.requests.cpu: 200m -> 120m")
+	assert.Contains(t, changing(r), "minAllowed.cpu: 150m -> 120m")
+	require.Greater(t, len(changing(r)), 2, "the memory too")
+	var shown []string
+	for _, change := range changing(r) {
+		if strings.HasPrefix(change, "minAllowed.memory: 768Mi -> ") {
+			shown = append(shown, change)
+		}
+	}
+	assert.Len(t, shown, 1)
+	assert.JSONEq(t, string(content), a.texts("SELECT (details->'fileChanges')::text FROM audit_events WHERE action = 'approval.requested'")[0])
+
+	less := r.Content
+	less.FileChanges = less.FileChanges[1:]
+	digest, err := less.Digest()
+	require.NoError(t, err)
+	assert.NotEqual(t, r.Digest, digest)
+
+	require.NoError(t, a.decide(bob, r, true))
+	a.apply()
+	require.Equal(t, 1, a.git.Commits())
+	assert.Equal(t, approval.Used, a.request().State)
+	written, _ := a.git.File(a.status(a.east, "api").BranchName, "east.yaml")
+	assert.Contains(t, written, "minAllowed: {cpu: 120m")
+	assert.NotContains(t, written, "768Mi")
+}
+
+// TestAttack_ApprovedFileMoved changes the file in Git after somebody was asked, so that more would
+// be written than what they saw.
+func TestAttack_ApprovedFileMoved(t *testing.T) {
+	const cpu = "resources.requests.cpu: 200m -> 120m"
+	asked := func(t *testing.T, a *approving, first *approval.Request) {
+		t.Helper()
+		assert.Zero(t, a.git.Commits())
+		now := a.request()
+		require.NotEqual(t, first.ID, now.ID)
+		assert.Equal(t, approval.Pending, now.State)
+		assert.NotEqual(t, first.Digest, now.Digest)
+		assert.Equal(t, first.Content.Updates, now.Content.Updates, "the values are the same")
+		assert.Contains(t, changing(now), "minAllowed.cpu: 150m -> 120m")
+		require.NoError(t, a.decide(bob, now, true))
+		a.apply()
+		assert.Equal(t, 1, a.git.Commits())
+		assert.Equal(t, approval.Used, a.request().State)
+	}
+	t.Run("before the decision", func(t *testing.T) {
+		t.Parallel()
+		a := newApproving(t, askFirst)
+		r := a.pending()
+		require.Contains(t, changing(r), cpu)
+		require.NotContains(t, changing(r), "minAllowed.cpu: 150m -> 120m")
+		a.git.SetFile("main", "east.yaml", withBounds)
+		a.analyzeNow()
+		require.Error(t, a.decide(bob, r, true))
+		assert.Equal(t, []string{"The files in Git changed, so it would write something else"},
+			a.texts("SELECT details->>'message' FROM audit_events WHERE action = 'approval.ended'"))
+		asked(t, a, r)
+	})
+	for _, analysis := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after it, by an analysis %t", analysis), func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t, askFirst)
+			r := a.approved()
+			a.git.SetFile("main", "east.yaml", withBounds)
+			if analysis {
+				a.analyzeNow()
+			} else {
+				a.apply()
+			}
+			asked(t, a, r)
+		})
+		t.Run(fmt.Sprintf("while it is written, by an analysis %t", analysis), func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t, askFirst)
+			r := a.approved()
+			git := &moving{Provider: a.git, moved: func() { a.git.SetFile("main", "east.yaml", withBounds) }}
+			a.gitProvider = git
+			a.server = a.another()
+			if analysis {
+				a.analyzeNow()
+			} else {
+				a.apply()
+				assert.Equal(t, approval.Used, a.request().State)
+			}
+			assert.Zero(t, a.git.Commits())
+			a.analyzeNow()
+			asked(t, a, r)
+		})
+	}
+	t.Run("in another place", func(t *testing.T) {
+		t.Parallel()
+		a := newApproving(t, askFirst)
+		r := a.approved()
+		a.git.SetFile("main", "east.yaml", manifest+"  # a comment\n  replicas: 3\n")
+		a.apply()
+		assert.Equal(t, 1, a.git.Commits())
+		assert.Equal(t, r.ID, a.request().ID)
+	})
+}
+
+// moving is a Git provider where somebody pushes after the first file was read.
+type moving struct {
+	*fakegit.Provider
+	once  sync.Once
+	moved func()
+}
+
+func (m *moving) GetFileContent(ctx context.Context, repo, path, ref string) ([]byte, error) {
+	defer m.once.Do(m.moved)
+	return m.Provider.GetFileContent(ctx, repo, path, ref)
+}
+
+// unreadable is a Git provider that doesn't return files while err is set.
+type unreadable struct {
+	*fakegit.Provider
+	err error
+}
+
+func (u *unreadable) GetFileContent(ctx context.Context, repo, path, ref string) ([]byte, error) {
+	if u.err != nil {
+		return nil, u.err
+	}
+	return u.Provider.GetFileContent(ctx, repo, path, ref)
+}
+
+// TestApproval_GitAway can't find out what a change would write.
+func TestApproval_GitAway(t *testing.T) {
+	a := newApproving(t, askFirst)
+	git := &unreadable{Provider: a.git, err: context.DeadlineExceeded}
+	a.gitProvider = git
+	a.server = a.another()
+	a.sync(a.server)
+	stop := a.analyze(a.server)
+	a.eventually(func() bool { return a.count("jobs WHERE kind = 'analyze' AND failures > 0") == 1 }, "no failure")
+	stop()
+	assert.Zero(t, a.count("approvals"), "nobody is asked about something unknown")
+	git.err = nil
+	r := a.pending()
+	git.err = context.DeadlineExceeded
+	a.analyzeNow()
+	assert.Equal(t, approval.Pending, a.request().State)
+	assert.Equal(t, r.ID, a.request().ID)
+	assert.Equal(t, history.WaitApproval, a.proposals()[0].WaitingFor.Code)
+	require.NoError(t, a.decide(bob, r, true))
+	a.apply()
+	assert.Zero(t, a.git.Commits())
+	git.err = nil
+	a.apply()
+	assert.Equal(t, 1, a.git.Commits())
+	assert.Equal(t, 1, a.count("approvals"))
+}
+
+// TestApproval_TooLowNotInGit has an open pull request whose values are too low, and a base branch
+// without the workload. Nobody can approve higher values, but the pull request is closed.
+func TestApproval_TooLowNotInGit(t *testing.T) {
+	a := newApproving(t, askFirst)
+	a.approved()
+	a.apply()
+	require.Equal(t, 1, a.git.Commits())
+	a.git.SetFile("main", "east.yaml", strings.Replace(manifest, "name: api", "name: other", 1))
+	a.metrics.CPU = 0.15
+	a.later.Add(int64(30 * 24 * time.Hour))
+	s := a.analyzeNow()
+	assert.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+	assert.Contains(t, readyCondition(t, s).Message, "east.yaml")
+	assert.Equal(t, 1, a.count("approvals"))
+	assert.Equal(t, 1, a.git.Commits())
+}
+
+// TestApproval_AlreadyInOpen has an open pull request with the values that are needed. Nobody is
+// asked about them again, however long it is open.
+func TestApproval_AlreadyInOpen(t *testing.T) {
+	a := newApproving(t, askFirst)
+	a.approved()
+	a.apply()
+	require.Equal(t, 1, a.git.Commits())
+	a.later.Add(int64(30 * 24 * time.Hour))
+	s := a.analyzeNow()
+	assert.Equal(t, engine.ReasonPullRequestCurrent, readyCondition(t, s).Reason)
+	assert.Equal(t, provider.StateOpen, a.git.PullRequests()[0].State)
+	assert.Equal(t, 1, a.git.Commits())
+	assert.Equal(t, 1, a.count("approvals"))
+	assert.Empty(t, a.proposals())
+}
+
+// TestApproval_Paused has a workload whose Tailoring is paused after the approval. The change is
+// given up, and isn't written later either.
+func TestApproval_Paused(t *testing.T) {
+	a := newApproving(t, askFirst)
+	r := a.approved()
+	paused := written("api", "east.yaml")
+	paused.Spec.Paused = true
+	a.east.Send(t, paused, deployment("api"), namespaceObject())
+	a.sync(a.server)
+	a.apply()
+	assert.Zero(t, a.git.Commits())
+	assert.Equal(t, approval.Ended, a.request().State)
+	assert.Contains(t, a.request().Message, "paused")
+	assert.Empty(t, a.proposals())
+	assert.Equal(t, 1, a.events(audit.ApprovalEnded))
+
+	a.east.Send(t, written("api", "east.yaml"), deployment("api"), namespaceObject())
+	a.sync(a.server)
+	a.apply()
+	assert.Zero(t, a.git.Commits())
+	a.analyzeNow()
+	assert.NotEqual(t, r.ID, a.request().ID, "somebody is asked again")
+	assert.Equal(t, approval.Pending, a.request().State)
+}
+
+// TestApproval_PolicyDuringAnalysis has a policy that is replaced while Git is asked what would
+// change. Nobody is asked with the former rules.
+func TestApproval_PolicyDuringAnalysis(t *testing.T) {
+	a := newApproving(t, askFirst)
+	a.gitProvider = &moving{Provider: a.git, moved: func() {
+		a.replaced(`{"priority": 5, "guardrails": {"approval": {"required": true, "expiresAfter": "2h"}}}`)
+	}}
+	a.server = a.another()
+	s := a.analyzeNow()
+	assert.Contains(t, readyCondition(t, s).Message, "the policies have just changed")
+	assert.Zero(t, a.count("approvals"))
+	assert.Zero(t, a.git.Commits())
+	assert.Equal(t, 2*time.Hour, a.pending().ValidFor)
+}

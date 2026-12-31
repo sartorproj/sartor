@@ -66,6 +66,9 @@ type NotAllowedError struct {
 	// CloseLow is more than 0 when the open pull request has to be closed if it raises values by
 	// this percentage too little, or lowers those of containers that ran short.
 	CloseLow int32
+	// Outdated means that Git has something else than when the write was decided, so the next
+	// analysis has to decide again at once.
+	Outdated bool
 }
 
 func (e *NotAllowedError) Error() string { return e.Message }
@@ -84,7 +87,13 @@ func (e *Engine) ApplyToGit(
 				return lost, err
 			}
 		}
-		return writeback.Apply(ctx, p, *req)
+		result, err := writeback.Apply(ctx, p, *req)
+		if more := (*writeback.NotApprovedError)(nil); errors.As(err, &more) {
+			return nil, &NotAllowedError{Outdated: true, Blocked: Blocked{
+				Reason: ReasonWaitingForApproval, Message: "Recommendations calculated but nothing written to Git: " + more.Error(),
+			}}
+		}
+		return result, err
 	})
 }
 
