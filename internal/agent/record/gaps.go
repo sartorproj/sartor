@@ -29,6 +29,8 @@ const (
 	reasonOff         = "off"
 	reasonForbidden   = "forbidden"
 	reasonWatchFailed = "watchFailed"
+	// reasonPending is no gap yet. The server makes it one when the agent stops now.
+	reasonPending = "pending"
 
 	// brokenFor is how long a watch can be away before the server is told. Most go on
 	// where they ended, and then nothing is missing.
@@ -146,6 +148,36 @@ func (r *Recorder) takeGaps() (out []*agentv1.RecordingGap, news bool) {
 		out = append(out, m)
 	}
 	return out, news
+}
+
+// pending says since when the server doesn't have all changes that were recorded, or returns
+// nil when it has them with this batch. Those that Backfill found are found again.
+func (r *Recorder) pending() *agentv1.RecordingGap {
+	var from time.Time
+	var kinds []agentv1.ChangeKind
+	note := func(c *agentv1.RecordedChange, at time.Time) {
+		if from.IsZero() || at.Before(from) {
+			from = at
+		}
+		if !slices.Contains(kinds, c.GetKind()) {
+			kinds = append(kinds, c.GetKind())
+		}
+	}
+	for _, w := range r.repeats {
+		if w.change != nil {
+			note(w.change, w.since)
+		}
+	}
+	for _, e := range r.buffer.changes {
+		if e.sent == 0 && !e.change.GetBackfilled() {
+			note(e.change, e.change.GetAt().AsTime())
+		}
+	}
+	if kinds == nil {
+		return nil
+	}
+	slices.Sort(kinds)
+	return &agentv1.RecordingGap{From: timestamppb.New(from), Kinds: kinds, Reason: reasonPending}
 }
 
 func (r *Recorder) sentGaps(number uint64) {

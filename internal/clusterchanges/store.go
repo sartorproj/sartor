@@ -22,7 +22,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -70,6 +69,9 @@ const (
 	BufferFull Reason = "bufferFull"
 	// Expired: it was deleted because of its age or because there was too much.
 	Expired Reason = "expired"
+	// pending is no gap yet: the agent still had changes to send that are from then on. It
+	// becomes AgentAway when they never come.
+	pending Reason = "pending"
 	// Agents say why they didn't see some kinds: Off, "watchFailed" or "forbidden".
 )
 
@@ -177,7 +179,8 @@ func BatchOf(m *agentv1.ChangeBatch, received time.Time) Batch {
 		if g.GetTo() != nil {
 			to := same(g.GetTo())
 			if to.Before(gap.From) {
-				to = gap.From
+				// The clock was set back. Nothing was missed only if they are the same.
+				to = later(received, gap.From)
 			}
 			gap.To = &to
 		}
@@ -211,6 +214,14 @@ func BatchOf(m *agentv1.ChangeBatch, received time.Time) Batch {
 		b.Changes = append(b.Changes, change)
 	}
 	return b
+}
+
+// later returns the end of a gap that isn't empty.
+func later(end, start time.Time) time.Time {
+	if end.After(start) {
+		return end
+	}
+	return start.Add(time.Millisecond)
 }
 
 func keyOf(k *agentv1.ObjectKey) agentlink.Key {
@@ -303,7 +314,8 @@ func (b *Batch) saveRecorder(ctx context.Context, tx pgx.Tx, cluster int64) erro
 	if err != nil {
 		return err
 	}
-	if err := b.saveGaps(ctx, tx, cluster, last); err != nil {
+	same := since != nil && b.Since != nil && b.Since.Equal(*since)
+	if err := b.saveGaps(ctx, tx, cluster, last, same); err != nil {
 		return err
 	}
 	start := b.Since
@@ -323,7 +335,7 @@ func (b *Batch) saveRecorder(ctx context.Context, tx pgx.Tx, cluster int64) erro
 		return err
 	case since != nil && b.Since == nil:
 		return gap(last, nil, Off)
-	case since != nil && !b.Since.Equal(*since) && !start.Equal(last):
+	case since != nil && !same && !start.Equal(last):
 		// Another process. Its clock can be behind that of the server.
 		from, to := last, *start
 		if to.Before(from) {
@@ -334,47 +346,72 @@ func (b *Batch) saveRecorder(ctx context.Context, tx pgx.Tx, cluster int64) erro
 	return nil
 }
 
-// saveGaps stores what the agent didn't see. Only those gaps have kinds. last is when it
-// was heard before.
-func (b *Batch) saveGaps(ctx context.Context, tx pgx.Tx, cluster int64, last time.Time) error {
-	open := make([]string, 0, len(b.Gaps))
-	id := func(g *Unwatched) string { return fmt.Sprint(g.From.UnixMicro(), g.Kinds, g.Reason) }
-	for i := range b.Gaps {
-		open = append(open, id(&b.Gaps[i]))
+// saveGaps stores what the agent didn't see. Except for those that Job makes, only such gaps
+// have kinds. last is when it was heard before, and same whether that was the same process.
+func (b *Batch) saveGaps(ctx context.Context, tx pgx.Tx, cluster int64, last time.Time, same bool) error {
+	// What was still to come is there now, or is said again.
+	late := "DELETE FROM recorder_gaps WHERE cluster_id = $1 AND reason = $2"
+	args := []any{cluster, pending}
+	if !same {
+		late, args = "UPDATE recorder_gaps SET reason = $3, to_at = greatest(from_at, $4) WHERE cluster_id = $1 AND reason = $2", append(args, AgentAway, last)
 	}
+	if _, err := tx.Exec(ctx, late, args...); err != nil {
+		return err
+	}
+	type stored struct {
+		Unwatched
+		row  int64
+		told bool
+	}
+	var known []*stored
 	rows, err := tx.Query(ctx, "SELECT id, from_at, to_at, kinds, reason FROM recorder_gaps WHERE cluster_id = $1 AND kinds <> '{}' AND (to_at IS NULL OR to_at > $2)",
 		cluster, b.Received.Add(-Kept))
 	if err != nil {
 		return err
 	}
-	known, ended := map[string]int64{}, []int64{}
-	var row int64
-	var g Unwatched
-	_, err = pgx.ForEachRow(rows, []any{&row, &g.From, &g.To, &g.Kinds, &g.Reason}, func() error {
-		known[id(&g)] = row
-		if g.To == nil && !slices.Contains(open, id(&g)) {
-			ended = append(ended, row)
-		}
+	var g stored
+	_, err = pgx.ForEachRow(rows, []any{&g.row, &g.From, &g.To, &g.Kinds, &g.Reason}, func() error {
+		one := g
+		known = append(known, &one)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if len(ended) > 0 {
-		// They were those of another process.
-		if _, err := tx.Exec(ctx, "UPDATE recorder_gaps SET to_at = greatest(from_at, $2) WHERE id = ANY($1)", ended, last); err != nil {
-			return err
+	find := func(g *Unwatched, is func(*stored) bool) *stored {
+		for _, k := range known {
+			if !k.told && k.Reason == g.Reason && slices.Equal(k.Kinds, g.Kinds) && is(k) {
+				k.told = true
+				return k
+			}
 		}
+		return nil
+	}
+	of := make([]*stored, len(b.Gaps))
+	for i := range b.Gaps {
+		of[i] = find(&b.Gaps[i], func(k *stored) bool { return k.From.Equal(b.Gaps[i].From) })
 	}
 	for i := range b.Gaps {
-		g := &b.Gaps[i]
-		row, ok := known[id(g)]
-		switch nothing := g.To != nil && g.To.Equal(g.From); {
-		case nothing && ok:
-			_, err = tx.Exec(ctx, "DELETE FROM recorder_gaps WHERE id = $1", row)
+		g, nothing := b.Gaps[i], b.Gaps[i].To != nil && b.Gaps[i].To.Equal(b.Gaps[i].From)
+		if of[i] == nil && same {
+			// One that began in the future has the time when it was received.
+			of[i] = find(&g, func(k *stored) bool { return k.To == nil })
+		}
+		if of[i] != nil {
+			g.From = of[i].From
+		} else if g.From.After(b.Received) {
+			g.From = b.Received
+		}
+		if g.To != nil && (g.To.After(b.Received) || !g.To.After(g.From)) {
+			to := later(b.Received, g.From)
+			g.To = &to
+		}
+		switch {
+		case nothing && of[i] != nil:
+			_, err = tx.Exec(ctx, "DELETE FROM recorder_gaps WHERE id = $1", of[i].row)
 		case nothing:
-		case ok:
-			_, err = tx.Exec(ctx, "UPDATE recorder_gaps SET to_at = $2 WHERE id = $1 AND to_at IS DISTINCT FROM $2", row, g.To)
+		case of[i] != nil:
+			_, err = tx.Exec(ctx, "UPDATE recorder_gaps SET to_at = $2 WHERE id = $1 AND to_at IS DISTINCT FROM $2", of[i].row, g.To)
 		default:
 			_, err = tx.Exec(ctx, "INSERT INTO recorder_gaps (cluster_id, from_at, to_at, kinds, reason) VALUES ($1, $2, $3, $4, $5)",
 				cluster, g.From, g.To, g.Kinds, g.Reason)
@@ -383,7 +420,18 @@ func (b *Batch) saveGaps(ctx context.Context, tx pgx.Tx, cluster int64, last tim
 			return err
 		}
 	}
-	return nil
+	var ended []int64
+	for _, k := range known {
+		if k.To == nil && !k.told {
+			ended = append(ended, k.row)
+		}
+	}
+	if len(ended) == 0 {
+		return nil
+	}
+	// They were those of another process.
+	_, err = tx.Exec(ctx, "UPDATE recorder_gaps SET to_at = greatest(from_at, $2) WHERE id = ANY($1)", ended, last)
+	return err
 }
 
 // KnownUntil returns when the last change of a cluster happened that is stored, or nil
