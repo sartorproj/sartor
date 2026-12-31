@@ -73,7 +73,7 @@ func NewFake(t testing.TB, service http.Handler) *Fake {
 		f.mu.Lock()
 		failure := f.failure
 		f.mu.Unlock()
-		if failure == nil {
+		if failure == nil || failure.answer == nil {
 			service.ServeHTTP(w, r)
 			return
 		}
@@ -96,6 +96,7 @@ func (f *Fake) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	f.mu.Lock()
 	f.requests = append(f.requests, sent)
+	failure := f.failure
 	f.mu.Unlock()
 
 	redirected := r.Clone(r.Context())
@@ -103,7 +104,19 @@ func (f *Fake) RoundTrip(r *http.Request) (*http.Response, error) {
 	redirected.URL.Scheme, redirected.URL.Host = "http", f.server.Listener.Addr().String()
 	redirected.Body = io.NopCloser(bytes.NewReader(sent.Body))
 	redirected.ContentLength = int64(len(sent.Body))
-	return f.server.Client().Transport.RoundTrip(redirected)
+	answer, err := f.server.Client().Transport.RoundTrip(redirected)
+	if err != nil || failure == nil || failure.change == nil {
+		return answer, err
+	}
+	body, err := io.ReadAll(answer.Body)
+	_ = answer.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	body = failure.change(body)
+	answer.Body, answer.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	answer.Header.Del("Content-Length")
+	return answer, nil
 }
 
 // Deps returns what a provider needs to talk to the fake.
@@ -132,8 +145,11 @@ func (f *Fake) fail(how *failure) {
 type failure struct {
 	name string
 	// code is what the provider has to make of it.
-	code   integration.Code
+	code integration.Code
+	// answer is instead of that of the service, unless it is nil.
 	answer func(w http.ResponseWriter, r *http.Request, service http.Handler)
+	// change is what becomes of the answer on its way.
+	change func([]byte) []byte
 }
 
 func status(code int, header ...string) func(http.ResponseWriter, *http.Request, http.Handler) {
@@ -152,22 +168,22 @@ const retryAfter = 7 * time.Second
 // failures don't include an answer that can't be read, because some services answer with
 // nothing that matters.
 var failures = []failure{
-	{"401", integration.CodeUnauthorized, status(http.StatusUnauthorized)},
-	{"403", integration.CodeUnauthorized, status(http.StatusForbidden)},
-	{"404", integration.CodeRejected, status(http.StatusNotFound)},
-	{"429", integration.CodeRateLimited, status(http.StatusTooManyRequests, "Retry-After", strconv.Itoa(int(retryAfter.Seconds())))},
-	{"429 without a time", integration.CodeRateLimited, status(http.StatusTooManyRequests)},
-	{"500", integration.CodeUnavailable, status(http.StatusInternalServerError)},
-	{"503", integration.CodeUnavailable, status(http.StatusServiceUnavailable)},
-	{"redirect", integration.CodeRejected, status(http.StatusFound, "Location", "https://elsewhere.example.com/"+leaked)},
-	{"too large", integration.CodeRejected, func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+	{name: "401", code: integration.CodeUnauthorized, answer: status(http.StatusUnauthorized)},
+	{name: "403", code: integration.CodeUnauthorized, answer: status(http.StatusForbidden)},
+	{name: "404", code: integration.CodeRejected, answer: status(http.StatusNotFound)},
+	{name: "429", code: integration.CodeRateLimited, answer: status(http.StatusTooManyRequests, "Retry-After", strconv.Itoa(int(retryAfter.Seconds())))},
+	{name: "429 without a time", code: integration.CodeRateLimited, answer: status(http.StatusTooManyRequests)},
+	{name: "500", code: integration.CodeUnavailable, answer: status(http.StatusInternalServerError)},
+	{name: "503", code: integration.CodeUnavailable, answer: status(http.StatusServiceUnavailable)},
+	{name: "redirect", code: integration.CodeRejected, answer: status(http.StatusFound, "Location", "https://elsewhere.example.com/"+leaked)},
+	{name: "too large", code: integration.CodeRejected, answer: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
 		_, _ = io.WriteString(w, `"`+strings.Repeat("x", safehttp.MaxResponse)+`"`)
 	}},
-	{"cut off", integration.CodeUnavailable, func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+	{name: "cut off", code: integration.CodeUnavailable, answer: func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
 		w.Header().Set("Content-Length", "1000")
 		_, _ = io.WriteString(w, `{"error": "`)
 	}},
-	{"no answer", integration.CodeUnavailable, func(http.ResponseWriter, *http.Request, http.Handler) { panic(http.ErrAbortHandler) }},
+	{name: "no answer", code: integration.CodeUnavailable, answer: func(http.ResponseWriter, *http.Request, http.Handler) { panic(http.ErrAbortHandler) }},
 }
 
 var unreadable = map[string]string{
@@ -182,14 +198,7 @@ func answerWith(body string) *failure {
 }
 
 // extended adds fields to the answers, as services do without asking.
-var extended = &failure{answer: func(w http.ResponseWriter, r *http.Request, service http.Handler) {
-	rec := httptest.NewRecorder()
-	service.ServeHTTP(rec, r)
-	maps.Copy(w.Header(), rec.Header())
-	w.Header().Del("Content-Length")
-	w.WriteHeader(rec.Code)
-	_, _ = w.Write(extend(rec.Body.Bytes()))
-}}
+var extended = &failure{change: extend}
 
 // extend adds a field to every object of a JSON text, and returns others as they are.
 func extend(text []byte) []byte {
