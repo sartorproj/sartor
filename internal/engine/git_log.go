@@ -26,6 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -178,6 +180,20 @@ func (e *Engine) writeToGit(
 	return result, err
 }
 
+const (
+	notToMerge      = "Don't merge"
+	outdatedWarning = "The description of"
+
+	// lowPercent is how much too low an open pull request has to be at least to be closed, unless
+	// the Atelier has a smaller MinChangePercent.
+	lowPercent = 10
+)
+
+// CloseLowPercent returns how much too low, in percent, an open pull request has to be to be closed.
+func CloseLowPercent(atelier *autoscalingv1alpha1.Atelier) int32 {
+	return max(min(MinChangePercent(atelier), lowPercent), 1)
+}
+
 // closeLow closes the open pull request if merging it would leave the workload with too little,
 // and adds what became of it to the message of refused.
 func (e *Engine) closeLow(
@@ -195,18 +211,53 @@ func (e *Engine) closeLow(
 	})
 	switch {
 	case err != nil:
-		problem := fmt.Sprintf("Don't merge %s: its values are too low by now, and it could not be closed: %v", number, err)
+		problem := fmt.Sprintf("%s %s: its values are too low by now, and it could not be closed: %v", notToMerge, number, err)
 		refused.Message += ". " + problem
 		e.setNeedsCheck(t, problem)
 	case closed != nil:
 		RecordPullRequestState(&t.Status, closed, req.Provider)
 		t.Status.PRState = autoscalingv1alpha1.PRStateClosed
+		// Its values were never enough, so nothing waits for their cooldown.
+		t.Status.LastPRUpdateTime = nil
 		e.setNeedsCheck(t, "")
 		refused.Message += fmt.Sprintf(". Sartor closed %s, whose values are too low by now", number)
 		if closed.Warning != "" {
 			refused.Message += ", but " + closed.Warning
 		}
 	}
+}
+
+// withdrawWarning removes what CloseLow has written into the description of the open pull request
+// when its values aren't too low any more. It returns what is wrong when that didn't work.
+func (e *Engine) withdrawWarning(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, atelier *autoscalingv1alpha1.Atelier,
+	live map[string]autoscalingv1alpha1.ResourceRequirements, logger logr.Logger,
+) (problem string) {
+	check := meta.FindStatusCondition(t.Status.Conditions, ConditionTypePRNeedsCheck)
+	if e.GitLog == nil || openChange(&t.Status) == nil || check == nil ||
+		!strings.HasPrefix(check.Message, notToMerge) && !strings.HasPrefix(check.Message, outdatedWarning) {
+		return ""
+	}
+	req, _, err := e.PrepareWriteBack(ctx, t, atelier, live, logger)
+	if err != nil {
+		return check.Message
+	}
+	if writeback.OpenTooLow(req, CloseLowPercent(atelier)) {
+		return ""
+	}
+	err = e.GitLog.Read(ctx, func() error {
+		p, err := e.GitProvider(ctx, atelier)
+		if err != nil {
+			return err
+		}
+		return writeback.WithdrawWarning(ctx, p, req)
+	})
+	if err != nil {
+		return fmt.Sprintf("%s %s says that its values are too low, which isn't so any more, and it could not be changed: %v",
+			outdatedWarning, provider.WordingFor(req.Provider).Numbered(t.Status.PRNumber), err)
+	}
+	e.setNeedsCheck(t, "")
+	return ""
 }
 
 func (e *Engine) recordNotAllowed(t *autoscalingv1alpha1.Tailoring, err error) bool {
@@ -218,22 +269,31 @@ func (e *Engine) recordNotAllowed(t *autoscalingv1alpha1.Tailoring, err error) b
 	return true
 }
 
-// ProposedChange returns the record of a change of t that has no pull request yet. It has the
-// signals from before the change as well: when the server is killed, nothing else keeps them.
-func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now time.Time) autoscalingv1alpha1.ChangeRecord {
-	r := autoscalingv1alpha1.ChangeRecord{
-		Target: req.Workload.DeepCopy(), Provider: req.Provider, CreatedAt: metav1.NewTime(now),
-		Before: []autoscalingv1alpha1.ContainerResourcesRecord{}, Written: []autoscalingv1alpha1.ContainerResourcesRecord{},
-	}
-	for _, u := range req.Updates {
-		before := req.Live[u.ContainerName]
-		r.Before = append(r.Before, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: *before.DeepCopy()})
-		r.Written = append(r.Written, autoscalingv1alpha1.ContainerResourcesRecord{
+// RecordsOf returns what the containers of updates have, and what they get.
+func RecordsOf(
+	updates []writer.ResourceUpdate, live map[string]autoscalingv1alpha1.ResourceRequirements,
+) (before, written []autoscalingv1alpha1.ContainerResourcesRecord) {
+	before = make([]autoscalingv1alpha1.ContainerResourcesRecord, 0, len(updates))
+	written = make([]autoscalingv1alpha1.ContainerResourcesRecord, 0, len(updates))
+	for _, u := range updates {
+		had := live[u.ContainerName]
+		before = append(before, autoscalingv1alpha1.ContainerResourcesRecord{Name: u.ContainerName, ResourceRequirements: *had.DeepCopy()})
+		written = append(written, autoscalingv1alpha1.ContainerResourcesRecord{
 			Name: u.ContainerName, ResourceRequirements: autoscalingv1alpha1.ResourceRequirements{
 				Requests: mergeWritten(nil, u.Requests), Limits: mergeWritten(nil, u.Limits),
 			},
 		})
 	}
+	return before, written
+}
+
+// ProposedChange returns the record of a change of t that has no pull request yet. It has the
+// signals from before the change as well: when the server is killed, nothing else keeps them.
+func ProposedChange(t *autoscalingv1alpha1.Tailoring, req writeback.Request, now time.Time) autoscalingv1alpha1.ChangeRecord {
+	r := autoscalingv1alpha1.ChangeRecord{
+		Target: req.Workload.DeepCopy(), Provider: req.Provider, CreatedAt: metav1.NewTime(now),
+	}
+	r.Before, r.Written = RecordsOf(req.Updates, req.Live)
 	if req.Autoscaler != nil {
 		r.Autoscaling = req.Autoscaler.Converted.DeepCopy()
 	}

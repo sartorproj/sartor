@@ -191,3 +191,22 @@ func CloseLow(ctx context.Context, p provider.Provider, req Request, percent int
 	}
 	return closed, nil
 }
+
+// WithdrawWarning removes the warning of CloseLow from the description of the open pull request
+// of req, if there is one.
+func WithdrawWarning(ctx context.Context, p provider.Provider, req Request) error {
+	open, err := findOpen(ctx, p, req)
+	if err != nil || open == nil {
+		return err
+	}
+	before, rest, found := strings.Cut(open.Body, notClosedStart)
+	if !found {
+		return nil
+	}
+	_, after, found := strings.Cut(rest, notClosedEnd)
+	if !found {
+		return nil // Somebody has edited it.
+	}
+	_, err = updatePullRequest(ctx, p, req, open, open.Title, before+strings.TrimLeft(after, "\r\n"))
+	return err
+}

@@ -83,23 +83,24 @@ EOF
 | Field | Default | Description |
 |-------|---------|-------------|
 | `required` | `false` | Whether somebody has to approve |
-| `allowSelf` | `false` | Whether whoever asked for a change can approve it |
+| `allowSelf` | `false` | Whether whoever asked for a change, or changed its policies or override, can approve it |
 | `expiresAfter` | `24h` | How long an approval can be used, from `1h` to `7d` |
 
 It is a guardrail: no other policy, override or Tailoring can turn it off, and of several rules the strictest values count. Without one, nothing changes. It needs [sign-in](sign-in.md), and a server without it refuses such a policy with `409` and `approvals_unavailable`.
 
 1. The change is `proposed` and waits, and there is an `approval.requested` event for [webhooks](webhooks.md). `/changes?approval=pending` lists all that wait.
-2. `/changes/{change}` shows the values, the file, who asked for them, and the policies with who changed them last.
+2. `/changes/{change}` shows everything that would be written, who asked for it, and who changed the policies and the override that can be the cause (`ruleChanges`).
 3. Somebody with the role `approver` or `admin` for the workload approves or rejects it, with the `digest` of what they saw.
 4. Sartor opens the pull request within some seconds. Merging it is up to you, as always.
 
 - **Who can decide:** only people who are signed in with a browser. API keys, personal tokens, the recovery key and MCP can't. An `operator` can't either.
-- **Nobody approves their own request.** Those who asked for a change over MCP or last edited the override of the workload can't approve it, and neither can the person who created the API key for that. Changes that Sartor proposes on its own have no requester.
+- **Nobody approves their own request.** Those who asked for a change over MCP can't approve it, and neither can those who last edited the override of the workload or a policy that applies to it, or the person who created the API key for that. Edits that somebody else replaced or removed since still count for 30 days, and so does removing one. A policy that does nothing but to require approvals makes nobody a requester, so keep it separate from policies with settings. In a small team, one person can have edited so much that nobody else is left: then give the role `approver` to somebody else, or set `allowSelf`. Changes that Sartor proposes on its own have no other requesters.
 - **An approval is for exactly what was shown, once.** With other values, another file or branch, or changed policies, Sartor asks again. Differences below `minChangePercent` don't count: then the values that were approved are written. When the approval is used, Sartor checks again that the person can still approve there.
-- **Open pull requests** also need a new approval before their values change. If an analysis finds that values in one are too low by now, by 10% or more or because a container ran short, Sartor closes it with a comment, so that nobody merges it, and asks for an approval of the higher values. That doesn't wait for the cooldown. After the approval, it opens a pull request again. If it can't close it, the description of the pull request, the status of the workload and `pullRequest.warning` say so.
+- **Open pull requests** also need a new approval before their values change. If an analysis finds that values in one are too low by now, by 10% or more or because a container ran short, Sartor closes it with a comment, so that nobody merges it, and asks for an approval of the higher values. That doesn't wait for the cooldown, and neither does asking again when the request ends for another reason. After the approval, it opens a pull request again. If it can't close it, the description of the pull request, the status of the workload and `pullRequest.warning` say so, until the values are enough again.
+- **If writing to Git fails** after the approval, Sartor tries it again with the same approval, less and less often, until `expiresAfter` is over.
 - **A request ends** after 7 days without a decision, and an approval after `expiresAfter`, also while the cluster is away. If the values still make sense, the next analysis asks again.
 - **After a rejection,** about the same values aren't proposed again until the cooldown is over.
-- **After a restore** of the database from a backup, approvals that weren't used don't count any more.
+- **After a restore** of the database from a backup, run [`server sessions end-all`](sign-in.md#after-a-restore). Approvals from before that weren't used don't count then. That is so whenever all sessions are ended.
 - **Without sign-in,** when it is turned off later, these changes wait with `signInRequired`.
 
 > [!WARNING]
@@ -109,6 +110,7 @@ There are more limits:
 
 - Only the server knows policies. A controller in a cluster opens pull requests without an approval, also when somebody applies a recommendation of such a cluster over MCP. Let [the server analyze](agent.md#recommendations) the clusters that need approvals.
 - During an update from a version without approvals, servers with the old version don't ask for any. Add the policy when all are updated.
+- Somebody who signs in with two identity providers is two people for Sartor, and can approve with one what they asked for with the other. Give the role `approver` only to groups of one provider.
 - The groups of a person are those of the last sign-in. When somebody shouldn't approve any more, change the [access rule](database.md#access-rules), or remove them at the identity provider and end their sessions. An approval they gave before still counts until it expires if they keep the role in Sartor.
 
 ## Who may write to Git

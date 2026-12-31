@@ -382,7 +382,7 @@ func (g *gitLog) settle(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 	if c := meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypeReady); c != nil {
 		reason = *c
 	}
-	if kept, err := g.endRequest(ctx, tx, reason); err != nil || kept {
+	if kept, err := g.endRequest(ctx, tx, t, reason); err != nil || kept {
 		return err
 	}
 	return history.Withdraw(ctx, tx, g.job, reason.Message)

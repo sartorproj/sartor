@@ -26,6 +26,7 @@ import (
 
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/approval"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 )
@@ -135,6 +136,14 @@ func (h *handler) addApprovals(ctx context.Context, changes []*Change) error {
 	for _, c := range changes {
 		if r := found[c.ID]; r != nil {
 			c.Approval = approvalOf(r, time.Now())
+			if r.Open() {
+				// The change was read before, and can have other values than those of the digest.
+				c.Before, c.Written = engine.RecordsOf(r.Content.Updates, r.Content.Live)
+				c.Autoscaling = nil
+				if a := r.Content.Autoscaler; a != nil {
+					c.Autoscaling = changedTargets(a.Converted)
+				}
+			}
 			if r.State == approval.Pending && c.Approval.State == ApprovalPending {
 				c.Approval.MayDecide = h.mayDecide(ctx, r)
 			}
@@ -150,7 +159,15 @@ func approvalOf(r *approval.Request, now time.Time) *ChangeApproval {
 		Requesters: append([]AuditActor{}, r.Actors...), RequesterUnknown: r.Unknown, AllowSelf: r.AllowSelf, Policies: []ApprovalPolicy{},
 		RequestedAt: r.RequestedAt.UTC(), Message: optional(r.Message),
 	}
-	if p := r.Content.PullRequest; p != nil {
+	c := r.Content
+	a.Provider, a.HeadBranch, a.WriteBackType, a.HelmValuePath = optional(c.Provider), optional(c.Branch), optional(string(c.Type)), optional(c.HelmValuePath)
+	a.Flux, a.AutoscalerFile = c.Flux, c.AutoscalerFile
+	if len(c.ContainerPaths) > 0 {
+		a.ContainerPaths = &c.ContainerPaths
+	}
+	a.RuleChanges = append([]RuleChange{}, c.Edits...)
+	a.VerticalPodAutoscalers, a.ScalingTargets, a.AlignedResources = filled(c.Bounds()), filled(c.Targets()), filled(c.AlignedResources)
+	if p := c.PullRequest; p != nil {
 		a.PullRequest = &ApprovalPullRequest{Number: p.Number, URL: p.URL}
 	}
 	for _, p := range r.Content.Rules.Policies {

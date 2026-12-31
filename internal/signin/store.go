@@ -548,6 +548,10 @@ func EndRestored(ctx context.Context, tx pgx.Tx, cluster string, issued time.Tim
 
 // endAll adds to details how many there were.
 func endAll(ctx context.Context, tx pgx.Tx, details map[string]any) (sessions, tokens int64, err error) {
+	// They can come from a session that shouldn't be there, or from a backup.
+	if _, err := tx.Exec(ctx, "UPDATE sign_in SET approvals_ended_at = clock_timestamp()"); err != nil {
+		return 0, 0, err
+	}
 	ended, err := tx.Exec(ctx, "DELETE FROM sessions")
 	if err != nil {
 		return 0, 0, err

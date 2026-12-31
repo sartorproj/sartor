@@ -337,3 +337,77 @@ func TestAttack_ApprovalsWithoutSignIn(t *testing.T) {
 	assert.Contains(t, do(off, http.MethodGet, "/api/v2/server-info", key, "").Body.String(), missing)
 	assert.NotContains(t, a.alice.Send(http.MethodGet, "/api/v2/server-info", "").Body.String(), missing)
 }
+
+// TestAttack_ApprovalShown reads a change while Sartor asks for other values. What is shown has
+// to be what the digest stands for.
+func TestAttack_ApprovalShown(t *testing.T) {
+	a := newAsking(t)
+	id := a.change("shop", nobodyAsked)
+	const set = `UPDATE change_proposals SET record = jsonb_set(record, '{written}', $1::jsonb) WHERE id = $2`
+	_, err := a.db.Exec(t.Context(), set, `[{"name":"app","requests":{"cpu":"120m"}}]`, id)
+	require.NoError(t, err)
+
+	answer := make(chan *httptest.ResponseRecorder)
+	require.NoError(t, a.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), "LOCK TABLE approvals IN ACCESS EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		go func() { answer <- a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, "") }()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			err := tx.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_locks WHERE relation = 'approvals'::regclass AND NOT granted)").Scan(&waiting)
+			return err == nil && waiting
+		}, 10*time.Second, 10*time.Millisecond, "nobody reads the approvals")
+		for _, sql := range []string{
+			`UPDATE change_proposals SET record = jsonb_set(record, '{written}', '[{"name":"app","requests":{"cpu":"900m"}}]')`,
+			"UPDATE approvals SET state = 'ended', ended_at = now()",
+			`INSERT INTO approvals (change_id, workload_id, digest, content, requesters, requester_unknown, allow_self, valid_for, expires_at)
+				SELECT change_id, workload_id, 'sha256:new', jsonb_set(content, '{updates,0,Requests,CPU}', '"900m"'), requesters, false, false, valid_for, expires_at FROM approvals`,
+		} {
+			if _, err := tx.Exec(t.Context(), sql); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	rec := <-answer
+	var c apiv2.ChangeDetail
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &c), rec.Body.String())
+	assert.Equal(t, "sha256:new", c.Approval.Digest)
+	assert.Equal(t, "900m", c.Written[0].Requests.CPU.String())
+}
+
+// TestApprovals_Everything has a change that also writes to autoscalers. All of it is shown.
+func TestApprovals_Everything(t *testing.T) {
+	a := newAsking(t)
+	id := a.change("shop", nobodyAsked)
+	_, err := a.db.Exec(t.Context(), `UPDATE approvals SET content = content || '{
+		"provider": "gitlab", "branch": "sartor/web", "type": "helm", "helmValuePath": "web.resources", "containerPaths": {"app": "app.resources"},
+		"flux": {"name": "web"}, "autoscalerFile": {"path": "hpa.yaml"}, "alignedResources": ["memory"],
+		"vpaBounds": {"web": {"app": {"MinAllowed": {"CPU": "100m"}, "MaxAllowed": {"CPU": "2"}}}},
+		"autoscaler": {"Kind": "HorizontalPodAutoscaler", "Name": "web", "Edits": [
+			{"From": [{"Resource": "cpu", "Utilization": 80}], "To": {"Resource": "cpu", "Value": "700m"}}]},
+		"edits": [{"policy": "small", "deleted": true, "at": "2026-01-02T03:04:05Z", "by": {"kind": "person", "id": "usr_1", "name": "Ann"}}]
+	}'`)
+	require.NoError(t, err)
+	rec := a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, "")
+	var c struct{ Approval map[string]any }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &c), rec.Body.String())
+	shown := map[string]any{}
+	for _, field := range []string{
+		"provider", "headBranch", "writeBackType", "helmValuePath", "containerPaths", "flux", "autoscalerFile", "alignedResources",
+		"verticalPodAutoscalers", "scalingTargets", "ruleChanges",
+	} {
+		shown[field] = c.Approval[field]
+	}
+	got, err := json.Marshal(shown)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"provider": "gitlab", "headBranch": "sartor/web", "writeBackType": "helm", "helmValuePath": "web.resources", "containerPaths": {"app": "app.resources"},
+		"flux": {"name": "web"}, "autoscalerFile": {"path": "hpa.yaml"}, "alignedResources": ["memory"],
+		"verticalPodAutoscalers": [{"name": "web", "container": "app", "minAllowed": {"cpu": "100m"}, "maxAllowed": {"cpu": "2"}}],
+		"scalingTargets": [{"kind": "HorizontalPodAutoscaler", "name": "web", "resource": "cpu", "from": [{"averageUtilization": 80}], "to": {"averageValue": "700m"}}],
+		"ruleChanges": [{"policy": "small", "deleted": true, "at": "2026-01-02T03:04:05Z", "by": {"kind": "person", "id": "usr_1", "name": "Ann"}}]
+	}`, string(got))
+}

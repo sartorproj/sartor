@@ -18,6 +18,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
+	"github.com/sartorproj/sartor/internal/approval"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/consolidation"
 	"github.com/sartorproj/sartor/internal/forecast"
@@ -1561,7 +1562,7 @@ type ApprovalPolicy struct {
 	Name      string    `json:"name"`
 	UpdatedAt time.Time `json:"updatedAt"`
 
-	// UpdatedBy Who changed the policy last. They can approve too.
+	// UpdatedBy Who changed the policy last. When it does more than to require an approval, it is in `ruleChanges` too.
 	UpdatedBy AuditActor `json:"updatedBy"`
 }
 
@@ -1899,6 +1900,10 @@ type ChangeAutoscaling struct {
 // ChangeApproval The approval that a policy requires, or the last one there was. Absent when none was
 // ever required. New values make a new request, with another digest.
 type ChangeApproval struct {
+	// AlignedResources The resources, `cpu` or `memory`, whose requests were calculated for a percentage target of
+	// an autoscaler. The triggers of a ScaledObject for them stay as they are.
+	AlignedResources *[]string `json:"alignedResources,omitempty"`
+
 	// AllowSelf Whether those in `requesters` can approve.
 	AllowSelf bool `json:"allowSelf"`
 
@@ -1909,12 +1914,19 @@ type ChangeApproval struct {
 	// There can be others. Show the name of one you don't know, and don't call it a pull request.
 	ApplyWith ApplyWith `json:"applyWith"`
 
+	// AutoscalerFile Where the HPA or ScaledObject is, as `autoscaler` of a `WriteBack`.
+	AutoscalerFile *autoscalingv1alpha1.AutoscalerWriteBack `json:"autoscalerFile,omitempty"`
+
 	// Branch The branch that the pull request is for. Absent for the default branch of the repository.
-	Branch   *string           `json:"branch,omitempty"`
-	Decision *ApprovalDecision `json:"decision,omitempty"`
+	Branch *string `json:"branch,omitempty"`
+
+	// ContainerPaths Where the Helm values have the resources of single containers, by container.
+	ContainerPaths *map[string]string `json:"containerPaths,omitempty"`
+	Decision       *ApprovalDecision  `json:"decision,omitempty"`
 
 	// Digest Stands for the workload, all values, `applyWith`, the repository, the branch, the file,
-	// and the policies that require the approval. Send back the one of what was shown.
+	// the policies, who changed them, and everything else below that is written. Send back the
+	// one of what was shown.
 	Digest string `json:"digest"`
 
 	// EndedAt When it was used, expired or ended.
@@ -1923,6 +1935,15 @@ type ChangeApproval struct {
 	// ExpiresAt When a `pending` request ends without a decision, or an `approved` one without being
 	// used. This also goes on while the cluster is away. Absent in the other states.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+
+	// Flux The HelmRelease or Kustomization of Flux in the file, as `flux` of a `WriteBack`.
+	Flux *autoscalingv1alpha1.FluxWriteBack `json:"flux,omitempty"`
+
+	// HeadBranch The branch that Sartor writes to.
+	HeadBranch *string `json:"headBranch,omitempty"`
+
+	// HelmValuePath Where the Helm values have the resources.
+	HelmValuePath *string `json:"helmValuePath,omitempty"`
 
 	// MayDecide What the caller can do about a `pending` request. Absent in the other states. It is only for
 	// showing the right buttons, and everything is checked again.
@@ -1937,6 +1958,9 @@ type ChangeApproval struct {
 	// Policies The policies that require it, the highest priority first.
 	Policies []ApprovalPolicy `json:"policies"`
 
+	// Provider `github` or `gitlab`.
+	Provider *string `json:"provider,omitempty"`
+
 	// PullRequest The open pull request that gets the new values. Absent for a new one.
 	PullRequest *ApprovalPullRequest `json:"pullRequest,omitempty"`
 
@@ -1944,15 +1968,23 @@ type ChangeApproval struct {
 	Repository  *string   `json:"repository,omitempty"`
 	RequestedAt time.Time `json:"requestedAt"`
 
-	// RequesterUnknown Whether somebody asked for the change with an API key, or another credential, of which Sartor
-	// doesn't know the person. It can be the one who looks at it now, and nothing keeps them from
+	// RequesterUnknown Whether somebody asked for the change, or changed its rules, with an API key or another
+	// credential of which Sartor doesn't know the person. It can be the one who looks at it now, and nothing keeps them from
 	// approving it. Show this before the decision. It is in the audit log too.
 	RequesterUnknown bool `json:"requesterUnknown"`
 
-	// Requesters Who asked for the change or last edited the override of the workload, and who created the
-	// API key that did. None of them can approve, unless `allowSelf` is true. Empty when
-	// Sartor proposed it on its own.
+	// Requesters Who asked for the change, everybody in `ruleChanges`, and who created the API keys that
+	// they used. None of them can approve, unless `allowSelf` is true. Sartor itself isn't
+	// among them.
 	Requesters []AuditActor `json:"requesters"`
+
+	// RuleChanges Who changed what can be the cause of these values: the last change of each policy that
+	// applies and does more than to require an approval, that of the override, and those of the
+	// last 30 days that were replaced or removed since.
+	RuleChanges []RuleChange `json:"ruleChanges"`
+
+	// ScalingTargets The targets of an HPA or ScaledObject that are replaced together with the requests.
+	ScalingTargets *[]ScalingTargetEdit `json:"scalingTargets,omitempty"`
 
 	// State - `pending`: Somebody has to decide.
 	// - `approved`: Sartor applies it as soon as it can.
@@ -1964,6 +1996,12 @@ type ChangeApproval struct {
 	//
 	// There can be others.
 	State ApprovalState `json:"state"`
+
+	// VerticalPodAutoscalers The bounds of VerticalPodAutoscalers that are written together with the requests.
+	VerticalPodAutoscalers *[]VerticalPodAutoscalerBounds `json:"verticalPodAutoscalers,omitempty"`
+
+	// WriteBackType What the file at `path` is, as `type` of a `WriteBack`.
+	WriteBackType *string `json:"writeBackType,omitempty"`
 }
 
 // ApprovalPullRequest The open pull request that gets the new values. Absent for a new one.
@@ -3723,6 +3761,9 @@ type ResourceAmounts struct {
 // ResourceValues Kubernetes quantities, such as `250m` or `512Mi`.
 type ResourceValues = autoscalingv1alpha1.ResourceValues
 
+// RuleChange defines model for RuleChange.
+type RuleChange = policies.Edit
+
 // Runs The runs that were analyzed, for workloads whose pods end by themselves.
 type Runs = autoscalingv1alpha1.RunSummary
 
@@ -3766,6 +3807,9 @@ type ScalingForecast = forecast.Report
 
 // ScalingForecastSeries defines model for ScalingForecastSeries.
 type ScalingForecastSeries = forecast.Series
+
+// ScalingTargetEdit defines model for ScalingTargetEdit.
+type ScalingTargetEdit = approval.Target
 
 // Series defines model for Series.
 type Series = []*float32
@@ -4056,6 +4100,9 @@ type UtilizationTargetMode = autoscalingv1alpha1.UtilizationTargetMode
 
 // VerifiedSavings defines model for VerifiedSavings.
 type VerifiedSavings = service.VerifiedSavingsReport
+
+// VerticalPodAutoscalerBounds defines model for VerticalPodAutoscalerBounds.
+type VerticalPodAutoscalerBounds = approval.Bounds
 
 // Webhook defines model for Webhook.
 type Webhook struct {

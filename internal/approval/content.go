@@ -52,7 +52,11 @@ type Content struct {
 	Values
 	// Rules are what was in force when the values were calculated.
 	Rules policies.Rules `json:"rules"`
-	Texts Texts          `json:"texts"`
+	// Edits are those of policies and of the override that can be the cause.
+	Edits []policies.Edit `json:"edits,omitempty"`
+	// RequesterUnknown is that of the request, so that nobody approves without having seen it.
+	RequesterUnknown bool  `json:"requesterUnknown,omitempty"`
+	Texts            Texts `json:"texts"`
 }
 
 // Place is where the values go, and how.
@@ -123,6 +127,66 @@ func ContentOf(w history.Workload, req *writeback.Request, rules policies.Rules,
 	}
 	var out Content
 	return out, json.Unmarshal(encoded, &out)
+}
+
+// Bounds are those of a container in the policy of a VerticalPodAutoscaler.
+type Bounds struct {
+	Name       string                              `json:"name"`
+	Container  string                              `json:"container"`
+	MinAllowed *autoscalingv1alpha1.ResourceValues `json:"minAllowed,omitempty"`
+	MaxAllowed *autoscalingv1alpha1.ResourceValues `json:"maxAllowed,omitempty"`
+}
+
+// Bounds returns those that are written to VerticalPodAutoscalers, by name and container.
+func (c Content) Bounds() (all []Bounds) {
+	values := func(v *writer.ResourceValues) *autoscalingv1alpha1.ResourceValues {
+		if v == nil {
+			return nil
+		}
+		return &autoscalingv1alpha1.ResourceValues{CPU: v.CPU, Memory: v.Memory}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.VPABounds)) {
+		for _, container := range slices.Sorted(maps.Keys(c.VPABounds[name])) {
+			b := c.VPABounds[name][container]
+			all = append(all, Bounds{Name: name, Container: container, MinAllowed: values(b.MinAllowed), MaxAllowed: values(b.MaxAllowed)})
+		}
+	}
+	return all
+}
+
+// Target is a cpu or memory target of a HorizontalPodAutoscaler or ScaledObject that is replaced.
+type Target struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Resource  string `json:"resource"`
+	Container string `json:"container,omitempty"`
+	// From are the values that are replaced where they are found.
+	From []autoscalingv1alpha1.TargetValue `json:"from"`
+	To   autoscalingv1alpha1.TargetValue   `json:"to"`
+}
+
+// Targets returns the scaling targets that are written.
+func (c Content) Targets() (all []Target) {
+	if c.Autoscaler == nil {
+		return nil
+	}
+	value := func(t writer.ScalingTarget) (v autoscalingv1alpha1.TargetValue) {
+		if v.AverageValue = t.Value; t.Value == nil {
+			v.AverageUtilization = &t.Utilization
+		}
+		return v
+	}
+	for _, e := range c.Autoscaler.Edits {
+		t := Target{
+			Kind: string(c.Autoscaler.Kind), Name: c.Autoscaler.Name, Resource: e.To.Resource, Container: e.To.Container,
+			From: []autoscalingv1alpha1.TargetValue{}, To: value(e.To),
+		}
+		for _, from := range e.From {
+			t.From = append(t.From, value(from))
+		}
+		all = append(all, t)
+	}
+	return all
 }
 
 // Digest stands for everything in c but the texts.

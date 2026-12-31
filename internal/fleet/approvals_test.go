@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -162,7 +163,7 @@ func (a *approving) approved() *approval.Request {
 // apply lets a server apply what is approved, however often it tried before.
 func (a *approving) apply(servers ...*Fleet) {
 	a.t.Helper()
-	a.exec("UPDATE approvals SET try_at = now() WHERE state = 'approved'")
+	a.exec("UPDATE approvals SET try_at = now() WHERE state IN ('approved', 'used')")
 	if servers == nil {
 		servers = []*Fleet{a.server}
 	}
@@ -529,26 +530,43 @@ func TestAttack_ApprovalSignInOff(t *testing.T) {
 	}
 }
 
-// TestAttack_ApprovalRestored has approvals from before a backup was restored.
+// TestAttack_ApprovalRestored has approvals from before a backup was restored, or before all
+// sessions were ended for another reason. Nobody has a session in this test.
 func TestAttack_ApprovalRestored(t *testing.T) {
-	for _, sweep := range []bool{false, true} {
-		a := newApproving(t, askFirst)
-		a.approved()
-		a.exec("INSERT INTO sign_in (restored_at) VALUES (now()) ON CONFLICT DO NOTHING")
-		a.exec("UPDATE sign_in SET restored_at = now()")
-		if sweep {
-			require.NoError(t, approval.Sweep(t.Context(), a.db))
-			assert.Equal(t, approval.Ended, a.request().State)
-			assert.Empty(t, a.proposals())
+	ways := map[string]func(*approving){
+		"end-all": func(a *approving) {
+			_, _, err := signin.EndAll(a.t.Context(), a.db, actor.Actor{Kind: actor.System, Name: "server sessions", Origin: actor.OriginCommand})
+			require.NoError(a.t, err)
+		},
+		"noticed by an agent": func(a *approving) {
+			require.NoError(a.t, a.db.InTx(a.t.Context(), func(tx pgx.Tx) error {
+				ended, err := signin.EndRestored(a.t.Context(), tx, "east", time.Now())
+				assert.True(a.t, ended)
+				return err
+			}))
+		},
+	}
+	for name, end := range ways {
+		for _, sweep := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, sweep %t", name, sweep), func(t *testing.T) {
+				a := newApproving(t, askFirst)
+				a.approved()
+				end(a)
+				if sweep {
+					require.NoError(t, approval.Sweep(t.Context(), a.db))
+					assert.Equal(t, approval.Ended, a.request().State)
+					assert.Empty(t, a.proposals())
+				}
+				a.apply()
+				assert.Zero(t, a.git.Commits())
+				a.analyzeNow()
+				r := a.request()
+				assert.Equal(t, approval.Pending, r.State)
+				require.NoError(t, a.decide(bob, r, true))
+				a.apply()
+				assert.Equal(t, 1, a.git.Commits(), "a new approval counts")
+			})
 		}
-		a.apply()
-		assert.Zero(t, a.git.Commits())
-		a.analyzeNow()
-		r := a.request()
-		assert.Equal(t, approval.Pending, r.State)
-		require.NoError(t, a.decide(bob, r, true))
-		a.apply()
-		assert.Equal(t, 1, a.git.Commits(), "a new approval counts")
 	}
 }
 
@@ -790,4 +808,358 @@ func TestApproval_RulesInForce(t *testing.T) {
 	a.analyzeNow()
 	assert.Equal(t, 1, a.git.Commits())
 	assert.Equal(t, approval.Ended, a.request().State)
+}
+
+// unreliable is a Git provider that fails to write while fail is set.
+type unreliable struct {
+	*fakegit.Provider
+	fail atomic.Bool
+}
+
+func (u *unreliable) Commit(ctx context.Context, r provider.CommitRequest) (string, error) {
+	if u.fail.Load() {
+		return "", errors.New("502 bad gateway")
+	}
+	return u.Provider.Commit(ctx, r)
+}
+
+// closedLow has a request for higher values, for which an open pull request was closed long
+// before its cooldown is over.
+func closedLow(t *testing.T) (*approving, *unreliable) {
+	t.Helper()
+	a := newApproving(t, askFirst)
+	git := &unreliable{Provider: a.git}
+	a.gitProvider = git
+	a.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("168h"))
+	a.server = a.another()
+	a.approved()
+	a.apply()
+	require.Equal(t, 1, a.git.Commits())
+	a.metrics.CPU = 0.15
+	a.analyzeNow()
+	require.Equal(t, provider.StateClosed, a.git.PullRequests()[0].State)
+	require.Equal(t, approval.Pending, a.request().State)
+	return a, git
+}
+
+// raised approves the pending request and expects that this cpu request gets to Git.
+func (a *approving) raised(cpu string) {
+	a.t.Helper()
+	r := a.request()
+	require.Equal(a.t, approval.Pending, r.State, r.Message)
+	require.NoError(a.t, a.decide(bob, r, true))
+	a.apply()
+	a.inGit(cpu)
+}
+
+func (a *approving) inGit(cpu string) {
+	a.t.Helper()
+	s := a.status(a.east, "api")
+	require.Equal(a.t, autoscalingv1alpha1.PRStateOpen, s.PRState)
+	content, _ := a.git.File(s.BranchName, "east.yaml")
+	assert.Contains(a.t, content, "cpu: "+cpu)
+	assert.Equal(a.t, approval.Used, a.request().State)
+}
+
+// TestApproval_RaiseStays has a raise whose open pull request was closed during the cooldown.
+// Whatever ends the request, Sartor asks again at once.
+func TestApproval_RaiseStays(t *testing.T) {
+	expire := func(a *approving) {
+		a.exec("UPDATE approvals SET expires_at = now() WHERE state IN ('pending', 'approved')")
+		require.NoError(a.t, approval.Sweep(a.t.Context(), a.db))
+		require.Equal(a.t, approval.Expired, a.request().State)
+	}
+	for name, end := range map[string]func(*approving){
+		"another policy": func(a *approving) {
+			a.policy("other", `{"priority": 1, "description": "unrelated", "settings": {"analysisWindow": "14d"}}`)
+			require.NoError(a.t, a.server.renewRequests(a.t.Context()))
+		},
+		"an override":         func(a *approving) { a.override(`{"settings": {"minChangePercent": 1}}`) },
+		"the request expires": expire,
+		"the approval expires": func(a *approving) {
+			require.NoError(a.t, a.decide(bob, a.request(), true))
+			expire(a)
+		},
+		"all sessions end": func(a *approving) {
+			require.NoError(a.t, a.decide(bob, a.request(), true))
+			_, _, err := signin.EndAll(a.t.Context(), a.db, actor.Actor{Kind: actor.System, Name: "server sessions", Origin: actor.OriginCommand})
+			require.NoError(a.t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, _ := closedLow(t)
+			first := a.request().ID
+			end(a)
+			a.analyzeNow()
+			assert.NotEqual(t, first, a.request().ID)
+			a.analyzeNow()
+			a.raised("180m")
+			assert.Equal(t, 2, a.git.Commits())
+		})
+	}
+	t.Run("it needs even more", func(t *testing.T) {
+		t.Parallel()
+		a, _ := closedLow(t)
+		a.metrics.CPU = 0.6
+		a.analyzeNow()
+		a.raised("300m") // One change doesn't raise it by more.
+	})
+	t.Run("the server was killed after closing", func(t *testing.T) {
+		t.Parallel()
+		a := newApproving(t, askFirst)
+		a.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("168h"))
+		var saved []string
+		a.gitProvider = watching{a.git, func() {
+			saved = a.texts("SELECT COALESCE(status->>'lastPRUpdateTime', 'none') FROM tailoring_status")
+			assert.Equal(t, approval.Pending, a.request().State, "what is asked for is kept before")
+		}}
+		a.server = a.another()
+		a.approved()
+		a.apply()
+		a.metrics.CPU = 0.15
+		a.analyzeNow()
+		assert.Equal(t, []string{"none"}, saved)
+	})
+}
+
+// watching calls closing before it closes a pull request.
+type watching struct {
+	*fakegit.Provider
+	closing func()
+}
+
+func (w watching) ClosePullRequest(ctx context.Context, repo string, number int, comment string) (*provider.PullRequest, error) {
+	w.closing()
+	return w.Provider.ClosePullRequest(ctx, repo, number, comment)
+}
+
+// TestApproval_GitFails has a write that fails after its approval was used.
+func TestApproval_GitFails(t *testing.T) {
+	for _, analysis := range []bool{false, true} {
+		again := func(a *approving) {
+			if analysis {
+				a.analyzeNow()
+			} else {
+				a.apply()
+			}
+		}
+		t.Run(fmt.Sprintf("raise, by an analysis %t", analysis), func(t *testing.T) {
+			t.Parallel()
+			a, git := closedLow(t)
+			git.fail.Store(true)
+			require.NoError(t, a.decide(bob, a.request(), true))
+			a.apply()
+			require.Equal(t, approval.Used, a.request().State)
+			again(a)
+			assert.Equal(t, 1, a.git.Commits())
+			git.fail.Store(false)
+			again(a)
+			assert.Equal(t, 2, a.git.Commits())
+			a.inGit("180m")
+			a.analyzeNow()
+			a.apply()
+			assert.Equal(t, 2, a.git.Commits(), "it is only written once")
+			assert.Equal(t, 2, a.count("approvals"), "nobody is asked again")
+		})
+		t.Run(fmt.Sprintf("first, by an analysis %t", analysis), func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t, askFirst)
+			git := &unreliable{Provider: a.git}
+			git.fail.Store(true)
+			a.gitProvider = git
+			a.server = a.another()
+			a.approved()
+			a.apply()
+			git.fail.Store(false)
+			again(a)
+			assert.Equal(t, 1, a.git.Commits())
+			a.inGit("120m")
+			assert.Equal(t, 1, a.count("approvals"))
+		})
+	}
+	t.Run("until the approval would have expired", func(t *testing.T) {
+		t.Parallel()
+		a := newApproving(t, askFirst)
+		git := &unreliable{Provider: a.git}
+		git.fail.Store(true)
+		a.gitProvider = git
+		a.server = a.another()
+		a.approved()
+		a.apply()
+		git.fail.Store(false)
+		a.exec("UPDATE approvals SET expires_at = now()")
+		a.apply()
+		assert.Zero(t, a.git.Commits())
+	})
+}
+
+// TestApproval_NotRequiredTooLow has nobody who has to approve higher values, so an open pull
+// request gets them during the cooldown.
+func TestApproval_NotRequiredTooLow(t *testing.T) {
+	a := newApproving(t, "")
+	a.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("168h"))
+	a.server = a.another()
+	a.analyzeNow()
+	a.metrics.CPU = 0.15
+	s := a.analyzeNow()
+	assert.Equal(t, 2, a.git.Commits())
+	assert.Equal(t, provider.StateOpen, a.git.PullRequests()[0].State)
+	content, _ := a.git.File(s.BranchName, "east.yaml")
+	assert.Contains(t, content, "cpu: 180m")
+	assert.Zero(t, a.count("approvals"))
+}
+
+// unwritable doesn't change pull requests either while fail is set.
+type unwritable struct {
+	uncloseable
+	fail *atomic.Bool
+}
+
+func (u unwritable) UpdatePullRequest(ctx context.Context, repo string, number int, title, body string) (*provider.PullRequest, error) {
+	if u.fail.Load() {
+		return nil, errors.New("502 bad gateway")
+	}
+	return u.uncloseable.UpdatePullRequest(ctx, repo, number, title, body)
+}
+
+// TestApproval_WarningWithdrawn has a pull request that could not be closed, and whose values are
+// enough again.
+func TestApproval_WarningWithdrawn(t *testing.T) {
+	a := newApproving(t, askFirst)
+	fail := &atomic.Bool{}
+	a.gitProvider = unwritable{uncloseable{a.git}, fail}
+	a.atelier.Spec.PRSettings.CooldownPeriod = new(autoscalingv1alpha1.Duration("168h"))
+	a.server = a.another()
+	a.approved()
+	a.apply()
+	body := a.git.PullRequests()[0].Body
+	warning := func() string {
+		return service.PullRequestOf(&autoscalingv1alpha1.Tailoring{Status: *a.status(a.east, "api")}).Warning
+	}
+	a.metrics.CPU = 0.15
+	a.analyzeNow()
+	require.Contains(t, a.git.PullRequests()[0].Body, "Don't merge")
+	require.Contains(t, warning(), "Don't merge")
+	require.Equal(t, approval.Pending, a.request().State)
+
+	a.metrics.CPU = 0.1
+	fail.Store(true)
+	a.analyzeNow()
+	assert.Contains(t, a.git.PullRequests()[0].Body, "Don't merge")
+	assert.Contains(t, warning(), "could not be changed")
+
+	fail.Store(false)
+	a.analyzeNow()
+	assert.Equal(t, body, a.git.PullRequests()[0].Body)
+	assert.Empty(t, warning())
+	assert.Equal(t, approval.Ended, a.request().State, "there is nothing to raise any more")
+	assert.Equal(t, 1, a.git.Commits())
+}
+
+// policyBy saves a policy as somebody.
+func (a *approving) policyBy(who actor.Actor, name, body string) {
+	a.t.Helper()
+	store, ctx := policies.NewStore(a.db), actor.Into(a.t.Context(), who)
+	var c policies.Content
+	require.NoError(a.t, json.Unmarshal([]byte(body), &c), body)
+	var condition policies.Condition
+	if current, err := store.Get(ctx, access.Everything(), name); err == nil {
+		condition.Revision = &current.Revision.Number
+	}
+	_, _, err := store.Put(ctx, access.Everything(), name, condition, c)
+	require.NoError(a.t, err)
+}
+
+// TestAttack_ApproveOwnRules has people who approve what comes of a policy or an override that
+// they changed.
+func TestAttack_ApproveOwnRules(t *testing.T) {
+	const (
+		more  = `{"priority": 1, "scope": {"include": [{"clusters": ["east"]}]}, "guardrails": {"minCPU": "4"}}`
+		other = `{"priority": 1, "scope": {"include": [{"clusters": ["west"]}]}, "guardrails": {"minCPU": "4"}}`
+		off   = `{"priority": 1, "enabled": false, "guardrails": {"minCPU": "4"}}`
+	)
+	workload := policies.Workload{Cluster: "east", Namespace: appNamespace, Group: groupApps, Kind: "Deployment", Name: "api"}
+	carol := person("usr_carol")
+	remove := func(a *approving, who actor.Actor, name string) {
+		require.NoError(a.t, policies.NewStore(a.db).Delete(actor.Into(a.t.Context(), who), access.Everything(), name, nil))
+	}
+	command := actor.Actor{Kind: actor.System, Name: "command", Origin: actor.OriginCommand}
+	for name, tt := range map[string]struct {
+		change  func(*approving)
+		own     bool
+		unknown bool
+		// rules is how many changes of rules are shown.
+		rules int
+	}{
+		"their policy": {change: func(a *approving) { a.policyBy(person(ann), "mine", more) }, own: true, rules: 1},
+		"somebody else changed it later": {change: func(a *approving) {
+			a.policyBy(person(ann), "mine", more)
+			a.policyBy(carol, "mine", strings.Replace(more, `"4"`, `"3"`, 1))
+		}, own: true, rules: 2},
+		"they deleted the one of somebody":  {change: func(a *approving) { a.policyBy(carol, "mine", more); remove(a, person(ann), "mine") }, own: true, rules: 2},
+		"theirs was deleted":                {change: func(a *approving) { a.policyBy(person(ann), "mine", more); remove(a, carol, "mine") }, own: true, rules: 2},
+		"they narrowed one":                 {change: func(a *approving) { a.policyBy(carol, "mine", more); a.policyBy(person(ann), "mine", other) }, own: true, rules: 2},
+		"they turned one off":               {change: func(a *approving) { a.policyBy(carol, "mine", more); a.policyBy(person(ann), "mine", off) }, own: true, rules: 2},
+		"a policy for others":               {change: func(a *approving) { a.policyBy(person(ann), "mine", other) }},
+		"a policy that was never on":        {change: func(a *approving) { a.policyBy(person(ann), "mine", off); remove(a, person(ann), "mine") }},
+		"the policy that asks for approval": {change: func(a *approving) { a.policyBy(person(ann), "ask", askFirst) }},
+		"long ago": {change: func(a *approving) {
+			a.policyBy(person(ann), "mine", more)
+			remove(a, person(ann), "mine")
+			a.exec("UPDATE former_rules SET edited_at = edited_at - interval '31 days', replaced_at = replaced_at - interval '31 days'")
+		}},
+		"their former override": {change: func(a *approving) {
+			store, ctx := policies.NewStore(a.db), actor.Into(a.t.Context(), person(ann))
+			_, _, err := store.PutOverride(ctx, workload, policies.Condition{}, policies.OverrideContent{Paused: true})
+			require.NoError(a.t, err)
+			require.NoError(a.t, store.DeleteOverride(ctx, workload, nil))
+		}, own: true, rules: 2},
+		"a policy of an unknown person": {change: func(a *approving) { a.policyBy(command, "mine", more) }, unknown: true, rules: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newApproving(t, askFirst)
+			tt.change(a)
+			r := a.pending()
+			assert.Equal(t, tt.own, r.Include(ann), "%+v", r.Actors)
+			assert.Equal(t, tt.unknown, r.Unknown)
+			assert.Len(t, r.Content.Edits, tt.rules, "%+v", r.Content.Edits)
+			assert.Equal(t, []string{fmt.Sprint(tt.rules)}, a.texts("SELECT jsonb_array_length(details->'ruleChanges')::text FROM audit_events WHERE action = 'approval.requested'"))
+			err := a.decide(ann, r, true)
+			if !tt.own {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, approval.ErrOwn)
+			a.apply()
+			assert.Zero(t, a.git.Commits())
+			require.NoError(t, a.decide(bob, r, true), "somebody else can")
+			a.apply()
+			assert.Equal(t, 1, a.git.Commits())
+		})
+	}
+	t.Run("allowed by the policy", func(t *testing.T) {
+		t.Parallel()
+		a := newApproving(t, `{"priority": 5, "guardrails": {"approval": {"required": true, "allowSelf": true}}}`)
+		a.policyBy(person(ann), "mine", more)
+		r := a.pending()
+		assert.True(t, r.Include(ann))
+		require.NoError(t, a.decide(ann, r, true))
+	})
+}
+
+// TestAttack_ApproveWithoutKnowing has a request that somebody joins whom nobody knows, after
+// others looked at it.
+func TestAttack_ApproveWithoutKnowing(t *testing.T) {
+	a := newApproving(t, askFirst)
+	seen := a.pending()
+	a.ask(actor.Actor{Kind: actor.Recovery, Name: "recovery"})
+	now := a.request()
+	require.Equal(t, seen.ID, now.ID)
+	require.True(t, now.Unknown)
+	require.ErrorIs(t, a.decide(bob, seen, true), approval.ErrDiffers)
+	require.NoError(t, a.decide(bob, now, true))
+	a.apply()
+	assert.Equal(t, 1, a.git.Commits())
 }

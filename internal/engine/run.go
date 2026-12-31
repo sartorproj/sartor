@@ -356,6 +356,16 @@ func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring,
 	if openChange(&t.Status) == nil {
 		e.setNeedsCheck(t, "")
 	}
+	if d.git != gitUntouched {
+		if problem := e.withdrawWarning(ctx, t, c.atelier, c.view.Current, logger); problem != "" {
+			// The next analysis tries it again.
+			defer func() {
+				if openChange(&t.Status) != nil && meta.FindStatusCondition(t.Status.Conditions, ConditionTypePRNeedsCheck) == nil {
+					e.setNeedsCheck(t, problem)
+				}
+			}()
+		}
+	}
 	switch d.git {
 	case gitUntouched:
 		e.setCondition(t, ConditionTypeReady, d.status, d.reason, d.message)

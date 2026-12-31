@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -41,10 +42,6 @@ import (
 )
 
 const (
-	// lowPercent is how much too low an open pull request has to be at least to be closed, unless
-	// smaller changes are written too.
-	lowPercent = 10
-
 	// applyAgain is when what somebody approved is tried again.
 	applyAgain      = time.Minute
 	approvedAtOnce  = 4
@@ -77,13 +74,18 @@ func (g *gitLog) gate(
 	}
 	p := proposal{
 		gitLog: g, tx: tx, t: t, req: req, terms: policies.ApprovalFor(matching), rules: policies.RulesOf(matching, override),
+		matching: matching, override: override,
 		change:    history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home},
 		minChange: engine.MinChangePercent(atelier), cooldown: engine.Cooldown(atelier),
 	}
-	p.closeLow = max(min(p.minChange, lowPercent), 1)
+	p.closeLow = engine.CloseLowPercent(atelier)
 	if correction {
 		if p.terms == nil {
 			return gate{}, nil
+		}
+		if !p.rules.Equal(g.rules) {
+			// The analysis didn't know that somebody has to be asked for higher values.
+			return gate{}, policiesChanged()
 		}
 		return gate{stop: refuse(engine.ReasonWaitingForApproval, "A policy requires an approval before the open pull request is corrected", p.closeLow)}, nil
 	}
@@ -118,6 +120,9 @@ type proposal struct {
 	// terms and rules are those in force. Without terms, nobody has to approve.
 	terms *policies.Approval
 	rules policies.Rules
+	// matching and override are what they come from.
+	matching []policies.Policy
+	override *policies.Override
 	// old is the last proposal of the job, and last the last request for it. Both can be nil.
 	old  *history.Proposal
 	last *approval.Request
@@ -153,7 +158,7 @@ func (p *proposal) giveUp(ctx context.Context, stop *engine.NotAllowedError, mes
 func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	p.change.Held = true
 	by := actor.From(ctx)
-	if by.Kind == actor.System && by.Origin == "" && p.old != nil && p.old.Held {
+	if approval.ByItself(by) && p.old != nil && p.old.Held {
 		p.change.RequestedBy = p.old.RequestedBy
 	}
 	compared := *p.req
@@ -168,7 +173,10 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if err != nil {
 		return gate{}, err
 	}
-	asking, err := approval.RequestersOf(ctx, p.tx, by, p.rules.Override)
+	if content.Edits, err = policies.EditsOf(ctx, p.tx, policies.Workload(p.change.Workload), p.matching, p.override); err != nil {
+		return gate{}, err
+	}
+	asking, err := approval.RequestersOf(ctx, p.tx, by, content.Edits)
 	if err != nil {
 		return gate{}, err
 	}
@@ -273,7 +281,7 @@ func (g *gitLog) waiting(closeLow int32) *engine.NotAllowedError {
 }
 
 // stopped returns the reason why nothing is written. Before the open pull request is closed, Git
-// has to be allowed to be asked.
+// has to be allowed to be asked. What was asked for is saved by then.
 func (g *gitLog) stopped(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, begun engine.Begun, stop *engine.NotAllowedError, unavailable string,
 ) error {
@@ -292,7 +300,32 @@ func (g *gitLog) stopped(
 		g.wait = nil
 		return err
 	}
+	if err := g.endCooldown(ctx, t); err != nil {
+		g.fleet.Log.Error(err, "Could not close a pull request whose values are too low yet", "pr", t.Status.PRUrl)
+		stop.CloseLow = 0
+	}
 	return stop
+}
+
+// endCooldown saves that nothing waits for the cooldown any more, before the open pull request is
+// closed. When the server is killed in between, nobody can tell later why it was closed.
+func (g *gitLog) endCooldown(ctx context.Context, t *autoscalingv1alpha1.Tailoring) error {
+	saved, err := g.results.Tailoring(ctx, client.ObjectKeyFromObject(t))
+	if err != nil {
+		return err
+	}
+	if saved.UID != t.UID || saved.ResourceVersion != t.ResourceVersion {
+		return errors.New("another result was saved")
+	}
+	if saved.Status.LastPRUpdateTime == nil {
+		return nil
+	}
+	saved.Status.LastPRUpdateTime = nil
+	if err := g.results.saveOnce(ctx, saved, false); err != nil {
+		return err
+	}
+	t.ResourceVersion = saved.ResourceVersion
+	return nil
 }
 
 // use uses the approval r in the transaction that lets the write begin. Everything that it depends on
@@ -393,13 +426,18 @@ func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 // endRequest ends the open request of the proposal after an analysis that wrote nothing for this
 // reason. It returns true when both stay, because the reason goes away on its own or somebody
 // asked for the change.
-func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, why metav1.Condition) (kept bool, err error) {
-	r, _, err := g.request(ctx, tx)
+func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, why metav1.Condition) (kept bool, err error) {
+	r, p, err := g.request(ctx, tx)
 	if err != nil || r == nil || !r.Open() {
 		return false, err
 	}
+	if why.Reason == "CooldownActive" && t.Status.PRState == autoscalingv1alpha1.PRStateOpen && r.Content.PullRequest == nil &&
+		meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypePRNeedsCheck) == nil {
+		// It would have replaced the open pull request, which could not be closed.
+		return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: "The values in the open pull request aren't too low any more"})
+	}
 	soon := []string{"CooldownActive", engine.ReasonPodsDisagree}
-	if !r.None() {
+	if p.RequestedBy != nil && !approval.ByItself(*p.RequestedBy) {
 		soon = append(soon, "BelowThreshold", engine.ReasonWriteBackSkipped)
 	}
 	if slices.Contains(soon, why.Reason) && r.Content.Rules.Equal(g.rules) {
