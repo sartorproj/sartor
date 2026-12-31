@@ -93,20 +93,20 @@ func TestKEDAForecastTrigger(t *testing.T) {
 	w.setMode("pods", 99)
 	w.wantReplicas(5, "not more than the maximum of the ScaledObject")
 
-	w.setMode("status500", 0)
-	w.wantReplicas(1, "errors fall back to the minimum after the threshold")
-
-	w.setMode("invalid", 0)
-	w.wantReplicas(1, "a body that isn't JSON stays on the fallback")
-
-	w.setMode("wrongshape", 0)
-	w.wantReplicas(1, "a body without the pods stays on the fallback")
+	// Each outage starts from 4 pods. The fallback has 2, so it can't be mistaken for
+	// the minimum or for a scaling that stopped.
+	for _, outage := range []string{"status500", "invalid", "wrongshape"} {
+		w.setMode("pods", 4)
+		w.wantReplicas(4, "a usable forecast before "+outage)
+		w.setMode(outage, 0)
+		w.wantReplicas(2, outage+" leads to the fallback")
+	}
 
 	w.setMode("pods", 3)
 	w.wantReplicas(3, "a usable forecast scales again")
 
 	w.deleteService()
-	w.wantReplicas(1, "a service that is gone falls back")
+	w.wantReplicas(2, "a service that is gone leads to the fallback")
 
 	w.createService()
 	w.wantReplicas(3, "and scales from the forecast again")
@@ -265,7 +265,7 @@ func (w *kedaWorld) setup() {
 				"scaleUp": map[string]any{"stabilizationWindowSeconds": int64(0), "selectPolicy": "Max",
 					"policies": []any{map[string]any{"type": "Percent", "value": int32(100), "periodSeconds": int64(5)}}},
 			}}},
-			"fallback": map[string]any{"failureThreshold": int64(3), "replicas": int64(1)},
+			"fallback": map[string]any{"failureThreshold": int64(3), "replicas": int64(2)},
 			"triggers": []any{map[string]any{
 				"type": "metrics-api", "name": "sartor-forecast",
 				"metadata": map[string]any{"url": url, "valueLocation": "pods", "targetValue": "1"},
