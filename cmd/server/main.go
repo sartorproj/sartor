@@ -70,7 +70,9 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		switch os.Args[1] {
 		case keysCommand:
-			os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), os.Stdout, os.Stderr))
+			os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
+		case secretsCommand:
+			os.Exit(runSecrets(ctx, os.Args[2:], newKubeClient, os.Stderr))
 		case clustersCommand:
 			os.Exit(runClusters(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
 		case agentCACommand:

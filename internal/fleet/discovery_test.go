@@ -29,13 +29,16 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/fleet/fleettest"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // scanner is a server that also scans, but only when discover runs.
@@ -118,6 +121,18 @@ func TestDiscoveries(t *testing.T) {
 	require.NoError(t, server.syncScans(t.Context()))
 	assert.NotContains(t, f.found(server), "east")
 	assert.Equal(t, 1, f.count("jobs WHERE kind = 'discover'"))
+}
+
+func TestDiscoveries_NoAtelier(t *testing.T) {
+	f := newFixture(t)
+	f.cluster("east", usage(0.1), deployment("api"))
+	server := f.scanner(f.db)
+	complete := server.Own
+	server.Own = store.Kubernetes{Client: fake.NewClientBuilder().WithScheme(fleettest.Scheme(t)).Build()}
+	f.discover(server, func() bool { return f.found(server)["east"].Error != "" }, "no failure")
+	assert.Equal(t, 1, f.count("jobs WHERE kind = 'discover' AND run_at BETWEEN now() AND now() + interval '15 seconds'"))
+	server.Own = complete
+	f.discover(server, func() bool { return f.found(server)["east"].Report != nil }, "no report")
 }
 
 // TestDiscoveries_AgentLeaves says nothing about the cluster then.

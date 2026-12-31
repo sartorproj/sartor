@@ -36,6 +36,19 @@ There is no flag for it, since the arguments of a process are visible to others.
 - **Connection poolers:** use a direct connection or a pooler in session mode. PgBouncer in transaction mode doesn't work, because the servers use a lock of the session while they change the tables.
 - **`--cluster-name`** (default `local`) is the name of the cluster the server runs in. Set it before the database is used for the first time: the history is saved under this name. When your metrics have a [cluster label](configuration.md#prometheusconfig), use its value for this cluster.
 
+## Generated Secrets
+
+For a new installation in a cluster, a command can create the password of the database and [`SARTOR_ENCRYPTION_KEY`](webhooks.md#setup) before anything else is installed:
+
+```bash
+server secrets create --database-password sartor-system/sartor-postgresql --encryption-key sartor-system/sartor-encryption-key \
+  --database-volume sartor-system/sartor-postgresql --agent-ca sartor-system/sartor-agent-ca --server sartor-system/sartor-server
+```
+
+- The Secrets get the fields `password` and `key`. One that exists is never changed, so the command can be repeated.
+- **A lost Secret is an error.** `--database-volume` (a PersistentVolumeClaim), `--agent-ca` (a Secret) and `--server` (a Deployment) name what an earlier installation leaves behind. If a Secret is missing although one of them exists, the command creates nothing and fails: create the Secret again with the old value. A volume counts for both Secrets, the other two only for the encryption key. Without these options, the command can't notice it.
+- It needs `get` on everything it is given, and `create` for Secrets.
+
 ## Operation
 
 **Start.** The server creates and updates the tables when it starts. Several replicas can start at once; one of them does it. Until the database could be reached, `/readyz` answers `503`, so no requests arrive, and the server keeps trying.
@@ -95,8 +108,27 @@ kubectl exec -n sartor-system deploy/sartor-server -- /server keys revoke abcdef
 | `--expires-in` | `90d` | Days (`30d`) or a duration (`12h`), at most 366 days |
 | `--cluster` | all | A cluster the key can be used for. Can be repeated |
 
+- **For the UI,** see [below](#the-key-of-the-ui). `setup` also makes and renews its key.
 - **The first key turns authentication on,** and so do [agents](agent.md). From then on every request needs a key, also when all keys have expired or were revoked. Without a key in the Secret, give the UI one before you create others.
 - **A revoked or expired key** is refused at once by all replicas.
 - **A key for some clusters** works with the API v2 and, if the server runs with `--enable-analysis`, with MCP. They leave out all other clusters. The API v1 answers `403`.
 - **Not in URLs.** The query parameter `api_key` only takes keys from the Secret, and only in the API v1 and MCP.
 - **A proxy that adds a key to requests** can limit it with the header `X-Sartor-Max-Role: viewer`. The header can only take rights away. Make the proxy overwrite one that the client sent.
+
+### The key of the UI
+
+`server keys setup` keeps a key with the role `viewer` in a Secret, as `api-key`. Run it once for a new installation, and then regularly, for example once a day:
+
+```bash
+server keys setup --secret sartor-system/sartor-ui-api-key
+```
+
+It waits for the database, and then:
+
+- **It creates a key** if the Secret has none that works, or replaces one that expires within `--renew-before` (default `30d`). `--expires-in` (`90d`) and `--name` (`ui`) are those of `create`.
+- **It revokes the old key** when somebody has used the new one and nobody has used the old one for an hour. Until then both work.
+- **It keeps a key that isn't its own:** one with another role, or something that isn't a key from the database. It fails then.
+
+The UI has to read the Secret again after a change, for example with a restart. If it never does, it can't reach the API when the old key expires.
+
+The command can be repeated, also at the same time. It never prints the key. Creating and revoking keys is in the [audit log](webhooks.md#audit-events). It needs the environment of the server for the database, and `get` and `update` for this one Secret, or also `create` if the Secret doesn't exist. To replace a key that has leaked, revoke it and run the command again.
