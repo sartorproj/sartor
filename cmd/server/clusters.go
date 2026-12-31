@@ -25,6 +25,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -161,7 +162,7 @@ func createToken(
 }
 
 func listClusters(ctx context.Context, store *clusters.Store, out io.Writer) error {
-	list, err := store.List(ctx)
+	list, err := store.List(ctx, access.Everything())
 	if err != nil {
 		return err
 	}

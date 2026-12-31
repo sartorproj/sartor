@@ -17,53 +17,28 @@ limitations under the License.
 package apiv2
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/webhook"
 )
 
-// administered returns the only clusters that the caller may administer, or nil
-// for all.
-func (h *handler) administered(ctx context.Context) ([]string, error) {
-	if h.Audit == nil || h.Webhooks == nil {
-		return nil, needsDatabase("Audit events and webhooks")
-	}
-	return administrator(ctx)
-}
-
-func needsDatabase(what string) error {
-	return &auth.Problem{Status: http.StatusNotImplemented, Code: auth.CodeDatabaseRequired,
-		Detail: what + " need a PostgreSQL database, and this server has none"}
-}
-
-func administrator(ctx context.Context) ([]string, error) {
-	caller := auth.CallerOf(ctx)
-	allowed := func(cluster string) bool { return caller.May(auth.Administer, auth.Object{Cluster: cluster}) }
-	switch {
-	case !caller.Authenticated:
-		return nil, &auth.Problem{Status: http.StatusUnauthorized, Code: auth.CodeKeyRequired,
-			Detail: `This always needs an API key with the role admin, and this server has no API keys yet. "server keys create" makes one`}
-	case caller.Clusters == nil && !allowed(""), caller.Clusters != nil && !slices.ContainsFunc(caller.Clusters, allowed):
-		return nil, &auth.Problem{Status: http.StatusForbidden, Code: auth.CodeForbidden, Detail: "This needs the role admin"}
-	}
-	return caller.Clusters, nil
-}
-
 func (h *handler) ListAuditEvents(ctx context.Context, r ListAuditEventsRequestObject) (ListAuditEventsResponseObject, error) {
-	if _, err := h.administered(ctx); err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	p := r.Params
 	size, err := pageSize(p.PageSize)
 	if err != nil {
@@ -76,13 +51,14 @@ func (h *handler) ListAuditEvents(ctx context.Context, r ListAuditEventsRequestO
 	if err != nil {
 		return nil, err
 	}
-	q := audit.Query{Action: value(p.Action, ""), After: last, Limit: size + 1}
-	if q.Action != "" && !audit.ValidPattern(q.Action) {
-		return nil, invalid("action: it is neither an action nor a group of them such as change.*")
-	}
-	if q.Clusters, err = clustersOf(ctx, p.Cluster); err != nil {
+	q, err := auditQuery(scope, ExportAuditEventsParams{
+		From: p.From, To: p.To, Cluster: p.Cluster, Namespace: p.Namespace, Action: p.Action, Actor: p.Actor,
+		ObjectType: p.ObjectType, Object: p.Object, Result: p.Result, OperationID: p.OperationID,
+	})
+	if err != nil {
 		return nil, err
 	}
+	q.After, q.Limit = last, size+1
 	events, err := h.Audit.Events(ctx, q)
 	if err != nil {
 		return nil, err
@@ -99,11 +75,98 @@ func (h *handler) ListAuditEvents(ctx context.Context, r ListAuditEventsRequestO
 	return list, nil
 }
 
-func (h *handler) ListWebhooks(ctx context.Context, _ ListWebhooksRequestObject) (ListWebhooksResponseObject, error) {
-	scope, err := h.administered(ctx)
+// auditQuery returns what both operations on events select.
+func auditQuery(scope access.Scope, p ExportAuditEventsParams) (q audit.Query, err error) {
+	q = audit.Query{
+		Action: value(p.Action, ""), From: value(p.From, time.Time{}), To: value(p.To, time.Time{}), Actor: value(p.Actor, ""),
+		Object: value(p.Object, ""), ObjectTypes: value(p.ObjectType, nil), OperationID: value(p.OperationID, ""),
+	}
+	for _, result := range value(p.Result, nil) {
+		q.Results = append(q.Results, string(result))
+	}
+	if max(len(q.Actor), len(q.Object)) > maxAuditName {
+		return q, invalid(fmt.Sprintf("actor and object can't be longer than %d bytes", maxAuditName))
+	}
+	switch {
+	case q.Action != "" && !audit.ValidPattern(q.Action):
+		return q, invalid("action: it is neither an action nor a group of them such as change.*")
+	case p.From != nil && p.To != nil && !q.From.Before(q.To):
+		return q, invalid("from must be before to")
+	}
+	q.Scope, err = narrowed(scope, p.Cluster, p.Namespace)
+	return q, err
+}
+
+func (h *handler) ExportAuditEvents(ctx context.Context, r ExportAuditEventsRequestObject) (ExportAuditEventsResponseObject, error) {
+	q, err := auditQuery(permitted(ctx), r.Params)
 	if err != nil {
 		return nil, err
 	}
+	return &auditExport{ctx: ctx, log: h.Audit, query: q, format: value(r.Params.Format, AuditExportJSONL)}, nil
+}
+
+const (
+	// maxAuditName is the longest name in a filter.
+	maxAuditName = 253
+	// exportTimeout is how long an export can take, and writeTimeout how long the client can
+	// take for a part of it.
+	exportTimeout = 10 * time.Minute
+	writeTimeout  = 30 * time.Second
+	exportRoute   = http.MethodGet + " " + auth.PathV2 + "/audit-events:export"
+)
+
+// auditExport writes the events while they are read.
+type auditExport struct {
+	ctx    context.Context
+	log    *audit.Log
+	query  audit.Query
+	format AuditExportFormat
+}
+
+// VisitExportAuditEventsResponse implements ExportAuditEventsResponseObject.
+func (e *auditExport) VisitExportAuditEventsResponse(w http.ResponseWriter) error {
+	out := bufio.NewWriterSize(patientWriter{w, http.NewResponseController(w).SetWriteDeadline}, 32<<10)
+	kind, events := "application/x-ndjson", audit.NewJSONLines(out)
+	if e.format == AuditExportCSV {
+		kind, events = "text/csv; charset=utf-8", audit.NewTable(out)
+	}
+	begun := false
+	err := e.log.Export(e.ctx, e.query, string(e.format), events, func() {
+		begun = true
+		w.Header().Set("Content-Type", kind)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="audit-events-%s.%s"`, time.Now().UTC().Format("20060102T150405Z"), e.format))
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+	})
+	if err == nil {
+		err = out.Flush()
+	}
+	switch {
+	case err == nil:
+		return nil
+	case begun:
+		log.FromContext(e.ctx).WithName("api").Error(err, "An export of the audit log was cut off")
+		panic(http.ErrAbortHandler) // The client sees that something is missing.
+	case errors.Is(err, audit.ErrTooManyExports):
+		return &auth.Problem{Status: http.StatusTooManyRequests, Code: auth.CodeTooManyExports, Detail: "Too many exports run at the same time. Try again later"}
+	}
+	return err
+}
+
+// patientWriter gives the client some time for each part, however long all of them take.
+type patientWriter struct {
+	io.Writer
+	setDeadline func(time.Time) error
+}
+
+func (w patientWriter) Write(p []byte) (int, error) {
+	_ = w.setDeadline(time.Now().Add(writeTimeout)) // Not every writer has one.
+	return w.Writer.Write(p)
+}
+
+func (h *handler) ListWebhooks(ctx context.Context, _ ListWebhooksRequestObject) (ListWebhooksResponseObject, error) {
+	scope := permitted(ctx)
 	webhooks, err := h.Webhooks.List(ctx, scope)
 	if err != nil {
 		return nil, err
@@ -116,10 +179,7 @@ func (h *handler) ListWebhooks(ctx context.Context, _ ListWebhooksRequestObject)
 }
 
 func (h *handler) GetWebhook(ctx context.Context, r GetWebhookRequestObject) (GetWebhookResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	w, err := h.Webhooks.Get(ctx, scope, r.Webhook)
 	if err != nil {
 		return nil, webhookProblem(err)
@@ -174,10 +234,7 @@ func (s *webhookSettings) UnmarshalJSON(data []byte) error {
 }
 
 func (h *handler) PutWebhook(ctx context.Context, r PutWebhookRequestObject) (PutWebhookResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	revision, err := revisionIn(r.Params.IfMatch, webhook.ErrRevision)
 	if err != nil {
 		return nil, webhookProblem(err)
@@ -193,10 +250,7 @@ func (h *handler) PutWebhook(ctx context.Context, r PutWebhookRequestObject) (Pu
 }
 
 func (h *handler) DeleteWebhook(ctx context.Context, r DeleteWebhookRequestObject) (DeleteWebhookResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	if err := h.Webhooks.Delete(ctx, scope, r.Webhook); err != nil {
 		return nil, webhookProblem(err)
 	}
@@ -204,10 +258,7 @@ func (h *handler) DeleteWebhook(ctx context.Context, r DeleteWebhookRequestObjec
 }
 
 func (h *handler) TestWebhook(ctx context.Context, r TestWebhookRequestObject) (TestWebhookResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	d, err := h.Webhooks.Test(ctx, scope, r.Webhook)
 	if err != nil {
 		return nil, webhookProblem(err)
@@ -218,10 +269,7 @@ func (h *handler) TestWebhook(ctx context.Context, r TestWebhookRequestObject) (
 func (h *handler) ListWebhookDeliveries(
 	ctx context.Context, r ListWebhookDeliveriesRequestObject,
 ) (ListWebhookDeliveriesResponseObject, error) {
-	scope, err := h.administered(ctx)
-	if err != nil {
-		return nil, err
-	}
+	scope := permitted(ctx)
 	p := r.Params
 	size, err := pageSize(p.PageSize)
 	if err != nil {

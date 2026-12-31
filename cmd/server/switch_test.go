@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -244,14 +245,17 @@ func TestSwitchToServer(t *testing.T) {
 		}
 	}
 
-	record(t, db, analyses.Tailorings, controllerMiB)
+	everything := func(ctx context.Context) ([]autoscalingv1alpha1.Tailoring, error) {
+		return analyses.Tailorings(ctx, access.Everything())
+	}
+	record(t, db, everything, controllerMiB)
 	check(controllerMiB, true)
 
 	home := fleettest.NewCluster(t, db, "home", after)
 	home.Results(t, after)
 	fleettest.NewCluster(t, db, "east", other).Results(t, other)
 	check(serverMiB, false)
-	record(t, db, analyses.Tailorings, serverMiB)
+	record(t, db, everything, serverMiB)
 	check(serverMiB, false)
 	var r apiv2.Recommendation
 	got := answersOf(t, before.DeepCopy(), handlerOptions{database: db, fleet: analyses})

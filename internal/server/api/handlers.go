@@ -21,10 +21,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/recommender"
@@ -126,8 +128,19 @@ func statusOf(err error) int {
 	}
 }
 
+// knownRoutes serves only what access.V1 has.
+type knownRoutes struct{ *http.ServeMux }
+
+func (k knownRoutes) HandleFunc(pattern string, handler http.HandlerFunc) {
+	if !slices.Contains(access.V1, pattern) {
+		panic("access.V1 doesn't have the route " + pattern)
+	}
+	k.ServeMux.HandleFunc(pattern, handler)
+}
+
 // RegisterRoutes registers API routes on an http.ServeMux.
-func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+func (h *Handler) RegisterRoutes(to *http.ServeMux) {
+	mux := knownRoutes{to}
 	// Tailorings
 	mux.HandleFunc("/api/v1/tailorings", h.ListTailorings)
 	mux.HandleFunc("/api/v1/tailorings/", h.GetTailoring)

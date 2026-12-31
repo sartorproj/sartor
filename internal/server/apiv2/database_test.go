@@ -29,6 +29,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database"
@@ -263,7 +264,7 @@ func TestLimitedKey(t *testing.T) {
 	east := analyzed("east", "shop", "cart", "2")
 	east.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(10, "merged", 2)}
 	record(t, db, hidden, secret, east, moved)
-	token, _, err := apikey.NewStore(db).Create(t.Context(), apikey.Key{Name: "east", Role: apikey.Viewer, Clusters: []string{"east", "empty"}, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
+	token, made, err := apikey.NewStore(db).Create(t.Context(), apikey.Key{Name: "east", Role: access.Viewer, Clusters: []string{"east", "empty"}, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
 	require.NoError(t, err)
 	c := newTester(t, Options{Database: db}, hidden, secret, east, moved, prometheus(t))
 	key := []string{"Authorization", "Bearer " + token}
@@ -271,7 +272,11 @@ func TestLimitedKey(t *testing.T) {
 
 	var info ServerInfo
 	c.get("/server-info", &info, key...)
-	assert.Equal(t, Caller{Role: "viewer", Authenticated: true, Clusters: &[]string{"east", "empty"}}, info.Caller)
+	only := &[]string{"east", "empty"}
+	assert.Equal(t, Caller{
+		Role: "viewer", Authenticated: true, Clusters: only, Grants: []Grant{{Role: access.Viewer, Clusters: only}},
+		Subject: &CallerSubject{Type: "apiKey", ID: &made.ID, Name: "east"},
+	}, info.Caller)
 	var clusters ClusterList
 	c.get("/clusters", &clusters, key...)
 	require.Len(t, clusters.Items, 1)
