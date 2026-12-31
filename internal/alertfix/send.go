@@ -17,10 +17,12 @@ limitations under the License.
 package alertfix
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +30,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
+	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
@@ -41,6 +44,9 @@ var (
 	// ErrBusy means that it isn't known yet what became of the fix.
 	ErrBusy = errors.New("sartor is still sending the fix to Git: look at the alert again in a minute")
 )
+
+// errElsewhere means that the server with the agent of the cluster sends the fix.
+var errElsewhere = errors.New("another server sends the fix")
 
 // NotPossibleError says why there is nothing to send.
 type NotPossibleError struct{ Message string }
@@ -112,7 +118,11 @@ func (f *Fixer) Propose(ctx context.Context, id, version string) (*history.Chang
 		if written != nil && written.Wait != nil {
 			details["waitingFor"] = written.Wait.Code
 		}
-		operation.End(context.WithoutCancel(ctx), textOf(err), details)
+		text := textOf(err)
+		if errors.Is(err, errElsewhere) {
+			text, details["waitingFor"] = "", history.WaitCluster
+		}
+		operation.End(context.WithoutCancel(ctx), text, details)
 		done <- err
 	}()
 	return f.await(ctx, id, version, done)
@@ -167,6 +177,10 @@ func (f *Fixer) await(ctx context.Context, id, version string, done <-chan error
 		var failed error
 		select {
 		case failed = <-done:
+			if errors.Is(failed, errElsewhere) {
+				done = nil
+				continue
+			}
 			if failed != nil {
 				return nil, failed
 			}
@@ -201,6 +215,9 @@ func (f *Fixer) await(ctx context.Context, id, version string, done <-chan error
 				return c, err
 			}
 			return nil, ErrBusy
+		}
+		if a.row.change == "" && a.row.proposal.Asked.waits(a.now) && !last {
+			continue
 		}
 		fix, change, err := f.fixOf(ctx, a)
 		switch {
@@ -274,6 +291,18 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 			*r = row{state: Pending, message: "The workload or its settings have changed, so Sartor looks into it again",
 				proposal: proposal{Generation: r.proposal.Generation, Place: r.proposal.Place}}
 		})
+	case errors.Is(err, agents.ErrNotConnected) && f.connected(ctx, p.For.Home):
+		err = nil
+		keep(func(r *row) {
+			if a := r.proposal.Asked; a != nil {
+				a.Until = new(a.At.Add(retried))
+			}
+		})
+		if err == nil {
+			_, err = f.DB.Exec(ctx, "UPDATE jobs SET run_at = now() WHERE kind = $1 AND key = $2", jobKind, id)
+		}
+		err = cmp.Or(err, errElsewhere)
+	case errors.Is(err, agents.ErrNotConnected) && p.Asked.waits(time.Now()):
 	case errors.Is(err, agents.ErrNotConnected):
 		keep(func(r *row) { r.proposal.Asked = nil })
 	case errors.As(err, &refused):
@@ -291,6 +320,12 @@ func (f *Fixer) send(ctx context.Context, id string, r *row) (*fleet.Written, er
 		keep(func(r *row) { r.proposal.Asked = nil })
 	}
 	return written, err
+}
+
+// connected tells whether the agent of a cluster is connected to any server.
+func (f *Fixer) connected(ctx context.Context, cluster string) bool {
+	places, err := f.Fleet.Clusters.Places(ctx)
+	return err == nil && slices.ContainsFunc(places, func(p clusters.Place) bool { return p.Name == cluster && p.Connected })
 }
 
 // newer tells whether an analysis after that of the fix wants still more. Their times are

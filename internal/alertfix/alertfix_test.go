@@ -88,6 +88,7 @@ spec:
 // world has a Deployment whose container was killed at 512Mi, an alert about that, and a
 // repository with its file.
 type world struct {
+	metrics string // The address of the Prometheus.
 	*testing.T
 	url    string
 	db     *database.DB
@@ -139,7 +140,8 @@ func newWorld(t *testing.T, change ...func(*world)) *world {
 	}
 	w.east = fleettest.NewCluster(t, w.db, "east", w.objects()...)
 	metrics := &fleettest.Prometheus{Containers: []string{"app"}, CPU: 0.1, Memory: 400 << 20, Before: w.answer}
-	w.agents.Connect("east", metrics.Start(t))
+	w.metrics = metrics.Start(t)
+	w.agents.Connect("east", w.metrics)
 	w.exec("INSERT INTO recorders (cluster_id, recording_since) SELECT id, now() - interval '1 day' FROM clusters WHERE name = 'east'")
 	w.exec("UPDATE agents SET capabilities = array_append(capabilities, 'recorder.changes/v1')")
 	w.alert(alertID, time.Minute)
@@ -816,15 +818,66 @@ func TestFix_LiveFirst(t *testing.T) {
 	assert.Equal(t, Waiting, x.Outcome)
 }
 
+// TestFix_OtherServer asks a server for the fix whose cluster is connected to another one.
+func TestFix_OtherServer(t *testing.T) {
+	w := newWorld(t)
+	x := w.ready()
+	here := w.agents
+	w.agents = fleettest.NewAgents()
+	other := w.server(databasetest.Connect(t, w.url))
+	w.agents = here
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var running sync.WaitGroup
+	for _, f := range []*Fixer{w.Fixer, other} {
+		running.Go(func() {
+			p := f.Pool()
+			p.Poll = 5 * time.Millisecond
+			jobs.NewRunner(f.DB, logr.Discard()).RunPool(ctx, p)
+		})
+	}
+	defer running.Wait()
+	defer cancel()
+	c, err := w.propose(other, "somebody", x.Version)
+	require.NoError(t, err)
+	assert.Equal(t, history.Opened, c.Phase())
+	assert.Len(t, w.git.PullRequests(), 1)
+	assert.Equal(t, []string{"somebody"}, w.texts("SELECT requested_by->>'name' FROM changes"))
+	assert.Equal(t, AlreadyOpen, w.fix().State)
+}
+
 func TestFix_AgentAway(t *testing.T) {
 	w := newWorld(t)
 	x := w.ready()
 	w.agents.Disconnect("east")
 	assert.Equal(t, Ready, w.fix().State, "what was worked out before still counts")
+	// It can be connected to another server by now.
+	w.Fixer.wait = time.Second
 	_, err := w.propose(w.Fixer, "somebody", x.Version)
-	t.Log(err)
-	assert.LessOrEqual(t, len(w.git.PullRequests()), 1)
-	assert.NotEqual(t, "Sending", w.fix().Reason, "nobody is stuck")
+	require.ErrorIs(t, err, ErrBusy)
+	assert.Empty(t, w.git.PullRequests())
+	assert.Equal(t, Pending, w.fix().State)
+
+	w.exec("UPDATE agents SET closed_at = now(), last_seen_at = now() - interval '1 hour'")
+	assert.Equal(t, Pending, w.again().State, "it still waits")
+
+	w.exec("UPDATE agents SET closed_at = NULL, last_seen_at = now()")
+	w.agents.Connect("east", w.metrics)
+	assert.Equal(t, AlreadyOpen, w.again().State)
+	assert.Len(t, w.git.PullRequests(), 1)
+}
+
+// TestFix_NoAgent has a cluster whose agent isn't connected anywhere.
+func TestFix_NoAgent(t *testing.T) {
+	w := newWorld(t)
+	x := w.ready()
+	w.agents.Disconnect("east")
+	w.exec("UPDATE agents SET closed_at = now(), last_seen_at = now() - interval '1 hour'")
+	_, err := w.propose(w.Fixer, "somebody", x.Version)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrBusy)
+	assert.Empty(t, w.git.PullRequests())
+	assert.NotEqual(t, "Sending", w.fix().Reason, "it can be asked for again")
 }
 
 func TestFix_NoWorkload(t *testing.T) {

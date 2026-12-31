@@ -31,7 +31,7 @@ import (
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/actor"
-	"github.com/sartorproj/sartor/internal/clusters"
+	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
@@ -94,7 +94,8 @@ func (f *Fixer) Pool() jobs.Pool {
 	}
 }
 
-// reachable returns the clusters with waiting jobs whose metrics this server can ask for.
+// reachable returns the clusters with waiting jobs whose metrics this server can ask for, and
+// whose agent is connected here if it is anywhere: nothing is written to Git without it.
 func (f *Fixer) reachable(ctx context.Context) ([]int64, error) {
 	var ids []int64
 	err := f.DB.Query(ctx, func(rows pgx.Rows) error {
@@ -110,9 +111,9 @@ func (f *Fixer) reachable(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	here := f.Fleet.Queryable()
+	here := f.Fleet.Agents.Connected(agentlink.CapabilitySnapshot)
 	for _, p := range places {
-		if p.Connected && p.CanQuery && p.Source != clusters.MetricsCentral && !slices.Contains(here, p.Name) {
+		if p.Connected && !slices.Contains(here, p.Name) {
 			ids = slices.DeleteFunc(ids, func(id int64) bool { return id == p.ID })
 		}
 	}
@@ -363,6 +364,8 @@ func (f *Fixer) goOn(ctx context.Context, a *alert) (time.Duration, error) {
 	switch {
 	case errors.Is(err, database.ErrUnavailable):
 		return 0, err
+	case errors.Is(err, errElsewhere):
+		return soon, nil
 	case err != nil:
 		f.Log.Info("A fix that was asked for can't be sent to Git", "alert", a.id, "reason", err.Error())
 	}
