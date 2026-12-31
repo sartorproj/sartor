@@ -14,7 +14,7 @@ All are below `/api/v2`, and `GET` where nothing else is said:
 | `/clusters`, `/clusters/{cluster}` | Clusters with their number of workloads, the time of the last analysis and, if there is one, the state of their [agent](agent.md) |
 | `/workloads` | Workloads with a Tailoring, their health, savings and last pull request. Filtered, sorted and in pages, with totals of everything that matches |
 | `…/workloads/{kind}/{name}` | One workload, with its conditions and autoscalers |
-| `…/recommendation` | Current and recommended requests and limits, and how they were calculated |
+| `…/recommendation` | Current and recommended requests and limits, and how they were calculated. `applicable` is false with the reason `recommendOnly` in clusters that the server analyzes, because it doesn't write to Git yet |
 | `…/history` | One recommendation for each day |
 | `…/metrics`, `…/forecast` | Usage of a container, measured and expected |
 | `/changes` | Pull requests of all workloads, the newest first |

@@ -1445,7 +1445,9 @@ components:
         applicable:
           type: boolean
           description: Whether it can be written to Git now.
-        notApplicableReason: {type: string}
+        notApplicableReason:
+          type: string
+          description: Such as `paused`, or `recommendOnly` when the server analyzes the cluster, which doesn't write to Git yet.
         notApplicableMessage: {type: string}
         pullRequest: {$ref: "#/components/schemas/PullRequest"}
         explanation:

@@ -19,6 +19,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -261,23 +262,29 @@ func (s *Service) Recommendations(ctx context.Context, f RecommendationFilter, o
 	if err != nil {
 		return RecommendationList{}, err
 	}
+	refused := s.checkWrites(ctx)
+	var recommendOnly *RecommendOnlyError
+	if refused != nil && !errors.As(refused, &recommendOnly) {
+		return RecommendationList{}, refused
+	}
 	start := min(offset, len(items))
 	end := min(start+limit, len(items))
 	out := RecommendationList{
-		Total: len(items), Offset: offset, Limit: limit,
+		Total: len(items), Offset: offset, Limit: limit, ApplyEnabled: recommendOnly == nil,
 		Recommendations: make([]Recommendation, 0, end-start),
 	}
 	if end < len(items) {
 		out.NextOffset = &end
 	}
 	for i := start; i < end; i++ {
-		out.Recommendations = append(out.Recommendations, RecommendationOf(&items[i]))
+		out.Recommendations = append(out.Recommendations, RecommendationOf(&items[i], recommendOnly))
 	}
 	return out, nil
 }
 
 // RecommendationOf returns the recommendation of the last analysis of t.
-func RecommendationOf(t *autoscalingv1alpha1.Tailoring) Recommendation {
+// recommendOnly is nil unless nothing can be applied in its cluster.
+func RecommendationOf(t *autoscalingv1alpha1.Tailoring, recommendOnly *RecommendOnlyError) Recommendation {
 	ref, target := refsOf(t)
 	rec := Recommendation{
 		Cluster: t.Spec.Target.Cluster, Tailoring: ref, Target: target,
@@ -305,6 +312,9 @@ func RecommendationOf(t *autoscalingv1alpha1.Tailoring) Recommendation {
 		}
 	}
 	rec.NotApplicableReason, rec.NotApplicableMessage = applyBlocker(t)
+	if rec.NotApplicableReason == "" && recommendOnly != nil {
+		rec.NotApplicableReason, rec.NotApplicableMessage = SkipRecommendOnly, recommendOnly.Error()
+	}
 	rec.Applicable = rec.NotApplicableReason == ""
 	return rec
 }

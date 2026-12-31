@@ -1036,7 +1036,7 @@ func TestMCP_ListRecommendations_DescribesEveryReason(t *testing.T) {
 	for _, reason := range []string{
 		service.SkipNoRecommendation, service.SkipPaused, service.SkipIgnored, service.SkipTargetNotFound,
 		service.SkipPodsDisagree, service.SkipTargetChanged, service.SkipTargetUnknown, service.SkipOtherTargetPR,
-		service.SkipOwnerTargeted, service.SkipOverridden, service.SkipImmutable,
+		service.SkipOwnerTargeted, service.SkipOverridden, service.SkipImmutable, service.SkipRecommendOnly,
 	} {
 		assert.Contains(t, tools.Tools[i].Description, reason)
 	}
