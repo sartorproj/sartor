@@ -55,6 +55,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agent/collect"
 	"github.com/sartorproj/sartor/internal/agent/query"
@@ -176,7 +177,7 @@ func (s *server) token(name string, replaces bool) string {
 
 func (s *server) cluster(name string) clusters.Cluster {
 	s.t.Helper()
-	list, err := s.store.List(s.t.Context())
+	list, err := s.store.List(s.t.Context(), access.Everything())
 	require.NoError(s.t, err)
 	for _, c := range list {
 		if c.Name == name {

@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -87,7 +88,7 @@ func TestClusters(t *testing.T) {
 	metrics := func(want clusters.Metrics, args ...string) {
 		code, _, errOut := do(append([]string{"metrics", "shop"}, args...)...)
 		require.Zero(t, code, errOut)
-		list, err := clusters.NewStore(db).List(t.Context())
+		list, err := clusters.NewStore(db).List(t.Context(), access.Everything())
 		require.NoError(t, err)
 		assert.Equal(t, want, list[0].Metrics)
 	}
@@ -106,7 +107,7 @@ func TestClusters(t *testing.T) {
 		code, _, errOut = do(args...)
 		assert.Zero(t, code, errOut)
 	}
-	list, err := clusters.NewStore(db).List(t.Context())
+	list, err := clusters.NewStore(db).List(t.Context(), access.Everything())
 	require.NoError(t, err)
 	assert.Empty(t, list)
 	code, _, errOut = do("token", "shop")

@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/database"
@@ -298,8 +299,8 @@ func create(ctx context.Context, tx pgx.Tx, name string, by actor.Actor) (create
 const problemsShown = `CASE WHEN code = 'duplicateAgents' THEN interval '1 hour'
 	WHEN code IN ('controllerRunning', 'controllerUnknown', 'metricsUnavailable', 'databaseRestored') THEN interval '100 years' ELSE interval '7 days' END`
 
-// List returns the clusters that have, or will have, an agent, by name.
-func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
+// List returns the clusters in scope that have, or will have, an agent, by name.
+func (s *Store) List(ctx context.Context, scope access.Scope) (list []Cluster, err error) {
 	err = s.db.Query(ctx, func(rows pgx.Rows) error {
 		var (
 			c                    Cluster
@@ -310,6 +311,9 @@ func (s *Store) List(ctx context.Context) (list []Cluster, err error) {
 			&c.Metrics.Source, &c.Metrics.Label, &c.Metrics.CheckedAt, &c.Metrics.Error)
 		if err != nil {
 			return err
+		}
+		if !scope.Some(c.Name) {
+			return nil
 		}
 		list = append(list, c)
 		added := &list[len(list)-1]

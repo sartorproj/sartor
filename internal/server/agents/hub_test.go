@@ -49,6 +49,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -292,7 +293,7 @@ func (a *agent) heartbeat() *agentv1.ConnectRequest {
 
 func (f *fixture) cluster(name string) clusters.Cluster {
 	f.t.Helper()
-	list, err := f.store.List(f.t.Context())
+	list, err := f.store.List(f.t.Context(), access.Everything())
 	require.NoError(f.t, err)
 	for _, c := range list {
 		if c.Name == name {

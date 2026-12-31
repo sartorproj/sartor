@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
@@ -346,7 +347,7 @@ func TestFleet_CheckCentralMetrics(t *testing.T) {
 	check := func() (string, map[clusters.ProblemCode]string) {
 		t.Helper()
 		require.NoError(t, server.checkMetrics(t.Context()))
-		list, err := server.Clusters.List(t.Context())
+		list, err := server.Clusters.List(t.Context(), access.Everything())
 		require.NoError(t, err)
 		problems := map[clusters.ProblemCode]string{}
 		for _, p := range list[0].Problems {

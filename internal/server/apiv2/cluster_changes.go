@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/sartorproj/sartor/internal/clusterchanges"
-	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
 // recordedByDefault is how far back changes are listed without since.
@@ -49,7 +48,7 @@ func (h *handler) ListClusterChanges(ctx context.Context, r ListClusterChangesRe
 	}
 	now := time.Now().UTC()
 	q := clusterchanges.Query{
-		Scope: visibleTo(auth.CallerOf(ctx)), Namespace: value(p.Namespace, ""), Name: value(p.Name, ""),
+		Namespace: value(p.Namespace, ""), Name: value(p.Name, ""),
 		Before: now, Limit: size + 1, // One more tells whether there is another page.
 	}
 	if last != nil {
@@ -61,8 +60,11 @@ func (h *handler) ListClusterChanges(ctx context.Context, r ListClusterChangesRe
 	if !q.Since.Before(q.Before) {
 		return nil, invalid("since has to be before the parameter before")
 	}
-	if q.Clusters, err = clustersOf(ctx, p.Cluster); err != nil {
+	if q.Scope, err = scopeOf(ctx, p.Cluster, nil); err != nil {
 		return nil, err
+	}
+	if len(value(p.Cluster, nil)) > 0 {
+		q.Clusters = *p.Cluster
 	}
 	if p.Kind != nil {
 		kind := parseKind(*p.Kind)

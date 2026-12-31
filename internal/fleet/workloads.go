@@ -19,6 +19,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -41,9 +43,9 @@ type Workload struct {
 	Annotations, NamespaceAnnotations map[string]string
 }
 
-// WorkloadFilter selects workloads. An empty field selects all.
+// WorkloadFilter selects workloads in Scope. Any other empty field selects all.
 type WorkloadFilter struct {
-	Clusters        []string
+	Scope           access.Scope
 	Namespace, Name string
 }
 
@@ -57,6 +59,11 @@ func Workloads(ctx context.Context, db *database.DB, kinds *targetkind.Registry,
 			groups, names = append(groups, d.Group), append(names, d.Kind.Kind)
 		}
 	}
+	args := []any{groupApps, groups, names, f.Namespace, f.Name}
+	where := f.Scope.SQL("c.name", "o.namespace", func(arg any) string {
+		args = append(args, arg)
+		return fmt.Sprintf("$%d", len(args))
+	})
 	err = db.Query(ctx, func(rows pgx.Rows) error {
 		var w Workload
 		var annotations, ofNamespace, owners, content []byte
@@ -102,8 +109,7 @@ func Workloads(ctx context.Context, db *database.DB, kinds *targetkind.Registry,
 		FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id JOIN agents a ON a.cluster_id = o.cluster_id
 			LEFT JOIN cluster_objects n ON n.cluster_id = o.cluster_id AND n.api_group = '' AND n.kind = 'Namespace' AND n.name = o.namespace
 		WHERE a.snapshot_at IS NOT NULL AND (o.api_group, o.kind) IN (SELECT * FROM unnest($2::text[], $3::text[]))
-			AND ($4::text[] IS NULL OR c.name = ANY($4)) AND ($5 = '' OR o.namespace = $5) AND ($6 = '' OR o.name = $6)
-		ORDER BY 1, 4, 3, 5, 2`, groupApps, groups, names, f.Clusters, f.Namespace, f.Name)
+			AND ($4 = '' OR o.namespace = $4) AND ($5 = '' OR o.name = $5) AND `+where+" ORDER BY 1, 4, 3, 5, 2", args...)
 	return list, err
 }
 
