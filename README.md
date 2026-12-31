@@ -114,6 +114,7 @@ spec:
 - [Getting Started Guide](docs/getting-started.md)
 - [Scan a Cluster](docs/scan.md) - A read-only savings report, without installing anything
 - [GPUs](docs/gpu.md) - How GPUs are used, and which nodes can go
+- [Nodes That Can't Be Removed](docs/consolidation.md) - What keeps Karpenter or the Cluster Autoscaler from removing nodes, and what they cost
 - [Configuration Reference](docs/configuration.md)
 - [Target Kinds](docs/target-kinds.md) - Resources of operators, and definitions for your own kinds
 - [Recommendation Strategies](docs/recommendation-strategies.md) - Percentile, DSP and ARIMA strategies
