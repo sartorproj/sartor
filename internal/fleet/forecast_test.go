@@ -863,6 +863,7 @@ func TestForecast_Trigger(t *testing.T) {
 	trigger = f.report("api").Trigger
 	require.NotNil(t, trigger)
 	assert.Equal(t, forecast.TriggerLeftOver, trigger.State, "%+v", trigger)
+	require.NotNil(t, trigger.Reason)
 	require.NotNil(t, trigger.Answer)
 	assert.Equal(t, forecast.AnswerOff, trigger.Answer.Reason)
 	assert.EqualValues(t, forecast.NoForecastPods, trigger.Answer.Pods)
@@ -907,7 +908,16 @@ func TestForecast_TriggerOldKEDA(t *testing.T) {
 			assert.Equal(t, tt.want, wish.Want, wish.Message)
 			assert.Equal(t, tt.no, wish.NoFallback)
 			assert.Equal(t, strings.HasPrefix(name, "old"), wish.DropFallback)
-			assert.Equal(t, tt.code, f.report("api").Trigger.Reason.Code)
+			trigger := f.report("api").Trigger
+			assert.Equal(t, tt.code, trigger.Reason.Code)
+			switch {
+			case wish.DropFallback:
+				assert.Equal(t, new(false), trigger.FallbackSupported)
+			case wish.NoFallback:
+				assert.Nil(t, trigger.FallbackSupported, "nobody knows")
+			default:
+				assert.Equal(t, new(true), trigger.FallbackSupported)
+			}
 		})
 	}
 }
@@ -1134,6 +1144,50 @@ func TestTriggerAnswer(t *testing.T) {
 			assert.Equal(t, tt.reason, got.Reason)
 			assert.Equal(t, max(tt.pods, forecast.NoForecastPods), got.Pods)
 			assert.Nil(t, tt.made.triggerAnswer(tt.report, tt.facts, "", start), "no address")
+		})
+	}
+}
+
+// What the API says about a trigger that is live.
+func TestTrigger_LiveReasons(t *testing.T) {
+	now := time.Date(2026, 3, 12, 8, 0, 0, 0, time.UTC)
+	record := func(reason string) *autoscalingv1alpha1.ForecastTrigger {
+		return &autoscalingv1alpha1.ForecastTrigger{ScaledObject: "api", PRNumber: 7, Reason: reason, Message: "from the analysis"}
+	}
+	for name, tt := range map[string]struct {
+		mode     autoscalingv1alpha1.ForecastMode
+		record   *autoscalingv1alpha1.ForecastTrigger
+		pr       autoscalingv1alpha1.PRState
+		keda     string
+		fallback bool
+		state    forecast.TriggerState
+		code     forecast.Code
+	}{
+		"fine":                       {mode: "write", keda: "2.21.2", fallback: true, state: forecast.TriggerRead},
+		"old without a fallback":     {mode: "write", keda: "2.16.1", state: forecast.TriggerRead},
+		"old with a fallback":        {mode: "write", keda: "2.16.1", fallback: true, state: forecast.TriggerRead, code: forecast.KedaTooOld},
+		"old in another cluster":     {mode: "write", record: record("KedaTooOld"), keda: "2.21.2", state: forecast.TriggerRead, code: forecast.KedaTooOld},
+		"unknown with a fallback":    {mode: "write", fallback: true, state: forecast.TriggerRead},
+		"left over, not analyzed":    {mode: "show", state: forecast.TriggerLeftOver, code: forecast.NotAnalyzed},
+		"left over, proposed":        {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateOpen, state: forecast.TriggerLeftOver, code: forecast.RemovalProposed},
+		"left over, merged":          {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateMerged, state: forecast.TriggerLeftOver, code: forecast.NotDeployed},
+		"left over, closed":          {mode: "show", record: record("RemovalProposed"), pr: autoscalingv1alpha1.PRStateClosed, state: forecast.TriggerLeftOver, code: forecast.PullRequestClosed},
+		"left over, only recommends": {mode: "show", record: record("RecommendOnly"), state: forecast.TriggerLeftOver, code: "RecommendOnly"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &madeForecast{}
+			got := m.trigger(policies.Workload{Namespace: "shop"}, forecast.Report{Mode: tt.mode}, triggerFacts{
+				record: tt.record, prState: tt.pr, keda: tt.keda, scaled: &agentlink.Scaled{Reads: true, Fallback: tt.fallback},
+				answer: &agentlink.ForecastAnswer{LastReadAt: &now},
+			}, now)
+			assert.Equal(t, tt.state, got.State)
+			if tt.code == "" {
+				assert.Nil(t, got.Reason)
+				return
+			}
+			require.NotNil(t, got.Reason)
+			assert.Equal(t, tt.code, got.Reason.Code)
+			assert.NotEmpty(t, got.Reason.Message)
 		})
 	}
 }

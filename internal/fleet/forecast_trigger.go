@@ -262,6 +262,7 @@ type triggerFacts struct {
 	scaledUpdatedAt *time.Time
 	answer          *agentlink.ForecastAnswer
 	keda            string
+	prState         autoscalingv1alpha1.PRState
 }
 
 func triggerFactsOf(w policies.Workload, status, scaledContent, answerContent []byte, address, keda string,
@@ -274,6 +275,9 @@ func triggerFactsOf(w policies.Workload, status, scaledContent, answerContent []
 			return facts, fmt.Errorf("the status of a Tailoring can't be read: %w", err)
 		}
 		facts.record = s.ForecastTrigger
+		if s.ForecastTrigger != nil && s.ForecastTrigger.PRNumber == s.PRNumber {
+			facts.prState = s.PRState
+		}
 	}
 	if scaledContent != nil {
 		scaled, err := agentlink.ScaledOf(w.Namespace, scaledContent)
@@ -300,11 +304,14 @@ func (m *madeForecast) trigger(w policies.Workload, report forecast.Report, fact
 	rec := facts.record
 	liveHas := facts.scaled != nil && facts.scaled.Reads
 	recordHas := rec != nil && (rec.State == autoscalingv1alpha1.ForecastTriggerProposed ||
-		rec.State == autoscalingv1alpha1.ForecastTriggerInGit)
+		rec.State == autoscalingv1alpha1.ForecastTriggerInGit || rec.State == "" && rec.PRNumber != 0)
 	url := facts.url(w, m.scaledObjectName(rec))
 	out := &forecast.Trigger{URL: url}
 	if facts.scaled != nil {
 		out.Fallback = new(facts.scaled.Fallback)
+	}
+	if late := agentlink.FallsBackLate(facts.keda); late || agentlink.FallsBackEarly(facts.keda) {
+		out.FallbackSupported = &late
 	}
 	if facts.answer != nil {
 		out.LastReadAt = facts.answer.LastReadAt
@@ -312,7 +319,7 @@ func (m *madeForecast) trigger(w policies.Workload, report forecast.Report, fact
 	out.Answer = m.triggerAnswer(report, facts, url, now)
 	switch {
 	case report.Mode != autoscalingv1alpha1.ForecastWrite && (liveHas || recordHas):
-		out.State = forecast.TriggerLeftOver
+		out.State, out.Reason = forecast.TriggerLeftOver, leftOverReason(facts)
 		return out
 	case report.Mode != autoscalingv1alpha1.ForecastWrite:
 		return nil
@@ -324,8 +331,8 @@ func (m *madeForecast) trigger(w policies.Workload, report forecast.Report, fact
 		return out
 	case liveHas:
 		out.State, out.Reason = liveTriggerState(facts, now)
-		if out.Reason == nil && rec != nil && rec.Reason == string(forecast.SharedFile) {
-			out.Reason = recordReason(rec, forecast.SharedFile, "")
+		if out.Reason == nil {
+			out.Reason = liveProblem(facts)
 		}
 		return out
 	case rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerProposed:
@@ -372,6 +379,37 @@ func (f triggerFacts) url(w policies.Workload, name string) string {
 		return agentlink.ForecastURL(f.address, w.Namespace, name)
 	}
 	return ""
+}
+
+// liveProblem is about a trigger that KEDA reads, or will.
+func liveProblem(facts triggerFacts) *forecast.Reason {
+	rec := facts.record
+	switch {
+	case facts.scaled.Fallback && agentlink.FallsBackEarly(facts.keda):
+		return &forecast.Reason{Code: forecast.KedaTooOld, Message: "The ScaledObject has a fallback. KEDA " + facts.keda +
+			" scales to it as soon as the agent doesn't answer once, however much load there is. Update KEDA to 2.17 or " +
+			"newer, or take the fallback out"}
+	case rec != nil && (rec.Reason == string(forecast.SharedFile) || rec.Reason == string(forecast.KedaTooOld)):
+		return recordReason(rec, "", "")
+	}
+	return nil
+}
+
+// leftOverReason says why a trigger that has to go is still there.
+func leftOverReason(facts triggerFacts) *forecast.Reason {
+	rec := facts.record
+	if rec != nil && rec.Reason == engine.ReasonRemovalProposed {
+		switch facts.prState {
+		case autoscalingv1alpha1.PRStateMerged:
+			return &forecast.Reason{Code: forecast.NotDeployed, Message: "The change that takes the trigger out is merged. " +
+				"The trigger goes when that is deployed"}
+		case autoscalingv1alpha1.PRStateClosed:
+			return &forecast.Reason{Code: forecast.PullRequestClosed, Message: "The change that takes the trigger out was closed " +
+				"without merging. Sartor proposes it again after the cooldown"}
+		}
+	}
+	return recordReason(rec, forecast.NotAnalyzed, "No analysis has proposed taking the trigger out yet. The next one does, "+
+		"unless Sartor may not write to Git for this workload")
 }
 
 // liveTriggerState says whether KEDA reads the trigger that the ScaledObject has.

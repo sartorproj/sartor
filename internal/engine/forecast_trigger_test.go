@@ -515,7 +515,7 @@ func TestForecastTriggerStep_RemoveWithTheSameFile(t *testing.T) {
 		reason string
 		stays  bool
 	}{
-		"they want it":           {theirs: addWish(), stays: true},
+		"they want it":           {theirs: addWish(), reason: writer.ReasonSharedFile, stays: true},
 		"they don't":             {theirs: remove},
 		"they have another one":  {theirs: &TriggerWish{Want: TriggerAdd, ScaledObject: "other"}},
 		"they can't be answered": {err: errors.New("no database"), reason: "GitUnavailable", stays: true},
@@ -845,7 +845,12 @@ func TestForecastTriggerStep_InTheBaseBranch(t *testing.T) {
 		commits := p.Commits()
 		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
 		assert.Equal(t, commits, p.Commits())
-		assert.Empty(t, tl.Status.ForecastTrigger.Reason, "it is on its way")
+		assert.Equal(t, ReasonRemovalProposed, tl.Status.ForecastTrigger.Reason)
+		assert.Contains(t, tl.Status.ForecastTrigger.Message, "#1")
+		tl.Status.ForecastTrigger = nil
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Equal(t, ReasonRemovalProposed, tl.Status.ForecastTrigger.Reason, "also after the record was lost")
+		tl.Status.ForecastTrigger.PRNumber = tl.Status.PRNumber
 
 		p.SetPRState(tl.Status.PRNumber, "closed", false)
 		p.DeleteBranch(tl.Status.BranchName)
@@ -861,6 +866,10 @@ func TestForecastTriggerStep_InTheBaseBranch(t *testing.T) {
 		content, _ = p.File(tl.Status.BranchName, triggerPath)
 		p.SetFile("main", triggerPath, content)
 		closePR(p, tl, later, true)
+		wish.LiveHas = true
+		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+		assert.Equal(t, ReasonNotDeployed, tl.Status.ForecastTrigger.Reason)
+		wish.LiveHas = false
 		e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
 		assert.Nil(t, tl.Status.ForecastTrigger, "it is gone")
 	})
@@ -940,6 +949,40 @@ func TestForecastTriggerStep_OutOfTheOpenPullRequest(t *testing.T) {
 		content, _ := p.File(tl.Status.BranchName, triggerPath)
 		assert.Contains(t, content, "fallback:")
 	})
+}
+
+// The same analysis opens a pull request with new sizes first.
+func TestForecastTriggerStep_AnotherOpenPullRequest(t *testing.T) {
+	sizes := func(t *testing.T, p *gfake.Provider, tl *autoscalingv1alpha1.Tailoring) {
+		t.Helper()
+		require.NoError(t, p.CreateBranch(t.Context(), "", "sizes", "main"))
+		pr, err := p.CreatePullRequest(t.Context(), provider.CreatePRRequest{HeadBranch: "sizes", BaseBranch: "main", Title: "sizes"})
+		require.NoError(t, err)
+		tl.Status.PRNumber, tl.Status.BranchName, tl.Status.PRState = pr.Number, "sizes", autoscalingv1alpha1.PRStateOpen
+	}
+	p := gfake.New("main", map[string]string{triggerPath: triggeredFile})
+	wish := addWish()
+	e, tl, c := triggerEngine(t, p, nil, wish)
+	e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+	merged := tl.DeepCopy()
+	withTrigger, _ := p.File(tl.Status.BranchName, triggerPath)
+	closePR(p, tl, e.Now().Add(-30*24*time.Hour), false)
+	sizes(t, p, tl)
+	e.forecastTriggerStep(t.Context(), tl, c, logr.Discard())
+	assert.Equal(t, autoscalingv1alpha1.ForecastTriggerProposed, tl.Status.ForecastTrigger.State, tl.Status.ForecastTrigger.Message)
+	content, _ := p.File("sizes", triggerPath)
+	assert.Equal(t, withTrigger, content, "it is in the open one, with the fallback")
+	assert.Equal(t, tl.Status.PRNumber, tl.Status.ForecastTrigger.PRNumber)
+
+	// The first one was merged, and somebody took the trigger out by hand since then.
+	p = gfake.New("main", map[string]string{triggerPath: triggeredFile})
+	e, _, c = triggerEngine(t, p, nil, wish)
+	merged.Status.Changes[0].State = provider.StateMerged
+	merged.Status.ForecastTrigger.PRNumber, merged.Status.Changes[0].PRNumber = 7, 7
+	sizes(t, p, merged)
+	wish.LiveHas = true
+	e.forecastTriggerStep(t.Context(), merged, c, logr.Discard())
+	assert.Equal(t, "RemovedByHand", merged.Status.ForecastTrigger.Reason)
 }
 
 // refusingLog is a GitLog that lets nothing begin, or knows an interrupted write.

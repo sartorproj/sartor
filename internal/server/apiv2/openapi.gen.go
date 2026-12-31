@@ -2853,7 +2853,9 @@ type ForecastReason struct {
 	// `StartsTooSlowly`, `RequestNotConfirmed` or `MetricsUnavailable`. Those of a
 	// `trigger` are `ForecastNotReady`, `NoAddress`, `AgentTooOld`, `WriteBackOff`,
 	// `NotInGit`, `NotEditable`, `SharedFile`, `PullRequestClosed`, `NotAnalyzed`,
-	// `KedaTooOld`, `NotDeployed`, `NeverRead` or `NotReadAnyMore`. There can be new ones.
+	// `KedaTooOld`, `NotDeployed`, `NeverRead`, `NotReadAnyMore`, `RemovedByHand`,
+	// `RemovalProposed`, `OpenPullRequest`, `RecommendOnly`, `OptedOut`, `Paused` or
+	// `Ignored`. `KedaTooOld` and `SharedFile` can also come with `starting` and `read`. There can be new ones.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -2917,12 +2919,19 @@ type ForecastTrigger struct {
 	// while the agent is down. Absent until it is known.
 	Fallback *bool `json:"fallback,omitempty"`
 
+	// FallbackSupported Whether KEDA is 2.17 or newer, so that a `fallback` is safe. An older one scales
+	// to the fallback after a single failed read, however much load there is, so don't
+	// add one there. With `fallback: true` and this `false`, the workload can lose pods
+	// that it needs. Absent when the version isn't known; then treat it as `false`.
+	FallbackSupported *bool `json:"fallbackSupported,omitempty"`
+
 	// LastReadAt When KEDA last read it, at most 5 minutes late. Absent when it never did.
 	LastReadAt *time.Time      `json:"lastReadAt,omitempty"`
 	Reason     *ForecastReason `json:"reason,omitempty"`
 
 	// State - `notAdded`: Git doesn't have it. `reason` says why.
-	// - `proposed`: the open pull request of the workload adds it.
+	// - `proposed`: the pull request of the workload adds it. With the reason
+	//   `PullRequestClosed` it was closed.
 	// - `starting`: Git has it, but the ScaledObject doesn't yet (`reason` is `NotDeployed`), or
 	//   only for less than 10 minutes and KEDA has never read it.
 	// - `read`: KEDA has read it in the last 10 minutes.
@@ -2930,7 +2939,11 @@ type ForecastTrigger struct {
 	// - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
 	//   the setting was changed to `show` or `off` in between.
 	// - `leftOver`: the setting isn't `write` any more. The agent answers 1, and a pull
-	//   request removes the trigger.
+	//   request removes the trigger. `reason` says how far that is, or what prevents it:
+	//   `RemovalProposed` when the open pull request does it, `PullRequestClosed`,
+	//   `NotDeployed` when it is merged, `NotAnalyzed` before the next analysis,
+	//   `SharedFile` while another cluster wants the trigger, or why Sartor doesn't
+	//   write to Git, such as `RecommendOnly`, `WriteBackOff`, `Paused` or `Ignored`.
 	State ForecastTriggerState `json:"state"`
 
 	// URL The address in the cluster that KEDA reads. Absent when the agent has none.
@@ -2938,7 +2951,8 @@ type ForecastTrigger struct {
 }
 
 // ForecastTriggerState - `notAdded`: Git doesn't have it. `reason` says why.
-//   - `proposed`: the open pull request of the workload adds it.
+//   - `proposed`: the pull request of the workload adds it. With the reason
+//     `PullRequestClosed` it was closed.
 //   - `starting`: Git has it, but the ScaledObject doesn't yet (`reason` is `NotDeployed`), or
 //     only for less than 10 minutes and KEDA has never read it.
 //   - `read`: KEDA has read it in the last 10 minutes.
@@ -2946,7 +2960,11 @@ type ForecastTrigger struct {
 //   - `removed`: somebody has removed it from Git, so Sartor doesn't add it again until
 //     the setting was changed to `show` or `off` in between.
 //   - `leftOver`: the setting isn't `write` any more. The agent answers 1, and a pull
-//     request removes the trigger.
+//     request removes the trigger. `reason` says how far that is, or what prevents it:
+//     `RemovalProposed` when the open pull request does it, `PullRequestClosed`,
+//     `NotDeployed` when it is merged, `NotAnalyzed` before the next analysis,
+//     `SharedFile` while another cluster wants the trigger, or why Sartor doesn't
+//     write to Git, such as `RecommendOnly`, `WriteBackOff`, `Paused` or `Ignored`.
 type ForecastTriggerState string
 
 // Freight What a stage of Kargo gets.

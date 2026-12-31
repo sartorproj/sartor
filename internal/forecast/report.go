@@ -83,8 +83,10 @@ const (
 	PullRequestClosed Code = "PullRequestClosed"
 	NotAnalyzed       Code = "NotAnalyzed"
 	NotDeployed       Code = "NotDeployed"
-	NeverRead         Code = "NeverRead"
-	NotReadAnyMore    Code = "NotReadAnyMore"
+	// RemovalProposed means that the open pull request takes the trigger out.
+	RemovalProposed Code = "RemovalProposed"
+	NeverRead       Code = "NeverRead"
+	NotReadAnyMore  Code = "NotReadAnyMore"
 )
 
 // Reason says why a forecast isn't ready.
@@ -193,6 +195,8 @@ type Trigger struct {
 	LastReadAt *time.Time   `json:"lastReadAt,omitempty"`
 	Answer     *Answer      `json:"answer,omitempty"`
 	Fallback   *bool        `json:"fallback,omitempty"`
+	// FallbackSupported is whether KEDA is new enough for one. Nil when its version isn't known.
+	FallbackSupported *bool `json:"fallbackSupported,omitempty"`
 }
 
 // AnswerReason says why KEDA gets a number of pods.

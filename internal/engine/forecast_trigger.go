@@ -103,6 +103,12 @@ type TriggerSeen struct {
 // ReasonKedaTooOld is for a trigger that can't be next to the fallback of a ScaledObject.
 const ReasonKedaTooOld = "KedaTooOld"
 
+// Reasons for a trigger that has to go.
+const (
+	ReasonRemovalProposed = "RemovalProposed"
+	ReasonNotDeployed     = "NotDeployed"
+)
+
 // triggerReadWithin is how long KEDA may take to read a trigger for the first time.
 const triggerReadWithin = 10 * time.Minute
 
@@ -257,6 +263,8 @@ func (e *Engine) forecastTriggerStep(
 	notNextToAFallback(req, wish, rec, &others, base, open)
 	if wish.Want == TriggerRemove {
 		if wish.Because == "" && others.wanted && (base.Found || open.Found) {
+			setReason(writer.ReasonSharedFile, "The file "+req.AutoscalerPath()+" is also for "+others.wanting()+
+				", where autoscaling.forecast is still write. Sartor takes the trigger out when nobody wants it any more")
 			return
 		}
 		e.removeTrigger(ctx, t, c, req, wish, rec, &others, base, open, hasOpen, setReason, logger)
@@ -392,7 +400,7 @@ func (e *Engine) readTriggers(
 		hasOpen = true
 		if err := read(ref); err != nil {
 			rec := t.Status.ForecastTrigger
-			proposed := rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerProposed
+			proposed := rec != nil && rec.State == autoscalingv1alpha1.ForecastTriggerProposed && rec.PRNumber == t.Status.PRNumber
 			var why *writer.TargetsError
 			if proposed || !errors.As(err, &why) || (why.Reason != writer.ReasonAutoscalerNotInGit &&
 				why.Reason != writer.ReasonListNotInFile) {
@@ -455,8 +463,13 @@ func (e *Engine) handRemoved(
 			return true
 		}
 		// A merged one that the cluster had too was taken out since then.
-		merged := t.Status.PRState == autoscalingv1alpha1.PRStateMerged && t.Status.PRNumber == rec.PRNumber
-		if hasOpen || merged && wish.LiveHas {
+		// Another open pull request, for example with new sizes, says nothing about that.
+		current := t.Status.PRNumber == rec.PRNumber
+		merged := current && t.Status.PRState == autoscalingv1alpha1.PRStateMerged ||
+			slices.ContainsFunc(t.Status.Changes, func(c autoscalingv1alpha1.ChangeRecord) bool {
+				return c.PRNumber == rec.PRNumber && c.State == provider.StateMerged && SameTarget(c.Target, new(t.TargetIdentity()))
+			})
+		if hasOpen && current || merged && wish.LiveHas {
 			return removed()
 		}
 	}
@@ -497,6 +510,10 @@ func (e *Engine) removeTrigger(
 		return writer.TriggerChange{RemoveFallback: ownFallback(rec, state) || others.wrote(state)}
 	}
 	ours := rec.State == "" && rec.PRNumber != 0 && rec.PRNumber == t.Status.PRNumber
+	proposed := func() {
+		setReason(ReasonRemovalProposed, "The open "+PullRequestWording(&t.Status).Numbered(t.Status.PRNumber)+
+			" takes the trigger out")
+	}
 	switch {
 	case wish.TooOld:
 		setReason(ReasonKedaTooOld, wish.Because)
@@ -505,22 +522,40 @@ func (e *Engine) removeTrigger(
 	}
 	switch {
 	case hasOpen && open.Found:
-		if e.writeTrigger(ctx, t, c, req, wish, change(open), open, true, setReason, logger) && !base.Found && wish.Because == "" {
-			t.Status.ForecastTrigger = nil
+		if e.writeTrigger(ctx, t, c, req, wish, change(open), open, true, setReason, logger) && wish.Because == "" {
+			proposed()
+			if !base.Found {
+				t.Status.ForecastTrigger = nil
+			}
 		}
 	case base.Found && hasOpen && wish.Because != "":
 		// The reason says it already. The open one is the one that takes it out, or an older one.
-	case base.Found && hasOpen && ours:
-		setReason("", "")
+	case base.Found && hasOpen && (ours || removes(t)):
+		proposed()
 	case base.Found && hasOpen:
 		setReason("OpenPullRequest", "The open "+PullRequestWording(&t.Status).Name+" doesn't have the trigger, "+
 			"so taking it out of the base branch would not work through it. Sartor does it after it is merged or closed")
 	case base.Found && ours && e.closedLately(t, c, rec, wish.TooOld, setReason):
 	case base.Found:
-		e.writeTrigger(ctx, t, c, req, wish, change(base), base, false, setReason, logger)
+		if e.writeTrigger(ctx, t, c, req, wish, change(base), base, false, setReason, logger) &&
+			t.Status.ForecastTrigger != nil && wish.Because == "" {
+			proposed()
+		}
+	case wish.LiveHas && wish.Because == "":
+		*rec = autoscalingv1alpha1.ForecastTrigger{ScaledObject: wish.ScaledObject}
+		setReason(ReasonNotDeployed, "Git doesn't have the trigger any more, but the ScaledObject in the cluster still does. "+
+			"It goes when the change is deployed")
 	default:
 		t.Status.ForecastTrigger = nil // So that it can be added again later.
 	}
+}
+
+// removes reports whether the current pull request of t takes the trigger out.
+func removes(t *autoscalingv1alpha1.Tailoring) bool {
+	return slices.ContainsFunc(t.Status.Changes, func(c autoscalingv1alpha1.ChangeRecord) bool {
+		return c.PRNumber == t.Status.PRNumber && c.Trigger != nil && c.Trigger.Action == autoscalingv1alpha1.ChangeTriggerRemoved &&
+			SameTarget(c.Target, new(t.TargetIdentity()))
+	})
 }
 
 // keepTrigger makes sure Git has the trigger with the right address, and the
@@ -834,6 +869,17 @@ func (e *Engine) wishesForTheSameFile(
 		out.wanted = out.wanted || wish.Want == TriggerAdd || wish.Want == TriggerKeep
 	}
 	return out, nil
+}
+
+// wanting names those that want the trigger.
+func (s *sameFile) wanting() string {
+	var names []string
+	for _, u := range s.users {
+		if u.wish.Want == TriggerAdd || u.wish.Want == TriggerKeep {
+			names = append(names, u.target.Namespace+"/"+u.wish.ScaledObject+" of "+u.name())
+		}
+	}
+	return strings.Join(names, " and ")
 }
 
 // agree finds out whether the trigger is right for the others too. The oldest KEDA
