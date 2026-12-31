@@ -45,6 +45,7 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
 	"github.com/sartorproj/sartor/internal/secretref"
@@ -72,7 +73,9 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		switch os.Args[1] {
 		case keysCommand:
-			os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), os.Stdout, os.Stderr))
+			os.Exit(runKeys(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
+		case secretsCommand:
+			os.Exit(runSecrets(ctx, os.Args[2:], newKubeClient, os.Stderr))
 		case clustersCommand:
 			os.Exit(runClusters(ctx, os.Args[2:], os.Getenv(database.URLVariable), newKubeClient, os.Stdout, os.Stderr))
 		case agentCACommand:
@@ -108,6 +111,8 @@ func main() {
 	discover.bind(flag.CommandLine)
 	var webhooks webhookFlags
 	webhooks.bind(flag.CommandLine)
+	var auditing auditFlags
+	auditing.bind(flag.CommandLine)
 
 	opts := zap.Options{
 		Development: true,
@@ -164,6 +169,10 @@ func main() {
 		setupLog.Error(err, "invalid webhook settings")
 		os.Exit(1)
 	}
+	if err := auditing.check(); err != nil {
+		setupLog.Error(err, "invalid audit log settings")
+		os.Exit(1)
+	}
 	var db *database.DB
 	var auditLog *audit.Log
 	var webhookStore *webhook.Store
@@ -178,10 +187,7 @@ func main() {
 		webhookStore = webhook.NewStore(db, webhookSealer, webhookNetworks)
 	}
 	integrations := wireIntegrations(webhookNetworks, db, setupLog)
-	var received *alerts.Alerts
-	if db != nil {
-		received = alerts.New(alerts.Options{DB: db, Integrations: integrations.Set, TargetKinds: targetKinds, Log: setupLog})
-	}
+	received := receivedAlerts(db, integrations.Set, targetKinds)
 	agentServer, err := agentSettings.start(db, ctrl.Log)
 	if err != nil {
 		setupLog.Error(err, "unable to accept agents")
@@ -203,8 +209,11 @@ func main() {
 		sender := webhook.NewSender(webhookStore, version, setupLog)
 		go func() {
 			defer close(databaseDone)
-			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog,
-				recorder.Job(), sender.Job(), received.Job(), received.PlaceJob())
+			atStart := func(ctx context.Context) error {
+				return auditing.start(ctx, db, auditLog, setOptions(flag.CommandLine))
+			}
+			kinds := append(auditing.jobs(os.Stdout), recorder.Job(), sender.Job(), received.Job(), received.PlaceJob())
+			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
 				os.Exit(1)
@@ -219,7 +228,7 @@ func main() {
 	}
 	handler := &swapHandler{}
 	options := handlerOptions{
-		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName,
+		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName, trustedProxies: auditing.trustedProxies,
 		integrations: integrations, alerts: received,
 	}
 	if db != nil {
@@ -283,6 +292,14 @@ func main() {
 	setupLog.Info("server stopped")
 }
 
+// receivedAlerts returns nil without a database.
+func receivedAlerts(db *database.DB, integrations *integration.Set, kinds *targetkind.Registry) *alerts.Alerts {
+	if db == nil {
+		return nil
+	}
+	return alerts.New(alerts.Options{DB: db, Integrations: integrations, TargetKinds: kinds, Log: setupLog})
+}
+
 // tailoringsOf returns what lists the Tailorings that a controller analyzes. analyses,
 // which keeps the history of the others itself, can be nil.
 func tailoringsOf(own store.Store, analyses *fleet.Fleet) history.Lister {
@@ -340,7 +357,9 @@ type handlerOptions struct {
 	// fleet is nil unless the clusters with an agent are analyzed here.
 	fleet       *fleet.Fleet
 	corsOrigins []string
-	enableMCP   bool
+	// trustedProxies are in front of the server.
+	trustedProxies int
+	enableMCP      bool
 	// mcpWrites adds apply_recommendations, if mcpWritesAllowed.
 	mcpWrites *service.ApplyOptions
 }
@@ -412,7 +431,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
-		Integrations: opts.integrations, Alerts: opts.alerts,
+		Integrations: opts.integrations, Alerts: opts.alerts, SecretKeys: len(opts.apiKeys) > 0,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)
@@ -421,23 +440,29 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
 	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil}
+	if opts.audit != nil {
+		keys.Refused = opts.audit.Refused
+	}
 	if opts.fleet != nil {
 		keys.ByCluster = mcpPath
 	}
-	return api.WrapHandler(mux, keys, opts.corsOrigins)
+	return api.RequestMiddleware(opts.trustedProxies, api.WrapHandler(mux, keys, opts.corsOrigins))
 }
 
 // useDatabase waits until the database is ready, and then does the jobs until ctx
-// ends. None of them waits for another one. Agents can connect from then on.
+// ends. None of them waits for another one. atStart goes first, and agents can connect after it.
 func useDatabase(
 	ctx context.Context, db *database.DB, auditLog *audit.Log, agents *agentServer, analyses *fleet.Fleet, log logr.Logger,
-	kinds ...jobs.Kind,
+	atStart func(context.Context) error, kinds ...jobs.Kind,
 ) error {
 	if err := db.Prepare(ctx, log); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
+	}
+	if err := atStart(ctx); err != nil && ctx.Err() == nil {
+		log.Error(err, "Could not save the settings of the audit log")
 	}
 	if agents != nil {
 		agents.run(ctx)

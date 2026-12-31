@@ -22,14 +22,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/scan"
-	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
 )
 
 func (h *handler) GetDiscovery(ctx context.Context, r GetDiscoveryRequestObject) (GetDiscoveryResponseObject, error) {
-	allowed, err := clustersOf(ctx, r.Params.Cluster)
+	scope, err := scopeOf(ctx, r.Params.Cluster, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -37,20 +37,23 @@ func (h *handler) GetDiscovery(ctx context.Context, r GetDiscoveryRequestObject)
 	if err != nil {
 		return nil, err
 	}
-	scans, off, err := h.discoveries(ctx)
+	scans, off, err := h.discoveries(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
 	out := GetDiscovery200JSONResponse{Items: []ClusterDiscovery{}}
 	for _, c := range clusters {
-		if len(allowed) > 0 && !slices.Contains(allowed, c.Name) {
+		if !scope.Some(c.Name) {
 			continue
 		}
 		item := ClusterDiscovery{Cluster: c.Name}
 		d, scanned := scans[c.Name]
 		switch {
 		case scanned:
-			describe(&item, d)
+			describe(&item, d, h.partOf(c.Name, readable(ctx), d.Report))
+			if !readable(ctx).Includes(c.Name, "") && item.Message != nil {
+				item.Message = optional("The last scan of the cluster failed")
+			}
 		case off != "":
 			item.State, item.Message = DiscoveryOff, &off
 		case c.Agent == nil:
@@ -60,33 +63,57 @@ func (h *handler) GetDiscovery(ctx context.Context, r GetDiscoveryRequestObject)
 		default:
 			item.State = DiscoveryPending
 		}
-		if auth.CallerOf(ctx).Clusters != nil {
+		if !readable(ctx).All() {
 			item.Gpu = nil
+			if d.Report != nil {
+				item.Coverage = coverageOfScan(h.partOf(c.Name, scope, d.Report))
+			}
 		}
 		out.Items = append(out.Items, item)
 	}
 	return out, nil
 }
 
-// discoveries returns the scans of each cluster that has some, or why there are none.
-func (h *handler) discoveries(ctx context.Context) (scans map[string]service.Discovery, off string, err error) {
+func coverageOfScan(report *scan.Report) *service.Coverage {
+	namespaces := map[string]bool{}
+	for i := range report.Workloads {
+		namespaces[report.Workloads[i].Namespace] = true
+	}
+	for i := range report.Skipped {
+		namespaces[report.Skipped[i].Namespace] = true
+	}
+	return &service.Coverage{Clusters: 1, Namespaces: len(namespaces)}
+}
+
+// discoveries returns the scans of each cluster in scope that has some, or why there are none.
+func (h *handler) discoveries(ctx context.Context, scope access.Scope) (scans map[string]service.Discovery, off string, err error) {
 	own, err := h.Service.Discovery()
 	if err != nil {
 		return nil, err.Error(), nil
 	}
 	if h.Fleet != nil {
-		if scans, err = h.Fleet.Discoveries(ctx); err != nil {
+		if scans, err = h.Fleet.Discoveries(ctx, scope); err != nil {
 			return nil, "", err
 		}
 	}
 	if scans == nil {
 		scans = map[string]service.Discovery{}
 	}
-	scans[h.Cluster] = own
+	if scope.Some(h.Cluster) {
+		scans[h.Cluster] = own
+	}
 	return scans, "", nil
 }
 
-func describe(out *ClusterDiscovery, d service.Discovery) {
+// partOf returns the part of the report on a cluster that is in scope.
+func (h *handler) partOf(cluster string, scope access.Scope, report *scan.Report) *scan.Report {
+	if report == nil || scope.Includes(cluster, "") {
+		return report
+	}
+	return report.Within(func(namespace string) bool { return scope.Includes(cluster, namespace) })
+}
+
+func describe(out *ClusterDiscovery, d service.Discovery, report *scan.Report) {
 	if d.Report == nil && d.FailedAt.IsZero() {
 		out.State = DiscoveryPending
 		return
@@ -94,7 +121,6 @@ func describe(out *ClusterDiscovery, d service.Discovery) {
 	if !d.FailedAt.IsZero() {
 		out.Message, out.FailedAt = &d.Error, utc(d.FailedAt)
 	}
-	report := d.Report
 	if report == nil {
 		out.State = DiscoveryFailed
 		return
@@ -110,23 +136,28 @@ func describe(out *ClusterDiscovery, d service.Discovery) {
 	}
 }
 
-// lastScans returns the last report on each of the asked clusters that has one.
-func (h *handler) lastScans(ctx context.Context, clusters *[]string) (map[string]*scan.Report, error) {
-	allowed, err := clustersOf(ctx, clusters)
+// lastScans returns the last report on each of the asked clusters that has one, and tells
+// which of its workloads are asked for.
+func (h *handler) lastScans(ctx context.Context, clusters, namespaces, kinds *[]string) (map[string]*scan.Report, func(history.Workload) bool, error) {
+	scope, err := scopeOf(ctx, clusters, namespaces)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	scans, _, err := h.discoveries(ctx)
+	scans, _, err := h.discoveries(ctx, scope)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	reports := map[string]*scan.Report{}
 	for name, d := range scans {
-		if d.Report != nil && (len(allowed) == 0 || slices.Contains(allowed, name)) {
+		if d.Report != nil {
 			reports[name] = d.Report
 		}
 	}
-	return reports, nil
+	wanted := value(kinds, nil)
+	return reports, func(w history.Workload) bool {
+		return inScope(scope, w) &&
+			(len(wanted) == 0 || slices.ContainsFunc(wanted, func(kind string) bool { return parseKind(kind).matches(w) }))
+	}, nil
 }
 
 // workloadOfScan identifies a workload of a scan, which leaves out the group apps.
@@ -134,14 +165,6 @@ func workloadOfScan(cluster, namespace, group, kind, name, component string) his
 	return history.Workload{
 		Cluster: cluster, Namespace: namespace, Group: cmp.Or(group, "apps"), Kind: kind, Name: name, Component: component,
 	}
-}
-
-func matchesPlace(w history.Workload, namespaces, kinds *[]string) bool {
-	if wanted := value(namespaces, nil); len(wanted) > 0 && !slices.Contains(wanted, w.Namespace) {
-		return false
-	}
-	wanted := value(kinds, nil)
-	return len(wanted) == 0 || slices.ContainsFunc(wanted, func(kind string) bool { return parseKind(kind).matches(w) })
 }
 
 type scannedRow struct {
@@ -163,11 +186,11 @@ func (h *handler) ListDiscoveredWorkloads(ctx context.Context, r ListDiscoveredW
 	if err != nil {
 		return nil, err
 	}
-	reports, err := h.lastScans(ctx, p.Cluster)
+	reports, asked, err := h.lastScans(ctx, p.Cluster, p.Namespace, p.Kind)
 	if err != nil {
 		return nil, err
 	}
-	items, err := h.tailorings(ctx)
+	items, err := h.tailorings(ctx, readable(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +208,7 @@ func (h *handler) ListDiscoveredWorkloads(ctx context.Context, r ListDiscoveredW
 			found := &report.Workloads[i]
 			w := workloadOfScan(cluster, found.Namespace, found.Group, found.Kind, found.Name, found.Component)
 			ref, managed := tailorings[w]
-			if !matchesPlace(w, p.Namespace, p.Kind) || !strings.Contains(strings.ToLower(w.Name), search) ||
+			if !asked(w) || !strings.Contains(strings.ToLower(w.Name), search) ||
 				(p.Managed != nil && *p.Managed != managed) {
 				continue
 			}
@@ -262,7 +285,7 @@ func (h *handler) ListSkippedWorkloads(ctx context.Context, r ListSkippedWorkloa
 	if err != nil {
 		return nil, err
 	}
-	reports, err := h.lastScans(ctx, p.Cluster)
+	reports, asked, err := h.lastScans(ctx, p.Cluster, p.Namespace, p.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +298,7 @@ func (h *handler) ListSkippedWorkloads(ctx context.Context, r ListSkippedWorkloa
 	for cluster, report := range reports {
 		for _, s := range report.Skipped {
 			w := workloadOfScan(cluster, s.Namespace, s.Group, s.Kind, s.Name, s.Component)
-			if matchesPlace(w, p.Namespace, p.Kind) {
+			if asked(w) {
 				rows = append(rows, skipped{w, s})
 			}
 		}

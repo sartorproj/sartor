@@ -565,7 +565,7 @@ func TestList(t *testing.T) {
 	assert.Equal(t, []string{"east", "west", ""}, names(all, Filter{}))
 	assert.Equal(t, []string{"west"}, names(visible.Exactly([]string{"west"}), Filter{}))
 	assert.Empty(t, names(visible.Exactly(nil), Filter{}))
-	assert.Equal(t, []string{"west"}, names(all, Filter{Clusters: []string{"west"}}))
+	assert.Equal(t, []string{"west"}, names(all.Narrow([]string{"west"}, nil), Filter{}))
 	assert.Empty(t, names(all, Filter{Kind: "Deployment"}))
 	assert.Empty(t, names(all, Filter{States: []string{"lost"}}))
 	before := time.Now().Add(-90 * time.Minute)

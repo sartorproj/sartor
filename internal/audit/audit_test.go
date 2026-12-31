@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
@@ -68,7 +69,7 @@ func TestOperation(t *testing.T) {
 	cancel() // The client doesn't wait for the answer.
 	operation.End(gone, "it broke", map[string]any{"b": []string{"x"}})
 
-	events := eventsOf(t, l, Query{})
+	events := eventsOf(t, l, Query{Scope: access.Everything()})
 	require.Len(t, events, 2)
 	end, start := events[0], events[1]
 	assert.Equal(t, Started, start.Result)
@@ -114,7 +115,7 @@ func TestLog_DatabaseAway(t *testing.T) {
 	l.waiting = append(l.waiting, Event{ID: "evt_bad", Action: ArgoCDSync, Result: "refused by the database"})
 	l.Run(ctx) // The server stops. It also saves what still waits.
 	require.Eventually(t, func() bool { l.flush(t.Context()); return len(l.waiting) == 0 }, 10*time.Second, 10*time.Millisecond)
-	events := eventsOf(t, l, Query{})
+	events := eventsOf(t, l, Query{Scope: access.Everything()})
 	require.Len(t, events, 3)
 	assert.Equal(t, somebody, events[0].Actor)
 	assert.Equal(t, events[2].OperationID, events[1].OperationID)
@@ -143,13 +144,13 @@ func TestLog_Events(t *testing.T) {
 		q    Query
 		want []string
 	}{
-		"all":           {Query{}, []string{"4", "2", "3", "1"}},
-		"one cluster":   {Query{Clusters: []string{"a"}}, []string{"2", "1"}},
-		"empty cluster": {Query{Clusters: []string{""}}, nil},
-		"no cluster":    {Query{Clusters: []string{}}, nil},
-		"action":        {Query{Action: "argocd.sync"}, []string{"2"}},
-		"group":         {Query{Action: "change.*", Clusters: []string{"a", "b"}}, []string{"3", "1"}},
-		"no pattern":    {Query{Action: "change%"}, nil},
+		"all":           {Query{Scope: access.Everything()}, []string{"4", "2", "3", "1"}},
+		"one cluster":   {Query{Scope: access.Exactly([]string{"a"})}, []string{"2", "1"}},
+		"empty cluster": {Query{Scope: access.Exactly([]string{""})}, nil},
+		"no cluster":    {Query{Scope: access.Exactly([]string{})}, nil},
+		"action":        {Query{Scope: access.Everything(), Action: "argocd.sync"}, []string{"2"}},
+		"group":         {Query{Scope: access.Exactly([]string{"a", "b"}), Action: "change.*"}, []string{"3", "1"}},
+		"no pattern":    {Query{Scope: access.Everything(), Action: "change%"}, nil},
 	} {
 		assert.Equal(t, test.want, ids(eventsOf(t, l, test.q)), name)
 		var paged []string
@@ -182,7 +183,7 @@ func TestRecord_CleansWhatItIsGiven(t *testing.T) {
 	})
 	record(t, db, Event{Action: ArgoCDSync, Details: map[string]any{"big": strings.Repeat("x", maxDetails)}})
 	record(t, db, Event{Action: ArgoCDSync, Details: map[string]any{"channel": make(chan int)}})
-	events := eventsOf(t, l, Query{})
+	events := eventsOf(t, l, Query{Scope: access.Everything()})
 	require.Len(t, events, 3)
 	encoded, err := json.Marshal(events)
 	require.NoError(t, err)

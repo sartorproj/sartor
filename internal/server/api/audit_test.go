@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -44,7 +45,7 @@ func TestAudit_Apply(t *testing.T) {
 	db := databasetest.Connect(t, proxy.URL)
 	log := audit.NewLog(db, "home", logr.Discard())
 	keys := apikey.NewStore(db)
-	token, key, err := keys.Create(t.Context(), apikey.Key{Name: "bot", Role: apikey.Operator, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
+	token, key, err := keys.Create(t.Context(), apikey.Key{Name: "bot", Role: access.Operator, CreatedBy: actor.Actor{Kind: actor.System}}, time.Hour)
 	require.NoError(t, err)
 
 	env := newRecEnv(t, recFleet()...)
@@ -66,14 +67,14 @@ func TestAudit_Apply(t *testing.T) {
 	applied := apply(token, "web", recClusterA)
 	require.Len(t, applied.Workloads, 1)
 	require.Equal(t, service.ResultApplied, applied.Workloads[0].Result, applied.Workloads[0].Message)
-	events, err := log.Events(t.Context(), audit.Query{Action: string(audit.RecommendationApply), Limit: 10})
+	events, err := log.Events(t.Context(), audit.Query{Scope: access.Everything(), Action: string(audit.RecommendationApply), Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, events, 2)
 	done, started := events[0], events[1]
 	assert.Equal(t, audit.Started, started.Result)
 	assert.Equal(t, audit.Succeeded, done.Result)
 	assert.Equal(t, started.OperationID, done.OperationID)
-	assert.Equal(t, actor.Actor{Kind: actor.APIKey, ID: key.ID, Name: "bot", CredentialID: key.ID, Origin: actor.OriginMCP}, done.Actor)
+	assert.Equal(t, actor.Actor{Kind: actor.APIKey, ID: key.ID, Name: "bot", CredentialID: key.ID, Origin: actor.OriginMCP, Client: "test v0"}, done.Actor)
 	assert.Equal(t, recClusterA, done.Object.Cluster)
 	assert.Equal(t, "web", done.Object.Name)
 	assert.NotEmpty(t, done.Details["pullRequest"])
@@ -125,7 +126,7 @@ func TestAudit_ArgoCD(t *testing.T) {
 		}
 	}
 	same()
-	events, err := log.Events(t.Context(), audit.Query{Limit: 10})
+	events, err := log.Events(t.Context(), audit.Query{Scope: access.Everything(), Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, events, 3)
 	assert.Equal(t, audit.Failed, events[0].Result)

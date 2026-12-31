@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -50,7 +51,13 @@ const (
 	// DiscoveryRetry is the time to the next scan after a failed one, unless
 	// the interval is shorter.
 	DiscoveryRetry = MinDiscoveryInterval
+	// AtelierRetry is the time until discovery looks for a missing Atelier again. When
+	// everything is installed at once, it is created last.
+	AtelierRetry = 15 * time.Second
 )
+
+// errNoAtelier is why a scan failed that can work as soon as somebody creates one.
+var errNoAtelier = errors.New("there is no Atelier")
 
 // DiscoveryOptions configure StartDiscovery.
 type DiscoveryOptions struct {
@@ -82,15 +89,25 @@ type discovery struct {
 }
 
 // StartDiscovery scans the workloads of the cluster now and every
-// opts.Interval until ctx ends, sooner after a failed scan. It only reads.
+// opts.Interval until ctx ends, sooner after a failed scan, and as soon as there is an
+// Atelier if it was missing. It only reads.
 // Call it before the service answers requests.
 func (s *Service) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
 	s.discovery = &discovery{opts: opts}
+	s.startDiscovery(ctx, AtelierRetry)
+}
+
+func (s *Service) startDiscovery(ctx context.Context, atelierRetry time.Duration) {
+	opts := s.discovery.opts
 	go func() {
 		for {
 			wait := opts.Interval
 			if err := s.discover(ctx); err != nil {
 				wait = min(DiscoveryRetry, opts.Interval)
+				if errors.Is(err, errNoAtelier) {
+					s.waitForAtelier(ctx, atelierRetry, wait)
+					continue
+				}
 			}
 			select {
 			case <-ctx.Done():
@@ -99,6 +116,23 @@ func (s *Service) StartDiscovery(ctx context.Context, opts DiscoveryOptions) {
 			}
 		}
 	}()
+}
+
+// waitForAtelier returns when there is an Atelier, and at the latest after limit. It doesn't
+// scan in between, because without one a scan searches the whole cluster for metrics.
+func (s *Service) waitForAtelier(ctx context.Context, period, limit time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(period):
+		}
+		if _, err := s.Atelier(ctx); err == nil {
+			return
+		}
+	}
 }
 
 // discover runs one scan. When it fails, the report of the one before stays.
@@ -148,12 +182,14 @@ func (s *Service) scanCluster(ctx context.Context, opts DiscoveryOptions) (*scan
 			return prometheus.NewClient(prometheus.Config{URL: s.ClusterURL(), GETOnly: true})
 		})
 		if err != nil {
-			return nil, fmt.Errorf("there is no Atelier and %w", err)
+			return nil, fmt.Errorf("%w and %w", errNoAtelier, err)
 		}
 		src = found
 		scanOpts.MetricsCluster = ""
 		scanOpts.MetricsSource = "service " + svc.String()
 		prices.Note = "there is no Atelier with spec.pricing to get cost figures from"
+	case meta.IsNoMatchError(err): // Its CRD is missing too.
+		return nil, fmt.Errorf("%w: %w", errNoAtelier, err)
 	case err != nil:
 		return nil, fmt.Errorf("read the Atelier: %w", err)
 	default:

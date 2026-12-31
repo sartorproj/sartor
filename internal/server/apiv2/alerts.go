@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/alerts"
 	"github.com/sartorproj/sartor/internal/server/auth"
 )
@@ -42,10 +43,11 @@ func (h *handler) ListAlerts(ctx context.Context, r ListAlertsRequestObject) (Li
 	if err != nil {
 		return nil, err
 	}
-	if f.Clusters, err = clustersOf(ctx, p.Cluster); err != nil {
+	scope, err := scopeOf(ctx, p.Cluster, nil)
+	if err != nil {
 		return nil, err
 	}
-	all, total, err := h.Alerts.List(ctx, visibleTo(auth.CallerOf(ctx)), f)
+	all, total, err := h.Alerts.List(ctx, scope, f)
 	if err != nil {
 		return nil, err
 	}
@@ -64,8 +66,7 @@ func (h *handler) GetAlert(ctx context.Context, r GetAlertRequestObject) (GetAle
 	if h.Alerts == nil {
 		return nil, needsDatabase("Alerts")
 	}
-	caller := auth.CallerOf(ctx)
-	d, err := h.Alerts.Get(ctx, visibleTo(caller), r.Alert)
+	d, err := h.Alerts.Get(ctx, permitted(ctx), r.Alert)
 	if errors.Is(err, alerts.ErrNotFound) {
 		return nil, notFound("There is no such alert, or this API key can't see it")
 	}
@@ -89,7 +90,7 @@ func (h *handler) GetAlert(ctx context.Context, r GetAlertRequestObject) (GetAle
 			StartsAt: utcOf(s.StartsAt), EndsAt: utcOf(s.EndsAt), LastSeenAt: s.LastSeenAt.UTC(), SeenCount: s.SeenCount,
 		})
 	}
-	admin := caller.May(auth.Administer, auth.Object{Cluster: d.Cluster})
+	admin := auth.CallerOf(ctx).May(access.Administer, auth.Object{Cluster: d.Cluster, Namespace: d.Namespace})
 	for _, m := range d.Messages {
 		message := AlertMessage{Integration: m.Integration, Destination: optional(m.Destination), State: MessageState(m.State), At: m.At.UTC()}
 		if admin {
@@ -112,7 +113,7 @@ func (h *handler) ListIncidents(ctx context.Context, r ListIncidentsRequestObjec
 	if err != nil {
 		return nil, err
 	}
-	all, total, err := h.Alerts.Incidents(ctx, visibleTo(auth.CallerOf(ctx)), f)
+	all, total, err := h.Alerts.Incidents(ctx, permitted(ctx), f)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +132,7 @@ func (h *handler) GetIncident(ctx context.Context, r GetIncidentRequestObject) (
 	if h.Alerts == nil {
 		return nil, needsDatabase("Incidents")
 	}
-	i, err := h.Alerts.Incident(ctx, visibleTo(auth.CallerOf(ctx)), r.Incident)
+	i, err := h.Alerts.Incident(ctx, permitted(ctx), r.Incident)
 	if errors.Is(err, alerts.ErrNotFound) {
 		return nil, notFound("There is no such incident, or this API key can't see it")
 	}
