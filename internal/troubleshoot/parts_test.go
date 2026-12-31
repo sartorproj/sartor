@@ -276,4 +276,29 @@ func TestSources(t *testing.T) {
 	require.NoError(t, err, "the metrics don't call the cluster of the server by its name")
 	assert.NotNil(t, src)
 	assert.Empty(t, label)
+
+	db.Close()
+	_, err = o.Tailorings(t.Context())
+	require.Error(t, err)
+	_, _, err = o.Metrics(t.Context(), "east", nil)
+	require.Error(t, err)
+	gone := store.InCluster(*tailoringOf("gone", false), "home")
+	_, _, err = Sources{Service: own, Cluster: "home"}.Options(Options{}).Metrics(t.Context(), "home", &gone)
+	require.Error(t, err, "it was deleted meanwhile")
+}
+
+func TestStorm_LastWords(t *testing.T) {
+	assert.Equal(t, "The alert in the summary doesn't fire any more", (&storm{total: 1}).lastTitle())
+	assert.Equal(t, "The alert in the summary still fires", (&storm{total: 1, firing: 1}).lastTitle())
+	assert.Equal(t, "over", (&heldAlert{state: "resolved"}).ending())
+	assert.Equal(t, "2 more: 2 still firing", (&storm{total: 4, firing: 3, lost: 1}).others([]heldAlert{{state: stateFiring}, {state: stateLost}}))
+}
+
+func TestMessageKey(t *testing.T) {
+	long := Destination{Integration: "threads", Channel: strings.Repeat("#", 200)}
+	key := messageKey("alert/a", long)
+	assert.Less(t, len(key), 100)
+	assert.Equal(t, key, messageKey("alert/a", long))
+	long.Channel += "x"
+	assert.NotEqual(t, key, messageKey("alert/a", long))
 }

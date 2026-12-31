@@ -61,6 +61,10 @@ const (
 // the end of a longer one.
 const spare = 2
 
+// shortlyBefore is how long before the start a log is read again if there was too much in
+// it to get there.
+const shortlyBefore = 2 * time.Minute
+
 // Reader reads logs of pods.
 type Reader struct {
 	client     kubernetes.Interface
@@ -181,7 +185,8 @@ func (r *Reader) read(ctx context.Context, q *agentv1.PodLogsQuery, now time.Tim
 	case len(validation.IsDNS1123Label(q.GetNamespace())) > 0, len(validation.IsDNS1123Subdomain(q.GetPod())) > 0,
 		len(validation.IsDNS1123Label(q.GetContainer())) > 0, q.GetSince() == nil, !since.Before(until),
 		until.Sub(since) > integration.MaxLogTime, now.Sub(since) > maxAge,
-		q.GetMaxLines() <= 0, q.GetMaxBytes() <= 0:
+		q.GetMaxLines() <= 0, q.GetMaxBytes() <= 0,
+		q.GetStart() != nil && (q.GetStart().AsTime().Before(since) || q.GetStart().AsTime().After(until)):
 		return nil, errInvalid
 	case len(r.namespaces) > 0 && !slices.Contains(r.namespaces, q.GetNamespace()):
 		return nil, errDisabled
@@ -206,23 +211,62 @@ func (r *Reader) read(ctx context.Context, q *agentv1.PodLogsQuery, now time.Tim
 		options.TailLines = &lines
 		until = now.Add(maxTime + time.Minute) // The clock of the node can be ahead.
 	}
-	stream, err := r.client.CoreV1().Pods(q.GetNamespace()).GetLogs(q.GetPod(), options).Stream(ctx)
-	if err != nil {
-		return nil, reasonOf(err)
-	}
-	defer func() { _ = stream.Close() }()
-	t, err := readTail(ctx, stream, since.Truncate(time.Second), until, int(lines))
-	if errors.Is(err, errNoLog) {
-		return nil, errNotFound
-	}
+	t, err := r.tail(ctx, q, options, until, int(lines))
 	if err != nil {
 		return nil, err
+	}
+	beforeStart := false
+	if start := q.GetStart().AsTime(); q.GetStart() != nil && t.endsBefore(start) {
+		t, beforeStart = r.closer(ctx, q, options, t, start, until, int(lines))
 	}
 	if recent && t.parts >= int(lines) && len(t.lines) > 0 {
 		// Kubernetes counts the parts of a long line, so the first one can be the end of one.
 		t.lines, t.more = t.lines[1:], true
 	}
-	return t.clean(ctx, maxLines, min(int(q.GetMaxBytes()), integration.MaxLogBytes))
+	out, err := t.clean(ctx, maxLines, min(int(q.GetMaxBytes()), integration.MaxLogBytes))
+	if err != nil {
+		return nil, err
+	}
+	out.BeforeStart = beforeStart
+	return out, nil
+}
+
+// tail asks Kubernetes for a log, and returns its last lines up to until.
+func (r *Reader) tail(ctx context.Context, q *agentv1.PodLogsQuery, options *corev1.PodLogOptions, until time.Time, lines int) (*tail, error) {
+	stream, err := r.client.CoreV1().Pods(q.GetNamespace()).GetLogs(q.GetPod(), options).Stream(ctx)
+	if err != nil {
+		return nil, reasonOf(err)
+	}
+	defer func() { _ = stream.Close() }()
+	t, err := readTail(ctx, stream, options.SinceTime.Truncate(time.Second), until, lines)
+	if errors.Is(err, errNoLog) {
+		return nil, errNotFound
+	}
+	return t, err
+}
+
+// closer reads a log again from shortly before start, because first, what was read of it
+// from an earlier time on, ends before that. It returns first if that brings nothing, and
+// whether what it returns still ends before start.
+func (r *Reader) closer(ctx context.Context, q *agentv1.PodLogsQuery, options *corev1.PodLogOptions, first *tail, start, until time.Time, lines int) (*tail, bool) {
+	since := start.Add(-shortlyBefore)
+	if !since.After(options.SinceTime.Time) || !r.limiter.Allow() {
+		return first, true
+	}
+	if end, ok := ctx.Deadline(); ok {
+		// The rest of the time is for cleaning, at least what is there already.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end.Add(-time.Until(end)/2))
+		defer cancel()
+	}
+	again := options.DeepCopy()
+	again.SinceTime = &metav1.Time{Time: since}
+	t, err := r.tail(ctx, q, again, until, lines)
+	if err != nil || len(t.lines) == 0 {
+		return first, true // What came after first isn't known.
+	}
+	t.more = true
+	return t, t.endsBefore(start)
 }
 
 // reasonOf says in own words why Kubernetes sent no log.

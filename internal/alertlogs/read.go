@@ -62,7 +62,7 @@ var (
 	// reasonForbidden is about the Role in the cluster.
 	reasonForbidden = &reason{NotAllowed, "the agent has no permission to read logs in this namespace", true, 10 * time.Minute, patient}
 	reasonGone      = &reason{Gone, "the pod or the container isn't there any more", false, 0, 0}
-	reasonWaiting   = &reason{Ready, "the container hasn't started, so it has no log", false, 10 * time.Minute, patient}
+	reasonWaiting   = &reason{Partial, "the container hasn't started, so it has no log", false, 10 * time.Minute, patient}
 	reasonSlow      = &reason{Unavailable, "Kubernetes didn't send the log in time", false, time.Minute, soon}
 	reasonFailed    = &reason{Unavailable, "Kubernetes didn't send the log", false, time.Minute, soon}
 	reasonOften     = &reason{Unavailable, "the agent was asked for too many logs in a short time", true, time.Minute, soon}
@@ -208,6 +208,7 @@ func (r *reading) logs(ctx context.Context, n name, lines, size int) (Item, erro
 	logs, err := r.Agents.PodLogs(ctx, r.a.Cluster, r.background, &agentv1.PodLogsQuery{
 		Namespace: r.a.Namespace, Pod: n.pod, Container: n.container, Previous: n.previous,
 		Since: timestamppb.New(r.a.started.Add(-before)), Until: timestamppb.New(r.a.started.Add(after)),
+		Start:    timestamppb.New(r.a.started),
 		MaxLines: int32(max(lines, 1)), MaxBytes: int32(max(size, 1)), //nolint:gosec // They are small.
 	})
 	if err != nil {
@@ -252,7 +253,7 @@ func (r *reading) ask(ctx context.Context, n name, parts int) *reason {
 		r.keep(i)
 		return nil
 	}
-	if len(i.Lines) == 0 {
+	if len(i.Lines) == 0 && !i.BeforeStart {
 		return nil // It ended before this time.
 	}
 	r.keep(i)
@@ -286,7 +287,7 @@ func (r *reading) ask(ctx context.Context, n name, parts int) *reason {
 func (r *reading) extend(ctx context.Context) {
 	var cut []int
 	for n, i := range r.items {
-		if i.Truncated && r.fresh[i.name()] {
+		if i.Truncated && !i.BeforeStart && r.fresh[i.name()] {
 			cut = append(cut, n)
 		}
 	}
@@ -300,8 +301,8 @@ func (r *reading) extend(ctx context.Context) {
 		if err != nil {
 			break // What is there is enough.
 		}
-		if len(longer.Lines) < len(i.Lines) || longer.first().After(i.first()) {
-			continue // It has been restarted since.
+		if len(longer.Lines) < len(i.Lines) || longer.first().After(i.first()) || longer.BeforeStart {
+			continue // It has been restarted since, or couldn't be read as far.
 		}
 		r.lines, r.size = r.lines+len(i.Lines)-len(longer.Lines), r.size+i.size()-longer.size()
 		*i = longer
@@ -311,7 +312,7 @@ func (r *reading) extend(ctx context.Context) {
 func itemOf(n name, logs *agentv1.PodLogs, now time.Time) Item {
 	i := Item{
 		Pod: n.pod, Container: n.container, Previous: n.previous, Source: sourceAgent, Lines: []Line{},
-		Truncated: logs.GetTruncated(), Redacted: int(logs.GetRedacted()), ReadAt: now,
+		Truncated: logs.GetTruncated(), Redacted: int(logs.GetRedacted()), BeforeStart: logs.GetBeforeStart(), ReadAt: now,
 	}
 	for _, l := range logs.GetLines() {
 		line := Line{Text: l.GetText()}
@@ -357,11 +358,11 @@ func (n name) String() string {
 // outcome says in one status and message what is there and what isn't.
 func (r *result) outcome() outcome {
 	if r.why != "" {
-		return outcome{NotSupported, r.why}
+		return outcome{Status: NotSupported, Message: r.why}
 	}
 	var parts []string
 	var worst *reason
-	incomplete := len(r.more) > 0
+	incomplete := len(r.more) > 0 || len(r.problems) > 0
 	names := map[*reason][]string{}
 	var order []*reason
 	for _, p := range r.problems {
@@ -369,9 +370,6 @@ func (r *result) outcome() outcome {
 			order = append(order, p.reason)
 		}
 		names[p.reason] = append(names[p.reason], p.String())
-		if p.reason != reasonWaiting {
-			incomplete = true
-		}
 		if worst == nil || rank(p.reason) > rank(worst) {
 			worst = p.reason
 		}
@@ -383,11 +381,19 @@ func (r *result) outcome() outcome {
 		}
 		parts = append(parts, fmt.Sprintf("Not read: %s. The reason: %s", list(names[reason]), reason.text))
 	}
-	var silent []string
+	var silent, early []string
+	var beforeStart []storedName
 	for _, i := range r.items {
-		if len(i.Lines) == 0 {
+		switch {
+		case i.BeforeStart:
+			early, beforeStart = append(early, i.name().String()), append(beforeStart, i.name().stored())
+		case len(i.Lines) == 0:
 			silent = append(silent, i.name().String())
 		}
+	}
+	if len(early) > 0 {
+		incomplete = true
+		parts = append(parts, "Too much in the log to read up to the start of the alert, so all lines are from before it: "+list(early))
 	}
 	if len(silent) > 0 {
 		parts = append(parts, "Wrote nothing in this time: "+list(silent))
@@ -395,7 +401,7 @@ func (r *result) outcome() outcome {
 	if len(r.waiting) > 0 {
 		parts = append(parts, "Not started again after its last restart: "+list(r.waiting))
 	}
-	o := outcome{Status: Ready, Message: strings.Join(append(parts, r.more...), ". ")}
+	o := outcome{Status: Ready, Message: strings.Join(append(parts, r.more...), ". "), BeforeStart: beforeStart}
 	switch {
 	case len(r.items) == 0 && worst != nil:
 		o.Status = worst.status
@@ -408,7 +414,7 @@ func (r *result) outcome() outcome {
 // rank says which reason counts when nothing was read. One that somebody can do something
 // about is more important than that a pod is gone.
 func rank(r *reason) int {
-	return slices.Index([]Status{Partial, Ready, Gone, NotSupported, Unavailable, AgentTooOld, NotAllowed, Off}, r.status)
+	return slices.Index([]Status{Partial, Gone, NotSupported, Unavailable, AgentTooOld, NotAllowed, Off}, r.status)
 }
 
 func sentence(text string) string { return strings.ToUpper(text[:1]) + text[1:] }

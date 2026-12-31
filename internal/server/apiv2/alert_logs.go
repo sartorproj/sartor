@@ -66,7 +66,7 @@ func (h *handler) GetAlertLogs(ctx context.Context, r GetAlertLogsRequestObject)
 	for _, i := range logs.Items {
 		item := ContainerLogs{
 			Pod: i.Pod, Container: i.Container, Previous: i.Previous, Source: i.Source, Lines: []ContainerLogLine{},
-			Truncated: i.Truncated, Redacted: i.Redacted, ReadAt: i.ReadAt.UTC(),
+			Truncated: i.Truncated, BeforeStart: optional(i.BeforeStart), Redacted: i.Redacted, ReadAt: i.ReadAt.UTC(),
 		}
 		if !i.ExpiresAt.IsZero() {
 			item.ExpiresAt = new(i.ExpiresAt.UTC())

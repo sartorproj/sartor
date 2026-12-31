@@ -40,7 +40,11 @@ import (
 )
 
 // logAgent has the same line for every container.
-type logAgent struct{ asked int }
+type logAgent struct {
+	asked int
+	// early lets all lines be from before the start of the alert.
+	early bool
+}
 
 func (*logAgent) Connected(string) []string { return []string{"shop"} }
 
@@ -49,7 +53,7 @@ func (a *logAgent) PodLogs(_ context.Context, _ string, _ bool, q *agentv1.PodLo
 	if q.GetPrevious() {
 		return &agentv1.PodLogs{}, nil
 	}
-	return &agentv1.PodLogs{Lines: []*agentv1.PodLogLine{{Text: "S3cret"}}, Redacted: 2}, nil
+	return &agentv1.PodLogs{Lines: []*agentv1.PodLogLine{{Text: "S3cret"}}, Redacted: 2, Truncated: a.early, BeforeStart: a.early}, nil
 }
 
 func TestAlertLogs(t *testing.T) {
@@ -114,10 +118,24 @@ func TestAlertLogs(t *testing.T) {
 
 // TestAlertEvidence_Logs checks that the evidence says whether there are logs, and never what is in them.
 func TestAlertEvidence_Logs(t *testing.T) {
+	t.Run("all", func(t *testing.T) {
+		logs := evidenceOfLogs(t, &logAgent{})
+		assert.Equal(t, EvidenceReady, logs.Status, value(logs.Message, ""))
+	})
+	t.Run("only from before the alert", func(t *testing.T) {
+		logs := evidenceOfLogs(t, &logAgent{early: true})
+		assert.Equal(t, EvidencePartial, logs.Status)
+		assert.Contains(t, value(logs.Message, ""), "all lines are from before it")
+	})
+}
+
+// evidenceOfLogs returns what the evidence says about the logs that agent has.
+func evidenceOfLogs(t *testing.T, agent *logAgent) LogEvidence {
+	t.Helper()
 	db := databasetest.New(t)
 	key, err := seal.New(base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32))))
 	require.NoError(t, err)
-	logs := alertlogs.New(alertlogs.Options{DB: db, Sealer: key, Agents: &logAgent{}, Log: logr.Discard()})
+	logs := alertlogs.New(alertlogs.Options{DB: db, Sealer: key, Agents: agent, Log: logr.Discard()})
 	c := newTester(t, Options{Database: db, AlertLogs: logs})
 	id := addAgent(t, db, "shop", agentlink.CapabilityPodLogs)
 	exec(t, db, "UPDATE agents SET last_seen_at = now()")
@@ -142,7 +160,14 @@ func TestAlertEvidence_Logs(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	require.Eventually(t, func() bool { e, _ = read(); return e.Logs.Status != EvidencePending }, 20*time.Second, 50*time.Millisecond)
 	e, body := read()
-	assert.Equal(t, EvidenceReady, e.Logs.Status, value(e.Logs.Message, ""))
+	found := e.Logs
+	rec := c.send(http.MethodGet, "/alerts/a/logs", newKey(t, db, access.Operator, "shop")...)
+	var stored AlertLogs
+	c.answer(http.MethodGet, "/alerts/a/logs", rec, http.StatusOK, &stored)
+	require.Len(t, stored.Items, 1)
+	assert.NotNil(t, stored.Items[0].ExpiresAt)
+	assert.Equal(t, agent.early, value(stored.Items[0].BeforeStart, false))
+	assert.Equal(t, agent.early, strings.Contains(rec.Body.String(), "beforeStart"), "it is absent when it isn't true")
 	assert.Equal(t, 1, value(e.Logs.Lines, 0))
 	assert.NotNil(t, e.Logs.CollectedAt)
 	require.NotNil(t, e.Logs.ExpiresAt)
@@ -153,6 +178,7 @@ func TestAlertEvidence_Logs(t *testing.T) {
 	exec(t, db, "UPDATE alerts SET state = 'resolved', ended_at = now()")
 	e, _ = read()
 	assert.Equal(t, EvidenceNotRecorded, e.Logs.Status)
+	return found
 }
 
 func exec(t *testing.T, db *database.DB, sql string, args ...any) {

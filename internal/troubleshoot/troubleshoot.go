@@ -403,13 +403,14 @@ const (
 
 	seenSQL = `md5(concat_ws('|', a.generation, a.state, a.severity, md5(a.title), md5(a.description), md5(a.source_url), a.cluster_id, a.namespace,
 		a.api_group, a.kind, a.name, md5(a.unmatched), (SELECT count(*) || '/' || count(*) FILTER (WHERE s.state = 'firing') FROM alert_signals s WHERE s.alert_id = a.id)))`
+	placeSQL = "md5(concat_ws('|', a.cluster_id, a.namespace, a.api_group, a.kind, a.name))"
 )
 
 func subjectOf(ctx context.Context, q querier, id string) (*subject, error) {
 	a := &subject{id: id}
 	err := q.QueryRow(ctx, `SELECT a.receiver, a.state, a.severity, a.title, a.description, a.source_url, a.cluster_id, coalesce(c.name, ''), a.namespace,
 			a.api_group, a.kind, a.name, a.unmatched, a.generation, a.opened_at, a.ended_at, `+seenSQL+`,
-			md5(concat_ws('|', a.cluster_id, a.namespace, a.api_group, a.kind, a.name)),
+			`+placeSQL+`,
 			CASE WHEN w.generation = a.generation THEN w.started_at WHEN a.generation <= 1 THEN a.opened_at
 				ELSE least(greatest(coalesce(x.started, now()), a.opened_at), now()) END, now(),
 			w.alert_id IS NULL AND coalesce(a.ended_at <= now() - $2::interval, false)

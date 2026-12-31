@@ -6447,6 +6447,11 @@ components:
               time: {type: string, format: date-time}
               text: {type: string}
         truncated: {type: boolean, description: Whether there were more in this time.}
+        beforeStart:
+          type: boolean
+          description: |
+            `true` when there was too much in the log to read up to the start of the alert,
+            so all lines are from before it. Else absent.
         redacted: {type: integer, description: How many values were removed.}
         readAt: {type: string, format: date-time}
         expiresAt: {type: string, format: date-time, description: When they are deleted. Absent when they aren't stored.}
@@ -6643,6 +6648,7 @@ components:
           description: |
             `off` when recording is turned off, `noAgent`, `agentTooOld`, `agentAway`
             when the agent didn't run, `bufferFull` when it had to drop some,
+            `refused` when the database couldn't store them,
             `watchFailed` when the agent ran but got no changes from Kubernetes,
             `forbidden` when it lacks the permission, or `expired` for what is older
             than what is kept. There can be new ones.

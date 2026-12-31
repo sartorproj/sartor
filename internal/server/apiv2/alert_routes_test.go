@@ -64,15 +64,23 @@ func TestAlertEvidence(t *testing.T) {
 		('a', 'changes', 1, 'partial', 'Something is missing', '{"items": [{"ChangeID": "00000000-0000-0000-0000-000000000001", "Cluster": "east", "Kind": "spec", "Count": 1, "At": "2026-01-01T00:00:00Z",
 			"Object": {"group": "apps", "kind": "Deployment", "namespace": "shop", "name": "web"}, "Fields": [{"path": "spec.replicas", "before": "1", "after": "2"}]}],
 			"gaps": [{"Cluster": "east", "Reason": "bufferFull", "Dropped": 7}]}'),
-		('a', 'usage', 1, 'ready', '', '{"from": "2026-01-01T00:00:00Z", "until": "2026-01-01T01:00:00Z", "containers": [{"container": "app", "restarts": 2,
+		('a', 'usage', 1, 'ready', '', '{"from": "2026-01-01T00:00:00Z", "until": "2026-01-01T01:00:00Z", "containers": [{"container": "app", "restarts": 2, "lastOOMKill": "2026-01-01T00:30:00Z",
 			"memory": [{"at": "2026-01-01T00:00:00Z", "value": 1073741824}, {"at": "2026-01-01T00:01:00Z"}]}]}'),
-		('a', 'sizing', 1, 'off', 'x', '{}'), ('a', 'sartorChanges', 1, 'ready', '', '{"items": []}'),
+		('a', 'sizing', 1, 'ready', '', '{"containers": [{"container": "app", "Current": {"limits": {"memory": "256Mi"}}, "Recommended": {"limits": {"memory": "512Mi"}}}]}'),
+		('a', 'sartorChanges', 1, 'ready', '', '{"items": [{"ID": "7", "Workload": {"Cluster": "east", "Namespace": "shop", "Name": "web"},
+			"Record": {"prNumber": 7, "state": "open", "createdAt": "2026-01-01T00:00:00Z"}}]}'),
 		('a', 'promotions', 1, 'ready', '', '{"items": [{"Cluster": "hub", "Project": "shop", "Name": "web.1", "Stage": "web", "Phase": "Running", "CreatedAt": "2026-01-01T00:00:00Z",
 			"workloads": [{"Cluster": "east", "Namespace": "shop", "Group": "apps", "Kind": "Deployment", "Name": "web"}, {"Cluster": "west", "Namespace": "shop", "Group": "apps", "Kind": "Deployment", "Name": "secret"}]}]}'),
 		('a', 'newer', 1, 'ready', '', '{}')`)
+	exec("UPDATE alerts SET opened_at = '2026-01-01T00:31:00Z'")
 	e = AlertEvidence{}
 	c.get(path, &e, admin...)
 	assert.True(t, e.Complete)
+	assert.Equal(t, AlertCauseKind("outOfMemory"), *e.Cause.Kind)
+	require.Len(t, e.Sizing.Containers, 1)
+	assert.Equal(t, "512Mi", e.Sizing.Containers[0].Recommended.Limits.Memory.String())
+	require.Len(t, e.SartorChanges.Items, 1)
+	assert.Equal(t, 7, *e.SartorChanges.Items[0].Number)
 	require.Len(t, e.Changes.Items, 1)
 	require.Len(t, *e.Changes.Gaps, 1)
 	require.Len(t, e.Usage.Containers, 1)
@@ -264,4 +272,60 @@ func TestAlertRoutes(t *testing.T) {
 		return err
 	}, "SELECT action FROM audit_events WHERE action LIKE 'alertRoute.%' OR action LIKE 'alert_route.%' OR action LIKE '%route%' ORDER BY id"))
 	assert.Len(t, actions, 3, "a change that changes nothing isn't one: %v", actions)
+}
+
+// TestAlertRoutes_Everything sets all that a route can have, and tells both of its chats.
+func TestAlertRoutes_Everything(t *testing.T) {
+	db := databasetest.New(t)
+	c := routeTester(t, db)
+	admin := newKey(t, db, access.Admin)
+	const path = "/alert-routes/all"
+	const body = `{"description": "All of it", "position": 1, "continue": true, "match": {"labels": {"team": "payments"}},
+		"destinations": [{"integration": "slack", "channel": "C0123456789"}], "fallback": {"integration": "slack", "channel": "C9876543210"}}`
+	var r AlertRoute
+	c.answer(http.MethodPut, path, c.sendBody(http.MethodPut, path, body, admin...), http.StatusCreated, &r)
+	assert.Equal(t, map[string]string{"team": "payments"}, *r.Match.Labels)
+	assert.Equal(t, "C9876543210", *r.Fallback.Channel)
+	assert.True(t, r.Continue)
+	assert.Equal(t, "All of it", *r.Description)
+
+	var sent MessageList
+	c.answer(http.MethodPost, path+"/test", c.sendBody(http.MethodPost, path+"/test", "", admin...), http.StatusAccepted, &sent)
+	require.Len(t, sent.Items, 2)
+	assert.ElementsMatch(t, []string{"C0123456789", "C9876543210"}, []string{*sent.Items[0].Destination, *sent.Items[1].Destination})
+
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		c.problemOf(c.sendBody(method, path, strings.Replace(body, "All", "Some", 1), append(admin[:2:2], "If-Match", `"x"`)...), path,
+			http.StatusPreconditionFailed, auth.CodeRevisionMismatch)
+	}
+	rec := c.sendBody(http.MethodPut, path, body, append(admin[:2:2], "If-None-Match", "x")...)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body)
+}
+
+// TestAlertRoutes_Away has no database, or one that can't answer.
+func TestAlertRoutes_Away(t *testing.T) {
+	const path = "/alert-routes/payments"
+	const body = `{"position": 10, "destinations": [{"integration": "slack", "channel": "C0123456789"}]}`
+	requests := [][3]string{
+		{http.MethodGet, "/alert-routes", ""}, {http.MethodGet, path, ""}, {http.MethodPut, path, body},
+		{http.MethodPost, path + "/test", ""}, {http.MethodDelete, path, ""},
+	}
+	c := newTester(t, Options{})
+	for _, r := range append(requests, [3]string{http.MethodGet, "/alerts/a/evidence", ""}) {
+		rec := c.sendBody(r[0], r[1], r[2])
+		assert.GreaterOrEqual(t, rec.Code, 400, r)
+		assert.Contains(t, rec.Body.String(), "database", r)
+	}
+
+	db := databasetest.New(t)
+	c = routeTester(t, db)
+	admin := newKey(t, db, access.Admin)
+	require.Equal(t, http.StatusCreated, c.sendBody(http.MethodPut, path, body, admin...).Code)
+	exec(t, db, "ALTER TABLE alert_routes RENAME TO away")
+	for _, r := range requests {
+		assert.GreaterOrEqual(t, c.sendBody(r[0], r[1], r[2], admin...).Code, 500, r)
+	}
+	exec(t, db, "ALTER TABLE away RENAME TO alert_routes")
+	exec(t, db, "ALTER TABLE alerts RENAME TO away")
+	assert.GreaterOrEqual(t, c.send(http.MethodGet, "/alerts/a/evidence", admin...).Code, 500)
 }
