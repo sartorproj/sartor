@@ -203,6 +203,14 @@ func readRules() []rbacv1.PolicyRule {
 		rule("list", "batch", "cronjobs", "jobs"),
 		rule("list", "keda.sh", "scaledobjects", "scaledjobs"),
 		rule("get", "", "services/proxy"),
+		rule("list", "", "pods", "persistentvolumeclaims", "persistentvolumes"),
+		rule("list", "policy", "poddisruptionbudgets"),
+		rule("list", "storage.k8s.io", "csinodes"),
+		rule("list", "karpenter.sh", "nodepools"),
+		{
+			APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{"cluster-autoscaler-status"},
+			Verbs: []string{"get"},
+		},
 	}
 }
 
@@ -253,6 +261,10 @@ func TestScan_ReadOnly(t *testing.T) {
 	assert.Equal(t, "eu-west-1", report.Pricing.Region)
 	assert.Empty(t, report.Warnings)
 	assert.Positive(t, report.Totals.Cost.NetPerMonth)
+	require.NotNil(t, report.Consolidation)
+	assert.Empty(t, report.Consolidation.Unavailable)
+	assert.False(t, report.Consolidation.Partial)
+	assert.Equal(t, 1, report.Consolidation.Totals.Nodes)
 
 	metricsURL := "http://user:secret@" + listener.Addr().String() + "?token=secret"
 	code, stdout, stderr = runCommand("scan", "--kubeconfig", kubeconfig, "--metrics-url", metricsURL)
@@ -275,6 +287,7 @@ func TestScan_ReadOnly(t *testing.T) {
 	assert.Contains(t, stderr, "services/proxy")
 
 	verbs := scannerVerbs(t, auditLog)
+	assert.Positive(t, verbs["list poddisruptionbudgets"])
 	assert.Positive(t, verbs["get services/proxy"])
 	assert.Positive(t, verbs["list deployments"])
 	for verb := range verbs {

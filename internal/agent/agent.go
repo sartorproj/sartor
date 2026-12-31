@@ -31,6 +31,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +82,8 @@ type Options struct {
 	Status  StatusWriter
 	// Changes is nil unless the agent may change pods.
 	Changes Changes
+	// ApplyLimits are those of Changes, for the server.
+	ApplyLimits *agentv1.ApplyLimits
 	// Leases reads those of the controller, without a cache. Nil means that the
 	// agent doesn't look for a controller.
 	Leases client.Reader
@@ -434,6 +437,9 @@ func (a *Agent) describe() *agentv1.Agent {
 		agentlink.CapabilityNodes}, collect.Capabilities()...)
 	if a.options.Queries != nil {
 		capabilities = append(capabilities, a.options.Queries.Capability())
+	}
+	if slices.ContainsFunc(a.options.Collectors, func(c *collect.Collector) bool { return c.Capability == collect.CapabilityPodStart }) {
+		capabilities = append(capabilities, collect.CapabilityPodStart)
 	}
 	if a.options.OOMPatching {
 		capabilities = append(capabilities, agentlink.CapabilityOOMPatching)

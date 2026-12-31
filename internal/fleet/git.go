@@ -64,11 +64,13 @@ const (
 type gitPause struct {
 	db                *database.DB
 	provider, baseURL string
+	// check is that of gitCheckOf.
+	check string
 }
 
 func (f *Fleet) pauseOf(atelier *autoscalingv1alpha1.Atelier) gitPause {
 	gp := atelier.Spec.GitProvider
-	return gitPause{db: f.DB, provider: string(gp.Type), baseURL: gp.BaseURL}
+	return gitPause{db: f.DB, provider: string(gp.Type), baseURL: gp.BaseURL, check: gitCheckOf(atelier)}
 }
 
 // Until implements engine.GitPause.
@@ -115,10 +117,11 @@ func (f *Fleet) pausedUntil(ctx context.Context, results *Store, pause gitPause,
 	return until, true
 }
 
-func (f *Fleet) tracker(results *Store, pause engine.GitPause) *engine.PullRequestTracker {
+func (f *Fleet) tracker(results *Store, pause gitPause) *engine.PullRequestTracker {
 	return &engine.PullRequestTracker{
-		Store: results, Secrets: f.Kubernetes, ControllerNamespace: f.Namespace, NewGitProvider: f.NewGitProvider,
-		CheckInterval: f.PRCheckInterval, Pause: pause, Now: f.Now,
+		Store: results, Secrets: f.Kubernetes, ControllerNamespace: f.Namespace,
+		NewGitProvider: f.watchedGit(func() string { return pause.check }),
+		CheckInterval:  f.PRCheckInterval, Pause: pause, Now: f.Now,
 	}
 }
 
@@ -195,11 +198,7 @@ func (g *gitLog) Begin(
 	if (decided.Agent != nil) != g.agent {
 		return engine.Begun{}, g.policiesChanged()
 	}
-	var gate gate
-	err = g.results.inTx(ctx, func(tx pgx.Tx) error {
-		gate, err = g.gate(ctx, tx, t, req, correction, decided.Atelier)
-		return err
-	})
+	gate, err := g.pass(ctx, t, req, correction, decided.Atelier)
 	if err != nil {
 		return engine.Begun{}, err
 	}
@@ -275,10 +274,7 @@ func (g *gitLog) Read(ctx context.Context, read func() error) error {
 
 // End implements engine.GitLog.
 func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
-	var (
-		found   foundError
-		refused *engine.NotAllowedError
-	)
+	var refused *engine.NotAllowedError
 	if until, ok := g.fleet.pausedUntil(ctx, g.results, g.pause, err); ok {
 		g.wait = &history.Wait{Code: history.WaitRateLimit, Message: err.Error(), Until: new(until.UTC())}
 		g.resume = g.fleet.resumeAt(g.tailoring, until)
@@ -287,7 +283,7 @@ func (g *gitLog) End(ctx context.Context, err error) (again time.Time) {
 	switch {
 	case err == nil:
 		g.written = !g.correction
-	case errors.As(err, &found):
+	case outdated(err):
 		g.undecided = true
 		return g.fleet.Now()
 	case errors.As(err, &refused):
@@ -405,7 +401,7 @@ func (g *gitLog) settle(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 	if c := meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypeReady); c != nil {
 		reason = *c
 	}
-	if kept, err := g.endRequest(ctx, tx, reason); err != nil || kept {
+	if kept, err := g.endRequest(ctx, tx, t, reason); err != nil || kept {
 		return err
 	}
 	return history.Withdraw(ctx, tx, g.job, reason.Message)

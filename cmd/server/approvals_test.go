@@ -60,10 +60,13 @@ func newAsking(t *testing.T) *asking {
 }
 
 func newAskingWith(t *testing.T, more ...func(*handlerOptions)) *asking {
-	s := newSignedIn(t, more...)
+	return askingOn(newSignedIn(t, more...))
+}
+
+func askingOn(s *signedIn) *asking {
 	a := &asking{signedIn: s, alice: s.as(admins)}
 	a.approver = a.member("shop", "approver", "shop")
-	require.Equal(t, http.StatusCreated, a.alice.Send(http.MethodPut, "/api/v2/policies/ask",
+	require.Equal(s, http.StatusCreated, a.alice.Send(http.MethodPut, "/api/v2/policies/ask",
 		`{"priority": 5, "guardrails": {"approval": {"required": true}}}`).Code)
 	return a
 }
@@ -214,8 +217,8 @@ func TestAttack_ApproveWith(t *testing.T) {
 	digest := a.read(a.alice, id).Approval.Digest
 	key := a.key(apikey.Key{Role: access.Admin})
 	recovery := signintest.NewBrowser(a)
-	a.settings.Write(t, "recovery-key", strings.Repeat("k", 40))
-	rec := recovery.Send(http.MethodPost, "/api/v2/auth/recovery", fmt.Sprintf(`{"key": %q}`, strings.Repeat("k", 40)))
+	a.settings.Write(t, "recovery-key", signintest.RandomKey("recovery"))
+	rec := recovery.Send(http.MethodPost, "/api/v2/auth/recovery", fmt.Sprintf(`{"key": %q}`, signintest.RandomKey("recovery")))
 	require.Less(t, rec.Code, 300, rec.Body.String())
 	for _, how := range []string{"approve", "reject"} {
 		path, body := "/api/v2/changes/"+id+"/"+how, fmt.Sprintf(`{"digest": %q, "comment": "x"}`, digest)
@@ -320,6 +323,44 @@ func TestApprovals_NoEvent(t *testing.T) {
 	}
 }
 
+// TestApprovals_DatabaseLost loses the database at every message of a decision. It is kept with its
+// event or not at all, and never counted twice.
+func TestApprovals_DatabaseLost(t *testing.T) {
+	for how, state := range map[string]apiv2.ApprovalState{"approve": apiv2.ApprovalApproved, "reject": apiv2.ApprovalRejected} {
+		t.Run(how, func(t *testing.T) {
+			u := newUnsteady(t)
+			a := askingOn(u.signedIn)
+			fleettest.NewCluster(t, a.db, "east")
+			id := a.change("shop", nobodyAsked)
+			digest := a.read(a.alice, id).Approval.Digest
+			for n := 1; ; n++ {
+				require.Less(t, n, 200)
+				_, err := u.db.Exec(t.Context(), "SELECT 1") // so that there is a connection
+				require.NoError(t, err)
+				u.proxy.CutAt(n)
+				rec := decide(a.approver, id, how, digest)
+				u.proxy.Restore()
+				var kept string
+				require.NoError(t, u.steady.db.Query(t.Context(), scanInto(&kept), "SELECT state FROM approvals"))
+				var events int
+				require.NoError(t, u.steady.db.Query(t.Context(), scanInto(&events), "SELECT count(*) FROM audit_events WHERE action = $1", "approval."+how))
+				if kept == string(apiv2.ApprovalPending) {
+					require.Zero(t, events)
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code, "message %d: %s", n, rec.Body)
+					continue
+				}
+				require.Equal(t, string(state), kept)
+				require.Equal(t, 1, events)
+				if rec.Code == http.StatusConflict { // Only the answer was lost before.
+					require.Equal(t, auth.CodeAlreadyDecided, codeOf(rec))
+					break
+				}
+				require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			}
+		})
+	}
+}
+
 // TestAttack_ApprovalsWithoutSignIn has a server that nobody can sign in to, after one where people could.
 func TestAttack_ApprovalsWithoutSignIn(t *testing.T) {
 	a := newAsking(t)
@@ -338,6 +379,151 @@ func TestAttack_ApprovalsWithoutSignIn(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, put("none", 7, true, false).Code)
 	rec = do(off, http.MethodPost, "/api/v2/changes/"+id+"/approve", key, fmt.Sprintf(`{"digest": %q}`, digest))
 	assert.Equal(t, auth.CodeSessionRequired, codeOf(rec))
-	assert.Contains(t, do(off, http.MethodGet, "/api/v2/server-info", key, "").Body.String(), `"approvals"`)
-	assert.NotContains(t, a.alice.Send(http.MethodGet, "/api/v2/server-info", "").Body.String(), `"approvals"`)
+	const missing = `{"feature":"approvals"`
+	assert.Contains(t, do(off, http.MethodGet, "/api/v2/server-info", key, "").Body.String(), missing)
+	assert.NotContains(t, a.alice.Send(http.MethodGet, "/api/v2/server-info", "").Body.String(), missing)
+}
+
+// TestAttack_ApprovalShown reads a change while Sartor asks for other values. What is shown has
+// to be what the digest stands for.
+func TestAttack_ApprovalShown(t *testing.T) {
+	a := newAsking(t)
+	id := a.change("shop", nobodyAsked)
+	const set = `UPDATE change_proposals SET record = jsonb_set(record, '{written}', $1::jsonb) WHERE id = $2`
+	_, err := a.db.Exec(t.Context(), set, `[{"name":"app","requests":{"cpu":"120m"}}]`, id)
+	require.NoError(t, err)
+
+	answer := make(chan *httptest.ResponseRecorder)
+	require.NoError(t, a.db.InTx(t.Context(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), "LOCK TABLE approvals IN ACCESS EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		go func() { answer <- a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, "") }()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			err := tx.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_locks WHERE relation = 'approvals'::regclass AND NOT granted)").Scan(&waiting)
+			return err == nil && waiting
+		}, 10*time.Second, 10*time.Millisecond, "nobody reads the approvals")
+		for _, sql := range []string{
+			`UPDATE change_proposals SET record = jsonb_set(record, '{written}', '[{"name":"app","requests":{"cpu":"900m"}}]')`,
+			"UPDATE approvals SET state = 'ended', ended_at = now()",
+			`INSERT INTO approvals (change_id, workload_id, digest, content, requesters, requester_unknown, allow_self, valid_for, expires_at)
+				SELECT change_id, workload_id, 'sha256:new', jsonb_set(content, '{updates,0,Requests,CPU}', '"900m"'), requesters, false, false, valid_for, expires_at FROM approvals`,
+		} {
+			if _, err := tx.Exec(t.Context(), sql); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	rec := <-answer
+	var c apiv2.ChangeDetail
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &c), rec.Body.String())
+	assert.Equal(t, "sha256:new", c.Approval.Digest)
+	assert.Equal(t, "900m", c.Written[0].Requests.CPU.String())
+}
+
+// TestApprovals_Everything has a change that also writes to autoscalers. All of it is shown.
+func TestApprovals_Everything(t *testing.T) {
+	a := newAsking(t)
+	id := a.change("shop", nobodyAsked)
+	_, err := a.db.Exec(t.Context(), `UPDATE approvals SET content = content || '{
+		"provider": "gitlab", "branch": "sartor/web", "type": "helm", "helmValuePath": "web.resources", "containerPaths": {"app": "app.resources"},
+		"flux": {"name": "web"}, "autoscalerFile": {"path": "hpa.yaml"}, "alignedResources": ["memory"],
+		"vpaBounds": {"web": {"app": {"MinAllowed": {"CPU": "100m"}, "MaxAllowed": {"CPU": "2"}}, "proxy": {"MinAllowed": {"Memory": "1Gi"}}}}, "pullRequest": {"number": 7, "url": "https://example.com/pull/7"},
+		"autoscaler": {"Kind": "HorizontalPodAutoscaler", "Name": "web", "Edits": [
+			{"From": [{"Resource": "cpu", "Utilization": 80}], "To": {"Resource": "cpu", "Value": "700m"}}]},
+		"fileChanges": [{"path": "hpa.yaml", "object": {"kind": "HorizontalPodAutoscaler", "name": "web"}, "field": "spec.x", "from": "80", "to": "700m"},
+			{"path": "web.yaml", "document": 2, "field": "web.resources.limits.cpu", "from": "1", "openPullRequest": true}],
+		"edits": [{"policy": "small", "deleted": true, "at": "2026-01-02T03:04:05Z", "by": {"kind": "person", "id": "usr_1", "name": "Ann"}}]
+	}'`)
+	require.NoError(t, err)
+	rec := a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, "")
+	var c struct{ Approval map[string]any }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &c), rec.Body.String())
+	shown := map[string]any{}
+	for _, field := range []string{
+		"provider", "headBranch", "writeBackType", "helmValuePath", "containerPaths", "flux", "autoscalerFile", "alignedResources",
+		"verticalPodAutoscalers", "scalingTargets", "ruleChanges", "fileChanges", "pullRequest",
+	} {
+		shown[field] = c.Approval[field]
+	}
+	got, err := json.Marshal(shown)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"provider": "gitlab", "headBranch": "sartor/web", "writeBackType": "helm", "helmValuePath": "web.resources", "containerPaths": {"app": "app.resources"},
+		"flux": {"name": "web"}, "autoscalerFile": {"path": "hpa.yaml"}, "alignedResources": ["memory"],
+		"verticalPodAutoscalers": [{"name": "web", "container": "app", "minAllowed": {"cpu": "100m"}, "maxAllowed": {"cpu": "2"}}, {"name": "web", "container": "proxy", "minAllowed": {"memory": "1Gi"}}],
+		"pullRequest": {"number": 7, "url": "https://example.com/pull/7"},
+		"scalingTargets": [{"kind": "HorizontalPodAutoscaler", "name": "web", "resource": "cpu", "from": [{"averageUtilization": 80}], "to": {"averageValue": "700m"}}],
+		"fileChanges": [{"path": "hpa.yaml", "object": {"kind": "HorizontalPodAutoscaler", "name": "web"}, "field": "spec.x", "from": "80", "to": "700m"},
+			{"path": "web.yaml", "document": 2, "field": "web.resources.limits.cpu", "from": "1", "openPullRequest": true}],
+		"ruleChanges": [{"policy": "small", "deleted": true, "at": "2026-01-02T03:04:05Z", "by": {"kind": "person", "id": "usr_1", "name": "Ann"}}]
+	}`, string(got))
+
+	// It is over as soon as its time is, and the event says as much as the change.
+	_, err = a.db.Exec(t.Context(), "UPDATE approvals SET expires_at = now()")
+	require.NoError(t, err)
+	over := a.read(a.approver, id).Approval
+	assert.Equal(t, apiv2.ApprovalExpired, over.State)
+	assert.NotNil(t, over.EndedAt)
+	assert.Nil(t, over.ExpiresAt)
+	assert.Nil(t, over.MayDecide)
+	require.NoError(t, approval.Sweep(t.Context(), a.db))
+	assert.Equal(t, apiv2.ApprovalExpired, a.read(a.approver, id).Approval.State)
+	var details map[string]any
+	require.NoError(t, a.db.Query(t.Context(), scanInto(&details), "SELECT details FROM audit_events WHERE action = 'approval.ended'"))
+	for _, field := range []string{"helmValuePath", "containerPaths", "verticalPodAutoscalers", "scalingTargets", "ruleChanges", "fileChanges"} {
+		assert.Equal(t, shown[field], details[field], field)
+	}
+}
+
+// TestAttack_ApproveBesideHidden has a change that also changes a workload in a namespace that the
+// approver can't see.
+func TestAttack_ApproveBesideHidden(t *testing.T) {
+	a := newAsking(t)
+	id := a.change("shop", nobodyAsked)
+	const own = `{"path": "web.yaml", "object": {"kind": "Deployment", "name": "web"}, "field": "own", "to": "120m"}`
+	changes := `[` + own + `, {"path": "web.yaml", "object": {"kind": "Deployment", "name": "hidden", "namespace": "billing"}, "field": "x", "to": "120m",
+		"otherObject": {"kind": "Deployment", "name": "hidden", "namespace": "billing"}}]`
+	_, err := a.db.Exec(t.Context(), "UPDATE approvals SET content = content || jsonb_build_object('fileChanges', $1::jsonb)", changes)
+	require.NoError(t, err)
+	_, err = a.db.Exec(t.Context(), "UPDATE audit_events SET details = details || jsonb_build_object('fileChanges', $1::jsonb) WHERE action = 'approval.requested'", changes)
+	require.NoError(t, err)
+
+	hidden := func(name string, rec *httptest.ResponseRecorder, want bool) {
+		t.Helper()
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", name, rec.Body)
+		body := rec.Body.String()
+		assert.Contains(t, body, `"own"`, name)
+		for _, text := range []string{"billing", `"hidden"`} {
+			assert.Equal(t, !want, strings.Contains(body, text), "%s: %s", name, text)
+		}
+		assert.Equal(t, want, strings.Contains(body, `"hiddenFileChanges":true`), name)
+	}
+	for _, path := range []string{"/api/v2/changes/" + id, "/api/v2/changes?approval=pending"} {
+		hidden(path, a.approver.Send(http.MethodGet, path, ""), true)
+		hidden(path, a.alice.Send(http.MethodGet, path, ""), false)
+	}
+	key := a.key(apikey.Key{Role: access.Viewer, Namespaces: []string{"shop"}})
+	hidden("a key for the namespace", do(a, http.MethodGet, "/api/v2/changes/"+id, bearer(key), ""), true)
+	for _, path := range []string{"/api/v2/audit-events?action=approval.*", "/api/v2/audit-events:export?action=approval.*"} {
+		hidden(path, a.alice.Send(http.MethodGet, path, ""), false)
+		hidden(path, a.alice.Send(http.MethodGet, path+"&namespace=shop", ""), false)
+	}
+
+	c := a.read(a.approver, id).Approval
+	assert.False(t, c.MayDecide.Approve)
+	assert.True(t, c.MayDecide.Reject)
+	assert.Equal(t, auth.CodeForbidden, *c.MayDecide.Code)
+	assert.True(t, a.read(a.alice, id).Approval.MayDecide.Approve)
+	rec := decide(a.approver, id, "approve", c.Digest)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, auth.CodeForbidden, codeOf(rec))
+	assert.NotContains(t, rec.Body.String(), "billing")
+
+	a.allow("more", "approver", "billing", "shop")
+	hidden("with the role there", a.approver.Send(http.MethodGet, "/api/v2/changes/"+id, ""), false)
+	require.Equal(t, http.StatusOK, decide(a.approver, id, "approve", c.Digest).Code)
 }

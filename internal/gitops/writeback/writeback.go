@@ -27,6 +27,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
 
@@ -98,6 +99,12 @@ type Request struct {
 	// open pull request lowers for them are set back to Live, when Change says
 	// that Sartor wrote them.
 	NoShrink map[string]NoShrink
+	// Needed has by container what should be written now. CorrectOpen raises values of an
+	// open pull request that are clearly below it. Apply doesn't use it.
+	Needed map[string]writer.ResourceUpdate
+	// MinChangePercent is from which change on a pull request is worth it. Only
+	// CorrectOpen uses it, to say when an open one no longer is.
+	MinChangePercent int32
 	// Change is the record of the pull request the Tailoring has open; nil
 	// when there is none.
 	Change *autoscalingv1alpha1.ChangeRecord
@@ -116,6 +123,8 @@ type Request struct {
 	// VPABounds are the recommended VPA bounds by VPA name and container,
 	// applied by raw write-back.
 	VPABounds map[string]map[string]writer.VPABounds
+	// Approved are the only values that may change in Git, or nil when nobody has to approve them.
+	Approved []FileEdit
 
 	// Agent is set when the agent of the cluster gives the values to the pods. Nothing is
 	// written to Git then, and everything about Git is empty.
@@ -130,6 +139,8 @@ type AgentTarget struct {
 	Template, Live map[string]autoscalingv1alpha1.ResourceRequirements
 	// Changed are the containers that an earlier change is about.
 	Changed []string
+	// Limits are what the agent allows, or nil if it hasn't said. It checks them itself too.
+	Limits *podvalues.Limits
 }
 
 // ErrOtherTarget means that the open pull request of the Tailoring's branch was
@@ -324,13 +335,7 @@ func apply(ctx context.Context, p provider.Provider, req Request) (*Result, erro
 		return result, nil
 	}
 
-	sha, err := p.Commit(ctx, provider.CommitRequest{
-		Repository: req.Repository,
-		Branch:     req.Branch,
-		Message:    req.CommitMessage,
-		Changes:    r.changes,
-		StartSHA:   base,
-	})
+	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{StartSHA: base})
 	if err != nil {
 		return nil, err
 	}
@@ -408,11 +413,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	if err != nil {
 		return nil, err
 	}
-	short, err := inspect(files[req.Path], req, open)
-	if err != nil {
-		return nil, err
-	}
-	r, err := render(files, req, slices.Concat(req.Updates, short.Corrections))
+	r, short, err := renderOpen(files, req, open)
 	if err != nil {
 		return nil, err
 	}
@@ -421,13 +422,7 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 		result.PR, err = updateWarning(ctx, p, req, open)
 		return result, err
 	}
-	sha, err := p.Commit(ctx, provider.CommitRequest{
-		Repository: req.Repository,
-		Branch:     req.Branch,
-		Message:    req.CommitMessage,
-		Changes:    r.changes,
-		ParentSHA:  open.HeadSHA,
-	})
+	sha, err := commit(ctx, p, req, files, r.changes, provider.CommitRequest{ParentSHA: open.HeadSHA})
 	if err != nil {
 		return nil, err
 	}
@@ -437,6 +432,16 @@ func updateOpen(ctx context.Context, p provider.Provider, req Request, open *pro
 	}
 	result.Outcome, result.PR, result.CommitSHA = OutcomeUpdated, updated, sha
 	return result, nil
+}
+
+// renderOpen renders req for the files of open, with the corrections that it needs.
+func renderOpen(files map[string][]byte, req Request, open *provider.PullRequest) (*rendered, *Shortfall, error) {
+	short, err := inspect(files[req.Path], req, open)
+	if err != nil {
+		return nil, nil, err
+	}
+	r, err := render(files, req, slices.Concat(req.Updates, short.Corrections))
+	return r, short, err
 }
 
 // updateWarning adds or removes the warning about unknown throttling in the

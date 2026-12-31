@@ -222,6 +222,12 @@ func TestProvider_GetPullRequestByBranch_InvalidRepo(t *testing.T) {
 	assert.Contains(t, err.Error(), "invalid repository format")
 }
 
+func TestProvider_ClosePullRequest_InvalidRepo(t *testing.T) {
+	p := testProvider(t, func(http.ResponseWriter, *http.Request) { t.Error("nothing is sent") })
+	_, err := p.ClosePullRequest(t.Context(), "invalid", 1, "too low")
+	require.Error(t, err)
+}
+
 func TestProvider_HasLabel_InvalidRepo(t *testing.T) {
 	p, err := New(Config{Token: "test-token"})
 	require.NoError(t, err)

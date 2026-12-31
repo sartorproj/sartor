@@ -125,6 +125,57 @@ The tests in `internal/targetkind` compare the presets with the operators' own C
 
 A weekly workflow runs them with the newest releases. When it fails, an operator changed a field that a preset uses: run `make update-upstream-crds`, fix the preset, and commit both. See [hack/crds](hack/crds/README.md).
 
+### Real Tools in a Test Cluster
+
+`test/integration-env` tests with the real tools. `.github/workflows/integrations.yml` runs both parts on every pull request and on `main`:
+
+| Part | Tools | What it tests |
+|------|-------|---------------|
+| `metrics` | Prometheus, Alertmanager, ClickHouse | Sartor's Prometheus and ClickHouse clients. A rollout with too little memory: the alert with its retry, the kill, memory and rollout time in both backends, and the resolved alert |
+| `kargo` | Kargo, Argo CD, cert-manager | The fields that tell which version runs in which stage, after a promotion through Git and after a failed one |
+
+With Docker on Linux:
+
+```bash
+make integration-cluster
+make integration-metrics test-integration-metrics
+make integration-kargo test-integration-kargo
+make integration-cluster-down
+```
+
+The cluster has its own kubeconfig, `bin/integration.kubeconfig`. The tests use another cluster if you set `SARTOR_INTEGRATION_KUBECONFIG` and run `up.sh` and `go test` directly; without the variable they are skipped. Only use a cluster without anything of value. Its pods have to reach the ports 18080 and 18443 of the machine that runs the tests.
+
+`test/integration-env/versions.env` pins all versions. Every Monday the workflow also runs with the newest releases. When only that run fails, a tool changed: update the version, fix what broke, and commit both.
+
+### Live Tests
+
+`test/live` is for tests against real accounts. `.github/workflows/live.yml` runs it every night, only on `main`. A failure doesn't block pull requests. **Before a release, start it by hand:** Actions, "Live tests", "Run workflow". The page of the run says for each provider whether it passed, failed or wasn't tested.
+
+Sartor has no provider that needs an account yet, so today only the comparison with the published specifications of incident.io and PagerDuty tests something. They name no licence: never copy anything of them into this repository.
+
+The secrets are in the GitHub environment `live-tests`. Until it exists, the accounts are skipped. The workflow refuses an environment that anything but `main` may use. To create it, in the settings of the repository:
+
+1. Under "Environments", create `live-tests`.
+2. Under "Deployment branches and tags", choose "Selected branches and tags", and add one rule: the branch `main`.
+3. Leave "Required reviewers" and "Wait timer" off, or the nightly run waits for you.
+4. Add the secrets below as environment secrets, not as repository secrets, which every branch can read.
+
+| Account | Secrets |
+|---------|---------|
+| Slack | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` |
+| Microsoft Teams | `TEAMS_WORKFLOW_URL` |
+| Datadog | `DATADOG_SITE`, `DATADOG_API_KEY`, `DATADOG_APP_KEY` |
+| incident.io | `INCIDENT_IO_API_KEY` |
+| PagerDuty | `PAGERDUTY_API_KEY`, `PAGERDUTY_INTEGRATION_KEY` |
+
+An account without any of its secrets is skipped. One with only some of them fails. Use accounts that are separate from anything in use.
+
+To compare the specifications yourself:
+
+```bash
+SARTOR_LIVE_SPECIFICATIONS=1 go test ./test/live/ -run Specifications -count=1 -v
+```
+
 ### Specific Package
 
 ```bash
@@ -279,7 +330,7 @@ Tests run automatically on:
 - Every pull request
 - Nightly builds
 
-See `.github/workflows/ci.yml` for CI configuration.
+See `.github/workflows/ci.yml` for CI configuration, `integrations.yml` for the real tools and `live.yml` for the live tests.
 
 ## Debugging Tests
 
@@ -326,6 +377,7 @@ go test -bench=. -benchmem ./...
 - Use fixtures in `testdata/` directory
 - Keep test data minimal and focused
 - Use YAML files for complex test cases
+- Invent names, addresses and tokens. `test/fixtures` refuses what looks real: use `example.com`, names such as `Example User`, and tokens that say that they are examples
 
 ## Troubleshooting
 

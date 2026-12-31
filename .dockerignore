@@ -11,6 +11,7 @@
 !internal/agent/apply/admission.yaml
 !internal/pricing/prices.json
 !internal/pricing/gpu_machines.json
+!internal/pricing/node_families.json
 !internal/gpu/models.json
 !internal/metrics/clickhouse/queries/**/*.sql
 !internal/targetkind/presets/*.yaml

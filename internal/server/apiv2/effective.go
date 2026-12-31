@@ -227,7 +227,7 @@ func (h *handler) GetEffectiveSettings(ctx context.Context, r GetEffectiveSettin
 			Message: "A policy requires an approval, and nobody can approve anything, because people can't sign in to this server"})
 	}
 	if resolved.Agent && h.Database != nil && (place == nil || !place.Controller) {
-		more, err := h.agentBlocks(ctx, place, in.Workload, policies.RulesOf(matching, in.Override).Override, terms.AllowSelf)
+		more, err := h.agentBlocks(ctx, place, in.Workload, matching, in.Override, terms.AllowSelf)
 		if err != nil {
 			return nil, err
 		}

@@ -40,6 +40,7 @@ import (
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
@@ -314,6 +315,23 @@ func TestApplying_Blocks(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	assert.Contains(t, blocked(policies.BlockRequesterUnknown), "Save it again signed in")
 	require.Equal(t, http.StatusNoContent, do(a, http.MethodDelete, workload+"override", key, "").Code)
+	assert.Contains(t, blocked(policies.BlockRequesterUnknown), "The override of the workload was removed with a key")
+	require.Equal(t, http.StatusCreated, a.alice.Send(http.MethodPut, workload+"override", `{"settings": {"minChangePercent": 5}}`).Code)
+	blocked()
+	require.Equal(t, http.StatusNoContent, a.alice.Send(http.MethodDelete, workload+"override", "").Code)
+	blocked()
+
+	const sizes = "/api/v2/policies/sizes"
+	rec = do(a, http.MethodPut, sizes, key, `{"priority": 7, "settings": {"minChangePercent": 6}}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Contains(t, blocked(policies.BlockRequesterUnknown), "The policy sizes was last saved with a key")
+	token, _, err := a.keys.Create(t.Context(), apikey.Key{
+		Name: "carol", Role: access.Admin, CreatedBy: actor.Actor{Kind: actor.Person, ID: "usr_1", Name: "Carol"},
+	}, time.Hour)
+	require.NoError(t, err)
+	known := bearer(token)
+	known["If-Match"] = rec.Header().Get("ETag")
+	require.Equal(t, http.StatusOK, do(a, http.MethodPut, sizes, known, `{"priority": 7, "settings": {"minChangePercent": 7}}`).Code)
 	blocked()
 
 	a.exec("DELETE FROM users")

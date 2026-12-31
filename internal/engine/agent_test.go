@@ -30,7 +30,6 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
-	"github.com/sartorproj/sartor/internal/gitops/writer"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -188,25 +187,6 @@ func TestAwaitAgent(t *testing.T) {
 			assert.Equal(t, tt.want, c.Verification.Phase)
 			assert.Contains(t, c.Verification.Message, tt.message)
 		})
-	}
-}
-
-// TestNewLimit has the limits that a container would have after a change.
-func TestNewLimit(t *testing.T) {
-	cpu, memory := new(resource.MustParse("1")), new(resource.MustParse("1Gi"))
-	both := &writer.ResourceValues{CPU: cpu, Memory: memory}
-	for name, tt := range map[string]struct {
-		update *writer.ResourceValues
-		live   *autoscalingv1alpha1.ResourceValues
-		want   string
-	}{
-		"no limits":     {nil, nil, ""},
-		"both are new":  {both, nil, "cpu"},
-		"CPU is new":    {both, &autoscalingv1alpha1.ResourceValues{Memory: memory}, "cpu"},
-		"memory is new": {both, &autoscalingv1alpha1.ResourceValues{CPU: cpu}, "memory"},
-		"both changed":  {both, &autoscalingv1alpha1.ResourceValues{CPU: memory, Memory: cpu}, ""},
-	} {
-		assert.Equal(t, tt.want, newLimit(tt.update, tt.live), name)
 	}
 }
 

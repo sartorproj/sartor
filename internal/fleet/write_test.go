@@ -59,6 +59,10 @@ func newAsking(t *testing.T) *asking {
 	f.sync(a.server)
 	stop := f.analyze(a.server)
 	f.waitFor(a.east, "api")
+	// A job that is stopped before its end is due again at once.
+	f.eventually(func() bool {
+		return f.count("jobs WHERE kind = 'analyze' AND leased_until IS NULL AND run_at > now()") == 1
+	}, "not finished")
 	stop()
 	f.exec("DELETE FROM policies")
 	return a
@@ -71,17 +75,21 @@ func (a *asking) apply(write bool) service.ApplyItem {
 
 func (a *asking) applyAs(who actor.Actor, write bool) service.ApplyItem {
 	a.t.Helper()
+	result, err := a.tryAs(who, write)
+	require.NoError(a.t, err)
+	require.Len(a.t, result.Workloads, 1, "%+v", result)
+	return result.Workloads[0]
+}
+
+func (a *asking) tryAs(who actor.Actor, write bool) (service.ApplyResult, error) {
 	all := func(context.Context) access.Scope { return access.Everything() }
 	s := service.New(service.Options{Store: a.server.AllStore(all), Cluster: a.server.Kubernetes.(client.Client)})
 	git := a.gitProvider
 	ctx := actor.Into(a.t.Context(), who)
-	result, err := s.Apply(ctx, &service.ApplyOptions{
+	return s.Apply(ctx, &service.ApplyOptions{
 		ControllerNamespace: "sartor", Audit: audit.NewLog(a.db, "server", logr.Discard()),
 		NewGitProvider: func(provider.Config) (provider.Provider, error) { return git, nil },
 	}, service.RecommendationFilter{Workload: "api"}, 0, write, logr.Discard())
-	require.NoError(a.t, err)
-	require.Len(a.t, result.Workloads, 1, "%+v", result)
-	return result.Workloads[0]
 }
 
 func TestApply(t *testing.T) {

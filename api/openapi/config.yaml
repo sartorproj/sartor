@@ -7,3 +7,6 @@ generate:
   models: true
 output-options:
   name-normalizer: ToCamelCaseWithInitialisms
+  # Its body and headers are checked before anything parses them, so its handler is
+  # written by hand.
+  exclude-operation-ids: [receiveAlerts]

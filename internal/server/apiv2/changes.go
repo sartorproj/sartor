@@ -22,6 +22,7 @@ import (
 	"slices"
 	"time"
 
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/history"
@@ -302,6 +303,17 @@ func eventsOf(c history.Change, proposed time.Time, turns []history.Turn) []Chan
 	return events
 }
 
+func changedTargets(a *autoscalingv1alpha1.ChangeAutoscaling) *ChangeAutoscaling {
+	if a == nil {
+		return nil
+	}
+	out := &ChangeAutoscaling{Path: a.Path, Targets: make([]AutoscalingTarget, 0, len(a.Targets)), LiveAt: timeOf(a.LiveAt)}
+	for i := range a.Targets {
+		out.Targets = append(out.Targets, targetOf(&a.Targets[i]))
+	}
+	return out
+}
+
 func (h *handler) changeOf(c history.Change) Change {
 	r := c.Record
 	change := Change{
@@ -327,12 +339,7 @@ func (h *handler) changeOf(c history.Change) Change {
 	case !c.Proposed && c.Withdrawn == nil:
 		change.Number, change.URL, change.State = &r.PRNumber, optional(r.PRUrl), new(ChangeState(r.State))
 	}
-	if a := r.Autoscaling; a != nil {
-		change.Autoscaling = &ChangeAutoscaling{Path: a.Path, Targets: make([]AutoscalingTarget, 0, len(a.Targets)), LiveAt: timeOf(a.LiveAt)}
-		for i := range a.Targets {
-			change.Autoscaling.Targets = append(change.Autoscaling.Targets, targetOf(&a.Targets[i]))
-		}
-	}
+	change.Autoscaling = changedTargets(r.Autoscaling)
 	if w := c.Withdrawn; w != nil {
 		change.Message = optional(w.Reason)
 	}

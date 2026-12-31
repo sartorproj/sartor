@@ -148,6 +148,7 @@ func (f *agentFlags) start(db *database.DB, log logr.Logger) (*agentServer, erro
 		return nil, err
 	}
 	a := &agentServer{db: db, store: clusters.NewStore(db), tunnel: tunnel.NewListener(), log: log.WithName("agents")}
+	a.store.Log = a.log
 	a.hub = agents.NewHub(agents.Options{Store: a.store, Authority: authority, Name: name, Version: version, Log: a.log})
 	a.access = apiv2.AgentAccess{CAHash: authority.Pin(), Servers: f.addresses}
 	if f.addr != "" {

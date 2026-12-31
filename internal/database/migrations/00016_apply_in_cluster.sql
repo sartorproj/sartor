@@ -1,5 +1,8 @@
 -- +goose Up
 
+-- What the agent allows for a change. NULL when it hasn't said.
+ALTER TABLE agents ADD COLUMN apply_limits jsonb;
+
 -- The change that the agent of the cluster applies, as long as something can still become of it.
 ALTER TABLE tailoring_status ADD COLUMN applied_change text COLLATE "C" NOT NULL DEFAULT '';
 CREATE INDEX tailoring_status_applied_change ON tailoring_status (applied_change) WHERE applied_change <> '';

@@ -124,6 +124,20 @@ func TestAttack_NoEvent(t *testing.T) {
 		after := contents(t, db)
 		assert.Equal(t, preview, before["audit_events"] == after["audit_events"], "%s has an event", name)
 	}
+	// It changes nothing that somebody has set.
+	tried["testIntegration"] = true
+	// Whoever makes one of these work moves it to the steps above.
+	for _, step := range []struct{ operation, method, path, body string }{
+		{"receiveAlerts", http.MethodPost, "/alert-receivers/new", `{}`},
+		{"proposeAlertFix", http.MethodPost, "/alerts/shop-alert/fix", `{"version": "x"}`},
+		{"putAlertRoute", http.MethodPut, "/alert-routes/new", `{"position": 7, "destinations": []}`},
+		{"deleteAlertRoute", http.MethodDelete, "/alert-routes/new", ""},
+		{"testAlertRoute", http.MethodPost, "/alert-routes/new/test", ""},
+	} {
+		tried[step.operation] = true
+		rec := c.sendBody(step.method, step.path, step.body, admin...)
+		assert.Equal(t, http.StatusNotImplemented, rec.Code, "%s works now, so it needs a step above", step.operation)
+	}
 	for template, item := range c.spec.Paths.Map() {
 		for method, op := range item.Operations() {
 			// TestAttack_SignIn_NoEvent in cmd/server has those for signing in, and TestApprovals_NoEvent
@@ -154,6 +168,9 @@ func TestAttack_PageTokens(t *testing.T) {
 		op := item.Get
 		if op == nil || strings.Contains(template, "{") || template == "/users" || op.Parameters.GetByInAndName("query", "pageToken") == nil {
 			continue
+		}
+		if c.send(http.MethodGet, template, admin...).Code == http.StatusNotImplemented {
+			continue // It's tested as soon as it works.
 		}
 		sorts := []string{""}
 		if p := op.Parameters.GetByInAndName("query", "sort"); p != nil {
@@ -292,7 +309,7 @@ func TestAttack_CachedCharts(t *testing.T) {
 			c.problem("/costs", http.StatusForbidden, auth.CodeForbidden, key...)
 			rec := c.send(http.MethodGet, path, key...)
 			assert.NotContains(t, rec.Body.String(), hidden, path)
-			assert.NotContains(t, rec.Body.String(), "3133", path)
+			assert.NotRegexp(t, hiddenNumber, rec.Body.String(), path)
 		}
 	}
 }

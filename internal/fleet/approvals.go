@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -42,10 +43,6 @@ import (
 )
 
 const (
-	// lowPercent is how much too low an open pull request has to be at least to be closed, unless
-	// smaller changes are written too.
-	lowPercent = 10
-
 	// applyAgain is when what somebody approved is tried again.
 	applyAgain = time.Minute
 	// approvedAtOnce and approvedPerPass are for each cluster.
@@ -63,14 +60,83 @@ type gate struct {
 	approval *approval.Request
 	// stop is why nothing is written now, or nil.
 	stop *engine.NotAllowedError
+	// unknown is a request of which it isn't known what it changes in Git, or nil. Nothing else
+	// has happened then.
+	unknown *unknownWrite
+}
+
+// unknownWrite is a write whose edits have to be found out.
+type unknownWrite struct {
+	digest string
+	req    writeback.Request
+	// closing is true when the open pull request is closed before.
+	closing bool
+}
+
+// preview is what a write would change in Git.
+type preview struct {
+	digest string
+	edits  []writeback.FileEdit
+	err    error
+}
+
+// maxPreviews is how often one write asks Git what it would change, when that changes meanwhile.
+const maxPreviews = 3
+
+// pass is gate in a transaction of its own. In between, it finds out what would be written, because
+// nobody may wait for Git in a transaction.
+func (g *gitLog) pass(
+	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool, atelier *autoscalingv1alpha1.Atelier,
+) (gate, error) {
+	var known *preview
+	for range maxPreviews + 1 {
+		var out gate
+		var filled writeback.Request
+		err := g.results.inTx(ctx, func(tx pgx.Tx) (err error) {
+			filled = *req
+			out, err = g.gate(ctx, tx, t, &filled, correction, atelier, known)
+			return err
+		})
+		if err != nil {
+			return gate{}, err
+		}
+		u := out.unknown
+		if u == nil {
+			*req = filled
+			return out, nil
+		}
+		known = &preview{digest: u.digest}
+		known.err = g.Read(ctx, func() error {
+			p, err := engine.NewGitProvider(ctx, g.fleet.Kubernetes, atelier, g.fleet.Namespace, g.fleet.watchedGit(func() string { return g.pause.check }))
+			if err != nil {
+				return err
+			}
+			known.edits, err = writeback.Preview(ctx, p, u.req, u.closing)
+			return err
+		})
+		if err := ctx.Err(); err != nil {
+			return gate{}, err
+		}
+	}
+	return gate{}, foundError{refuse(engine.ReasonPullRequestFound,
+		"Recommendations calculated but nothing written to Git yet: what would be written has just changed several times. The next analysis tries it again", 0)}
+}
+
+// gitAway tells whether err only means that Git can't be asked now.
+func gitAway(err error) bool {
+	var paused *engine.PausedError
+	var limited *provider.RateLimitError
+	return provider.Unavailable(err) || errors.As(err, &paused) || errors.As(err, &limited)
 }
 
 func (g *gitLog) configured() bool { return g.fleet.People != nil && g.fleet.People.Configured() }
 
 // gate proposes the write of req. When a policy requires an approval for it, req gets the values
-// that somebody has approved, or a request for one is made. Every write goes through here.
+// that somebody has approved, or a request for one is made. Every write goes through here. known is
+// what the write is known to change in Git, or nil.
 func (g *gitLog) gate(
 	ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, req *writeback.Request, correction bool, atelier *autoscalingv1alpha1.Atelier,
+	known *preview,
 ) (gate, error) {
 	workload := history.In(g.home, req.Workload)
 	matching, override, err := policies.Locked(ctx, tx, policies.Workload(workload))
@@ -78,14 +144,19 @@ func (g *gitLog) gate(
 		return gate{}, err
 	}
 	p := proposal{
-		gitLog: g, tx: tx, t: t, req: req, terms: policies.ApprovalFor(matching, req.Agent != nil), rules: policies.RulesOf(matching, override),
+		gitLog: g, tx: tx, t: t, req: req, known: known, terms: policies.ApprovalFor(matching, req.Agent != nil), rules: policies.RulesOf(matching, override),
+		matching: matching, override: override,
 		change:    history.Change{Workload: workload, Tailoring: nameOf(t), TailoringCluster: g.home},
 		minChange: engine.MinChangePercent(atelier), cooldown: engine.Cooldown(atelier),
 	}
-	p.closeLow = max(min(p.minChange, lowPercent), 1)
+	p.closeLow = engine.CloseLowPercent(atelier)
 	if correction {
 		if p.terms == nil {
 			return gate{}, nil
+		}
+		if !p.rules.Equal(g.rules) {
+			// The analysis didn't know that somebody has to be asked for higher values.
+			return gate{}, g.policiesChanged()
 		}
 		return gate{stop: refuse(engine.ReasonWaitingForApproval, "A policy requires an approval before the open pull request is corrected", p.closeLow)}, nil
 	}
@@ -116,10 +187,14 @@ type proposal struct {
 	tx     pgx.Tx
 	t      *autoscalingv1alpha1.Tailoring
 	req    *writeback.Request
+	known  *preview
 	change history.Change
 	// terms and rules are those in force. Without terms, nobody has to approve.
 	terms *policies.Approval
 	rules policies.Rules
+	// matching and override are what they come from.
+	matching []policies.Policy
+	override *policies.Override
 	// old is the last proposal of the job, and last the last request for it. Both can be nil.
 	old  *history.Proposal
 	last *approval.Request
@@ -168,7 +243,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	}
 	p.change.Held = true
 	by := actor.From(ctx)
-	if by.Kind == actor.System && by.Origin == "" && p.old != nil && p.old.Held {
+	if approval.ByItself(by) && p.old != nil && p.old.Held {
 		p.change.RequestedBy = p.old.RequestedBy
 	}
 	compared := *p.req
@@ -183,7 +258,7 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 	if err != nil {
 		return gate{}, err
 	}
-	asking, err := approval.RequestersOf(ctx, p.tx, by, p.rules.Override)
+	asking, err := p.requesters(ctx, by, &content)
 	if err != nil {
 		return gate{}, err
 	}
@@ -205,26 +280,98 @@ func (p *proposal) withApproval(ctx context.Context) (gate, error) {
 			"Recommendations calculated. The open "+provider.WordingFor(p.req.Provider).Name+" has about these values already", 0),
 			"The open pull request has about these values already")
 	}
+	if stop, message, err := p.holdUp(ctx, content); err != nil {
+		return gate{}, err
+	} else if stop != nil {
+		return p.giveUp(ctx, stop, message)
+	}
+	return p.askFor(ctx, content, asking)
+}
+
+// requesters returns who asks for content, and puts the edits into it that can be the cause.
+func (p *proposal) requesters(ctx context.Context, by actor.Actor, content *approval.Content) (asking approval.Requesters, err error) {
+	if content.Edits, err = policies.EditsOf(ctx, p.tx, policies.Workload(p.change.Workload), p.matching, p.override); err != nil {
+		return asking, err
+	}
+	if p.agent {
+		return approval.AgentRequestersOf(ctx, p.tx, by, content.Edits)
+	}
+	return approval.RequestersOf(ctx, p.tx, by, content.Edits)
+}
+
+// holdUp returns why nobody is asked for content now, also in short for the last request, or nil.
+func (p *proposal) holdUp(ctx context.Context, content approval.Content) (*engine.NotAllowedError, string, error) {
 	rejected, err := approval.RecentlyRejected(ctx, p.tx, content, p.minChange, p.cooldown)
+	if err != nil {
+		return nil, "", err
+	}
+	if rejected != nil {
+		return refuse(engine.ReasonRejected, fmt.Sprintf("%s: %s rejected about the same values: %s", nothing(p.agent), rejected.DecidedBy.Name, rejected.Comment),
+			p.closeLow), "Somebody has rejected about the same values before", nil
+	}
+	if !p.agent {
+		return nil, "", nil
+	}
+	// The values that count are only known when the agent is done.
+	applied, err := appliedIn(ctx, p.run.objects(), p.req.Target.Namespace)
+	if err != nil || !busy(applied, p.t, "") {
+		return nil, "", err
+	}
+	return refuse(reasonEarlier, nothing(true)+" yet: the agent isn't done with the change before", 0),
+		"The agent isn't done with the change before", nil
+}
+
+// askFor asks for content once it is known what would change in Git.
+func (p *proposal) askFor(ctx context.Context, content approval.Content, asking approval.Requesters) (gate, error) {
+	unknown, err := p.changes(content)
 	if err != nil {
 		return gate{}, err
 	}
-	if rejected != nil {
-		return p.giveUp(ctx, refuse(engine.ReasonRejected, fmt.Sprintf("%s: %s rejected about the same values: %s",
-			nothing(p.agent), rejected.DecidedBy.Name, rejected.Comment), p.closeLow), "Somebody has rejected about the same values before")
+	switch {
+	case unknown != nil:
+		return gate{unknown: unknown}, nil
+	case p.known.err != nil && p.closeLow > 0 && !gitAway(p.known.err):
+		// Nobody can approve this, but nobody should merge the open pull request either.
+		p.wait = p.waitFor(p.known.err)
+		return gate{stop: refuse(engine.ReasonWriteBackFailed, "Recommendations calculated but nothing written to Git: "+p.known.err.Error(), p.closeLow)}, nil
+	case p.known.err != nil:
+		return gate{}, p.known.err
 	}
+	if len(p.known.edits) == 0 && !p.agent {
+		return p.nothingToWrite(ctx)
+	}
+	content.FileChanges = p.known.edits
+	why := "Sartor calculated other values"
+	if p.usable() && !p.last.Content.Rules.Equal(p.rules) {
+		why = "The policies or the override of the workload changed"
+	} else if p.usable() && !p.last.Content.SamePlace(content) {
+		why = "The workload, its file or its pull request changed"
+	}
+	return p.ask(ctx, content, asking, why)
+}
+
+// nothingToWrite gives up because nobody has to approve what doesn't change anything.
+func (p *proposal) nothingToWrite(ctx context.Context) (gate, error) {
+	return p.giveUp(ctx, refuse(engine.ReasonWriteBackSkipped, "Recommendations calculated. Git has these values already", p.closeLow), "Git has these values already")
+}
+
+// changes makes sure that it is known what writing content changes in Git. Otherwise it returns
+// what has to be found out.
+func (p *proposal) changes(content approval.Content) (*unknownWrite, error) {
 	if p.agent {
-		// The values that count are only known when the agent is done.
-		applied, err := appliedIn(ctx, p.run.objects(), p.req.Target.Namespace)
-		if err != nil {
-			return gate{}, err
-		}
-		if busy(applied, p.t, "") {
-			return p.giveUp(ctx, refuse(reasonEarlier, nothing(true)+" yet: the agent isn't done with the change before", 0),
-				"The agent isn't done with the change before")
-		}
+		p.known = &preview{}
+		return nil, nil // Nothing changes in Git.
 	}
-	return p.ask(ctx, content, asking)
+	closing := p.closeLow > 0
+	digest, err := approval.Content{Place: content.Place, Values: content.Values}.Digest()
+	if err != nil {
+		return nil, err
+	}
+	digest = fmt.Sprint(digest, " ", closing)
+	if p.known != nil && p.known.digest == digest {
+		return nil, nil
+	}
+	return &unknownWrite{digest: digest, req: content.Fill(*p.req), closing: closing}, nil
 }
 
 // usable tells whether the last request is open, or used by a write that is tried again.
@@ -238,8 +385,30 @@ func (p *proposal) counts(content approval.Content) bool {
 		(p.approved || p.last.Content.Close(content, p.minChange))
 }
 
-// again goes on with the last request and its values.
+// again goes on with the last request and its values, unless they would change more in Git by now
+// than it says.
 func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate, error) {
+	unknown, err := p.changes(p.last.Content)
+	if err != nil {
+		return gate{}, err
+	}
+	switch {
+	case unknown != nil:
+		return gate{unknown: unknown}, nil
+	case p.known.err != nil && (p.last.State != approval.Pending || p.closeLow == 0 && !gitAway(p.known.err)):
+		return gate{}, p.known.err
+	case p.known.err == nil && len(p.known.edits) == 0 && p.last.State == approval.Pending && !p.agent:
+		return p.nothingToWrite(ctx)
+	case p.known.err == nil && writeback.NotCovered(p.last.Content.FileChanges, p.known.edits) != nil:
+		content := p.last.Content
+		content.FileChanges = p.known.edits
+		why := "The files in Git changed, so it would write something else"
+		if p.last.Content.FileChanges == nil { // It is from a version that didn't have them.
+			why = "The request has no list of what changes in Git, which Sartor shows by now"
+		}
+		*p.req = content.Fill(*p.req)
+		return p.ask(ctx, content, asking, why)
+	}
 	*p.req = p.last.Content.Fill(*p.req)
 	if p.last.State == approval.Pending && !p.approved {
 		if err := p.last.Join(ctx, p.tx, asking); err != nil {
@@ -258,16 +427,10 @@ func (p *proposal) again(ctx context.Context, asking approval.Requesters) (gate,
 	return out, nil
 }
 
-// ask makes a new request, also for those who asked for the last one.
-func (p *proposal) ask(ctx context.Context, content approval.Content, asking approval.Requesters) (gate, error) {
+// ask makes a new request, also for those who asked for the last one, which ends because of why.
+func (p *proposal) ask(ctx context.Context, content approval.Content, asking approval.Requesters, why string) (gate, error) {
 	if p.usable() {
 		asking = p.last.And(asking)
-		why := "Sartor calculated other values"
-		if !p.last.Content.Rules.Equal(p.rules) {
-			why = "The policies or the override of the workload changed"
-		} else if !p.last.Content.SamePlace(content) {
-			why = "The workload, its file or its pull request changed"
-		}
 		if err := p.end(ctx, why); err != nil {
 			return gate{}, err
 		}
@@ -311,7 +474,7 @@ func (g *gitLog) waiting(closeLow int32) *engine.NotAllowedError {
 }
 
 // stopped returns the reason why nothing is written. Before the open pull request is closed, Git
-// has to be allowed to be asked.
+// has to be allowed to be asked. What was asked for is saved by then.
 func (g *gitLog) stopped(
 	ctx context.Context, t *autoscalingv1alpha1.Tailoring, req writeback.Request, begun engine.Begun, stop *engine.NotAllowedError, unavailable string,
 ) error {
@@ -330,7 +493,32 @@ func (g *gitLog) stopped(
 		g.wait = nil
 		return err
 	}
+	if err := g.endCooldown(ctx, t); err != nil {
+		g.fleet.Log.Error(err, "Could not close a pull request whose values are too low yet", "pr", t.Status.PRUrl)
+		stop.CloseLow = 0
+	}
 	return stop
+}
+
+// endCooldown saves that nothing waits for the cooldown any more, before the open pull request is
+// closed. When the server is killed in between, nobody can tell later why it was closed.
+func (g *gitLog) endCooldown(ctx context.Context, t *autoscalingv1alpha1.Tailoring) error {
+	saved, err := g.results.Tailoring(ctx, client.ObjectKeyFromObject(t))
+	if err != nil {
+		return err
+	}
+	if saved.UID != t.UID || saved.ResourceVersion != t.ResourceVersion {
+		return errors.New("another result was saved")
+	}
+	if saved.Status.LastPRUpdateTime == nil {
+		return nil
+	}
+	saved.Status.LastPRUpdateTime = nil
+	if err := g.results.saveOnce(ctx, saved, false); err != nil {
+		return err
+	}
+	t.ResourceVersion = saved.ResourceVersion
+	return nil
 }
 
 // use uses the approval r in the transaction that lets the write begin. Everything that it depends on
@@ -450,13 +638,18 @@ func (g *gitLog) finish(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.T
 // endRequest ends the open request of the proposal after an analysis that wrote nothing for this
 // reason. It returns true when both stay, because the reason goes away on its own or somebody
 // asked for the change.
-func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, why metav1.Condition) (kept bool, err error) {
-	r, _, err := g.request(ctx, tx)
+func (g *gitLog) endRequest(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, why metav1.Condition) (kept bool, err error) {
+	r, p, err := g.request(ctx, tx)
 	if err != nil || r == nil || !r.Open() {
 		return false, err
 	}
+	if why.Reason == "CooldownActive" && t.Status.PRState == autoscalingv1alpha1.PRStateOpen && r.Content.PullRequest == nil &&
+		meta.FindStatusCondition(t.Status.Conditions, engine.ConditionTypePRNeedsCheck) == nil {
+		// It would have replaced the open pull request, which could not be closed.
+		return false, r.End(ctx, tx, approval.Unusable{State: approval.Ended, Message: "The values in the open pull request aren't too low any more"})
+	}
 	soon := []string{"CooldownActive", engine.ReasonPodsDisagree}
-	if !r.None() {
+	if p.RequestedBy != nil && !approval.ByItself(*p.RequestedBy) {
 		soon = append(soon, "BelowThreshold", engine.ReasonWriteBackSkipped)
 	}
 	if slices.Contains(soon, why.Reason) && r.Content.Rules.Equal(g.rules) {

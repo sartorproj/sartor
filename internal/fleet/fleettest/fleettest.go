@@ -24,6 +24,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -56,7 +58,10 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
+	nodecollect "github.com/sartorproj/sartor/internal/nodes/collect"
+	"github.com/sartorproj/sartor/internal/nodes/collect/collecttest"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -87,6 +92,8 @@ type Cluster struct {
 	mu sync.Mutex
 	// sent are the objects of the cluster.
 	sent []*unstructured.Unstructured
+	// objects and nodes say what the agent can read.
+	objects, nodes []clusters.Collector
 }
 
 // NewCluster creates a cluster that has these objects.
@@ -108,7 +115,9 @@ func NewCluster(t testing.TB, db *database.DB, name string, objects ...client.Ob
 	require.NoError(t, err)
 	c.session, err = store.Open(t.Context(), clusters.SessionStart{
 		Certificate: r.Certificate, ClusterUID: name, Instance: "one",
-		Capabilities: []string{agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityStatus, agentlink.CapabilityMark},
+		Capabilities: []string{agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityStatus, agentlink.CapabilityMark,
+			agentlink.CapabilityNodes,
+		},
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&c.ID) },
@@ -195,6 +204,91 @@ func (c *Cluster) Results(t testing.TB, tailorings ...*autoscalingv1alpha1.Tailo
 	}
 }
 
+// Forecast stores a forecast of the cpu load of a workload in a cluster. It was made
+// ten minutes ago, and expects more load an hour from now.
+func Forecast(t testing.TB, db *database.DB, cluster, namespace, kind, name string) {
+	t.Helper()
+	start := time.Now().UTC().Truncate(5 * time.Minute).Add(-10 * time.Minute)
+	next := slices.Repeat([]float64{1}, 288+3)
+	next[14] = 6
+	encoded := func(v any) string {
+		data, err := json.Marshal(v)
+		require.NoError(t, err)
+		return string(data)
+	}
+	type object = map[string]any
+	limits := object{"maxErrorPercent": 20, "maxExtraPodHoursPercent": 15}
+	check := object{
+		"state": "ready", "reasons": []any{}, "method": "sameTime", "errorPercent": 8, "limits": limits,
+		"replay": object{
+			"from": start.Add(-7 * 24 * time.Hour), "to": start, "badMinutesBefore": 300, "badMinutesAfter": 20,
+			"podHoursBefore": 1680, "podHoursAfter": 1848, "extraPodHoursPercent": 10,
+		},
+	}
+	report := object{
+		"mode": "show", "lead": object{"minutes": 15, "source": "default", "pods": 0, "waitedForNode": 0}, "checkedAt": start, "forecastAt": start,
+	}
+	maps.Copy(report, check)
+	data := object{
+		"basis":    object{"limits": limits, "target": object{"min": 2, "max": 10, "cpuPerPod": 0.5}},
+		"measured": forecast.Load{Start: start.Add(-10 * time.Minute), Values: []float64{0.9, math.NaN()}},
+		"next":     forecast.Load{Start: start, Values: next},
+		"before":   forecast.Load{Start: start.Add(-10 * time.Minute), Values: []float64{1.1, 1.2}},
+	}
+	row := []any{cluster, namespace, kind, name}
+	for _, sql := range []string{
+		`INSERT INTO forecasts (cluster, namespace, kind, name, component, api_group, cluster_id, job_key, report, data)
+			VALUES ($1, $2, $3, $4, '', 'apps', (SELECT id FROM clusters WHERE name = $1), 'test', $5, $6)`,
+		`INSERT INTO forecast_checks (cluster, namespace, kind, name, component, api_group, cluster_id, day, result)
+			VALUES ($1, $2, $3, $4, '', 'apps', (SELECT id FROM clusters WHERE name = $1), $6::date, $5)`,
+	} {
+		args := append(slices.Clone(row), encoded(report), encoded(data))
+		if strings.Contains(sql, "forecast_checks") {
+			args = append(slices.Clone(row), encoded(check), start)
+		}
+		_, err := db.Exec(t.Context(), sql, args...)
+		require.NoError(t, err)
+	}
+}
+
+// SendNodes sends the nodes and pods of api as if the agent had read them at this
+// time, or that it doesn't collect them if api is nil.
+func (c *Cluster) SendNodes(t testing.TB, api *collecttest.API, at time.Time) {
+	t.Helper()
+	store := clusters.NewStore(c.db)
+	c.nodes = nil
+	if api == nil {
+		require.NoError(t, store.SetReport(t.Context(), c.session, clusters.Report{Collectors: c.objects}))
+		return
+	}
+	reader, err := nodecollect.NewReader(api.Config())
+	require.NoError(t, err)
+	kinds := reader.Check(t.Context())
+	snapshot, err := reader.Read(t.Context(), kinds)
+	require.NoError(t, err)
+	states := map[agentv1.CollectorState]string{
+		agentv1.CollectorState_COLLECTOR_STATE_ACTIVE: clusters.CollectorActive, agentv1.CollectorState_COLLECTOR_STATE_FORBIDDEN: clusters.CollectorForbidden,
+		agentv1.CollectorState_COLLECTOR_STATE_NOT_INSTALLED: clusters.CollectorNotInstalled, agentv1.CollectorState_COLLECTOR_STATE_FAILED: clusters.CollectorFailed,
+	}
+	for _, k := range kinds {
+		c.nodes = append(c.nodes, clusters.Collector{
+			Capability: agentlink.CapabilityNodes, Group: k.Group, Kind: k.Kind, Version: k.Version, State: states[k.State], Message: k.Message,
+		})
+	}
+	require.NoError(t, store.SetReport(t.Context(), c.session, clusters.Report{Collectors: slices.Concat(c.objects, c.nodes)}))
+	if snapshot != nil {
+		snapshot.CollectedAt = at
+		require.NoError(t, store.SetNodes(t.Context(), c.session, snapshot))
+	}
+}
+
+// BlockedSince changes since when the server has seen the blockers of the nodes.
+func (c *Cluster) BlockedSince(t testing.TB, at time.Time) {
+	t.Helper()
+	_, err := c.db.Exec(t.Context(), "UPDATE consolidation_blockers SET first_seen = $2 WHERE cluster_id = $1", c.ID, at)
+	require.NoError(t, err)
+}
+
 // Restored tells the server that the agent keeps a mark that isn't in the database.
 func (c *Cluster) Restored(t testing.TB) {
 	t.Helper()
@@ -213,7 +307,8 @@ func (c *Cluster) store(t testing.TB, states []clusters.Collector, objects []clu
 	t.Helper()
 	session := c.session
 	store := clusters.NewStore(c.db)
-	require.NoError(t, store.SetReport(t.Context(), session, clusters.Report{Collectors: states}))
+	c.objects = states
+	require.NoError(t, store.SetReport(t.Context(), session, clusters.Report{Collectors: slices.Concat(states, c.nodes)}))
 	hashes, err := store.Hashes(t.Context(), session)
 	require.NoError(t, err)
 	for _, o := range objects {
@@ -489,6 +584,9 @@ type Prometheus struct {
 	CPU        float64
 	Memory     float64
 	Before     func(w http.ResponseWriter, query string) bool
+	// Load is the cpu usage of all pods together in the 5 minutes before a time. Without
+	// it there is none.
+	Load func(time.Time) float64
 }
 
 // Start serves it until the test ends and returns its URL.
@@ -526,6 +624,14 @@ func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	usage := 0.0
 	switch {
+	case strings.HasPrefix(query, "sum(max by (namespace, pod, container)"):
+		if add(map[string]string{}, 0); p.Load == nil {
+			samples = samples[:0]
+			break
+		}
+		for i, v := range samples[0].Values {
+			samples[0].Values[i][1] = strconv.FormatFloat(p.Load(time.Unix(int64(v[0].(float64)), 0)), 'f', -1, 64)
+		}
 	case query == "vector(1)":
 		add(map[string]string{}, 1)
 	case strings.Contains(query, "kube_"):

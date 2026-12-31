@@ -17,6 +17,8 @@ limitations under the License.
 package policies
 
 import (
+	"slices"
+
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
@@ -37,6 +39,8 @@ func (r *Result) Decided() (s Settings) {
 			s.ApplyWith = as[ApplyWith](v)
 		case "autoscaling.cpuRequestFloor":
 			s.Autoscaling.CPURequestFloor = as[autoscalingv1alpha1.CPURequestFloor](v)
+		case "autoscaling.forecast":
+			s.Autoscaling.Forecast = as[autoscalingv1alpha1.ForecastMode](v)
 		case "autoscaling.utilizationTargets":
 			s.Autoscaling.UtilizationTargets = as[autoscalingv1alpha1.UtilizationTargetMode](v)
 		case "cooldownPeriod":
@@ -87,6 +91,9 @@ func (r *Result) Limits() *Guardrails {
 	g.MaxChangePercent = r.changeGuardrail
 	policy := g.MaxChangePercent != nil
 	for _, v := range r.Guardrails {
+		if v.Name == railForecastError || v.Name == railForecastExtra {
+			continue // They don't limit the requests.
+		}
 		policy = policy || v.Name != railMaxChange && v.Source.Type == FromPolicy
 		switch v.Name {
 		case "minCPU":
@@ -109,4 +116,32 @@ func (r *Result) Limits() *Guardrails {
 		g.MaxMemory = g.MinMemory
 	}
 	return &g
+}
+
+// Forecast returns whether to forecast the cpu load of the workload. It is off when
+// an annotation opts the workload out.
+func (r *Result) Forecast() autoscalingv1alpha1.ForecastMode {
+	if slices.ContainsFunc(r.Blocks, func(b Block) bool { return b.Code == BlockOptedOut }) {
+		return autoscalingv1alpha1.ForecastOff
+	}
+	for _, v := range r.Settings {
+		if v.Name == "autoscaling.forecast" {
+			return *as[autoscalingv1alpha1.ForecastMode](v)
+		}
+	}
+	return autoscalingv1alpha1.ForecastOff
+}
+
+// ForecastLimits returns the guardrails for the forecast, or nil for those that no
+// policy sets.
+func (r *Result) ForecastLimits() (maxError, maxExtraPodHours *int32) {
+	for _, v := range r.Guardrails {
+		switch v.Name {
+		case railForecastError:
+			maxError = as[int32](v)
+		case railForecastExtra:
+			maxExtraPodHours = as[int32](v)
+		}
+	}
+	return maxError, maxExtraPodHours
 }

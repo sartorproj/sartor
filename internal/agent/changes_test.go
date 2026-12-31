@@ -103,19 +103,24 @@ func answers(s serverStream, count int, messages ...*agentv1.ConnectResponse) (m
 func TestSession_NoChanges(t *testing.T) {
 	authority, _ := newAuthority(t)
 	got := make(chan map[uint64]string, 1)
-	a := scripted(t, authority, newCluster(t, "uid-1"), func(s serverStream) error {
+	server := &script{connect: func(s serverStream) error {
 		out, err := answers(s, 3, welcome(nil, time.Hour), applyChange(1, "c"), undoChange(2), setBrake(3))
 		got <- out
 		return err
-	})
+	}}
+	a := server.agent(t, authority, newCluster(t, "uid-1"))
 	require.ErrorContains(t, a.attempt(t.Context()), "closed the connection")
 	refused := "refused: " + errNoChanges.Error()
 	assert.Equal(t, map[uint64]string{1: refused, 2: refused, 3: refused}, <-got)
+	assert.Nil(t, server.hello.Load().GetApplyLimits())
 	assert.NotContains(t, a.describe().GetCapabilities(), agentlink.CapabilityApply)
 	assert.NotContains(t, a.describe().GetCapabilities(), collect.CapabilityApplied)
-	a.options.Changes = newChanges()
+	a.options.Changes, a.options.ApplyLimits = newChanges(), &agentv1.ApplyLimits{CpuFloor: "10m"}
 	assert.Contains(t, a.describe().GetCapabilities(), agentlink.CapabilityApply)
 	assert.Contains(t, a.describe().GetCapabilities(), collect.CapabilityApplied)
+	require.ErrorContains(t, a.attempt(t.Context()), "closed the connection")
+	<-got
+	assert.Equal(t, "10m", server.hello.Load().GetApplyLimits().GetCpuFloor())
 }
 
 // A stop is done at once while changes wait, and too many of these are refused.

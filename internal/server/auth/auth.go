@@ -23,12 +23,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sartorproj/sartor/internal/access"
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/apikey"
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/signin"
 )
 
@@ -38,6 +40,9 @@ const (
 	// maxRoleHeader is set by a proxy that adds its own API key to the
 	// requests of others, so that they can't do everything the key can.
 	maxRoleHeader = "X-Sartor-Max-Role"
+	// PathReceivers is where services send alerts, followed by the name of one. They
+	// have no API key: the handler checks what they sign or send themselves with.
+	PathReceivers = PathV2 + "/alert-receivers/"
 	keyQueryParam = "api_key"
 	// None is the role of somebody who signed in and has no rights.
 	None access.Role = "none"
@@ -79,6 +84,8 @@ type Keys struct {
 	// SignIn is nil when people can't sign in. If they can, every request needs a key, a
 	// session or a personal token.
 	SignIn *signin.Service
+	// Origins are the addresses, or "*" for all, whose pages can send an API key when people can sign in.
+	Origins []string
 	// ByCluster is a path besides PathV2 that keys for some clusters or namespaces can
 	// use, because its handler checks where everything is. It can be empty.
 	ByCluster string
@@ -184,7 +191,7 @@ type refusal struct {
 func Middleware(keys Keys, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Skip auth for health endpoints
-		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || toReceiver(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -202,7 +209,12 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 		}
 		switch {
 		case refused == nil:
-			next.ServeHTTP(w, r.WithContext(WithCaller(r.Context(), c)))
+			ctx := WithCaller(r.Context(), c)
+			if c.Identity != nil {
+				// It can end while the request is served.
+				ctx = database.WithCheck(ctx, keys.SignIn.Check(c.Identity))
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 		case isV2(r):
 			if refused.status == http.StatusUnauthorized {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="sartor"`)
@@ -217,6 +229,14 @@ func Middleware(keys Keys, next http.Handler) http.Handler {
 		}
 	})
 }
+
+// toReceiver is exact about the path, so that nothing else can be reached this way.
+func toReceiver(r *http.Request) bool {
+	name, ok := strings.CutPrefix(r.URL.Path, PathReceivers)
+	return ok && r.Method == http.MethodPost && r.URL.RawPath == "" && receiverRE.MatchString(name)
+}
+
+var receiverRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 // operationV1 returns the path without the names in it, which anybody can choose.
 func operationV1(path string) string {
@@ -345,13 +365,21 @@ func (k Keys) signedIn(r *http.Request) (Caller, *refusal) {
 	case signin.Issued(bearer):
 		i, err := k.SignIn.PersonalToken(r.Context(), bearer)
 		return identified(i, err, CodeTokenInvalid)
-	case r.Header.Get("Sec-Fetch-Site") == "same-origin":
+	case len(r.Header.Values("Sec-Fetch-Site")) > 0 && !k.withOwnKey(r):
 		// Pages of Sartor send no key, so a proxy adds one, with which everybody would be the same.
 		return Caller{}, &refusal{http.StatusForbidden, CodeForbidden,
 			"A proxy adds an API key to the requests of browsers. Remove it from the proxy, because people sign in here"}
 	}
 	k.Required = true
 	return k.withKey(r)
+}
+
+// withOwnKey tells whether the page of a browser can have an API key of its own.
+func (k Keys) withOwnKey(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	return !k.sameOrigin(r) && origin != "" && slices.ContainsFunc(k.Origins, func(allowed string) bool {
+		return allowed == "*" || strings.TrimSuffix(allowed, "/") == origin
+	})
 }
 
 // sameOrigin tells whether a page of Sartor sends the request. Each browser says that in one of

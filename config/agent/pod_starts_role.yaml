@@ -1,0 +1,22 @@
+# What --measure-pod-starts needs. The agent can only read with it, and sends no pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sartor-agent-pod-starts
+rules:
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sartor-agent-pod-starts
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sartor-agent-pod-starts
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent

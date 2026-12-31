@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"testing"
@@ -48,13 +49,22 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, "application/yaml", rec.Header().Get("Content-Type"))
 	assert.Equal(t, string(openapi.V2), rec.Body.String())
 	c.answered["getSpecification"] = true
+	assert.Contains(t, c.spec.Components.Schemas["Guardrails"].Value.Properties, "maxForecastErrorPercent")
+	assert.Contains(t, c.spec.Components.Schemas["Guardrails"].Value.Properties, "maxForecastExtraPodHoursPercent")
+	for field, of := range map[string]string{"flux": "flux", "autoscalerFile": "autoscaler"} {
+		got := c.spec.Components.Schemas["ChangeApproval"].Value.Properties[field].Value.Properties
+		assert.NotEmpty(t, got, field)
+		assert.Equal(t, c.spec.Components.Schemas["WriteBack"].Value.Properties[of].Value.Properties, got, field)
+	}
+	assert.NotContains(t, c.spec.Components.Schemas["ApprovalRule"].Value.Properties, "maxForecastErrorPercent")
 
 	var info ServerInfo
 	c.get("/server-info", &info)
 	assert.Equal(t, "v1.2.3", info.Version)
 	assert.Equal(t, home, info.Cluster)
 	assert.Equal(t, DatabaseNone, info.Database)
-	assert.Len(t, info.Missing, 10)
+	assert.Len(t, info.Missing, 12)
+	assert.Equal(t, []string{"accessRules", "agents", "apiKeys", "approvals", "auditEvents", "consolidation", "discovery", "gitWriteback", "integrations", "longHistory", "messages", "policies", "webhooks"}, *info.Features)
 	assert.Equal(t, Caller{Role: "admin", Grants: []Grant{{Role: access.Admin}}}, info.Caller)
 
 	var clusters ClusterList
@@ -134,6 +144,9 @@ func TestSpecification(t *testing.T) {
 
 	var forecast Forecast
 	c.get(webPath+"/forecast?container=app&resource=cpu&horizon=6h", &forecast)
+	var scaling ScalingForecastSeries
+	c.get(webPath+"/scaling-forecast", &scaling)
+	assert.Empty(t, scaling.Forecast)
 	assert.NotEmpty(t, forecast.History)
 	assert.InDelta(t, 0.95, forecast.Level, 1e-9)
 
@@ -218,6 +231,11 @@ func TestSpecification(t *testing.T) {
 	assert.Equal(t, ptr.To(false), settings.OpenCost.Connected)
 	assert.Nil(t, settings.ArgoCD.Connected)
 	require.NotNil(t, settings.TargetKinds)
+	var integrations IntegrationList
+	c.get("/integrations", &integrations)
+	var integration IntegrationStatus
+	c.get("/integrations/prometheus", &integration)
+	assert.Contains(t, integrations.Items, integration)
 
 	var asked url.Values
 	answered := c.answered
@@ -230,9 +248,14 @@ func TestSpecification(t *testing.T) {
 	c.get("/costs/current", &now)
 	assert.NotEmpty(t, now.Nodes)
 
+	for _, path := range []string{"/consolidation", "/consolidation/blockers", "/consolidation/nodes"} {
+		var nothing map[string]any // TestConsolidation has more.
+		c.get(path, &nothing)
+	}
+
 	for path, item := range c.spec.Paths.Map() {
 		// The others need a database: see TestWebhooks, TestPolicies, TestApplying and, in cmd/server, TestSignIn.
-		if op := item.Get; op != nil && op.OperationID != "getApplying" && !slices.Contains([]string{"access", "audit", "webhooks", "policies", "sign-in"}, op.Tags[0]) {
+		if op := item.Get; op != nil && op.OperationID != "getApplying" && !slices.Contains([]string{"access", "audit", "webhooks", "policies", "sign-in", "alerts", "recorded"}, op.Tags[0]) {
 			assert.True(t, c.answered[op.OperationID], "%s was never asked for", path)
 		}
 	}
@@ -363,4 +386,25 @@ func TestBackendFails(t *testing.T) {
 	c.get("/analytics/fleet?cluster=home", &fleet)
 	assert.Equal(t, 0, fleet.Workloads)
 	assert.Equal(t, 1, fleet.Excluded.InvalidTarget, "it is in the cluster that was asked for")
+}
+
+// brokenAnswer is a connection that breaks after the header.
+type brokenAnswer struct {
+	header   http.Header
+	statuses []int
+}
+
+func (b *brokenAnswer) Header() http.Header { return b.header }
+
+func (b *brokenAnswer) WriteHeader(status int) { b.statuses = append(b.statuses, status) }
+
+func (b *brokenAnswer) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+// TestAnswer_Broken has an answer that can't be finished. No other one follows.
+func TestAnswer_Broken(t *testing.T) {
+	c := newTester(t, Options{}, full(), balanced())
+	w := &brokenAnswer{header: http.Header{}}
+	c.ServeHTTP(w, httptest.NewRequest(http.MethodGet, auth.PathV2+"/server-info", nil))
+	assert.Equal(t, []int{http.StatusOK}, w.statuses)
+	assert.Equal(t, "application/json", w.header.Get("Content-Type"))
 }

@@ -446,8 +446,8 @@ func (f *Fleet) sendOrders(ctx context.Context, l *lanes) error {
 	return nil
 }
 
-// answer returns what an agent said when it refused, and other errors.
-func answer(err error) (refused string, _ error) {
+// answerOf returns what an agent said when it refused, and other errors.
+func answerOf(err error) (refused string, _ error) {
 	var r *agents.RefusedError
 	if errors.As(err, &r) {
 		return cmp.Or(r.Message, "the agent refused"), nil
@@ -462,7 +462,7 @@ func (f *Fleet) sendUndos(ctx context.Context, p clusters.Place) error {
 	}
 	for _, u := range due {
 		limited, cancel := context.WithTimeout(ctx, askTimeout)
-		refused, err := answer(f.Agents.UndoChange(limited, p.Name, &agentv1.UndoChange{
+		refused, err := answerOf(f.Agents.UndoChange(limited, p.Name, &agentv1.UndoChange{
 			ClusterUid: p.UID, Change: u.Change, OnlyMore: u.OnlyMore, Message: u.Message,
 			Workload: &agentv1.WorkloadRef{Kind: u.Workload.Kind, Namespace: u.Workload.Namespace, Name: u.Workload.Name, Uid: u.UID},
 		}))
@@ -551,7 +551,7 @@ func (f *Fleet) sendBrakesTo(ctx context.Context, p clusters.Place, brakes []inc
 		asking.Go(func() {
 			defer func() { <-slots }()
 			b := wanted(brakes, namespace)
-			answers[i], errs[i] = answer(f.Agents.SetBrake(ctx, p.Name, &agentv1.SetBrake{
+			answers[i], errs[i] = answerOf(f.Agents.SetBrake(ctx, p.Name, &agentv1.SetBrake{
 				ClusterUid: p.UID, Namespace: namespace, BrakeId: b.ID, Revision: incluster.Revision(brakes),
 				Brake: map[incluster.Level]agentv1.Brake{
 					incluster.None: agentv1.Brake_BRAKE_NONE, incluster.Pause: agentv1.Brake_BRAKE_PAUSE, incluster.Stop: agentv1.Brake_BRAKE_STOP,

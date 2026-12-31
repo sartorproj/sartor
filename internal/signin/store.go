@@ -17,6 +17,7 @@ limitations under the License.
 package signin
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -44,12 +45,10 @@ const (
 	usedPeriod = 5 * time.Minute
 	// recoveryPeriod is how long a session with the recovery key lasts.
 	recoveryPeriod = time.Hour
-	// maxAttempts is how often anybody can try the recovery key within attemptPeriod.
+	// maxAttempts is how many wrong recovery keys within attemptPeriod are told that they are wrong.
 	maxAttempts   = 5
 	attemptPeriod = time.Minute
 	pruneEvery    = time.Hour
-	// restoredPeriod is how long a second agent that notices a restored database changes nothing.
-	restoredPeriod = time.Hour
 
 	// MaxTokens is how many personal tokens somebody can have at once.
 	MaxTokens = 20
@@ -80,7 +79,7 @@ var (
 	ErrTooMany     = fmt.Errorf("nobody can have more than %d personal tokens at once", MaxTokens)
 	ErrNoRecovery  = errors.New("this server has no recovery key")
 	ErrRecoveryKey = errors.New("this is not the recovery key")
-	ErrAttempts    = errors.New("the recovery key was tried too often. Wait for a minute")
+	ErrAttempts    = errors.New("too many wrong recovery keys. Wait for a minute")
 )
 
 // InvalidError is why a token can't be like this.
@@ -218,6 +217,30 @@ func (s *Service) recovered(ctx context.Context, id, secret string) (*Identity, 
 	}, nil
 }
 
+// Check returns what checks in a transaction that i still has its session or token, and keeps that so
+// until the transaction ends.
+func (s *Service) Check(i *Identity) func(context.Context, pgx.Tx) error {
+	table, ended := "sessions", ErrSession
+	columns := "coalesce(recovery_key_hash, '')"
+	if i.Credential == CredentialToken {
+		table, ended, columns = "personal_tokens", ErrToken, "''::bytea"
+	}
+	return func(ctx context.Context, tx pgx.Tx) error {
+		var from []byte
+		err := tx.QueryRow(ctx, "SELECT "+columns+" FROM "+table+" WHERE id = $1 AND expires_at > now() FOR KEY SHARE", i.CredentialID).Scan(&from)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ended
+		}
+		if err != nil || i.Credential != CredentialRecovery {
+			return err
+		}
+		if key, err := readRecoveryKey(s.dir); err != nil || key == nil || !token.Matches(string(key), from) {
+			return ended
+		}
+		return nil
+	}
+}
+
 // Issued tells whether text looks like a personal token.
 func Issued(text string) bool { return strings.HasPrefix(text, tokenPrefix) }
 
@@ -269,10 +292,8 @@ func (s *Service) begin(ctx context.Context, c *settings, p *provider, who profi
 	if err != nil {
 		return "", err
 	}
-	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
-		if err := forget(ctx, tx, old); err != nil {
-			return err
-		}
+	// The old session ends here, so nothing depends on it.
+	err = s.db.InTx(database.WithCheck(ctx, nil), func(tx pgx.Tx) error {
 		user := "usr_" + strings.ToLower(rand.Text())
 		var first bool
 		err := tx.QueryRow(ctx, `INSERT INTO users (id, provider, issuer, subject, name, user_name, email, groups, groups_problem)
@@ -282,6 +303,10 @@ func (s *Service) begin(ctx context.Context, c *settings, p *provider, who profi
 			RETURNING id, id = $1`,
 			user, p.ID, p.Issuer, who.subject, who.name, who.userName, who.email, who.groups, who.groupsProblem).Scan(&user, &first)
 		if err != nil {
+			return err
+		}
+		// Whoever ends sessions also locks the person first.
+		if err := forget(ctx, tx, old); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO sessions (id, secret_hash, user_id, expires_at, id_token) VALUES ($1, $2, $3, now() + $4::interval, $5)",
@@ -315,7 +340,7 @@ func forget(ctx context.Context, tx pgx.Tx, secret string) error {
 
 // end ends the session of i, and returns the ID token that was kept with it.
 func (s *Service) end(ctx context.Context, i *Identity) (idToken []byte, err error) {
-	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
+	err = s.db.InTx(database.WithCheck(ctx, nil), func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, "DELETE FROM sessions WHERE id = $1 RETURNING id_token", i.CredentialID).Scan(&idToken)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -330,36 +355,20 @@ func (s *Service) end(ctx context.Context, i *Identity) (idToken []byte, err err
 	return idToken, err
 }
 
-// recover begins a session if key is the recovery key. Attempts count for all servers together.
+// recover begins a session if key is the recovery key.
 func (s *Service) recover(ctx context.Context, key, old string) (secret string, err error) {
+	// The old session ends here, so nothing depends on it.
+	ctx = database.WithCheck(ctx, nil)
 	want, err := readRecoveryKey(s.dir)
-	if err != nil {
-		return "", err
-	}
-	if want == nil {
+	if err != nil || want == nil {
+		// reload logs what is wrong with the key.
 		return "", ErrNoRecovery
 	}
+	if !token.Matches(key, token.Hash(string(want))) {
+		return "", s.wrongKey(ctx)
+	}
 	secret, id := token.New(sessionPrefix)
-	var refused error
 	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "LOCK TABLE recovery_attempts IN SHARE ROW EXCLUSIVE MODE"); err != nil {
-			return err
-		}
-		var before int
-		if err := tx.QueryRow(ctx, "SELECT count(*) FROM recovery_attempts WHERE at > now() - $1::interval", attemptPeriod).Scan(&before); err != nil {
-			return err
-		}
-		if before >= maxAttempts {
-			refused = ErrAttempts
-			return nil
-		}
-		if _, err := tx.Exec(ctx, "INSERT INTO recovery_attempts DEFAULT VALUES"); err != nil {
-			return err
-		}
-		if !token.Matches(key, token.Hash(string(want))) {
-			refused = ErrRecoveryKey
-			return nil
-		}
 		if err := forget(ctx, tx, old); err != nil {
 			return err
 		}
@@ -371,7 +380,28 @@ func (s *Service) recover(ctx context.Context, key, old string) (secret string, 
 		by.Origin = actor.OriginUI
 		return audit.Record(ctx, tx, audit.Event{Actor: by, Action: audit.SessionRecover, Object: audit.Object{Type: audit.TypeSession, ID: id, Name: by.Name}})
 	})
-	return secret, errors.Join(err, refused)
+	return secret, err
+}
+
+// wrongKey counts an attempt with a wrong recovery key, for all servers together, and returns why it is refused.
+func (s *Service) wrongKey(ctx context.Context) error {
+	refused := ErrRecoveryKey
+	err := s.db.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "LOCK TABLE recovery_attempts IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		var before int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM recovery_attempts WHERE at > now() - $1::interval AND at <= now()", attemptPeriod).Scan(&before); err != nil {
+			return err
+		}
+		if before >= maxAttempts {
+			refused = ErrAttempts
+			return nil
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO recovery_attempts DEFAULT VALUES")
+		return err
+	})
+	return cmp.Or(err, refused)
 }
 
 // What a token can do.
@@ -424,6 +454,10 @@ func (s *Service) CreateToken(ctx context.Context, user, name, allowed string, d
 		if tag.RowsAffected() == 0 {
 			return ErrNotFound
 		}
+		// Whoever ends the session after this also ends the token.
+		if err := database.CheckIn(ctx, tx); err != nil {
+			return err
+		}
 		var count int
 		if err := tx.QueryRow(ctx, "SELECT count(*) FROM personal_tokens WHERE user_id = $1 AND expires_at > now()", user).Scan(&count); err != nil {
 			return err
@@ -454,6 +488,10 @@ func (t *Token) event(action audit.Action) audit.Event {
 // RevokeToken removes a token of somebody, or returns ErrNotFound when they have no such token.
 func (s *Service) RevokeToken(ctx context.Context, user, id string) error {
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		// First, because whoever ends sessions locks them before the tokens.
+		if err := database.CheckIn(ctx, tx); err != nil {
+			return err
+		}
 		var t Token
 		err := tx.QueryRow(ctx, "DELETE FROM personal_tokens WHERE id = $1 AND user_id = $2 RETURNING "+tokenColumns, id, user).Scan(t.fields()...)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -502,53 +540,91 @@ func (s *Service) EndUser(ctx context.Context, scope access.Scope, user string) 
 	if !scope.All() {
 		return ErrNotFound
 	}
-	return s.db.InTx(ctx, func(tx pgx.Tx) error {
-		var name string
-		// The lock is for a token that somebody creates at the same time.
-		err := tx.QueryRow(ctx, "SELECT name FROM users WHERE id = $1 FOR UPDATE", user).Scan(&name)
-		if errors.Is(err, pgx.ErrNoRows) {
+	return s.db.InTx(database.WithCheck(ctx, nil), func(tx pgx.Tx) error {
+		// The lock is for a token that somebody creates at the same time. Two people who end each
+		// other's sessions are both locked in the same order, so only the first of them can.
+		rows, err := tx.Query(ctx, "SELECT id, name FROM users WHERE id = ANY($1) ORDER BY id FOR UPDATE", []string{user, actor.From(ctx).ID})
+		if err != nil {
+			return err
+		}
+		var name, id, someone string
+		found := false
+		if _, err := pgx.ForEachRow(rows, []any{&id, &someone}, func() error {
+			if id == user {
+				name, found = someone, true
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if !found {
 			return ErrNotFound
 		}
+		sessions, err := deleted(ctx, tx, "DELETE FROM sessions WHERE user_id = $1 RETURNING id", user)
 		if err != nil {
 			return err
 		}
-		sessions, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", user)
+		tokens, err := deleted(ctx, tx, "DELETE FROM personal_tokens WHERE user_id = $1 RETURNING id", user)
 		if err != nil {
 			return err
 		}
-		tokens, err := tx.Exec(ctx, "DELETE FROM personal_tokens WHERE user_id = $1", user)
-		if err != nil {
-			return err
+		// Somebody can end the session that asks for it.
+		if own := actor.From(ctx).CredentialID; !slices.Contains(sessions, own) && !slices.Contains(tokens, own) {
+			if err := database.CheckIn(ctx, tx); err != nil {
+				return err
+			}
 		}
 		return audit.Record(ctx, tx, audit.Event{
 			Action: audit.UserEndSessions, Object: audit.Object{Type: audit.TypeUser, ID: user, Name: name},
-			Details: map[string]any{"sessions": sessions.RowsAffected(), "personalTokens": tokens.RowsAffected()},
+			Details: map[string]any{"sessions": len(sessions), "personalTokens": len(tokens)},
 		})
 	})
 }
 
-// EndAll ends all sessions and personal tokens, and returns how many there were.
+func deleted(ctx context.Context, tx pgx.Tx, sql, user string) ([]string, error) {
+	rows, err := tx.Query(ctx, sql, user)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// EndAll ends all sessions and personal tokens, and returns how many there were. No
+// restore of the database from before it ends them once more.
 func EndAll(ctx context.Context, db *database.DB, by actor.Actor) (sessions, tokens int64, err error) {
 	err = db.InTx(ctx, func(tx pgx.Tx) (err error) {
-		sessions, tokens, err = endAll(actor.Into(ctx, by), tx, "")
+		if _, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp()"); err != nil {
+			return err
+		}
+		sessions, tokens, err = endAll(actor.Into(ctx, by), tx, map[string]any{})
 		return err
 	})
 	return sessions, tokens, err
 }
 
-// EndRestored is EndAll after somebody noticed that the database was restored from a
-// backup, which can have sessions and tokens that were ended since. The others who notice it
-// soon after that change nothing.
-func EndRestored(ctx context.Context, tx pgx.Tx) error {
-	tag, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = now() WHERE restored_at IS NULL OR restored_at < now() - $1::interval", restoredPeriod)
+// EndRestored is EndAll after the agent of cluster has proved that the database was restored
+// from a backup: it has something that the database gave it at the time issued and has lost.
+// It does nothing, and returns false, if a restore was noticed since then.
+func EndRestored(ctx context.Context, tx pgx.Tx, cluster string, issued time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, "UPDATE sign_in SET restored_at = clock_timestamp() WHERE restored_at IS NULL OR restored_at < $1", issued)
 	if err != nil || tag.RowsAffected() == 0 {
-		return err
+		return false, err
 	}
-	_, _, err = endAll(ctx, tx, "The database was restored from a backup")
-	return err
+	_, _, err = endAll(ctx, tx, map[string]any{"why": "The database was restored from a backup", "noticedBy": cluster})
+	return err == nil, err
 }
 
-func endAll(ctx context.Context, tx pgx.Tx, why string) (sessions, tokens int64, err error) {
+// endAll is all that ends when everybody has to sign in again, also when there are no sessions. It adds
+// to details how many there were.
+func endAll(ctx context.Context, tx pgx.Tx, details map[string]any) (sessions, tokens int64, err error) {
+	// Whoever ends the sessions of one person, or creates a token, has a lock there and finishes first.
+	if _, err := tx.Exec(ctx, "LOCK TABLE users IN EXCLUSIVE MODE"); err != nil {
+		return 0, 0, err
+	}
+	// Approvals can come from a session that shouldn't be there, or from a backup.
+	if _, err := tx.Exec(ctx, "UPDATE sign_in SET approvals_ended_at = clock_timestamp()"); err != nil {
+		return 0, 0, err
+	}
 	ended, err := tx.Exec(ctx, "DELETE FROM sessions")
 	if err != nil {
 		return 0, 0, err
@@ -561,10 +637,7 @@ func endAll(ctx context.Context, tx pgx.Tx, why string) (sessions, tokens int64,
 	if sessions+tokens == 0 {
 		return 0, 0, nil
 	}
-	details := map[string]any{"sessions": sessions, "personalTokens": tokens}
-	if why != "" {
-		details["why"] = why
-	}
+	details["sessions"], details["personalTokens"] = sessions, tokens
 	return sessions, tokens, audit.Record(ctx, tx, audit.Event{Action: audit.SessionEndAll, Object: audit.Object{Type: audit.TypeSession}, Details: details})
 }
 

@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -92,6 +93,10 @@ func applied(namespace, name string) *autoscalingv1alpha1.AppliedResources {
 	}
 }
 
+// hiddenNumber finds the numbers of what a key must not see, 31337 and those
+// close to it. The fraction of a time and an id can have the same digits.
+var hiddenNumber = regexp.MustCompile(`(^|[^\w.-]|\W-)3133\d`)
+
 // newHidingTester has things that aren't in that namespace wherever something can be.
 func newHidingTester(t *testing.T) (*tester, *database.DB) {
 	t.Helper()
@@ -138,6 +143,7 @@ func newHidingTesterOn(t *testing.T, db *database.DB) *tester {
 		_, err := db.Exec(t.Context(), sql)
 		require.NoError(t, err)
 	}
+	addAlertsAndChanges(t, db)
 	require.NoError(t, clusters.NewStore(db).SetMetricsCheck(t.Context(), east.ID, hidden))
 	kube := fakeClient(own, prometheus(t), deployment("shop", hidden+"-own"))
 	f := fleet.New(fleet.Options{
@@ -187,11 +193,12 @@ func TestNamespaceKey(t *testing.T) {
 	seen := map[string]string{
 		"cluster": "east", "namespace": "shop", "kind": "Deployment", "name": "web", "change": changes.Items[0].ID, "policy": "shop", "webhook": "none", "rule": "none",
 		"provider": "none", "token": "none", "user": "none",
+		"alert": "shop-alert", "incident": hidden, "route": hidden, "integration": "kargo", "receiver": "none",
 	}
 	concealed := maps.Clone(seen)
-	maps.Copy(concealed, map[string]string{"namespace": hidden, "name": hidden + "-web", "change": secretChange, "policy": hidden + "-policy", "webhook": hidden})
+	maps.Copy(concealed, map[string]string{"namespace": hidden, "name": hidden + "-web", "change": secretChange, "policy": hidden + "-policy", "webhook": hidden, "alert": hidden + "-alert"})
 	nothing := maps.Clone(concealed)
-	maps.Copy(nothing, map[string]string{"namespace": "zznothing", "name": "zznothing-web", "change": "chg_nothing", "policy": "zznothing-policy", "webhook": "zznothing"})
+	maps.Copy(nothing, map[string]string{"namespace": "zznothing", "name": "zznothing-web", "change": "chg_nothing", "policy": "zznothing-policy", "webhook": "zznothing", "alert": "zznothing-alert", "incident": "zznothing", "route": "zznothing"})
 	at := func(template string, values map[string]string) string {
 		for name, value := range values {
 			template = strings.ReplaceAll(template, "{"+name+"}", value)
@@ -200,7 +207,7 @@ func TestNamespaceKey(t *testing.T) {
 		return template
 	}
 	bodies := map[string]string{
-		http.MethodPut: `{"paused": true, "priority": 9}`, http.MethodPost: `{"override": {"paused": true}, "name": "x"}`,
+		http.MethodPut: `{"paused": true, "priority": 9}`, http.MethodPost: `{"override": {"paused": true}, "name": "x", "version": "x"}`,
 	}
 	queries := map[string]string{"getWorkloadMetrics": "?container=app&resource=cpu", "getMetrics": "?container=app&resource=cpu", "getForecast": "?container=app&resource=cpu"}
 	asked := 0
@@ -211,11 +218,11 @@ func TestNamespaceKey(t *testing.T) {
 			rec := c.sendBody(method, at(template, seen)+query, bodies[method], key...)
 			if op.OperationID != "getSpecification" {
 				assert.NotContains(t, rec.Body.String(), hidden, name)
-				assert.NotContains(t, rec.Body.String(), "3133", name)
+				assert.NotRegexp(t, hiddenNumber, rec.Body.String(), name)
 			}
 			assert.NotEqual(t, http.StatusInternalServerError, rec.Code, "%s: %s", name, rec.Body)
 			asked++
-			if !strings.Contains(template, "{namespace}") && !strings.Contains(template, "{change}") && !strings.Contains(template, "{policy}") {
+			if !slices.ContainsFunc([]string{"{namespace}", "{change}", "{policy}", "{alert}", "{incident}", "{route}"}, func(part string) bool { return strings.Contains(template, part) }) {
 				continue
 			}
 			// What can't be seen looks like what doesn't exist.
@@ -238,7 +245,7 @@ func TestNamespaceKey(t *testing.T) {
 			}
 			body := c.sendBody(method, at(template, seen)+queries[op.OperationID], bodies[method], north...).Body.String()
 			assert.NotContains(t, body, hidden, "%s %s", method, template)
-			assert.NotContains(t, body, "3133", "%s %s", method, template)
+			assert.NotRegexp(t, hiddenNumber, body, "%s %s", method, template)
 			assert.NotContains(t, body, `"east"`, "%s %s", method, template)
 		}
 	}

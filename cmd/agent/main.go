@@ -54,6 +54,7 @@ import (
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/oom"
 	"github.com/sartorproj/sartor/internal/pki"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/targetkind"
 )
@@ -76,7 +77,7 @@ type flags struct {
 	prometheusURL, prometheusCredentials string
 	clickhouseConfig, clickhouseCreds    string
 	prometheusInsecure, oomPatching      bool
-	collectNodes                         bool
+	collectNodes, measurePodStarts       bool
 	applyNamespaces                      string
 	applyFloor, applyCeiling             string
 	applyMaxDecrease                     int
@@ -121,6 +122,9 @@ func (f *flags) bind(fs *flag.FlagSet) {
 	fs.BoolVar(&f.collectNodes, "collect-nodes", false,
 		"If set, send the nodes, the pods with what decides where they can run, disruption budgets, volumes and "+
 			"the settings of the node autoscaler every 10 minutes. Requires the permissions in nodes_role.yaml.")
+	fs.BoolVar(&f.measurePodStarts, "measure-pod-starts", false,
+		"If set, watch pods and send how long new ones of workloads with a KEDA ScaledObject take to be ready, "+
+			"for the forecast of their load. Requires the permissions in pod_starts_role.yaml.")
 	fs.StringVar(&f.applyNamespaces, "apply-namespaces", "",
 		"The namespaces, separated by commas, in which the server may ask for other CPU and memory of pods without a change "+
 			"in Git. Empty means nowhere. Requires Kubernetes 1.36, the policy in apply_policy.yaml with the same "+
@@ -174,6 +178,9 @@ func (f *flags) options() (agent.Options, error) {
 		return o, fmt.Errorf("--%s: %w", targetkind.ConfigFlag, err)
 	}
 	o.Collectors = collect.All(kinds)
+	if f.measurePodStarts {
+		o.Collectors = append(o.Collectors, collect.StartsOf(o.Collectors))
+	}
 	if f.prometheusURL != "" && f.clickhouseConfig != "" {
 		return o, errors.New("--prometheus-url and --clickhouse-config can't both be set")
 	}
@@ -216,10 +223,10 @@ func (f *flags) apply(ownNamespace string) (o apply.Options, enabled bool, err e
 		return o, false, errors.New("--apply-max-decrease-percent has to be from 0 to 90")
 	}
 	o.Limits.MaxDecreasePercent = f.applyMaxDecrease
-	if o.Limits.Floor, err = apply.ParseResources(f.applyFloor); err != nil {
+	if o.Limits.Floor, err = podvalues.ParseResources(f.applyFloor); err != nil {
 		return o, false, fmt.Errorf("--apply-floor: %w", err)
 	}
-	if o.Limits.Ceiling, err = apply.ParseResources(f.applyCeiling); err != nil {
+	if o.Limits.Ceiling, err = podvalues.ParseResources(f.applyCeiling); err != nil {
 		return o, false, fmt.Errorf("--apply-ceiling: %w", err)
 	}
 	return o, true, nil
@@ -321,7 +328,7 @@ func run(ctx context.Context, cfg *rest.Config, f flags, o agent.Options) error 
 		if err := mgr.Add(applier); err != nil {
 			return err
 		}
-		o.Changes, held = applier, applier.Holds
+		o.Changes, o.ApplyLimits, held = applier, applyOptions.Limits.Message(), applier.Holds
 		setupLog.Info("Pods can be changed without Git", "namespaces", applyOptions.Namespaces)
 	}
 	if err := mgr.Add(agent.New(o)); err != nil {

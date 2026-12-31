@@ -39,6 +39,7 @@ import (
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/nodes"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 const (
@@ -112,6 +113,9 @@ func (h *Hub) Connect(s stream) error {
 		Mark: clean(hello.GetMark()),
 	}
 	log = log.WithValues("cluster", certificate.Subject.CommonName, "agentVersion", start.Version)
+	if start.ApplyLimits, err = podvalues.LimitsOf(hello.GetApplyLimits()); err != nil {
+		log.Info("The agent can refuse approved changes, because its limits for them can't be read", "error", err.Error())
+	}
 	session, answer := h.open(s.Context(), start, log)
 	if answer != nil {
 		return s.Send(answer)

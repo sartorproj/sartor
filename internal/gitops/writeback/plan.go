@@ -25,10 +25,12 @@ import (
 	"sort"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/recommender/policy"
 )
 
@@ -57,6 +59,8 @@ type Guard struct {
 	NoShrink map[string]NoShrink
 	// Hold keeps values from being lowered; nil allows it.
 	Hold *Hold
+	// Agent are the limits of the agent that applies the values, or nil without one.
+	Agent *podvalues.Limits
 
 	raiseFreely bool
 }
@@ -293,6 +297,7 @@ func (n NoShrink) violatedBy(requests, limits, liveRequests, liveLimits *writer.
 
 // units converts between float values and the integer unit a resource is written in.
 type units struct {
+	name     corev1.ResourceName
 	perValue float64
 	quantity func(n int64) *resource.Quantity
 }
@@ -300,8 +305,8 @@ type units struct {
 const mib = 1 << 20
 
 var (
-	cpuUnits    = units{perValue: 1000, quantity: func(n int64) *resource.Quantity { return resource.NewMilliQuantity(n, resource.DecimalSI) }}
-	memoryUnits = units{perValue: 1.0 / mib, quantity: func(n int64) *resource.Quantity { return resource.NewQuantity(n*mib, resource.BinarySI) }}
+	cpuUnits    = units{name: corev1.ResourceCPU, perValue: 1000, quantity: func(n int64) *resource.Quantity { return resource.NewMilliQuantity(n, resource.DecimalSI) }}
+	memoryUnits = units{name: corev1.ResourceMemory, perValue: 1.0 / mib, quantity: func(n int64) *resource.Quantity { return resource.NewQuantity(n*mib, resource.BinarySI) }}
 )
 
 // floatSlack absorbs float error such as 0.1*1.5 = 0.15000000000000002.
@@ -400,7 +405,48 @@ func (g Guard) value(recommended, current, minRail, maxRail *resource.Quantity, 
 		m := maxRail.DeepCopy()
 		q = &m
 	}
+	if g.Agent == nil {
+		return q
+	}
+	return g.fit(q, current, u)
+}
+
+// fit moves q towards the value now, until the agent gives it. That is the value now itself when
+// nothing between them is in the limits of the agent.
+func (g Guard) fit(q, current *resource.Quantity, u units) *resource.Quantity {
+	least, hasLeast := g.Agent.Floor[u.name]
+	most, hasMost := g.Agent.Ceiling[u.name]
+	if current == nil {
+		return clamp(q, amount(least, hasLeast), amount(most, hasMost))
+	}
+	if q.Cmp(*current) < 0 {
+		q = clamp(q, u.ceil(current.AsApproximateFloat64()*float64(100-g.Agent.MaxDecreasePercent)/100), nil)
+		q = clamp(q, amount(least, hasLeast), current)
+	} else if hasMost && q.Cmp(most) > 0 {
+		q = clamp(&most, current, nil)
+	}
+	if hasLeast && q.Cmp(least) < 0 || hasMost && q.Cmp(most) > 0 {
+		return amount(*current, true)
+	}
 	return q
+}
+
+func amount(q resource.Quantity, there bool) *resource.Quantity {
+	if !there {
+		return nil
+	}
+	return new(q.DeepCopy())
+}
+
+// clamp returns q, or the bound that it is beyond. The upper one counts more. Both can be nil.
+func clamp(q, least, most *resource.Quantity) *resource.Quantity {
+	if less(q, least) {
+		q = least
+	}
+	if less(most, q) {
+		q = most
+	}
+	return new(q.DeepCopy())
 }
 
 // enforceLimitRange makes the written request and limit pass the LimitRange.

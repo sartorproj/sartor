@@ -81,7 +81,7 @@ func (h *handler) agentMayApply(ctx context.Context, p *policies.Content) error 
 }
 
 // agentBlocks returns what keeps the agent of the cluster at place from applying a change to w.
-func (h *handler) agentBlocks(ctx context.Context, place *clusters.Place, w policies.Workload, override *policies.Used, allowSelf bool) ([]policies.Block, error) {
+func (h *handler) agentBlocks(ctx context.Context, place *clusters.Place, w policies.Workload, matching []policies.Policy, override *policies.Override, allowSelf bool) ([]policies.Block, error) {
 	blocks := fleet.AgentBlocks(place, w)
 	block := func(code, message string) { blocks = append(blocks, policies.Block{Code: code, Message: message}) }
 	if h.canApprove() {
@@ -94,7 +94,7 @@ func (h *handler) agentBlocks(ctx context.Context, place *clusters.Place, w poli
 		}
 	}
 	if h.Fleet != nil && !allowSelf {
-		unknown, err := h.Fleet.RequesterUnknown(ctx, override)
+		unknown, err := h.Fleet.RequesterUnknown(ctx, w, matching, override)
 		if err != nil {
 			return nil, err
 		}

@@ -21,7 +21,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -35,7 +34,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/net/dns/dnsmessage"
 	"k8s.io/utils/ptr"
 
 	"github.com/sartorproj/sartor/internal/access"
@@ -44,43 +42,11 @@ import (
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/safehttp"
 )
 
-// fakeDNS returns a resolver that gets the IPv4 address of every name from answer.
-func fakeDNS(t *testing.T, answer func() string) *net.Resolver {
-	t.Helper()
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-	go func() {
-		buffer := make([]byte, 1500)
-		for {
-			n, from, err := conn.ReadFrom(buffer)
-			if err != nil {
-				return
-			}
-			var m dnsmessage.Message
-			if m.Unpack(buffer[:n]) != nil {
-				continue
-			}
-			m.Response, m.Additionals = true, nil
-			if q := m.Questions[0]; q.Type == dnsmessage.TypeA {
-				m.Answers = []dnsmessage.Resource{{
-					Header: dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: q.Class},
-					Body:   &dnsmessage.AResource{A: [4]byte(net.ParseIP(answer()).To4())},
-				}}
-			}
-			packed, _ := m.Pack()
-			_, _ = conn.WriteTo(packed, from)
-		}
-	}()
-	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, "udp", conn.LocalAddr().String())
-	}}
-}
-
 var (
-	testKey    = base64.StdEncoding.EncodeToString(slices.Repeat([]byte{7}, keyLength))
+	testKey    = base64.StdEncoding.EncodeToString(slices.Repeat([]byte{7}, 32))
 	testSecret = secretPrefix + base64.StdEncoding.EncodeToString(slices.Repeat([]byte{9}, 24))
 	admin      = actor.Actor{Kind: actor.APIKey, ID: "k1", Name: "admin"}
 )
@@ -249,10 +215,24 @@ func TestWhatIsSentWhere(t *testing.T) {
 		}
 		assert.ElementsMatch(t, want, got, name)
 	}
+
+	// Those of alerts have to be named.
+	put(t, s, "alerts", nowhere, func(s *Settings) { s.Actions = []string{"alert.*"} })
+	put(t, s, "fired", nowhere, func(s *Settings) { s.Actions = []string{"alert.fired"} })
+	before := len(deliveriesOf(t, s, "everything"))
+	emit(t, db, audit.Event{ID: "fired", Action: audit.AlertFired}, audit.Event{ID: "resolved", Action: audit.AlertResolved},
+		audit.Event{ID: "route", Action: audit.AlertRouteCreate})
+	assert.Len(t, deliveriesOf(t, s, "alerts"), 2)
+	assert.Len(t, deliveriesOf(t, s, "fired"), 1)
+	everything := deliveriesOf(t, s, "everything")
+	require.Len(t, everything, before+1)
+	assert.Equal(t, "route", everything[0].EventID, "alert_route is another group than alert")
+	kept := len(everything)
+
 	_, err := s.Test(t.Context(), access.Everything(), "clusters")
 	require.NoError(t, err)
 	assert.Equal(t, "webhook.test", deliveriesOf(t, s, "clusters")[0].Action)
-	assert.Len(t, deliveriesOf(t, s, "everything"), 5)
+	assert.Len(t, deliveriesOf(t, s, "everything"), kept)
 	_, err = s.Test(t.Context(), access.Everything(), "disabled")
 	require.ErrorIs(t, err, ErrDisabled)
 
@@ -356,7 +336,7 @@ func TestSlowReceiver(t *testing.T) {
 	go func() { done <- runOnce(t, NewSender(s, "v1", logr.Discard())) }()
 	require.Eventually(t, func() bool { return len(fast.got()) == 3 && len(endless.got()) == 3 }, 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, <-done)
-	assert.Less(t, time.Since(start), sendTimeout+5*time.Second)
+	assert.Less(t, time.Since(start), safehttp.Timeout+5*time.Second)
 	assert.Len(t, slow.got(), 1)
 	list := deliveriesOf(t, s, "slow")
 	assert.Equal(t, "There was no answer within 10s", list[len(list)-1].LastError)
@@ -607,7 +587,7 @@ func TestAnotherEncryptionKey(t *testing.T) {
 	r := newReceiver(t, nil)
 	put(t, s, "all", r.URL)
 	emit(t, db, opened("evt_1"))
-	otherKey, err := NewSealer(base64.StdEncoding.EncodeToString(make([]byte, keyLength)))
+	otherKey, err := NewSealer(base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	require.NoError(t, err)
 	for sealer, problem := range map[*Sealer]string{nil: "is not set", otherKey: "encrypted with another"} {
 		due(t, db)
@@ -627,9 +607,35 @@ func TestAnotherEncryptionKey(t *testing.T) {
 		assert.NotContains(t, err.Error(), testKey[1:])
 	}
 	// What is stored for one webhook can't be used for another.
-	sealed := s.sealer.seal("a", purposeURL, "x")
+	sealed := encrypt(s.sealer, "a", purposeURL, "x")
 	for _, as := range [][2]string{{"b", purposeURL}, {"a", purposeSecret}} {
-		_, err := s.sealer.open(as[0], as[1], sealed)
+		_, err := decrypt(s.sealer, as[0], as[1], sealed)
 		require.Error(t, err)
 	}
+}
+
+// TestSend_OtherObjects has an event about more than the workload that it names. Only a webhook for
+// all clusters gets to know what that is.
+func TestSend_OtherObjects(t *testing.T) {
+	db := databasetest.New(t)
+	s := newStore(t, db)
+	all, limited := newReceiver(t, nil), newReceiver(t, nil)
+	named := func(s *Settings) { s.Actions = []string{"approval.*"} }
+	put(t, s, "all", all.URL, named)
+	put(t, s, "limited", limited.URL, named, func(s *Settings) { s.Clusters = []string{"a"} })
+	emit(t, db, audit.Event{ID: "asked", Action: audit.ApprovalRequested, Object: audit.Object{Cluster: "a", Namespace: "shop"}, Details: map[string]any{
+		"fileChanges": []map[string]any{
+			{"path": "a.yaml", "field": "own", "to": "120m"},
+			{"path": "a.yaml", "field": "secret", "to": "120m", "otherObject": map[string]string{"name": "secret", "namespace": "billing"}},
+		},
+	}})
+	require.NoError(t, runOnce(t, NewSender(s, "v1", logr.Discard())))
+	require.Len(t, all.bodies, 1)
+	assert.Contains(t, all.bodies[0], "secret")
+	assert.NotContains(t, all.bodies[0], "hiddenFileChanges")
+	require.Len(t, limited.bodies, 1)
+	assert.NotContains(t, limited.bodies[0], "secret")
+	assert.NotContains(t, limited.bodies[0], "billing")
+	assert.Contains(t, limited.bodies[0], `"field":"own"`)
+	assert.Contains(t, limited.bodies[0], `"hiddenFileChanges":true`)
 }

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -33,6 +34,7 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
+	"github.com/sartorproj/sartor/internal/podvalues"
 )
 
 const (
@@ -68,17 +70,20 @@ func (e *Engine) prepareForAgent(
 		func(c autoscalingv1alpha1.ContainerRecommendation) bool { return excluded(c.Name) || c.Role != "" })
 	guard := e.WriteBackGuard(ctx, t, atelier, logger)
 	guarded(&guard)
+	limits := cmp.Or(target.Limits, &podvalues.Unlimited)
+	guard.Agent = limits
 	plan := writeback.BuildPlan(recommendations, target.Live, guard)
 	plan.Updates = slices.DeleteFunc(plan.Updates, func(u writer.ResourceUpdate) bool {
 		live := target.Live[u.ContainerName]
 		return !newValue(u.Requests, live.Requests) && !newValue(u.Limits, live.Limits)
 	})
 	plan.Updates = slices.DeleteFunc(plan.Updates, func(u writer.ResourceUpdate) bool {
-		limit := newLimit(u.Limits, target.Live[u.ContainerName].Limits)
-		if limit != "" {
-			plan.Skipped[u.ContainerName] = "it would need a " + limit + " limit, and an agent doesn't add one"
+		live := target.Live[u.ContainerName]
+		err := limits.Check(AppliedValuesOf(live), AppliedValuesOf(ValuesOf(complete(u, live))))
+		if err != nil {
+			plan.Skipped[u.ContainerName] = "the agent would refuse it: " + strings.ReplaceAll(err.Error(), "\n", ", ")
 		}
-		return limit != ""
+		return err != nil
 	})
 	req.NoShrink, req.Current = guard.NoShrink, plan.Current
 	req.Updates = slices.Clone(plan.Updates)
@@ -118,22 +123,15 @@ func ValuesOf(u writer.ResourceUpdate) autoscalingv1alpha1.ResourceRequirements 
 	return autoscalingv1alpha1.ResourceRequirements{Requests: mergeWritten(nil, u.Requests), Limits: mergeWritten(nil, u.Limits)}
 }
 
-// newLimit returns the name of a limit that a container doesn't have yet, or "". An agent refuses
-// those, so nobody has to be asked.
-func newLimit(update *writer.ResourceValues, live *autoscalingv1alpha1.ResourceValues) string {
-	if update == nil {
-		return ""
+// AppliedValuesOf returns r as an agent has it.
+func AppliedValuesOf(r autoscalingv1alpha1.ResourceRequirements) (v autoscalingv1alpha1.AppliedValues) {
+	if r.Requests != nil {
+		v.CPURequest, v.MemoryRequest = r.Requests.CPU, r.Requests.Memory
 	}
-	if live == nil {
-		live = &autoscalingv1alpha1.ResourceValues{}
+	if r.Limits != nil {
+		v.CPULimit, v.MemoryLimit = r.Limits.CPU, r.Limits.Memory
 	}
-	switch {
-	case update.CPU != nil && live.CPU == nil:
-		return "cpu"
-	case update.Memory != nil && live.Memory == nil:
-		return "memory"
-	}
-	return ""
+	return v
 }
 
 func newValue(update *writer.ResourceValues, live *autoscalingv1alpha1.ResourceValues) bool {

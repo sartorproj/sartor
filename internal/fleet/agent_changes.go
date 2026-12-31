@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -73,22 +74,29 @@ func AgentBlocks(place *clusters.Place, w policies.Workload) (blocks []policies.
 	return blocks
 }
 
-// RequesterUnknown is the block of a workload whose override o was last edited by somebody
-// unknown, or nil.
-func (f *Fleet) RequesterUnknown(ctx context.Context, o *policies.Used) (*policies.Block, error) {
-	unknown, err := approval.UnknownEditor(ctx, f.DB, o)
-	if err != nil || !unknown {
+// RequesterUnknown is the block of a workload whose policies or override somebody unknown edited, or
+// nil. matching and o are those in force.
+func (f *Fleet) RequesterUnknown(ctx context.Context, w policies.Workload, matching []policies.Policy, o *policies.Override) (*policies.Block, error) {
+	e, err := approval.UnknownEdit(ctx, f.DB, w, matching, o)
+	if err != nil || e == nil {
 		return nil, err
 	}
-	return &policies.Block{Code: policies.BlockRequesterUnknown, Message: "The override of the workload was last saved with a key, and nobody knows who that was, " +
-		"so nobody can be kept from approving their own change. " + wayOut}, nil
+	what, did, way := "The override of the workload", "last saved", wayOut
+	if e.Policy != "" {
+		what = "The policy " + e.Policy
+	}
+	if e.Deleted {
+		did, way = "removed", wayOut+". You can remove it then"
+	}
+	return &policies.Block{Code: policies.BlockRequesterUnknown, Message: fmt.Sprintf("%s was %s with a key on %s, and nobody knows who that was, "+
+		"so nobody can be kept from approving their own change. %s", what, did, e.At.Format(time.DateOnly), way)}, nil
 }
 
 // requesterUnknown is why nobody can approve a change that somebody unknown asked for.
 func (g *gitLog) requesterUnknown() *engine.NotAllowedError {
 	return refuse(engine.ReasonRequesterUnknown, nothing(g.agent)+": nobody knows who asked for the change, so nobody can be kept from approving their own. "+
-		"Ask again signed in, with a personal token, or with a key that a signed-in person created. If the workload has an override that was saved with "+
-		"another key, save it again that way", 0)
+		"Ask again signed in, with a personal token, or with a key that a signed-in person created. The policies and the override of the workload "+
+		"have to be saved that way too", 0)
 }
 
 const wayOut = "Save it again signed in, with a personal token, or with a key that a signed-in person created, " +
@@ -97,7 +105,7 @@ const wayOut = "Save it again signed in, with a personal token, or with a key th
 // forAgent puts into d what an agent needs to apply the changes of w, whose object is nil if it
 // isn't known. It returns what keeps it from that.
 func (f *Fleet) forAgent(
-	ctx context.Context, d *engine.Decided, objects client.Reader, w policies.Workload, object metav1.Object, override *policies.Used, allowSelf bool,
+	ctx context.Context, d *engine.Decided, objects client.Reader, w policies.Workload, object metav1.Object, matching []policies.Policy, override *policies.Override, allowSelf bool,
 ) ([]policies.Block, error) {
 	d.Agent = &writeback.AgentTarget{}
 	d.Spec.WriteBack.IncludeInitContainers = false
@@ -112,7 +120,7 @@ func (f *Fleet) forAgent(
 	}
 	blocks := AgentBlocks(place, w)
 	if !allowSelf {
-		unknown, err := f.RequesterUnknown(ctx, override)
+		unknown, err := f.RequesterUnknown(ctx, w, matching, override)
 		if err != nil {
 			return nil, err
 		}
@@ -131,7 +139,7 @@ func (f *Fleet) forAgent(
 	if err != nil {
 		return nil, err
 	}
-	d.Agent.UID, d.Agent.Template = string(object.GetUID()), map[string]autoscalingv1alpha1.ResourceRequirements{}
+	d.Agent.Limits, d.Agent.UID, d.Agent.Template = place.ApplyLimits, string(object.GetUID()), map[string]autoscalingv1alpha1.ResourceRequirements{}
 	for i := range containers {
 		d.Agent.Template[containers[i].Name] = sizing.CurrentResources(&containers[i])
 	}
@@ -143,7 +151,7 @@ func (f *Fleet) forAgent(
 	}
 	d.Agent.Live = map[string]autoscalingv1alpha1.ResourceRequirements{}
 	for name, v := range d.Agent.Template {
-		d.Agent.Live[name] = resourcesOf(podvalues.Defaulted(appliedValues(v), ranges.Items))
+		d.Agent.Live[name] = resourcesOf(podvalues.Defaulted(engine.AppliedValuesOf(v), ranges.Items))
 	}
 	if entry, ok := entryOf(applied, w.Kind, w.Name, object); ok && entry.Active {
 		d.Agent.Changed = slices.Sorted(maps.Keys(entry.Containers))
@@ -238,16 +246,6 @@ func stillTemplate(c *corev1.Container, template autoscalingv1alpha1.AppliedValu
 		}
 	}
 	return true
-}
-
-func appliedValues(r autoscalingv1alpha1.ResourceRequirements) (v autoscalingv1alpha1.AppliedValues) {
-	if r.Requests != nil {
-		v.CPURequest, v.MemoryRequest = r.Requests.CPU, r.Requests.Memory
-	}
-	if r.Limits != nil {
-		v.CPULimit, v.MemoryLimit = r.Limits.CPU, r.Limits.Memory
-	}
-	return v
 }
 
 func resourcesOf(v autoscalingv1alpha1.AppliedValues) (r autoscalingv1alpha1.ResourceRequirements) {

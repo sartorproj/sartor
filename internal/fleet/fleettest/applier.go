@@ -41,6 +41,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/agent/apply"
 	"github.com/sartorproj/sartor/internal/agentlink"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/server/agents"
 )
 
@@ -84,11 +85,11 @@ func (a *Agents) Apply(t testing.TB, c *Cluster, namespaces ...string) *Applier 
 		}
 		return w.Create(ctx, o, opts...)
 	}}).Build()
-	floor, err := apply.ParseResources("cpu=10m,memory=32Mi")
+	floor, err := podvalues.ParseResources("cpu=10m,memory=32Mi")
 	require.NoError(t, err)
 	x.real = apply.New(apply.Options{
 		Client: x.client, ClusterUID: c.Name, KubernetesVersion: "v1.37.0", Namespaces: namespaces, Log: logr.Discard(),
-		Limits: apply.Limits{MaxDecreasePercent: 50, Floor: floor},
+		Limits: podvalues.Limits{MaxDecreasePercent: 50, Floor: floor},
 	})
 	x.sync(t.Context(), t)
 

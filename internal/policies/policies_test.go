@@ -422,6 +422,12 @@ func TestApprovalFor_Agent(t *testing.T) {
 	}
 }
 
+// TestApprovalFor_Unreadable has a time that nobody could save. It doesn't make approvals last longer.
+func TestApprovalFor_Unreadable(t *testing.T) {
+	p := Policy{Content: Content{Guardrails: Guardrails{Approval: &ApprovalRule{Required: true, ExpiresAfter: "soon"}}}}
+	assert.Equal(t, time.Hour, ApprovalFor([]Policy{p}, false).ValidFor)
+}
+
 func TestResolve_Writes(t *testing.T) {
 	codes := func(in Input) (out []string) {
 		in.Workload = web
@@ -644,4 +650,11 @@ func TestResolve_MaxChangePercentDefaultAndUnlimited(t *testing.T) {
 	in.Policies = []Policy{policy(t, "unbounded", `{"priority": 1, "settings": {"strategy": "percentile", "strategyParameters": {"maxChangePercent": 100}}}`)}
 	r = Resolve(in)
 	assert.Equal(t, int32(100), find(t, r.Guardrails, "maxChangePercent").Value.Value)
+}
+
+// TestApprovalRule_NotRequired has rules for an approval that nobody asks for.
+func TestApprovalRule_NotRequired(t *testing.T) {
+	require.NoError(t, (&ApprovalRule{}).check())
+	require.ErrorContains(t, (&ApprovalRule{AllowSelf: true}).check(), "only for required")
+	require.ErrorContains(t, (&ApprovalRule{ExpiresAfter: "2h"}).check(), "only for required")
 }

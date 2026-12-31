@@ -44,7 +44,9 @@ import (
 	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/fleet"
 	"github.com/sartorproj/sartor/internal/history"
+	"github.com/sartorproj/sartor/internal/integration/checks"
 	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/messages"
 	"github.com/sartorproj/sartor/internal/secretref"
 	"github.com/sartorproj/sartor/internal/server/api"
 	"github.com/sartorproj/sartor/internal/server/apiv2"
@@ -203,6 +205,7 @@ func main() {
 		setupLog.Error(err, "unable to let people sign in")
 		os.Exit(1)
 	}
+	integrations := wireIntegrations(webhookNetworks, db, setupLog)
 	agentServer, err := agentSettings.start(db, ctrl.Log)
 	if err != nil {
 		setupLog.Error(err, "unable to accept agents")
@@ -216,7 +219,8 @@ func main() {
 	analyses := agentSettings.newFleet(agentServer, fleet.Options{
 		DB: db, Kubernetes: k8sClient, Namespace: controllerNamespace, Own: ownStore,
 		Cluster: clusterName, TargetKinds: targetKinds, Log: ctrl.Log.WithName("analysis"),
-		Discovery: discovery, Scan: apiHandler.Service().ScanWith, People: people,
+		Discovery: discovery, Scan: apiHandler.Service().ScanWith,
+		NodePrices: apiHandler.Service().NodePrices, People: people,
 	})
 	apiHandler.SetFleet(analyses)
 	if db != nil {
@@ -228,6 +232,7 @@ func main() {
 			atStart := func(ctx context.Context) error { return auditing.start(ctx, db, auditLog, settings()) }
 			go watchSignIn(background, people, db, settings)
 			kinds := append(auditing.jobs(os.Stdout), recorder.Job(), sender.Job(), signin.Prune())
+			kinds = append(kinds, messages.NewSender(messages.NewStore(db, integrations.Set), setupLog).Jobs()...)
 			err := useDatabase(background, db, auditLog, agentServer, analyses, setupLog, atStart, kinds...)
 			if err != nil {
 				setupLog.Error(err, "unable to use the database")
@@ -237,9 +242,11 @@ func main() {
 	} else {
 		close(databaseDone)
 	}
+	go integrations.Run(background)
 	handler := &swapHandler{}
 	options := handlerOptions{
 		corsOrigins: origins, enableMCP: access.enableMCP, clusterName: clusterName, trustedProxies: auditing.trustedProxies,
+		integrations: integrations,
 	}
 	if db != nil {
 		options.useDatabase(db, auditLog, webhookStore)
@@ -357,6 +364,8 @@ type handlerOptions struct {
 	// audit and webhooks are nil without a database too.
 	audit    *audit.Log
 	webhooks *webhook.Store
+	// integrations is nil in tests without any.
+	integrations *checks.Checks
 	// agents are the clusters with an agent, or nil if none can connect. What
 	// they sent is not for everybody, so an API key is always needed then.
 	agents      *clusters.Store
@@ -440,7 +449,7 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	v2 := apiv2.New(apiv2.Options{
 		Service: apiHandler.Service(), Cluster: opts.clusterName, Database: opts.database, Version: version,
 		Agents: opts.agents, AgentAccess: opts.agentAccess, Fleet: opts.fleet, Audit: opts.audit, Webhooks: opts.webhooks,
-		SecretKeys: len(opts.apiKeys) > 0, SignIn: opts.signIn,
+		Integrations: opts.integrations, SecretKeys: len(opts.apiKeys) > 0, SignIn: opts.signIn,
 	})
 	mux.Handle(auth.PathV2, v2)
 	mux.Handle(auth.PathV2+"/", v2)
@@ -448,7 +457,8 @@ func newHandler(apiHandler *api.Handler, opts handlerOptions) http.Handler {
 	if opts.enableMCP {
 		mux.Handle(mcpPath, apiHandler.MCPHandler(version, opts.mcpWrites))
 	}
-	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil, SignIn: opts.signIn}
+	keys := auth.Keys{Secret: opts.apiKeys, Database: opts.databaseKeys, Required: opts.agents != nil,
+		SignIn: opts.signIn, Origins: opts.corsOrigins}
 	if opts.audit != nil {
 		keys.Refused = opts.audit.Refused
 	}
