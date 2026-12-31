@@ -24,6 +24,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -56,6 +58,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/forecast"
 	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/agents"
@@ -170,6 +173,53 @@ func (c *Cluster) Results(t testing.TB, tailorings ...*autoscalingv1alpha1.Tailo
 				revision = tailoring_status.revision + 1`, c.ID, item.Namespace, item.Name, string(status))
 		require.NoError(t, err)
 		require.EqualValues(t, 1, saved, "the cluster has no Tailoring %s/%s", item.Namespace, item.Name)
+	}
+}
+
+// Forecast stores a forecast of the cpu load of a workload in a cluster. It was made
+// ten minutes ago, and expects more load an hour from now.
+func Forecast(t testing.TB, db *database.DB, cluster, namespace, kind, name string) {
+	t.Helper()
+	start := time.Now().UTC().Truncate(5 * time.Minute).Add(-10 * time.Minute)
+	next := slices.Repeat([]float64{1}, 288+3)
+	next[14] = 6
+	encoded := func(v any) string {
+		data, err := json.Marshal(v)
+		require.NoError(t, err)
+		return string(data)
+	}
+	type object = map[string]any
+	limits := object{"maxErrorPercent": 20, "maxExtraPodHoursPercent": 15}
+	check := object{
+		"state": "ready", "reasons": []any{}, "method": "sameTime", "errorPercent": 8, "limits": limits,
+		"replay": object{
+			"from": start.Add(-7 * 24 * time.Hour), "to": start, "badMinutesBefore": 300, "badMinutesAfter": 20,
+			"podHoursBefore": 1680, "podHoursAfter": 1848, "extraPodHoursPercent": 10,
+		},
+	}
+	report := object{
+		"mode": "show", "lead": object{"minutes": 15, "source": "default", "pods": 0, "waitedForNode": 0}, "checkedAt": start, "forecastAt": start,
+	}
+	maps.Copy(report, check)
+	data := object{
+		"basis":    object{"limits": limits, "target": object{"min": 2, "max": 10, "cpuPerPod": 0.5}},
+		"measured": forecast.Load{Start: start.Add(-10 * time.Minute), Values: []float64{0.9, math.NaN()}},
+		"next":     forecast.Load{Start: start, Values: next},
+		"before":   forecast.Load{Start: start.Add(-10 * time.Minute), Values: []float64{1.1, 1.2}},
+	}
+	row := []any{cluster, namespace, kind, name}
+	for _, sql := range []string{
+		`INSERT INTO forecasts (cluster, namespace, kind, name, component, api_group, cluster_id, job_key, report, data)
+			VALUES ($1, $2, $3, $4, '', 'apps', (SELECT id FROM clusters WHERE name = $1), 'test', $5, $6)`,
+		`INSERT INTO forecast_checks (cluster, namespace, kind, name, component, api_group, cluster_id, day, result)
+			VALUES ($1, $2, $3, $4, '', 'apps', (SELECT id FROM clusters WHERE name = $1), $6::date, $5)`,
+	} {
+		args := append(slices.Clone(row), encoded(report), encoded(data))
+		if strings.Contains(sql, "forecast_checks") {
+			args = append(slices.Clone(row), encoded(check), start)
+		}
+		_, err := db.Exec(t.Context(), sql, args...)
+		require.NoError(t, err)
 	}
 }
 
@@ -464,6 +514,9 @@ type Prometheus struct {
 	CPU        float64
 	Memory     float64
 	Before     func(w http.ResponseWriter, query string) bool
+	// Load is the cpu usage of all pods together in the 5 minutes before a time. Without
+	// it there is none.
+	Load func(time.Time) float64
 }
 
 // Start serves it until the test ends and returns its URL.
@@ -501,6 +554,14 @@ func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	usage := 0.0
 	switch {
+	case strings.HasPrefix(query, "sum(max by (namespace, pod, container)"):
+		if add(map[string]string{}, 0); p.Load == nil {
+			samples = samples[:0]
+			break
+		}
+		for i, v := range samples[0].Values {
+			samples[0].Values[i][1] = strconv.FormatFloat(p.Load(time.Unix(int64(v[0].(float64)), 0)), 'f', -1, 64)
+		}
 	case query == "vector(1)":
 		add(map[string]string{}, 1)
 	case strings.Contains(query, "kube_"):

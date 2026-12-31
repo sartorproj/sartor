@@ -1,0 +1,530 @@
+/*
+Copyright 2025.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fleet
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr/testr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/agentlink"
+	sizing "github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/fleet/fleettest"
+	"github.com/sartorproj/sartor/internal/forecast"
+	"github.com/sartorproj/sartor/internal/jobs"
+	"github.com/sartorproj/sartor/internal/metrics"
+	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
+	"github.com/sartorproj/sartor/internal/policies"
+)
+
+const isLoadQuery = "sum(max by (namespace, pod, container)"
+
+// officeHours is a made-up load that rises in 20 minutes on each working day.
+func officeHours(t time.Time) float64 {
+	t = t.UTC()
+	if day := t.Weekday(); day == time.Saturday || day == time.Sunday {
+		return 2
+	}
+	switch minutes := float64(t.Hour()*60 + t.Minute()); {
+	case minutes < 8*60 || minutes >= 18*60:
+		return 2
+	case minutes < 8*60+20:
+		return 2 + 28*(minutes-8*60)/20
+	}
+	return 30
+}
+
+func scaledObjectFor(name string, change ...func(*unstructured.Unstructured)) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "keda.sh/v1alpha1", "kind": "ScaledObject",
+		"metadata": map[string]any{"namespace": appNamespace, "name": name},
+		"spec": map[string]any{
+			"scaleTargetRef":  map[string]any{"name": name},
+			"minReplicaCount": int64(2), "maxReplicaCount": int64(100),
+			"triggers": []any{map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "70"}}},
+		},
+	}}
+	for _, c := range change {
+		c(u)
+	}
+	return u
+}
+
+func set(value any, fields ...string) func(*unstructured.Unstructured) {
+	return func(u *unstructured.Unstructured) {
+		if err := unstructured.SetNestedField(u.Object, value, fields...); err != nil {
+			panic(err)
+		}
+	}
+}
+
+// scaledByKEDA returns a Tailoring as an analysis leaves it: pods that request 1 core,
+// and more of them at 70% of it.
+func scaledByKEDA(name string, mode autoscalingv1alpha1.ForecastMode) *autoscalingv1alpha1.Tailoring {
+	t := tailoring(name)
+	t.Spec.Autoscaling = &autoscalingv1alpha1.AutoscalingPolicy{Forecast: mode}
+	t.Status = autoscalingv1alpha1.TailoringStatus{
+		LastAnalysis: &autoscalingv1alpha1.AnalysisResult{
+			Timestamp:  metav1.Now(),
+			Containers: []autoscalingv1alpha1.ContainerRecommendation{{Name: "app"}},
+			Signals:    []autoscalingv1alpha1.ContainerSignals{{Name: "app", OOMKills: new(int32(0)), CPUThrottledPercent: new(int32(0))}},
+		},
+		Autoscalers: []autoscalingv1alpha1.DetectedAutoscaler{
+			{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "keda-hpa-" + name, ManagedBy: name},
+			{Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: name},
+		},
+		Scaling: &autoscalingv1alpha1.ScalingSummary{Conversion: &autoscalingv1alpha1.TargetConversion{
+			Targets: []autoscalingv1alpha1.ConversionTarget{{
+				Kind: autoscalingv1alpha1.AutoscalerKindScaledObject, Name: name, Resource: "cpu", State: autoscalingv1alpha1.TargetConvertible,
+				Before:      autoscalingv1alpha1.TargetValue{AverageUtilization: new(int32(70))},
+				After:       &autoscalingv1alpha1.TargetValue{AverageValue: new(resource.MustParse("700m"))},
+				RequestBase: new(resource.MustParse("1")),
+			}},
+		}},
+	}
+	return t
+}
+
+func cpuTarget(t *autoscalingv1alpha1.Tailoring) *autoscalingv1alpha1.ConversionTarget {
+	return &t.Status.Scaling.Conversion.Targets[0]
+}
+
+// forecaster is a server at a time that a test sets.
+type forecaster struct {
+	*fixture
+	server *Fleet
+	now    atomic.Int64
+	// asked counts the queries for the load, and points how much they asked for.
+	asked, points atomic.Int64
+	all           atomic.Int64
+	broken        atomic.Bool
+	metrics       *fleettest.Prometheus
+}
+
+func newForecaster(t *testing.T) *forecaster {
+	f := &forecaster{fixture: newFixture(t)}
+	f.metrics = usage(0.1)
+	f.metrics.Load = func(t time.Time) float64 { f.points.Add(1); return officeHours(t) }
+	f.metrics.Before = func(w http.ResponseWriter, query string) bool {
+		f.all.Add(1)
+		if !strings.HasPrefix(query, isLoadQuery) {
+			return false
+		}
+		f.asked.Add(1)
+		if f.broken.Load() {
+			http.Error(w, "too busy", http.StatusUnprocessableEntity)
+			return true
+		}
+		return false
+	}
+	f.server = f.fixture.server(f.db)
+	f.server.Now = func() time.Time { return time.Unix(f.now.Load(), 0).UTC() }
+	f.at(time.Date(2026, 3, 11, 7, 30, 0, 0, time.UTC))
+	return f
+}
+
+func (f *forecaster) at(now time.Time) { f.now.Store(now.Unix()) }
+
+func (f *forecaster) later(d time.Duration) { f.now.Add(int64(d / time.Second)) }
+
+// forecastAll does each job once.
+func (f *forecaster) forecastAll() {
+	f.t.Helper()
+	require.NoError(f.t, f.server.selectWorkloads(f.t.Context(), f.server.DB.InTx))
+	require.NoError(f.t, f.server.syncForecasts(f.t.Context()))
+	f.exec("UPDATE jobs SET run_at = '-infinity' WHERE kind = 'forecast'")
+	ctx, cancel := context.WithCancel(f.t.Context())
+	var running sync.WaitGroup
+	running.Go(func() {
+		p := f.server.forecasts()
+		p.Poll = 5 * time.Millisecond
+		jobs.NewRunner(f.db, testr.New(f.t)).RunPool(ctx, p)
+	})
+	f.eventually(func() bool {
+		return f.count("jobs WHERE kind = 'forecast' AND (run_at = '-infinity' OR leased_until IS NOT NULL)") == 0
+	}, "the jobs didn't end")
+	cancel()
+	running.Wait()
+	assert.Zero(f.t, f.count("jobs WHERE kind = 'forecast' AND failures > 0"), "a job failed")
+}
+
+func workloadNamed(name string) policies.Workload {
+	return policies.Workload{Cluster: "east", Namespace: appNamespace, Group: groupApps, Kind: "Deployment", Name: name}
+}
+
+func (f *forecaster) report(name string) *forecast.Report {
+	f.t.Helper()
+	reports, err := f.server.Forecasts(f.t.Context(), []policies.Workload{workloadNamed(name)})
+	require.NoError(f.t, err)
+	if r, ok := reports[workloadNamed(name)]; ok {
+		return &r
+	}
+	return nil
+}
+
+func (f *forecaster) series() *forecast.Series {
+	f.t.Helper()
+	s, err := f.server.ScalingForecast(f.t.Context(), workloadNamed("api"))
+	require.NoError(f.t, err)
+	return s
+}
+
+func codes(r *forecast.Report) (list []forecast.Code) {
+	for _, reason := range r.Reasons {
+		list = append(list, reason.Code)
+	}
+	return list
+}
+
+func TestForecast(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	f.forecastAll()
+
+	r := f.report("api")
+	require.NotNil(t, r)
+	assert.Equal(t, forecast.StateReady, r.State, "%+v", r)
+	assert.Equal(t, []forecast.Reason{}, r.Reasons)
+	assert.Equal(t, forecast.DefaultLimits, r.Limits)
+	assert.Equal(t, forecast.Lead{Minutes: 15, Source: forecast.LeadDefault}, *r.Lead)
+	assert.Less(t, r.Replay.BadMinutesAfter, r.Replay.BadMinutesBefore)
+	assert.EqualValues(t, 3, *r.Pods, "the load rises at 8:00, which is not within the lead yet")
+	assert.EqualValues(t, 3, f.asked.Load(), "three weeks, one by one")
+	assert.EqualValues(t, forecast.CheckHistory/forecast.Step, f.points.Load())
+
+	s := f.series()
+	assert.InDelta(t, 0.7, *s.CPUPerPod, 1e-9)
+	assert.EqualValues(t, 2, *s.MinReplicas)
+	assert.EqualValues(t, 100, *s.MaxReplicas)
+	require.Len(t, s.Measured, 288)
+	require.Len(t, s.Forecast, 288)
+	assert.Equal(t, f.server.Now(), s.Forecast[0].Time, "it begins where the load ends")
+	assert.Nil(t, s.Measured[287].ForecastCPUCores)
+	require.Len(t, s.Checks, 1)
+	assert.Equal(t, "2026-03-11", s.Checks[0].Day)
+	assert.Equal(t, forecast.StateReady, s.Checks[0].State)
+	assert.Equal(t, r.Limits, s.Checks[0].Limits)
+
+	// Ten minutes later the rise is within the lead, without another forecast.
+	f.later(10 * time.Minute)
+	assert.Greater(t, *f.report("api").Pods, int32(3))
+
+	// An edit of something else needs no new forecast.
+	f.asked.Store(0)
+	f.forecastAll()
+	assert.Zero(t, f.asked.Load())
+
+	// An hour later it only reads what is new.
+	f.later(50 * time.Minute)
+	f.points.Store(0)
+	f.forecastAll()
+	assert.EqualValues(t, 1, f.asked.Load())
+	assert.EqualValues(t, 14, f.points.Load())
+	s = f.series()
+	last := s.Measured[287]
+	require.NotNil(t, last.ForecastCPUCores)
+	assert.InDelta(t, last.CPUCores, *last.ForecastCPUCores, 3)
+	assert.Nil(t, s.Measured[277].ForecastCPUCores, "too late for the first forecast")
+	assert.Equal(t, r.CheckedAt, f.report("api").CheckedAt)
+
+	// The next day it checks again.
+	f.later(23 * time.Hour)
+	f.forecastAll()
+	require.Len(t, f.series().Checks, 2)
+	assert.Equal(t, "2026-03-12", f.series().Checks[0].Day)
+	assert.Equal(t, f.server.Now(), *f.report("api").CheckedAt)
+
+	// Without metrics, the last forecast stays for a day.
+	f.broken.Store(true)
+	f.later(2 * time.Hour)
+	f.forecastAll()
+	assert.Equal(t, forecast.StateReady, f.report("api").State)
+	f.later(23 * time.Hour)
+	r = f.report("api")
+	assert.Equal(t, forecast.StateWaiting, r.State)
+	assert.Equal(t, []forecast.Code{forecast.MetricsUnavailable}, codes(r))
+	assert.Nil(t, r.Pods)
+	f.broken.Store(false)
+	f.forecastAll()
+	assert.Equal(t, forecast.StateReady, f.report("api").State)
+
+	// Old checks are removed, and everything about the forecast once it is off.
+	f.later(91 * 24 * time.Hour)
+	f.forecastAll()
+	require.Len(t, f.series().Checks, 1)
+	c.Send(t, scaledByKEDA("api", autoscalingv1alpha1.ForecastOff), deployment("api"), scaledObjectFor("api"))
+	require.NoError(t, f.server.syncForecasts(t.Context()))
+	assert.Nil(t, f.report("api"))
+	assert.Empty(t, f.series().Checks)
+	assert.Zero(t, f.count("jobs WHERE kind = 'forecast'"))
+}
+
+// TestForecast_Off has nothing that turns it on.
+func TestForecast_Off(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", "")
+	f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api")).Results(t, api)
+	f.policy("all", `{"priority": 1, "settings": {"autoscaling": {"utilizationTargets": "keep"}}}`)
+	f.forecastAll()
+	assert.Zero(t, f.count("jobs"))
+	assert.Zero(t, f.count("forecasts"))
+	assert.Zero(t, f.all.Load())
+	assert.Nil(t, f.report("api"))
+	assert.Equal(t, &forecast.Series{Measured: []forecast.MeasuredPoint{}, Forecast: []forecast.Point{}, Checks: []forecast.DayCheck{}}, f.series())
+}
+
+func TestForecast_NotCovered(t *testing.T) {
+	type change = func(*unstructured.Unstructured)
+	for name, test := range map[string]struct {
+		status func(*autoscalingv1alpha1.Tailoring)
+		object change
+		state  forecast.State
+		code   forecast.Code
+	}{
+		"no autoscaler": {code: forecast.NoKeda, status: func(t *autoscalingv1alpha1.Tailoring) { t.Status.Autoscalers = nil }},
+		"plain HPA": {code: forecast.PlainHPA, status: func(t *autoscalingv1alpha1.Tailoring) {
+			t.Status.Autoscalers = []autoscalingv1alpha1.DetectedAutoscaler{{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "api"}}
+		}},
+		"HPA besides": {code: forecast.SeveralAutoscalers, status: func(t *autoscalingv1alpha1.Tailoring) {
+			t.Status.Autoscalers = append(t.Status.Autoscalers, autoscalingv1alpha1.DetectedAutoscaler{Kind: autoscalingv1alpha1.AutoscalerKindHPA, Name: "api"})
+		}},
+		"VPA besides": {state: forecast.StateReady, status: func(t *autoscalingv1alpha1.Tailoring) {
+			t.Status.Autoscalers = append(t.Status.Autoscalers, autoscalingv1alpha1.DetectedAutoscaler{Kind: autoscalingv1alpha1.AutoscalerKindVPA, Name: "api"})
+		}},
+		"gone":   {code: forecast.NoKeda, object: set("other", "metadata", "name")},
+		"paused": {code: forecast.Paused, object: set(map[string]any{"autoscaling.keda.sh/paused": "true"}, "metadata", "annotations")},
+		"no minimum": {code: forecast.ScalesToZero, object: func(u *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(u.Object, "spec", "minReplicaCount")
+		}},
+		"idle":           {code: forecast.ScalesToZero, object: set(int64(0), "spec", "idleReplicaCount")},
+		"formula":        {code: forecast.HasFormula, object: set("a + b", "spec", "advanced", "scalingModifiers", "formula")},
+		"fixed":          {code: forecast.FixedReplicas, object: set(int64(2), "spec", "maxReplicaCount")},
+		"no cpu trigger": {code: forecast.NoCPUTrigger, status: func(t *autoscalingv1alpha1.Tailoring) { cpuTarget(t).Resource = "memory" }},
+		"unknown request": {code: forecast.RequestNotConfirmed, state: forecast.StateWaiting, status: func(t *autoscalingv1alpha1.Tailoring) {
+			cpuTarget(t).After, cpuTarget(t).State, cpuTarget(t).Reason = nil, autoscalingv1alpha1.TargetWaiting, sizing.ReasonRequestNotConfirmed
+		}},
+		"VPA changes the request": {code: forecast.RequestNotConfirmed, status: func(t *autoscalingv1alpha1.Tailoring) {
+			cpuTarget(t).After, cpuTarget(t).State, cpuTarget(t).Reason = nil, autoscalingv1alpha1.TargetNotConvertible, sizing.ReasonVPAActive
+		}},
+		"fixed value": {state: forecast.StateReady, status: func(t *autoscalingv1alpha1.Tailoring) {
+			cpuTarget(t).Before, cpuTarget(t).After = autoscalingv1alpha1.TargetValue{AverageValue: new(resource.MustParse("700m"))}, nil
+			cpuTarget(t).State, cpuTarget(t).RequestBase = autoscalingv1alpha1.TargetFixed, nil
+		}},
+		"out of memory": {code: forecast.Constrained, status: func(t *autoscalingv1alpha1.Tailoring) {
+			t.Status.LastAnalysis.Signals[0].OOMKills = new(int32(50))
+		}},
+		"not analyzed": {state: forecast.StateChecking, status: func(t *autoscalingv1alpha1.Tailoring) { t.Status = autoscalingv1alpha1.TailoringStatus{} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newForecaster(t)
+			api := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
+			if test.status != nil {
+				test.status(api)
+			}
+			object := scaledObjectFor("api")
+			if test.object != nil {
+				test.object(object)
+			}
+			f.cluster("east", f.metrics, api, deployment("api"), object).Results(t, api)
+			f.forecastAll()
+			r := f.report("api")
+			require.NotNil(t, r)
+			if test.state == "" {
+				test.state = forecast.StateNotCovered
+			}
+			assert.Equal(t, test.state, r.State, "%+v", r.Reasons)
+			if test.code == "" {
+				assert.Empty(t, r.Reasons)
+				return
+			}
+			assert.Equal(t, []forecast.Code{test.code}, codes(r))
+			assert.Empty(t, f.series().Forecast)
+			require.Len(t, f.series().Checks, 1)
+			if test.code != forecast.Constrained {
+				assert.Zero(t, f.asked.Load(), "it reads no load for nothing")
+			}
+		})
+	}
+}
+
+// TestForecast_Interruptions has reasons that go away by themselves.
+func TestForecast_Interruptions(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	f.forecastAll()
+	before := f.report("api")
+
+	// During a rollout, the last known request still counts.
+	target := *cpuTarget(api)
+	cpuTarget(api).After, cpuTarget(api).State, cpuTarget(api).Reason = nil, autoscalingv1alpha1.TargetWaiting, sizing.ReasonRolloutInProgress
+	c.Results(t, api)
+	f.later(time.Hour)
+	f.forecastAll()
+	assert.Equal(t, forecast.StateReady, f.report("api").State)
+	assert.InDelta(t, 0.7, *f.series().CPUPerPod, 1e-9)
+	*cpuTarget(api) = target
+	c.Results(t, api)
+
+	// While it is paused there is no forecast, and afterwards the last check still counts.
+	c.Send(t, api, deployment("api"), scaledObjectFor("api", set(map[string]any{"autoscaling.keda.sh/paused": "true"}, "metadata", "annotations")))
+	f.later(time.Hour)
+	f.forecastAll()
+	assert.Equal(t, []forecast.Code{forecast.Paused}, codes(f.report("api")))
+	assert.Equal(t, forecast.StateReady, f.series().Checks[0].State, "the test of that day stays")
+	c.Send(t, api, deployment("api"), scaledObjectFor("api"))
+	f.later(time.Hour)
+	f.forecastAll()
+	assert.Equal(t, forecast.StateReady, f.report("api").State)
+	assert.Equal(t, before.CheckedAt, f.report("api").CheckedAt)
+
+	// Another maximum is checked at once.
+	c.Send(t, api, deployment("api"), scaledObjectFor("api", set(int64(60), "spec", "maxReplicaCount")))
+	f.later(time.Hour)
+	f.forecastAll()
+	assert.Equal(t, f.server.Now(), *f.report("api").CheckedAt)
+	assert.EqualValues(t, 60, *f.series().MaxReplicas)
+}
+
+func TestForecast_Settings(t *testing.T) {
+	f := newForecaster(t)
+	api, web := scaledByKEDA("api", ""), scaledByKEDA("web", "")
+	c := f.cluster("east", f.metrics, api, web, deployment("api"), deployment("web"), scaledObjectFor("api"), scaledObjectFor("web"))
+	c.Results(t, api, web)
+	f.policy("api", `{"priority": 1, "scope": {"include": [{"names": ["api"]}]}, "settings": {"autoscaling": {"forecast": "show"}},
+		"guardrails": {"maxForecastErrorPercent": 7}}`)
+	f.forecastAll()
+	require.NotNil(t, f.report("api"))
+	assert.Equal(t, forecast.Limits{MaxErrorPercent: 7, MaxExtraPodHoursPercent: 15}, f.report("api").Limits)
+	assert.Nil(t, f.report("web"), "the policy isn't for it")
+
+	f.override(`{"settings": {"autoscaling": {"forecast": "off"}}}`)
+	f.forecastAll()
+	assert.Nil(t, f.report("api"))
+	f.exec("DELETE FROM workload_overrides")
+	f.forecastAll()
+	assert.NotNil(t, f.report("api"))
+
+	c.Send(t, api, annotated(deployment("api"), "disabled"), scaledObjectFor("api"))
+	f.forecastAll()
+	assert.Nil(t, f.report("api"), "the owner of the workload has opted out")
+}
+
+func TestForecast_Starts(t *testing.T) {
+	f := newForecaster(t)
+	api := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
+	c := f.cluster("east", f.metrics, api, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, api)
+	send := func(seconds int64, ages ...time.Duration) {
+		t.Helper()
+		var content agentlink.PodStarts
+		for _, age := range ages {
+			content.Starts = append(content.Starts, agentlink.PodStart{At: f.server.Now().Add(-age), Seconds: seconds})
+		}
+		data, err := json.Marshal(content)
+		require.NoError(t, err)
+		k := agentlink.PodStartsKey(appNamespace, "Deployment", "api")
+		_, err = f.db.Exec(t.Context(), `INSERT INTO cluster_objects (cluster_id, api_group, kind, namespace, name, version, hash, memory, content)
+			VALUES ($1, $2, $3, $4, $5, '', '', '{}', $6) ON CONFLICT (cluster_id, api_group, kind, namespace, name) DO UPDATE SET content = excluded.content`,
+			c.ID, k.Group, k.Kind, k.Namespace, k.Name, string(data))
+		require.NoError(t, err)
+	}
+	send(200, time.Hour, 2*time.Hour, 3*time.Hour)
+	f.forecastAll()
+	assert.Equal(t, forecast.Lead{Minutes: 15, Source: forecast.LeadDefault, Pods: 3}, *f.report("api").Lead)
+
+	// The agent forgets old ones, but the server doesn't, and it counts none twice.
+	f.later(time.Hour)
+	send(200, 2*time.Hour, 0, time.Minute)
+	f.forecastAll()
+	assert.Equal(t, forecast.Lead{Minutes: 5, Source: forecast.LeadMeasured, Pods: 5}, *f.report("api").Lead)
+
+	f.later(time.Hour)
+	send(2*60*60, 0)
+	f.forecastAll()
+	r := f.report("api")
+	assert.Equal(t, []forecast.Code{forecast.StartsTooSlowly}, codes(r))
+	assert.EqualValues(t, 6, r.Lead.Pods)
+
+	f.later(31 * 24 * time.Hour)
+	f.forecastAll()
+	assert.Zero(t, f.report("api").Lead.Pods)
+}
+
+// TestForecast_Agents has clusters whose agent can't help.
+func TestForecast_Agents(t *testing.T) {
+	f := newForecaster(t)
+	old := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
+	remote := scaledByKEDA("remote", autoscalingv1alpha1.ForecastShow)
+	remote.Spec.Target.Cluster, remote.Spec.Target.Name = "elsewhere", "api"
+	c := f.cluster("east", nil, old, remote, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, old, remote)
+	c.Set(t, "capabilities = ARRAY['"+agentlink.CapabilitySnapshot+"', '"+agentlink.CapabilityClickHouse+"', '"+agentlink.CapabilityStatus+"']")
+	f.agents.ConnectClickHouse("east", oldAgent{})
+	f.forecastAll()
+	assert.Equal(t, []forecast.Code{forecast.AgentTooOld}, codes(f.report("api")))
+
+	w := workloadNamed("api")
+	w.Cluster = "elsewhere"
+	reports, err := f.server.Forecasts(t.Context(), []policies.Workload{w})
+	require.NoError(t, err)
+	assert.Equal(t, forecast.NoAgent, reports[w].Reasons[0].Code)
+}
+
+// oldAgent doesn't know the query for the load.
+type oldAgent struct{}
+
+func (oldAgent) RunQuery(context.Context, clickhouse.Query) (int, []byte, error) {
+	return 0, nil, fmt.Errorf("unknown query: %w", metrics.ErrNotSupported)
+}
+
+// TestForecast_SameWorkload has two Tailorings for it. The older one counts.
+func TestForecast_SameWorkload(t *testing.T) {
+	f := newForecaster(t)
+	first, second := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow), scaledByKEDA("newer", autoscalingv1alpha1.ForecastShow)
+	first.CreationTimestamp = metav1.NewTime(f.server.Now().Add(-time.Hour))
+	second.CreationTimestamp = metav1.NewTime(f.server.Now())
+	second.Spec.Target.Name = "api"
+	c := f.cluster("east", f.metrics, first, second, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, first, second)
+	f.forecastAll()
+	assert.Equal(t, []string{"payments/api"}, f.texts("SELECT substr(job_key, strpos(job_key, '/') + 1) FROM forecasts"))
+	assert.EqualValues(t, 3, f.asked.Load())
+
+	c.Send(t, second, deployment("api"), scaledObjectFor("api"))
+	c.Results(t, second)
+	f.forecastAll()
+	assert.Equal(t, []string{"payments/newer"}, f.texts("SELECT substr(job_key, strpos(job_key, '/') + 1) FROM forecasts"))
+	assert.Len(t, f.series().Checks, 1)
+}

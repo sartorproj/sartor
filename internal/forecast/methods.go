@@ -18,6 +18,7 @@ package forecast
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -90,6 +91,47 @@ func (l Load) Set(t time.Time, v float64) {
 
 // Time returns the start of a step.
 func (l Load) Time(i int) time.Time { return l.Start.Add(time.Duration(i) * Step) }
+
+// MarshalJSON writes steps without a value as null, and rounds to a tenth of a millicore.
+func (l Load) MarshalJSON() ([]byte, error) {
+	values := make([]*float64, len(l.Values))
+	for i, v := range l.Values {
+		if !math.IsNaN(v) {
+			values[i] = new(math.Round(v*1e4) / 1e4)
+		}
+	}
+	return json.Marshal(storedLoad{l.Start, values})
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (l *Load) UnmarshalJSON(data []byte) error {
+	var stored storedLoad
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return err
+	}
+	*l = Load{Start: stored.Start, Values: make([]float64, len(stored.Values))}
+	for i, v := range stored.Values {
+		l.Values[i] = math.NaN()
+		if v != nil {
+			l.Values[i] = *v
+		}
+	}
+	return nil
+}
+
+type storedLoad struct {
+	Start  time.Time  `json:"start"`
+	Values []*float64 `json:"values"`
+}
+
+// At returns the value of the step that t is in, or NaN.
+func (l Load) At(t time.Time) float64 {
+	i := int(math.Floor(float64(t.Sub(l.Start)) / float64(Step)))
+	if i < 0 || i >= len(l.Values) {
+		return math.NaN()
+	}
+	return l.Values[i]
+}
 
 // End returns the time after the last step.
 func (l Load) End() time.Time { return l.Time(len(l.Values)) }

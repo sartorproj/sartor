@@ -219,25 +219,51 @@ func (l Load) points() []prometheus.TimeSeriesPoint {
 	return out
 }
 
-// Next forecasts the load after l and the pods it needs.
-func Next(ctx context.Context, m Method, l Load, target Target, lead Lead) ([]Point, error) {
+// Next forecasts the load after l for the Horizon, and for the lead after that.
+func Next(ctx context.Context, m Method, l Load, lead Lead) (Load, error) {
 	if len(l.Values) == 0 {
-		return nil, errors.New("there is no history")
+		return Load{}, errors.New("there is no history")
 	}
-	steps := int(Horizon / Step)
-	// The last points look ahead as well.
-	values, err := predict(ctx, m, l.Since(l.End().Add(-History)), steps+lead.steps())
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Point, steps)
+	values, err := predict(ctx, m, l.Since(l.End().Add(-History)), int(Horizon/Step)+lead.steps())
+	return Load{Start: l.End(), Values: values}, err
+}
+
+// Points returns the pods that a forecast by Next needs.
+func (t Target) Points(next Load, lead Lead) []Point {
+	out := make([]Point, max(0, len(next.Values)-lead.steps()))
 	for i := range out {
 		out[i] = Point{
-			LoadPoint: LoadPoint{Time: l.End().Add(time.Duration(i) * Step), CPUCores: values[i], Pods: target.Pods(values[i])},
-			PodsAhead: target.Pods(highest(values, i, lead.steps())),
+			LoadPoint: LoadPoint{Time: next.Time(i), CPUCores: next.Values[i], Pods: t.Pods(next.Values[i])},
+			PodsAhead: t.Pods(highest(next.Values, i, lead.steps())),
 		}
 	}
-	return out, nil
+	return out
+}
+
+// PodsWithin returns the pods that a forecast by Next needs within the lead from now, or
+// nil when it says nothing about that.
+func (t Target) PodsWithin(next Load, lead Lead, now time.Time) *int32 {
+	if math.IsNaN(next.At(now)) || math.IsNaN(next.At(now.Add(time.Duration(lead.Minutes)*time.Minute))) {
+		return nil
+	}
+	return new(t.Pods(highest(next.Values, int(now.Sub(next.Start)/Step), lead.steps())))
+}
+
+// CarryOver returns what was forecast early enough for each step from a day before the
+// end of the load until a lead after it. next is the last forecast, which counts from its
+// own lead on, and before what CarryOver returned for it.
+func CarryOver(before, next Load, nextLead Lead, end time.Time, lead Lead) Load {
+	out := NewLoad(end.Add(-Horizon), end.Add(time.Duration(lead.steps())*Step))
+	from := next.Start.Add(time.Duration(nextLead.steps()) * Step)
+	for i := range out.Values {
+		t := out.Time(i)
+		if t.Before(from) {
+			out.Values[i] = before.At(t)
+		} else {
+			out.Values[i] = next.At(t)
+		}
+	}
+	return out
 }
 
 // Measured returns the load since a time and the pods it needs.

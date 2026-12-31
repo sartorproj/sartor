@@ -118,6 +118,7 @@ type Fleet struct {
 	places atomic.Pointer[[]clusters.Place]
 
 	discoveries discoveries
+	loads       loadCache
 	// late is whether the last checkLate found something.
 	late bool
 }
@@ -160,6 +161,8 @@ func (f *Fleet) Run(ctx context.Context) {
 	running.Go(func() { f.repeat(ctx, "find out whether analyses are late", checkEvery, f.checkLate) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pool()) })
 	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.pullRequests()) })
+	running.Go(func() { f.repeat(ctx, "find the workloads to forecast", forecastSyncEvery, f.syncForecasts) })
+	running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.forecasts()) })
 	if f.Discovery != nil {
 		running.Go(func() { f.repeat(ctx, "find the clusters to scan", syncEvery, f.syncScans) })
 		running.Go(func() { jobs.NewRunner(f.DB, f.Log).RunPool(ctx, f.scans()) })

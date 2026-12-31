@@ -165,7 +165,8 @@ func TestGaps(t *testing.T) {
 	r := check(t, input(l))
 	assert.Equal(t, StateReady, r.State, "%v", r.Reasons)
 	for _, m := range []Method{MethodSameTime, MethodSARIMA} {
-		points, err := Next(context.Background(), m, l, oneCore, tenMin)
+		next, err := Next(context.Background(), m, l, tenMin)
+		points := oneCore.Points(next, tenMin)
 		require.NoError(t, err)
 		require.Len(t, points, 288)
 		assert.Equal(t, l.End(), points[0].Time)
@@ -249,7 +250,8 @@ func TestLoadNearZero(t *testing.T) {
 func TestNeverAboveTheMaximum(t *testing.T) {
 	target := oneCore
 	target.Max = 5
-	points, err := Next(context.Background(), MethodSameTime, madeUp("quiet weekend", 21, 0.05, 1, time.UTC), target, tenMin)
+	next, err := Next(context.Background(), MethodSameTime, madeUp("quiet weekend", 21, 0.05, 1, time.UTC), tenMin)
+	points := target.Points(next, tenMin)
 	require.NoError(t, err)
 	most := int32(0)
 	for _, p := range points {
@@ -373,8 +375,35 @@ func BenchmarkNext(b *testing.B) {
 	l := madeUp("quiet weekend", 28, 0.05, 1, time.UTC)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := Next(context.Background(), MethodSARIMA, l, oneCore, tenMin); err != nil {
+		if _, err := Next(context.Background(), MethodSARIMA, l, tenMin); err != nil {
 			b.Fatal(err)
 		}
 	}
+}
+
+func TestCarryOver(t *testing.T) {
+	start := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	flat := func(from time.Time, v float64) Load {
+		l := NewLoad(from, from.Add(Horizon+10*time.Minute))
+		for i := range l.Values {
+			l.Values[i] = v
+		}
+		return l
+	}
+	first := CarryOver(Load{}, Load{}, Lead{}, start, tenMin)
+	require.Equal(t, start.Add(-Horizon), first.Start)
+	assert.Zero(t, first.known(), "nothing was forecast before")
+
+	second := CarryOver(first, flat(start, 1), tenMin, start.Add(time.Hour), tenMin)
+	assert.True(t, math.IsNaN(second.At(start.Add(5*time.Minute))), "too late for the first forecast")
+	assert.InDelta(t, 1, second.At(start.Add(10*time.Minute)), 0)
+	assert.InDelta(t, 1, second.At(start.Add(65*time.Minute)), 0, "until the lead of the next one")
+
+	third := CarryOver(second, flat(start.Add(time.Hour), 2), tenMin, start.Add(2*time.Hour), tenMin)
+	assert.InDelta(t, 1, third.At(start.Add(65*time.Minute)), 0)
+	assert.InDelta(t, 2, third.At(start.Add(70*time.Minute)), 0)
+
+	// After a pause of two days there is nothing for the time in between.
+	late := CarryOver(third, flat(start.Add(2*time.Hour), 3), tenMin, start.Add(60*time.Hour), tenMin)
+	assert.Zero(t, late.known())
 }
