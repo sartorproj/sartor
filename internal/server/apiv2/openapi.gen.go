@@ -3432,11 +3432,17 @@ type SettingValue = policies.Value
 // Settings defines model for Settings.
 type Settings struct {
 	// AnalysisWindow How much usage is analyzed by default, such as `168h`.
-	AnalysisWindow *string                      `json:"analysisWindow,omitempty"`
-	ArgoCD         Integration                  `json:"argoCD"`
-	Flux           Integration                  `json:"flux"`
-	GitProvider    GitProviderSettings          `json:"gitProvider"`
-	MetricsSource  service.MetricsSourceSummary `json:"metricsSource"`
+	AnalysisWindow *string             `json:"analysisWindow,omitempty"`
+	ArgoCD         Integration         `json:"argoCD"`
+	Flux           Integration         `json:"flux"`
+	GitProvider    GitProviderSettings `json:"gitProvider"`
+
+	// MetricsSource The metrics backend of the Atelier, and whether the metrics can be read.
+	// When a controller analyzes, it's the controller that finds out. When the
+	// server does, it is the server itself (`checkedBy: server`), or the agents
+	// if all metrics come from them (`checkedBy: agents`), who can have other
+	// backends than `type` and `url` say. `clusters` tells it for each.
+	MetricsSource service.MetricsSourceSummary `json:"metricsSource"`
 
 	// Name The name of the Atelier.
 	Name     string      `json:"name"`
