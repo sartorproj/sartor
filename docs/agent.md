@@ -57,9 +57,9 @@ With `--collect-kargo`, the agent in the cluster of [Kargo](https://docs.kargo.i
 |------|--------------|
 | Stages | Health, the freight in them, and the names of the last and the current promotion |
 | Promotions | Stage, phase, message, times and freight, and whether one waits for its pull request to be merged |
-| Their steps | Only which files in Git they change, whether they replace them, the names of the settings of `resources` that they set, and which Applications of Argo CD they update. Everything else in a step stays in the cluster, such as variables and headers |
+| Their steps | Only which files in Git they change, whether they replace them, the names of the settings with `resources`, `limits` or `requests` that they set, and which Applications of Argo CD they update. Everything else in a step stays in the cluster, such as variables and headers |
 
-Credentials are removed from addresses, and what looks like a secret from messages. Who started or stopped a promotion or wrote a commit isn't sent either, and neither are labels. Freight that nobody promoted isn't read.
+Credentials are removed from addresses, and what looks like a secret from messages. Who started or stopped a promotion or wrote a commit isn't sent either, and neither are labels. Of a shard, only that there is one is sent. Freight that nobody promoted isn't read.
 
 To turn it on, apply its permissions, and then add `--collect-kargo` to the arguments of the agent:
 
@@ -69,22 +69,33 @@ kubectl apply -f config/agent/kargo_role.yaml
 
 It can only read `stages` and `promotions`. When it is turned off, the server deletes what it had.
 
-**Which workloads a stage or promotion changes** comes from the Applications of Argo CD that its steps update, in all clusters with an agent, if Argo CD tracks resources by annotation. Without any, it comes from the files: a workload belongs to the stage if `spec.writeBack` of its Tailoring is in a path that the stage writes to. If neither tells for sure, the list is empty. That is so when:
+**Which workloads a stage or promotion changes** comes from the Applications of Argo CD that its steps update, in all clusters with an agent, if Argo CD tracks resources by annotation. Without any, it comes from the files: a workload belongs to the stage if `spec.writeBack` of its Tailoring is in a path that the stage writes to. Sartor doesn't guess, so a workload is left out in these cases:
 
-- Applications of several Argo CDs have the same name and deploy to different clusters
-- An Application isn't in the namespace of Argo CD, and no agent has sent workloads of it. The namespaces of Argo CD are those with its workloads, or `argocd` if no agent sees any
-- A step only runs under a condition, or adds files to a folder without clearing it first
-- Labels select the Applications. For a stage, the last promotion tells which ones they were
+- **Several Argo CDs:** the agents see Argo CD in more than one cluster, or in several namespaces of one cluster and the workload doesn't say which one it is from. Applications with the same name that deploy to different clusters count too. An Argo CD in a cluster without an agent isn't seen
+- **Shards:** the stage has a `spec.shard`. Its controller can use another Argo CD, and nothing in Kargo tells which
+- **Another namespace:** an Application isn't in the namespace of Argo CD, and no agent has sent workloads of it. The namespace of Argo CD is the one with its workloads, or `argocd` if no agent sees any
+- **Steps that may change nothing:** a step has a condition, or adds files to a folder without clearing it first
+- **Labels:** they select the Applications. For a stage, those of its last promotion count
+- **The default branch:** only one of Kargo and Sartor names a branch. Set `branch` in the steps of Kargo and `prSettings.baseBranch` of the Atelier or `spec.writeBack.branch`, so that Sartor can compare them
 
-`incomplete` of a stage says that something can be missing. It is also set if a stage has more than 100 files or Applications, or a repository with an address that only Kargo knows.
+`incomplete` of a stage or promotion says that something can be missing. Beside these cases, that is so with:
+
+- More than 100 files or Applications
+- A repository, branch or path that only Kargo knows
+- A step that Sartor doesn't know, an `http` step that isn't a `GET`, or one that starts a workflow
+- A push without a pull request in the steps, to a branch that only this promotion has
+- A stage with a PromotionTask. Sartor doesn't read tasks, and only knows their steps from the last promotion
+- Something that the caller can't see
+
+A filter for workloads only finds what is certain.
 
 **Who sees a stage or promotion:** callers whose role reaches its project, which is a namespace in the cluster of Kargo, and at least one of its workloads. Other workloads are left out of it. One without known workloads is only shown to those who see everything. The freight is always shown whole, because it belongs to the project.
 
-The files that a stage writes to and the messages of promotions can name anything that Kargo changes. Those who see everything get them, and also those who see the whole cluster of Kargo and the whole clusters of all that the stage or promotion changes, if Sartor knows all of it. Others get a text instead of the message. A role for some namespaces is never enough for that.
+**Who sees the files of a stage:** those who see everything, and those who see the whole cluster of Kargo and the whole clusters of all that the stage changes, if Sartor knows all of it. A role for some namespaces is never enough. **The message of a promotion** is free text of Kargo and its tools, which can name anything. Only those who see everything get it, and others get a text that says so.
 
 **When Kargo and Sartor write to the same file,** most promotions do no harm: they change the image or the version of a chart in the newest commit. Sartor warns only if it is sure that a step replaces the file or sets the same `resources` in it. The warning is in `status.gitOps` of the Tailoring and in the pull request. It doesn't name the stage, because not everybody who reads it may see that. `/promotion-stages` has the names.
 
-If Sartor can't tell, `status.gitOps.note` says that it is unknown. Examples are a step of your own, a step with a condition, `copy` or `helm-template` into a folder that isn't cleared before, and a value below `resources` in a manifest or in a list, where only the file tells which container it is for.
+If Sartor can't tell, `status.gitOps.note` says that it is unknown. Examples are a step of your own, a step with a condition, `copy` or `helm-template` into a folder that isn't cleared before, a branch that only one side names, and a value below `resources` in a manifest or in a list, where only the file tells which container it is for. A setting is only compared if its name has `resources`, `limits` or `requests` in it.
 
 It works with Kargo 1.x and doesn't need its events.
 

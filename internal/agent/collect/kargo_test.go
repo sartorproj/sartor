@@ -58,6 +58,7 @@ metadata:
     kargo.akuity.io/argocd-context: '[{"name": "web", "namespace": "argocd"}]'
     other: hidden
 spec:
+  shard: hidden
   vars: [{name: repo, value: "https://me:hidden@example.com/a.git"}, {name: password, value: hidden}]
   promotionTemplate:
     spec:
@@ -67,6 +68,7 @@ spec:
       - {uses: http, config: {headers: [{name: Authorization, value: hidden}]}}
       - {uses: copy, config: {inPath: hidden, outPath: "src/${{ vars.path }}"}}
       - {uses: git-push, config: {path: src}}
+      - {uses: argocd-update, config: {apps: [{name: web}]}}
   verification: {args: [{name: a, value: hidden}]}
 status:
   observedGeneration: 5
@@ -86,7 +88,7 @@ status:
 	got := content(t, i)
 	assert.NotContains(t, got, "hidden")
 	assert.JSONEq(t, `{"apiVersion": "kargo.akuity.io/v1alpha1", "kind": "Stage", "metadata": {"name": "prod", "namespace": "shop"},
-		"findings": {"applications": [{"name": "web", "namespace": "argocd"}],
+		"findings": {"shard": true, "applications": [{"name": "web", "namespace": "argocd"}],
 			"writes": [{"repository": "https://example.com/a.git", "path": "out", "overwrites": true, "merged": true}]},
 		"status": {"health": {"status": "Healthy"}, "lastPromotion": {"name": "prod.2"}, "currentPromotion": {"name": "prod.3"}, "freight": [
 			{"name": "f1", "images": [{"repoURL": "example.com/web", "tag": "v2", "digest": "sha256:1"}],
@@ -114,6 +116,10 @@ status: ` + status
 	assert.JSONEq(t, `{"apiVersion": "kargo.akuity.io/v1alpha1", "kind": "Promotion", "metadata": {"name": "prod.3", "namespace": "shop"},
 		"findings": {"applications": [{"name": "web"}]}, "waitsFor": "pullRequest", "spec": {"stage": "prod", "freight": "f1"},
 		"status": {"phase": "Running", "startedAt": "2026-01-02T03:04:05Z", "freight": [{"name": "f1"}]}}`, content(t, i))
+
+	sharded := strings.Replace(promotion("{}"), "annotations:", "labels: {kargo.akuity.io/shard: hidden}, annotations:", 1)
+	assert.Contains(t, content(t, kargoItem(t, sharded)), `"shard":true`)
+	assert.NotContains(t, content(t, kargoItem(t, sharded)), "hidden")
 
 	// The other steps look the same, so nothing is sent for each of them.
 	first, last := kargoItem(t, promotion("{phase: Running, currentStep: 0}")), kargoItem(t, promotion("{phase: Running, currentStep: 2, state: {a: b}}"))

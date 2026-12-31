@@ -63,6 +63,9 @@ type Changes struct {
 	// Whole is true for somebody who may see everything that Findings are about, which
 	// can be more than Workloads. Show sets it.
 	Whole bool
+	// Readable is true for somebody who may read the message of Kargo. It is free text,
+	// so only who sees everything may see all that it can name. Show sets it.
+	Readable bool
 	// Missing is true if Workloads can lack some. Show sets it.
 	Missing bool
 }
@@ -121,9 +124,6 @@ func (c *content) promotion(cluster, project, name string) *Promotion {
 		CreatedAt: c.Metadata.CreationTimestamp.UTC(), StartedAt: c.Status.StartedAt, FinishedAt: c.Status.FinishedAt,
 		Changes: Changes{Findings: c.Findings},
 	}
-	if p.Findings.Tasks {
-		p.Findings.MoreWrites, p.Findings.MoreApplications = true, true
-	}
 	// Kargo sets it when it first looks at the promotion.
 	p.Phase = cmp.Or(p.Phase, "Pending")
 	if p.Message == "" && c.WaitsFor == kargo.WaitsForPullRequest {
@@ -167,8 +167,6 @@ func Stages(ctx context.Context, db *database.DB) ([]Stage, error) {
 			return fmt.Errorf("the stage %s/%s in %s: %w", s.Project, s.Stage, s.Cluster, err)
 		}
 		s.Health, s.Findings = c.Status.Health.Status, c.Findings
-		// Only promotions have the steps of a task.
-		missing := c.Findings.Tasks
 		for _, p := range []struct {
 			name *string
 			raw  []byte
@@ -182,16 +180,13 @@ func Stages(ctx context.Context, db *database.DB) ([]Stage, error) {
 				return fmt.Errorf("the promotion %s/%s in %s: %w", s.Project, *p.name, s.Cluster, err)
 			}
 			*p.to = c.promotion(s.Cluster, s.Project, *p.name)
+			// Only promotions have the steps of a task.
 			if f := (*p.to).Findings; s.Findings.Tasks {
-				missing = false
 				s.Findings.Writes = append(s.Findings.Writes, f.Writes...)
 				s.Findings.Applications = append(s.Findings.Applications, f.Applications...)
 				s.Findings.MoreWrites = s.Findings.MoreWrites || f.MoreWrites
 				s.Findings.MoreApplications = s.Findings.MoreApplications || f.MoreApplications
 			}
-		}
-		if missing {
-			s.Findings.MoreWrites, s.Findings.MoreApplications = true, true
 		}
 		s.Findings.Compact()
 		promoted := ""
@@ -222,6 +217,8 @@ type Position struct {
 
 // Query selects promotions.
 type Query struct {
+	// Projects tells which ones are looked at. A project is a namespace. Nil is for all.
+	Projects func(cluster, project string) bool
 	// Keep tells which ones are wanted, and can change them. Nil is for all.
 	Keep          func(*Promotion) bool
 	Since, Before *time.Time
@@ -238,9 +235,16 @@ func List(ctx context.Context, db *database.DB, q Query) ([]Promotion, error) {
 	if q.Keep != nil {
 		size = max(size, batch)
 	}
+	var in *projects
+	if q.Projects != nil {
+		var err error
+		if in, err = projectsOf(ctx, db, q.Projects); err != nil || len(in.clusters) == 0 {
+			return nil, err
+		}
+	}
 	var out []Promotion
 	for {
-		found, err := read(ctx, db, q, size)
+		found, err := read(ctx, db, q, in, size)
 		if err != nil {
 			return nil, err
 		}
@@ -259,7 +263,34 @@ func List(ctx context.Context, db *database.DB, q Query) ([]Promotion, error) {
 	}
 }
 
-func read(ctx context.Context, db *database.DB, q Query, size int) ([]Promotion, error) {
+// projects are pairs of a cluster and a project.
+type projects struct{ clusters, names []string }
+
+// projectsOf returns the wanted projects that have promotions.
+func projectsOf(ctx context.Context, db *database.DB, wanted func(cluster, project string) bool) (*projects, error) {
+	out := &projects{}
+	err := db.Query(ctx, func(rows pgx.Rows) error {
+		var cluster, name string
+		if err := rows.Scan(&cluster, &name); err != nil {
+			return err
+		}
+		if wanted(cluster, name) {
+			out.clusters, out.names = append(out.clusters, cluster), append(out.names, name)
+		}
+		return nil
+	}, `SELECT DISTINCT c.name, o.namespace FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id
+		WHERE o.api_group = $1 AND o.kind = $2`, kargo.Group, kargo.KindPromotion)
+	if err != nil {
+		return nil, fmt.Errorf("reading the projects of Kargo: %w", err)
+	}
+	return out, nil
+}
+
+// read returns the next promotions, of all projects if in is nil.
+func read(ctx context.Context, db *database.DB, q Query, in *projects, size int) ([]Promotion, error) {
+	if in == nil {
+		in = &projects{}
+	}
 	var after *time.Time
 	id := ""
 	if q.After != nil {
@@ -282,11 +313,12 @@ func read(ctx context.Context, db *database.DB, q Query, size int) ([]Promotion,
 			SELECT c.name AS cluster, o.namespace AS project, o.name, o.content, c.name || '/' || o.namespace || '/' || o.name AS id,
 				(o.content->'metadata'->>'creationTimestamp')::timestamptz AS created
 			FROM cluster_objects o JOIN clusters c ON c.id = o.cluster_id WHERE o.api_group = $1 AND o.kind = $2
+				AND ($8::text[] IS NULL OR (c.name, o.namespace) IN (SELECT * FROM unnest($8::text[], $9::text[])))
 		) p
 		WHERE ($3::timestamptz IS NULL OR created >= $3) AND ($4::timestamptz IS NULL OR created < $4)
 			AND ($5::timestamptz IS NULL OR created < $5 OR (created = $5 AND id COLLATE "C" > $6))
 		ORDER BY created DESC, id COLLATE "C" LIMIT $7`,
-		kargo.Group, kargo.KindPromotion, q.Since, q.Before, after, id, size)
+		kargo.Group, kargo.KindPromotion, q.Since, q.Before, after, id, size, in.clusters, in.names)
 	if err != nil {
 		return nil, fmt.Errorf("reading the promotions of Kargo: %w", err)
 	}

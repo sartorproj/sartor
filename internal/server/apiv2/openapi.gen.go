@@ -3204,8 +3204,12 @@ type Promotion struct {
 	Freight *Freight `json:"freight,omitempty"`
 	ID      string   `json:"id"`
 
-	// Message From Kargo. It can name anything that the promotion changes, so those who
-	// don't see all of that get a text that says so instead.
+	// Incomplete True if `workloads` can lack something: Sartor doesn't know what a step
+	// does, there is too much, or the caller can't see it all.
+	Incomplete *bool `json:"incomplete,omitempty"`
+
+	// Message From Kargo. It is free text that can name anything, so those who don't
+	// see everything get a text that says so instead.
 	Message *string `json:"message,omitempty"`
 	Name    *string `json:"name,omitempty"`
 

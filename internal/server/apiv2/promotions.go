@@ -87,9 +87,14 @@ func (h *handler) ListPromotions(ctx context.Context, r ListPromotionsRequestObj
 	}
 	matches := matching(p.Cluster, p.Namespace, p.Kind, p.Name)
 	// One more tells whether there is another page.
+	var projects func(cluster, project string) bool
+	if !scope.All() {
+		projects = scope.Includes
+	}
 	found, err := promotions.List(ctx, h.Database, promotions.Query{
-		Keep:  func(p *promotions.Promotion) bool { return matcher.Show(p.Key, &p.Changes, scope, matches) },
-		Since: p.Since, Before: p.Before, After: last, Limit: size + 1,
+		Projects: projects,
+		Keep:     func(p *promotions.Promotion) bool { return matcher.Show(p.Key, &p.Changes, scope, matches) },
+		Since:    p.Since, Before: p.Before, After: last, Limit: size + 1,
 	})
 	if err != nil {
 		return nil, err
@@ -185,20 +190,24 @@ func stageOf(s *promotions.Stage) PromotionStage {
 }
 
 // hiddenMessage is instead of one that can name what the caller can't see.
-const hiddenMessage = "Only those who see everything that the promotion changes can read the message of Kargo"
+const hiddenMessage = "Only those who see everything can read the message of Kargo"
 
 func promotionOf(p *promotions.Promotion) *Promotion {
 	if p == nil {
 		return nil
 	}
 	message := p.Message
-	if message != "" && !p.Whole && !p.Waits {
+	if message != "" && !p.Readable && !p.Waits {
 		message = hiddenMessage
+	}
+	var incomplete *bool
+	if p.Missing {
+		incomplete = new(true)
 	}
 	return &Promotion{
 		ID: p.ID(), Cluster: p.Cluster, Project: p.Project, Stage: p.Stage, Name: optional(p.Name), Phase: p.Phase, Message: optional(message),
 		Freight: freightOf(p.Freight), CreatedAt: p.CreatedAt, StartedAt: utcOf(p.StartedAt), FinishedAt: utcOf(p.FinishedAt),
-		Workloads: identitiesOf(p.Workloads),
+		Workloads: identitiesOf(p.Workloads), Incomplete: incomplete,
 	}
 }
 

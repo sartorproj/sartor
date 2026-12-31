@@ -60,6 +60,8 @@ func stage(obj *unstructured.Unstructured) reduced {
 		Steps: at(fieldSpec, "promotionTemplate", fieldSpec, "steps"),
 	}.Read()
 	found.Applied(obj.GetAnnotations()[kargo.AnnotationArgoCD])
+	shard, _ := at(fieldSpec, "shard").(string)
+	found.Shard = shard != ""
 
 	out := map[string]any{"findings": plain(found)}
 	copyFields(out, obj.Object, "status.health.status", "status.currentPromotion.name", "status.lastPromotion.name")
@@ -87,9 +89,11 @@ func promotion(obj *unstructured.Unstructured) reduced {
 	}
 	name, _ := at(fieldSpec, "stage").(string)
 	steps, _ := at(fieldSpec, "steps").([]any)
-	out := map[string]any{"findings": plain(kargo.Steps{
+	found := kargo.Steps{
 		Project: obj.GetNamespace(), Stage: name, Vars: []any{at(fieldSpec, "vars")}, Steps: at(fieldSpec, "steps"),
-	}.Read())}
+	}.Read()
+	found.Shard = obj.GetLabels()[kargo.LabelShard] != ""
+	out := map[string]any{"findings": plain(found)}
 	copyFields(out, obj.Object, "spec.stage", "spec.freight", "spec.target", "status.phase", "status.startedAt", "status.finishedAt")
 	if message, _ := at(fieldStatus, "message").(string); message != "" {
 		clean, _ := redact.Log(actor.ReplaceAllString(message, "$1$2 somebody"))

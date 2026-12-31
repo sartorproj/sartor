@@ -65,6 +65,7 @@ func deployed(name, application string) client.Object {
 func atelier() *autoscalingv1alpha1.Atelier {
 	return &autoscalingv1alpha1.Atelier{Spec: autoscalingv1alpha1.AtelierSpec{
 		GitProvider: autoscalingv1alpha1.GitProviderConfig{Type: autoscalingv1alpha1.GitProviderGitHub},
+		PRSettings:  &autoscalingv1alpha1.PRSettingsConfig{BaseBranch: "main"},
 	}}
 }
 
@@ -174,6 +175,8 @@ func TestDatabaseFails(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = promotions.List(ctx, db, promotions.Query{Limit: 1})
 	require.ErrorIs(t, err, context.Canceled)
+	_, err = promotions.List(ctx, db, promotions.Query{Limit: 1, Projects: func(string, string) bool { return true }})
+	require.ErrorIs(t, err, context.Canceled)
 	_, err = promotions.Workloads(ctx, db, nil, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	tailoring := &autoscalingv1alpha1.Tailoring{
@@ -206,7 +209,7 @@ func TestMatcher_NamespaceOfArgoCD(t *testing.T) {
 
 // Without whole clusters, or if there can be something else, nobody gets to see it.
 func TestShow_Whole(t *testing.T) {
-	write := kargo.Write{Repository: repository, Path: "apps"}
+	write := kargo.Write{Repository: repository, Branch: "main", Path: "apps"}
 	workloads := []promotions.Deployed{
 		{Workload: history.Workload{Cluster: "a", Namespace: "x", Name: "web"}, Applications: []kargo.Application{{Name: "web"}},
 			WriteBack: &autoscalingv1alpha1.WriteBackConfig{Repository: "example/config", Path: "apps/web.yaml"}},
@@ -230,6 +233,8 @@ func TestShow_Whole(t *testing.T) {
 		"not that of Kargo":    {kargo.Findings{Applications: apps("far")}, visible.Exactly([]string{"b"}), false},
 		"unknown application":  {kargo.Findings{Applications: apps("web", "gone")}, visible.Exactly([]string{"a"}), false},
 		"unknown file":         {kargo.Findings{Applications: apps("web"), Writes: []kargo.Write{{Repository: repository, Path: "x"}}}, visible.Exactly([]string{"a"}), false},
+		"unknown branch":       {kargo.Findings{Applications: apps("web"), Writes: []kargo.Write{{Repository: repository, Path: "apps"}}}, visible.Exactly([]string{"a"}), false},
+		"unknown Argo CD":      {kargo.Findings{Applications: apps("web"), Shard: true}, visible.Exactly([]string{"a"}), false},
 		"unknown applications": {kargo.Findings{Applications: apps("web"), MoreApplications: true}, visible.Exactly([]string{"a"}), false},
 		"nothing known":        {kargo.Findings{}, visible.Exactly([]string{"a"}), false},
 		"a namespace":          {kargo.Findings{Applications: apps("web")}, access.In(access.Place{Namespaces: []string{"x"}}), false},
@@ -237,6 +242,7 @@ func TestShow_Whole(t *testing.T) {
 		changes := promotions.Changes{Findings: c.findings}
 		promotions.NewMatcher(workloads, atelier()).Show(promotions.Key{Cluster: "a", Project: "x"}, &changes, c.scope, nil)
 		assert.Equal(t, c.want, changes.Whole, name)
+		assert.Equal(t, c.scope.All(), changes.Readable, "%s: a message can name anything", name)
 		assert.True(t, changes.Whole || changes.Missing, name)
 	}
 }
@@ -265,8 +271,60 @@ func TestMatch_Paths(t *testing.T) {
 		"path that is unknown":    {kargo.Write{Repository: repository}, autoscalingv1alpha1.WriteBackConfig{Path: "a/b.yaml"}, false},
 	} {
 		c.ours.Repository = "example/config"
+		if c.kargo.Branch == "" && !c.kargo.BranchUnknown {
+			c.kargo.Branch = "main"
+		}
 		got := workloadsOf(kargo.Findings{Writes: []kargo.Write{c.kargo}}, []promotions.Deployed{{WriteBack: &c.ours}})
 		assert.Equal(t, c.want, len(got) == 1, name)
+	}
+}
+
+// Whatever is in doubt gives no workload, and says so.
+func TestShow_Missing(t *testing.T) {
+	file := func(cluster, name, component, path string) promotions.Deployed {
+		return promotions.Deployed{Workload: history.Workload{Cluster: cluster, Name: name, Component: component},
+			WriteBack: &autoscalingv1alpha1.WriteBackConfig{Repository: "example/config", Path: path}}
+	}
+	web := promotions.Deployed{Workload: history.Workload{Cluster: "a", Name: "web"}, Applications: []kargo.Application{{Name: "web"}}}
+	server := func(cluster, namespace string) promotions.Deployed {
+		return promotions.Deployed{Workload: history.Workload{Cluster: cluster, Namespace: namespace, Name: "server"}, ArgoCD: true}
+	}
+	apart := promotions.Deployed{Workload: history.Workload{Cluster: "a", Name: "apart"}, Applications: []kargo.Application{{Namespace: "gitops-2", Name: "web"}}}
+	app := func(namespace string) []kargo.Application {
+		return []kargo.Application{{Namespace: namespace, Name: "web"}}
+	}
+	write := func(w kargo.Write) []kargo.Write {
+		w.Repository = repository
+		return []kargo.Write{w}
+	}
+	for name, c := range map[string]struct {
+		findings  kargo.Findings
+		workloads []promotions.Deployed
+		want      []string
+		missing   bool
+	}{
+		"one Argo CD":                {kargo.Findings{Applications: app("")}, []promotions.Deployed{web, server("a", "gitops")}, []string{"web"}, false},
+		"a shard":                    {kargo.Findings{Applications: app(""), Shard: true}, []promotions.Deployed{web, server("a", "gitops")}, nil, true},
+		"files of a shard":           {kargo.Findings{Shard: true, Writes: write(kargo.Write{Branch: "main", Path: "v.yaml"})}, []promotions.Deployed{file("a", "web", "", "v.yaml")}, []string{"web"}, false},
+		"two in a cluster":           {kargo.Findings{Applications: app("")}, []promotions.Deployed{web, server("a", "gitops"), server("a", "gitops-2")}, nil, true},
+		"two and a namespace":        {kargo.Findings{Applications: app("gitops-2")}, []promotions.Deployed{web, server("a", "gitops"), server("a", "gitops-2")}, nil, true},
+		"two and a known one":        {kargo.Findings{Applications: app("gitops-2")}, []promotions.Deployed{web, apart, server("a", "gitops"), server("a", "gitops-2")}, []string{"apart"}, false},
+		"one in each cluster":        {kargo.Findings{Applications: app("")}, []promotions.Deployed{web, server("a", "gitops"), server("b", "gitops")}, nil, true},
+		"copy into a folder":         {kargo.Findings{Writes: write(kargo.Write{Branch: "main", Path: "envs", Overwrites: true, Merged: true})}, []promotions.Deployed{file("a", "web", "", "envs/v.yaml")}, nil, true},
+		"copy with a condition":      {kargo.Findings{Writes: write(kargo.Write{Branch: "main", Path: "v.yaml", Maybe: true})}, []promotions.Deployed{file("a", "web", "", "v.yaml")}, nil, true},
+		"the default branch":         {kargo.Findings{Writes: write(kargo.Write{Path: "v.yaml"})}, []promotions.Deployed{file("a", "web", "", "v.yaml")}, nil, true},
+		"a file nobody knows":        {kargo.Findings{Writes: write(kargo.Write{Branch: "main", Path: "x.yaml"})}, []promotions.Deployed{file("a", "web", "", "v.yaml")}, nil, false},
+		"a file of the Application":  {kargo.Findings{Applications: app(""), Writes: write(kargo.Write{Branch: "main", Path: "v.yaml"})}, []promotions.Deployed{web, file("a", "web", "main", "v.yaml")}, []string{"web"}, false},
+		"a file of another workload": {kargo.Findings{Applications: app(""), Writes: write(kargo.Write{Branch: "main", Path: "v.yaml"})}, []promotions.Deployed{web, file("a", "other", "", "v.yaml")}, []string{"web"}, true},
+	} {
+		changes := promotions.Changes{Findings: c.findings}
+		promotions.NewMatcher(c.workloads, atelier()).Show(promotions.Key{}, &changes, visible.Everything(), nil)
+		got := make([]string, 0, len(changes.Workloads))
+		for _, w := range changes.Workloads {
+			got = append(got, w.Name)
+		}
+		assert.ElementsMatch(t, c.want, got, name)
+		assert.Equal(t, c.missing, changes.Missing, name)
 	}
 }
 
@@ -324,6 +382,13 @@ spec: {promotionTemplate: {spec: {steps: [
 	assert.Len(t, warnings(stage("a", "{uses: copy, config: {outPath: src/apps/web.yaml}}")), 1)
 	assert.Len(t, warnings(stage("both", render+", {uses: our-own-step}")), 1)
 	assert.Equal(t, "Before.", note, "the warning says it already")
+	// It is only sure that both use the same branch if both name it.
+	settings := atelier()
+	settings.Spec.PRSettings = nil
+	tailoring.Status.GitOps = &autoscalingv1alpha1.GitOpsStatus{Note: "Before."}
+	require.NoError(t, promotions.Warn(t.Context(), db, tailoring, settings))
+	assert.Empty(t, tailoring.Status.GitOps.Warnings)
+	assert.Equal(t, unknown, tailoring.Status.GitOps.Note)
 	tailoring.Spec.WriteBack = autoscalingv1alpha1.WriteBackConfig{}
 	assert.Empty(t, warnings(), "it only recommends")
 	assert.Equal(t, "Before.", note)
@@ -336,7 +401,7 @@ func TestWarnings_Settings(t *testing.T) {
 metadata: {name: prod, namespace: shop}
 spec: {promotionTemplate: {spec: {steps: [
   {uses: git-clone, config: {repoURL: "%s", checkout: [{branch: "${{ outputs.b }}", path: other}, {branch: main, path: src}]}},
-  {uses: yaml-update, config: {path: src/v.yaml, updates: [{key: spec.values.worker.resources.limits.cpu}, {key: api.resources.limits}]}},
+  {uses: yaml-update, config: {path: src/v.yaml, updates: [{key: spec.values.worker.resources.limits.cpu}, {key: api.resources.limits}, {key: web.compute.limits.cpu}]}},
   {uses: copy, config: {outPath: other/other.yaml}}, {uses: git-push, config: {path: other}}, {uses: git-push, config: {path: src}}]}}}`, repository))
 	const helm, flux = autoscalingv1alpha1.WriteBackTypeHelm, autoscalingv1alpha1.WriteBackTypeFluxHelmRelease
 	container := func(path string) []autoscalingv1alpha1.ContainerValuePath {
@@ -348,6 +413,7 @@ spec: {promotionTemplate: {spec: {steps: [
 	}{
 		"same setting":           {autoscalingv1alpha1.WriteBackConfig{Type: helm, HelmValuePath: "api.resources"}, true, false},
 		"another component":      {autoscalingv1alpha1.WriteBackConfig{Type: helm, HelmValuePath: "web.resources"}, false, false},
+		"without resources":      {autoscalingv1alpha1.WriteBackConfig{Type: helm, HelmValuePath: "web.compute"}, true, false},
 		"similar name":           {autoscalingv1alpha1.WriteBackConfig{Type: helm, HelmValuePath: "api.res"}, false, false},
 		"one of the containers":  {autoscalingv1alpha1.WriteBackConfig{Type: helm, Containers: container("api.resources")}, true, false},
 		"none of the containers": {autoscalingv1alpha1.WriteBackConfig{Type: helm, Containers: container("y.resources")}, false, false},
@@ -392,6 +458,11 @@ func TestList(t *testing.T) {
 	ofA := func(p *promotions.Promotion) bool { return p.Stage == "a" }
 	assert.Equal(t, []string{"a.2", "a.1", "new"}, names(promotions.Query{Limit: 10, Keep: ofA}))
 	assert.Equal(t, []string{"a.2", "a.1"}, names(promotions.Query{Limit: 2, Keep: ofA}))
+	in := func(name string) func(string, string) bool {
+		return func(cluster, project string) bool { return cluster+"/"+project == name }
+	}
+	assert.Equal(t, []string{"b.2", "a.2"}, names(promotions.Query{Limit: 2, Projects: in("hub/shop")}))
+	assert.Empty(t, names(promotions.Query{Limit: 2, Projects: in("hub/other")}))
 	first, third := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
 	assert.Equal(t, []string{"a.2", "b.1", "a.1"}, names(promotions.Query{Limit: 10, Since: &first, Before: &third}))
 	var all []string

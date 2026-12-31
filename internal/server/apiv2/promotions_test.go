@@ -65,8 +65,9 @@ func TestPromotions(t *testing.T) {
 metadata: {name: %s, namespace: shop, annotations: {kargo.akuity.io/argocd-context: '[{"name": "%[1]s", "namespace": "argocd"}]'}}
 spec: {promotionTemplate: {spec: {steps: [
   {uses: git-clone, config: {repoURL: "https://me:hidden@example.com/a/b.git", checkout: [{branch: main, path: src}]}},
-  {uses: kustomize-set-image, config: {path: src/env}}, {uses: copy, config: {outPath: src/env}}, {uses: git-push, config: {path: src}}]}}}
-status: {%s}`, name, more)
+  {uses: kustomize-set-image, config: {path: src/env}}, {uses: copy, config: {outPath: src/env}}, {uses: git-push, config: {path: src}},
+  {uses: argocd-update, config: {apps: [{name: %[1]s}]}}]}}}
+status: {%[2]s}`, name, more)
 	}
 	promotion := func(name, stage, day, status string) client.Object {
 		return kargoObject(t, `kind: Promotion
@@ -235,8 +236,8 @@ func TestPromotions_HiddenText(t *testing.T) {
 		paths    bool
 	}{
 		"everything":    {apikey.Key{Role: access.Viewer}, []string{"prod.1", "prod.2", "prod.3", "prod.4"}, true},
-		"two clusters":  {apikey.Key{Role: access.Viewer, Clusters: []string{"hub", "far"}}, []string{"prod.1", "prod.3", "prod.4"}, false},
-		"whole cluster": {apikey.Key{Role: access.Viewer, Clusters: []string{"hub"}}, []string{"prod.1", "prod.3"}, false},
+		"two clusters":  {apikey.Key{Role: access.Viewer, Clusters: []string{"hub", "far"}}, nil, false},
+		"whole cluster": {apikey.Key{Role: access.Viewer, Clusters: []string{"hub"}}, nil, false},
 		"namespace":     {apikey.Key{Role: access.Viewer, Namespaces: []string{"shop"}}, nil, false},
 	} {
 		key := keyFor(t, db, test.key)
@@ -260,6 +261,35 @@ func TestPromotions_HiddenText(t *testing.T) {
 			assert.NotContains(t, c.send(http.MethodGet, "/promotion-stages", key...).Body.String(), hidden)
 			assert.NotContains(t, c.send(http.MethodGet, "/promotions", key...).Body.String(), hidden)
 		}
+	}
+}
+
+// A promotion says that its list can lack something, also to who sees everything.
+func TestPromotions_Incomplete(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db, Agents: clusters.NewStore(db)})
+	many := "{name: web}"
+	for i := range 120 {
+		many += fmt.Sprintf(", {name: a%d}", i)
+	}
+	fleettest.NewCluster(t, db, "hub", append(updating(t, "{name: web}", map[string]string{
+		"cut": many + ", {name: last}", "labels": "{name: web}, {selector: {}}", "known": "{name: web}", "hides": "{name: web}, {name: last}",
+	}), argoCD("shop", "web"), argoCD("other", "last"))...)
+	for name, test := range map[string]struct {
+		key  apikey.Key
+		want map[string]bool
+	}{
+		"everything": {apikey.Key{Role: access.Viewer}, map[string]bool{"cut": true, "labels": true, "known": false, "hides": false}},
+		"cluster":    {apikey.Key{Role: access.Viewer, Clusters: []string{"hub"}}, map[string]bool{"cut": true, "labels": true, "known": false, "hides": false}},
+		"namespace":  {apikey.Key{Role: access.Viewer, Namespaces: []string{"shop"}}, map[string]bool{"cut": true, "labels": true, "known": true, "hides": true}},
+	} {
+		var list PromotionList
+		c.get("/promotions", &list, keyFor(t, db, test.key)...)
+		got := map[string]bool{}
+		for _, p := range list.Items {
+			got[*p.Name] = p.Incomplete != nil && *p.Incomplete
+		}
+		assert.Equal(t, test.want, got, name)
 	}
 }
 

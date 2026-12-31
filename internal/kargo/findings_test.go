@@ -69,6 +69,19 @@ func TestRead_Writes(t *testing.T) {
 	unknown := func(path string) []Write {
 		return []Write{{Repository: "https://example.com/a/b.git", Branch: "main", Path: path, Unknown: true}}
 	}
+	// elsewhere is for changes that come from outside of the steps.
+	elsewhere := func(repository, branch string) []Write {
+		return []Write{{Repository: repository, Branch: branch, BranchUnknown: branch == "", Unknown: true}}
+	}
+	const (
+		again      = "\n- {uses: copy, config: {outPath: ./src/b}}"
+		generated  = "\n- {uses: git-push, as: %s, config: {path: ./src, generateTargetBranch: true}}"
+		opensOne   = "\n- " + `{uses: git-open-pr, as: open, config: {repoURL: "${{ vars.repo }}", sourceBranch: "%s", targetBranch: %s}}`
+		inTask     = "\n- " + `{uses: git-open-pr, as: "t::open", vars: [{name: from, value: "${{ task.outputs.push.branch }}"}], config: {repoURL: "${{ vars.repo }}", sourceBranch: "${{ vars.from }}", targetBranch: main}}`
+		mergesOne  = "\n- " + `{uses: git-merge-pr, config: {repoURL: "${{ vars.repo }}", prNumber: %s}}`
+		ourAddress = "https://example.com/a/b.git"
+	)
+	two := cloned + copied + fmt.Sprintf(generated, "one") + again + fmt.Sprintf(generated, "step-two")
 	many := strings.Repeat("x", maxText+1)
 	for name, c := range map[string]struct {
 		steps string
@@ -113,7 +126,7 @@ func TestRead_Writes(t *testing.T) {
 
 		"several settings": {cloned + `{uses: yaml-update, config: {path: src/v.yaml, updates: [{key: image.tag}, {key: "${{ outputs.a }}"}, {key: a.resources.limits.cpu}]}}` + pushed,
 			append(unknown("v.yaml"), key("v.yaml", "a.resources.limits.cpu")...)},
-		"settings of another type":                       {cloned + `{uses: hcl-update, config: {path: src/a.tfvars, updates: x}}` + pushed, unknown("a.tfvars")},
+		"settings of another type":                       {cloned + `{uses: hcl-update, config: {path: src/a.tfvars, updates: x}}` + pushed, maybe(unknown("a.tfvars"))},
 		"condition":                                      {cloned + `{uses: copy, if: "${{ false }}", config: {outPath: ./src/a}}` + pushed, maybe(merged("main", "a"))},
 		"condition and unknown path":                     {cloned + `{uses: copy, if: "${{ false }}", config: {outPath: "./src/${{ outputs.a }}"}}` + pushed, maybe(to("main", "", false))},
 		"no real condition":                              {cloned + `{uses: copy, if: "${{ success() }}", config: {outPath: ./src/a}}` + pushed, merged("main", "a")},
@@ -123,7 +136,7 @@ func TestRead_Writes(t *testing.T) {
 		"merge into itself with ./":                      {cloned + `{uses: yaml-merge, config: {inFiles: ["./src/${{ ctx.stage }}.yaml", b.yaml], outFile: src/test.yaml}}` + pushed, unknown("test.yaml")},
 		"merge of what isn't known":                      {cloned + `{uses: yaml-merge, config: {inFiles: ["${{ outputs.a }}"], outFile: src/a.yaml}}` + pushed, unknown("a.yaml")},
 		"pull request, other address":                    {cloned + copied + pullRequest("", "https://example.com/A/b/", "main"), merged("main", "a")},
-		"pull request elsewhere":                         {cloned + copied + pullRequest("", "https://example.com/a/c", "main"), nil},
+		"pull request elsewhere":                         {cloned + copied + pullRequest("", "https://example.com/a/c", "main"), elsewhere("https://example.com/a/c", "main")},
 		"pull request to a branch that isn't known":      {cloned + copied + pullRequest("", "${{ vars.repo }}", "${{ vars.missing ?? 'main' }}"), branchUnknown(merged("main", "a"))},
 		"pull request for a repository that isn't known": {cloned + copied + pullRequest("", "${{ outputs.repo }}", "main"), merged("main", "a")},
 		"pull request with a condition":                  {cloned + copied + pullRequest(`if: "${{ vars.x }}", `, "${{ vars.repo }}", "main"), maybe(merged("main", "a"))},
@@ -132,7 +145,24 @@ func TestRead_Writes(t *testing.T) {
 		"push of a folder that isn't known":              {cloned + copied + "\n- {uses: git-push, config: {path: \"${{ outputs.a }}\"}}", unknown("")},
 		"branch that isn't known":                        {`{uses: git-clone, config: {repoURL: "${{ vars[\"repo\"] }}", checkout: [{path: src, branch: "${{ outputs.a }}"}]}}` + "\n- " + copied + pushed, branchUnknown(merged("", "a"))},
 		"commit":                                         {`{uses: git-clone, config: {repoURL: "${{ vars['repo'] }}", checkout: [{path: src, commit: abc}]}}` + "\n- " + copied + pushed, branchUnknown(merged("", "a"))},
-		"steps that change no file":                      {cloned + `{uses: jira}` + "\n- {uses: kustomize-set-image, config: {path: src/a}}" + pushed + "\n- {uses: send-message}", to("main", "a", false)},
+		"two pull requests": {two + fmt.Sprintf(opensOne, "${{ outputs.one.branch }}", "main") + fmt.Sprintf(opensOne, "${{ outputs['step-two'].branch }}", "prod"),
+			append(merged("main", "a"), merged("prod", "b")...)},
+		"two pull requests for one push": {cloned + copied + fmt.Sprintf(generated, "one") + fmt.Sprintf(opensOne, "${{ outputs.one.branch }}", "main") + fmt.Sprintf(opensOne, "${{ outputs.one.branch }}", "prod"),
+			append(merged("main", "a"), merged("prod", "a")...)},
+		"push without a name":              {cloned + copied + "\n- {uses: git-push, config: {path: ./src, generateTargetBranch: true}}" + fmt.Sprintf(opensOne, "${{ outputs['step-3'].branch }}", "main"), merged("main", "a")},
+		"pull request of a task":           {cloned + copied + fmt.Sprintf(generated, `"t::push"`) + inTask, merged("main", "a")},
+		"push of another task":             {cloned + copied + fmt.Sprintf(generated, `"u::push"`) + inTask, elsewhere(ourAddress, "main")},
+		"pull request from a named branch": {cloned + copied + "\n- {uses: git-push, config: {path: src, targetBranch: next}}" + fmt.Sprintf(opensOne, "next", "main"), append(merged("next", "a"), merged("main", "a")...)},
+		"pull request of the promotion":    {cloned + copied + "\n- {uses: git-push, config: {path: src, targetBranch: \"p/${{ ctx.promotion }}\"}}" + fmt.Sprintf(opensOne, "p/${{ ctx.promotion }}", "main"), merged("main", "a")},
+		"pull request from elsewhere":      {cloned + copied + fmt.Sprintf(generated, "one") + fmt.Sprintf(opensOne, "staging", "main"), elsewhere(ourAddress, "main")},
+		"source that isn't known":          {cloned + copied + "\n- {uses: git-push, config: {path: src, targetBranch: \"${{ vars.a }}\"}}" + fmt.Sprintf(opensOne, "${{ vars.a }}", "main"), append(branchUnknown(merged("", "a")), elsewhere(ourAddress, "main")...)},
+		"merge of its own pull request":    {cloned + copied + fmt.Sprintf(generated, "one") + fmt.Sprintf(opensOne, "${{ outputs.one.branch }}", "main") + fmt.Sprintf(mergesOne, `"${{ outputs.open.pr.id }}"`), merged("main", "a")},
+		"merge of another pull request":    {strings.TrimPrefix(fmt.Sprintf(mergesOne, "7"), "\n- "), elsewhere(ourAddress, "")},
+		"second clone with a condition": {cloned + strings.Replace(strings.Replace(cloned, "git-clone,", `git-clone, if: "${{ vars.x }}",`, 1), "main", "other", 1) + copied + pushed,
+			append(unknown(""), maybe(merged("other", "a"))...)},
+		"folder above the checkout": {cloned + `{uses: copy, config: {outPath: .}}` + pushed, unknown("")},
+		"limits without resources":  {cloned + `{uses: yaml-update, config: {path: src/v.yaml, updates: [{key: web.compute.limits.cpu}]}}` + pushed, key("v.yaml", "web.compute.limits.cpu")},
+		"steps that change no file": {cloned + `{uses: jira}` + "\n- {uses: kustomize-set-image, config: {path: src/a}}" + pushed + "\n- {uses: send-message}", to("main", "a", false)},
 	} {
 		assert.Equal(t, c.want, read(t, c.steps).Writes, name)
 	}
@@ -151,6 +181,7 @@ func TestRead_Applications(t *testing.T) {
 		`{uses: argocd-update, config: {apps: [{name: a, namespace: "${{ outputs.a }}"}]}}`:       true,
 		`{uses: argocd-update, if: "${{ ctx.stage == 'prod' }}", config: {apps: [{name: a}]}}`:    true,
 		`{uses: argocd-update, if: "${{ always() }}", config: {apps: [{name: a, namespace: b}]}}`: false,
+		`{uses: argocd-update, config: {apps: "${{ vars.apps }}"}}`:                               true,
 	} {
 		f := read(t, steps)
 		assert.Equal(t, more, f.MoreApplications, steps)
@@ -161,6 +192,37 @@ func TestRead_Applications(t *testing.T) {
 	assert.Equal(t, []Application{{Namespace: "apps", Name: "b"}, {Namespace: "argocd", Name: "a-test"}, {Namespace: "argocd", Name: "c"}}, f.Applications)
 	f.Applied("no JSON")
 	assert.Len(t, f.Applications, 3)
+
+	// The last promotion can have had other steps than the stage has now.
+	f = read(t, `{uses: argocd-update, config: {apps: [{name: a}]}}`)
+	f.Applied(`[{"name": "a", "namespace": "argocd"}, {"name": "before", "namespace": "argocd"}]`)
+	assert.Equal(t, []Application{{Namespace: "argocd", Name: "a"}}, f.Applications)
+}
+
+// Where something else can have changed, the findings say so.
+func TestRead_Incomplete(t *testing.T) {
+	const update = `{uses: argocd-update, config: {apps: [{name: web}]}}`
+	for steps, want := range map[string]bool{
+		update:                                 false,
+		update + "\n- {uses: my-step}":         true,
+		"{uses: my-step}\n- " + update:         true,
+		update + "\n- {task: {name: a}}":       true,
+		cloned + "{uses: git-commit}" + pushed: false,
+		cloned + "{uses: copy, config: {outPath: src/a}}\n- {uses: git-push, config: {path: src, generateTargetBranch: true}}": true,
+		cloned + "{uses: git-push, config: {path: src, generateTargetBranch: true}}":                                           false,
+		cloned + "{uses: copy, config: {outPath: src/a}}\n- {uses: git-push, config: {path: src, tag: v1}}":                    true,
+		"{uses: git-push, config: {path: src}}":              true,
+		"{uses: http, config: {url: a}}":                     false,
+		"{uses: http, config: {url: a, method: get}}":        false,
+		"{uses: http, config: {url: a, method: POST}}":       true,
+		`{uses: http, config: {url: a, method: "${{ x }}"}}`: true,
+		"{uses: gha-dispatch-workflow}":                      true,
+		"{uses: git-merge-pr, config: {prNumber: 1}}":        true,
+		"{uses: git-wait-for-pr, config: {prNumber: 1}}":     false,
+	} {
+		f := read(t, steps)
+		assert.Equal(t, want, f.Incomplete(), steps)
+	}
 }
 
 // What isn't text or has another shape is left out, and nothing is without a limit.
