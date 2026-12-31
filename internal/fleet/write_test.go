@@ -59,6 +59,10 @@ func newAsking(t *testing.T) *asking {
 	f.sync(a.server)
 	stop := f.analyze(a.server)
 	f.waitFor(a.east, "api")
+	// A job that is stopped before its end is due again at once.
+	f.eventually(func() bool {
+		return f.count("jobs WHERE kind = 'analyze' AND leased_until IS NULL AND run_at > now()") == 1
+	}, "not finished")
 	stop()
 	f.exec("DELETE FROM policies")
 	return a
