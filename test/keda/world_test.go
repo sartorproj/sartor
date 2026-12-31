@@ -226,8 +226,8 @@ func (w *world) stopServer() {
 func (w *world) serveMetrics(c *cluster, port int, peak time.Time) {
 	w.t.Helper()
 	dir := filepath.Join(w.dir, "metrics-"+c.name)
-	require.NoError(w.t, os.Mkdir(dir, 0o777))
-	require.NoError(w.t, os.Chmod(dir, 0o777)) //nolint:gosec // The container has another user.
+	require.NoError(w.t, os.Mkdir(dir, 0o750))
+	user := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()) // So that the test can remove the files.
 	file, err := os.Create(filepath.Join(dir, "load.om"))
 	require.NoError(w.t, err)
 	out := bufio.NewWriter(file)
@@ -251,18 +251,15 @@ func (w *world) serveMetrics(c *cluster, port int, peak time.Time) {
 	_, _ = fmt.Fprintln(out, "# EOF")
 	require.NoError(w.t, out.Flush())
 	require.NoError(w.t, file.Close())
-	require.NoError(w.t, os.WriteFile(filepath.Join(dir, "prometheus.yml"), []byte("global: {}\n"), 0o644)) //nolint:gosec // As above.
-	run(w.t, "", "docker", "run", "--rm", "-v", dir+":/data", "--entrypoint", "promtool", metricsImage,
+	require.NoError(w.t, os.WriteFile(filepath.Join(dir, "prometheus.yml"), []byte("global: {}\n"), 0o600))
+	run(w.t, "", "docker", "run", "--rm", "--user", user, "-v", dir+":/data", "--entrypoint", "promtool", metricsImage,
 		"tsdb", "create-blocks-from", "openmetrics", "/data/load.om", "/data/tsdb")
 	name := "keda-test-metrics-" + c.name
 	_, _ = try("", "docker", "rm", "-f", name)
-	run(w.t, "", "docker", "run", "-d", "--name", name, "--network", "host", "-v", dir+":/data", metricsImage,
+	run(w.t, "", "docker", "run", "-d", "--name", name, "--network", "host", "--user", user, "-v", dir+":/data", metricsImage,
 		"--config.file=/data/prometheus.yml", "--storage.tsdb.path=/data/tsdb", "--storage.tsdb.retention.time=90d",
 		fmt.Sprintf("--web.listen-address=0.0.0.0:%d", port))
-	w.t.Cleanup(func() {
-		_, _ = try("", "docker", "rm", "-f", name)
-		_, _ = try("", "docker", "run", "--rm", "-v", dir+":/data", "--user", "0", "--entrypoint", "rm", metricsImage, "-rf", "/data/tsdb")
-	})
+	w.t.Cleanup(func() { _, _ = try("", "docker", "rm", "-f", name) })
 }
 
 // loadAt returns the load at a time, in thousandths of a core.
@@ -366,8 +363,9 @@ spec:
 		if name != twin {
 			c.apply(tailoring(name, "write"))
 		}
-		if c == w.east {
-			w.load[name] = generate(w.t, w.nodeAddress(c)+":"+strconv.Itoa(30100+i), quiet)
+		// The server needs some usage to check the requests with. setLoad is only for east.
+		if l := generate(w.t, w.nodeAddress(c)+":"+strconv.Itoa(30100+i), quiet); c == w.east {
+			w.load[name] = l
 		}
 		c.rollout(shop, name)
 	}
