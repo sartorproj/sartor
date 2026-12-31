@@ -17,9 +17,13 @@ limitations under the License.
 package alerts
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -72,12 +76,14 @@ type asker struct {
 	// proven means that the service has answered for something since the start. Before
 	// that, something that it doesn't have can also be that of another account.
 	proven bool
-	logged time.Time
+	// site is the host in the links of its incidents, which can be that of one account.
+	site string
 
-	mu    sync.Mutex
-	list  []question
-	known map[question]bool
-	added chan struct{}
+	mu     sync.Mutex
+	logged time.Time
+	list   []question
+	known  map[question]bool
+	added  chan struct{}
 }
 
 func newAsker(a *Alerts, receiver string, r integration.Refresher) *asker {
@@ -202,11 +208,14 @@ func (q *asker) ask(ctx context.Context, n question) {
 func (q *asker) once(ctx context.Context, n question) error {
 	asking, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
-	if wanted, err := q.alerts.wanted(asking, q.receiver, n); err != nil || !wanted {
+	wanted, link, err := q.alerts.wanted(asking, q.receiver, n)
+	if err != nil || !wanted {
 		return err
 	}
 	s, err := q.service.Refresh(asking, n.kind, n.fingerprint)
 	switch {
+	case errors.Is(err, integration.ErrGone) && q.site != "" && siteOf(link) != "" && siteOf(link) != q.site:
+		return errOtherAccount
 	case errors.Is(err, integration.ErrGone) && q.proven:
 		s = integration.Signal{Type: n.kind, Fingerprint: n.fingerprint, State: lost, Restricted: true}
 		if n.kind == integration.IncidentSignal {
@@ -216,12 +225,31 @@ func (q *asker) once(ctx context.Context, n question) error {
 		return err
 	default:
 		q.proven = true
+		if n.kind == integration.IncidentSignal && !s.Restricted {
+			q.site = cmp.Or(siteOf(s.SourceURL), q.site)
+		}
 	}
 	return q.alerts.refreshed(asking, q.receiver, s)
 }
 
+// errOtherAccount is for incidents that the service can't know with this credential. They
+// stay as they are.
+var errOtherAccount = fmt.Errorf("%w: an incident is from another account than the API key", integration.ErrRejected)
+
+// siteOf returns the host of a link. PagerDuty has one for each account. incident.io has
+// one for all, so there it never tells them apart.
+func siteOf(link string) string {
+	u, err := url.Parse(link)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Host)
+}
+
 // log says what went wrong, but not for every one of many.
 func (q *asker) log(err error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	if time.Since(q.logged) < logQuestions {
 		return
 	}
@@ -265,15 +293,18 @@ func (a *Alerts) stale(ctx context.Context, receiver string) (list []question, e
 }
 
 // wanted tells whether there is still a reason to ask. There is none for what became
-// private while it waited, and for what something was heard of.
-func (a *Alerts) wanted(ctx context.Context, receiver string, n question) (wanted bool, err error) {
-	from := askableIncidents + " AND s.external_id = $3"
+// private while it waited, and for what something was heard of. link is that of an
+// incident. The links of alerts go to what sent them.
+func (a *Alerts) wanted(ctx context.Context, receiver string, n question) (wanted bool, link string, err error) {
+	what, from := "s.source_url", askableIncidents+" AND s.external_id = $3"
 	if n.kind == integration.AlertSignal {
-		from = askableAlerts + " AND s.fingerprint = $3"
+		what, from = "''", askableAlerts+" AND s.fingerprint = $3"
 	}
-	err = a.DB.Query(ctx, func(rows pgx.Rows) error { return rows.Scan(&wanted) },
-		"SELECT EXISTS (SELECT FROM "+from+" AND (NOT $4 OR "+isStale+"))", receiver, staleAfter, n.fingerprint, n.stale)
-	return wanted, err
+	err = a.DB.Query(ctx, func(rows pgx.Rows) error {
+		wanted = true
+		return rows.Scan(&link)
+	}, "SELECT "+what+" FROM "+from+" AND (NOT $4 OR "+isStale+") LIMIT 1", receiver, staleAfter, n.fingerprint, n.stale)
+	return wanted, link, err
 }
 
 // refreshed saves an answer. It isn't a delivery, so it says nothing about whether those

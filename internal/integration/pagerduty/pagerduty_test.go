@@ -177,8 +177,8 @@ func TestParse(t *testing.T) {
 	assert.Equal(t, integration.Firing, parse(fixture(t, "triggered.json", `"status": "triggered"`, `"status": "new-one"`))[0].State)
 	assert.Equal(t, integration.UnknownSeverity, parse(fixture(t, "triggered.json", `"urgency": "high"`, `"urgency": "new-one"`))[0].Severity)
 	assert.Empty(t, parse(fixture(t, "triggered.json", "incident.triggered", "incident.annotated")))
-	assert.Empty(t, parse(fixture(t, "triggered.json", "2026-03-04T04:30:00.123Z", "2026-03-01T04:30:00.123Z")), "somebody sends a recording")
-	assert.Len(t, parse(fixture(t, "triggered.json", "2026-03-04T04:30:00.123Z", "2026-03-02T06:30:00.123Z")), 1, "PagerDuty tries for two days")
+	assert.Empty(t, parse(fixture(t, "triggered.json", "2026-03-04T04:30:00.123Z", "2026-02-27T04:30:00.123Z")), "somebody sends a recording")
+	assert.Len(t, parse(fixture(t, "triggered.json", "2026-03-04T04:30:00.123Z", "2026-02-28T06:30:00.123Z")), 1, "PagerDuty tries for two days, and as long again for what waited behind it")
 
 	for _, body := range [][]byte{
 		fixture(t, "triggered.json", `"id": "PEXINC1"`, `"id": ""`), fixture(t, "triggered.json", "2026-03-04T04:30:00.123Z", "now"),

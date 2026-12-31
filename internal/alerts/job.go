@@ -40,7 +40,9 @@ const (
 	// services have to notice first that it is there again.
 	settling = time.Hour
 
-	keepDeliveries = 3 * 24 * time.Hour
+	// keepDeliveries is how long a delivery is known again. A receiver whose signatures
+	// have no time refuses what is older, so it must not be shorter than that.
+	keepDeliveries = 5 * 24 * time.Hour
 	batch          = 1000
 )
 

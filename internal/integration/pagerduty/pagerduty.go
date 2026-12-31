@@ -43,10 +43,11 @@ const (
 	headerSignature = "X-Pagerduty-Signature"
 	maxHeader       = 4096
 
-	// tooOld is how old an event can be. PagerDuty tries for 48 hours, and Sartor knows
-	// for three days what it got. Whoever has recorded a delivery can't send it again
+	// tooOld is how old an event can be. PagerDuty tries for 48 hours, and holds back later
+	// events of the same incident until then, for which it tries as long again. Sartor
+	// knows for five days what it got. Whoever has recorded a delivery can't send it again
 	// after that, although the signature has no time.
-	tooOld = 72 * time.Hour
+	tooOld = 5 * 24 * time.Hour
 
 	eventResolved  = "incident.resolved"
 	statusResolved = "resolved"
@@ -70,7 +71,7 @@ var Provider = integration.Provider{
 		DocsURL: "https://github.com/sartorproj/sartor/blob/main/docs/pagerduty.md",
 		Settings: []integration.Setting{
 			{Variable: varSecret, Secret: true, Required: true, Help: "The secret that PagerDuty shows once when a webhook is added"},
-			{Variable: varPrevious, Secret: true, Help: "The secret of another webhook, which is valid too"},
+			{Variable: varPrevious, Secret: true, Help: "The secret of a second webhook of the same account, while the secret is changed"},
 			{Variable: varAPIKey, Secret: true, Help: "A read-only API key. With it, Sartor notices what a webhook didn't say"},
 			{Variable: varRegion, Default: "us", Help: "The region of the account: us or eu"},
 		},

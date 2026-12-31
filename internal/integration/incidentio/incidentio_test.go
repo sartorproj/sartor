@@ -102,6 +102,10 @@ func service(objects map[string]json.RawMessage) http.Handler {
 			_, _ = io.WriteString(w, `{"identity": {"name": "Sartor", "roles": ["viewer", "on_call_viewer"], "team_roles": [], "teams": []}}`)
 			return
 		}
+		if r.URL.Path == "/v2/alerts" {
+			_, _ = io.WriteString(w, `{"alerts": [], "pagination_meta": {"page_size": 1}}`)
+			return
+		}
 		kind := "alert"
 		if strings.HasPrefix(r.URL.Path, "/v2/incidents/") {
 			kind = "incident"
@@ -129,7 +133,8 @@ var (
 		At: *at("2026-03-04T04:30:01Z"), StartsAt: at("2026-03-04T04:30:00Z"),
 	}
 	private2 = integration.Signal{
-		Type: integration.IncidentSignal, Fingerprint: "01EXAMPLEINCIDENT000000002", State: integration.UnknownState, Restricted: true, At: integrationtest.Now,
+		Type: integration.IncidentSignal, Fingerprint: "01EXAMPLEINCIDENT000000002", State: integration.UnknownState, Restricted: true,
+		At: integrationtest.Now.Truncate(time.Second).Add(time.Second - time.Microsecond),
 	}
 )
 
@@ -277,6 +282,7 @@ func TestParse(t *testing.T) {
 		`{"event_type": "public_alert.alert_created_v1"}`, `{"event_type": "public_alert.alert_created_v1", "public_alert.alert_created_v1": {}}`,
 		`{"event_type": "private_incident.incident_created_v2", "private_incident.incident_created_v2": []}`,
 		`{"event_type": "public_incident.incident_status_updated_v2", "public_incident.incident_status_updated_v2": {}}`,
+		`{"event_type": "public_incident.incident_status_updated_v2"}`, `{"event_type": "public_incident.incident_updated_v2"}`, `{"event_type": 7}`, `[]`,
 	} {
 		signals, err := parse([]byte(body))
 		require.Error(t, err, body)
@@ -320,12 +326,39 @@ func TestRefresh(t *testing.T) {
 }
 
 func TestCheck_Rights(t *testing.T) {
-	fake := integrationtest.NewFake(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"identity": {"name": "Sartor", "roles": ["catalog_viewer"]}}`)
-	}))
-	err := with(t, fake.Deps()).Instance.Check(t.Context())
-	require.ErrorIs(t, err, integration.ErrUnauthorized)
-	assert.ErrorContains(t, err, rightView)
+	for name, c := range map[string]struct {
+		role   string
+		status int
+		alerts string
+		want   error
+		says   string
+	}{
+		"no incidents":           {"on_call_viewer", http.StatusOK, `{"alerts": []}`, integration.ErrUnauthorized, rightView},
+		"no alerts":              {roleView, http.StatusForbidden, `{}`, integration.ErrUnauthorized, rightOnCall},
+		"alerts by another name": {roleView, http.StatusOK, `{"alerts": []}`, nil, ""},
+		"away":                   {roleView, http.StatusBadGateway, ``, integration.ErrUnavailable, ""},
+		"another answer":         {roleView, http.StatusOK, `{}`, integration.ErrUnavailable, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := integrationtest.NewFake(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/identity" {
+					_, _ = fmt.Fprintf(w, `{"identity": {"name": "Sartor", "roles": [%q]}}`, c.role)
+					return
+				}
+				assert.Equal(t, "/v2/alerts", r.URL.Path)
+				assert.NotEmpty(t, r.URL.Query().Get("deduplication_key[is]"), "it doesn't want any alert")
+				w.WriteHeader(c.status)
+				_, _ = io.WriteString(w, c.alerts)
+			}))
+			err := with(t, fake.Deps()).Instance.Check(t.Context())
+			if c.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, c.want)
+			assert.ErrorContains(t, err, c.says)
+		})
+	}
 }
 
 type env map[string]string

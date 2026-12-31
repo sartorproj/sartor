@@ -519,7 +519,7 @@ func (u *update) incident(ctx context.Context, s integration.Signal) error {
 	if s.State != integration.Firing {
 		ended = cmp.Or(s.EndsAt, at, &u.now)
 	}
-	// Changing one that is over doesn't move its end.
+	// Changing one that is over doesn't move its end. At the same time, private wins.
 	keep := s.State == integration.Resolved && s.EndsAt == nil
 	_, err := u.tx.Exec(ctx, `INSERT INTO incidents AS i (id, receiver, external_id, state, severity, title, source_url, restricted,
 			started_at, ended_at, state_at, last_seen_at)
@@ -528,7 +528,7 @@ func (u *update) incident(ctx context.Context, s integration.Signal) error {
 			state = $4, severity = $5, title = $6, source_url = $7, restricted = $8,
 			started_at = least(i.started_at, $9), state_at = $11, last_seen_at = $12,
 			ended_at = CASE WHEN $13 AND i.state = 'resolved' THEN i.ended_at ELSE $10 END
-		WHERE i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 >= i.state_at`,
+		WHERE i.state_at IS NULL OR $11::timestamptz IS NULL OR $11 > i.state_at OR $11 = i.state_at AND ($8 OR NOT i.restricted)`,
 		"inc_"+strings.ToLower(rand.Text()), u.receiver, s.Fingerprint, string(s.State), string(s.Severity), s.Title, s.SourceURL, s.Restricted,
 		started, ended, at, u.now, keep)
 	return err

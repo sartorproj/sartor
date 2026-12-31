@@ -62,6 +62,9 @@ const (
 	rightView   = "View data"
 	rightOnCall = "View on-call resources"
 
+	// noAlerts asks for alerts, but there are none with this key.
+	noAlerts = "/v2/alerts?page_size=1&deduplication_key%5Bis%5D=sartor-checks-its-permission"
+
 	private  = "private"
 	resolved = "resolved"
 )
@@ -74,7 +77,7 @@ var Provider = integration.Provider{
 		DocsURL: "https://github.com/sartorproj/sartor/blob/main/docs/incident-io.md",
 		Settings: []integration.Setting{
 			{Variable: varSecret, Secret: true, Required: true, Help: "The signing secret of the webhook endpoint, which begins with whsec_"},
-			{Variable: varPrevious, Secret: true, Help: "The signing secret before, which stays valid as long as it is here"},
+			{Variable: varPrevious, Secret: true, Help: "The signing secret before, of the same account. It stays valid as long as it is here"},
 			{Variable: varAPIKey, Secret: true, Help: "An API key that can only read. With it, Sartor notices what a webhook didn't say"},
 			{Variable: varClusterLabel, Default: "cluster", Help: "The attribute of alerts that has the name of their cluster"},
 			{Variable: varCluster, Help: "The cluster of the alerts without that attribute, if all of them are from the same one"},
@@ -142,6 +145,19 @@ func (i *instance) Check(ctx context.Context) error {
 	}
 	if !slices.Contains(answer.Identity.Roles, roleView) {
 		return fmt.Errorf("%w: the API key needs the permission %q", integration.ErrUnauthorized, rightView)
+	}
+	// Several permissions include alerts, so their names don't tell whether one is missing.
+	var alerts struct {
+		Alerts *[]json.RawMessage `json:"alerts"`
+	}
+	err := i.api.Get(ctx, noAlerts, &alerts)
+	switch {
+	case errors.Is(err, integration.ErrUnauthorized):
+		return fmt.Errorf("%w: the API key needs the permission %q", integration.ErrUnauthorized, rightOnCall)
+	case err != nil:
+		return err
+	case alerts.Alerts == nil:
+		return hosted.ErrAnswer
 	}
 	return nil
 }
@@ -290,6 +306,10 @@ func (i *instance) Parse(h http.Header, body []byte) (integration.Delivery, erro
 		}
 		s = restricted(only.ID, at)
 		switch kind.EventType {
+		case "private_incident.incident_created_v2", "private_incident.incident_updated_v2":
+			// The time of the attempt only has whole seconds, and public events have parts of
+			// them. It is the end of the second then, so that nothing public from before stays.
+			s.At = at.Add(time.Second - time.Microsecond)
 		case "private_alert.alert_created_v1":
 			// It says when it was sent, but not when the alert was created. An end that is
 			// known already is always later, also when this attempt comes after it.

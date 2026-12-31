@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -217,7 +218,7 @@ func TestPagerDuty(t *testing.T) {
 		}
 	}
 	require.ErrorIs(t, h.pd("invented-secret-0", "e0", "incident.triggered", 0, incident("triggered")), ErrRefused)
-	require.NoError(t, h.pd(secret, "e0", "incident.triggered", 80*time.Hour, incident("triggered")), "a recording changes nothing")
+	require.NoError(t, h.pd(secret, "e0", "incident.triggered", 121*time.Hour, incident("triggered")), "a recording changes nothing")
 	assert.Empty(t, h.incidents())
 
 	require.NoError(t, h.pd(secret, "e2", "incident.resolved", 40*time.Minute, incident("resolved")))
@@ -235,6 +236,95 @@ func TestPagerDuty(t *testing.T) {
 	i = h.incidents()["PEX1"]
 	assert.Equal(t, "resolved", i.State)
 	assert.WithinDuration(t, time.Now().Add(-20*time.Minute), *i.EndedAt, time.Minute)
+}
+
+// incident.io only says in whole seconds when something became private.
+func TestIncidentIO_SameSecond(t *testing.T) {
+	h := newHosted(t, ioSettings())
+	second := time.Now().Truncate(time.Second).Add(-3 * time.Second)
+	public := func(id string, after time.Duration) {
+		t.Helper()
+		incident := ioIncident("live", 0)
+		incident["updated_at"] = second.Add(after).UTC().Format(time.RFC3339Nano)
+		require.NoError(t, h.io(ioSecret(1), id, second.Add(after), "public_incident.incident_updated_v2", incident))
+	}
+	public("m1", 300*time.Millisecond)
+	require.NoError(t, h.io(ioSecret(1), "m2", second.Add(800*time.Millisecond), "private_incident.incident_updated_v2", object{"id": "SAME1"}))
+	hidden := func(why string) {
+		t.Helper()
+		i := h.incidents()["SAME1"]
+		assert.True(t, i.Restricted, why)
+		assert.Equal(t, "Restricted incident", i.Title, why)
+		assert.Empty(t, i.SourceURL, why)
+	}
+	hidden("it became private after it was changed")
+	public("m3", 900*time.Millisecond)
+	hidden("nobody knows which was first")
+	public("m4", time.Second-time.Microsecond)
+	hidden("nor at the same time")
+	public("m5", time.Second)
+	assert.Equal(t, "INC-1 Checkout is down", h.incidents()["SAME1"].Title, "it is public again")
+}
+
+// The event that it was private for a while can come after it is public again. It stays
+// hidden then, but only until the next event.
+func TestIncidentIO_PublicAgain(t *testing.T) {
+	h := newHosted(t, ioSettings("SARTOR_INCIDENTIO_API_KEY", inventedAPIKey))
+	const updated = "public_incident.incident_updated_v2"
+	attempt := time.Now().Add(-time.Minute)
+	h.objects["/v2/incidents/SAME1"] = answerOf("incident", ioIncident("live", 10*time.Minute))
+	require.NoError(t, h.io(ioSecret(1), "m1", attempt, "private_incident.incident_updated_v2", object{"id": "SAME1"}))
+	require.NoError(t, h.io(ioSecret(1), "m2", attempt, updated, ioIncident("live", 10*time.Minute)))
+	assert.True(t, h.incidents()["SAME1"].Restricted)
+	assert.Empty(t, h.questions(incidentIO), "nobody asks for what may be private")
+
+	require.NoError(t, h.io(ioSecret(1), "m3", time.Now(), updated, ioIncident("closed", 10*time.Second)))
+	i := h.incidents()["SAME1"]
+	assert.False(t, i.Restricted)
+	assert.Equal(t, "resolved", i.State)
+	assert.Equal(t, "INC-1 Checkout is down", i.Title)
+}
+
+// The key of one account finds nothing of another, which doesn't mean that it is gone.
+func TestPagerDuty_AnotherAccount(t *testing.T) {
+	h := newHosted(t, ioSettings("SARTOR_PAGERDUTY_API_KEY", inventedAPIKey, "SARTOR_PAGERDUTY_SIGNING_SECRET_PREVIOUS", "invented-secret-2"))
+	incident := func(account, id string) object {
+		return object{
+			"id": id, "status": "triggered", "title": "Down " + id, "urgency": "high", "created_at": ago(time.Hour), "last_status_change_at": ago(time.Hour),
+			"html_url": "https://" + account + ".pagerduty.example.com/incidents/" + id,
+		}
+	}
+	h.objects["/incidents/A1"] = answerOf("incident", incident("one", "A1"))
+	require.NoError(t, h.pd("invented-secret-1", "e1", "incident.triggered", time.Minute, incident("one", "A1")))
+	require.NoError(t, h.pd("invented-secret-1", "e2", "incident.triggered", time.Minute, incident("one", "A2")))
+	require.NoError(t, h.pd("invented-secret-2", "e3", "incident.triggered", time.Minute, incident("two", "B1")))
+	assert.Len(t, h.questions(pagerDuty), 3)
+	all := h.incidents()
+	assert.Equal(t, "firing", all["A1"].State)
+	assert.True(t, all["A2"].Restricted, "it is gone")
+	assert.Equal(t, "firing", all["B1"].State)
+	assert.Equal(t, "Down B1", all["B1"].Title)
+}
+
+// PagerDuty holds an event back while it tries to send one from before, for two days each.
+func TestPagerDuty_LateEnd(t *testing.T) {
+	h := newHosted(t, ioSettings())
+	incident := object{"id": "PEX1", "status": "triggered", "title": "Checkout is down", "created_at": ago(97 * time.Hour)}
+	require.NoError(t, h.pd("invented-secret-1", "e1", "incident.triggered", 96*time.Hour, incident))
+	incident["status"] = "resolved"
+	require.NoError(t, h.pd("invented-secret-1", "e2", "incident.resolved", 95*time.Hour, incident))
+	assert.Equal(t, "resolved", h.incidents()["PEX1"].State)
+
+	// What isn't refused as too old is still known.
+	h.pass(119 * time.Hour)
+	h.maintained()
+	var known int
+	require.NoError(t, h.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&known) }, "SELECT count(*) FROM alert_deliveries"))
+	assert.Equal(t, 2, known)
+	h.pass(2 * time.Hour)
+	h.maintained()
+	require.NoError(t, h.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&known) }, "SELECT count(*) FROM alert_deliveries"))
+	assert.Zero(t, known)
 }
 
 // Without a key for the API, everything that is sent is still there.

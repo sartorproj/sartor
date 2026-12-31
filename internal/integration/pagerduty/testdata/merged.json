@@ -18,7 +18,7 @@
       "title": "Checkout is down",
       "service": {"id": "PEXSVC1", "type": "service_reference", "summary": "Checkout", "self": "https://api.pagerduty.com/services/PEXSVC1", "html_url": "https://pagerduty.example.com/services/PEXSVC1"},
       "assignees": [],
-      "escalation_policy": {"id": "PEXPOL1", "type": "escalation_policy_reference", "summary": "Everybody", "self": "https://api.pagerduty.com/escalation_policies/PEXPOL1", "html_url": "https://pagerduty.example.com/escalation_policies/PEXPOL1"},
+      "escalation_policy": {"id": "PEXPOL1", "type": "escalation_policy_reference", "summary": "Example policy", "self": "https://api.pagerduty.com/escalation_policies/PEXPOL1", "html_url": "https://pagerduty.example.com/escalation_policies/PEXPOL1"},
       "teams": [],
       "priority": {"id": "PEXPRI2", "type": "priority_reference", "summary": "P2", "self": "https://api.pagerduty.com/priorities/PEXPRI2", "html_url": "https://pagerduty.example.com/account/incident_priorities"},
       "urgency": "high",

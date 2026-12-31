@@ -26,9 +26,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
 	"github.com/sartorproj/sartor/internal/integration"
 	"github.com/sartorproj/sartor/internal/visible"
@@ -286,6 +288,67 @@ func TestGone(t *testing.T) {
 	assert.Equal(t, "Restricted incident", i.Title)
 }
 
+// Without its event, only an open incident is found to be private, and after a restart not
+// before the service has answered for something.
+func TestGone_AfterRestart(t *testing.T) {
+	f, s, q := asking(t)
+	for _, id := range []string{"open", "other"} {
+		s.answer(id, outage(id, integration.Firing, time.Hour))
+	}
+	s.answer("over", outage("over", integration.Resolved, time.Hour))
+	f.signed("1", outage("open", integration.Firing, time.Hour), outage("over", integration.Resolved, time.Hour))
+	q.all(t.Context())
+	assert.ElementsMatch(t, []string{"open", "over"}, s.questions())
+
+	s.answer("open", integration.ErrGone)
+	s.answer("over", integration.ErrGone)
+	q = newAsker(f.Alerts, signed, s)
+	q.settled, q.backoff = 0, time.Millisecond
+	f.asking[signed] = q
+	later := func() {
+		f.pass(2 * time.Hour)
+		q.addStale(t.Context())
+		q.all(t.Context())
+	}
+	later()
+	assert.Equal(t, []string{"open"}, s.questions(), "one that is over isn't asked for again")
+	assert.Equal(t, "Checkout is down", f.incidents()["open"].Title, "the key can be of another account")
+
+	f.signed("2", outage("other", integration.Firing, 0))
+	q.all(t.Context())
+	later()
+	assert.Equal(t, "Restricted incident", f.incidents()["open"].Title)
+	assert.Equal(t, "Checkout is down", f.incidents()["over"].Title)
+}
+
+// The audit log isn't changed afterwards, and docs/incident-io.md says so.
+func TestGone_AuditLog(t *testing.T) {
+	f, s, q := asking(t)
+	q.proven = true
+	s.answer("a", integration.ErrGone)
+	s.answer("i", integration.ErrGone)
+	f.signed("1", alertSignal("a", integration.Firing, time.Hour), outage("i", integration.Firing, time.Hour))
+	q.all(t.Context())
+	assert.Equal(t, "Restricted alert", f.one().Title)
+	var log string
+	require.NoError(t, f.db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&log) },
+		"SELECT coalesce(string_agg(action || ' ' || details::text, ' '), '') FROM audit_events"))
+	assert.Contains(t, log, "Disk is full")
+	assert.NotContains(t, log, "On node 1", "only the title")
+	assert.NotContains(t, log, "Checkout is down", "and nothing of incidents")
+}
+
+// Run asks and looks for what is stale at the same time, and both can fail.
+func TestLog_Together(t *testing.T) {
+	f, _, q := asking(t)
+	var all sync.WaitGroup
+	for range 10 {
+		all.Go(func() { q.log(integration.ErrUnavailable) })
+	}
+	all.Wait()
+	assert.Equal(t, 1, strings.Count(f.log.String(), "couldn't be asked"))
+}
+
 func TestAsk_Failures(t *testing.T) {
 	f, s, q := asking(t)
 	n := question{kind: integration.IncidentSignal, fingerprint: "a"}
@@ -343,6 +406,36 @@ func TestRun(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run goes on")
+	}
+}
+
+// Without the database, nothing is asked, and Run still ends.
+func TestAsk_DatabaseAway(t *testing.T) {
+	(*Alerts)(nil).Run(t.Context())
+
+	proxy := databasetest.NewProxy(t, databasetest.URL(t))
+	f := fixtureFor(t, databasetest.Connect(t, proxy.URL))
+	s := &asked{answers: map[string]any{}}
+	q := newAsker(f.Alerts, signed, s)
+	q.settled, q.backoff = 0, time.Millisecond
+	f.signed("1", outage("a", integration.Firing, time.Hour))
+	proxy.Cut()
+	q.add(question{kind: integration.IncidentSignal, fingerprint: "a"})
+	q.all(t.Context())
+	assert.Empty(t, s.questions())
+	assert.Contains(t, f.log.String(), "couldn't be asked")
+	f.log.Reset()
+	q.logged = time.Time{}
+	q.addStale(t.Context())
+	assert.Contains(t, f.log.String(), "couldn't be asked")
+	require.ErrorIs(t, f.refreshed(t.Context(), signed, outage("a", integration.Resolved, 0)), database.ErrUnavailable)
+}
+
+func TestSiteOf(t *testing.T) {
+	for link, want := range map[string]string{
+		"https://One.pagerduty.example.com/incidents/1": "one.pagerduty.example.com", "": "", "https://exa mple.com": "",
+	} {
+		assert.Equal(t, want, siteOf(link), link)
 	}
 }
 

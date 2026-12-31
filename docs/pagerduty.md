@@ -8,7 +8,7 @@ You need Sartor's server with a [database](database.md), and PagerDuty has to re
 
 ## Setup
 
-1. In PagerDuty, add a webhook under **Integrations → Generic Webhooks (v3)** with the address `https://sartor.example.com/api/v2/alert-receivers/pagerduty` and all events that begin with `incident.`. Sartor accepts those it doesn't use and ignores them. PagerDuty shows the secret only once.
+1. In PagerDuty, add a webhook under **Settings → Generic Webhooks (v3)**, or **Integrations → Generic Webhooks (v3)** in older accounts, with the address `https://sartor.example.com/api/v2/alert-receivers/pagerduty` and all events that begin with `incident.`. Sartor accepts those it doesn't use and ignores them. PagerDuty shows the secret only once.
 
 2. Give the secret to the server:
 
@@ -27,7 +27,9 @@ env:
 
 3. Optional, but better: [an API key](#with-an-api-key).
 
-4. See whether something arrived. Without an API key, `state` is `connected` after the first delivery:
+4. In PagerDuty, see whether the webhook is marked **Needs Attention**. PagerDuty turned it off then, because Sartor didn't have the secret yet. Open it and choose **Enable**.
+
+5. Send a test event from the webhook, and see whether it arrived. Without an API key, `state` is `connected` after the first delivery:
 
 ```bash
 curl -H "Authorization: Bearer $SARTOR_API_KEY" "https://sartor.example.com/api/v2/integrations/pagerduty"
@@ -40,17 +42,27 @@ They are in the environment of the server. All replicas need the same ones.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SARTOR_PAGERDUTY_SIGNING_SECRET` | | Required. The secret of the webhook. Without it, the receiver is off |
-| `SARTOR_PAGERDUTY_SIGNING_SECRET_PREVIOUS` | | The secret of another webhook, which is valid too |
+| `SARTOR_PAGERDUTY_SIGNING_SECRET_PREVIOUS` | | The secret of a second webhook of the same account, [while the secret is changed](#changing-the-secret) |
 | `SARTOR_PAGERDUTY_API_KEY` | | A read-only API key |
 | `SARTOR_PAGERDUTY_REGION` | `us` | `eu` if the address of your account has `eu` in it |
 
-**To change the secret**, add a second webhook. Set `SARTOR_PAGERDUTY_SIGNING_SECRET` to its secret and `SARTOR_PAGERDUTY_SIGNING_SECRET_PREVIOUS` to the old one, then delete the first webhook and remove its secret.
+### Changing the secret
+
+PagerDuty only shows a secret when a webhook is added, so you need a second webhook. Keep the first one until the second works:
+
+1. Add a second webhook with the same address and events. Until Sartor has its secret, it gets the answer `401`, and PagerDuty turns it off after three events.
+2. Set `SARTOR_PAGERDUTY_SIGNING_SECRET` to its secret and `SARTOR_PAGERDUTY_SIGNING_SECRET_PREVIOUS` to the old one, and wait until all replicas have them.
+3. If the second webhook is marked **Needs Attention**, open it and choose **Enable**.
+4. Send a test event from it, and see that it isn't marked again after the next few events.
+5. Delete the first webhook, and then remove `SARTOR_PAGERDUTY_SIGNING_SECRET_PREVIOUS`.
+
+The second secret isn't for a second account of PagerDuty, because the API key can't read what is from there. A signature doesn't say which account it is from, so Sartor accepts it. If the link of an incident has another host than those that PagerDuty answers with, Sartor leaves the incident as it is and writes that to its log. Its end is only known from a webhook then.
 
 ## With an API key
 
 Webhooks can come late, in another order, or not at all. With an API key, Sartor asks PagerDuty for the state of an incident a few seconds after a webhook, and for those that are open again when it heard nothing of them for an hour. The sender never waits for that. Sartor sends at most 5 requests a second, after a first 20, and fewer when PagerDuty says so.
 
-Create the key under **Integrations → API Access Keys** and choose **Read-only API Key**.
+Create the key under **Settings → API Access Keys**, or **Integrations → API Access Keys** in older accounts, and choose **Read-only API Key**.
 
 Without a key everything else works, but an incident whose end never arrived stays open.
 
@@ -66,7 +78,7 @@ Incidents have no cluster, so `/incidents` needs a key of Sartor for all cluster
 
 ## What the receiver accepts
 
-It needs no API key of Sartor, only the signature, which is checked before anything is read. PagerDuty's signature has no time. Sartor ignores a delivery that it already has, and events that are older than 72 hours, so nobody can use a recorded one.
+It needs no API key of Sartor, only the signature, which is checked before anything is read. PagerDuty's signature has no time. Sartor ignores a delivery that it already has, and events that are older than 5 days, so nobody can use a recorded one.
 
 | Answer | Reason | PagerDuty |
 |--------|--------|-----------|
