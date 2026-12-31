@@ -222,7 +222,7 @@ func TestSetAutoscalerNotUpdated(t *testing.T) {
 		"neither is live":          {"500m", details(percent, percent), time.Hour, "", false},
 		"only the target is live":  {"500m", details(fixed, fixed), time.Hour, "", true},
 		"it can still come":        {"350m", details(percent, percent), 20 * time.Minute, "", false},
-		"only the requests":        {"350m", details(percent, percent), 31 * time.Minute, "ScaledObject web has a cpu target of 70%, but 350m was written", false},
+		"only the requests":        {"350m", details(percent, percent), 31 * time.Minute, "ScaledObject web has a cpu target of 70%, not the 350m that was written", false},
 		"KEDA didn't follow":       {"350m", details(fixed, percent), time.Hour, "HorizontalPodAutoscaler keda-hpa-web has a cpu target of 70%", false},
 		"the trigger is gone":      {"350m", details(nil, nil), time.Hour, "ScaledObject web has no cpu target", false},
 		"the ScaledObject is gone": {"350m", nil, time.Hour, "ScaledObject web isn't there", false},

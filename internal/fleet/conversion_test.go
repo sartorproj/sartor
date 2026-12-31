@@ -265,7 +265,7 @@ func TestConversion_Verified(t *testing.T) {
 			status = s.after(7*time.Hour, "no warning", func(s *autoscalingv1alpha1.TailoringStatus) bool {
 				return meta.IsStatusConditionTrue(s.Conditions, engine.ConditionTypeAutoscalerNotUpdated)
 			})
-			assert.Contains(t, meta.FindStatusCondition(status.Conditions, engine.ConditionTypeAutoscalerNotUpdated).Message, "has a cpu target of 50%, but 100m was written")
+			assert.Contains(t, meta.FindStatusCondition(status.Conditions, engine.ConditionTypeAutoscalerNotUpdated).Message, "has a cpu target of 50%, not the 100m that was written")
 			assert.Equal(t, sizing.ReasonGitDiffersFromCluster, conversionTarget(t, status).Reason)
 			assert.Equal(t, "120m", cpuRequest(t, status))
 			assert.Len(t, s.git.PullRequests(), 1)

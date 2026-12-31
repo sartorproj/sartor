@@ -404,11 +404,11 @@ func targetsNotLive(c *autoscalingv1alpha1.ChangeRecord, view *analysis.Workload
 			}
 			j := slices.IndexFunc(d.Metrics, func(m scaling.Metric) bool { return m.Resource == t.Resource && m.Container == t.Container })
 			if j < 0 {
-				return fmt.Sprintf("%s %s has no %s target, but %s was written", o.Kind, o.Name, t.Resource, want)
+				return fmt.Sprintf("%s %s has no %s target, and %s was written", o.Kind, o.Name, t.Resource, want)
 			}
 			live := writer.ScalingTarget{Resource: t.Resource, Container: t.Container, Utilization: d.Metrics[j].Utilization, Value: d.Metrics[j].Value}
 			if !live.Equal(want) {
-				return fmt.Sprintf("%s %s has a %s target of %s, but %s was written", o.Kind, o.Name, t.Resource, live, want)
+				return fmt.Sprintf("%s %s has a %s target of %s, not the %s that was written", o.Kind, o.Name, t.Resource, live, want)
 			}
 		}
 	}
@@ -427,7 +427,7 @@ func (e *Engine) setAutoscalerNotUpdated(t *autoscalingv1alpha1.Tailoring, c *au
 		return
 	}
 	e.setCondition(t, ConditionTypeAutoscalerNotUpdated, metav1.ConditionTrue, "RequestsOnly", fmt.Sprintf(
-		"The requests of %s are live, but %s. Until then, pods are added earlier than before. "+
-			"Check whether %s is applied: it can belong to another application of Flux or Argo CD, or differences in the autoscaler are ignored there",
+		"The requests of %s are live, but not the scaling target: %s. Until it is, pods are added earlier than before. "+
+			"Check whether %s is applied: it can belong to another application of Flux or Argo CD, or differences in the autoscaler are ignored there.",
 		provider.WordingFor(c.Provider).Numbered(c.PRNumber), targets, c.Autoscaling.Path))
 }
