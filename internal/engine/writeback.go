@@ -122,7 +122,7 @@ func (e *Engine) WriteBack(
 	}
 
 	if len(plan.Updates) == 0 && req.Agent != nil {
-		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated. New pods have about the same values")
+		e.setCondition(tailoring, ConditionTypeReady, metav1.ConditionTrue, "Ready", "Recommendations calculated. New pods have about the same values, or the limits of the agent allow no others")
 		return nil
 	}
 	if len(plan.Updates) == 0 && req.Autoscaler == nil {

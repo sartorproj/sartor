@@ -17,6 +17,7 @@ limitations under the License.
 package fleettest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -56,6 +57,8 @@ type Applier struct {
 	client  client.Client
 	real    *apply.Applier
 
+	limits podvalues.Limits
+
 	mu sync.Mutex
 	// Ahead is how much the clock of the server is ahead of the one of the agent.
 	Ahead func() time.Duration
@@ -87,9 +90,10 @@ func (a *Agents) Apply(t testing.TB, c *Cluster, namespaces ...string) *Applier 
 	}}).Build()
 	floor, err := podvalues.ParseResources("cpu=10m,memory=32Mi")
 	require.NoError(t, err)
+	x.limits = podvalues.Limits{MaxDecreasePercent: cmp.Or(a.MaxDecreasePercent, 50), Floor: floor}
 	x.real = apply.New(apply.Options{
 		Client: x.client, ClusterUID: c.Name, KubernetesVersion: "v1.37.0", Namespaces: namespaces, Log: logr.Discard(),
-		Limits: podvalues.Limits{MaxDecreasePercent: 50, Floor: floor},
+		Limits: x.limits,
 	})
 	x.sync(t.Context(), t)
 
@@ -111,6 +115,12 @@ func (a *Agents) Apply(t testing.TB, c *Cluster, namespaces ...string) *Applier 
 	a.mu.Unlock()
 	x.Report(t)
 	return x
+}
+
+// TellLimits lets the server know what the agent allows. Without it, it is like one of an older version.
+func (x *Applier) TellLimits(t testing.TB) {
+	t.Helper()
+	x.cluster.Set(t, "apply_limits = $2", x.limits)
 }
 
 // sync puts what the agent looks at into its cluster.

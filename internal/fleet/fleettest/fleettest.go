@@ -382,6 +382,9 @@ func (c *Cluster) collect(t testing.TB, collectors []*collect.Collector) {
 
 // Agents are the agents of clusters, connected to one server.
 type Agents struct {
+	// MaxDecreasePercent is for the ones that Apply gives, and 50 without it.
+	MaxDecreasePercent int
+
 	mu sync.Mutex
 	// metrics has the address of the metrics backend of each cluster.
 	metrics map[string]string

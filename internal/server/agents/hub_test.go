@@ -58,6 +58,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/pki"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/tunnel"
 )
 
@@ -1027,6 +1028,31 @@ func TestHub_SendStatus(t *testing.T) {
 	require.ErrorIs(t, r.hub.SendStatus(ctx, "shop", &agentv1.TailoringStatus{}), context.DeadlineExceeded)
 	require.NoError(t, a.stream.CloseSend())
 	require.ErrorIs(t, r.hub.SendStatus(t.Context(), "shop", &agentv1.TailoringStatus{}), ErrNotConnected)
+}
+
+// TestHub_ApplyLimits has what an agent allows. The server takes one that says it in a way it can't
+// read for one that doesn't say it.
+func TestHub_ApplyLimits(t *testing.T) {
+	f := newFixture(t, databasetest.URL(t))
+	r := f.replica(testTiming)
+	config := f.register(r, "shop")
+	for _, tt := range []struct {
+		limits *agentv1.ApplyLimits
+		want   *podvalues.Limits
+	}{
+		{&agentv1.ApplyLimits{MaxDecreasePercent: 30}, &podvalues.Limits{MaxDecreasePercent: 30}},
+		{&agentv1.ApplyLimits{MaxDecreasePercent: 30, CpuFloor: "much"}, nil},
+		{&agentv1.ApplyLimits{}, &podvalues.Limits{}},
+		{nil, nil},
+	} {
+		hello := helloOf("shop", "1.4.0", agentlink.CapabilityApply)
+		hello.GetHello().ApplyLimits = tt.limits
+		f.connect(r, config, false, hello).welcome()
+		places, err := f.store.Places(t.Context())
+		require.NoError(t, err)
+		require.Len(t, places, 1)
+		assert.Equal(t, tt.want, places[0].ApplyLimits)
+	}
 }
 
 // TestHub_Changes has the messages about changes without Git. An agent that refused one doesn't have

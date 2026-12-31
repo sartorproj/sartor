@@ -39,6 +39,7 @@ import (
 	"github.com/sartorproj/sartor/internal/audit"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/engine"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	fakegit "github.com/sartorproj/sartor/internal/gitops/provider/fake"
 	"github.com/sartorproj/sartor/internal/history"
@@ -382,6 +383,36 @@ func TestInCluster_NewLimit(t *testing.T) {
 	assert.Empty(t, a.proposals())
 	assert.Contains(t, readyCondition(t, s).Message, "an agent doesn't add one")
 	assert.Zero(t, a.count("approvals"))
+}
+
+// TestInCluster_AgentLimits has a workload that needs far less than now, of an agent that takes away
+// a fifth at most with one change. The change goes that far when the server knows it. An agent of an older
+// version refuses it after the approval.
+func TestInCluster_AgentLimits(t *testing.T) {
+	for _, tells := range []bool{true, false} {
+		t.Run(fmt.Sprint("tells ", tells), func(t *testing.T) {
+			a := newApplying(t, withAgent)
+			a.agents.MaxDecreasePercent = 20
+			ahead := a.agent.Ahead
+			a.agent = a.agents.Apply(t, a.east, appNamespace)
+			a.agent.Ahead = ahead
+			if tells {
+				a.agent.TellLimits(t)
+			}
+			a.approved()
+			written := a.request().Content.Updates
+			require.Len(t, written, 1)
+			a.apply()
+			if !tells {
+				assert.Negative(t, written[0].Requests.CPU.Cmp(resource.MustParse("160m")))
+				assert.Equal(t, engine.ReasonAgentRefused, readyCondition(t, a.status(a.east, "api")).Reason)
+				assert.Contains(t, readyCondition(t, a.status(a.east, "api")).Message, "more than 20% below 200m")
+				return
+			}
+			assert.Equal(t, "160m", written[0].Requests.CPU.String())
+			assert.Equal(t, a.request().ChangeID, a.entry().Change)
+		})
+	}
 }
 
 // TestInCluster_FollowDatabaseAway loses the database at every message while the server copies what

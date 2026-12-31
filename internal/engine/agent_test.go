@@ -30,6 +30,7 @@ import (
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 	"github.com/sartorproj/sartor/internal/gitops/writeback"
+	"github.com/sartorproj/sartor/internal/podvalues"
 	"github.com/sartorproj/sartor/internal/store"
 )
 
@@ -188,6 +189,37 @@ func TestAwaitAgent(t *testing.T) {
 			assert.Contains(t, c.Verification.Message, tt.message)
 		})
 	}
+}
+
+// TestPrepareForAgent_Refused has a rule for the limits of its namespace. One container has none, for
+// one it takes away more than the agent does, and one can change.
+func TestPrepareForAgent_Refused(t *testing.T) {
+	values := func(cpu string) *autoscalingv1alpha1.ResourceValues {
+		return &autoscalingv1alpha1.ResourceValues{CPU: new(resource.MustParse(cpu))}
+	}
+	recommendations := make([]autoscalingv1alpha1.ContainerRecommendation, 0, 3)
+	for _, name := range []string{"app", "none", "wide"} {
+		recommendations = append(recommendations, autoscalingv1alpha1.ContainerRecommendation{
+			Name: name, Recommended: autoscalingv1alpha1.ResourceRequirements{Requests: values("150m")},
+		})
+	}
+	tl := &autoscalingv1alpha1.Tailoring{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web"}}
+	tl.Status.LastAnalysis = &autoscalingv1alpha1.AnalysisResult{
+		Containers:  recommendations,
+		Explanation: &autoscalingv1alpha1.RecommendationExplanation{LimitRange: &autoscalingv1alpha1.LimitRangeConstraints{Names: []string{"rules"}, MaxLimitRequestRatio: values("2")}},
+	}
+	live := map[string]autoscalingv1alpha1.ResourceRequirements{
+		"none": {Requests: values("200m")}, "wide": {Requests: values("200m"), Limits: values("4")}, "app": {Requests: values("200m"), Limits: values("300m")},
+	}
+	kube := fake.NewClientBuilder().Build()
+	e := &Engine{Cluster: kube, Store: store.Kubernetes{Client: kube}}
+	req, plan := e.prepareForAgent(t.Context(), tl, &autoscalingv1alpha1.Atelier{}, &writeback.AgentTarget{
+		Live: live, Template: live, Limits: &podvalues.Limits{MaxDecreasePercent: 50},
+	}, func(*writeback.Guard) {}, logr.Discard())
+	assert.Contains(t, plan.Skipped["none"], "an agent doesn't add one")
+	assert.Contains(t, plan.Skipped["wide"], "the agent would refuse it: the cpu limit 300m is more than 50% below 4")
+	require.Len(t, req.Updates, 1)
+	assert.Equal(t, "app", req.Updates[0].ContainerName)
 }
 
 // TestPrepareForAgent_Changed has a change after one of two containers. The new one replaces it,
