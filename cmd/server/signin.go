@@ -69,6 +69,46 @@ func watchSignIn(ctx context.Context, people *signin.Service, db *database.DB, s
 	})
 }
 
+const signInCommand = "sign-in"
+
+const signInUsage = `Check the settings of the sign-in without starting a server.
+
+  server sign-in check --sign-in-config FILE --sign-in-secrets DIR
+
+"check" reads the same files as the server, and needs no database. It fails when the server
+wouldn't start with them, or when an identity provider has another issuer than in the settings.
+An identity provider that doesn't answer is only a warning. No secret is printed.
+`
+
+func runSignIn(ctx context.Context, args []string, errOut io.Writer) int {
+	return exitCode(checkSignIn(ctx, args, errOut), errOut)
+}
+
+func checkSignIn(ctx context.Context, args []string, errOut io.Writer) error {
+	fs := newCommand(signInCommand, signInUsage, errOut)
+	var files signInFlags
+	files.bind(fs)
+	command, args := subcommand(args)
+	if command != "check" {
+		return noSuchCommand(fs, command)
+	}
+	if _, err := parseCommand(fs, args, 0); err != nil {
+		return err
+	}
+	if files.config == "" || files.secrets == "" {
+		return errors.New("--sign-in-config and --sign-in-secrets are needed")
+	}
+	warnings, err := signin.Check(ctx, files.config, files.secrets)
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		_, _ = fmt.Fprintln(errOut, "Warning:", w)
+	}
+	_, err = fmt.Fprintln(errOut, "The server can start with these settings")
+	return err
+}
+
 const sessionsCommand = "sessions"
 
 const sessionsUsage = `Manage the sessions of people in the database of ` + database.URLVariable + `.

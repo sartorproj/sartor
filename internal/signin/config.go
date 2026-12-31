@@ -18,6 +18,7 @@ package signin
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -30,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"sigs.k8s.io/yaml"
 )
 
@@ -92,18 +94,23 @@ type ProviderConfig struct {
 type duration time.Duration
 
 func (d *duration) UnmarshalJSON(data []byte) error {
+	// The error doesn't repeat the value, which can be a secret in the wrong place.
+	wrong := errors.New("a time must be a text such as 8h or 7d")
 	text, err := strconv.Unquote(string(data))
 	if err != nil {
-		return errors.New("a time must be a text such as 8h or 7d")
-	}
-	if days, ok := strings.CutSuffix(text, "d"); ok {
-		n, err := strconv.ParseUint(days, 10, 16)
-		*d = duration(time.Duration(n) * day)
-		return err
+		return wrong
 	}
 	parsed, err := time.ParseDuration(text)
+	if days, ok := strings.CutSuffix(text, "d"); ok {
+		var n uint64
+		n, err = strconv.ParseUint(days, 10, 16)
+		parsed = time.Duration(n) * day
+	}
+	if err != nil {
+		return wrong
+	}
 	*d = duration(parsed)
-	return err
+	return nil
 }
 
 func (d duration) MarshalJSON() ([]byte, error) {
@@ -157,6 +164,29 @@ func load(file, dir string) (*settings, error) {
 		return nil, err
 	}
 	return &s, nil
+}
+
+// Check reads the settings like a server that starts, and asks each identity provider what it says
+// about itself. warnings are about those that can't be used at the moment, which stops no server.
+// Nothing in the warnings or the error is a secret.
+func Check(ctx context.Context, file, dir string) (warnings []string, err error) {
+	s, err := load(file, dir)
+	if err != nil {
+		return nil, err
+	}
+	client := newClient()
+	for _, c := range s.Providers {
+		_, err := newProvider(c, s.PublicURL, client, time.Now).ask(ctx)
+		var other *oidc.IssuerMismatchError
+		switch {
+		case errors.As(err, &other):
+			return nil, fmt.Errorf("%s: the issuer of the provider %q is %q, but the provider calls itself %q",
+				file, c.ID, c.Issuer, plain(other.Discovered, maxPersonName))
+		case err != nil:
+			warnings = append(warnings, fmt.Sprintf("the identity provider %q can't be used at the moment: %s", c.ID, plain(err.Error(), 500)))
+		}
+	}
+	return warnings, nil
 }
 
 func readSecret(dir, name string) ([]byte, error) {
