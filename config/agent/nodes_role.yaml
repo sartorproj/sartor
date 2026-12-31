@@ -1,0 +1,62 @@
+# What --collect-nodes needs, and nothing else does. The agent can only read with
+# it. It leaves out what it has no permission for, and says so. Without pods or
+# nodes it can't collect anything.
+#
+# Apply it with "kubectl apply -f": it has a Role in kube-system, which the
+# kustomization here would put into the namespace of the agent.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sartor-agent-nodes
+rules:
+- apiGroups: [""]
+  resources: [pods, nodes, persistentvolumeclaims, persistentvolumes]
+  verbs: [list]
+- apiGroups: [policy]
+  resources: [poddisruptionbudgets]
+  verbs: [list]
+- apiGroups: [storage.k8s.io]
+  resources: [csinodes]
+  verbs: [list]
+- apiGroups: [karpenter.sh]
+  resources: [nodepools]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sartor-agent-nodes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sartor-agent-nodes
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent
+---
+# The status of the Cluster Autoscaler, with the sizes of its groups of nodes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sartor-agent-nodes
+  namespace: kube-system
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  resourceNames: [cluster-autoscaler-status]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sartor-agent-nodes
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sartor-agent-nodes
+subjects:
+- kind: ServiceAccount
+  name: sartor-agent
+  namespace: sartor-agent

@@ -52,7 +52,7 @@ const HelpURL = "https://github.com/sartorproj/sartor/blob/main/docs/agent.md#wh
 // capabilities are what this server can do.
 var capabilities = []string{
 	agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityClickHouse, agentlink.CapabilityStatus,
-	agentlink.CapabilityCertificate,
+	agentlink.CapabilityCertificate, agentlink.CapabilityNodes,
 }
 
 // The transports of an agent.

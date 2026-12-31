@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -53,6 +54,9 @@ type session struct {
 	heartbeat time.Duration
 	// serverDigest is that of the objects the server had at the start.
 	serverDigest []byte
+	// withNodes is true when nodes and pods are collected and the server stores them.
+	// An older one wouldn't confirm the messages with them.
+	withNodes bool
 
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -89,8 +93,9 @@ func (a *Agent) serve(
 		unacknowledged: make(chan struct{}, agentlink.MaxUnacknowledged),
 		resync:         make(chan struct{}, 1), settings: make(chan *agentv1.Settings, 1),
 		issued: make(chan *agentv1.CertificateIssued, 1), marks: make(chan *agentv1.SetMark, 1),
-		results: make(chan *agentv1.TailoringStatus, maxResults),
-		queries: map[uint64]context.CancelFunc{},
+		results:   make(chan *agentv1.TailoringStatus, maxResults),
+		queries:   map[uint64]context.CancelFunc{},
+		withNodes: a.options.Nodes != nil && slices.Contains(welcome.GetCapabilities(), agentlink.CapabilityNodes),
 	}
 	if d := welcome.GetHeartbeatInterval().AsDuration(); d > 0 {
 		s.heartbeat = d
@@ -103,7 +108,7 @@ func (a *Agent) serve(
 	defer a.presence.disconnected()
 
 	var wg sync.WaitGroup
-	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepIdentity, s.writeResults} {
+	for _, fn := range []func() error{s.receiveAll, s.sendAll, s.syncAll, s.watch, s.keepIdentity, s.writeResults, s.collectNodes} {
 		wg.Go(func() {
 			if err := fn(); err != nil {
 				s.cancel(err)
@@ -114,6 +119,7 @@ func (a *Agent) serve(
 	hangUp()
 	wg.Wait()
 	a.sync.confirm(s.acknowledged)
+	a.nodes.confirm(s.acknowledged)
 	return context.Cause(s.ctx)
 }
 

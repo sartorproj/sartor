@@ -12,6 +12,7 @@ package sartor.agent.v1;
 
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
+import "v1/nodes.proto";
 
 option go_package = "github.com/sartorproj/sartor/api/agent/v1;agentv1";
 
@@ -67,6 +68,7 @@ message ConnectRequest {
     CertificateRequest certificate_request = 8;
     QueryResult query_result = 9;
     CommandResult command_result = 10;
+    NodeSnapshot node_snapshot = 11;
   }
 }
 

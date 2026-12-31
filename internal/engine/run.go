@@ -327,7 +327,7 @@ func (e *Engine) continues(ctx context.Context, t *autoscalingv1alpha1.Tailoring
 			continue
 		}
 		if now, want := live.Limits.Memory, rec.Limits.Memory; now != nil && want != nil && !now.IsZero() &&
-			100*(1-want.AsApproximateFloat64()/now.AsApproximateFloat64()) >= float64(MinChangePercent(c.atelier)) {
+			100*(1-want.AsApproximateFloat64()/now.AsApproximateFloat64())+1e-9 >= float64(MinChangePercent(c.atelier)) {
 			return true
 		}
 	}

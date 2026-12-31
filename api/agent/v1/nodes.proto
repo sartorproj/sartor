@@ -1,0 +1,318 @@
+syntax = "proto3";
+
+// What an agent sends about the nodes of its cluster and the pods on them, for
+// finding out what keeps nodes from being removed.
+//
+// It has no environment variables, commands, arguments, labels of pods, contents
+// of volumes or paths on a host, and only the annotations that are named here.
+package sartor.agent.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/sartorproj/sartor/api/agent/v1;agentv1";
+
+// NodeSnapshot is a part of a snapshot. The parts come in order, and together
+// their data is a NodeFacts that is compressed with gzip. A complete snapshot
+// replaces the last one.
+message NodeSnapshot {
+  bytes data = 1;
+  // first is set in the first part. What was sent before without a last part is
+  // void.
+  bool first = 2;
+  bool last = 3;
+  // collected_at is when the agent began to list the pods. The first part has it,
+  // and partial.
+  google.protobuf.Timestamp collected_at = 4;
+  // partial is true when kinds are missing.
+  bool partial = 5;
+}
+
+// NodeFacts can be encoded in pieces that are merged when they are read. Other
+// messages in it are referred to by their position, starting with 1, and 0 means
+// none. Times are Unix seconds, and 0 means that there is none.
+message NodeFacts {
+  // missing are the kinds the agent couldn't read, such as PersistentVolume.
+  repeated string missing = 1;
+  repeated Node nodes = 2;
+  repeated NodePod pods = 3;
+  repeated PodShape shapes = 4;
+  repeated PodOwner owners = 5;
+  repeated PodSelector selectors = 6;
+  repeated DisruptionBudget budgets = 7;
+  repeated VolumeClaim claims = 8;
+  repeated NodePool node_pools = 9;
+  // cluster_autoscaler is missing when none was found.
+  ClusterAutoscaler cluster_autoscaler = 10;
+  // karpenter is missing when its Deployment wasn't found. It can run outside of
+  // the cluster, and then there are only node pools.
+  Karpenter karpenter = 11;
+}
+
+message Node {
+  string name = 1;
+  // unknown is true when pods run on a node that wasn't in the list. There is only
+  // a name then.
+  bool unknown = 2;
+  // labels are well-known ones and those that a rule of a pod or volume uses.
+  map<string, string> labels = 3;
+  repeated Taint taints = 4;
+  // allocatable is in thousandths for cpu, and in whole units for the rest, such
+  // as bytes. The entry pods is how many can run.
+  map<string, int64> allocatable = 5;
+  bool ready = 6;
+  bool cordoned = 7;
+  int64 created = 8;
+  bool deleting = 9;
+  // volume_limits are how many volumes of each CSI driver can be attached. A
+  // driver without a limit isn't there.
+  map<string, int32> volume_limits = 10;
+  // annotations can be karpenter.sh/do-not-disrupt and
+  // cluster-autoscaler.kubernetes.io/scale-down-disabled.
+  map<string, string> annotations = 11;
+  // provider is how the provider ID begins, such as aws.
+  string provider = 12;
+}
+
+message Taint {
+  string key = 1;
+  string value = 2;
+  string effect = 3;
+}
+
+enum PodPhase {
+  POD_PHASE_UNSPECIFIED = 0;
+  POD_PHASE_PENDING = 1;
+  POD_PHASE_RUNNING = 2;
+}
+
+// NodePod is a pod that has not finished.
+message NodePod {
+  string namespace = 1;
+  string name = 2;
+  // owner is the number of its controller in owners.
+  int32 owner = 3;
+  // node is the number of its node in nodes.
+  int32 node = 4;
+  // shape is the number in shapes.
+  int32 shape = 5;
+  PodPhase phase = 6;
+  bool ready = 7;
+  int64 started = 8;
+  int64 created = 9;
+  // deleted is when a pod that is stopping has to be gone.
+  int64 deleted = 10;
+  // gated is true while something keeps it from being scheduled on purpose.
+  bool gated = 11;
+  // static is true when the kubelet runs it by itself.
+  bool static = 12;
+  // claims are the numbers in claims of what it mounts.
+  repeated int32 claims = 13;
+  // budgets are the numbers in budgets of those that select it.
+  repeated int32 budgets = 14;
+  // label_group is the same for pods of a namespace with the same labels.
+  // PodSelector refers to it.
+  int32 label_group = 15;
+}
+
+// PodShape is what decides where a pod can run, which many pods have in common.
+message PodShape {
+  // requests are the effective ones, in the units of Node.allocatable.
+  map<string, int64> requests = 1;
+  map<string, string> node_selector = 2;
+  // node_affinity is the required one. A node must match one of the terms. That
+  // of a DaemonSet for a single node is left out.
+  repeated NodeTerm node_affinity = 3;
+  repeated Toleration tolerations = 4;
+  // pod_affinity and pod_anti_affinity are the required ones.
+  repeated PodAffinityTerm pod_affinity = 5;
+  repeated PodAffinityTerm pod_anti_affinity = 6;
+  // spread are the rules that keep a pod from being scheduled.
+  repeated SpreadConstraint spread = 7;
+  repeated HostPort host_ports = 8;
+  string scheduler = 9;
+  optional int32 priority = 10;
+  string runtime_class = 11;
+  // preferences is true when there are rules that don't have to be kept.
+  bool preferences = 12;
+  // resource_claims is true when it uses dynamic resource allocation.
+  bool resource_claims = 13;
+  // inline_disks is true when it has a disk of a cloud without a claim.
+  bool inline_disks = 14;
+  repeated LocalVolume local_volumes = 15;
+  // annotations can be karpenter.sh/do-not-disrupt, karpenter.sh/do-not-evict,
+  // cluster-autoscaler.kubernetes.io/safe-to-evict and
+  // cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes.
+  map<string, string> annotations = 16;
+}
+
+// NodeTerm matches a node that meets all of its requirements. One without any
+// matches no node.
+message NodeTerm {
+  repeated NodeRequirement labels = 1;
+  // fields are about metadata.name.
+  repeated NodeRequirement fields = 2;
+}
+
+message NodeRequirement {
+  string key = 1;
+  // operator is that of Kubernetes, such as NotIn.
+  string operator = 2;
+  repeated string values = 3;
+}
+
+message Toleration {
+  string key = 1;
+  string operator = 2;
+  string value = 3;
+  string effect = 4;
+}
+
+message PodAffinityTerm {
+  // selector is the number in selectors.
+  int32 selector = 1;
+  string topology_key = 2;
+}
+
+message SpreadConstraint {
+  int32 selector = 1;
+  string topology_key = 2;
+  int32 max_skew = 3;
+  int32 min_domains = 4;
+  // ignore_node_affinity is true when nodes count that the pod can't run on
+  // because of its selector or affinity.
+  bool ignore_node_affinity = 5;
+  // honor_node_taints is true when nodes don't count whose taints the pod doesn't
+  // tolerate.
+  bool honor_node_taints = 6;
+}
+
+message HostPort {
+  int32 port = 1;
+  string protocol = 2;
+  string ip = 3;
+}
+
+enum LocalVolumeKind {
+  LOCAL_VOLUME_KIND_UNSPECIFIED = 0;
+  LOCAL_VOLUME_KIND_EMPTY_DIR = 1;
+  // An emptyDir in memory.
+  LOCAL_VOLUME_KIND_MEMORY = 2;
+  LOCAL_VOLUME_KIND_HOST_PATH = 3;
+}
+
+message LocalVolume {
+  string name = 1;
+  LocalVolumeKind kind = 2;
+}
+
+// PodOwner is the controller of pods. It is in the same namespace.
+message PodOwner {
+  string group = 1;
+  string kind = 2;
+  string name = 3;
+  // workload is what made the controller, such as the Deployment of a ReplicaSet,
+  // or the controller itself.
+  string workload_group = 4;
+  string workload_kind = 5;
+  string workload_name = 6;
+}
+
+// PodSelector is a selector of a rule between pods.
+message PodSelector {
+  // label_groups are those of the pods it selects.
+  repeated int32 label_groups = 1;
+  // unknown is true when the agent can't tell which namespaces it is about.
+  bool unknown = 2;
+}
+
+// DisruptionBudget is a PodDisruptionBudget.
+message DisruptionBudget {
+  string namespace = 1;
+  string name = 2;
+  int64 created = 3;
+  int32 disruptions_allowed = 4;
+  int32 current_healthy = 5;
+  int32 desired_healthy = 6;
+  int32 expected_pods = 7;
+  // stale is true when the counts are those of an older version.
+  bool stale = 8;
+  // sync_failed is true when Kubernetes can't work out the counts.
+  bool sync_failed = 9;
+  // always_allow_unhealthy is true when pods that aren't ready can always go.
+  bool always_allow_unhealthy = 10;
+}
+
+// VolumeClaim is a PersistentVolumeClaim that a pod mounts, with its volume.
+message VolumeClaim {
+  string namespace = 1;
+  string name = 2;
+  // unknown is true when the claim, or the volume it is bound to, wasn't found.
+  bool unknown = 3;
+  bool bound = 4;
+  // driver is that of CSI, also for volumes of an older kind that has one.
+  string driver = 5;
+  // local is true when the data is on a node.
+  bool local = 6;
+  // node_affinity says which nodes can mount the volume.
+  repeated NodeTerm node_affinity = 7;
+  // topology are the labels of the volume for its zone and region.
+  map<string, string> topology = 8;
+}
+
+// NodePool is one of Karpenter.
+message NodePool {
+  string name = 1;
+  // static is true when it has a fixed number of nodes.
+  bool static = 2;
+  // consolidate_after and consolidation_policy are empty when they aren't set.
+  string consolidate_after = 3;
+  string consolidation_policy = 4;
+  repeated NodePoolBudget budgets = 5;
+}
+
+message NodePoolBudget {
+  // nodes is a number or a percentage.
+  string nodes = 1;
+  // schedule and duration are empty when it always counts.
+  string schedule = 2;
+  string duration = 3;
+  repeated string reasons = 4;
+}
+
+// ClusterAutoscaler has what was found in its Deployment and its status. One that
+// the provider runs has only a status.
+message ClusterAutoscaler {
+  // namespace and name are those of the Deployment, or empty.
+  string namespace = 1;
+  string name = 2;
+  string version = 3;
+  // The settings are only there when a flag sets them.
+  string cloud_provider = 4;
+  optional bool scale_down_enabled = 5;
+  optional double utilization_threshold = 6;
+  optional double gpu_utilization_threshold = 7;
+  optional bool ignore_daemonsets_utilization = 8;
+  optional bool skip_nodes_with_system_pods = 9;
+  optional bool skip_nodes_with_local_storage = 10;
+  optional bool skip_nodes_with_custom_controller_pods = 11;
+  optional int64 system_pod_timeout_seconds = 12;
+  optional int32 min_replica_count = 13;
+  optional int32 expendable_priority_cutoff = 14;
+  // unreadable are the names of flags whose value the agent can't tell.
+  repeated string unreadable = 15;
+  // status_at is when the status was written, or 0 without one.
+  int64 status_at = 16;
+  repeated NodeGroup node_groups = 17;
+}
+
+message NodeGroup {
+  // name is the last part of what the provider calls it.
+  string name = 1;
+  int32 min_size = 2;
+  int32 max_size = 3;
+  int32 target_size = 4;
+}
+
+message Karpenter {
+  string version = 1;
+}
