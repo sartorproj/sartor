@@ -207,10 +207,10 @@ type OpenCostConfig struct {
 // AtelierSpec defines the desired state of Atelier.
 // Atelier is the global configuration for Sartor, defining how to connect
 // to Prometheus, Git providers, and setting safety rails for recommendations.
-// +kubebuilder:validation:XValidation:rule="has(self.prometheus) || (has(self.metricsSource) && self.metricsSource.type == 'clickhouse')",message="prometheus is required unless metricsSource.type is clickhouse"
+// +kubebuilder:validation:XValidation:rule="has(self.prometheus) || (has(self.metricsSource) && self.metricsSource.type in ['clickhouse', 'datadog'])",message="prometheus is required unless metricsSource.type is clickhouse or datadog"
 type AtelierSpec struct {
 	// Prometheus defines the Prometheus server connection settings. Required
-	// unless metricsSource.type is clickhouse.
+	// unless metricsSource.type is clickhouse or datadog.
 	// +optional
 	Prometheus PrometheusConfig `json:"prometheus,omitzero"`
 

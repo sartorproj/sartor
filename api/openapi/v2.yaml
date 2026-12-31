@@ -5543,7 +5543,7 @@ components:
           x-go-type: service.MetricsSourceSummary
           x-go-type-import: {path: github.com/sartorproj/sartor/internal/service}
           properties:
-            type: {type: string, description: "`prometheus` or `clickhouse`."}
+            type: {type: string, description: "`prometheus`, `clickhouse` or `datadog`."}
             url: {type: string, description: Without credentials.}
             connected:
               type: boolean
