@@ -34,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -188,8 +189,11 @@ func (r *Reader) allowed(ctx context.Context, attributes *authorizationv1.Resour
 
 // poolVersion returns the version of Karpenter's API, or nothing without one.
 func (r *Reader) poolVersion(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTime)
+	defer cancel()
+	client := discovery.ToDiscoveryInterfaceWithContext(r.client.Discovery())
 	for _, version := range []string{"v1", "v1beta1"} {
-		list, err := r.client.Discovery().ServerResourcesForGroupVersion(schema.GroupVersion{Group: karpenterGroup, Version: version}.String())
+		list, err := client.ServerResourcesForGroupVersionWithContext(ctx, schema.GroupVersion{Group: karpenterGroup, Version: version}.String())
 		switch {
 		case ctx.Err() != nil:
 			return "", ctx.Err()

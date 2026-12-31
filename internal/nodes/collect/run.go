@@ -77,7 +77,7 @@ func (c *Collector) once(ctx context.Context) time.Duration {
 	if ctx.Err() != nil {
 		return 0
 	}
-	c.publish(kinds, nil)
+	c.publish(c.unread(kinds), nil)
 	broken := slices.ContainsFunc(kinds, func(k Kind) bool { return k.State == failed })
 	if !broken && !ready(kinds) {
 		c.say("", "Can't collect the nodes and pods without the permission to list them")
@@ -132,6 +132,18 @@ func (c *Collector) say(reason, message string) {
 	default:
 		c.log.Info(message, "reason", reason)
 	}
+}
+
+// unread returns what is known before the kinds are read. The permission alone
+// doesn't show that one that has failed can be read again.
+func (c *Collector) unread(kinds []Kind) []Kind {
+	out := slices.Clone(kinds)
+	for i, last := range c.Kinds() {
+		if out[i].State == active && (last.State == active || last.State == failed) {
+			out[i] = last
+		}
+	}
+	return out
 }
 
 func (c *Collector) publish(kinds []Kind, snapshot *nodes.Snapshot) {

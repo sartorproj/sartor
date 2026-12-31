@@ -106,7 +106,8 @@ func (a *API) Forbid(resources ...string) {
 	}
 }
 
-// Before sets a function that runs before a page is served. An error is the answer.
+// Before sets a function that runs before a page is served, a permission is checked
+// ("review:pods") or Karpenter is looked for ("discovery"). An error is the answer.
 func (a *API) Before(fn func(resource, token string) error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -171,6 +172,15 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.review(w, r)
 		return
 	case r.URL.Path == "/apis/karpenter.sh/v1" || r.URL.Path == "/apis/karpenter.sh/v1beta1":
+		a.mu.Lock()
+		before := a.before
+		a.mu.Unlock()
+		if before != nil {
+			if err := before("discovery", ""); err != nil {
+				fail(w, err)
+				return
+			}
+		}
 		a.discover(w, parts[2])
 		return
 	}

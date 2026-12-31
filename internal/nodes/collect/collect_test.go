@@ -564,6 +564,12 @@ func TestNewAutoscaler(t *testing.T) {
 		}, &agentv1.ClusterAutoscaler{Unreadable: []string{
 			"scale-down-utilization-threshold", "min-replica-count", "blocking-system-pod-distruption-timeout",
 		}}},
+		"twice": {func(c *corev1.Container) {
+			c.Args = []string{
+				"--scale-down-enabled=$(ENABLED)", "--scale-down-enabled=false", "--min-replica-count=2", "--min-replica-count=$(COUNT)",
+				"--cloud-provider=aws", "--cloud-provider=$(PROVIDER)",
+			}
+		}, &agentv1.ClusterAutoscaler{ScaleDownEnabled: ptr(false), Unreadable: []string{"min-replica-count", "cloud-provider"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := autoscalerDeployment(tt.change)
@@ -756,6 +762,58 @@ func TestCheck_Fails(t *testing.T) {
 	assert.Equal(t, failed, states["CSINode"])
 	assert.Equal(t, active, states["Pod"])
 	assert.Equal(t, notInstalled, states["NodePool"])
+}
+
+func TestCheck_CanBeStopped(t *testing.T) {
+	api := collecttest.New(t)
+	asked, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	api.Before(func(resource, _ string) error {
+		if resource == "discovery" {
+			close(asked)
+			<-release
+		}
+		return nil
+	})
+	r := reader(t, api)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); r.Check(ctx) }()
+	<-asked
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(checkTime / 2):
+		t.Fatal("it waits for the answer")
+	}
+}
+
+func TestCollector_FailureStaysUntilTheNextRead(t *testing.T) {
+	api := collecttest.New(t)
+	api.Nodes(node("a"))
+	api.Pods(pod("web"))
+	c := NewCollector(reader(t, api), logr.Discard())
+	var answer error
+	during := map[string]agentv1.CollectorState{}
+	api.Before(func(resource, _ string) error {
+		if resource != "nodes" {
+			return nil
+		}
+		during = stateOf(c.Kinds())
+		return answer
+	})
+	for _, step := range []struct {
+		answer       error
+		during, then agentv1.CollectorState
+	}{
+		{errors.New("away"), active, failed}, {errors.New("away"), failed, failed}, {nil, failed, active}, {nil, active, active},
+	} {
+		answer = step.answer
+		c.once(t.Context())
+		assert.Equal(t, step.during, during["Node"])
+		assert.Equal(t, step.then, stateOf(c.Kinds())["Node"])
+	}
+	assert.Equal(t, 1, c.Kinds()[nodeList].Count)
 }
 
 func many(count int) []corev1.Pod {

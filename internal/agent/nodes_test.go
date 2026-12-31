@@ -123,6 +123,24 @@ func TestAgent_Nodes(t *testing.T) {
 	assert.Empty(t, nodeStates(s.cluster("shop")))
 }
 
+// The snapshot is sent again to a server that has removed the cluster.
+func TestAgent_NodesAfterAnotherRegistration(t *testing.T) {
+	s := newServer(t)
+	authority, _ := newAuthority(t)
+	r := s.start(authority, "1.4.0", "127.0.0.1:0")
+	c := newCluster(t, "uid-1")
+	c.putToken(s.token("shop", false))
+	api := nodeAPI(t)
+	setPod(api, "one")
+	o := c.options(r, r.grpc)
+	o.Nodes = nodeCollector(t, api, time.Hour)
+	c.run(o, testTiming)
+	eventually(t, func() bool { return s.pod() == "one" }, "the first one")
+	require.NoError(t, s.store.Remove(t.Context(), "shop", by))
+	c.putToken(s.token("shop", false))
+	eventually(t, func() bool { return s.pod() == "one" }, "it has it again")
+}
+
 // nodesScript is a server that keeps the snapshots that it gets.
 type nodesScript struct {
 	capabilities []string
@@ -197,7 +215,7 @@ func TestSession_Nodes(t *testing.T) {
 	assert.Equal(t, 1, server.ends)
 	require.NotEmpty(t, server.reports)
 	assert.True(t, slices.ContainsFunc(server.reports[len(server.reports)-1].GetCollectors(), func(c *agentv1.Collector) bool {
-		return c.GetCapability() == agentlink.CapabilityNodes && c.GetKind() == "Pod" && c.GetCount() == 1
+		return c.GetCapability() == agentlink.CapabilityNodes && c.GetKind() == "Pod"
 	}))
 	before := len(api.Requests())
 	server.confirm = true

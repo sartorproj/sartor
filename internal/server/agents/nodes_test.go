@@ -17,6 +17,7 @@ limitations under the License.
 package agents
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -85,10 +86,13 @@ func TestHub_Nodes(t *testing.T) {
 	assert.Equal(t, first, f.nodes())
 
 	// The connection ends in the middle of the next one.
-	a.store(messages(second, 10)[0])
+	parts = messages(second, 10)
+	a.store(parts[0])
 	a = f.connect(r, config, false, helloOf("shop", "1.4.0", agentlink.CapabilityNodes))
 	a.welcome()
-	a.store(messages(second, 10)[len(messages(second, 10))-1])
+	for _, m := range parts[1:] {
+		a.store(m)
+	}
 	assert.Equal(t, first, f.nodes(), "it isn't put together from two connections")
 
 	// What can't be used is confirmed all the same, or it would come again and again.
@@ -119,6 +123,7 @@ func TestHub_NodesWhileTheDatabaseIsAway(t *testing.T) {
 	a.send(messages(want, 1<<20)[0])
 	a.send(a.heartbeat())
 	require.NotNil(t, a.receive().GetHeartbeatReply())
+	eventually(t, func() bool { return strings.Contains(f.logs.String(), "trying again") })
 	proxy.Restore()
 	require.Equal(t, a.number, a.receive().GetAck().GetNumber())
 	assert.Equal(t, want, f.nodes())

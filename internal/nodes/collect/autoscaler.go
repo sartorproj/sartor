@@ -17,8 +17,10 @@ limitations under the License.
 package collect
 
 import (
+	"cmp"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,18 +112,22 @@ func (a *autoscaler) flags(words []string) {
 			value = words[i+1]
 		}
 		value = strings.Trim(value, `"'`)
+		// The last one counts if a flag is there twice.
+		f.Unreadable = slices.DeleteFunc(f.Unreadable, func(s string) bool { return s == name })
 		// The value of a variable isn't known.
-		if strings.Contains(value, "$") || !set(value) {
+		if strings.Contains(value, "$") {
+			value = ""
+		}
+		if !set(value) {
 			f.Unreadable = append(f.Unreadable, name)
 		}
 	}
 }
 
 func text(to *string) func(string) bool {
+	usual := *to
 	return func(s string) bool {
-		if s != "" {
-			*to = s
-		}
+		*to = cmp.Or(s, usual)
 		return s != ""
 	}
 }
@@ -130,6 +136,7 @@ func parsed[T any](to **T, parse func(string) (T, error)) func(string) bool {
 	return func(s string) bool {
 		v, err := parse(s)
 		if err != nil {
+			*to = nil
 			return false
 		}
 		*to = &v

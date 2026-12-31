@@ -413,6 +413,7 @@ func (a *Agent) register(ctx context.Context) error {
 		return err // The next attempt gets the same certificate.
 	}
 	*a.identity, a.revoked = next, false
+	a.nodes = nodesState{} // The server may have removed the cluster with all it had.
 	certificateExpiry.Set(float64(certificate.NotAfter.Unix()))
 	a.options.Log.Info("Registered the cluster", "cluster", registered.GetCluster(), "certificateExpires", certificate.NotAfter)
 	return nil

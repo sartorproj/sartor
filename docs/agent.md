@@ -27,7 +27,7 @@ With `--collect-nodes`, the agent also sends what decides whether a node can be 
 | Cluster Autoscaler | Its version, the flags that decide which nodes it removes, and the sizes of its node groups |
 | Karpenter | Its version, and the disruption settings of its NodePools |
 
-Environment variables, commands, arguments, images and the names of Secrets and ConfigMaps are never sent. Of the annotations, only those are sent that tell Karpenter or the Cluster Autoscaler whether they may remove a pod or node. Labels of pods stay in the cluster too: the agent only sends which pods a rule applies to.
+Environment variables, commands, arguments, images and the names of the Secrets and ConfigMaps that pods use are never sent. Of the annotations, only those are sent that tell Karpenter or the Cluster Autoscaler whether they may remove a pod or node. Labels of pods stay in the cluster too: the agent only sends which pods a rule applies to.
 
 To turn it on, apply its permissions, and then add `--collect-nodes` to the arguments of the agent:
 
