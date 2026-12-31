@@ -153,8 +153,10 @@ func rounded(v float64) float64 {
 
 func fetchAWSNodes(ctx context.Context) ([]regionPrices, error) { return fetchAWS(ctx, nil) }
 
-// azureNodeSizes selects the machine sizes, not dedicated hosts.
-const azureNodeSizes = "startswith(armSkuName, 'Standard_')"
+// azureNodeSizes selects the machine sizes, not dedicated hosts. Without what
+// azureOnDemandLinux drops, there are several times fewer pages.
+const azureNodeSizes = "startswith(armSkuName, 'Standard_') and contains(skuName, 'Spot') eq false and " +
+	"contains(skuName, 'Low Priority') eq false and contains(productName, 'Windows') eq false"
 
 func fetchAzureNodes(ctx context.Context) ([]regionPrices, error) {
 	items, err := fetchAzureItems(ctx, azureNodeSizes)

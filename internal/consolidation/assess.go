@@ -136,8 +136,10 @@ func Assess(ctx context.Context, facts *agentv1.NodeFacts, opts Options) *Result
 	return a.report()
 }
 
-func id(autoscaler Autoscaler, f finding) string {
+// id includes the cluster, so that clients can use it as a key in lists of several.
+func id(cluster string, autoscaler Autoscaler, f finding) string {
 	h := sha256.New()
+	_, _ = fmt.Fprintln(h, cluster)
 	for _, o := range append([]Object{f.object}, f.related...) {
 		_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s\n", autoscaler, f.code, o.Group, o.Kind, o.Namespace, o.Name)
 		if f.code == CodeVolumeOnNode {
@@ -155,7 +157,7 @@ func (a *assessment) hold(s *state) {
 		return
 	}
 	for _, f := range a.findingsOf(s.node) {
-		key := id(s.manager, f)
+		key := id(a.opts.Cluster, s.manager, f)
 		b := a.blockers[key]
 		if b == nil {
 			b = &blocker{

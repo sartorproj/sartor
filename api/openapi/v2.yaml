@@ -3722,7 +3722,7 @@ components:
         cluster: {type: string}
         id:
           type: string
-          description: Stays the same as long as the blocker is there. Unique in the cluster.
+          description: Stays the same as long as the blocker is there. Unique across all clusters.
         code: {$ref: "#/components/schemas/ConsolidationBlockerCode"}
         autoscaler: {$ref: "#/components/schemas/ConsolidationAutoscaler"}
         effect: {$ref: "#/components/schemas/ConsolidationEffect"}

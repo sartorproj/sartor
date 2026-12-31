@@ -99,7 +99,8 @@ var providers = []provider{
 func main() {
 	out := flag.String("out", "internal/pricing/prices.json", "File for the CPU and memory prices; empty skips them.")
 	gpuOut := flag.String("gpu-out", "internal/pricing/gpu_machines.json", "File for the GPU machines; empty skips them.")
-	nodeOut := flag.String("node-out", "internal/pricing/node_families.json", "File for the node prices; empty skips them.")
+	nodeOut := flag.String("node-out", "internal/pricing/node_families.json",
+		"File for the node prices; empty skips them.")
 	flag.Parse()
 	for _, f := range []struct {
 		path string

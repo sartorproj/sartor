@@ -224,3 +224,54 @@ func TestMCP_FleetGPUReport(t *testing.T) {
 		east.refused("get_gpu_report", in(cluster), "needs an API key for all clusters")
 	}
 }
+
+// TestMCP_ConsolidationBlockers has nodes in two clusters, and none of a third.
+func TestMCP_ConsolidationBlockers(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Hour)
+	as, db, _ := newMCPFleet(t, analyzedWith(256, at), nil)
+	for i, name := range []string{"east", "north", "west"} {
+		cluster := fleettest.NewCluster(t, db, name)
+		if name != "north" {
+			cluster.SendNodes(t, fleettest.KarpenterNodes(t, 4+i, 0, 1, 2), fleettest.NodesAt)
+		}
+	}
+	server := fleet.New(fleet.Options{
+		DB: db, Clusters: clusters.NewStore(db), Agents: fleettest.NewAgents(),
+		Own:        store.Kubernetes{Client: fake.NewClientBuilder().WithScheme(scheme).Build()},
+		Kubernetes: fake.NewClientBuilder().WithScheme(scheme).Build(), Cluster: "home", Log: logr.Discard(),
+	})
+	go server.Run(t.Context())
+	const tool = "get_consolidation_blockers"
+	ask := func(a answers, arguments map[string]any) []api.MCPClusterConsolidation {
+		t.Helper()
+		var out api.MCPConsolidation
+		require.NoError(t, json.Unmarshal([]byte(a.tool(tool, arguments)), &out))
+		return out.Clusters
+	}
+	all, _ := as(apikey.Viewer)
+	var got []api.MCPClusterConsolidation
+	require.Eventually(t, func() bool {
+		got = ask(all, nil)
+		require.Len(t, got, 3)
+		return got[0].BlockerCount > 0 && got[2].BlockerCount > 0
+	}, 40*time.Second, 50*time.Millisecond)
+	assert.Equal(t, "east", got[0].Cluster)
+	assert.Equal(t, fleet.ConsolidationReady, got[0].State)
+	assert.Equal(t, 3, got[0].Totals.Blocked)
+	assert.Equal(t, fleet.ConsolidationOff, got[1].State)
+	assert.Contains(t, got[1].Message, "--collect-nodes")
+	assert.Nil(t, got[1].Totals)
+
+	got = ask(all, map[string]any{"cluster": "west", "limit": 1})
+	require.Len(t, got, 1)
+	assert.Len(t, got[0].Blockers, 1)
+	assert.Equal(t, 3, got[0].BlockerCount)
+	all.refused(tool, map[string]any{"cluster": "nowhere"}, "no cluster \"nowhere\"")
+	all.refused(tool, map[string]any{"limit": 101}, "limit")
+
+	east, _ := as(apikey.Viewer, "east")
+	got = ask(east, nil)
+	require.Len(t, got, 1)
+	assert.Equal(t, "east", got[0].Cluster)
+	east.refused(tool, map[string]any{"cluster": "west"}, "no cluster \"west\"")
+}
