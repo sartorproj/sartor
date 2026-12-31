@@ -50,6 +50,14 @@ func TestJudge(t *testing.T) {
 	spec := func(path, before, after string) change {
 		return change{ago: 5, kind: "spec", object: "Deployment", fields: `[{"path": "` + path + `", "before": "` + before + `", "after": "` + after + `"}]`}
 	}
+	slow := func(minutes int, kills *int32) func(time.Time) *troubleshoot.Evidence {
+		return func(time.Time) *troubleshoot.Evidence {
+			e := evidence(troubleshoot.Cause{Kind: troubleshoot.CPUThrottling, Confidence: troubleshoot.Possible},
+				troubleshoot.ContainerUsage{Container: "app", Throttled: new(60.0), OOMKills: kills})
+			e.Usage.CollectedAt = new(time.Now().Add(time.Duration(minutes) * time.Minute))
+			return e
+		}
+	}
 	w := &world{T: t, db: databasetest.New(t)}
 	fleettest.NewCluster(t, w.db, "east")
 	w.exec("UPDATE agents SET capabilities = array_append(capabilities, 'recorder.changes/v1')")
@@ -110,6 +118,9 @@ func TestJudge(t *testing.T) {
 			e.Usage.Status, e.Usage.Message = troubleshoot.Unavailable, "Prometheus is away"
 			return e
 		}, reason: "UsageUnknown", says: "Prometheus is away"},
+		"slowed down":           {evidence: slow(20, new(int32(0)))},
+		"kills aren't counted":  {evidence: slow(0, nil), reason: "TooEarly", says: "killed for its memory as well"},
+		"kills are never known": {evidence: slow(20, nil)},
 		"a shared ConfigMap": {evidence: func(killed time.Time) *troubleshoot.Evidence {
 			e := outOfMemory(killed)
 			e.Changes.Items = []clusterchanges.Change{{
@@ -147,7 +158,7 @@ func TestJudge(t *testing.T) {
 			if tt.reason == "" {
 				require.NoError(t, err)
 				require.Len(t, s.containers, 1)
-				assert.Equal(t, []engine.Short{{Container: "app", Memory: true}}, s.short())
+				assert.Equal(t, []engine.Short{{Container: "app", Memory: e.Cause.Kind == troubleshoot.OutOfMemory, CPU: e.Cause.Kind == troubleshoot.CPUThrottling}}, s.short())
 				return
 			}
 			var why *engine.NoRaise

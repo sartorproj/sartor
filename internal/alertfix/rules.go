@@ -48,6 +48,8 @@ const (
 	throttled = 25.0
 	// sameChange is how far apart a merge of Sartor and what it changed in the cluster can be.
 	sameChange = 30 * time.Minute
+	// counted is how long after the start the metrics have surely counted a kill.
+	counted = 6 * time.Minute
 
 	maxChanges = 1000
 )
@@ -90,6 +92,9 @@ func (f *Fixer) judge(ctx context.Context, a *alert, e *troubleshoot.Evidence) (
 	if s == nil {
 		return nil, noShortage(e)
 	}
+	if s.reason == "CPUThrottled" && tooEarly(a, e) {
+		return nil, no("TooEarly", "The workload is slowed down by its CPU limit, but the metrics can't show yet whether a container was killed for its memory as well. Sartor looks again in a few minutes")
+	}
 	// ConfigMaps that other workloads use as well are only in the evidence.
 	for _, c := range e.Changes.Items {
 		if c.Kind == clusterchanges.Config && c.Workload.Kind == "" {
@@ -118,6 +123,13 @@ func (f *Fixer) judge(ctx context.Context, a *alert, e *troubleshoot.Evidence) (
 		return nil, no("ChangesNotRecorded", "Sartor can't tell whether something else was changed shortly before, because %s. %s", gapText(gaps[0]), howToRecord(gaps[0]))
 	}
 	return s, nil
+}
+
+// tooEarly tells whether the metrics were read before they had counted what happened around
+// the start of the alert. They are read again later.
+func tooEarly(a *alert, e *troubleshoot.Evidence) bool {
+	at := e.Usage.CollectedAt
+	return at != nil && at.Sub(a.started) < counted && slices.ContainsFunc(e.Usage.Containers, func(c troubleshoot.ContainerUsage) bool { return c.OOMKills == nil })
 }
 
 func noShortage(e *troubleshoot.Evidence) error {
