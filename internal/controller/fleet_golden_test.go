@@ -93,7 +93,8 @@ func TestFleet_Golden(t *testing.T) {
 
 				db := databasetest.New(t)
 				cluster := fleettest.NewCluster(t, db, name, append([]client.Object{tl, profile}, s.objects...)...)
-				cluster.Set(t, "metrics_source = $2", string(source))
+				// The check of the metrics would be counted too.
+				cluster.Set(t, "metrics_source = $2, metrics_checked_at = now()", string(source))
 				agents := fleettest.NewAgents()
 				agents.Connect(name, backend.URL)
 				kube := fake.NewClientBuilder().WithScheme(wbScheme(t)).WithObjects(atelier).Build()

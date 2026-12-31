@@ -34,30 +34,55 @@ import (
 	"github.com/sartorproj/sartor/internal/gitops/provider"
 )
 
+// savedRecord is what the table changes has of a change.
+type savedRecord struct {
+	autoscalingv1alpha1.ChangeRecord
+	// Ignored is that of Change. The status that has it can be missing for a while,
+	// for example until a server takes over from a controller.
+	Ignored bool `json:"ignored,omitempty"`
+}
+
 // saveChange saves c, and records what happened to it since it was saved last.
 func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error {
-	encoded, err := json.Marshal(c.Record)
+	encoded, err := json.Marshal(savedRecord{c.Record, c.Ignored})
 	if err != nil {
 		return err
 	}
+	var by *string
+	if c.RequestedBy != nil {
+		encoded, err := json.Marshal(c.RequestedBy)
+		if err != nil {
+			return err
+		}
+		by = new(string(encoded))
+	}
 	var before *autoscalingv1alpha1.ChangeRecord
+	var requestedBy []byte
 	// The first part still sees the row as it was.
 	err = tx.QueryRow(ctx, `
 		WITH before AS (SELECT record FROM changes WHERE id = $1), saved AS (
-			INSERT INTO changes AS old (id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name, state, created_at, record)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
-			ON CONFLICT (id) DO UPDATE SET workload_id = excluded.workload_id, tailoring_cluster = excluded.tailoring_cluster, state = excluded.state,
+			INSERT INTO changes AS old (id, workload_id, tailoring_cluster, tailoring_namespace, tailoring_name, state, created_at, record, requested_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
+			ON CONFLICT (id) DO UPDATE SET requested_by = COALESCE(old.requested_by, excluded.requested_by), workload_id = excluded.workload_id,
+				tailoring_cluster = excluded.tailoring_cluster, tailoring_namespace = excluded.tailoring_namespace, tailoring_name = excluded.tailoring_name, state = excluded.state,
 				created_at = excluded.created_at, record = excluded.record
-			WHERE (old.workload_id, old.record) IS DISTINCT FROM (excluded.workload_id, excluded.record)
-			RETURNING id
+			WHERE (old.workload_id, old.record, old.tailoring_namespace, old.tailoring_name)
+				IS DISTINCT FROM (excluded.workload_id, excluded.record, excluded.tailoring_namespace, excluded.tailoring_name)
+			RETURNING id, requested_by
 		)
-		SELECT before.record FROM saved LEFT JOIN before ON true`,
-		c.ID, workload, c.TailoringCluster, c.Tailoring.Namespace, c.Tailoring.Name, c.Record.State, c.Record.CreatedAt.Time, string(encoded)).Scan(&before)
+		SELECT before.record, saved.requested_by FROM saved LEFT JOIN before ON true`,
+		c.ID, workload, c.TailoringCluster, c.Tailoring.Namespace, c.Tailoring.Name, c.Record.State, c.Record.CreatedAt.Time, string(encoded), by).Scan(&before, &requestedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // Nothing has changed.
 	}
 	if err != nil {
 		return err
+	}
+	c.RequestedBy = nil
+	if requestedBy != nil {
+		if err := json.Unmarshal(requestedBy, &c.RequestedBy); err != nil {
+			return err
+		}
 	}
 	if before == nil {
 		// Those from before there was an audit log are not news, and neither
@@ -81,17 +106,30 @@ func saveChange(ctx context.Context, tx pgx.Tx, c Change, workload int64) error 
 // change, and c.
 func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []audit.Event) {
 	r := c.Record
-	details := map[string]any{"number": r.PRNumber, "tailoring": map[string]string{
-		"cluster": c.TailoringCluster, "namespace": c.Tailoring.Namespace, "name": c.Tailoring.Name,
-	}}
+	details := map[string]any{"number": r.PRNumber}
+	if c.Tailoring.Name != "" {
+		details["tailoring"] = map[string]string{
+			"cluster": c.TailoringCluster, "namespace": c.Tailoring.Namespace, "name": c.Tailoring.Name,
+		}
+	}
 	for name, value := range map[string]string{"provider": r.Provider, "url": r.PRUrl, "mergeCommit": r.MergeCommitSHA} {
 		if value != "" {
 			details[name] = value
 		}
 	}
 	add := func(action audit.Action, at *metav1.Time, more map[string]any) {
+		if c.left && (at == nil || at.IsZero()) {
+			return // Nobody knows when that was, and it isn't now.
+		}
+		by := actor.Actor{Kind: actor.System, Name: "sartor"}
+		switch {
+		case c.RequestedBy == nil:
+			by.Origin = actor.OriginController
+		case action == audit.ChangeOpened:
+			by = *c.RequestedBy
+		}
 		e := audit.Event{
-			Actor: actor.Actor{Kind: actor.System, Name: "sartor", Origin: actor.OriginController}, Action: action,
+			Actor: by, Action: action,
 			Object: audit.Object{
 				Type: audit.TypeChange, ID: c.ID, Cluster: c.Workload.Cluster, Namespace: c.Workload.Namespace,
 				Group: c.Workload.Group, Kind: c.Workload.Kind, Name: c.Workload.Name, Component: c.Workload.Component,
@@ -114,7 +152,11 @@ func changeEvents(before *autoscalingv1alpha1.ChangeRecord, c Change) (events []
 
 	state, phase := string(provider.StateOpen), autoscalingv1alpha1.VerificationPhase("")
 	if before == nil {
-		add(audit.ChangeOpened, &r.CreatedAt, map[string]any{"before": r.Before, "written": r.Written})
+		details := map[string]any{"before": r.Before, "written": r.Written}
+		if r.Autoscaling != nil {
+			details["autoscaling"] = r.Autoscaling
+		}
+		add(audit.ChangeOpened, &r.CreatedAt, details)
 	} else {
 		state = before.State
 		if before.Verification != nil {

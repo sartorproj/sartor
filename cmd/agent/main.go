@@ -70,6 +70,7 @@ type flags struct {
 	tokenFile, serverCAFile              string
 	identitySecret, targetKinds          string
 	prometheusURL, prometheusCredentials string
+	clickhouseConfig, clickhouseCreds    string
 	prometheusInsecure, oomPatching      bool
 	collectNodes                         bool
 	metricsAddr, probeAddr               string
@@ -99,6 +100,13 @@ func (f *flags) bind(fs *flag.FlagSet) {
 		"A directory with the files username and password, or token, for --prometheus-url. They never leave the cluster.")
 	fs.BoolVar(&f.prometheusInsecure, "prometheus-insecure-skip-verify", false,
 		"Don't verify the certificate of --prometheus-url.")
+	fs.StringVar(&f.clickhouseConfig, "clickhouse-config", "",
+		"A YAML file about a ClickHouse that the server queries through the agent, instead of --prometheus-url. "+
+			"It has the fields of metricsSource.clickhouse in an Atelier without secretRef, and cluster, "+
+			"the value of clusterAttribute. "+
+			"The server can only run the queries that the agent has.")
+	fs.StringVar(&f.clickhouseCreds, "clickhouse-credentials-dir", "",
+		"A directory with the files username and password for --clickhouse-config. They never leave the cluster.")
 	fs.BoolVar(&f.oomPatching, "enable-oom-patching", false,
 		"If set, watch pods for OOMKilled containers and raise the memory limit of workloads "+
 			"targeted by a non-paused Tailoring. The agent decides this itself, never the server. "+
@@ -149,6 +157,15 @@ func (f *flags) options() (agent.Options, error) {
 		return o, fmt.Errorf("--%s: %w", targetkind.ConfigFlag, err)
 	}
 	o.Collectors = collect.All(kinds)
+	if f.prometheusURL != "" && f.clickhouseConfig != "" {
+		return o, errors.New("--prometheus-url and --clickhouse-config can't both be set")
+	}
+	if f.clickhouseConfig != "" {
+		o.Queries, err = query.NewClickHouse(f.clickhouseConfig, f.clickhouseCreds, ctrl.Log.WithName("query"))
+		if err != nil {
+			return o, fmt.Errorf("--clickhouse-config: %w", err)
+		}
+	}
 	if f.prometheusURL != "" {
 		o.Queries, err = query.New(f.prometheusURL, f.prometheusCredentials, f.prometheusInsecure, ctrl.Log.WithName("query"))
 		if err != nil {

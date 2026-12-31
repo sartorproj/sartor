@@ -131,9 +131,9 @@ func TestFitProfileNamespace(t *testing.T) {
 	c := newTester(t, Options{}, shared, tailoring("", "shop", "new"))
 	var list WorkloadList
 	c.get("/workloads", &list)
-	assert.Equal(t, "platform", list.Items[0].FitProfileNamespace)
-	assert.Equal(t, "shop", list.Items[1].FitProfileNamespace)
+	assert.Equal(t, "platform", *list.Items[0].FitProfileNamespace)
+	assert.Equal(t, "shop", *list.Items[1].FitProfileNamespace)
 	var w WorkloadDetail
 	c.get("/clusters/home/namespaces/shop/workloads/Deployment/cart", &w)
-	assert.Equal(t, "platform", w.FitProfileNamespace)
+	assert.Equal(t, "platform", *w.FitProfileNamespace)
 }

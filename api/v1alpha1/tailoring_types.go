@@ -101,6 +101,7 @@ type TargetRef struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.flux) || !has(self.flux.valuesConfigMap) || self.type == 'flux-helmrelease'",message="flux.valuesConfigMap is only for the type flux-helmrelease"
 // +kubebuilder:validation:XValidation:rule="!has(self.containers) || self.type in ['helm', 'flux-helmrelease']",message="containers is only for the types helm and flux-helmrelease"
 // +kubebuilder:validation:XValidation:rule="!has(self.containers) || !has(self.helmValuePath)",message="set either helmValuePath or containers, not both"
+// +kubebuilder:validation:XValidation:rule="!has(self.autoscaler) || !has(self.autoscaler.helmValuePath) || self.type in ['helm', 'flux-helmrelease']",message="autoscaler.helmValuePath is only for the types helm and flux-helmrelease"
 // +kubebuilder:validation:XValidation:rule="self.type != 'flux-helmrelease' || has(self.containers) || has(self.helmValuePath)",message="flux-helmrelease needs helmValuePath or containers"
 type WriteBackConfig struct {
 	// Repository is the Git repository URL (e.g., "github.com/org/repo").
@@ -149,6 +150,29 @@ type WriteBackConfig struct {
 	// because their usage is not measured per run yet.
 	// +optional
 	IncludeInitContainers bool `json:"includeInitContainers,omitempty"`
+
+	// Autoscaler says where the HorizontalPodAutoscaler or ScaledObject of the
+	// workload is, for autoscaling.utilizationTargets convert. Without it, it is
+	// looked for in the file at Path. For Helm values it is always needed.
+	// +optional
+	Autoscaler *AutoscalerWriteBack `json:"autoscaler,omitempty"`
+}
+
+// AutoscalerWriteBack says where Git has the scaling targets of a workload.
+// +kubebuilder:validation:MinProperties=1
+type AutoscalerWriteBack struct {
+	// Path is the file in the repository. Defaults to the path of the workload.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Path string `json:"path,omitempty"`
+
+	// HelmValuePath is the path within the Helm values to the list of metrics of
+	// the HorizontalPodAutoscaler, or of triggers of the ScaledObject, such as
+	// "autoscaling.metrics". It is written like writeBack.helmValuePath. Without
+	// it, the file at Path has the manifest of the autoscaler.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	HelmValuePath string `json:"helmValuePath,omitempty"`
 }
 
 // ContainerValuePath says where Helm values have the resources of a container.
@@ -377,6 +401,11 @@ type TailoringSpec struct {
 	// this workload, field by field.
 	// +optional
 	RecommendationPolicy *RecommendationPolicy `json:"recommendationPolicy,omitempty"`
+
+	// Autoscaling controls how the requests of a workload that a
+	// HorizontalPodAutoscaler or KEDA scales on cpu or memory are sized.
+	// +optional
+	Autoscaling *AutoscalingPolicy `json:"autoscaling,omitempty"`
 }
 
 // FitProfileRef references a FitProfile resource.
@@ -687,6 +716,12 @@ type ScalingSummary struct {
 	// +optional
 	Conflicts []ScalingConflict `json:"conflicts,omitempty"`
 
+	// Conversion shows what replacing the cpu and memory Utilization targets
+	// of the autoscaler with fixed values would allow. Unset when no
+	// horizontal autoscaler scales on cpu or memory.
+	// +optional
+	Conversion *TargetConversion `json:"conversion,omitempty"`
+
 	// Reason summarizes the recommendation in a short sentence.
 	Reason string `json:"reason"`
 }
@@ -717,6 +752,12 @@ type TailoringStatus struct {
 	// LastAnalysis contains the results of the most recent analysis.
 	// +optional
 	LastAnalysis *AnalysisResult `json:"lastAnalysis,omitempty"`
+
+	// Policies are the names of the policies that the last analysis used, the
+	// highest priority first. Only a server that analyzes the cluster has policies.
+	// +listType=atomic
+	// +optional
+	Policies []string `json:"policies,omitempty"`
 
 	// ProfileRecommendation is the usage pattern of the workload at the last
 	// analysis and the strategy settings that suit it.

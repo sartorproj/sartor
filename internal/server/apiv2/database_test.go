@@ -17,10 +17,12 @@ limitations under the License.
 package apiv2
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +33,7 @@ import (
 	"github.com/sartorproj/sartor/internal/apikey"
 	"github.com/sartorproj/sartor/internal/database"
 	"github.com/sartorproj/sartor/internal/database/databasetest"
+	"github.com/sartorproj/sartor/internal/history"
 	"github.com/sartorproj/sartor/internal/server/auth"
 )
 
@@ -83,6 +86,7 @@ func TestHistoryInTheDatabase(t *testing.T) {
 		c.get("/changes"+query, &changes)
 		got := numbers(changes.Items)
 		assert.ElementsMatch(t, want, got, query)
+		assert.Equal(t, len(want), changes.Total, query)
 		for i := 1; i < len(changes.Items); i++ {
 			assert.False(t, changes.Items[i].CreatedAt.After(changes.Items[i-1].CreatedAt), query)
 		}
@@ -97,10 +101,123 @@ func TestHistoryInTheDatabase(t *testing.T) {
 				token = "&pageToken=" + *next
 			}
 			c.get("/changes"+query+separator+"pageSize=1"+token, &changes)
+			assert.Equal(t, len(want), changes.Total, "%s, whatever page it is", query)
 			paged = append(paged, numbers(changes.Items)...)
 		}
 		assert.Equal(t, got, paged, query)
 	}
+}
+
+func TestProposedChanges(t *testing.T) {
+	db := databasetest.New(t)
+	c := newTester(t, Options{Database: db}, full())
+	job := history.JobRef{Kind: "analyze", Key: "1/apps/web"}
+	_, err := db.Exec(t.Context(), "INSERT INTO jobs (kind, key) VALUES ($1, $2)", job.Kind, job.Key)
+	require.NoError(t, err)
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	var id string
+	require.NoError(t, db.InTx(t.Context(), func(tx pgx.Tx) error {
+		by := actor.Actor{Kind: actor.APIKey, ID: "key_1", Name: "ci"}
+		id, _, err = history.Propose(t.Context(), tx, job, history.Change{
+			Workload:    history.Workload{Cluster: "east", Namespace: "apps", Group: "apps", Kind: "Deployment", Name: "web"},
+			RequestedBy: &by, TailoringCluster: "east",
+		}, "acme/apps", "sartor/x")
+		return errors.Join(err, history.Postpone(t.Context(), tx, job, history.Wait{Code: history.WaitRateLimit, Message: "later", Until: &until}))
+	}))
+	var before, list ChangeList
+	c.get("/changes", &before)
+	c.get("/changes?phase=all", &list)
+	assert.Equal(t, before.Total+1, list.Total)
+	assert.Equal(t, 1, list.Phases["proposed"])
+	c.get("/changes?phase=proposed&cluster=east", &list)
+	require.Len(t, list.Items, 1)
+	change := list.Items[0]
+	assert.Equal(t, id, change.ID)
+	assert.Equal(t, &ChangeWait{Code: history.WaitRateLimit, Message: "later", Until: &until}, change.WaitingFor)
+	assert.Equal(t, "ci", change.RequestedBy.Name)
+	assert.Nil(t, change.URL)
+	assert.Nil(t, change.Number)
+	assert.Nil(t, change.State)
+	var one ChangeDetail
+	c.get("/changes/"+id, &one)
+	require.Len(t, one.Events, 1)
+	assert.Equal(t, ChangePhase("proposed"), one.Events[0].Phase)
+	c.get("/changes?phase=proposed&since="+time.Now().Add(time.Hour).UTC().Format(time.RFC3339), &list)
+	assert.Zero(t, list.Total)
+	assert.Empty(t, list.Items)
+}
+
+// TestClosedChange has a pull request that is closed, opened again, and closed for good.
+func TestClosedChange(t *testing.T) {
+	db := databasetest.New(t)
+	web := analyzed("web", "apps", "web", "250m")
+	get := func(state string, ignored bool) (one ChangeDetail, phases []ChangePhase) {
+		t.Helper()
+		web.Status.Changes = []autoscalingv1alpha1.ChangeRecord{change(1, state, 1)}
+		web.Status.PRNumber, web.Status.PRUrl, web.Status.Ignored = 1, web.Status.Changes[0].PRUrl, ignored
+		record(t, db, web)
+		c := newTester(t, Options{Database: db}, web)
+		var list ChangeList
+		c.get("/changes", &list)
+		require.Len(t, list.Items, 1)
+		c.get("/changes/"+list.Items[0].ID, &one)
+		for _, e := range one.Events {
+			phases = append(phases, e.Phase)
+			assert.Equal(t, "sartor", e.Actor.Name)
+			assert.WithinRange(t, e.Time, one.CreatedAt, time.Now())
+		}
+		return one, phases
+	}
+	_, phases := get("open", false)
+	assert.Equal(t, []ChangePhase{PhaseOpened}, phases)
+	_, phases = get("closed", false)
+	assert.Equal(t, []ChangePhase{PhaseOpened, PhaseClosed}, phases)
+	_, phases = get("open", false)
+	assert.Equal(t, []ChangePhase{PhaseOpened, PhaseClosed, PhaseOpened}, phases)
+	one, phases := get("closed", true)
+	assert.Equal(t, PhaseIgnored, one.Phase)
+	assert.Equal(t, []ChangePhase{PhaseOpened, PhaseClosed, PhaseOpened, PhaseIgnored}, phases)
+}
+
+// TestChangeOfServer has a change of a server whose pull request a controller in its
+// cluster goes on with.
+func TestChangeOfServer(t *testing.T) {
+	db := databasetest.New(t)
+	web := analyzed("web", "apps", "web", "250m")
+	status := func(id string, changes ...int) {
+		web.Status.Changes = nil
+		for _, number := range changes {
+			web.Status.Changes = append(web.Status.Changes, change(number, "open", number))
+		}
+		web.Status.Changes[0].ID = id
+	}
+	status("chg_1", 1)
+	record(t, db, web)
+	other := web.DeepCopy()
+	other.Name, other.Status.Changes[0].ID = "other", "chg_other"
+	record(t, db, other)
+	other.Status.Changes = nil
+
+	status("", 1, 2)
+	c := newTester(t, Options{Database: db}, web)
+	ids := func() (ids []string) {
+		var list ChangeList
+		c.get("/changes", &list)
+		assert.Equal(t, len(list.Items), list.Total)
+		for _, item := range list.Items {
+			if item.Tailoring.Name == "web" {
+				ids = append(ids, item.ID)
+			}
+		}
+		return ids
+	}
+	before := ids()
+	require.Len(t, before, 2)
+	assert.Contains(t, before, "chg_1")
+	record(t, db, web)
+	assert.Equal(t, before, ids())
+	c = newTester(t, Options{Database: db})
+	assert.Equal(t, before, ids(), "the database has the same")
 }
 
 func TestDatabaseAway(t *testing.T) {

@@ -183,6 +183,11 @@ func TestMiddleware_Roles(t *testing.T) {
 			assert.Equal(t, test.role, body["role"], test.name)
 		}
 	}
+	byCluster := Middleware(Keys{Database: keys, ByCluster: "/mcp"}, seen)
+	for path, want := range map[string]int{"/mcp": http.StatusOK, "/mcp/x": http.StatusForbidden, v1Path: http.StatusForbidden} {
+		status, _ := ask(t, byCluster, http.MethodPost, path, "X-API-Key", limited)
+		assert.Equal(t, want, status, path)
+	}
 	// A proxy can also limit those who need no key.
 	status, _ := ask(t, Middleware(Keys{}, seen), http.MethodPost, sync, maxRoleHeader, "viewer")
 	assert.Equal(t, http.StatusForbidden, status)
@@ -242,6 +247,12 @@ func TestCaller_May(t *testing.T) {
 	assert.False(t, limited.May(Read, in("b")))
 	assert.False(t, limited.May(Read, Object{}), "it isn't only about its clusters")
 	assert.False(t, Caller{Role: apikey.Admin, Clusters: []string{}}.May(Read, in("a")))
+
+	assert.True(t, everywhere.MayInSome(Read))
+	assert.False(t, everywhere.MayInSome(Write))
+	assert.True(t, limited.MayInSome(Write))
+	assert.False(t, limited.MayInSome(Administer))
+	assert.False(t, Caller{Role: apikey.Admin, Clusters: []string{}}.MayInSome(Read))
 	assert.False(t, Caller{}.May(Read, in("a")))
 	assert.False(t, Caller{Role: apikey.Admin}.May(Administer, in("a")), "it needs a key")
 	assert.True(t, Caller{Role: apikey.Admin, Authenticated: true}.May(Administer, Object{}))

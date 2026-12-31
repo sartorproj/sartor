@@ -29,6 +29,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/audit"
@@ -176,6 +177,10 @@ const (
 	ProblemControllerRunning ProblemCode = "controllerRunning"
 	// ProblemControllerUnknown: the agent can't tell whether there is one.
 	ProblemControllerUnknown ProblemCode = "controllerUnknown"
+	// ProblemMetrics: the usage of the cluster can't be read.
+	ProblemMetrics ProblemCode = "metricsUnavailable"
+	// ProblemDatabaseRestored: the database is older than what has happened.
+	ProblemDatabaseRestored ProblemCode = "databaseRestored"
 )
 
 // Problem is something that went wrong with the agent of a cluster.
@@ -188,25 +193,43 @@ type Problem struct {
 	LastAt  time.Time `json:"lastAt"`
 }
 
-const maxNameLength = 253
+const (
+	maxNameLength = 63
+	// maxKnownNameLength is for names that are already in use.
+	maxKnownNameLength = 253
+)
+
+// NameError says that a cluster can't have a name.
+type NameError struct{ message string }
+
+func (e *NameError) Error() string { return e.message }
 
 func event(action audit.Action, cluster string, by actor.Actor, details map[string]any) audit.Event {
 	return audit.Event{Actor: by, Action: action, Object: audit.Object{Type: audit.TypeCluster, Cluster: cluster, Name: cluster}, Details: details}
 }
 
-func checkName(name string) error {
-	if name == "" || len(name) > maxNameLength || strings.TrimSpace(name) != name || strings.ContainsFunc(name, unicode.IsControl) {
-		return fmt.Errorf("a cluster needs a name of at most %d characters, without spaces around it", maxNameLength)
+// checkName returns a *NameError for a name that no new cluster can have. It is in
+// commands, branches, and the text of pull requests.
+func checkName(ctx context.Context, tx pgx.Tx, name string) error {
+	if len(name) <= maxNameLength && len(validation.IsDNS1123Subdomain(name)) == 0 {
+		return nil
 	}
-	return nil
+	// Tailorings can name clusters as the metrics do, and --cluster-name takes
+	// everything. Those clusters must be able to get an agent too.
+	if name != "" && len(name) <= maxKnownNameLength && strings.TrimSpace(name) == name && !strings.ContainsFunc(name, unicode.IsControl) {
+		known := false
+		err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM clusters WHERE name = $1)", name).Scan(&known)
+		if known || err != nil {
+			return err
+		}
+	}
+	return &NameError{fmt.Sprintf("the name of a new cluster has at most %d lower case letters, digits, '-' and '.', "+
+		"and begins and ends with a letter or digit; if the metrics call the cluster something else, set that as its metrics label", maxNameLength)}
 }
 
 // Create makes a cluster known, so that an agent can register it. A cluster that
 // only has history can be created too, and goes on with it.
 func (s *Store) Create(ctx context.Context, name string, by actor.Actor) error {
-	if err := checkName(name); err != nil {
-		return err
-	}
 	return s.db.InTx(ctx, func(tx pgx.Tx) error {
 		created, err := create(ctx, tx, name, by)
 		if err == nil && !created {
@@ -216,7 +239,49 @@ func (s *Store) Create(ctx context.Context, name string, by actor.Actor) error {
 	})
 }
 
+// New is a cluster to add.
+type New struct {
+	Name string
+	// Source is nil for MetricsAuto.
+	Source *MetricsSource
+	// Label is that of the cluster in the central metrics, or "" for its name.
+	Label         string
+	TokenLifetime time.Duration
+}
+
+// Add is Create, SetMetrics and CreateToken in one.
+func (s *Store) Add(ctx context.Context, n New, by actor.Actor) (token string, expires time.Time, err error) {
+	if err := checkLifetime(n.TokenLifetime); err != nil {
+		return "", time.Time{}, err
+	}
+	err = s.db.InTx(ctx, func(tx pgx.Tx) error {
+		created, err := create(ctx, tx, n.Name, by)
+		if err == nil && !created {
+			err = ErrExists
+		}
+		if err == nil && (n.Source != nil || n.Label != "") {
+			err = setMetrics(ctx, tx, n.Name, n.Source, &n.Label, by)
+		}
+		if err != nil {
+			return err
+		}
+		id, err := lockCluster(ctx, tx, n.Name)
+		if err != nil {
+			return err
+		}
+		token, expires, err = createToken(ctx, tx, id, n.Name, by, false, n.TokenLifetime)
+		return err
+	})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return token, expires, nil
+}
+
 func create(ctx context.Context, tx pgx.Tx, name string, by actor.Actor) (created bool, err error) {
+	if err := checkName(ctx, tx, name); err != nil {
+		return false, err
+	}
 	if _, err := tx.Exec(ctx, "INSERT INTO clusters (name) VALUES ($1) ON CONFLICT DO NOTHING", name); err != nil {
 		return false, err
 	}
@@ -229,9 +294,9 @@ func create(ctx context.Context, tx pgx.Tx, name string, by actor.Actor) (create
 
 // problemsShown is how long a problem is shown after it was last seen. Agents
 // that take the connection from each other are seen again within minutes. Those
-// about a controller are removed when they are over.
+// that last are removed when they are over.
 const problemsShown = `CASE WHEN code = 'duplicateAgents' THEN interval '1 hour'
-	WHEN code IN ('controllerRunning', 'controllerUnknown') THEN interval '100 years' ELSE interval '7 days' END`
+	WHEN code IN ('controllerRunning', 'controllerUnknown', 'metricsUnavailable', 'databaseRestored') THEN interval '100 years' ELSE interval '7 days' END`
 
 // List returns the clusters that have, or will have, an agent, by name.
 func (s *Store) List(ctx context.Context) (list []Cluster, err error) {

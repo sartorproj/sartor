@@ -50,6 +50,7 @@ import (
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	"github.com/sartorproj/sartor/internal/agent/collect"
+	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/nodes"
 	nodescollect "github.com/sartorproj/sartor/internal/nodes/collect"
 	"github.com/sartorproj/sartor/internal/pki"
@@ -104,6 +105,12 @@ func TestFlags(t *testing.T) {
 	assert.NotNil(t, o.OuterCAs)
 	assert.True(t, o.OOMPatching)
 
+	clickhouse := filepath.Join(dir, "clickhouse.yaml")
+	require.NoError(t, os.WriteFile(clickhouse, []byte("url: http://clickhouse:8123"), 0o600))
+	o, err = parse(t, server, "--clickhouse-config="+clickhouse, "--clickhouse-credentials-dir="+dir).options()
+	require.NoError(t, err)
+	assert.Equal(t, agentlink.CapabilityClickHouse, o.Queries.Capability())
+
 	for name, tt := range map[string]struct {
 		args []string
 		want string
@@ -116,6 +123,11 @@ func TestFlags(t *testing.T) {
 		"no identity":         {[]string{server, "--identity-secret="}, "--identity-secret is empty"},
 		"target kinds":        {[]string{server, "--" + targetkind.ConfigFlag + "=" + broken}, "--" + targetkind.ConfigFlag},
 		"prometheus":          {[]string{server, "--prometheus-url=prometheus:9090"}, "--prometheus-url: "},
+		"clickhouse":          {[]string{server, "--clickhouse-config=" + broken}, "--clickhouse-config: "},
+		"both": {
+			[]string{server, "--clickhouse-config=" + clickhouse, "--prometheus-url=http://prometheus:9090"},
+			"can't both be set",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := parse(t, tt.args...).options()

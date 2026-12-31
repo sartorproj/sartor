@@ -191,7 +191,7 @@ type Enforced struct {
 // request or break maxLimitRequestRatio, and the limit to request ratio
 // within maxLimitRequestRatio. A nil limit means the container sets none.
 // limitFloor is the lowest limit the container needs (a runtime memory cap
-// plus overhead, or its observed peak): to keep the ratio, the request is
+// plus overhead, its observed peak, or room above a scaling target): to keep the ratio, the request is
 // raised rather than the limit lowered below it. A nil request is left
 // alone.
 func EnforceLimitRange(request, limit *resource.Quantity, b Bounds, limitFloor *resource.Quantity) Enforced {
@@ -233,8 +233,8 @@ func EnforceLimitRange(request, limit *resource.Quantity, b Bounds, limitFloor *
 		adjust(true, b.Max, "limitRangeMax", "Lowered to the LimitRange maximum", "max", b.Max)
 		if limitFloor != nil && limitFloor.Cmp(*b.Max) > 0 {
 			out.Warnings = append(out.Warnings, fmt.Sprintf(
-				"The LimitRange maximum %s %s (%s) is below the %s limit the container needs (%s): it can be OOM-killed; lower its runtime memory cap or raise the maximum",
-				res, quantityText(b.Max), names, res, quantityText(limitFloor)))
+				"The LimitRange maximum %s %s (%s) is below the %s limit the container needs (%s): %s",
+				res, quantityText(b.Max), names, res, quantityText(limitFloor), belowFloor(res)))
 		}
 	}
 	if out.Limit.Cmp(*out.Request) < 0 {
@@ -316,8 +316,23 @@ func (out *Enforced) fixRatio(res string, b Bounds, limitFloor *resource.Quantit
 	}
 	adjust(true, lowered, "limitRangeRatio", "Lowered to keep the limit within "+label+" of the request", "maxLimitRequestRatio", b.MaxLimitRequestRatio)
 	out.Warnings = append(out.Warnings, fmt.Sprintf(
-		"The %s limit was lowered to %s, below what the container needs (%s), because %s and the LimitRange maximum leave no room; it can be OOM-killed",
-		res, quantityText(lowered), quantityText(limitFloor), label))
+		"The %s limit was lowered to %s, below what the container needs (%s), because %s and the LimitRange maximum leave no room; it can be %s",
+		res, quantityText(lowered), quantityText(limitFloor), label, outcomeOf(res)))
+}
+
+// outcomeOf names what a limit that is too low does to a container.
+func outcomeOf(res string) string {
+	if res == ResourceCPU {
+		return "throttled"
+	}
+	return "OOM-killed"
+}
+
+func belowFloor(res string) string {
+	if res == ResourceCPU {
+		return "it can be throttled before its autoscaler adds pods; raise the maximum"
+	}
+	return "it can be OOM-killed; lower its runtime memory cap or raise the maximum"
 }
 
 func ratio(limit, request *resource.Quantity) float64 {

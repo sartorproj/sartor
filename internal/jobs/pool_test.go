@@ -149,3 +149,23 @@ func TestPool_DatabaseAway(t *testing.T) {
 	require.Eventually(t, func() bool { _, failures, leased := jobRow(t, db); return failures == 1 && !leased },
 		10*time.Second, 5*time.Millisecond)
 }
+
+// TestRunner_StopWhileTaking has servers that stop at any moment while they take a job.
+// The next one doesn't have to wait until its lease ends.
+func TestRunner_StopWhileTaking(t *testing.T) {
+	db := databasetest.New(t)
+	ids := addJobs(t, db, 1, 1)
+	p := Pool{
+		Workers: 1, PerCluster: 1, Poll: time.Millisecond, Clusters: func(context.Context) ([]int64, error) { return ids, nil },
+		Kind: Kind{Name: "test", Timeout: time.Minute, Run: func(ctx context.Context, _ *Lease) error { return ctx.Err() }},
+	}
+	for i := range 400 {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Duration(i%200)*20*time.Microsecond, cancel)
+		NewRunner(db, logr.Discard()).RunPool(ctx, p)
+		left := 0
+		require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&left) },
+			"SELECT count(*) FROM jobs WHERE leased_until IS NOT NULL"))
+		require.Zero(t, left, "attempt %d", i)
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -286,18 +287,36 @@ func (s *PercentileStrategy) applyGradualChange(recommended, current *resource.Q
 
 	changePercent := ((recommendedValue - currentValue) / currentValue) * 100
 
+	const (
+		mib        = 1 << 20
+		floatSlack = 1e-6
+	)
 	if changePercent > maxChangePercent {
 		cappedValue := currentValue * (1 + maxChangePercent/100)
+		var out *resource.Quantity
 		if recommended.Format == resource.DecimalSI {
-			return resource.NewMilliQuantity(int64(cappedValue*1000), resource.DecimalSI)
+			out = resource.NewMilliQuantity(int64(math.Max(0, math.Floor(cappedValue*1000+floatSlack))), resource.DecimalSI)
+		} else {
+			out = resource.NewQuantity(int64(math.Max(0, math.Floor(cappedValue/mib+floatSlack)))*mib, resource.BinarySI)
 		}
-		return resource.NewQuantity(int64(cappedValue), resource.BinarySI)
+		if out.Cmp(*current) < 0 {
+			m := current.DeepCopy()
+			return &m
+		}
+		return out
 	} else if changePercent < -maxChangePercent {
 		cappedValue := currentValue * (1 - maxChangePercent/100)
+		var out *resource.Quantity
 		if recommended.Format == resource.DecimalSI {
-			return resource.NewMilliQuantity(int64(cappedValue*1000), resource.DecimalSI)
+			out = resource.NewMilliQuantity(int64(math.Max(0, math.Ceil(cappedValue*1000-floatSlack))), resource.DecimalSI)
+		} else {
+			out = resource.NewQuantity(int64(math.Max(0, math.Ceil(cappedValue/mib-floatSlack)))*mib, resource.BinarySI)
 		}
-		return resource.NewQuantity(int64(cappedValue), resource.BinarySI)
+		if out.Cmp(*current) > 0 {
+			m := current.DeepCopy()
+			return &m
+		}
+		return out
 	}
 
 	return recommended

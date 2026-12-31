@@ -359,10 +359,10 @@ func TestPullRequestReconciler_PauseChecksBounds(t *testing.T) {
 		"far away":        {now.Add(48 * time.Hour), time.Hour},
 		"in a few second": {now.Add(3 * time.Second), time.Minute},
 	} {
-		assert.Equal(t, tt.want, r.pauseChecks(tt.resetAt).Sub(now), name)
+		assert.Equal(t, tt.want, r.tracker().PauseUntil(tt.resetAt).Sub(now), name)
 	}
 	r.CheckInterval = 3 * time.Hour
-	assert.Equal(t, 3*time.Hour, r.slowInterval(), "closed pull requests are never checked more often than open ones")
+	assert.Equal(t, 3*time.Hour, r.tracker().SlowInterval(), "closed pull requests are never checked more often than open ones")
 }
 
 // TestPullRequestReconciler_ConcurrentWrites changes the Tailoring between the

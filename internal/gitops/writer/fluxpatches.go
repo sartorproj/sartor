@@ -153,17 +153,25 @@ type fluxPatch struct {
 	changed bool
 }
 
-func findFluxPatches(f *yamlFile, flux FluxKustomization, target ManifestTarget) (*fluxPatches, error) {
+func newFluxPatches(f *yamlFile, flux FluxKustomization, target ManifestTarget, group string) (*fluxPatches, error) {
 	doc, err := findFluxObject(f, kindKustomization, groupKustomization, flux.Name, flux.Namespace)
 	if err != nil {
 		return nil, err
 	}
-	p := &fluxPatches{
+	return &fluxPatches{
 		placeEditor: placeEditor{file: f, root: doc, shared: sharedNodes(doc)},
-		doc:         doc, flux: flux, target: target, group: groupApps,
-	}
+		doc:         doc, flux: flux, target: target, group: group,
+	}, nil
+}
+
+func findFluxPatches(f *yamlFile, flux FluxKustomization, target ManifestTarget) (*fluxPatches, error) {
+	group := groupApps
 	if target.Definition != nil {
-		p.group = target.Definition.Group
+		group = target.Definition.Group
+	}
+	p, err := newFluxPatches(f, flux, target, group)
+	if err != nil {
+		return nil, err
 	}
 	switch {
 	case p.group == groupBatch && target.Kind == "CronJob":
@@ -372,10 +380,15 @@ func (p *fluxPatches) container(u ResourceUpdate) targetkind.Place {
 	return slices.Concat(p.podSpec, fieldPlace(list), targetkind.Place{{Item: true, Name: u.ContainerName}})
 }
 
+// checkText refuses a patch whose text other places of the file use too.
+func (p *fluxPatches) checkText(patch *fluxPatch) error {
+	_, err := p.at(slices.Concat(fieldPlace("spec", "patches"), targetkind.Place{{Item: true, Index: patch.index}}, fieldPlace("patch")))
+	return err
+}
+
 // change writes an update to a patch and returns what it wrote.
 func (p *fluxPatches) change(patch *fluxPatch, u ResourceUpdate) (ResourceUpdate, error) {
-	at := slices.Concat(fieldPlace("spec", "patches"), targetkind.Place{{Item: true, Index: patch.index}}, fieldPlace("patch"))
-	if _, err := p.at(at); err != nil {
+	if err := p.checkText(patch); err != nil {
 		return u, err
 	}
 	patch.changed = true
@@ -566,7 +579,7 @@ func jsonOps(list *yaml.Node) []jsonOp {
 	return out
 }
 
-func (o jsonOp) value() *yaml.Node { return findKey(o.node, "value") }
+func (o jsonOp) value() *yaml.Node { return findKey(o.node, valueKey) }
 
 // sets reports whether the operation writes its value to its path.
 func (o jsonOp) sets() bool { return (o.op == "add" || o.op == jsonPatchOpReplace) && o.value() != nil }
@@ -660,7 +673,7 @@ func (p *fluxPatches) changeJSON(patch *fluxPatch, u ResourceUpdate) error {
 			return fmt.Errorf("it has no operation for %s.%s", section, key)
 		}
 		e := placeEditor{file: patch.inner, root: op.node, shared: sharedNodes(patch.inner.docs[0])}
-		at := append([]string{"value"}, rest...)
+		at := append([]string{valueKey}, rest...)
 		last := len(at) - 1
 		return e.setLeaf(fieldPlace(at[:last]...), at[last], q)
 	})

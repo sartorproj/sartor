@@ -19,6 +19,7 @@ package clusters
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -54,8 +55,7 @@ type Metrics struct {
 	// Label is the value of the cluster label in the central metrics; empty for
 	// the name of the cluster.
 	Label string
-	// CheckedAt is when the backend was last asked through the agent, and Error
-	// what went wrong.
+	// CheckedAt is when the backend was last asked, and Error what went wrong.
 	CheckedAt *time.Time
 	Error     string
 }
@@ -65,10 +65,14 @@ func MetricsOf(source MetricsSource, capabilities []string) MetricsSource {
 	if source != MetricsAuto {
 		return source
 	}
-	if slices.Contains(capabilities, agentlink.CapabilityPromQL) {
+	if canQuery(capabilities) {
 		return MetricsAgent
 	}
 	return MetricsCentral
+}
+
+func canQuery(capabilities []string) bool {
+	return slices.Contains(capabilities, agentlink.CapabilityPromQL) || slices.Contains(capabilities, agentlink.CapabilityClickHouse)
 }
 
 // Place is what an analysis has to know about a cluster with an agent.
@@ -81,11 +85,20 @@ type Place struct {
 	Source MetricsSource
 	// CanQuery tells whether the agent can ask a metrics backend.
 	CanQuery bool
+	// ClickHouse is true when that backend is a ClickHouse, and not a Prometheus.
+	ClickHouse bool
 	// Complete is true when everything there is in the cluster was sent once, and
 	// Connected when the agent keeps it up to date now.
 	Complete, Connected bool
 	// Controller is true while a controller in the cluster analyzes its Tailorings.
 	Controller bool
+	// Leftover is true when the agent sends everything that a controller has left,
+	// and LeftoverUnread when it usually does, but can't at the moment.
+	Leftover, LeftoverUnread bool
+	// HadController is true when a controller was in the cluster before.
+	HadController bool
+	// CanMark tells whether the agent keeps marks, see Store.NewMark.
+	CanMark bool
 }
 
 // Places returns the clusters whose agents have registered.
@@ -93,16 +106,25 @@ func (s *Store) Places(ctx context.Context) (list []Place, err error) {
 	err = s.db.Query(ctx, func(rows pgx.Rows) error {
 		var p Place
 		var capabilities []string
-		err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Source, &capabilities, &p.Complete, &p.Connected, &p.Controller)
-		p.CanQuery = slices.Contains(capabilities, agentlink.CapabilityPromQL)
+		err := rows.Scan(&p.ID, &p.Name, &p.Label, &p.Source, &capabilities, &p.Complete, &p.Connected, &p.Controller,
+			&p.Leftover, &p.LeftoverUnread, &p.HadController)
+		p.CanMark = slices.Contains(capabilities, agentlink.CapabilityMark)
+		p.CanQuery, p.ClickHouse = canQuery(capabilities), slices.Contains(capabilities, agentlink.CapabilityClickHouse)
 		p.Source = MetricsOf(p.Source, capabilities)
 		list = append(list, p)
 		return err
 	}, `SELECT c.id, c.name, COALESCE(NULLIF(a.metrics_label, ''), c.name), a.metrics_source, a.capabilities, a.snapshot_at IS NOT NULL,
 			a.closed_at IS NULL AND COALESCE(a.last_seen_at > now() - $1::interval, false),
-			EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND p.code = $2)
-		FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL ORDER BY c.id`, seenWithin, ProblemControllerRunning)
+			EXISTS (SELECT FROM agent_problems p WHERE p.cluster_id = a.cluster_id AND p.code = $2),
+			a.collectors @? $3::jsonpath, a.collectors @? $4::jsonpath, a.had_controller
+		FROM agents a JOIN clusters c ON c.id = a.cluster_id WHERE a.registered_at IS NOT NULL ORDER BY c.id`, seenWithin, ProblemControllerRunning,
+		leftover(`@.state == "active" && !exists(@.omitted)`), leftover(`@.state == "failed"`))
 	return list, err
+}
+
+// leftover finds the collector of what controllers have left, if it is like that.
+func leftover(like string) string {
+	return fmt.Sprintf(`$[*] ? (@.kind == %q && %s)`, agentlink.KindTailoringStatus, like)
 }
 
 // SetMetrics changes where the usage of a cluster is read from. A nil value stays
@@ -111,27 +133,56 @@ func (s *Store) SetMetrics(ctx context.Context, name string, source *MetricsSour
 	if source != nil && !source.Valid() {
 		return errors.New("the metrics source must be auto, agent or central")
 	}
-	return s.db.InTx(ctx, func(tx pgx.Tx) error {
-		var newSource, newLabel string
-		err := tx.QueryRow(ctx, `UPDATE agents SET metrics_source = COALESCE($2, metrics_source), metrics_label = COALESCE($3, metrics_label)
-			FROM clusters c WHERE c.id = cluster_id AND c.name = $1 RETURNING metrics_source, metrics_label`, name, source, label).
-			Scan(&newSource, &newLabel)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrUnknown
-		}
-		if err != nil {
-			return err
-		}
-		return audit.Record(ctx, tx, event(audit.ClusterUpdate, name, by, map[string]any{
-			"metricsSource": newSource, "metricsLabel": newLabel,
-		}))
-	})
+	return s.db.InTx(ctx, func(tx pgx.Tx) error { return setMetrics(ctx, tx, name, source, label, by) })
 }
 
-// SetMetricsCheck records whether the agent of a cluster reaches its metrics
-// backend. problem is empty if it does.
-func (s *Store) SetMetricsCheck(ctx context.Context, name, problem string) error {
-	_, err := s.db.Exec(ctx, `UPDATE agents SET metrics_checked_at = now(), metrics_error = $2
-		FROM clusters c WHERE c.id = cluster_id AND c.name = $1`, name, problem)
-	return err
+func setMetrics(ctx context.Context, tx pgx.Tx, name string, source *MetricsSource, label *string, by actor.Actor) error {
+	var id int64
+	var newSource, newLabel string
+	err := tx.QueryRow(ctx, `UPDATE agents SET metrics_source = COALESCE($2, metrics_source), metrics_label = COALESCE($3, metrics_label),
+			metrics_checked_at = NULL, metrics_error = ''
+		FROM clusters c WHERE c.id = cluster_id AND c.name = $1 RETURNING cluster_id, metrics_source, metrics_label`, name, source, label).
+		Scan(&id, &newSource, &newLabel)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnknown
+	}
+	if err != nil {
+		return err
+	}
+	// What was found out about the last source doesn't count for this one.
+	if err := setState(ctx, tx, id, ProblemMetrics, ""); err != nil {
+		return err
+	}
+	return audit.Record(ctx, tx, event(audit.ClusterUpdate, name, by, map[string]any{
+		"metricsSource": newSource, "metricsLabel": newLabel,
+	}))
+}
+
+// The times between two checks of central metrics.
+const (
+	checkCentral      = 10 * time.Minute
+	checkCentralAgain = time.Minute
+)
+
+// ClaimMetricsCheck tells whether the central metrics of a cluster have to be
+// checked, and keeps other servers from doing it too.
+func (s *Store) ClaimMetricsCheck(ctx context.Context, cluster int64) (bool, error) {
+	claimed, err := s.db.Exec(ctx, `UPDATE agents SET metrics_checked_at = now() WHERE cluster_id = $1 AND (metrics_checked_at IS NULL
+		OR metrics_checked_at <= now() - CASE WHEN metrics_error = '' THEN $2::interval ELSE $3::interval END)`, cluster, checkCentral, checkCentralAgain)
+	return claimed > 0, err
+}
+
+// SetMetricsCheck records whether the usage of a cluster can be read. problem is
+// empty if it can.
+func (s *Store) SetMetricsCheck(ctx context.Context, cluster int64, problem string) error {
+	return s.db.InTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "UPDATE agents SET metrics_checked_at = now(), metrics_error = $2 WHERE cluster_id = $1", cluster, problem)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if problem != "" {
+			problem = "The usage of the workloads can't be read, so there are no new recommendations: " + problem
+		}
+		return setState(ctx, tx, cluster, ProblemMetrics, problem)
+	})
 }

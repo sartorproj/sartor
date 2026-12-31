@@ -198,7 +198,8 @@ func hasSignificantChange(current, recommended *resource.Quantity, minChangePerc
 	}
 
 	changePercent := ((recommendedValue - currentValue) / currentValue) * 100
-	return abs(changePercent) >= float64(minChangePercent)
+	// A change of exactly minChangePercent counts; the slack absorbs float error such as 19.999999999999996 for 250m to 300m.
+	return abs(changePercent)+1e-9 >= float64(minChangePercent)
 }
 
 func abs(x float64) float64 {

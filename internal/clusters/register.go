@@ -385,6 +385,8 @@ type SessionStart struct {
 	Version           string
 	KubernetesVersion string
 	Capabilities      []string
+	// Mark is what the agent was last given to keep, or empty.
+	Mark string
 
 	// Server identifies this server, and ServerVersion is its version.
 	Server        string
@@ -487,6 +489,9 @@ func open(ctx context.Context, tx pgx.Tx, start SessionStart) (Session, error) {
 		}
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM agent_problems WHERE cluster_id = $1 AND code = $2", session.cluster, ProblemAgentTooOld); err != nil {
+		return Session{}, err
+	}
+	if err := checkMark(ctx, tx, session.cluster, start.Mark); err != nil {
 		return Session{}, err
 	}
 	err = tx.QueryRow(ctx, `UPDATE agents SET session = nextval('agent_sessions'), server = $2, instance = $3, transport = $4, version = $5,

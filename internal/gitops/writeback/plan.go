@@ -38,10 +38,14 @@ type Guard struct {
 	// MaxChangePercent caps the relative change of every value versus the live
 	// workload. Zero, or values >= 100, disable the cap, matching the percentile strategy.
 	MaxChangePercent float64
-	MinCPU           *resource.Quantity
-	MaxCPU           *resource.Quantity
-	MinMemory        *resource.Quantity
-	MaxMemory        *resource.Quantity
+	// DefaultLimit is set when nobody chose MaxChangePercent for this workload.
+	// It then doesn't limit how far the resources in NoShrink are raised, and the
+	// plan notes each value it limits.
+	DefaultLimit bool
+	MinCPU       *resource.Quantity
+	MaxCPU       *resource.Quantity
+	MinMemory    *resource.Quantity
+	MaxMemory    *resource.Quantity
 	// LimitRange holds the namespace's LimitRange constraints; the written
 	// values must pass LimitRanger admission.
 	LimitRange *autoscalingv1alpha1.LimitRangeConstraints
@@ -53,6 +57,8 @@ type Guard struct {
 	NoShrink map[string]NoShrink
 	// Hold keeps values from being lowered; nil allows it.
 	Hold *Hold
+
+	raiseFreely bool
 }
 
 // NoShrink says per resource why the values of a container must not be
@@ -132,19 +138,22 @@ func BuildPlan(
 		cur := &writer.ResourceValues{CPU: reqCPU(current.Requests), Memory: reqMemory(current.Requests)}
 		curLimits := &writer.ResourceValues{CPU: reqCPU(current.Limits), Memory: reqMemory(current.Limits)}
 
-		requests.CPU = guard.value(reqCPU(rec.Recommended.Requests), cur.CPU, guard.MinCPU, guard.MaxCPU, cpuUnits)
-		requests.Memory = guard.value(reqMemory(rec.Recommended.Requests), cur.Memory, guard.MinMemory, guard.MaxMemory, memoryUnits)
+		keep, notes := guard.NoShrink[rec.Name], map[string][]string{}
+		cpuGuard, memoryGuard := guard, guard
+		cpuGuard.raiseFreely = guard.DefaultLimit && keep.CPU != ""
+		memoryGuard.raiseFreely = guard.DefaultLimit && keep.Memory != ""
+		requests.CPU = cpuGuard.value(reqCPU(rec.Recommended.Requests), cur.CPU, guard.MinCPU, guard.MaxCPU, cpuUnits)
+		requests.Memory = memoryGuard.value(reqMemory(rec.Recommended.Requests), cur.Memory, guard.MinMemory, guard.MaxMemory, memoryUnits)
 		if curLimits.CPU != nil {
-			limits.CPU = guard.value(reqCPU(rec.Recommended.Limits), curLimits.CPU, guard.MinCPU, guard.MaxCPU, cpuUnits)
+			limits.CPU = cpuGuard.value(reqCPU(rec.Recommended.Limits), curLimits.CPU, guard.MinCPU, guard.MaxCPU, cpuUnits)
 		}
 		floor := guard.MemoryLimitFloors[rec.Name]
 		if curLimits.Memory != nil {
-			limits.Memory = guard.value(reqMemory(rec.Recommended.Limits), curLimits.Memory, guard.MinMemory, maxOf(guard.MaxMemory, floor), memoryUnits)
+			limits.Memory = memoryGuard.value(reqMemory(rec.Recommended.Limits), curLimits.Memory, guard.MinMemory, maxOf(guard.MaxMemory, floor), memoryUnits)
 		}
 
 		keepRequestBelowLimit(requests.CPU, &limits.CPU, curLimits.CPU)
 		keepRequestBelowLimit(requests.Memory, &limits.Memory, curLimits.Memory)
-		keep, notes := guard.NoShrink[rec.Name], map[string][]string{}
 		if guard.LimitRange != nil {
 			if keep.Memory != "" && curLimits.Memory != nil && (floor == nil || curLimits.Memory.Cmp(*floor) > 0) {
 				floor = curLimits.Memory
@@ -164,7 +173,8 @@ func BuildPlan(
 				continue
 			}
 		}
-		if n := slices.Concat(notes[policy.ResourceCPU], notes[policy.ResourceMemory]); len(n) > 0 {
+		if n := slices.Concat(notes[policy.ResourceCPU], notes[policy.ResourceMemory],
+			guard.limited(rec.Recommended, requests, limits, cur, curLimits)); len(n) > 0 {
 			plan.Notes[rec.Name] = n
 		}
 		if why := keep.violatedBy(requests, limits, cur, curLimits); why != "" {
@@ -200,10 +210,10 @@ func (h *Hold) apply(container string, requests, limits, liveRequests, liveLimit
 		value      **resource.Quantity
 		live, open *resource.Quantity
 	}{
-		{policy.ResourceCPU, "cpu request", &requests.CPU, liveRequests.CPU, openRequests.CPU},
-		{policy.ResourceCPU, "cpu limit", &limits.CPU, liveLimits.CPU, openLimits.CPU},
-		{policy.ResourceMemory, "memory request", &requests.Memory, liveRequests.Memory, openRequests.Memory},
-		{policy.ResourceMemory, "memory limit", &limits.Memory, liveLimits.Memory, openLimits.Memory},
+		{policy.ResourceCPU, whatCPURequest, &requests.CPU, liveRequests.CPU, openRequests.CPU},
+		{policy.ResourceCPU, whatCPULimit, &limits.CPU, liveLimits.CPU, openLimits.CPU},
+		{policy.ResourceMemory, whatMemoryRequest, &requests.Memory, liveRequests.Memory, openRequests.Memory},
+		{policy.ResourceMemory, whatMemoryLimit, &limits.Memory, liveLimits.Memory, openLimits.Memory},
 	} {
 		if *v.value == nil || v.live == nil || (*v.value).Cmp(*v.live) >= 0 {
 			continue
@@ -254,7 +264,7 @@ func (h *Hold) worthWriting(requests, limits, liveRequests, liveLimits *writer.R
 			return true
 		default:
 			l := live.AsApproximateFloat64()
-			if c := math.Abs(value.AsApproximateFloat64()-l) / l * 100; c > 0 && c >= float64(h.MinChangePercent) {
+			if c := math.Abs(value.AsApproximateFloat64()-l) / l * 100; c > 0 && c+1e-9 >= float64(h.MinChangePercent) {
 				return true
 			}
 		}
@@ -268,10 +278,10 @@ func (n NoShrink) violatedBy(requests, limits, liveRequests, liveLimits *writer.
 		what, why   string
 		value, live *resource.Quantity
 	}{
-		{"cpu request", n.CPU, requests.CPU, liveRequests.CPU},
-		{"cpu limit", n.CPU, limits.CPU, liveLimits.CPU},
-		{"memory request", n.Memory, requests.Memory, liveRequests.Memory},
-		{"memory limit", n.Memory, limits.Memory, liveLimits.Memory},
+		{whatCPURequest, n.CPU, requests.CPU, liveRequests.CPU},
+		{whatCPULimit, n.CPU, limits.CPU, liveLimits.CPU},
+		{whatMemoryRequest, n.Memory, requests.Memory, liveRequests.Memory},
+		{whatMemoryLimit, n.Memory, limits.Memory, liveLimits.Memory},
 	} {
 		if v.why != "" && v.value != nil && v.live != nil && v.value.Cmp(*v.live) < 0 {
 			return fmt.Sprintf("a safety rail or LimitRange would lower the %s from %s to %s, but %s",
@@ -287,9 +297,11 @@ type units struct {
 	quantity func(n int64) *resource.Quantity
 }
 
+const mib = 1 << 20
+
 var (
 	cpuUnits    = units{perValue: 1000, quantity: func(n int64) *resource.Quantity { return resource.NewMilliQuantity(n, resource.DecimalSI) }}
-	memoryUnits = units{perValue: 1, quantity: func(n int64) *resource.Quantity { return resource.NewQuantity(n, resource.BinarySI) }}
+	memoryUnits = units{perValue: 1.0 / mib, quantity: func(n int64) *resource.Quantity { return resource.NewQuantity(n*mib, resource.BinarySI) }}
 )
 
 // floatSlack absorbs float error such as 0.1*1.5 = 0.15000000000000002.
@@ -303,19 +315,79 @@ func (u units) floor(v float64) *resource.Quantity {
 	return u.quantity(int64(math.Max(0, math.Floor(v*u.perValue+floatSlack))))
 }
 
+// The values of a container in notes.
+const (
+	whatCPURequest    = "cpu request"
+	whatCPULimit      = "cpu limit"
+	whatMemoryRequest = "memory request"
+	whatMemoryLimit   = "memory limit"
+)
+
+// StoppedRaise reports whether MaxChangePercent is why the memory request was only
+// raised from before to written.
+func (g Guard) StoppedRaise(before, written *autoscalingv1alpha1.ResourceValues) bool {
+	from, to := reqMemory(before), reqMemory(written)
+	return from != nil && to != nil && g.MaxChangePercent > 0 && g.MaxChangePercent < 100 && to.Cmp(*from) > 0 &&
+		to.Cmp(*memoryUnits.floor(from.AsApproximateFloat64() * (1 + g.MaxChangePercent/100))) == 0
+}
+
+// limited describes the values that the default limit keeps from reaching the
+// recommendation in one step.
+func (g Guard) limited(recommended autoscalingv1alpha1.ResourceRequirements, requests, limits, live, liveLimits *writer.ResourceValues) (out []string) {
+	if !g.DefaultLimit || g.MaxChangePercent <= 0 || g.MaxChangePercent >= 100 {
+		return nil
+	}
+	for _, v := range []struct {
+		what                string
+		units               units
+		want, written, live *resource.Quantity
+	}{
+		{what: whatCPURequest, units: cpuUnits, want: reqCPU(recommended.Requests), written: requests.CPU, live: live.CPU},
+		{what: whatCPULimit, units: cpuUnits, want: reqCPU(recommended.Limits), written: limits.CPU, live: liveLimits.CPU},
+		{what: whatMemoryRequest, units: memoryUnits, want: reqMemory(recommended.Requests), written: requests.Memory, live: live.Memory},
+		{what: whatMemoryLimit, units: memoryUnits, want: reqMemory(recommended.Limits), written: limits.Memory, live: liveLimits.Memory},
+	} {
+		if v.want == nil || v.written == nil || v.live == nil || v.live.IsZero() {
+			continue
+		}
+		cur := v.live.AsApproximateFloat64()
+		down := v.want.Cmp(*v.written) < 0 && v.written.Cmp(*v.units.ceil(cur * (1 - g.MaxChangePercent/100))) == 0
+		up := v.want.Cmp(*v.written) > 0 && v.written.Cmp(*v.units.floor(cur * (1 + g.MaxChangePercent/100))) == 0
+		if down || up {
+			out = append(out, fmt.Sprintf("%s: %s and not %s yet, because one change moves it by at most %g%%. Later ones continue from there",
+				v.what, v.written, v.want, g.MaxChangePercent))
+		}
+	}
+	return out
+}
+
 func (g Guard) value(recommended, current, minRail, maxRail *resource.Quantity, u units) *resource.Quantity {
 	if recommended == nil {
 		return nil
 	}
-	q := u.ceil(recommended.AsApproximateFloat64())
+	var q *resource.Quantity
+	if recommended.Format == resource.DecimalSI {
+		q = cpuUnits.ceil(recommended.AsApproximateFloat64())
+	} else {
+		m := recommended.DeepCopy()
+		q = &m
+	}
 
 	// Bounds are computed in whole units so that rounding can never exceed the cap.
 	if current != nil && !current.IsZero() && g.MaxChangePercent > 0 && g.MaxChangePercent < 100 {
 		cur := current.AsApproximateFloat64()
-		if upper := u.floor(cur * (1 + g.MaxChangePercent/100)); q.Cmp(*upper) > 0 {
+		if upper := u.floor(cur * (1 + g.MaxChangePercent/100)); !g.raiseFreely && q.Cmp(*current) > 0 && q.Cmp(*upper) > 0 {
+			if upper.Cmp(*current) < 0 {
+				m := current.DeepCopy()
+				upper = &m
+			}
 			q = upper
 		}
-		if lower := u.ceil(cur * (1 - g.MaxChangePercent/100)); q.Cmp(*lower) < 0 {
+		if lower := u.ceil(cur * (1 - g.MaxChangePercent/100)); q.Cmp(*current) < 0 && q.Cmp(*lower) < 0 {
+			if lower.Cmp(*current) > 0 {
+				m := current.DeepCopy()
+				lower = &m
+			}
 			q = lower
 		}
 	}

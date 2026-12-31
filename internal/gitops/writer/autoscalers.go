@@ -484,7 +484,7 @@ func adjustScaledObject(f *yamlFile, spec *yaml.Node, name string, before, after
 			note.Details = append(note.Details, label+": the requests are sized for this Utilization target, left unchanged")
 			continue
 		}
-		valueNode := findKey(meta, "value")
+		valueNode := findKey(meta, valueKey)
 		value, err := strconv.ParseFloat(strings.TrimSpace(scalarValue(valueNode)), 64)
 		if err != nil || value <= 0 {
 			untracked++
@@ -506,7 +506,7 @@ func adjustScaledObject(f *yamlFile, spec *yaml.Node, name string, before, after
 		if newValue == oldValue {
 			continue
 		}
-		f.setScalar(meta, "value", newValue)
+		f.setScalar(meta, valueKey, newValue)
 		note.Adjusted = true
 		note.Details = append(note.Details, fmt.Sprintf("%s: Utilization %s%% -> %s%%", label, oldValue, newValue))
 	}

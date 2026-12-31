@@ -555,7 +555,7 @@ func (b *builder) selector(
 			requirements, _ = selected.Requirements()
 			more = selected.String()
 		}
-		// The agent can't read namespaces, so it knows nothing but their names.
+		// The collection doesn't read namespaces, so it knows nothing but their names.
 		out.unknown = err != nil || slices.ContainsFunc(requirements, func(r labels.Requirement) bool { return r.Key() != corev1.LabelMetadataName })
 		out.all = err == nil && selected.Empty()
 		if !out.unknown && !out.all {

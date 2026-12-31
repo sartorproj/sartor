@@ -152,7 +152,7 @@ func (h *handler) usageOf(ctx context.Context, found managed) (metrics.Source, s
 		if err != nil {
 			return nil, "", err
 		}
-		if view.OwnHere || store.ClusterOf(found.tailoring) != h.Cluster {
+		if view.OwnHere || store.WithoutTailoring(found.tailoring) || store.ClusterOf(found.tailoring) != h.Cluster {
 			atelier, err := h.Service.Atelier(ctx)
 			if err != nil {
 				return nil, "", err

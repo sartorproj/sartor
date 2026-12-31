@@ -20,14 +20,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 	"github.com/sartorproj/sartor/internal/analysis"
+	"github.com/sartorproj/sartor/internal/gitops/writeback"
 	"github.com/sartorproj/sartor/internal/gitops/writer"
 	metricsapi "github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/recommender"
@@ -65,7 +69,7 @@ func (e *Engine) Run(ctx context.Context, t *autoscalingv1alpha1.Tailoring, logg
 	}
 	e.recordAnalysis(ctx, t, c, a, logger)
 
-	d := e.decide(t, c, a)
+	d := e.decide(ctx, t, c, a, logger)
 	if d.git != gitUntouched && e.EnableGitWriteBack {
 		if same, err := e.Store.Unchanged(ctx, read); err != nil || !same {
 			logger.Info("The Tailoring was changed during the analysis, starting over", "name", t.Name, "namespace", t.Namespace)
@@ -139,6 +143,18 @@ func (e *Engine) collect(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	if t.Spec.WriteBack.IncludeInitContainers {
 		view.IncludeSidecars()
 	}
+	if e.Decide != nil {
+		decided, err := e.Decide(ctx, t, atelier, view.Object)
+		if err != nil {
+			logger.Error(err, "Failed to read the policies")
+			if ctx.Err() != nil {
+				return nil, &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, "the metrics backend took all the time there is for an analysis"}
+			}
+			return nil, &failure{ConditionTypeAnalyzed, "PoliciesUnreadable", fmt.Sprintf("the policies can't be read: %v", err)}
+		}
+		e.ApplyDecided(t, decided)
+		atelier = decided.Atelier
+	}
 	ownerTargeted := e.checkOwner(ctx, t, logger)
 	e.setWorkloadStatus(t, view)
 	e.setGitOpsStatus(ctx, t, atelier, target, view)
@@ -161,6 +177,7 @@ func (e *Engine) analyze(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		profile.sizeRuns(c.target.ID.Kind)
 	}
 	input, windowFallback := e.analysisInput(c.atelier, t, c.target, c.view, profile)
+	input.Conversion = e.conversionOptions(t, c, logger)
 	result, err := analysis.Analyze(ctx, c.metrics, input)
 	var calcErr *analysis.CalculationError
 	switch {
@@ -173,7 +190,7 @@ func (e *Engine) analyze(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		return nil, &failure{ConditionTypeAnalyzed, "CalculationError", err.Error()}
 	case err != nil:
 		logger.Error(err, "Failed to get container metrics")
-		return nil, &failure{ConditionTypeAnalyzed, "MetricsQueryError", err.Error()}
+		return nil, &failure{ConditionTypeAnalyzed, ReasonMetricsQueryError, err.Error()}
 	}
 	return &analyzed{settings: profile, input: input, windowFallback: windowFallback, Result: result}, nil
 }
@@ -192,10 +209,15 @@ func (e *Engine) recordAnalysis(ctx context.Context, t *autoscalingv1alpha1.Tail
 	identity := t.TargetIdentity()
 	t.Status.ObservedTarget = &identity
 	t.Status.LastAnalysis = a.Analysis
+	// A server was in charge before, and its short form is out of date now.
+	t.Status.Summary = nil
+	meta.RemoveStatusCondition(&t.Status.Conditions, autoscalingv1alpha1.ConditionTypeAgentConnected)
+	meta.RemoveStatusCondition(&t.Status.Conditions, autoscalingv1alpha1.ConditionTypeHistoryImported)
 	t.Status.RecommendationHistory = appendRecommendation(t.Status.RecommendationHistory, a.Analysis, a.Analysis.Timestamp.Time)
 	t.Status.ObservedGeneration = t.Generation
 	t.Status.ConsecutiveFailures = 0
 	e.verifyChanges(ctx, c.metrics, t, a.input, logger)
+	t.Status.NextAnalysisTime = nil
 	t.Status.NextAnalysisTime = &metav1.Time{Time: e.nextAnalysisAt(t)}
 	switch {
 	case a.settings.fallback != "":
@@ -236,11 +258,17 @@ type decision struct {
 }
 
 // decide returns what to do with the analysis. It changes nothing.
-func (e *Engine) decide(t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed) decision {
+func (e *Engine) decide(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, logger logr.Logger) decision {
 	if t.Spec.Paused {
 		return decision{
-			status: metav1.ConditionTrue, reason: "Paused", message: "Tailoring is paused, recommendations calculated but no Cut created",
-			log: "Tailoring is paused, skipping Cut creation",
+			status: metav1.ConditionTrue, reason: "Paused", message: "Tailoring is paused, recommendations calculated but no pull request opened",
+			log: "Tailoring is paused, skipping the pull request",
+		}
+	}
+	if b := e.blocked(); b != nil {
+		return decision{
+			status: metav1.ConditionTrue, reason: b.Reason, message: b.Message,
+			log: "Nothing is written to Git", details: []any{"reason", b.Reason, "message", b.Message},
 		}
 	}
 	if reason, message := withheld(c.target, c.ownerTargeted); reason != "" {
@@ -257,13 +285,17 @@ func (e *Engine) decide(t *autoscalingv1alpha1.Tailoring, c *collected, a *analy
 			log: "Pods disagree on requests/limits, skipping write-back until the next analysis", details: []any{"containers", c.view.Disagreeing},
 		}
 	}
+	if goesBack(t, openChange(&t.Status)) {
+		return decision{git: gitWritten}
+	}
 	if !e.checkCooldownPeriod(t, c.atelier) {
 		return decision{
 			git: gitCorrected, reason: "CooldownActive", message: "Cooldown period has not elapsed",
 			log: "Cooldown period not elapsed, skipping PR creation",
 		}
 	}
-	if !a.NeedsHigherLimit && !recommender.ShouldCreateCut(a.Recommendations, c.view.Current, MinChangePercent(c.atelier)) {
+	if !a.NeedsHigherLimit && !recommender.ShouldCreateCut(a.Recommendations, c.view.Current, MinChangePercent(c.atelier)) &&
+		!e.continues(ctx, t, c, a, logger) {
 		return decision{
 			git: gitCorrected, reason: "BelowThreshold", message: "Resource changes below threshold",
 			log: "Changes do not exceed threshold, skipping PR creation",
@@ -271,6 +303,45 @@ func (e *Engine) decide(t *autoscalingv1alpha1.Tailoring, c *collected, a *analy
 	}
 	return decision{git: gitWritten}
 }
+
+// continues reports whether the last change raised a memory request only to the
+// default limit for changes, below a memory limit that has to come down further.
+// Requests alone wouldn't start the next change then, and both would stay too high.
+func (e *Engine) continues(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, logger logr.Logger) bool {
+	if len(t.Status.Changes) == 0 || t.Status.Changes[0].State != string(autoscalingv1alpha1.PRStateMerged) {
+		return false
+	}
+	profile := e.resolveFitProfile(ctx, t, recommender.NewCalculator().GetRegistry(), logger)
+	limit := analysis.LimitChange(profile.params, nil, c.atelier)
+	if limit.Chosen() {
+		return false
+	}
+	guard := writeback.Guard{MaxChangePercent: limit.Percent}
+	last := &t.Status.Changes[0]
+	for i := range a.Recommendations {
+		rec := &a.Recommendations[i]
+		before, written := recordOf(last.Before, rec.ContainerName), recordOf(last.Written, rec.ContainerName)
+		live := c.view.Current[rec.ContainerName]
+		if before == nil || written == nil || written.Limits == nil || live.Limits == nil ||
+			!guard.StoppedRaise(before.Requests, written.Requests) || !below(written.Requests.Memory, written.Limits.Memory) {
+			continue
+		}
+		if now, want := live.Limits.Memory, rec.Limits.Memory; now != nil && want != nil && !now.IsZero() &&
+			100*(1-want.AsApproximateFloat64()/now.AsApproximateFloat64())+1e-9 >= float64(MinChangePercent(c.atelier)) {
+			return true
+		}
+	}
+	return false
+}
+
+func recordOf(records []autoscalingv1alpha1.ContainerResourcesRecord, name string) *autoscalingv1alpha1.ContainerResourcesRecord {
+	if i := slices.IndexFunc(records, func(r autoscalingv1alpha1.ContainerResourcesRecord) bool { return r.Name == name }); i >= 0 {
+		return &records[i]
+	}
+	return nil
+}
+
+func below(a, b *resource.Quantity) bool { return a != nil && b != nil && a.Cmp(*b) < 0 }
 
 // carryOut does what was decided and says so in the status.
 func (e *Engine) carryOut(ctx context.Context, t *autoscalingv1alpha1.Tailoring, c *collected, a *analyzed, d decision, logger logr.Logger) {

@@ -490,6 +490,9 @@ func convertPullRequest(pr *github.PullRequest) *provider.PullRequest {
 
 		HeadSHA: pr.GetHead().GetSHA(),
 	}
+	if pr.CreatedAt != nil {
+		out.CreatedAt = new(pr.CreatedAt.Time)
+	}
 	switch {
 	case pr.GetMerged() || pr.MergedAt != nil:
 		out.State, out.IsMerged = provider.StateMerged, true

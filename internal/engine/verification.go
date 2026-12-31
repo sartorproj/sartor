@@ -17,6 +17,7 @@ limitations under the License.
 package engine
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -94,6 +95,7 @@ func (e *Engine) verifyChanges(
 	if newest != nil {
 		e.setSavingsVerified(t, newest)
 	}
+	e.setAutoscalerNotUpdated(t, newest, &in.View)
 }
 
 // awaitRollout starts the observation once the written values are live. newer
@@ -107,7 +109,11 @@ func (e *Engine) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, newer []autos
 		inconclusive("It was opened before Sartor recorded the values it changes.")
 		return
 	}
-	waiting := notLive(c.Written, view)
+	targets := targetsNotLive(c, view)
+	if a := c.Autoscaling; a != nil && a.LiveAt == nil && targets == "" {
+		a.LiveAt = &metav1.Time{Time: now}
+	}
+	waiting := cmp.Or(notLive(c.Written, view), targets)
 	if waiting == "" {
 		c.RolledOutAt = &metav1.Time{Time: now}
 		if len(c.Baseline) == 0 {
@@ -125,7 +131,7 @@ func (e *Engine) awaitRollout(c *autoscalingv1alpha1.ChangeRecord, newer []autos
 	}
 	if n := replacement(c, newer); n != nil {
 		inconclusive("%s replaced the values before they were seen live.", numberedPullRequest(n))
-	} else if now.Sub(mergedAt) > rolloutTimeout {
+	} else if now.Sub(mergedAt) > rolloutTimeout && !e.lookedAway(v) {
 		inconclusive("More than 7 days after the merge the written values are not live: %s.", waiting)
 	} else {
 		v.Message = fmt.Sprintf("Waiting for the rollout: %s.", waiting)
@@ -156,7 +162,7 @@ func (e *Engine) observe(
 	}
 	if err != nil {
 		logger.Error(err, "Failed to read the signals after a merged pull request", "pr", c.PRUrl)
-		if now.Sub(v.ObserveUntil.Time) >= signalsTimeout {
+		if now.Sub(v.ObserveUntil.Time) >= signalsTimeout && !e.lookedAway(v) {
 			conclude(autoscalingv1alpha1.VerificationInconclusive, fmt.Sprintf("OOM kills and cpu throttling after the rollout could not be read: %v", err))
 		}
 		return
@@ -174,7 +180,7 @@ func (e *Engine) observe(
 	compared := analysis.CompareSignals(names, before, analysis.SignalPeriod{Signals: v.After, Length: in.Window})
 	drift := ""
 	if len(in.View.Disagreeing) == 0 {
-		drift = notLive(c.Written, &in.View)
+		drift = cmp.Or(notLive(c.Written, &in.View), targetsNotLive(c, &in.View))
 	}
 	switch {
 	case len(compared.MoreOOMKills) > 0:
@@ -184,7 +190,7 @@ func (e *Engine) observe(
 	case !over:
 		v.Message = observingText(v)
 	case in.LastRuns > 0 && runs == 0:
-		if now.Sub(v.ObserveUntil.Time) < runTimeout {
+		if now.Sub(v.ObserveUntil.Time) < runTimeout || e.lookedAway(v) {
 			v.Message = "The values are live. Waiting until a run with them has ended."
 			return
 		}
@@ -194,6 +200,13 @@ func (e *Engine) observe(
 	default:
 		conclude(compared.Result(in.Window))
 	}
+}
+
+// lookedAway tells whether a server couldn't check the change for a while, because
+// the agent of the cluster was away. No time limit ends at the first check after
+// that, so that what happened in the meantime can be seen.
+func (e *Engine) lookedAway(v *autoscalingv1alpha1.ChangeVerification) bool {
+	return e.GitLog != nil && (v.CheckedAt == nil || e.Clock().Sub(v.CheckedAt.Time) > max(2*e.analysisInterval(), 24*time.Hour))
 }
 
 // leaveUnverified handles a change of a workload that the Tailoring no longer

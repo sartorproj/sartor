@@ -58,6 +58,8 @@ prometheus:
 
 Usage can be read from ClickHouse instead of Prometheus, from the tables of the OpenTelemetry collector's [ClickHouse exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/clickhouseexporter). ClickStack (HyperDX) uses the same tables, and the preset `signoz` reads those of SigNoz.
 
+A ClickHouse that only a cluster with an agent can reach is configured [at the agent](agent.md#clickhouse).
+
 ```yaml
 metricsSource:
   type: clickhouse              # Or prometheus, the default
@@ -388,6 +390,7 @@ safetyRails:
 prSettings:
   cooldownPeriod: 168h  # Minimum time between PRs
   minChangePercent: 20  # Minimum change to create PR
+  maxChangePercent: 50  # Maximum change of a value per PR, see below
   baseBranch: "main"
   branchPrefix: "sartor/"
   labels:
@@ -396,6 +399,32 @@ prSettings:
 ```
 
 `labels` are added when Sartor opens a pull request. Pull requests that are already open are left alone, so a label you remove stays removed. When the labels cannot be added, for example because the token may not edit them, the pull request is still opened and the reason is in the Tailoring's `status.prMessage`.
+
+#### How far one change goes
+
+`maxChangePercent` limits how far a value moves from the live one, **in both directions**. With `50`, a request of `200m` becomes at least `100m` and at most `300m`. **From `100` on there is no limit, neither down nor up**: `200m` can become `1000m` at once. It doesn't mean "at most double".
+
+There are two steps, and both use the same value when somebody chose one for the workload:
+
+| Step | What it limits | When nobody chose one |
+|---|---|---|
+| Analysis | Values that are sized from usage | 50% |
+| Pull request | Every value that is written | `prSettings.maxChangePercent` of the Atelier, or else 50% |
+
+**Which value counts:**
+
+1. With a Tailoring, `maxChangePercent` in the `parameters` of its FitProfile. `strategyParameters` of policies and overrides don't count then, also when the FitProfile has none. Without a Tailoring, `settings.strategyParameters.maxChangePercent` of the override, or else of the policy that decides the strategy. It can be 0 to 1000.
+2. `guardrails.maxChangePercent` of all matching policies, also from a preset. It can be 1 to 99, so a guardrail can't turn the limit off.
+3. **The strictest of these wins.** A guardrail of `25` therefore also wins over `100` in a FitProfile or in `strategyParameters`.
+4. Only without any of them, `prSettings.maxChangePercent` of the Atelier (1 to 100) counts, and then the default.
+
+The [effective settings](policies.md) of a workload show the value under `guardrails` with its source. `0` keeps values that are sized from usage as they are. It doesn't limit what is written for other reasons, such as an OOM kill, and any guardrail replaces it.
+
+**Containers that run short.** When nobody chose a limit for the workload, it doesn't slow down raises of what a container is short of: the memory request and limit after an OOM kill, and the cpu request and limit while a container is throttled in at least 25% of its cpu periods. The pull request then has the whole raise. A limit that somebody chose, also `50`, does slow them down. Below 25%, throttling is only a warning, and the default limit applies.
+
+**The next pull request continues** after the cooldown, until the change that is left is smaller than `minChangePercent`. A request of `1` that should be `120m` goes to `500m`, `250m` and `125m`, and stays there. When the default limit, or that of the Atelier, keeps a value from the recommendation, the pull request and `apply_recommendations` say so.
+
+**Upgrading.** Before, a pull request had no limit of its own when nobody chose one; only the analysis limited what it sized from usage. **To keep exactly that, set `prSettings.maxChangePercent: 100` in the Atelier.** `100` in a FitProfile does more: it also turns the limit of the analysis off. A pull request that is open during the upgrade keeps its values until the cooldown is over, and gets the limited ones with its next update.
 
 ### ArgoCDConfig
 
@@ -496,11 +525,12 @@ Invalid values (for example a `cpuLimitRatio` below 1, or an unknown policy writ
 1. `PeakPodMemory`: the memory request covers `memoryRequestPercentile` of the busiest pod (capped at the `maxMemory` rail).
 2. `ObservedPeak`: the memory limit covers the strategy's limit (P99 of the busiest pod plus the limits buffer, within the change rails).
 3. `RuntimeMemoryCap`: the memory limit covers the runtime cap plus overhead. This guard takes precedence over the `maxMemory` rail for the limit; the request stays within the rail. A warning names the setting to lower together with the limit.
-4. `OOMHistory`: when the container was OOM-killed during the analysis window, its memory request and limit are not lowered below the current values, and the limit is raised to 20% above what the container had when it was killed (the request, when it has no limit), within the `maxMemory` rail. When the memory at the OOM kill is not known, the current values are only kept.
-5. `CPUThrottling`: when the container was throttled in at least 25% of its cpu periods, its cpu request and limit are not lowered, and an existing cpu limit is raised to 50% above the average limit it was throttled at, within the `maxCPU` rail, also with `limits.cpu: no-limit`. From 5% on, a warning says that the measured cpu usage is a lower bound.
-6. `LimitRange`: the values satisfy every `Container` LimitRange of the namespace: `min`, `max`, the `default` limit admission would apply when no limit is set, and `maxLimitRequestRatio`. When the LimitRange requires a limit (a `maxLimitRequestRatio`, or a default limit below the request), one is set regardless of the limit policy. When the LimitRange contradicts a runtime cap (a `max` below cap plus overhead), the LimitRange wins, because admission would reject anything else, and a warning says the container can be OOM-killed.
-7. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported.
-8. `Autoscaler`: see [Autoscalers](#autoscalers).
+4. `ScalingTarget`: when an HPA or ScaledObject has a fixed cpu or memory target (`AverageValue`), a recommended limit for that resource stays at least 20% above it, within the `maxCPU` and `maxMemory` rails and never above the current limit for this reason. Otherwise the container could be throttled or OOM-killed before pods are added. A target for the whole pod is shared between its containers by their usage. No limit is added where the policy recommends none.
+5. `OOMHistory`: when the container was OOM-killed during the analysis window, its memory request and limit are not lowered below the current values, and the limit is raised to 20% above what the container had when it was killed (the request, when it has no limit), within the `maxMemory` rail. When the memory at the OOM kill is not known, the current values are only kept.
+6. `CPUThrottling`: when the container was throttled in at least 25% of its cpu periods, its cpu request and limit are not lowered, and an existing cpu limit is raised to 50% above the average limit it was throttled at, within the `maxCPU` rail, also with `limits.cpu: no-limit`. From 5% on, a warning says that the measured cpu usage is a lower bound.
+7. `LimitRange`: the values satisfy every `Container` LimitRange of the namespace: `min`, `max`, the `default` limit admission would apply when no limit is set, and `maxLimitRequestRatio`. When the LimitRange requires a limit (a `maxLimitRequestRatio`, or a default limit below the request), one is set regardless of the limit policy. When the LimitRange contradicts a runtime cap (a `max` below cap plus overhead), the LimitRange wins, because admission would reject anything else, and a warning says the container can be OOM-killed.
+8. `NodeAllocatable`: when a runtime cap is found, the largest node's allocatable memory (`kube_node_status_allocatable`) is read; a memory request no node can hold is lowered to it, and a cap larger than any node is reported.
+9. `Autoscaler`: see [Autoscalers](#autoscalers).
 
 **OOM kills and throttling.** Both raises start from the values during the OOM kill or the throttling, not from the current ones, so the same evidence never raises a value twice. A raised cpu or memory limit is written even when the requests change by less than `minChangePercent`. The signals need these metrics; without them the guards don't apply and `status.provisioning` can be `unknown`:
 
@@ -560,9 +590,9 @@ Each analysis runs three more queries. Two of them read the cpu and memory usage
 
 When a runtime's cap is set in several places, the one the runtime uses wins: for Node.js the command line over `NODE_OPTIONS`; for the JVM `_JAVA_OPTIONS`, then the command line and `JAVA_OPTS` (the larger value, because start scripts may place either last), then `JDK_JAVA_OPTIONS`, then `JAVA_TOOL_OPTIONS`; within one source the last setting wins. `$(VAR)` references to literal variables are expanded, and options inside `sh -c` scripts are found. Values the controller cannot read, such as a variable set from a ConfigMap or Secret (`valueFrom`, `envFrom`) or a malformed value, are ignored with a warning; detection never fails the analysis. Caps are not read in metrics-only mode, where the pod spec is not available (`policy.runtimeMemoryCap: unavailable`).
 
-**Autoscalers.** HPAs (`autoscaling/v2`) and KEDA ScaledObjects that target the workload are considered; HPAs that target another workload are not. Only cpu and memory `Utilization` targets (Resource and ContainerResource metrics, and KEDA `cpu`/`memory` triggers with `metricType: Utilization`) depend on the request; `AverageValue` targets and other metrics do not. For those targets, `status.scaling.containers[].{cpu,memory}.impact` reports the target, the per-pod usage, the current and recommended utilization, the typical replica count and the replica count the HPA algorithm is estimated to settle at (10% tolerance, within `minReplicas`/`maxReplicas`). When a request is sized per pod (no replica history, competing autoscalers) and the estimated utilization would exceed the target, the request is raised to `usage / target` (`utilizationGuard` step), so a smaller request does not scale the workload out.
+**Autoscalers.** HPAs (`autoscaling/v2`) and KEDA ScaledObjects that target the workload are considered; HPAs that target another workload are not. Only cpu and memory `Utilization` targets (Resource and ContainerResource metrics, and KEDA `cpu`/`memory` triggers with `metricType: Utilization`) depend on the request; `AverageValue` targets and other metrics do not. For those targets, `status.scaling.containers[].{cpu,memory}.impact` reports the target, the per-pod usage, the current and recommended utilization, the typical replica count and the replica count the HPA algorithm is estimated to settle at (10% tolerance, within `minReplicas`/`maxReplicas`). When a request is sized per pod (no replica history, competing autoscalers) and the estimated utilization would exceed the target, the request is raised to `usage / target` (`utilizationGuard` step), so a smaller request does not scale the workload out. What a fixed value instead of a percentage would allow is shown in [`status.scaling.conversion`](api-reference.md#fixed-scaling-targets); [`spec.autoscaling`](#autoscalingpolicy) has the settings.
 
-**Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
+**Write-back.** The values written to Git pass the same LimitRange, and a memory limit is not clamped below its runtime cap floor by the `maxMemory` rail. Every written value is limited to [`maxChangePercent`](#how-far-one-change-goes) of the live one, 50% by default. A limit is only introduced where the workload has none when the LimitRange requires one. A container with an `OOMHistory` or `CPUThrottling` guard is skipped as a whole when a rail, `maxChangePercent` or the LimitRange would take its protected values below the current ones; the other containers are still written. The `Ready` condition and the pull request name the skipped containers and why, with the reason `WriteBackSkipped` when nothing was written. The pull request description lists the applied policy and, per container, the guards that changed a value and the warnings.
 
 **Open pull requests.** When a container runs short after Sartor opened a pull request that lowers its protected values, merging it would make things worse. The next analysis therefore adds a commit that sets those values back to the live ones, also during the cooldown and below `minChangePercent`; it doesn't start the cooldown again. The `Ready` condition and the pull request description name the corrected values, and the description says when the pull request no longer changes anything and can be closed. Commits other people pushed to the branch are kept: Sartor commits on top of them, and corrects only values that are still the ones it wrote. A lowered value that somebody else changed, or that was written before Sartor kept [change records](api-reference.md#change-records), is only reported in the `Ready` condition: check the pull request before merging it. The correction needs an analysis, so a pull request merged before the next one is not corrected.
 
@@ -585,6 +615,7 @@ The `Tailoring` resource is namespace-scoped and defines per-workload optimizati
 | `writeBack` | WriteBackConfig | Yes | GitOps configuration |
 | `analysisWindow` | [Duration](#durations) | No | Time window for metrics (default from Atelier) |
 | `paused` | bool | No | Dry-run mode (no PRs created) |
+| `autoscaling` | [AutoscalingPolicy](#autoscalingpolicy) | No | Whether the targets of an HPA or ScaledObject become fixed values |
 | `excludeContainers` | []string | No | Containers that get no recommendation and are never written to Git, such as sidecars |
 | `recommendationPolicy` | RecommendationPolicy | No | Overrides fields of the Atelier's `recommendationPolicy` for this workload |
 
@@ -601,6 +632,104 @@ target:
 ```
 
 Besides Deployments, StatefulSets and DaemonSets, a Tailoring can target the resources of operators, such as a `Rollout` or a `RabbitmqCluster`. See [Target kinds](target-kinds.md) for the kinds, for `component`, and for adding your own.
+
+### AutoscalingPolicy
+
+> [!IMPORTANT]
+> **Upgrading:** the version before only showed what these settings would do. If you set one of them there, it takes effect now: Sartor opens pull requests that change scaling targets with `convert`, and can recommend a higher cpu request for a workload with a fixed cpu target. To prevent that, remove the settings, or use `keep`, before you upgrade.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `utilizationTargets` | `keep` | `keep`: the percentage stays, and requests are sized for it. `convert`: the percentage is replaced with the amount it stands for, so that a lower request doesn't make the workload scale earlier. **This can raise the recommendation**, see [below](#converting-can-recommend-more) |
+| `cpuRequestFloor` | `scalingPoint` | For workloads with a fixed cpu target. `scalingPoint`: the cpu request doesn't go below the usage at which pods are added, but it is never raised for it. `usage`: the cpu request is sized from the usage only |
+
+A [policy](policies.md) can set both for many workloads.
+
+By default nothing is converted, and [`status.scaling.conversion`](api-reference.md#fixed-scaling-targets) and the API v2 only show what would be.
+
+#### Converting targets
+
+With `convert`, a pull request replaces the percentage with the fixed value and changes the requests and limits **in the same commit**. It has a section with the target before and after. This is how it stays safe:
+
+- **Only what is certain is converted.** The target in Git has to be the one in the cluster, and the request that the percentage refers to has to match the numbers of the autoscaler. Otherwise [`targets[]`](api-reference.md#fixed-scaling-targets) says why not.
+- **`notConvertible`:** the workload is sized as with `keep`. `waiting`: its request isn't lowered until the target can be converted, because that would change when pods are added. It can still be raised.
+- **The target and the requests can go live one after the other,** for example when they are in two files or applications. Neither order adds pods later than now. With only the requests, there are more pods than usual, and with only the target, nothing changes.
+- **A target is only converted together with a lower request** of the resource. As always, a pull request needs a change of at least `minChangePercent`, 20% by default. With a cpu target of 80% or more and `cpuRequestFloor: scalingPoint`, the request can't go down that much, so usually nothing happens.
+- **After the merge,** Sartor checks that the requests and the targets are live before the [verification](api-reference.md#verification-after-the-merge) starts. The condition `AutoscalerNotUpdated` warns when only the requests are.
+- **What people change stays.** When somebody edits the target in the open pull request, Sartor writes nothing to it any more, and `Ready` has the reason `ScalingTargetEdited`. Merge or close it then, or set the target back. An autoscaler that is edited in the cluster has to be the same in Git again before anything is converted.
+
+**The open pull request counts too.** A target is only converted when it is also on the branch of the pull request, under the same name. When you add the autoscaler to the target branch while a pull request is open, its branch doesn't have it yet. The workload is then sized as with `keep`, and the message of the target names the pull request. Update its branch from the target branch, or merge or close it. Sartor doesn't update the branch itself. When a target is already converted there and the autoscaler is then removed, renamed or moved to another file, the pull request gets the percentage back, in the file where it was changed.
+
+A ScaledObject is changed itself, not the HPA that KEDA makes from it.
+
+#### The file of the autoscaler
+
+Without a setting, Sartor looks for the HPA or ScaledObject in the file at `writeBack.path`. When it is somewhere else, say so. For a workload without a Tailoring, the same field is in the `writeBack` of its [override](policies.md).
+
+```yaml
+writeBack:
+  type: raw
+  repository: "org/repo"
+  path: "apps/my-app/deployment.yaml"
+  autoscaler:
+    path: "apps/my-app/hpa.yaml"
+```
+
+For Helm values, also in a Flux `HelmRelease`, `helmValuePath` is the path of the list of `metrics` or `triggers`. `path` can be left out when it is the same file:
+
+```yaml
+writeBack:
+  type: helm
+  repository: "org/repo"
+  path: "apps/my-app/values.yaml"
+  helmValuePath: "app.resources"
+  autoscaler:
+    helmValuePath: "autoscaling.metrics"
+```
+
+Sartor doesn't guess: when it doesn't find the target there, or can't change it, the workload is sized as with `keep`, and `reason` and `message` of the target say what to do. The file must not be used by another workload, namespace or cluster with other requests, because it would get the same target. Sartor finds other workloads that it knows with the same `autoscaler`, but not ones that it doesn't manage.
+
+#### Charts that only take a percentage
+
+Many charts have a value such as `autoscaling.targetCPUUtilizationPercentage` and no place for a fixed value. Those targets stay as they are, with the reason `PercentageOnly`. To convert them, let the chart take the whole list, and keep the percentage for those who don't set it:
+
+```yaml
+# templates/hpa.yaml
+  metrics:
+    {{- with .Values.autoscaling.metrics }}
+    {{- toYaml . | nindent 4 }}
+    {{- else }}
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+    {{- end }}
+```
+
+Then set `autoscaling.metrics` in the values to the list with the current percentage, and `writeBack.autoscaler.helmValuePath` to `autoscaling.metrics`.
+
+#### Going back
+
+1. Set `utilizationTargets` to `keep`, or remove it. With `convert`, Sartor would propose the change again.
+2. An open pull request gets the percentage back with the next analysis, and requests that fit it.
+3. After a merge, revert the pull request, which restores the percentage and the requests together. Or set the percentage by hand. It refers to the current request, so for the same scaling it is the fixed value divided by the request.
+
+A target that stays fixed keeps working with `keep`. Limits still leave room above it, but the cpu request can go below it again, unless you set `cpuRequestFloor: scalingPoint`.
+
+#### Converting can recommend more
+
+`convert` is for workloads that shouldn't scale earlier because of a lower request. It isn't always the way to save more. With the default `cpuRequestFloor: scalingPoint`, the cpu request doesn't go below the usage at which pods are added. `keep` has no such limit: it can go lower, but then pods are added earlier. Nearly idle workloads therefore often save less with `convert`. For example, with a target of 60% and 70%:
+
+| Request now | Target | Pods are added at | `keep` recommends | and adds pods at | `convert` recommends | and adds pods at |
+|-------------|--------|-------------------|-------------------|------------------|----------------------|------------------|
+| `1000m` | 60% | `600m` | `201m` | `121m` | `600m` | `600m` |
+| `500m` | 70% | `350m` | `258m` | `181m` | `350m` | `350m` |
+
+**Workloads that were sized with `keep` before:** an open pull request gets the new values, so it can go from `258m` up to `350m` in the example. A merged one isn't undone. When `500m` was lowered to `258m`, pods are added at `181m` since then, and that is what `convert` fixes. To get the earlier scaling back, raise the request first, or set the fixed value by hand. A single container can get a higher request when a target is for the whole pod, but the pod doesn't.
+
+Compare `containers` and `savings` in `autoscaling` of the workload with its recommendation and savings before you turn it on. `cpuRequestFloor: usage` allows a lower request with the same scaling, but pods can then use more cpu than they are guaranteed before others are added.
 
 ### WriteBackConfig
 

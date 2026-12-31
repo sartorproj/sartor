@@ -244,3 +244,9 @@ func TestVariables_TwoRuntimes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []runtimecap.Runtime{runtimecap.JVM, runtimecap.PostgreSQL}, r.Variables()["MEMORY"])
 }
+
+func TestReducePodSpec_KeepsRequestsOfThePod(t *testing.T) {
+	pod := map[string]any{"requests": map[string]any{"cpu": "2"}}
+	got := ReducePodSpec(map[string]any{"resources": pod, "hostname": "web", "containers": []any{map[string]any{"name": "app", "image": "web"}}})
+	assert.Equal(t, map[string]any{"resources": pod, "containers": []any{map[string]any{"name": "app"}}}, got)
+}

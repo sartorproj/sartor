@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
 )
@@ -57,6 +58,16 @@ func RenameCluster(t autoscalingv1alpha1.Tailoring, name func(string) string) au
 		t.Status.Changes[i].Target = renamed(t.Status.Changes[i].Target)
 	}
 	return t
+}
+
+// PolicyUID starts the UID of what WithoutTailoring is true for. Those of
+// Kubernetes never look like that.
+const PolicyUID = "policy/"
+
+// WithoutTailoring tells whether t was made by the server for a workload that a
+// policy applies to and that has no Tailoring. Nobody else knows its name.
+func WithoutTailoring(t *autoscalingv1alpha1.Tailoring) bool {
+	return strings.HasPrefix(string(t.UID), PolicyUID)
 }
 
 // ClusterOf returns the cluster that InCluster was called with, or "".

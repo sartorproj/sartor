@@ -19,9 +19,11 @@ package fleettest
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -54,6 +56,7 @@ import (
 	"github.com/sartorproj/sartor/internal/agentlink"
 	"github.com/sartorproj/sartor/internal/clusters"
 	"github.com/sartorproj/sartor/internal/database"
+	"github.com/sartorproj/sartor/internal/metrics/clickhouse"
 	"github.com/sartorproj/sartor/internal/pki"
 	"github.com/sartorproj/sartor/internal/server/agents"
 	"github.com/sartorproj/sartor/internal/targetkind"
@@ -99,7 +102,7 @@ func NewCluster(t testing.TB, db *database.DB, name string, objects ...client.Ob
 	require.NoError(t, err)
 	c.session, err = store.Open(t.Context(), clusters.SessionStart{
 		Certificate: r.Certificate, ClusterUID: name, Instance: "one",
-		Capabilities: []string{agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityStatus},
+		Capabilities: []string{agentlink.CapabilitySnapshot, agentlink.CapabilityPromQL, agentlink.CapabilityStatus, agentlink.CapabilityMark},
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.Query(t.Context(), func(rows pgx.Rows) error { return rows.Scan(&c.ID) },
@@ -168,6 +171,13 @@ func (c *Cluster) Results(t testing.TB, tailorings ...*autoscalingv1alpha1.Tailo
 		require.NoError(t, err)
 		require.EqualValues(t, 1, saved, "the cluster has no Tailoring %s/%s", item.Namespace, item.Name)
 	}
+}
+
+// Restored tells the server that the agent keeps a mark that isn't in the database.
+func (c *Cluster) Restored(t testing.TB) {
+	t.Helper()
+	_, err := clusters.NewStore(c.db).NewMark(t.Context(), c.session, rand.Text())
+	require.NoError(t, err)
 }
 
 // Report says where a controller runs in the cluster; "" for nowhere. The agent
@@ -258,13 +268,20 @@ type Agents struct {
 	mu sync.Mutex
 	// metrics has the address of the metrics backend of each cluster.
 	metrics map[string]string
+	runners map[string]clickhouse.Runner
 	results map[string][]*agentv1.TailoringStatus
 	refuse  error
+	// secured is how often Secure was called for each cluster.
+	secured      map[string]int
+	refuseSecure error
 }
 
 // NewAgents returns agents without a connection.
 func NewAgents() *Agents {
-	return &Agents{metrics: map[string]string{}, results: map[string][]*agentv1.TailoringStatus{}}
+	return &Agents{
+		metrics: map[string]string{}, runners: map[string]clickhouse.Runner{}, results: map[string][]*agentv1.TailoringStatus{},
+		secured: map[string]int{},
+	}
 }
 
 // Connect connects the agent of a cluster, with the address of its metrics
@@ -275,11 +292,41 @@ func (a *Agents) Connect(cluster, metricsURL string) {
 	a.metrics[cluster] = metricsURL
 }
 
+// ConnectClickHouse connects the agent of a cluster that has a ClickHouse.
+func (a *Agents) ConnectClickHouse(cluster string, runner clickhouse.Runner) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.metrics[cluster], a.runners[cluster] = "", runner
+}
+
+// ClickHouse implements fleet.Agents.
+func (a *Agents) ClickHouse(cluster string, _ bool) clickhouse.Runner {
+	return runner(func(ctx context.Context, q clickhouse.Query) (int, []byte, error) {
+		a.mu.Lock()
+		r, prometheus := a.runners[cluster], a.metrics[cluster]
+		a.mu.Unlock()
+		if r == nil && prometheus != "" {
+			return 0, nil, agents.ErrNoCapability
+		}
+		if r == nil {
+			return 0, nil, agents.ErrNotConnected
+		}
+		return r.RunQuery(ctx, q)
+	})
+}
+
+type runner func(context.Context, clickhouse.Query) (int, []byte, error)
+
+func (r runner) RunQuery(ctx context.Context, q clickhouse.Query) (int, []byte, error) {
+	return r(ctx, q)
+}
+
 // Disconnect ends the connection of a cluster.
 func (a *Agents) Disconnect(cluster string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.metrics, cluster)
+	delete(a.runners, cluster)
 }
 
 // RefuseResults lets every agent answer a result with this error, or none.
@@ -287,6 +334,31 @@ func (a *Agents) RefuseResults(err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.refuse = err
+}
+
+// RefuseSecure lets Secure fail with this error, or not.
+func (a *Agents) RefuseSecure(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refuseSecure = err
+}
+
+// Secured returns how often Secure was called for a cluster.
+func (a *Agents) Secured(cluster string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.secured[cluster]
+}
+
+// Secure implements fleet.Agents.
+func (a *Agents) Secure(_ context.Context, cluster string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.metrics[cluster]; !ok {
+		return agents.ErrNotConnected
+	}
+	a.secured[cluster]++
+	return a.refuseSecure
 }
 
 // Results returns what a cluster was sent.
@@ -302,7 +374,14 @@ func (a *Agents) Connected(capability string) []string {
 	defer a.mu.Unlock()
 	var out []string
 	for name, metricsURL := range a.metrics {
-		if capability != agentlink.CapabilityPromQL || metricsURL != "" {
+		can := true
+		switch capability {
+		case agentlink.CapabilityPromQL:
+			can = metricsURL != ""
+		case agentlink.CapabilityClickHouse:
+			can = a.runners[name] != nil
+		}
+		if can {
 			out = append(out, name)
 		}
 	}
@@ -341,6 +420,38 @@ func (a *Agents) Transport(cluster string, _ bool) http.RoundTripper {
 	})
 }
 
+// ClickHouse is a Prometheus for agents with a ClickHouse. Before gets the SQL.
+type ClickHouse Prometheus
+
+// Start serves it until the test ends and returns what runs queries there like an agent.
+func (c *ClickHouse) Start(t testing.TB) clickhouse.Runner {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.FormValue("query")
+		if c.Before != nil && c.Before(w, query) || !strings.Contains(query, "AS cpu_p95") {
+			return
+		}
+		for _, name := range c.Containers {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"container": name, "cpu_p95": c.CPU, "cpu_p99": c.CPU, "mem_p95": c.Memory, "mem_p99": c.Memory,
+				"oldest_sample": time.Now().Add(-30 * 24 * time.Hour).Unix(),
+			})
+		}
+	}))
+	t.Cleanup(server.Close)
+	e, err := clickhouse.NewExecutor(clickhouse.Config{URL: server.URL}, "")
+	require.NoError(t, err)
+	return runner(func(ctx context.Context, q clickhouse.Query) (int, []byte, error) {
+		status, body, err := e.Run(ctx, q)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer func() { _ = body.Close() }()
+		data, err := io.ReadAll(body)
+		return status, data, err
+	})
+}
+
 type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -371,10 +482,22 @@ func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	type sample struct {
 		Metric map[string]string `json:"metric"`
 		Value  [2]any            `json:"value"`
+		Values [][2]any          `json:"values,omitempty"`
+	}
+	kind := "vector"
+	if r.FormValue("end") != "" {
+		kind = "matrix"
 	}
 	samples := []sample{}
 	add := func(labels map[string]string, value float64) {
-		samples = append(samples, sample{labels, [2]any{time.Now().Unix(), strconv.FormatFloat(value, 'f', -1, 64)}})
+		s := sample{Metric: labels, Value: [2]any{time.Now().Unix(), strconv.FormatFloat(value, 'f', -1, 64)}}
+		number := func(name string) float64 { v, _ := strconv.ParseFloat(r.FormValue(name), 64); return v }
+		if step := number("step"); step > 0 {
+			for at := number("start"); at <= number("end"); at += step {
+				s.Values = append(s.Values, [2]any{at, s.Value[1]})
+			}
+		}
+		samples = append(samples, s)
 	}
 	usage := 0.0
 	switch {
@@ -392,5 +515,5 @@ func (p *Prometheus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": samples}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": kind, "result": samples}})
 }

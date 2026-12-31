@@ -61,6 +61,13 @@ type Store struct {
 	inTx func(context.Context, func(pgx.Tx) error) error
 	// saving returns the context for saving; nil for that of the caller.
 	saving func(context.Context) (context.Context, error)
+	// record keeps the history in the transaction that saves a status; nil for not
+	// doing that. analysis tells whether it is the result of one.
+	record func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring, analysis bool) error
+	// recordLeft does the same for what a controller has left.
+	recordLeft func(ctx context.Context, tx pgx.Tx, t *autoscalingv1alpha1.Tailoring) error
+	// nowCompared is true when what is saved was compared with Git.
+	nowCompared bool
 }
 
 var _ store.Store = (*Store)(nil)
@@ -72,10 +79,10 @@ func NewStore(db *database.DB, cluster int64, objects client.Reader, settings Se
 
 var tailoringResource = schema.GroupResource{Group: autoscalingv1alpha1.GroupVersion.Group, Resource: "tailorings"}
 
-// tailoringsFrom is where a query finds Tailorings, as o, with their results, as s.
-const tailoringsFrom = `FROM cluster_objects o LEFT JOIN tailoring_status s ON s.cluster_id = o.cluster_id AND s.namespace = o.namespace
-	AND s.name = o.name AND s.uid = o.content->'metadata'->>'uid'
-	WHERE o.kind = 'Tailoring' AND o.api_group = 'autoscaling.sartorproj.io'`
+// tailoringsFrom is where a query finds what is analyzed, as o, with the results, as s.
+// That is Tailorings and what store.WithoutTailoring is true for.
+const tailoringsFrom = `FROM tailorings o LEFT JOIN tailoring_status s ON s.cluster_id = o.cluster_id AND s.namespace = o.namespace
+	AND s.name = o.name AND s.uid = o.content->'metadata'->>'uid' WHERE true`
 
 // decode returns the Tailoring of an object and a result, which can be nil.
 func decode(content, hash, status []byte, revision *int64) (*autoscalingv1alpha1.Tailoring, error) {
@@ -213,9 +220,8 @@ func (s *Store) saveOnce(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
 		var uid string
 		var hash []byte
-		err := tx.QueryRow(ctx, `SELECT content->'metadata'->>'uid', hash FROM cluster_objects
-			WHERE cluster_id = $1 AND api_group = $2 AND kind = 'Tailoring' AND namespace = $3 AND name = $4`,
-			s.cluster, tailoringResource.Group, t.Namespace, t.Name).Scan(&uid, &hash)
+		err := tx.QueryRow(ctx, `SELECT content->'metadata'->>'uid', hash FROM tailorings
+			WHERE cluster_id = $1 AND namespace = $2 AND name = $3`, s.cluster, t.Namespace, t.Name).Scan(&uid, &hash)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && uid != string(t.UID) {
 			return notFound(key)
 		}
@@ -229,22 +235,46 @@ func (s *Store) saveOnce(ctx context.Context, t *autoscalingv1alpha1.Tailoring, 
 		if !edited && shortHash(hash) != readHash {
 			return conflict("the Tailoring was edited")
 		}
+		if there, err := lockResult(ctx, tx, place{s.cluster, key}, uid, readRevision); err != nil {
+			return err
+		} else if !there {
+			return conflict("the result was changed or belongs to another Tailoring now")
+		}
 		var revision int64
-		err = tx.QueryRow(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status) VALUES ($1, $2, $3, $4, $5)
+		err = tx.QueryRow(ctx, `INSERT INTO tailoring_status AS old (cluster_id, namespace, name, uid, status, pull_request, git_checked_at)
+			VALUES ($1, $2, $3, $4, $5, $7, CASE WHEN $8 THEN now() END)
 			ON CONFLICT (cluster_id, namespace, name) DO UPDATE SET uid = excluded.uid, status = excluded.status, updated_at = now(),
-				revision = old.revision + 1, send_after = now(), send_failures = 0
+				pull_request = excluded.pull_request,
+				revision = old.revision + 1, send_after = now(), send_failures = 0,
+				imported = CASE WHEN old.uid = excluded.uid THEN old.imported ELSE '' END,
+				git_checked_at = COALESCE(excluded.git_checked_at, CASE WHEN old.uid = excluded.uid THEN old.git_checked_at END)
 			WHERE old.uid <> excluded.uid OR old.revision = $6
-			RETURNING revision`, s.cluster, t.Namespace, t.Name, uid, string(status), readRevision).Scan(&revision)
+			RETURNING revision`, s.cluster, t.Namespace, t.Name, uid, string(status), readRevision, tracked(t), s.nowCompared).Scan(&revision)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return conflict("another result was saved")
 		}
 		version = resourceVersion(hash, &revision)
-		return err
+		if err != nil || s.record == nil {
+			return err
+		}
+		return s.record(ctx, tx, t, edited)
 	})
 	if err == nil {
 		t.ResourceVersion = version
 	}
 	return err
+}
+
+// lockResult tells whether the result that was read with this revision is still there, and
+// keeps it until the end of tx. Without that, a result that was taken over in the
+// meantime would come back. Revision 0 means that there was none.
+func lockResult(ctx context.Context, tx pgx.Tx, key place, uid string, revision int64) (bool, error) {
+	if revision == 0 {
+		return true, nil
+	}
+	tag, err := tx.Exec(ctx, `SELECT FROM tailoring_status WHERE cluster_id = $1 AND namespace = $2 AND name = $3 AND uid = $4 AND revision = $5 FOR UPDATE`,
+		key.cluster, key.Namespace, key.Name, uid, revision)
+	return tag.RowsAffected() > 0, err
 }
 
 func parseVersion(version string) (hash string, revision int64, err error) {

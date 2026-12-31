@@ -17,8 +17,14 @@ limitations under the License.
 package provider
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 )
 
 // RateLimitError reports that the provider refuses requests for now.
@@ -35,3 +41,18 @@ func (e *RateLimitError) Error() string {
 
 // Unwrap returns the provider's own error.
 func (e *RateLimitError) Unwrap() error { return e.Err }
+
+// Unavailable tells whether err means that the provider can't be reached or has a
+// problem of its own, so that trying again later can help.
+func Unavailable(err error) bool {
+	var network net.Error
+	if errors.As(err, &network) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var answer *github.ErrorResponse
+	if errors.As(err, &answer) && answer.Response != nil {
+		return answer.Response.StatusCode >= http.StatusInternalServerError
+	}
+	var other interface{ HTTPStatus() int }
+	return errors.As(err, &other) && other.HTTPStatus() >= http.StatusInternalServerError
+}

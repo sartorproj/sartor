@@ -29,7 +29,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/actor"
 	"github.com/sartorproj/sartor/internal/engine"
+	"github.com/sartorproj/sartor/internal/gitops/provider"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 // Workload identifies a workload. Its cluster is always set.
@@ -45,7 +48,7 @@ func In(cluster string, i autoscalingv1alpha1.TargetIdentity) Workload {
 // Point is the recommendation of one UTC day.
 type Point = autoscalingv1alpha1.RecommendationPoint
 
-// Change is a pull request that Sartor opened.
+// Change is a pull request that Sartor opened, or wants to open.
 type Change struct {
 	ID       string
 	Workload Workload
@@ -55,6 +58,40 @@ type Change struct {
 	// of Sartor when it was saved before there were agents.
 	TailoringCluster string
 	Record           autoscalingv1alpha1.ChangeRecord
+	// Ignored is true when it was closed with the label sartor-ignore.
+	Ignored bool
+
+	// RequestedBy is who asked for it, or nil if that isn't known.
+	RequestedBy *actor.Actor
+	// Proposed is true before there is a pull request, and WaitingFor says then what
+	// it waits for, if anything.
+	Proposed   bool
+	WaitingFor *Wait
+	// Withdrawn is set when it was given up before there was a pull request.
+	Withdrawn *Withdrawal
+
+	// left is true when a controller has left it some time ago.
+	left bool
+}
+
+// Withdrawal is when a change was given up, and why.
+type Withdrawal struct {
+	Time   time.Time
+	Reason string
+}
+
+// Phase returns how far c is.
+func (c *Change) Phase() Phase {
+	switch {
+	case c.Withdrawn != nil:
+		return Withdrawn
+	case c.Proposed:
+		return Proposed
+	}
+	if c.Ignored && c.Record.State == provider.StateClosed {
+		return Ignored
+	}
+	return PhaseOf(&c.Record)
 }
 
 // PointsOf returns the points in the status of t, which is in cluster, and the
@@ -69,7 +106,10 @@ func PointsOf(t *autoscalingv1alpha1.Tailoring, cluster string) (Workload, []Poi
 // ChangesOf returns the pull requests in the status of t, which is in cluster.
 func ChangesOf(t *autoscalingv1alpha1.Tailoring, cluster string) []Change {
 	changes := make([]Change, 0, len(t.Status.Changes))
-	tailoring := types.NamespacedName{Namespace: t.Namespace, Name: t.Name}
+	var tailoring types.NamespacedName
+	if !store.WithoutTailoring(t) {
+		tailoring = types.NamespacedName{Namespace: t.Namespace, Name: t.Name}
+	}
 	for _, record := range t.Status.Changes {
 		target := observedTarget(t)
 		if record.Target != nil {
@@ -78,6 +118,7 @@ func ChangesOf(t *autoscalingv1alpha1.Tailoring, cluster string) []Change {
 		changes = append(changes, Change{
 			ID: changeID(tailoring, &record, cluster), Workload: In(cluster, target), Record: record,
 			Tailoring: tailoring, TailoringCluster: cluster,
+			Ignored: t.Status.Ignored && record.PRNumber == t.Status.PRNumber && record.PRUrl == t.Status.PRUrl,
 		})
 	}
 	return changes
@@ -92,6 +133,9 @@ func observedTarget(t *autoscalingv1alpha1.Tailoring) autoscalingv1alpha1.Target
 
 // changeID is the same wherever the record is read from.
 func changeID(tailoring types.NamespacedName, record *autoscalingv1alpha1.ChangeRecord, cluster string) string {
+	if record.ID != "" {
+		return record.ID
+	}
 	pullRequest := record.PRUrl
 	if pullRequest == "" {
 		pullRequest = cluster + "#" + strconv.Itoa(record.PRNumber)

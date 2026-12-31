@@ -17,11 +17,13 @@ limitations under the License.
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +37,7 @@ import (
 	"github.com/sartorproj/sartor/internal/metrics"
 	"github.com/sartorproj/sartor/internal/server/auth"
 	"github.com/sartorproj/sartor/internal/service"
+	"github.com/sartorproj/sartor/internal/store"
 )
 
 const (
@@ -85,7 +88,7 @@ func (h *Handler) MCPHandler(version string, writes *service.ApplyOptions) http.
 		writer = h.newMCPServer(version, writes)
 	}
 	streamable := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		if c := auth.CallerOf(r.Context()); c.Authenticated && c.May(auth.Write, auth.Object{}) {
+		if c := auth.CallerOf(r.Context()); c.Authenticated && (c.May(auth.Write, auth.Object{}) || h.fleet != nil && c.MayInSome(auth.Write)) {
 			return writer
 		}
 		return reader
@@ -117,7 +120,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 			"its state (mode active/paused, Ready and Analyzed conditions, pull request state) and, per container, " +
 			"the current and the recommended CPU/memory requests and limits of the last analysis. " +
 			"Use get_tailoring for the full status and the explanation of one Tailoring.",
-		InputSchema: mustInputSchema[listTailoringsInput](nil),
+		InputSchema: mustInputSchema[listTailoringsInput](h.withoutCluster),
 		Annotations: readOnlyAnnotations("List Tailorings"),
 	}, h.mcpListTailorings)
 
@@ -130,7 +133,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 			"plus autoscalingFit, advice on which autoscaler (HPA or VPA) suits each resource. " +
 			"status.lastAnalysis.explanation is returned in explanation instead of in status, and " +
 			"status.recommendationHistory is left out.",
-		InputSchema: mustInputSchema[getTailoringInput](nil),
+		InputSchema: mustInputSchema[getTailoringInput](h.withoutCluster),
 		Annotations: readOnlyAnnotations("Get Tailoring"),
 	}, h.mcpGetTailoring)
 
@@ -144,6 +147,9 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 			"minutes (or one step, when that is longer), or, for CronJobs, Jobs and other kinds with runs, because no " +
 			"run was going on. This is live usage, not a recommendation; use get_tailoring for recommendations.",
 		InputSchema: mustInputSchema[workloadMetricsInput](func(s *jsonschema.Schema) {
+			if h.fleet != nil {
+				s.Properties[paramCluster].Description = "Cluster of the workload. Omit it for the cluster this server runs in."
+			}
 			s.Properties["resource"].Enum = []any{metrics.ResourceTypeCPU, metrics.ResourceTypeMemory}
 			s.Properties["aggregation"].Enum = []any{
 				metrics.AggregationMax, metrics.AggregationAvg, metrics.AggregationSum,
@@ -177,7 +183,7 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 			"changed a value, and warnings to act on, " +
 			"and whether the recommendation can be applied, with the reason when it cannot (noRecommendation, paused, " +
 			"ignored, targetNotFound, podsDisagree, targetChanged, targetUnknown, otherTargetPullRequest, ownerTargeted, " +
-			"targetImmutable, resourcesOverridden, recommendOnly). Results are sorted by cluster, namespace and workload and paginated: " +
+			"targetImmutable, resourcesOverridden, recommendOnly" + h.fleetReasons() + "). Results are sorted by cluster, namespace and workload and paginated: " +
 			"at most limit entries (default 50, at most 200) from offset; nextOffset is set when more remain.",
 		InputSchema: mustInputSchema[listRecommendationsInput](nil),
 		Annotations: readOnlyAnnotations("List recommendations"),
@@ -192,9 +198,9 @@ func (h *Handler) newMCPServer(version string, writes *service.ApplyOptions) *mc
 			Title: "Apply recommendations",
 			Description: "Write the recommendations of the workloads matching the filters to Git, through the same " +
 				"write-back as the controller: one pull request (merge request on GitLab) per Tailoring on its own branch, an open one " +
-				"is updated instead of duplicated, and values are bounded by the safety rails and the FitProfile's " +
+				"is updated instead of duplicated, and values are bounded by the safety rails and " +
 				"maxChangePercent; the written values satisfy the namespace's LimitRange and keep each memory limit at " +
-				"or above its runtime memory cap floor (notes lists what that changed). " + filterHelp + " At least one filter that can exclude workloads is required, unless " +
+				"or above its runtime memory cap floor (notes lists what that and a default maxChangePercent changed). " + filterHelp + " At least one filter that can exclude workloads is required, unless " +
 				"namespace is exactly \"*\", which applies in every namespace. " +
 				"By default (dryRun=true), or without confirm=true, it returns the plan (each workload and every value " +
 				"from -> to) and changes nothing. With dryRun=false and confirm=true it writes and returns per workload " +
@@ -265,6 +271,7 @@ func validateNamespace(namespace string) error {
 
 type listTailoringsInput struct {
 	Namespace string `json:"namespace,omitempty" jsonschema:"Only list the Tailorings in this namespace. Omit to list all namespaces."`
+	Cluster   string `json:"cluster,omitempty" jsonschema:"Only list the Tailorings whose workload is in this cluster. Omit to list all clusters."`
 }
 
 // MCPTailoringItem is one entry of the list_tailorings result.
@@ -272,6 +279,8 @@ type MCPTailoringItem struct {
 	service.TailoringSummary
 	TargetNamespace string `json:"targetNamespace"`
 	TargetCluster   string `json:"targetCluster,omitempty"`
+	// Cluster is where the Tailoring is, for servers that know several clusters.
+	Cluster string `json:"cluster,omitempty"`
 	// Mode is "paused" when spec.paused is set, "active" otherwise.
 	Mode          string `json:"mode"`
 	WriteBackType string `json:"writeBackType,omitempty"`
@@ -294,11 +303,17 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 			return nil, nil, err
 		}
 	}
+	if err := checkLengths(map[string]string{paramCluster: in.Cluster}); err != nil {
+		return nil, nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 	defer cancel()
-	items, err := h.service.Tailorings(ctx, in.Namespace)
+	items, err := h.serviceFor(auth.Read).Tailorings(ctx, in.Namespace)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing Tailorings: %w", err)
+	}
+	if in.Cluster != "" {
+		items = slices.DeleteFunc(items, func(t autoscalingv1alpha1.Tailoring) bool { return t.Spec.Target.Cluster != in.Cluster })
 	}
 	out := MCPTailoringList{Count: len(items), Tailorings: make([]MCPTailoringItem, 0, len(items))}
 	for i := range items {
@@ -307,6 +322,7 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 			TailoringSummary: service.SummaryOf(t),
 			TargetNamespace:  t.TargetNamespace(),
 			TargetCluster:    t.Spec.Target.Cluster,
+			Cluster:          store.ClusterOf(t),
 			Mode:             "active",
 			WriteBackType:    string(t.Spec.WriteBack.Type),
 			Containers:       []service.ContainerResources{},
@@ -330,10 +346,12 @@ func (h *Handler) mcpListTailorings(ctx context.Context, _ *mcp.CallToolRequest,
 type getTailoringInput struct {
 	Namespace string `json:"namespace" jsonschema:"Namespace of the Tailoring (not necessarily of the workload)."`
 	Name      string `json:"name" jsonschema:"Name of the Tailoring, as returned by list_tailorings."`
+	Cluster   string `json:"cluster,omitempty" jsonschema:"Cluster the Tailoring is in, as returned by list_tailorings. Only needed when several clusters have a Tailoring of this name."`
 }
 
 // MCPTailoringDetail is the get_tailoring result.
 type MCPTailoringDetail struct {
+	Cluster   string                              `json:"cluster,omitempty"`
 	Name      string                              `json:"name"`
 	Namespace string                              `json:"namespace"`
 	Spec      autoscalingv1alpha1.TailoringSpec   `json:"spec"`
@@ -351,7 +369,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	if err := validateNamespace(in.Namespace); err != nil {
 		return nil, nil, err
 	}
-	if err := checkLengths(map[string]string{paramName: in.Name}); err != nil {
+	if err := checkLengths(map[string]string{paramName: in.Name, paramCluster: in.Cluster}); err != nil {
 		return nil, nil, err
 	}
 	if errs := validation.IsDNS1123Subdomain(in.Name); len(errs) > 0 {
@@ -359,7 +377,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpReadTimeout)
 	defer cancel()
-	t, err := h.service.Tailoring(ctx, in.Namespace, in.Name)
+	t, err := h.tailoring(ctx, in)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil, fmt.Errorf("no Tailoring %s/%s found; use %s to see the existing Tailorings",
@@ -375,6 +393,7 @@ func (h *Handler) mcpGetTailoring(ctx context.Context, _ *mcp.CallToolRequest, i
 	// Chart data: up to 35 points an assistant would only pay tokens for.
 	status.RecommendationHistory = nil
 	return nil, MCPTailoringDetail{
+		Cluster:        store.ClusterOf(t),
 		Name:           t.Name,
 		Namespace:      t.Namespace,
 		Spec:           t.Spec,
@@ -432,7 +451,7 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpMetricsTimeout)
 	defer cancel()
-	q, err := h.service.ContainerQuery(ctx, containerRequestOf(query), time.Hour)
+	q, err := h.containerQuery(ctx, containerRequestOf(query))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -442,18 +461,18 @@ func (h *Handler) mcpGetWorkloadMetrics(ctx context.Context, _ *mcp.CallToolRequ
 	}
 	series, err := h.service.UsageSeries(ctx, q, *opts)
 	if err != nil {
-		var nf *service.NotFoundError
-		if errors.As(err, &nf) {
-			return nil, nil, errors.New("no Atelier found: the metrics source is configured in the Atelier's spec.prometheus or spec.metricsSource")
-		}
-		return nil, nil, err
+		return nil, nil, noMetricsSource(err)
+	}
+	cluster := q.Workload.Cluster
+	if h.fleet != nil {
+		cluster = cmp.Or(in.Cluster, h.fleet.Cluster) // the metrics can have another name for it
 	}
 	return nil, MCPWorkloadMetrics{
 		Namespace:           q.Namespace,
 		Workload:            q.Workload.Name,
 		Kind:                q.Workload.Kind,
 		Container:           q.ContainerName,
-		Cluster:             q.Workload.Cluster,
+		Cluster:             cluster,
 		Window:              q.Window.String(),
 		UsageSeriesResponse: series,
 	}, nil
@@ -476,7 +495,7 @@ func (h *Handler) mcpGetSavingsSummary(ctx context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return nil, nil, err
 	}
-	report, err := h.service.Savings(ctx, pricing)
+	report, err := h.serviceFor(auth.Read).Savings(ctx, pricing)
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing Tailorings: %w", err)
 	}

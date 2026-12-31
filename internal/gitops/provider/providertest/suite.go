@@ -153,6 +153,8 @@ func (e *Env) follows(t *testing.T) {
 	assert.Equal(t, provider.StateOpen, pr.State)
 	assert.False(t, pr.IsMerged)
 	assert.Nil(t, pr.MergedAt)
+	require.NotNil(t, pr.CreatedAt)
+	assert.WithinDuration(t, time.Now(), *pr.CreatedAt, 10*time.Minute)
 	assert.Empty(t, pr.MergeCommitSHA)
 	assert.Equal(t, "right-size api", pr.Title)
 	assert.Equal(t, "cpu 180m", strings.TrimSpace(pr.Body))

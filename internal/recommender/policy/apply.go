@@ -48,9 +48,22 @@ type ContainerInput struct {
 	// Safety is the evidence that the container ran short of cpu or memory;
 	// nil without evidence.
 	Safety *Safety
+	// LimitFloors are the limits that a horizontal autoscaler with a fixed
+	// target needs, by resource.
+	LimitFloors map[string]LimitFloor
 	// Warnings are passed through to the result (for example settings
 	// the runtime cap detection could not read).
 	Warnings []string
+}
+
+// LimitFloor is a limit that leaves room above the usage at which an autoscaler
+// adds pods. With a lower one the container is throttled or OOM-killed first.
+type LimitFloor struct {
+	Limit resource.Quantity
+	// Target is the usage at which Autoscaler adds pods, as far as this
+	// container causes it.
+	Target     resource.Quantity
+	Autoscaler string
 }
 
 // Rails are the safety rails.
@@ -89,6 +102,8 @@ func Apply(recs []strategy.Recommendation, in Input) map[string]*Result {
 		c.res.Warnings = append(c.res.Warnings, c.ci.Warnings...)
 		c.memory()
 		c.cpu()
+		c.scalingTarget(ResourceCPU)
+		c.scalingTarget(ResourceMemory)
 		c.oomHistory()
 		c.cpuThrottling()
 		c.limitRange(ResourceCPU)
@@ -115,6 +130,8 @@ type container struct {
 	observedPeak *resource.Quantity
 	// oomLimit is the lowest memory limit after an OOM kill.
 	oomLimit *resource.Quantity
+	// scalingLimit is the lowest limit for a fixed scaling target by resource.
+	scalingLimit map[string]*resource.Quantity
 }
 
 func (c *container) guard(g autoscalingv1alpha1.GuardKind, res string, clamped bool, format string, args ...interface{}) {
@@ -385,16 +402,53 @@ func (c *container) cpu() {
 	}
 }
 
+// scalingTarget keeps a limit above the usage at which an autoscaler with a
+// fixed target adds pods. It adds no limit where the policy recommends none.
+func (c *container) scalingTarget(res string) {
+	f, ok := c.ci.LimitFloors[res]
+	limV, rail := strategy.CPULimit, c.in.Rails.MaxCPU
+	if res == ResourceMemory {
+		limV, rail = strategy.MemoryLimit, c.in.Rails.MaxMemory
+	}
+	lim := limV.Get(c.rec)
+	if !ok || lim == nil {
+		return
+	}
+	floor := &f.Limit
+	if rail != nil && floor.Cmp(*rail) > 0 {
+		floor = rail
+	}
+	c.scalingLimit = map[string]*resource.Quantity{ResourceCPU: c.scalingLimit[ResourceCPU], ResourceMemory: c.scalingLimit[ResourceMemory], res: floor}
+	if lim.Cmp(*floor) >= 0 {
+		c.guard(autoscalingv1alpha1.GuardScalingTarget, res, false, "The %s limit %s leaves room above the %s at which %s adds pods.",
+			res, quantityText(lim), quantityText(&f.Target), f.Autoscaler)
+		return
+	}
+	before := copyQ(lim)
+	c.rec.Explanation.Add(limV, strategy.RuleStep(limV, "scalingTargetFloor",
+		"Raised to leave room above the "+res+" usage at which "+f.Autoscaler+" adds pods, but not above the current limit",
+		before, floor, "scalingTarget", &f.Target))
+	setValue(c.rec, limV, copyQ(floor))
+	suffix := ""
+	if res == ResourceMemory {
+		c.followLimit()
+		suffix = c.lerSuffix()
+	}
+	c.guard(autoscalingv1alpha1.GuardScalingTarget, res, true,
+		"The %s limit was raised from %s to %s: %s adds pods at %s, and with a lower limit the container could run out of %s first%s.",
+		res, quantityText(before), quantityText(floor), f.Autoscaler, quantityText(&f.Target), res, suffix)
+}
+
 func (c *container) limitRange(res string) {
 	b := BoundsFor(c.in.LimitRange, res)
 	if b.Empty() {
 		return
 	}
 	reqV, limV := strategy.CPURequest, strategy.CPULimit
-	var floor *resource.Quantity
+	floor := c.scalingLimit[res]
 	if res == ResourceMemory {
-		reqV, limV, floor = strategy.MemoryRequest, strategy.MemoryLimit, c.limitFloor
-		for _, q := range []*resource.Quantity{c.observedPeak, c.oomLimit} {
+		reqV, limV = strategy.MemoryRequest, strategy.MemoryLimit
+		for _, q := range []*resource.Quantity{c.limitFloor, c.observedPeak, c.oomLimit} {
 			if q != nil && (floor == nil || q.Cmp(*floor) > 0) {
 				floor = q
 			}

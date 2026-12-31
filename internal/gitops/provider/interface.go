@@ -65,6 +65,8 @@ type PullRequest struct {
 	// being opened, such as labels that could not be added. It continues a
 	// sentence that starts with "Sartor".
 	Warning string
+	// CreatedAt is when the PR was opened; nil when the provider does not report it.
+	CreatedAt *time.Time `json:",omitzero"`
 	// MergedAt is when the PR was merged; nil unless it is merged.
 	MergedAt *time.Time
 	// MergeCommitSHA is the commit the merge left on the base branch; empty unless the PR is merged.

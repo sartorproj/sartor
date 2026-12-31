@@ -43,6 +43,11 @@ func (e *Engine) spreadOffset(t *autoscalingv1alpha1.Tailoring) float64 {
 	if e.Jitter != nil {
 		return e.Jitter(t)
 	}
+	return SpreadOffset(t)
+}
+
+// SpreadOffset is the offset of t without an Engine.Jitter.
+func SpreadOffset(t *autoscalingv1alpha1.Tailoring) float64 {
 	key := string(t.UID)
 	if key == "" {
 		key = t.Namespace + "/" + t.Name
@@ -91,6 +96,10 @@ func (e *Engine) nextAnalysisAt(t *autoscalingv1alpha1.Tailoring) time.Time {
 		due = t.Status.NextAnalysisTime.Time
 	case last != nil && !last.Timestamp.IsZero():
 		due = last.Timestamp.Add(e.analysisInterval() + scale(e.analysisInterval()/10, o))
+		// Git can have asked to try again sooner.
+		if next := t.Status.NextAnalysisTime; e.GitLog != nil && next != nil && next.Time.Before(due) {
+			due = next.Time
+		}
 	default:
 		due = t.CreationTimestamp.Add(scale(e.startupSpread(), o))
 	}

@@ -93,7 +93,10 @@ func (h *handler) fleetChart(ctx context.Context, q service.FleetQuery) (*servic
 		return nil, err
 	}
 	for i := range report.Events {
-		report.Events[i].Cluster = central.name(report.Events[i].Cluster)
+		e := &report.Events[i]
+		if e.Cluster = central.name(e.Cluster); e.Workload != nil {
+			e.Workload.Cluster = e.Cluster
+		}
 	}
 	report.NotCovered = notCovered
 	return report, nil

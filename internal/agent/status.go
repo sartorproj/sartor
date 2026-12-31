@@ -26,12 +26,15 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentv1 "github.com/sartorproj/sartor/api/agent/v1"
 	autoscalingv1alpha1 "github.com/sartorproj/sartor/api/v1alpha1"
+	"github.com/sartorproj/sartor/internal/agent/collect"
 )
 
 // The reasons of the condition AgentConnected.
@@ -39,6 +42,9 @@ const (
 	reasonConnected    = "Connected"
 	reasonDisconnected = "Disconnected"
 )
+
+// reasonImported is that of the condition HistoryImported.
+const reasonImported = "Imported"
 
 // listPage is how many Tailorings are read at once.
 const listPage = 500
@@ -53,24 +59,42 @@ func (w Tailorings) Write(ctx context.Context, r *agentv1.TailoringStatus) error
 	if err != nil {
 		return err
 	}
-	return w.update(ctx, types.NamespacedName{Namespace: r.GetNamespace(), Name: r.GetName()}, func(t *autoscalingv1alpha1.Tailoring) error {
+	return w.update(ctx, types.NamespacedName{Namespace: r.GetNamespace(), Name: r.GetName()}, func(t *autoscalingv1alpha1.Tailoring, mark string) error {
 		if string(t.UID) != r.GetUid() {
 			return errors.New("the Tailoring was replaced by another one")
 		}
 		t.Status.Summary = summary
+		// A controller that has written since then isn't done yet.
+		if mark != "" && mark == r.GetImported() {
+			t.Status.LastAnalysis = nil
+			meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{
+				Type: autoscalingv1alpha1.ConditionTypeHistoryImported, Status: metav1.ConditionTrue, Reason: reasonImported,
+				Message:            "The server has the history and the pull requests of the controller. The recommendation is in status.summary.",
+				ObservedGeneration: t.Generation,
+			})
+		}
 		setConnected(t, true, "")
 		return nil
 	})
 }
 
-func (w Tailorings) update(ctx context.Context, name types.NamespacedName, change func(*autoscalingv1alpha1.Tailoring) error) error {
+// update calls change with the Tailoring and the mark of what a controller has left
+// in its status.
+func (w Tailorings) update(ctx context.Context, name types.NamespacedName, change func(*autoscalingv1alpha1.Tailoring, string) error) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		// The mark is that of the object as it was sent, also with fields that this
+		// version doesn't know.
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(autoscalingv1alpha1.GroupVersion.WithKind("Tailoring"))
+		if err := w.Client.Get(ctx, name, obj); err != nil {
+			return err
+		}
 		var t autoscalingv1alpha1.Tailoring
-		if err := w.Client.Get(ctx, name, &t); err != nil {
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &t); err != nil {
 			return err
 		}
 		before := t.DeepCopy()
-		if err := change(&t); err != nil {
+		if err := change(&t, collect.ControllerMark(obj)); err != nil {
 			return err
 		}
 		// The conditions are a list, which a patch replaces. So it must not have
@@ -94,7 +118,7 @@ func (w Tailorings) Connected(ctx context.Context, up bool, message string) erro
 			if t.Status.Summary == nil || !setConnected(t.DeepCopy(), up, message) {
 				continue
 			}
-			err := w.update(ctx, client.ObjectKeyFromObject(t), func(t *autoscalingv1alpha1.Tailoring) error {
+			err := w.update(ctx, client.ObjectKeyFromObject(t), func(t *autoscalingv1alpha1.Tailoring, _ string) error {
 				setConnected(t, up, message)
 				return nil
 			})

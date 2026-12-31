@@ -85,11 +85,14 @@ message ConnectResponse {
     CancelQuery cancel_query = 9;
     TailoringStatus tailoring_status = 10;
     Reconnect reconnect = 11;
+    SetMark set_mark = 12;
   }
 }
 
 message Hello {
   Agent agent = 1;
+  // mark is that of the last SetMark the agent has stored, or empty.
+  string mark = 2;
 }
 
 message Welcome {
@@ -274,6 +277,14 @@ message SnapshotBegin {}
 // gone.
 message SnapshotEnd {}
 
+// SetMark gives the agent something to keep that the database of the server has
+// too. A server whose database doesn't know the mark of an agent works with an
+// older copy of it. The agent answers when it has stored the mark.
+message SetMark {
+  uint64 id = 1;
+  string mark = 2;
+}
+
 // CertificateRequest asks for a certificate that replaces the one in use.
 message CertificateRequest {
   // certificate_request is a PKCS #10 request in DER. Only its key counts.
@@ -292,6 +303,7 @@ message Query {
   uint64 id = 1;
   oneof query {
     PromQLQuery promql = 2;
+    ClickHouseQuery clickhouse = 4;
   }
   // timeout is how long the server waits.
   google.protobuf.Duration timeout = 3;
@@ -312,6 +324,26 @@ message PromQLQuery {
   string start = 4;
   string end = 5;
   string step = 6;
+}
+
+// ClickHouseQuery runs a query that the agent has. It never contains SQL.
+message ClickHouseQuery {
+  // name is that of a built-in query, or "queries" for a list of all with their
+  // versions, as a JSON object.
+  string name = 1;
+  // version is that of the parameters and the result. The agent refuses another one.
+  int32 version = 2;
+  // parameters are bound by ClickHouse. The agent sets those about the cluster itself.
+  map<string, string> parameters = 3;
+  repeated ClickHouseTable tables = 4;
+}
+
+// ClickHouseTable is a table that is sent along with a query.
+message ClickHouseTable {
+  string name = 1;
+  repeated string columns = 2;
+  // rows are tab-separated values, as ClickHouse reads them, compressed with gzip.
+  bytes rows = 3;
 }
 
 message CancelQuery {
@@ -356,6 +388,10 @@ message TailoringStatus {
   // confidence is how far the values can be trusted, from 0 to 100.
   int32 confidence = 7;
   repeated ContainerSummary containers = 8;
+  // imported is the mark of the status of a controller that the server has taken
+  // over. While the status still has it, the agent removes the last analysis of
+  // the controller.
+  string imported = 9;
 }
 
 // ContainerSummary has the recommended values of a container as Kubernetes
