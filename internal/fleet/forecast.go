@@ -238,7 +238,8 @@ func (j *forecastJob) forecast(ctx context.Context, src metrics.Source, w metric
 	if j.last != nil {
 		data.Check, data.Starts = j.last.data.Check, j.last.data.Starts
 		same := j.last.data.Basis != nil && basis.equal(*j.last.data.Basis) && data.Check != nil
-		due = !same || j.last.report.CheckedAt == nil || j.now.Sub(*j.last.report.CheckedAt) >= checkForecastEvery
+		due = !same || j.last.report.CheckedAt == nil || j.now.Sub(*j.last.report.CheckedAt) >= checkForecastEvery ||
+			waitingForHistory(data.Check)
 		if at := j.last.report.ForecastAt; !due && at != nil {
 			// Something else was edited.
 			if wait := at.Add(forecast.Every).Sub(j.now); wait > forecast.Every/6 {
@@ -302,6 +303,18 @@ func (j *forecastJob) forecast(ctx context.Context, src metrics.Source, w metric
 		report.ForecastAt = &j.now
 	}
 	return forecast.Every, j.save(ctx, report, data, day)
+}
+
+func waitingForHistory(r *forecast.Result) bool {
+	if r == nil {
+		return false
+	}
+	for _, reason := range r.Reasons {
+		if reason.Code == forecast.NotEnoughHistory {
+			return true
+		}
+	}
+	return false
 }
 
 // scaled returns how KEDA scales the workload, or why there can't be a forecast. The

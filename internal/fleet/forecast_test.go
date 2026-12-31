@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -551,4 +552,33 @@ func TestForecast_SameWorkload(t *testing.T) {
 	f.forecastAll()
 	assert.Equal(t, []string{"payments/newer"}, f.texts("SELECT substr(job_key, strpos(job_key, '/') + 1) FROM forecasts"))
 	assert.Len(t, f.series().Checks, 1)
+}
+
+// TestForecast_HistoryArrives checks again on the next hourly run while history is missing.
+func TestForecast_HistoryArrives(t *testing.T) {
+	f := newForecaster(t)
+	var ready atomic.Bool
+	f.metrics.Load = func(at time.Time) float64 {
+		if !ready.Load() {
+			return math.NaN()
+		}
+		f.points.Add(1)
+		return officeHours(at)
+	}
+	w := scaledByKEDA("api", autoscalingv1alpha1.ForecastShow)
+	f.cluster("east", f.metrics, w, deployment("api"), scaledObjectFor("api")).Results(t, w)
+
+	f.forecastAll()
+	report := f.report("api")
+	require.NotNil(t, report)
+	require.Equal(t, forecast.StateWaiting, report.State)
+	require.Equal(t, forecast.NotEnoughHistory, report.Reasons[0].Code)
+
+	ready.Store(true)
+	f.later(forecast.Every)
+	f.exec("UPDATE jobs SET run_at = now() - interval '1 second' WHERE kind = 'forecast'")
+	f.forecastAll()
+	report = f.report("api")
+	require.NotNil(t, report)
+	assert.Equal(t, forecast.StateReady, report.State)
 }
